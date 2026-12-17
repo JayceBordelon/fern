@@ -1,0 +1,110 @@
+import { expect, test } from 'bun:test'
+import { Ingest, MAIN, allowlist } from '../ingest'
+import { decode } from '../otlp'
+import type { Msg } from '../types'
+import { logsJson, logsProto } from './otlp'
+
+const KEEP = allowlist()
+const CLAUDE = { 'service.name': 'claude-code', 'fern.run': 'r1', 'fern.profile': 'work' }
+const CODEX = { 'service.name': 'codex_exec', 'fern.run': 'r2' }
+const NOW = 1_800_000_000_000
+
+const apiRequest = (over: Record<string, string | number> = {}) => ({
+  'event.name': 'api_request',
+  'event.timestamp': '2027-01-15T08:00:00.000Z',
+  'session.id': 's1',
+  model: 'claude-opus-5-5',
+  effort: 'high',
+  query_source: 'repl_main_thread',
+  input_tokens: 10,
+  output_tokens: 20,
+  cache_read_tokens: 49_990,
+  cache_creation_tokens: 0,
+  context_window_size: 200_000,
+  'user.email': 'someone@example.com',
+  prompt: 'never kept',
+  ...over,
+})
+
+const events = (msgs: Msg[]) => msgs.flatMap(m => ('event' in m ? [m.event] : []))
+const agents = (msgs: Msg[]) => msgs.flatMap(m => ('agent' in m ? [m.agent] : []))
+
+test('the decoder keeps only allowlisted attributes and never a log body that is not an event name', () => {
+  for (const [body, type] of [[logsJson(CLAUDE, [apiRequest()]), 'application/json'], [logsProto(CLAUDE, [apiRequest()]), 'application/x-protobuf']] as const) {
+    const [rec] = decode(typeof body === 'string' ? new TextEncoder().encode(body) : body, type, '', 'logs', KEEP)
+    expect(rec!.attrs['user.email']).toBeUndefined()
+    expect(rec!.attrs.prompt).toBeUndefined()
+    expect(rec!.name).toBe('')
+    expect(rec!.attrs.input_tokens).toBe(10)
+    expect(rec!.resource['fern.run']).toBe('r1')
+    expect(JSON.stringify(rec)).not.toContain('decoder must drop')
+  }
+})
+
+test('allowlist holds no identity or content keys', () => {
+  for (const key of ['user.email', 'user.id', 'organization.id', 'user.account_id', 'prompt', 'response', 'tool_input']) expect(KEEP.has(key)).toBe(false)
+})
+
+test('Claude Code: a main request is the driver, its fill from input and cache over the reported window', () => {
+  const ingest = new Ingest()
+  const [rec] = decode(logsProto(CLAUDE, [apiRequest()]), 'application/x-protobuf', '', 'logs', KEEP)
+  const out = ingest.record(rec!, NOW)
+  expect(out[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', profile: 'work', label: null, started_ms: NOW } })
+  expect(agents(out)[0]).toMatchObject({ agent_id: MAIN, parent_id: null, family: 'anthropic', model: 'claude-opus-5-5', effort: 'high' })
+  const [e] = events(out)
+  expect(e).toMatchObject({ kind: 'usage', tok_in: 10, tok_out: 20, tok_cache_r: 49_990, fill_pm: 250, ts_ms: Date.parse('2027-01-15T08:00:00.000Z') })
+})
+
+test('Claude Code: a side request is skipped, a subagent request is its own agent', () => {
+  const ingest = new Ingest()
+  const side = decode(logsProto(CLAUDE, [apiRequest({ query_source: 'title', model: 'claude-haiku-5-5' })]), 'x', '', 'logs', KEEP)[0]!
+  expect(ingest.record(side, NOW)).toEqual([])
+  const sub = decode(logsProto(CLAUDE, [apiRequest({ query_source: 'Explore', agent_id: 'a7' })]), 'x', '', 'logs', KEEP)[0]!
+  const out = ingest.record(sub, NOW)
+  expect(agents(out)[0]).toMatchObject({ agent_id: 'a7', parent_id: MAIN })
+  expect(events(out)[0]!.agent_id).toBe('a7')
+})
+
+test('the same record sent twice has the same dedup key', () => {
+  const rec = decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!
+  expect(events(new Ingest().record(rec, NOW))[0]!.dkey).toBe(events(new Ingest().record(rec, NOW + 5))[0]!.dkey)
+})
+
+test('Codex: numbers sent as strings count, and the window comes from the catalog', () => {
+  const ingest = new Ingest({ 'gpt-6-luna': 272_000 })
+  const rec = decode(
+    logsProto(CODEX, [{ 'event.name': 'codex.sse_event', 'event.kind': 'response.completed', 'conversation.id': 'c1', model: 'gpt-6-luna', input_token_count: '27200', output_token_count: '5', cached_token_count: 9600 }]),
+    'x', '', 'logs', KEEP,
+  )[0]!
+  const [e] = events(ingest.record(rec, NOW))
+  expect(e).toMatchObject({ harness: 'codex', run_id: 'r2', tok_in: 27_200, tok_out: 5, tok_cache_r: 9600, fill_pm: 100 })
+})
+
+test('Codex: a model the catalog does not know reports no fill', () => {
+  const rec = decode(logsProto(CODEX, [{ 'event.name': 'codex.sse_event', 'event.kind': 'response.completed', 'conversation.id': 'c1', model: 'mystery', input_token_count: 5 }]), 'x', '', 'logs', KEEP)[0]!
+  expect(events(new Ingest().record(rec, NOW))[0]!.fill_pm).toBeNull()
+})
+
+test('hooks: clear, a subagent starting and stopping, and the plugin milestones replayed', () => {
+  const ingest = new Ingest()
+  const kinds = (msgs: Msg[]) => events(msgs).map(e => `${e.kind}:${e.agent_id}`)
+  expect(kinds(ingest.hook({ session_id: 's1', hook_event_name: 'SessionStart', source: 'clear', transcript_path: '/tmp/x' }, 'r1', NOW))).toEqual([`clear:${MAIN}`])
+  const start = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore' }, 'r1', NOW)
+  expect(agents(start).at(-1)).toMatchObject({ agent_id: 'a1', role: 'Explore', parent_id: MAIN })
+  expect(kinds(start)).toEqual(['agent_start:a1'])
+  ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'set', milestones: ['Read', 'Fix', 'Test'] } }, 'r1', NOW)
+  const done = ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'done', milestone: 1 } }, 'r1', NOW)
+  expect(done).toContainEqual({ milestone: { run_id: 'r1', agent_id: 'a1', done: 1, total: 3, label: 'Fix' } })
+  expect(kinds(ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStop', agent_id: 'a1', last_assistant_message: 'never kept' }, 'r1', NOW))).toEqual(['agent_end:a1'])
+  expect(() => ingest.hook({ hook_event_name: 'SubagentStop' }, null, NOW)).toThrow()
+})
+
+test('a worker session is the worker, not the driver', () => {
+  const ingest = new Ingest({ 'gpt-6-luna': 272_000 })
+  ingest.workerStart({ run_id: 'r2', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', profile: null, access: null, first_ms: NOW }, 'codex', NOW)
+  ingest.workerSession('r2', 'w1', 'c9')
+  const rec = decode(logsProto(CODEX, [{ 'event.name': 'codex.sse_event', 'event.kind': 'response.completed', 'conversation.id': 'c9', model: 'gpt-6-luna', input_token_count: 100 }]), 'x', '', 'logs', KEEP)[0]!
+  const out = ingest.record(rec, NOW)
+  expect(events(out)[0]!.agent_id).toBe('w1')
+  expect(agents(out)).toEqual([])
+})

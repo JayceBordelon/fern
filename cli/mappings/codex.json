@@ -1,0 +1,22 @@
+{
+  "harness": "codex",
+  "family": "openai",
+  "service_prefix": "codex",
+  "event": "event.name",
+  "time": "event.timestamp",
+  "session": "conversation.id",
+  "model": "model",
+  "effort": "reasoning_effort",
+  "prune_on_drop": true,
+  "events": {
+    "codex.conversation_starts": { "kind": "session" },
+    "codex.sse_event": {
+      "kind": "usage",
+      "when": { "event.kind": ["response.completed"] },
+      "tokens": { "in": "input_token_count", "out": "output_token_count", "cache_r": "cached_token_count", "cache_w": "cache_write_token_count", "reason": "reasoning_token_count" },
+      "fill": ["input_token_count"],
+      "effort": "model_reasoning_effort"
+    },
+    "codex.tool_result": { "kind": "tool", "tool": "tool_name", "ok": "success", "dur": "duration_ms", "ref": "call_id" }
+  }
+}
