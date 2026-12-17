@@ -1,1 +1,77 @@
-{ "modules": ["./register.tsx"] }
+{
+  "modules": [
+    "./register.tsx"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4319/hook",
+            "headers": {
+              "X-Fern-Run": "${FERN_RUN}"
+            },
+            "allowedEnvVars": [
+              "FERN_RUN"
+            ],
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4319/hook",
+            "headers": {
+              "X-Fern-Run": "${FERN_RUN}"
+            },
+            "allowedEnvVars": [
+              "FERN_RUN"
+            ],
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4319/hook",
+            "headers": {
+              "X-Fern-Run": "${FERN_RUN}"
+            },
+            "allowedEnvVars": [
+              "FERN_RUN"
+            ],
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__fern__milestones",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:4319/hook",
+            "headers": {
+              "X-Fern-Run": "${FERN_RUN}"
+            },
+            "allowedEnvVars": [
+              "FERN_RUN"
+            ],
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

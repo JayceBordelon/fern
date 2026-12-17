@@ -138,6 +138,9 @@ let syncing: Promise<void> | undefined
 let isStale = false
 // Learned from what the terminal draws: whether a pane opened unasked docks as a sidebar.
 let docks: boolean | undefined
+// Launched by `fern start`, whose garden draws this session beside it: the pane then opens only when asked and
+// closes when the person closes it.
+let isGardenBeside = false
 // Tool calls each agent made since its last milestones call.
 const callsSinceReport = new Map<string, number>()
 // The gardener: its scene now, the frames still to play, how long the one showing has left, and its own slow timer.
@@ -437,7 +440,7 @@ function open($: $, focus?: true) {
 
 // The pane is always up wherever it docks. On the main screen it would sit above the prompt, so it waits there.
 async function keepOpen($: $) {
-  if (docks === false || (await isOpen($))) return
+  if (docks === false || isGardenBeside || (await isOpen($))) return
   await open($)
 }
 
@@ -621,6 +624,7 @@ export const register: Register = on => {
     // and clears one an earlier version may have pinned before a reload.
     $.ui.status(undefined)
     await readDisplay($)
+    isGardenBeside = (await $.env.get('FERN_GARDEN').catch(() => undefined)) === '1'
     // The big fern starts as tall as the context window last read, which a reload keeps, else a shrub.
     target = (await read($, context)) ?? 0
     lastReading = target
@@ -669,8 +673,9 @@ export const register: Register = on => {
     )
   })
 
-  // The pane is permanent: the person's close mark or key is refused. An unload still takes it down.
-  on('ui.close', ($, e, next) => (e.id === PANE_ID && e.origin.kind === 'person' ? { value: undefined } : next(e)))
+  // The pane is permanent: the person's close mark or key is refused, save beside a garden. An unload still takes it
+  // down.
+  on('ui.close', ($, e, next) => (e.id === PANE_ID && e.origin.kind === 'person' && !isGardenBeside ? { value: undefined } : next(e)))
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {

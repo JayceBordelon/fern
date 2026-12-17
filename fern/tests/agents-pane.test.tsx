@@ -356,6 +356,16 @@ test('where panes dock the pane stays up through agents coming and going, and no
   expect(world.isOpen).toBe(true)
 })
 
+test('beside a garden fern start launched, the pane waits until it is asked for', async ($, on) => {
+  const { clock, world } = setup(on)
+  on('env.get', (_, e) => ({ value: e.name === 'FERN_GARDEN' ? '1' : undefined }))
+  await start($)
+  await clock.settle()
+  expect(world.opened).toBe(0)
+  await $.command.run({ command: COMMAND, args: '', ...TYPED })
+  expect(world.isOpen).toBe(true)
+})
+
 test('on the main screen the pane opened at start is withdrawn once and waits there', async ($, on) => {
   const { clock, world } = setup(on)
   await start($)
