@@ -2,6 +2,13 @@
 
 `fern start` and `fern garden` share one daemon. Both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
 
+The daemon reports the number of connected viewers in `/health`. When that count is zero, `fern start` keeps the chat active on the left and opens `fern garden` on the right in these terminals.
+
+- Inside tmux, Fern splits the current pane with `split-window -h -d`. This applies even inside Ghostty.
+- In Ghostty on macOS, Fern uses AppleScript to split the focused terminal and return focus to it.
+
+Elsewhere, Fern prints `Open the garden beside this: fern garden`. Fern skips both the split and the hint if a viewer is connected, an older daemon omits the count, or you pass `--no-garden`. The daemon still collects telemetry.
+
 `fern garden` follows the daemon's stream. Closing a viewer or ending a session leaves the daemon running. Use `fern daemon stop` to stop it and its workers. To run it in the foreground without a viewer, use `fern daemon`.
 
 1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.

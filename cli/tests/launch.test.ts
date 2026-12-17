@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { claudeMcp, claudePermissions, codexConfig, harnessEnv } from '../harness'
-import { ghosttyScript, shellQuote } from '../launch'
+import { GHOSTTY_SCRIPT, gardenAction } from '../launch'
 
 test('a profile passes exactly its own permission choice, and none by default', () => {
   expect(claudePermissions('default')).toEqual([])
@@ -32,7 +32,28 @@ test('Claude gets the garden over HTTP with its run in a header, Codex through t
   expect(codex).toContain('"mcp","--run","r1"')
 })
 
-test('commands handed to tmux and Ghostty survive spaces and quotes', () => {
-  expect(shellQuote(['/opt/bun', '/a b/fern.ts', "it's", 'garden'])).toBe(`/opt/bun '/a b/fern.ts' 'it'\\''s' garden`)
-  expect(ghosttyScript('say "hi" \\ there')).toContain('set command of cfg to "say \\"hi\\" \\\\ there"')
+test('tmux owns its panes even inside Ghostty', () => {
+  expect(gardenAction('linux', { TMUX: 'socket' }, 0)).toBe('tmux')
+  expect(gardenAction('darwin', { TMUX: 'socket', TERM_PROGRAM: 'ghostty' }, 0)).toBe('tmux')
+})
+
+test('only Ghostty on macOS gets an AppleScript split', () => {
+  expect(gardenAction('darwin', { TERM_PROGRAM: 'ghostty' }, 0)).toBe('ghostty')
+  expect(gardenAction('linux', { TERM_PROGRAM: 'ghostty' }, 0)).toBe('hint')
+  expect(gardenAction('darwin', { TERM_PROGRAM: 'Apple_Terminal' }, 0)).toBe('hint')
+  expect(gardenAction('win32', {}, 0)).toBe('hint')
+})
+
+test('a connected viewer, an older daemon or --no-garden skips both the split and the hint', () => {
+  for (const env of [{ TMUX: 'socket' }, { TERM_PROGRAM: 'ghostty' }, {}]) {
+    expect(gardenAction('darwin', env, 1)).toBe('skip')
+    expect(gardenAction('darwin', env, undefined)).toBe('skip')
+    expect(gardenAction('darwin', env, 0, true)).toBe('skip')
+  }
+})
+
+test('Ghostty opens the garden to the right and returns focus to the chat', () => {
+  expect(GHOSTTY_SCRIPT).toContain('set chatTerminal to focused terminal of selected tab of front window')
+  expect(GHOSTTY_SCRIPT).toContain('set command of cfg to "fern garden"')
+  expect(GHOSTTY_SCRIPT).toContain('split chatTerminal direction right with configuration cfg\n  focus chatTerminal')
 })

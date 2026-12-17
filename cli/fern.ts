@@ -14,7 +14,7 @@ const USAGE = `fern ${pkg.version}
 
   fern garden [--attach <run>] [--replay <file>]   the garden, here
   fern daemon [stop]                               run the garden daemon here or stop it
-  fern start [profile] [--tmux|--ghostty] [--new|--continue|--resume] [-- harness args]
+  fern start [profile] [--no-garden] [--new|--continue|--resume] [-- harness args]
   fern profiles                                     who each profile is logged in as
   fern profiles add <name> --harness claude|codex [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
   fern profiles remove <name>
@@ -25,7 +25,7 @@ const USAGE = `fern ${pkg.version}
 
 type Parsed = { positional: string[]; flags: Record<string, string | true>; rest: string[] }
 
-const BOOLEAN = new Set(['tmux', 'ghostty', 'new', 'continue', 'resume', 'isolated', 'help'])
+const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'isolated', 'help'])
 
 function parse(argv: readonly string[]): Parsed {
   const out: Parsed = { positional: [], flags: {}, rest: [] }
@@ -123,7 +123,7 @@ async function main() {
   }
   if (command === 'start') {
     const session: Session | undefined = p.flags.continue ? 'continue' : p.flags.resume ? 'resume' : p.flags.new ? 'new' : undefined
-    return start({ profile: p.positional[1], session, tmux: p.flags.tmux === true, ghostty: p.flags.ghostty === true, args: p.rest })
+    return start({ profile: p.positional[1], session, noGarden: p.flags['no-garden'] === true, args: p.rest })
   }
   if (command === 'profiles') {
     const [, action, name] = p.positional

@@ -126,7 +126,7 @@ export async function garden(opts: { attach?: string; replay?: string }) {
     footer = `replaying ${opts.replay}`
     void replay(opts.replay, take).then(() => (footer = `replayed ${opts.replay} · q to quit`), error => (failure = error))
   } else {
-    footer = await ensureDaemon()
+    footer = (await ensureDaemon()).note ?? null
     void follow(take).catch(error => (failure = error))
   }
   const out = process.stdout

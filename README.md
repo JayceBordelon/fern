@@ -30,12 +30,12 @@ Needs [bun](https://bun.sh). Or build one file with `bun run build` and put `dis
 
 ```sh
 fern profiles add work --harness claude
-fern start work --tmux
+fern start work
 ```
 
-With tmux, the harness opens on the left and the garden on the right. Without it, run `fern start work` and open `fern garden` whenever you want to watch.
+In tmux, or in Ghostty on macOS, you get the chat on the left and the garden on the right. The chat keeps the keyboard. The gardener has mittens.
 
-Both commands start the same background daemon if needed. It stays up until you run `fern daemon stop`.
+Elsewhere, run `fern garden` in another pane. Fern skips the split if a garden is already open or you pass `--no-garden`. The shared daemon stays up until you run `fern daemon stop`.
 
 ## Claude Code
 
@@ -57,20 +57,6 @@ Update it later with `claude plugin update fern@fern`.
 ```sh
 fern profiles add gpt --harness codex
 fern start gpt
-```
-
-## Ghostty
-
-```sh
-fern start work --ghostty
-```
-
-On macOS it splits the garden in to the right. Anywhere else, split with your keybind and run `fern garden` there.
-
-## Over SSH
-
-```sh
-fern start work --tmux
 ```
 
 ## Read more

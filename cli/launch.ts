@@ -8,15 +8,15 @@ import { ensureDaemon } from './daemon'
 import { claudeMcp, claudePermissions, codexConfig, harnessEnv, need, self } from './harness'
 
 export type Session = 'new' | 'continue' | 'resume'
-export type StartOpts = { profile?: string; session?: Session; tmux?: boolean; ghostty?: boolean; args: string[] }
+export type StartOpts = {
+  profile?: string
+  session?: Session
+  noGarden?: boolean
+  args: string[]
+}
 
 export function newRun() {
   return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-}
-
-// Single quotes for a POSIX shell, which tmux and Ghostty both run commands through.
-export function shellQuote(parts: readonly string[]) {
-  return parts.map(part => (/^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replace(/'/g, `'\\''`)}'`)).join(' ')
 }
 
 async function ask(question: string, choices: readonly string[]) {
@@ -52,23 +52,33 @@ export function harnessCommand(profile: Profile, run: string, session: Session, 
   return [need('codex'), ...resume, ...codexConfig(run), ...args]
 }
 
-// The garden in a Ghostty split to the right, through Ghostty's AppleScript (1.3 and later, macOS only).
-export function ghosttyScript(command: string) {
-  const quoted = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-  return [
-    'tell application "Ghostty"',
-    '  set cfg to new surface configuration',
-    `  set command of cfg to "${quoted}"`,
-    '  split (focused terminal of selected tab of front window) direction right with configuration cfg',
-    'end tell',
-  ].join('\n')
+// Only split when the daemon confirms that no viewer is connected.
+// Inside tmux, the pane belongs to tmux even when Ghostty hosts it.
+export function gardenAction(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, viewers: number | undefined, noGarden = false) {
+  if (noGarden || viewers !== 0) return 'skip'
+  if (env.TMUX) return 'tmux'
+  if (platform === 'darwin' && env.TERM_PROGRAM === 'ghostty') return 'ghostty'
+  return 'hint'
 }
 
-function ghosttySplit(gardenCommand: string) {
-  if (process.platform !== 'darwin') throw new Error('fern: --ghostty uses Ghostty\'s AppleScript, which only macOS has. Split by hand and run fern garden there.')
-  const out = Bun.spawnSync(['osascript', '-e', ghosttyScript(gardenCommand)], { stdout: 'pipe', stderr: 'pipe' })
-  if (out.exitCode !== 0) {
-    console.error(`fern: Ghostty would not split (${out.stderr.toString().trim()}). Split with your new_split keybind (cmd+d by default) and run: ${gardenCommand}`)
+export const GHOSTTY_SCRIPT = `tell application "Ghostty"
+  set chatTerminal to focused terminal of selected tab of front window
+  set cfg to new surface configuration
+  set command of cfg to "fern garden"
+  split chatTerminal direction right with configuration cfg
+  focus chatTerminal
+end tell`
+
+function splitGarden(terminal: 'tmux' | 'ghostty') {
+  const pane = process.env.TMUX_PANE
+  const command = terminal === 'tmux'
+    ? ['tmux', 'split-window', '-h', '-d', ...(pane ? ['-t', pane] : []), ...self(), 'garden']
+    : ['osascript', '-e', GHOSTTY_SCRIPT]
+  try {
+    const out = Bun.spawnSync(command, { stdout: 'ignore', stderr: 'pipe' })
+    if (out.exitCode !== 0) throw new Error(out.stderr.toString().trim())
+  } catch (error) {
+    console.error(`fern: could not open the garden in ${terminal}. ${(error as Error).message}`)
   }
 }
 
@@ -77,27 +87,14 @@ export async function start(opts: StartOpts) {
   const session = opts.session ?? (opts.profile === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
   const run = newRun()
   const cmd = harnessCommand(profile, run, session, opts.args)
-  if (opts.tmux && Bun.which('tmux') === null) throw new Error('fern: --tmux needs tmux, which is not installed.')
-  await ensureDaemon()
-  const garden = shellQuote([...self(), 'garden'])
-  if (opts.tmux === true) {
-    const inner = shellQuote([...self(), 'start', profile.name, `--${session}`, '--', ...opts.args])
-    if (process.env.TMUX) {
-      Bun.spawnSync(['tmux', 'split-window', '-h', '-d', garden])
-    } else {
-      const name = `fern-${newRun()}`
-      const tmux = (...args: string[]) => {
-        const out = Bun.spawnSync(['tmux', ...args], { stdout: 'inherit', stderr: 'inherit' })
-        if (out.exitCode !== 0) throw new Error(`fern: tmux ${args[0]} failed`)
-      }
-      tmux('new-session', '-d', '-s', name, garden)
-      tmux('split-window', '-h', '-b', '-t', name, inner)
-      const attach = Bun.spawn(['tmux', 'attach-session', '-t', name], { stdio: ['inherit', 'inherit', 'inherit'] })
-      process.exit(await attach.exited)
-    }
-  } else if (opts.ghostty === true) ghosttySplit(garden)
-  const access = profile.harness === 'claude' ? `permissions ${profile.permissions}` : `codex config in ${profile.config_dir ?? 'the default CODEX_HOME'}`
-  console.error(`fern: ${profile.name} on ${profile.harness} · ${access} · run ${run}`)
+  const { viewers } = await ensureDaemon()
+  const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
+  if (action === 'hint') console.error('Open the garden beside this: fern garden')
+  else {
+    if (action !== 'skip') splitGarden(action)
+    const access = profile.harness === 'claude' ? `permissions ${profile.permissions}` : `codex config in ${profile.config_dir ?? 'the default CODEX_HOME'}`
+    console.error(`fern: ${profile.name} on ${profile.harness} · ${access} · run ${run}`)
+  }
   const child = Bun.spawn(cmd, { env: harnessEnv(profile.harness, profile, run), stdio: ['inherit', 'inherit', 'inherit'] })
   process.on('SIGINT', () => {})
   process.exit(await child.exited)

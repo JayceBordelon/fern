@@ -11,10 +11,10 @@ function serve(health: () => Response) {
 }
 
 test('a running daemon answers without a spawn', async () => {
-  const server = serve(() => Response.json({ fern: '1.1.0' }))
+  const server = serve(() => Response.json({ fern: '1.1.1', viewers: 2 }))
   const launch = mock(async () => {})
   try {
-    await ensureDaemon({ url: server.url.origin, launch })
+    expect((await ensureDaemon({ url: server.url.origin, launch })).viewers).toBe(2)
     expect(launch).not.toHaveBeenCalled()
   } finally {
     server.stop(true)
@@ -23,12 +23,12 @@ test('a running daemon answers without a spawn', async () => {
 
 test('start once and wait until the daemon is ready', async () => {
   let ready = false
-  const server = serve(() => ready ? Response.json({ fern: '1.1.1', note: 'ready' }) : new Response(null, { status: 503 }))
+  const server = serve(() => ready ? Response.json({ fern: '1.1.1', note: 'ready', viewers: 0 }) : new Response(null, { status: 503 }))
   const launch = mock(async () => {
     setTimeout(() => { ready = true }, 50)
   })
   try {
-    expect(await ensureDaemon({ url: server.url.origin, launch })).toBe('ready')
+    expect(await ensureDaemon({ url: server.url.origin, launch })).toMatchObject({ note: 'ready', viewers: 0 })
     expect(launch).toHaveBeenCalledTimes(1)
   } finally {
     server.stop(true)

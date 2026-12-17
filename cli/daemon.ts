@@ -36,8 +36,8 @@ export async function ensureDaemon({
     try {
       const res = await fetch(`${url}/health`, { signal, redirect: 'error' })
       if (res.ok) {
-        const health = await res.json() as { fern?: string, note?: string }
-        if (typeof health.fern === 'string') return health.note ?? null
+        const health = await res.json() as { fern?: string, note?: string | null, viewers?: number }
+        if (typeof health.fern === 'string') return health
       }
     } catch {
       // The daemon has not answered yet.
@@ -186,7 +186,7 @@ export class Daemon {
         return new Response((error as Error).message, { status: 404 })
       }
     }
-    if (url.pathname === '/health') return Response.json({ fern: pkg.version, note })
+    if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
       // Send the reply before closing the viewer connections.
       setImmediate(() => this.shutdown())
