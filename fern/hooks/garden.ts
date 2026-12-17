@@ -2,7 +2,7 @@
 // Everything here is plain drawing and planning with no engine calls, so register.tsx's timer plays it and a test
 // can step it by hand. The ground, the fern and every sprite are worked out once and kept, so a frame copies the
 // still scene and stamps only what moves on top.
-import { CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, fit } from './tokens'
+import { BUDDY, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, fit } from './tokens'
 import type { Tone } from './tokens'
 
 // Pacing in ms. While something happens the scene moves at up to eight frames a second. Between behaviors the
@@ -32,9 +32,18 @@ const PAGE_MS = 170
 const SWEEP_MS = 150
 const HUM_MS = 230
 const GAZE_MS = [2200, 3600]
+const WOBBLE_MS = 140
+const CHEER_MS = 220
+// The pod: once the garden has been on screen this long it may set on a frond, at this chance after each
+// behavior, at most once a session. After each behavior it may swell a stage, and it falls when ripe.
+export const POD_MS = 6 * 60 * 1000
+const POD_CHANCE = 0.4
+const POD_GROWTH = 0.5
+export const RIPE = 5
 // How often each behavior is picked after a rest. The same one never runs twice in a row.
 // Sip is picked only while a full cup waits on the ground, and then often, so tea is usually drunk soon after.
-const WEIGHTS = { stroll: 3, look: 2, trim: 2, water: 2, mist: 1, unroll: 3, sit: 2, stretch: 1, firefly: 2, pat: 1, rain: 1, leaf: 1, tea: 2, sip: 8, read: 2, sweep: 2, hum: 2, stargaze: 1 }
+// Peek is picked only while a pod hangs on the fern. Buddy is never picked: it plays when the pod is ripe.
+const WEIGHTS = { stroll: 3, look: 2, trim: 2, water: 2, mist: 1, unroll: 3, sit: 2, stretch: 1, firefly: 2, pat: 1, rain: 1, leaf: 1, tea: 2, sip: 8, read: 2, sweep: 2, hum: 2, stargaze: 1, peek: 6, buddy: 0 }
 // The chance, at each new behavior, that an outer frond's tip dries out and wants trimming.
 const DRY_CHANCE = 0.3
 // The chances, at each new behavior, that a leaflet or two has dropped by the fern, that a swept pile is gone, and
@@ -53,7 +62,7 @@ type P = { x: number; y: number }
 
 export type Legs = 'stand' | 'stride' | 'pass' | 'reach' | 'sit' | 'kneel'
 export type Face = 'open' | 'blink' | 'happy' | 'sleepy' | 'asleep' | 'sip'
-export type Arms = 'rest' | 'swing' | 'swang' | 'up' | 'palm' | 'carry' | 'pour' | 'mist' | 'push' | 'lap' | 'sip' | 'hold'
+export type Arms = 'rest' | 'swing' | 'swang' | 'up' | 'palm' | 'carry' | 'pour' | 'mist' | 'push' | 'lap' | 'sip' | 'wave' | 'wag' | 'hug' | 'hold'
 export type Tool = 'shears' | 'snip' | 'can' | 'pour' | 'mister' | 'pot' | 'tip' | 'cup' | 'full' | 'book' | 'page' | 'closed' | 'broom'
 export type Gardener = {
   // The body's left edge in dots, or -1 for its spot beside the fern.
@@ -70,6 +79,8 @@ export type Gardener = {
   tool?: Tool
   // The head sprout's sway, -1 back to 1 forward.
   lean: number
+  // How many dots it is off the ground in a jump.
+  hop?: number
 }
 export type Fern = {
   // Fronds cut short, as [frond, dots kept along it].
@@ -93,6 +104,9 @@ export type Fly = P & { glow: number }
 // Something set down on the ground: its art's first column at x, top row at y, drawn the way it faced.
 export type Prop = P & { facing: 1 | -1 }
 export type Piece = { frond: number; from: number; x: number; y: number; turn: number; isDry: boolean }
+// The pod on a frond: which frond and how far along it hangs, its stage from 1 to ripe, and its swing. Once it
+// lets go, `fall` is its middle in scene dots, `isSquashed` while it lands and `open` how far it has cracked.
+export type Pod = { frond: number; at: number; stage: number; wobble: number; fall?: P; isSquashed?: boolean; open?: number }
 export type Garden = {
   me: Gardener
   fern: Fern
@@ -117,6 +131,15 @@ export type Garden = {
   cup?: Prop & { isFull: boolean }
   litter: Array<P & { turn: number }>
   pile?: P
+  // The pod while it grows and falls, the orange buddy that pops out of it, and whether that has happened yet.
+  pod?: Pod
+  buddy?: Gardener
+  isBudded?: boolean
+  // Sparkles and a heart over the two of them.
+  sparks: P[]
+  heart?: P
+  // How long the garden has been on screen, in ms, once this frame has shown.
+  age: number
   last?: Behavior
 }
 export type Shot = { garden: Garden; ms: number }
@@ -136,6 +159,8 @@ export const GARDEN: Garden = {
   notes: [],
   shoot: [],
   litter: [],
+  sparks: [],
+  age: 0,
 }
 
 // The scene for a pane body `cells` across and `rows` down: all of it, or none when even the smallest does not fit.
@@ -157,8 +182,8 @@ export function seeded(seed: number) {
 
 // Layers, bottom first. A braille cell takes the color of the topmost dot in it. A cell holding anything from
 // `ACTOR` up shows only those dots, so the gardener, its tools and what moves always read in front of the plant.
-const Z = { soil: 1, stone: 2, moon: 3, mound: 4, back: 5, withered: 6, front: 7, young: 8, crozier: 9, dew: 10, seed: 11, piece: 12, dry: 13, prop: 14, body: 15, leaf: 16, tool: 17, water: 18, glow: 19, fly: 20, speck: 21, steam: 22, note: 23, shoot: 24 } as const
-const TONES: ReadonlyArray<Tone | undefined> = [undefined, MOSS, DIM, SECONDARY, MOSS, MOSS, DIM, FROND, SPROUT, CROZIER, SPROUT, SPROUT, FROND, DIM, SECONDARY, FROND, SPROUT, SECONDARY, SPROUT, FROND, SPROUT, DIM, DIM, SPROUT, SECONDARY]
+const Z = { soil: 1, stone: 2, moon: 3, mound: 4, back: 5, withered: 6, front: 7, young: 8, crozier: 9, dew: 10, seed: 11, piece: 12, dry: 13, prop: 14, pod: 15, body: 16, buddy: 17, leaf: 18, tool: 19, water: 20, glow: 21, fly: 22, speck: 23, steam: 24, note: 25, shoot: 26 } as const
+const TONES: ReadonlyArray<Tone | undefined> = [undefined, MOSS, DIM, SECONDARY, MOSS, MOSS, DIM, FROND, SPROUT, CROZIER, SPROUT, SPROUT, FROND, DIM, SECONDARY, BUDDY, FROND, BUDDY, SPROUT, SECONDARY, SPROUT, FROND, SPROUT, DIM, DIM, SPROUT, SECONDARY]
 const ACTOR = Z.piece
 // Plant dots this close to the gardener or its tools are cleared, so it never melts into a frond of the same green.
 const HALO = 1
@@ -180,9 +205,12 @@ type Kit = {
   thick: number
   sprout: { art: readonly string[]; x: number }
   tools: Readonly<Record<Tool, ToolArt>>
-  // A heap of swept leaves and a music note, in dots.
+  // A heap of swept leaves, a music note and a heart, in dots.
   pile: readonly string[]
   note: readonly string[]
+  heart: readonly string[]
+  // The ripe pod's radius in dots.
+  pod: number
   // How far the front hand reaches ahead when it holds a tool at something, and up and down from the shoulder.
   reach: number
   up: number
@@ -274,6 +302,9 @@ const BIG: Kit = {
     push: both(22, 12, 20, 10),
     lap: both(15, 15, 6, 15),
     sip: both(10, 12, 6, 15),
+    wave: both(22, -2, -1, 13),
+    wag: both(19, -4, -1, 13),
+    hug: both(23, 8, 1, 12),
   },
   thick: 2,
   sprout: { art: ['.ss......ss.', 'ssss....ssss', '.ssss..ssss.', '...ssggss...', '.....gg.....', '.....gg.....'], x: 4 },
@@ -294,6 +325,8 @@ const BIG: Kit = {
   },
   pile: ['...g.g...', '.ggggggg.', 'ggggggggg'],
   note: ['.tt', '.t.', 'tt.', 'tt.'],
+  heart: ['.tt.tt.', 'ttttttt', 'ttttttt', '.ttttt.', '..ttt..', '...t...'],
+  pod: 4,
   reach: 21,
   up: 18,
   down: 7,
@@ -330,6 +363,9 @@ const SMALL: Kit = {
     push: both(11, 5, 10, 4),
     lap: both(7, 6, 3, 6),
     sip: both(5, 4, 3, 6),
+    wave: both(11, -2, -1, 5),
+    wag: both(10, -3, -1, 5),
+    hug: both(12, 3, 0, 5),
   },
   thick: 1,
   sprout: { art: ['s...s', 'ss.ss', '..g..'], x: 2 },
@@ -350,6 +386,8 @@ const SMALL: Kit = {
   },
   pile: ['.g.g.', 'ggggg'],
   note: ['.t', '.t', 'tt'],
+  heart: ['t.t', 'ttt', '.t.'],
+  pod: 2,
   reach: 10,
   up: 6,
   down: 3,
@@ -759,7 +797,7 @@ function spriteOf(kit: Kit, me: Gardener, hand: P) {
 // Where the gardener stands: its body's top row in the scene, and how its own dots map to the scene's and back.
 function placeOf(L: Layout, me: Gardener) {
   const kit = L.kit
-  const top = L.ground - kit.legs[me.legs].length - kit.body.length
+  const top = L.ground - kit.legs[me.legs].length - kit.body.length - (me.hop ?? 0)
   const left = me.x < 0 ? home(L) : me.x
   const sx = (lx: number) => (me.facing === 1 ? left + lx : left + kit.w - 1 - lx)
   const lx = (x: number) => (me.facing === 1 ? x - left : left + kit.w - 1 - x)
@@ -841,25 +879,12 @@ export function drawGarden(garden: Garden, size: Size, caption = ''): Art {
   const grid: Grid = { w, h, z: stillOf(L, garden.fern).slice() }
   const me = garden.me
   const place = placeOf(L, me)
-  const sprite = spriteOf(kit, me, handOf(L, me))
-  // What stands in front of the plant clears it, one dot around, so the gardener keeps its outline.
-  for (const p of sprite.ring) {
-    const [x, y] = [place.sx(p.x), place.top + p.y]
-    if (x < 0 || y < 0 || x >= w || y >= h) continue
-    const z = grid.z[y * w + x]!
-    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
-  }
-  for (const m of sprite.marks) {
-    const [x, y] = [place.sx(m.x), place.top + m.y]
-    if (x < 0 || y < 0 || x >= w || y >= h) continue
-    const z = grid.z[y * w + x]!
-    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
-    put(grid, x, y, m.z)
-  }
-  for (const hole of sprite.holes) {
-    const [x, y] = [place.sx(hole.x), place.top + hole.y]
-    if (x >= 0 && y >= 0 && x < w && y < h) grid.z[y * w + x] = 0
-  }
+  stampActor(grid, L, me, Z.body)
+  if (garden.buddy !== undefined) stampActor(grid, L, garden.buddy, Z.buddy)
+  const pod = podAt(L, garden)
+  if (pod !== undefined && garden.pod !== undefined) for (const p of podDots(kit, garden.pod)) put(grid, pod.x + p.x, pod.y + p.y, Z.pod)
+  for (const p of garden.sparks) for (const s of kit === BIG ? SPARK : pts(0, 0)) put(grid, p.x + s.x, p.y + s.y, Z.note)
+  if (garden.heart !== undefined) stamp(grid, kit.heart, garden.heart.x, garden.heart.y, { t: Z.note })
   if (garden.piece !== undefined) {
     const piece = garden.piece
     const lines = turned(pieceLines(L, garden.fern.grown, garden.fern.fiddle, piece.frond, piece.from), piece.turn)
@@ -907,6 +932,91 @@ export function drawGarden(garden: Garden, size: Size, caption = ''): Art {
   lastDrawn = { garden, key, art }
   return art
 }
+
+// A gardener drawn into the scene, its body in `body`'s color. What stands in front of the plant clears it, one
+// dot around, so it keeps its outline.
+function stampActor(grid: Grid, L: Layout, who: Gardener, body: number) {
+  const { w, h } = grid
+  const place = placeOf(L, who)
+  const sprite = spriteOf(L.kit, who, handOf(L, who))
+  for (const p of sprite.ring) {
+    const [x, y] = [place.sx(p.x), place.top + p.y]
+    if (x < 0 || y < 0 || x >= w || y >= h) continue
+    const z = grid.z[y * w + x]!
+    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
+  }
+  for (const m of sprite.marks) {
+    const [x, y] = [place.sx(m.x), place.top + m.y]
+    if (x < 0 || y < 0 || x >= w || y >= h) continue
+    const z = grid.z[y * w + x]!
+    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
+    put(grid, x, y, m.z === Z.body ? body : m.z)
+  }
+  for (const hole of sprite.holes) {
+    const [x, y] = [place.sx(hole.x), place.top + hole.y]
+    if (x >= 0 && y >= 0 && x < w && y < h) grid.z[y * w + x] = 0
+  }
+}
+
+const SPARK = pts(0, 0, -1, 0, 1, 0, 0, -1, 0, 1)
+
+function podRadius(kit: Kit, stage: number) {
+  return Math.max(1, Math.round((kit.pod * Math.min(stage, RIPE)) / RIPE))
+}
+
+// The pod's dots around its middle: round, wider and flatter while it lands, and in two halves as it cracks.
+function podDots(kit: Kit, pod: Pod): P[] {
+  const r = podRadius(kit, pod.stage)
+  const [rx, ry] = pod.isSquashed === true ? [r + 1, Math.max(1, r - 1)] : [r, r]
+  const open = pod.open ?? 0
+  const out: P[] = []
+  for (let dy = -ry; dy <= ry; dy++) {
+    for (let dx = -rx; dx <= rx; dx++) {
+      if ((dx * dx) / (rx * rx + rx * 0.6) + (dy * dy) / (ry * ry + ry * 0.6) > 1) continue
+      if (open > 0 && dx === 0) continue
+      out.push({ x: dx + Math.sign(dx) * open, y: dy })
+    }
+  }
+  return out
+}
+
+// Where the pod's middle is: hanging just under its frond's rachis, swung by its wobble, or wherever it fell.
+function podAt(L: Layout, g: Garden): P | undefined {
+  const pod = g.pod
+  if (pod === undefined) return undefined
+  if (pod.fall !== undefined) return pod.fall
+  const p = fernShape(L, g.fern.perk, g.fern.sway, g.fern.grown, g.fern.fiddle).fronds[pod.frond]?.rachis[pod.at]
+  return p === undefined ? undefined : { x: Math.round(p.x) + pod.wobble, y: Math.round(p.y) + 1 + podRadius(L.kit, pod.stage) }
+}
+
+// A pod just set: on a whole front frond, over the gardener's head so it is never hidden behind it, where it hangs
+// most in the clear so it reads against the fern, over ground with room for a gardener to stand.
+function podOf(L: Layout, fern: Fern): Pod | undefined {
+  const shape = fernShape(L, 0, 0, fern.grown, fern.fiddle)
+  const still = stillOf(L, fern)
+  const { min, max } = bounds(L)
+  const r = L.kit.pod
+  const head = L.ground - L.kit.legs.stand.length - L.kit.body.length - L.kit.sprout.art.length
+  let best: { pod: Pod; cost: number } | undefined
+  POD_FRONDS.forEach((frond, rank) => {
+    if (fern.cut.some(([one]) => one === frond) || fern.dry?.[0] === frond) return
+    const rachis = shape.fronds[frond]?.rachis
+    if (rachis === undefined) return
+    for (const share of [0.4, 0.5, 0.6, 0.7, 0.8]) {
+      const at = Math.round((rachis.length - 1) * share)
+      const p = { x: Math.round(rachis[at]!.x), y: Math.round(rachis[at]!.y) + 1 + r }
+      if (p.x - L.kit.w / 2 < min || p.x - L.kit.w / 2 > max || p.y + r + 2 >= L.ground) continue
+      const isHome = Math.abs(p.x - home(L) - L.kit.w / 2) <= L.kit.w / 2 + r
+      let cost = rank + (p.y + r >= head ? (isHome ? 200 : 100) : 0)
+      for (let dy = -r; dy <= r + 1; dy++) for (let dx = -r - 1; dx <= r + 1; dx++) if ((still[(p.y + dy) * L.w + p.x + dx] ?? 0) >= Z.back) cost += 1
+      if (best === undefined || cost < best.cost) best = { pod: { frond, at, stage: 1, wobble: 0 }, cost }
+    }
+  })
+  return best?.pod
+}
+
+// The front fronds a pod may set on, the gardener's side first.
+const POD_FRONDS = [6, 4, 7, 5, 8]
 
 // A prop on the ground, its art drawn the way it faces, as a held tool is.
 function propAt(grid: Grid, art: readonly string[], prop: Prop) {
@@ -960,25 +1070,40 @@ function between(range: readonly number[], random: () => number) {
 
 const GAIT: readonly Legs[] = ['stride', 'pass', 'stride', 'reach']
 const SWING: readonly Arms[] = ['swing', 'rest', 'swang', 'rest']
-const STILL_EFFECTS = { drops: [], rain: [], splashes: [], flies: [], specks: [], steam: [], notes: [], shoot: [], piece: undefined, leaf: undefined, zz: undefined }
+const STILL_EFFECTS = { drops: [], rain: [], splashes: [], flies: [], specks: [], steam: [], notes: [], shoot: [], sparks: [], piece: undefined, leaf: undefined, zz: undefined, heart: undefined }
 
 // A behavior being filmed: each change becomes the next shot, shown for `ms`.
 class Reel {
   shots: Shot[] = []
+  // How long the garden has been on screen once the last shot has shown, in ms.
+  clock: number
   constructor(
     public g: Garden,
     readonly L: Layout,
     readonly random: () => number,
-  ) {}
+  ) {
+    this.clock = g.age
+  }
 
   set(change: Partial<Garden>, ms = FRAME_MS) {
-    this.g = { ...this.g, ...change }
-    this.shots.push({ garden: this.g, ms: Math.max(FRAME_MS, Math.round(ms)) })
+    const shown = Math.max(FRAME_MS, Math.round(ms))
+    this.clock += shown
+    this.g = { ...this.g, ...change, age: this.clock }
+    this.shots.push({ garden: this.g, ms: shown })
     return this
   }
 
   me(change: Partial<Gardener>, ms = FRAME_MS) {
     return this.set({ me: { ...this.g.me, ...change } }, ms)
+  }
+
+  // The buddy, and the two of them at once.
+  pal(change: Partial<Gardener>, ms = FRAME_MS) {
+    return this.g.buddy === undefined ? this : this.set({ buddy: { ...this.g.buddy, ...change } }, ms)
+  }
+
+  both(me: Partial<Gardener>, pal: Partial<Gardener>, ms = FRAME_MS) {
+    return this.set({ me: { ...this.g.me, ...me }, ...(this.g.buddy === undefined ? {} : { buddy: { ...this.g.buddy, ...pal } }) }, ms)
   }
 
   fern(change: Partial<Fern>, ms = FRAME_MS, me: Partial<Gardener> = {}) {
@@ -1024,7 +1149,7 @@ function cutsOf(L: Layout, g: Garden): Cut[] {
   const { min, max } = bounds(L)
   const out: Cut[] = []
   shape.fronds.forEach((frond, index) => {
-    if (g.fern.cut.some(([one]) => one === index)) return
+    if (g.fern.cut.some(([one]) => one === index) || g.pod?.frond === index) return
     const n = frond.rachis.length - 1
     const dry = g.fern.dry?.[0] === index ? g.fern.dry[1] : undefined
     const spots = dry === undefined ? Array.from({ length: Math.round(n * 0.45) }, (_, k) => Math.round(n * 0.45) + k) : [dry]
@@ -1569,7 +1694,143 @@ function stargaze(r: Reel) {
   r.me({ legs: 'stand', gx: 0, gy: 0 })
 }
 
-const BEHAVE: Readonly<Record<Behavior, (r: Reel) => void>> = { stroll, look, trim, water, mist, unroll, sit, stretch, firefly, pat, rain, leaf, tea, sip, read, sweep, hum, stargaze }
+// The pod swings on its frond, slow at first when `ms` grows, then back to hanging still.
+function wobble(r: Reel, swings: number, ms = WOBBLE_MS) {
+  const pod = r.g.pod
+  if (pod === undefined) return
+  for (let k = 0; k < swings; k++) r.set({ pod: { ...pod, wobble: k % 2 === 0 ? 1 : -1 } }, ms)
+  r.set({ pod: { ...pod, wobble: 0 } }, ms)
+}
+
+// Notices the pod: walks to stand a little way off it, looks up at it a while and smiles, and now and then
+// holds a hand up toward it, and the pod gives a little wobble.
+function peek(r: Reel) {
+  const L = r.L
+  const kit = L.kit
+  const at = podAt(L, r.g)
+  if (at === undefined) return look(r)
+  const side = r.g.me.x + kit.w / 2 < at.x ? -1 : 1
+  const facing: 1 | -1 = side === -1 ? 1 : -1
+  const { min, max } = bounds(L)
+  r.walk(clamp(Math.round(at.x - kit.w / 2 + side * kit.w * 0.9), min, max)).face(facing)
+  r.me({ ...r.watch(at), gy: -1 }, between(LOOK_MS, r.random))
+  r.me({ face: 'blink' }, BLINK_MS).me({ face: 'happy', lean: 1 }, HAPPY_MS)
+  if (r.random() < 0.5) {
+    r.me({ arms: 'palm', face: 'open', lean: 0 }, 700)
+    wobble(r, 3, 180)
+    r.me({ face: 'happy' }, HAPPY_MS)
+  }
+  r.me({ arms: 'rest', face: 'open', gx: 0, gy: 0, lean: 0 })
+}
+
+// Where the two stand when the pod falls: the buddy where it lands, the gardener a step off to one side, its own
+// side if there is room, both on the ground in the scene.
+function meetOf(L: Layout, podX: number, meX: number) {
+  const { min, max } = bounds(L)
+  const w = L.kit.w
+  const gap = w + Math.round(w * 0.4)
+  const ideal = clamp(Math.round(podX - w / 2), min, max)
+  const first: 1 | -1 = meX + w / 2 < podX ? -1 : 1
+  const spots = ([first, first === 1 ? -1 : 1] as const).map(side => {
+    const me = clamp(ideal + side * gap, min, max)
+    const pal = clamp(me - side * gap, min, max)
+    return { side, me, pal, cost: Math.abs(pal - ideal) + (Math.abs(me - pal) < w + 2 ? 1000 : 0) }
+  })
+  return spots[1]!.cost < spots[0]!.cost ? spots[1]! : spots[0]!
+}
+
+// The ripe pod lets go. The gardener steps aside and looks up, the pod wobbles, drops with a little bounce and
+// cracks open, and out pops a buddy just like the gardener but orange. It blinks and looks around, the gardener
+// jumps for joy and waves, walks over and they hug, a heart rising over them. Then the buddy waves bye-bye and
+// wanders off the edge of the pane, the gardener waving after it.
+function buddy(r: Reel) {
+  const L = r.L
+  const kit = L.kit
+  const pod = r.g.pod
+  const from = podAt(L, r.g)
+  if (pod === undefined || from === undefined) return look(r)
+  const meet = meetOf(L, from.x, r.g.me.x)
+  const toward: 1 | -1 = meet.side === 1 ? -1 : 1
+  r.walk(meet.me).face(toward)
+  r.me({ ...r.watch(from) }, between(LOOK_MS, r.random))
+  // Ripe, it swings harder and harder on its frond, then lets go.
+  for (const ms of [320, 320, 220, 220, WOBBLE_MS, WOBBLE_MS, WOBBLE_MS]) r.set({ pod: { ...pod, wobble: r.g.pod!.wobble === 1 ? -1 : 1 } }, ms)
+  const radius = podRadius(kit, pod.stage)
+  const ground = (x: number) => surfaceAt(L, x) - 1 - radius
+  const start = { x: from.x - pod.wobble, y: from.y }
+  const steps = clamp(Math.round(Math.sqrt(Math.max(1, ground(start.x) - start.y)) * 1.4), 4, 10)
+  for (let k = 1; k <= steps; k++) {
+    const fall = { x: start.x, y: Math.round(start.y + (ground(start.x) - start.y) * (k / steps) ** 2) }
+    r.set({ pod: { ...pod, wobble: 0, fall }, me: { ...r.g.me, ...r.watch(fall) } })
+  }
+  // It lands with a squash and bounces over to where it opens, a hop or two.
+  const middle = meet.pal + kit.w / 2
+  r.set({ pod: { ...r.g.pod!, isSquashed: true } }, 160)
+  const hops = Math.max(1, Math.ceil(Math.abs(middle - start.x) / (kit.w * 0.5)))
+  let x = start.x
+  for (let h = 0; h < hops; h++) {
+    const to = start.x + ((middle - start.x) * (h + 1)) / hops
+    const high = h === 0 ? kit.pod + 2 : Math.ceil(kit.pod / 2) + 1
+    for (let k = 1; k <= 4; k++) {
+      const px = Math.round(x + ((to - x) * k) / 4)
+      const fall = { x: px, y: Math.round(ground(px) - high * Math.sin((Math.PI * k) / 4)) }
+      r.set({ pod: { ...pod, wobble: 0, fall }, me: { ...r.g.me, ...r.watch(fall) } })
+    }
+    r.set({ pod: { ...r.g.pod!, isSquashed: true } }, 140)
+    x = to
+  }
+  r.set({ pod: { ...r.g.pod!, isSquashed: false } }, 500)
+  const fall = r.g.pod!.fall!
+  r.set({ pod: { ...r.g.pod!, fall: { x: fall.x + 1, y: fall.y } } }, 160).set({ pod: { ...r.g.pod!, fall } }, 300)
+  // It cracks open in a burst of sparkles and the buddy pops out, eyes shut, then blinks and looks around.
+  const burst = (d: number) => [0, 1, 2, 3, 4].map(i => ({ x: Math.round(fall.x + Math.cos(rad(-160 + i * 35)) * (radius + d)), y: Math.round(fall.y + Math.sin(rad(-160 + i * 35)) * (radius + d)) }))
+  r.set({ pod: { ...r.g.pod!, open: 1 }, sparks: burst(2) }, 200)
+  r.set({ pod: { ...r.g.pod!, open: 2 }, sparks: burst(4) }, 200)
+  const pal: Gardener = { ...ME, x: meet.pal, facing: toward === 1 ? -1 : 1, face: 'asleep', hop: kit === BIG ? 3 : 1 }
+  r.set({ pod: undefined, isBudded: true, buddy: pal, sparks: burst(kit.w * 0.6), me: { ...r.g.me, face: 'open', gx: 0, gy: 0 } }, 220)
+  r.set({ sparks: [], buddy: { ...pal, hop: 0 } }, 600)
+  r.pal({ face: 'blink' }, BLINK_MS).pal({ face: 'open' }, 600)
+  r.pal({ gx: -1 }, 800).pal({ gx: 0, gy: -1 }, 800).pal({ gx: 1, gy: 0 }, 500)
+  r.pal({ face: 'blink' }, BLINK_MS).pal({ face: 'happy', gx: 0 }, 600)
+  // The gardener jumps for joy, then the two wave hello.
+  for (const hop of [2, 4, 5, 4, 2, 0]) r.me({ hop, legs: hop > 0 ? 'pass' : 'stand', arms: hop > 0 ? 'up' : 'rest', face: 'happy' })
+  for (let k = 0; k < 6; k++) r.both({ arms: k % 2 === 0 ? 'wave' : 'wag' }, { arms: k % 2 === 0 ? 'wag' : 'wave' }, CHEER_MS)
+  r.both({ arms: 'rest', face: 'open' }, { arms: 'rest', face: 'open' }, 400)
+  // It walks over and they hug, a heart rising over the two of them.
+  const overlap = kit === BIG ? 2 : 1
+  r.walk(meet.pal + meet.side * (kit.w - overlap)).face(toward)
+  r.both({ arms: 'hug', face: 'happy', lean: 1 }, { arms: 'hug', face: 'happy', lean: 1 }, 300)
+  const top = placeOf(L, r.g.me).top - kit.sprout.art.length - kit.heart.length - 1
+  const contact = Math.round((r.g.me.x + meet.pal + kit.w) / 2) - Math.floor(widthOf(kit.heart) / 2)
+  const rise = kit === BIG ? 9 : 5
+  for (let k = 0; k < rise; k++) {
+    const sparks = k % 3 === 2 ? [] : [{ x: contact - 4 - (k % 2) * 2, y: top + 4 - k }, { x: contact + widthOf(kit.heart) + 3 + (k % 2) * 2, y: top + 2 - k }]
+    r.set({ heart: { x: contact, y: Math.max(0, top - k) }, sparks }, CHEER_MS)
+  }
+  r.set({ heart: undefined, sparks: [] }, 300)
+  r.both({ arms: 'rest', face: 'open', lean: 0 }, { arms: 'rest', face: 'open', lean: 0 }, 400)
+  // It steps back and they wave bye-bye.
+  r.walk(meet.me).face(toward)
+  for (let k = 0; k < 8; k++) r.both({ arms: k % 2 === 0 ? 'wave' : 'wag', face: 'happy' }, { arms: k % 2 === 0 ? 'wag' : 'wave', face: 'happy' }, CHEER_MS)
+  r.both({ arms: 'rest' }, { arms: 'rest', face: 'open' }, 300)
+  // The buddy wanders off the far edge, glancing back once to wave, the gardener watching and waving after it.
+  const away: 1 | -1 = meet.side === 1 ? -1 : 1
+  const exit = away === 1 ? L.w + 2 : -kit.w - 2
+  const glance = Math.round(kit.w * 1.2)
+  for (let i = 0; r.g.buddy !== undefined && r.g.buddy.x !== exit; i++) {
+    const b = r.g.buddy
+    const eye = eyeOf(L, b)
+    const me: Partial<Gardener> = { ...r.watch(eye), face: 'happy', arms: i < 24 ? (i % 4 < 2 ? 'wave' : 'wag') : 'rest' }
+    if (i === glance) {
+      for (let k = 0; k < 4; k++) r.set({ buddy: { ...b, facing: away === 1 ? -1 : 1, legs: 'stand', arms: k % 2 === 0 ? 'wave' : 'wag', face: 'happy', lean: 0 }, me: { ...r.g.me, ...me, arms: k % 2 === 0 ? 'wag' : 'wave' } }, CHEER_MS)
+    }
+    r.set({ buddy: { ...b, x: b.x + away, facing: away, legs: GAIT[i % 4]!, arms: SWING[i % 4]!, lean: i % 2 === 0 ? -1 : 0, face: 'open', gx: 0, gy: 0 }, me: { ...r.g.me, ...me } })
+  }
+  r.set({ buddy: undefined, me: { ...r.g.me, face: 'happy', arms: 'rest', gx: 0, gy: 0 } }, HAPPY_MS)
+  r.me({ face: 'open' })
+}
+
+const BEHAVE: Readonly<Record<Behavior, (r: Reel) => void>> = { stroll, look, trim, water, mist, unroll, sit, stretch, firefly, pat, rain, leaf, tea, sip, read, sweep, hum, stargaze, peek, buddy }
 
 // A quiet stand with one blink in it, and now and then a bob of the head sprout.
 function rest(r: Reel) {
@@ -1578,6 +1839,8 @@ function rest(r: Reel) {
   r.set({ ...STILL_EFFECTS, me: { ...r.g.me, legs: 'stand', arms: 'rest', face: 'open', gx: 0, gy: 0, lean: 0, tool: undefined, hand: undefined } }, first)
   r.me({ face: 'blink' }, BLINK_MS)
   if (r.random() < 0.4) r.me({ face: 'open', lean: 1 }, 250).me({ lean: 0 }, 250)
+  // Now and then a hanging pod gives a little wobble on its frond.
+  if (r.g.pod !== undefined && r.random() < 0.3) wobble(r, 2)
   r.me({ face: 'open' }, Math.max(FRAME_MS, total - first))
 }
 
@@ -1600,7 +1863,11 @@ function settle(garden: Garden, L: Layout, random: () => number): Garden {
     })
     props = { ...props, litter: [...(props.litter ?? []), ...fall] }
   }
-  const g: Garden = { ...garden, ...STILL_EFFECTS, ...props, me: { ...ME, x, facing: garden.me.facing }, fern }
+  // A while after the garden first shows a pod may set on a frond, once, and now and then it swells a stage.
+  let pod = garden.pod
+  if (pod === undefined && garden.isBudded !== true && garden.age >= POD_MS && random() < POD_CHANCE) pod = podOf(L, fern)
+  else if (pod !== undefined && pod.stage < RIPE && random() < POD_GROWTH) pod = { ...pod, stage: pod.stage + 1, wobble: 0 }
+  const g: Garden = { ...garden, ...STILL_EFFECTS, ...props, pod, buddy: undefined, me: { ...ME, x, facing: garden.me.facing }, fern }
   if (fern.dry !== undefined || random() >= DRY_CHANCE) return g
   const dry = pick(cutsOf(L, g), random)
   return dry === undefined ? g : { ...g, fern: { ...fern, dry: [dry.frond, dry.at] } }
@@ -1615,22 +1882,30 @@ function canDo(name: Behavior, L: Layout, g: Garden) {
   if (name === 'sip') return g.cup?.isFull === true
   if (name === 'sweep') return g.litter.length >= 2 && g.pile === undefined
   if (name === 'stargaze') return moonOf(L) !== undefined
+  if (name === 'peek' || name === 'buddy') return g.pod !== undefined
   return true
 }
 
-// The next behavior and the rest after it, as frames to show in turn. Every list ends standing still. A test can
-// name the behavior to play.
+// The next behavior and the rest after it, as frames to show in turn. Every list ends standing still. A ripe pod
+// always falls next. A test can name the behavior to play.
 export function act(garden: Garden, size: Size, random: () => number, only?: Behavior): Shot[] {
   const L = layoutOf(size)
   const g = settle(garden, L, random)
   const names = BEHAVIORS.filter(name => name !== garden.last && canDo(name, L, g))
   const weight = (name: Behavior) => WEIGHTS[name] * (name === 'trim' && g.fern.dry !== undefined ? 2 : 1)
   let left = random() * names.reduce((sum, name) => sum + weight(name), 0)
-  const name = only ?? names.find(one => (left -= weight(one)) < 0) ?? 'stroll'
+  const isRipe = g.pod !== undefined && g.pod.stage >= RIPE
+  const name = only ?? (isRipe ? 'buddy' : names.find(one => (left -= weight(one)) < 0)) ?? 'stroll'
   const r = new Reel({ ...g, last: name }, L, random)
   BEHAVE[name](r)
   rest(r)
   return r.shots
+}
+
+// For tests and the demo: the garden with a pod just set on the fern at `stage`, if a frond has room for one.
+export function withPod(garden: Garden, size: Size, stage = 1): Garden {
+  const pod = podOf(layoutOf(size), garden.fern)
+  return pod === undefined ? garden : { ...garden, pod: { ...pod, stage } }
 }
 
 // For tests: the spots the shears can reach now.

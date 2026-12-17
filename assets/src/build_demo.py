@@ -114,11 +114,12 @@ def spinner():
     return comp, drawn, (w, h, chrome + prompt, border)
 
 
-# The empty pane: the garden fills it, and the gardener makes tea, trims a frond, waters the regrowth, sips the
-# tea, unrolls the young fiddlehead and naps. Played from the mod's own garden module, with each rest cut to
-# REST_CAP seconds so the loop stays short.
+# The empty pane: the garden fills it, a pod already swelling on a frond. The gardener makes tea and looks up at
+# the pod, then the pod falls and pops open into the orange buddy, they hug and it waves bye-bye and walks off.
+# Played from the mod's own garden module, with each rest cut to REST_CAP seconds so the loop stays short.
 REST_CAP = 1.5
-GARDEN_PLAN = ("tea", "trim", "water", "sip", "unroll", "sit")
+GARDEN_PLAN = ("tea", "peek", "buddy")
+POD_STAGE = 4
 
 
 def empty():
@@ -127,7 +128,7 @@ def empty():
     w, h, x0, y0, chrome, border, title = window(grid, cells, height, "agents pane")
     comp = Composer(grid)
     caption = word("idle", "napping in the shade")
-    frames = garden(cells, height, 3, 0, caption, GARDEN_PLAN)
+    frames = garden(cells, height, 3, 0, caption, GARDEN_PLAN, POD_STAGE)
     starts, total = [], 0.0
     for ms, _ in frames:
         starts.append(total)
@@ -138,7 +139,7 @@ def empty():
         return title + rows_to_items(grid, x0, y0, pane_lines([], cells, 0, height, caption, [art]))
 
     body = comp.animate(scene, round(total, 1))
-    write("demo-empty.svg", w, h, "The empty fern Agents pane: a braille garden fills it, and a round green gardener with a sprout on its head makes tea, trims its big fern, waters it, sips the tea, unrolls a fiddlehead and naps under the moon", comp, chrome, body, border)
+    write("demo-empty.svg", w, h, "The empty fern Agents pane: a braille garden fills it, and a round green gardener with a sprout on its head makes tea, looks up at an orange pod growing on its big fern, then the pod falls and pops open into an orange buddy just like it, they hug, and the buddy waves bye-bye and walks off", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 

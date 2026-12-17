@@ -9,7 +9,7 @@ TOKENS = {name: hex_.upper() for name, hex_ in re.findall(r"export const (\w+): 
 TINTS = {name: hex_.upper() for name, hex_ in re.findall(r"(\w+): '(#[0-9a-fA-F]{6})'", re.search(r"export const TINTS = \{(.*?)\}", _src, re.S).group(1))}
 FROND, SPROUT, MOSS, CROZIER = TOKENS["FROND"], TOKENS["SPROUT"], TOKENS["MOSS"], TOKENS["CROZIER"]
 BG, TEXT, SEC, DIM, LINE = TOKENS["BACKGROUND"], TOKENS["TEXT"], TOKENS["SECONDARY"], TOKENS["DIM"], TOKENS["LINE"]
-EMBER, CLEARING = TOKENS["EMBER"], TOKENS["CLEARING"]
+EMBER, CLEARING, BUDDY = TOKENS["EMBER"], TOKENS["CLEARING"], TOKENS["BUDDY"]
 # The small gardener the mod draws at a frond's growing tip and in front of its names, two braille cells.
 GARDENER = re.search(r"export const TIP = '([^']*)'", _src).group(1)
 

@@ -4,11 +4,11 @@ The words are read straight from the mod's source and the empty pane's garden is
 module (through bun), so a new word or a redrawn gardener shows up in the demos on the next build.
 """
 import json, os, re, subprocess
-from brand import FROND, SPROUT, MOSS, CROZIER, TEXT, SEC, DIM, LINE, EMBER, GARDENER
+from brand import FROND, SPROUT, MOSS, CROZIER, BUDDY, TEXT, SEC, DIM, LINE, EMBER, GARDENER
 from term import EMOJI, width
 
 HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "fern", "hooks")
-TONES = {"frond": FROND, "sprout": SPROUT, "moss": MOSS, "crozier": CROZIER, "text": TEXT, "secondary": SEC, "dim": DIM, "ember": EMBER, "line": LINE, None: None}
+TONES = {"frond": FROND, "sprout": SPROUT, "moss": MOSS, "crozier": CROZIER, "buddy": BUDDY, "text": TEXT, "secondary": SEC, "dim": DIM, "ember": EMBER, "line": LINE, None: None}
 
 
 def _source(name):
@@ -27,11 +27,12 @@ def words():
     return sets
 
 
-def garden(columns, rows, seed, count, caption="", plan=()):
+def garden(columns, rows, seed, count, caption="", plan=(), pod=0):
     """The empty pane's garden for a pane body: [(ms, rows of (text, tone) runs)], the still frame first. With a
-    `plan` of behavior names it plays those in order, else `count` picked at random."""
+    `plan` of behavior names it plays those in order, else `count` picked at random. A `pod` stage starts it with
+    a pod already on the fern."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "garden_frames.ts")
-    out = subprocess.run(["bun", script, str(columns), str(rows), str(seed), str(count), caption, ",".join(plan)], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["bun", script, str(columns), str(rows), str(seed), str(count), caption, ",".join(plan), str(pod)], check=True, capture_output=True, text=True).stdout
     return [(f["ms"], [[(t, TONES[tone]) for t, tone in row] for row in f["rows"]]) for f in json.loads(out)["frames"]]
 
 

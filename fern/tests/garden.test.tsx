@@ -1,10 +1,10 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { BEHAVIORS, FRAME_MS, GARDEN, SCENE, act, drawGarden, sceneSize, seeded, trimmable } from '../hooks/garden'
+import { BEHAVIORS, FRAME_MS, GARDEN, POD_MS, RIPE, SCENE, act, drawGarden, sceneSize, seeded, trimmable, withPod } from '../hooks/garden'
 import type { Art, Behavior, Garden, Shot, Size } from '../hooks/garden'
 import { emptyRows, sceneFor } from '../hooks/register'
-import { CROZIER, CURL, DIM, FROND, MOSS, SECONDARY, SPINNER, SPROUT, TIP, UNROLL, cellsOf, fit, tipAt } from '../hooks/tokens'
+import { BUDDY, CROZIER, CURL, DIM, FROND, MOSS, SECONDARY, SPINNER, SPROUT, TIP, UNROLL, cellsOf, fit, tipAt } from '../hooks/tokens'
 
 // The test runtime has a console, which the mod's es2023 lib does not declare.
 declare const console: { log: (text: string) => void }
@@ -145,7 +145,7 @@ test('watering: the can tips, drops arc down and splash, and the fern answers by
 
 test('unrolling: it reaches the young fiddlehead and rolls its curl open a notch over several frames, as the tip gardener does', () => {
   const size = SIZES[0]!
-  const shots = during(afternoon(size, 3, 60), 'unroll')
+  const shots = during(play(size, 3, ['unroll']).shots, 'unroll')
   expect(shots.length).toBeGreaterThan(0)
   const pushing = shots.filter(one => one.garden.me.arms === 'push' || one.garden.me.arms === 'hold')
   expect(pushing.length).toBeGreaterThan(3)
@@ -379,6 +379,167 @@ test('the scene grows with the pane: every row and column of the body at any siz
   expect(dots({ cells: 50, rows: 34 })).toBeGreaterThan(dots({ cells: 24, rows: 12 }))
 })
 
+// The gardener's width in dots at a scene size: the big one from `bigCells` by `bigRows`, else the small one.
+function widthAt(size: Size) {
+  return size.cells >= SCENE.bigCells && size.rows >= SCENE.bigRows ? 20 : 10
+}
+
+// Each cell of a frame as its glyph and token, in reading order.
+function cells(art: Art) {
+  return art.flatMap(row => row.flatMap(([run, tone]) => Array.from(run).map(char => [char, tone] as const)))
+}
+
+// The pod falling and the buddy's visit, from a ripe pod at the start.
+function visit(size: Size, seed = 3) {
+  return play(size, seed, ['buddy'], withPod(GARDEN, size, RIPE))
+}
+
+test('a pod sets on the fern only after minutes on screen, once a session, and swells over several behaviors before it falls', () => {
+  for (const size of SIZES.slice(0, 5)) {
+    for (const seed of [1, 4]) {
+      const shots = afternoon(size, seed, 150)
+      const first = shots.findIndex(one => one.garden.pod !== undefined)
+      expect(first).toBeGreaterThan(0)
+      expect(shots[first]!.garden.age).toBeGreaterThanOrEqual(POD_MS)
+      expect(shots.slice(0, first).every(one => one.garden.pod === undefined && one.garden.buddy === undefined)).toBe(true)
+      // The age only grows, by each frame's time on screen.
+      for (let i = 1; i < shots.length; i++) expect(shots[i]!.garden.age).toBe(shots[i - 1]!.garden.age + shots[i]!.ms)
+      // It hangs on through several behaviors, swelling stage by stage until it is ripe.
+      const hanging = shots.filter(one => one.garden.pod !== undefined && one.garden.pod.fall === undefined)
+      const stages = hanging.map(one => one.garden.pod!.stage)
+      for (let i = 1; i < stages.length; i++) expect(stages[i]!).toBeGreaterThanOrEqual(stages[i - 1]!)
+      expect(new Set(stages).size).toBe(RIPE)
+      expect(new Set(hanging.map(one => one.garden.last)).size).toBeGreaterThanOrEqual(3)
+      // It falls once, the buddy comes and goes, and no pod sets again for the rest of the session.
+      const visits = shots.filter((one, i) => one.garden.last === 'buddy' && shots[i - 1]?.garden.last !== 'buddy')
+      expect(visits.length).toBe(1)
+      const after = shots.findIndex(one => one.garden.isBudded === true)
+      expect(shots.slice(after).every(one => one.garden.pod === undefined && one.garden.isBudded === true)).toBe(true)
+      expect(shots.at(-1)!.garden.buddy).toBeUndefined()
+    }
+  }
+  // Under the time it never sets, however many behaviors play.
+  const random = seeded(2)
+  let garden: Garden = GARDEN
+  for (let i = 0; i < 400 && garden.age < POD_MS - 30 * SECOND; i++) {
+    const next = act(garden, SIZES[0]!, random)
+    expect(next.every(one => one.garden.pod === undefined)).toBe(true)
+    garden = next.at(-1)!.garden
+  }
+})
+
+test('the gardener notices the pod now and then: it walks under it and looks up at it, smiling', () => {
+  for (const size of [SIZES[0]!, SIZES[4]!, SIZES[5]!]) {
+    const { shots } = play(size, 7, ['peek'], withPod(GARDEN, size, 2))
+    const mine = during(shots, 'peek')
+    expect(mine.some(one => one.garden.me.gy === -1 && one.ms >= SECOND)).toBe(true)
+    expect(mine.some(one => one.garden.me.face === 'happy')).toBe(true)
+    expect(mine.every(one => (one.garden.pod?.stage ?? 0) >= 2)).toBe(true)
+  }
+  // Without a pod it is never picked.
+  expect(afternoon(SIZES[0]!, 5, 25).some(one => one.garden.last === 'peek')).toBe(false)
+})
+
+test('the ripe pod wobbles, drops with a squash and a bounce, and cracks open into an orange buddy that blinks and looks around', () => {
+  for (const size of SIZES) {
+    const { shots, garden } = visit(size)
+    const mine = during(shots, 'buddy')
+    const fell = mine.findIndex(one => one.garden.pod?.fall !== undefined)
+    const opened = mine.findIndex(one => (one.garden.pod?.open ?? 0) > 0)
+    const popped = mine.findIndex(one => one.garden.buddy !== undefined)
+    expect([fell > 0, opened > fell, popped > opened]).toEqual([true, true, true])
+    // It swings on its frond first, slowly, then quicker.
+    const swings = mine.slice(0, fell).filter(one => one.garden.pod!.wobble !== 0)
+    expect(swings.length).toBeGreaterThanOrEqual(5)
+    expect(swings[0]!.ms).toBeGreaterThan(swings.at(-1)!.ms)
+    // It drops, gathering speed, squashes as it lands and bounces up once before it settles.
+    const falls = mine.slice(fell, opened).map(one => one.garden.pod!)
+    const ys = falls.map(one => one.fall!.y)
+    const lowest = ys.indexOf(Math.max(...ys))
+    for (let i = 1; i <= lowest; i++) expect(ys[i]!).toBeGreaterThanOrEqual(ys[i - 1]!)
+    expect(ys[2]! - ys[1]!).toBeGreaterThanOrEqual(ys[1]! - ys[0]!)
+    expect(Math.min(...ys.slice(lowest))).toBeLessThan(ys[lowest]!)
+    expect(falls.some(one => one.isSquashed === true)).toBe(true)
+    // It cracks wider with sparkles, then the buddy is there and the pod is gone for good.
+    expect(mine.slice(opened, popped).map(one => one.garden.pod!.open)).toEqual([1, 2])
+    expect(mine.slice(opened, popped + 1).every(one => one.garden.sparks.length > 0)).toBe(true)
+    const pal = mine.slice(popped).filter(one => one.garden.buddy !== undefined).map(one => one.garden.buddy!)
+    expect(pal[0]!.face).toBe('asleep')
+    expect(pal.some(one => one.face === 'blink')).toBe(true)
+    expect(pal.some(one => one.gx === -1) && pal.some(one => one.gy === -1)).toBe(true)
+    expect(mine.slice(popped).every(one => one.garden.pod === undefined && one.garden.isBudded === true)).toBe(true)
+    // The gardener jumps for joy and waves.
+    expect(mine.some(one => (one.garden.me.hop ?? 0) >= 4 && one.garden.me.face === 'happy')).toBe(true)
+    expect(mine.some(one => one.garden.me.arms === 'wave') && mine.some(one => one.garden.me.arms === 'wag')).toBe(true)
+    expect([garden.pod, garden.buddy, garden.isBudded, garden.me.legs, garden.me.hop ?? 0]).toEqual([undefined, undefined, true, 'stand', 0])
+    if (size === SIZES[0]) {
+      show('pod', drawGarden(mine[fell - 1]!.garden, size))
+      show('fall', drawGarden(mine[fell + 2]!.garden, size))
+    }
+  }
+})
+
+test('they hug with a heart rising over them, then the buddy waves bye-bye and wanders off the edge of the pane', () => {
+  for (const size of SIZES) {
+    const w = widthAt(size)
+    const mine = during(visit(size).shots, 'buddy').filter(one => one.garden.buddy !== undefined)
+    const hug = mine.filter(one => one.garden.me.arms === 'hug' && one.garden.buddy!.arms === 'hug')
+    expect(hug.length).toBeGreaterThan(3)
+    expect(hug.every(one => one.garden.me.face === 'happy' && one.garden.buddy!.face === 'happy' && one.garden.me.facing !== one.garden.buddy!.facing)).toBe(true)
+    // Pressed together in the hug, never more than a sliver over at any time, and apart while they wave.
+    for (const one of hug) expect(w - Math.abs(one.garden.me.x - one.garden.buddy!.x)).toBeLessThanOrEqual(2)
+    for (const one of mine) expect(w - Math.abs(one.garden.me.x - one.garden.buddy!.x)).toBeLessThanOrEqual(2)
+    const waving = mine.filter(one => one.garden.buddy!.arms === 'wave' || one.garden.buddy!.arms === 'wag')
+    for (const one of waving) expect(Math.abs(one.garden.me.x - one.garden.buddy!.x)).toBeGreaterThanOrEqual(w)
+    const hearts = hug.filter(one => one.garden.heart !== undefined).map(one => one.garden.heart!.y)
+    expect(hearts.length).toBeGreaterThan(2)
+    expect(hearts.at(-1)!).toBeLessThan(hearts[0]!)
+    // After the hug they wave, the buddy turns away and walks off one edge, step by step, the gardener waving after it.
+    const last = mine.lastIndexOf(hug.at(-1)!)
+    const bye = mine.slice(last + 1)
+    expect(bye.filter(one => one.garden.buddy!.arms === 'wave' || one.garden.buddy!.arms === 'wag').length).toBeGreaterThan(4)
+    const walk = bye.filter(one => one.garden.buddy!.legs !== 'stand').map(one => one.garden.buddy!.x)
+    const way = Math.sign(walk.at(-1)! - walk[0]!)
+    for (let i = 1; i < walk.length; i++) expect((walk[i]! - walk[i - 1]!) * way).toBe(1)
+    expect(walk.at(-1)! <= -w || walk.at(-1)! >= size.cells * 2).toBe(true)
+    expect(bye.filter(one => one.garden.buddy!.legs !== 'stand' && one.garden.me.arms === 'wave').length).toBeGreaterThan(3)
+    if (size === SIZES[0]) show('hug', drawGarden(hug[hug.length - 2]!.garden, size))
+  }
+})
+
+test('the buddy is the gardener\'s own sprite, dot for dot, drawn in the buddy token, and every frame of the visit fits the scene', () => {
+  for (const size of SIZES) {
+    const w = widthAt(size)
+    const shots = during(visit(size).shots, 'buddy')
+    const leaving = shots.findIndex(one => one.garden.buddy !== undefined && one.garden.buddy.legs !== 'stand')
+    expect(leaving).toBeGreaterThan(0)
+    for (const shot of shots.filter((_, i) => i % 6 === 0)) {
+      const art = drawGarden(shot.garden, size, 'a pod in the fronds')
+      expect(art.length).toBe(size.rows)
+      const lines = text(art)
+      expect(lines.filter(line => cellsOf(line) !== size.cells || Array.from(line).length !== size.cells)).toEqual([])
+      expect(lines.flatMap(line => Array.from(line)).filter(char => !isBraille(char) && !/^[ a-z…-]$/.test(char))).toEqual([])
+      expect(art.flatMap(row => row.flatMap(([, tone]) => (tone === undefined || tone === BUDDY || PALETTE.has(tone) ? [] : [tone.hex])))).toEqual([])
+      // Both stand in the scene until the buddy walks off.
+      expect(shot.garden.me.x >= 0 && shot.garden.me.x <= size.cells * 2 - w).toBe(true)
+      const pal = shot.garden.buddy
+      if (pal !== undefined && shots.indexOf(shot) < leaving) expect(pal.x >= 0 && pal.x <= size.cells * 2 - w).toBe(true)
+    }
+    // Swapped in for the gardener in any pose, the buddy draws the very same glyphs, with frond turned to orange.
+    const inside = shots.filter(one => one.garden.buddy !== undefined && one.garden.buddy.x >= 0 && one.garden.buddy.x <= size.cells * 2 - w)
+    for (const shot of inside.filter((_, i) => i % 9 === 0)) {
+      const me = shot.garden.buddy!
+      const alone = drawGarden({ ...shot.garden, me, buddy: undefined, heart: undefined, sparks: [] }, size)
+      const orange = drawGarden({ ...shot.garden, me: { ...me, x: 100_000 }, buddy: me, heart: undefined, sparks: [] }, size)
+      expect(text(orange)).toEqual(text(alone))
+      const now = cells(orange)
+      const changed = cells(alone).flatMap(([, tone], i) => (tone === now[i]![1] ? [] : [[tone, now[i]![1]]]))
+      expect(changed.length).toBeGreaterThan(size === SIZES[0] ? 20 : 4)
+      expect(changed.every(([was, now]) => was === FROND && now === BUDDY)).toBe(true)
+    }
+  }
+})
+
 // The tip gardener's dots, without its bottom row (its feet), so a walking frame compares with the still one.
 function body(glyphs: string) {
   return Array.from(glyphs).map(char => ((char.codePointAt(0) ?? 0) - 0x2800) & ~0xc0)
@@ -460,6 +621,12 @@ function setup(on: On, world: { list: AgentInfo[]; isShown: boolean }, isStill =
 
 const PANE = { plugin: 'fern', surface: 'terminal', component: 'Pane', requestId: PANE_ID, viewport: { columns: 180, rows: 45, isFullscreen: true }, props: { title: 'Agents', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 36 }, view: {} } } as const
 
+function colorsOf(node: unknown): string[] {
+  if (node === null || typeof node !== 'object') return []
+  const el = node as { props?: { color?: unknown }; children?: unknown[] }
+  return [...(typeof el.props?.color === 'string' ? [el.props.color] : []), ...(el.children ?? []).flatMap(colorsOf)]
+}
+
 function flat(node: unknown): string {
   if (typeof node === 'string') return node
   if (node === null || typeof node !== 'object') return ''
@@ -497,17 +664,39 @@ test('a hidden pane puts the gardener to rest: no frames while nobody can see it
   await ui.unmount()
 })
 
-test('under reduced motion the garden holds one still, detailed frame that fills the pane', async ($, on) => {
+test('under reduced motion the garden holds one still, detailed frame that fills the pane, the gardener alone in it', async ($, on) => {
   const world = { list: [] as AgentInfo[], isShown: true }
   const { clock, frames } = setup(on, world, true)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(PANE)
   const first = flat(await ui.drawn())
-  await clock.advance(MINUTE)
+  await clock.advance(15 * MINUTE)
   expect(frames.length).toBe(0)
   expect(flat(await ui.drawn())).toBe(first)
+  expect(colorsOf(await ui.drawn())).not.toContain(BUDDY.hex)
   const size = sceneFor(PANE.props.bodyColumns, PANE.props.scroll.bodyRows)
   expect(size).toEqual({ cells: 50, rows: 34 })
   if (size !== undefined) for (const row of text(drawGarden(GARDEN, size)).slice(0, -1)) expect(first).toContain(row)
+  await ui.unmount()
+})
+
+test('left open for minutes, the pane plays the pod and the orange buddy, and an agent starting stops it mid-visit', { timeoutMs: 120_000 }, async ($, on) => {
+  const world = { list: [] as AgentInfo[], isShown: true }
+  const { clock, frames } = setup(on, world)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+  let seen = false
+  for (let k = 0; k < 40 && !seen; k++) {
+    await clock.advance(30 * SECOND)
+    seen = colorsOf(await ui.drawn()).includes(BUDDY.hex)
+  }
+  expect(seen).toBe(true)
+  world.list = [agent('a1')]
+  await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
+  await clock.settle()
+  const count = frames.length
+  await clock.advance(MINUTE)
+  expect(frames.length).toBe(count)
+  expect(colorsOf(await ui.drawn())).not.toContain(BUDDY.hex)
   await ui.unmount()
 })

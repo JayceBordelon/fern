@@ -20,6 +20,10 @@ export const SECONDARY: Tone = { hex: '#a4a7a4', ansi: 248 }
 export const DIM: Tone = { hex: '#6f7472', ansi: 243 }
 export const LINE: Tone = { hex: '#1f262d', ansi: 235 }
 
+// The buddy: a warm orange, the one color in the garden outside the green family. Only the pod that grows on the
+// empty pane's fern and the buddy that pops out of it are drawn in it.
+export const BUDDY: Tone = { hex: '#f2924c', ansi: 208 }
+
 // Failures only.
 export const EMBER: Tone = { hex: '#e06c75', ansi: 167 }
 
@@ -55,7 +59,7 @@ export function isBlue(hex: string) {
   return hue >= 180 && hue <= 260 && saturation >= 0.25 && value >= 0.25
 }
 
-export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, clearing: CLEARING, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER }
+export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, buddy: BUDDY, clearing: CLEARING, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER }
 
 // Tints the theme paints whole surfaces with: a token mixed toward the background, for diffs and message grounds.
 // Only the theme uses them. They are listed here, beside the tokens they come from, so one module holds every color.

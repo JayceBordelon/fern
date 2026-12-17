@@ -166,7 +166,7 @@ for (const theme of ['dark-daltonized', 'dark']) {
 }
 
 // The tokens that carry a hue. The rest are neutrals and grounds, which fall back to a grey.
-const HUED = ['frond', 'sprout', 'moss', 'crozier', 'ember']
+const HUED = ['frond', 'sprout', 'moss', 'crozier', 'buddy', 'ember']
 
 test('each token\'s 256 color keeps its hue: greens stay green within 20 degrees, neutrals fall to a grey', () => {
   for (const [name, tone] of Object.entries(TOKENS)) {
@@ -184,6 +184,29 @@ test('each token\'s 256 color keeps its hue: greens stay green within 20 degrees
     const { hue } = hsv(ansiHex(TOKENS[name].ansi))
     expect(hue >= 90 && hue <= 160 ? name : `${name} is not green`).toBe(name)
   }
+})
+
+// WCAG contrast between two `#rrggbb` colors.
+function contrast(a: string, b: string) {
+  const lum = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl
+  }
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+test('the buddy reads as a warm orange on the background, apart from the crozier\'s tan and the ember\'s red', () => {
+  const { buddy, crozier, ember, background } = TOKENS
+  for (const hex of [buddy.hex, ansiHex(buddy.ansi)]) {
+    const { hue, saturation, value } = hsv(hex)
+    expect(hue >= 18 && hue <= 34 && saturation >= 0.6 && value >= 0.85 ? hex : `${hex} is not orange`).toBe(hex)
+  }
+  expect(hsv(crozier.hex).hue - hsv(buddy.hex).hue).toBeGreaterThanOrEqual(10)
+  expect(hsv(buddy.hex).saturation - hsv(crozier.hex).saturation).toBeGreaterThanOrEqual(0.15)
+  expect(hsv(buddy.hex).hue + 360 - hsv(ember.hex).hue).toBeGreaterThanOrEqual(25)
+  expect(contrast(buddy.hex, background.hex)).toBeGreaterThanOrEqual(7)
+  expect(buddy.ansi).not.toBe(crozier.ansi)
 })
 
 test('the theme overrides every key of the engine\'s schema, from the tokens and their tints alone, with no blue', () => {
