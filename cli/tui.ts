@@ -12,7 +12,7 @@ import { matesOf } from '../fern/hooks/crew'
 import { EASE_MS, FRAME_MS, GARDEN, act, easedTo, grownTo, pruneTo, regrounded, seeded } from '../fern/hooks/garden'
 import type { Garden, Shot, Size } from '../fern/hooks/garden'
 import { crewFor, paneLines, sceneFor } from '../fern/hooks/pane'
-import { DIM, display, paint } from '../fern/hooks/tokens'
+import { DIM, display, fit, paint } from '../fern/hooks/tokens'
 
 const TRUECOLOR_PROGRAMS = ['ghostty', 'iterm.app', 'wezterm', 'vscode', 'kitty', 'alacritty', 'warpterminal']
 
@@ -84,7 +84,7 @@ function frame(state: State, scene: Scene, colors: Map<string, number>, attach: 
   const main = run?.members.get(MAIN)
   const lines = paneLines(cards, plans, cells, now, height, scene.garden, display.isStill, main === undefined ? undefined : badgeOf(main, run!.run.profile))
   const said = footer ?? note(run)
-  return ansi([...lines.slice(0, height), ...Array.from({ length: height - lines.length }, () => []), [{ text: ` ${said}`, color: paint(DIM) }]], cells, rows)
+  return ansi([...lines.slice(0, height), ...Array.from({ length: height - lines.length }, () => []), [{ text: fit(` ${said}`, cells), color: paint(DIM) }]], cells, rows)
 }
 
 // Messages from a garden already running, for as long as it runs.
