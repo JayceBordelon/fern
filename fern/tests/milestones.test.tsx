@@ -5,7 +5,7 @@ import { PROGRESS_CHECK_AFTER_CALLS, SPIN_MS } from '../hooks/register'
 import { SPINNER, TIP, UNROLL } from '../hooks/tokens'
 
 // The tip gardener walking in place: only its feet change, so any of its poses.
-const TIP_POSES = '[⡖⢖][⡳⢳]'
+const TIP_POSES = '[⡞⢞][⡳⢳]'
 
 const T0 = 1_800_000_000_000
 const SECOND = 1000
@@ -134,7 +134,7 @@ test('a subagent sets milestones and its frond unfurls straight to each reached 
   expect(String(set.result)).toContain('M1 Read record')
   await poke($, clock)
   let out = (await draw($)).map(still)
-  expect(out[0]).toMatch(/^ ⢖⡳ fern +1 unfurling$/u)
+  expect(out[0]).toMatch(/^ ⢞⡳ fern +1 unfurling$/u)
   expect(out[2]).toMatch(/^ ⠈ {2}general-purpose  opus .*\d\d:\d\d$/)
   expect(out[3]).toBe(' │  Draft the issues memo')
   // Two rows of frond: the pinnae that rise, then the stem, frond, the tip walking in place, the curl ahead and

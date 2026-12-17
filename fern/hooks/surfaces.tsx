@@ -347,7 +347,7 @@ export function registerSurfaces(on: On) {
     )
   })
 
-  // A call as one leaf off the stem: `├⠔ read      src/file.ts`. An Agent call grows from the small gardener, `├⢖⡳ agent`,
+  // A call as one leaf off the stem: `├⠔ read      src/file.ts`. An Agent call grows from the small gardener, `├⢞⡳ agent`,
   // names its type and model, then its task, and carries the coil while it runs.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.surface !== 'terminal' || e.props.isExpanded === true) return next(e)

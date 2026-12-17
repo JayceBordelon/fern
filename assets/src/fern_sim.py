@@ -161,7 +161,7 @@ def head_row(card, cells, now):
 
 # The tip gardener at a coil step, as tipAt in tokens.ts: it walks in place against the curled crozier ahead, and
 # `since` coil steps after a milestone the curl unrolls a notch, then the new segment stays sprout a while.
-TIP_WALK = ["⡖⡳", "⡖⡳", "⢖⢳", "⢖⢳"]
+TIP_WALK = ["⡞⡳", "⡞⡳", "⢞⢳", "⢞⢳"]
 CURL = "⠽"
 UNROLL = ["⠽", "⠵", "⠔", "⠒"]
 SETTLE_STEPS = 20

@@ -115,13 +115,14 @@ export function braille(dots: ReadonlySet<string>, cells: number, row: number) {
 
 // The coil held still, for reduced motion: half wound.
 export const STILL_COIL = '⣸'
-// The gardener, small: the empty pane's gardener in two braille cells, a sprout on top, a round body, two eyes
-// low and close together, and tiny feet. It stands at a frond bar's growing tip and marks the pane header, Claude's
-// replies, agent calls and a curled agent.
-export const TIP = '⢖⡳'
+// The gardener, small: the empty pane's big gardener shrunk to two braille cells, four dots by four. Its sprout
+// is the two dots on top, its round head the full row under them, its two low close eyes the gap in the row
+// below, and its feet the two dots at the bottom. It stands at a frond bar's growing tip and marks the pane
+// header, Claude's replies, agent calls and a curled agent.
+export const TIP = '⢞⡳'
 // While its agent runs the tip gardener walks in place against the curled crozier just ahead, pushing it open: its
 // feet trade places every two coil steps, and nothing else of it moves.
-const TIP_WALK = ['⡖⡳', '⡖⡳', '⢖⢳', '⢖⢳']
+const TIP_WALK = ['⡞⡳', '⡞⡳', '⢞⢳', '⢞⢳']
 // The crozier ahead of it, tightly curled, and the notches it opens through, one a coil step, when a milestone is
 // reached. Then the gardener steps forward onto the new segment and a fresh curl waits ahead again.
 export const CURL = '⠽'

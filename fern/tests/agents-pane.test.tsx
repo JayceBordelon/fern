@@ -580,7 +580,7 @@ test('the green family: the coil, the frond and the tip gardener in frond, the b
   const bar = frondBar(1, 2, layout(WIDTH).inner)
   expect(marks(drawn, bar.frond)[0]?.color).toBe(FROND_HEX)
   expect(marks(drawn, bar.above)[0]?.color).toBe(FROND_HEX)
-  expect(colorsOn(drawn, /^[⡖⢖][⡳⢳]$/u)).toEqual(new Set([FROND_HEX]))
+  expect(colorsOn(drawn, /^[⡞⢞][⡳⢳]$/u)).toEqual(new Set([FROND_HEX]))
   expect(colorsOn(drawn, /^[⠽⠵⠔]$/u)).toEqual(new Set([CROZIER_HEX]))
   expect(marks(drawn, bar.stem.slice(1))[0]?.color).toBe(MOSS_HEX)
   await $.tool.call({ tool: MILESTONES, tool_use_id: 'd2', agentId: 'a1', action: 'done', milestone: 2 })
@@ -716,7 +716,7 @@ test('eight agents fit any height: trees in a tall pane, two lanes in a mid one,
   // The most finished fold to one row first, so the newest agent with nothing reached keeps its tree.
   expect(short.filter(line => line.startsWith(' │  Task number')).map(line => line.trim())).toEqual(['│  Task number 5 for the crew'])
   // One row each: the type, the task cut short, the frond's lower row and its count, the clock.
-  expect(short[2]).toMatch(/^ ⠈ {2}implementer {2}Task n\S*… ⠒⢖⡳⠽⠒+ 0\/4/u)
+  expect(short[2]).toMatch(/^ ⠈ {2}implementer {2}Task n\S*… ⠒⢞⡳⠽⠒+ 0\/4/u)
   expect(short[2]).toMatch(/ 0\/4 {2}08:00$/)
   expect(short.join('\n')).not.toMatch(/[↑↓]/)
   for (const width of WIDTHS) for (const height of [20, 30, 50]) expect((await draw($, width, `crew ${width}x${height}`, height)).length).toBeLessThanOrEqual(height)

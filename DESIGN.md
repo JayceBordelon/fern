@@ -63,17 +63,17 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | --- | --- | --- |
 | `⠈ ⠘ ⠸ ⢸ ⣸ ⣼ ⣾ ⣿ ⣷ ⣧ ⣇ ⡇ ⠇ ⠃` | coil | The spinner, winds up then unwinds. Frond. |
 | `⣸` | still coil | The spinner under reduced motion. Frond. |
-| `⢖⡳` | gardener | Two cells: a sprout on top, a round body, two eyes low and close, tiny feet. Pane header, bar tip, curled (waiting) agent, Claude mark, agent calls, a turn waiting on agents. Frond. |
+| `⢞⡳` | gardener | Two cells: the garden's big gardener shrunk to four dots by four, a two dot sprout on top, a round head, two eyes low and close, two feet. Pane header, bar tip, curled (waiting) agent, Claude mark, agent calls, a turn waiting on agents. Frond. |
 | `⠽` | curl | The crozier just ahead of a bar's tip, unrolling `⠽ ⠵ ⠔ ⠒` on a milestone. Crozier. |
 | `🌿` | frond | Finished agent, open bar tip, turn end, finished toast. |
 | `✗` | wilted | Failed agent or tool call. Ember. |
 | `│ └` | tree | Under a running agent, one stem per detail row, a corner for the last. Dim. |
 | `↑ ↓` | cue | Running agents scrolled out of view, in the mark column. Frond, its words secondary. |
 | `├⠔ ├⠢` | leaves | Tool calls, alternating sides. Frond, ember on failure. Middle two dot rows only. |
-| `├⢖⡳` | growing call | An agent call. `├` and the gardener frond, the label one cell shorter so the argument stays in line, coil at row end while it runs. |
-| `╰─🌿` | turn end | Then a closing word. `╰─` sprout. `╰─⢖⡳` while waiting on agents. |
+| `├⢞⡳` | growing call | An agent call. `├` and the gardener frond, the label one cell shorter so the argument stays in line, coil at row end while it runs. |
+| `╰─🌿` | turn end | Then a closing word. `╰─` sprout. `╰─⢞⡳` while waiting on agents. |
 | `▎ you` | you | Sprout gutter on every line, `you` bold sprout, the block on clearing. |
-| `⢖⡳ claude` | claude | The gardener and `claude` bold frond, model name dim (`Opus 5.5`), no clearing. |
+| `⢞⡳ claude` | claude | The gardener and `claude` bold frond, model name dim (`Opus 5.5`), no clearing. |
 | `─` | rule | Under the pane header only. Line. |
 | `⠶⠖⠒` | context bar | Fill `⠶` (a half `⠖`) on a moss rachis `⠒`, two steps a cell. |
 | `•` | agent dot | One per unfurling agent, up to 6, then a dim `+n`. Frond. |
@@ -84,7 +84,7 @@ With nothing running the pane is a garden (`fern/hooks/garden.ts`): the gardener
 
 - It fills every row and column under the header and grows with the pane. The idle phrase sits on the bottom row amid the soil. Under 16 by 7 cells the phrase stands alone, centered. The header is never cut.
 - Full braille resolution, 2 by 4 dots a cell. A cell shows the topmost layer's dots in its color, and the gardener, its tools and anything moving hide the plant in their cells and one dot around, so they always read in front.
-- The gardener is the tip gardener `⢖⡳` grown up, frond: a round body that is mostly head, two eyes low and close (they blink, squint happily, droop sleepily, close to nap or sip and look toward what it watches), a sprout on top in sprout that bobs and trails as it walks, stubby legs with a four frame walk and a bob, and arms drawn from the shoulder to whatever the hand holds. From 30 by 20 cells it is 20 dots wide and 26 tall, below that the 10 dot one does the same things.
+- The gardener is the tip gardener `⢞⡳` grown up, frond: a round body that is mostly head, two eyes low and close (they blink, squint happily, droop sleepily, close to nap or sip and look toward what it watches), a sprout on top in sprout that bobs and trails as it walks, stubby legs with a four frame walk and a bob, and arms drawn from the shoulder to whatever the hand holds. From 30 by 20 cells it is 20 dots wide and 26 tall, below that the 10 dot one does the same things.
 - The fern: nine fronds from one crown plus five that grow in, back fronds moss, front fronds frond with new growth in sprout, pinnae alternating and shortening to the tip, two low fronds arching out near the ground. Narrow panes stand the fronds up rather than squash them. A young fiddlehead (crozier curl, sprout stem) unrolls in stages into a new frond, and two croziers stay curled by the crown.
 - The world: a moss ground line with tufts, specks of soil, a stone and pebbles, seedlings it planted, stars and the moon in dim and secondary.
 - Behaviors, picked at random after each rest, never the same twice in a row: stroll, look around, trim (walks over with shears, raises them, snips twice, the cut frond tumbles down turning and lies a while, a dried tip in dim is trimmed first), water (a stream from the tipped can arcs down and splashes, then cut fronds regrow in sprout, the fiddlehead unrolls a stage, a new frond opens or the fern perks up), mist (three puffs, dew beads on the pinnae, the fronds shiver), unroll (rolls the young fiddlehead's curl open a notch with both hands, as the tip gardener does), sit and nap (a small sprout `z` rises), stretch, a firefly (wanders in glowing, its eyes follow, it hovers over the head sprout, drifts off), pat the soil (kneels, puffs of soil, a seedling comes up), a light shower (it looks up and holds out a hand, the fern sways and perks, dew stays), a falling leaf (it lies where it lands), tea (kneels, sets a little teapot down, steam curls up from it in dim, sets a cup beside it and pours a thin sprout stream), a sip (sits by the full cup, lifts it to its lips with its eyes shut happily, steam rising, two or three times, then sets it down empty), reading (sits under the fern with a tiny book in its lap, eyes down, turning pages), sweeping (a little broom pushes fallen leaflets along with puffs of dust into a dry heap), humming (eyes shut, swaying and tapping a foot, sprout notes drifting up) and stargazing (only under the moon: sits and gazes up, a shooting star streaks by and it points after it).
@@ -99,13 +99,13 @@ An agent with milestones grows a frond across two rows under its task.
 
 ```
  │   ⠀⡠⠀⠀⡠⠀⠀⡀⠀⠀⡀⠀⠀⡀⠀⠀⡀⠀⠀⠀
- │  ⠒⠚⠒⢖⠚⠒⢖⠚⠒⢖⠚⠒⢖⠚⠒⢖⠚⠒⠖⠚⠒⢖⡳⠽⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ 3/5
+ │  ⠒⠚⠒⢖⠚⠒⢖⠚⠒⢖⠚⠒⢖⠚⠒⢖⠚⠒⠖⠚⠒⢞⡳⠽⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ 3/5
 ```
 
 - The rachis runs on the lower row's second dot row, level with the tip and count.
 - Pinnae angle toward the tip, alternating above and below every three dots, three dots long at the base, one at the tip.
-- Length is the share of milestones reached. The gardener `⢖⡳` (frond) at the growing end, a curled crozier `⠽` (crozier) just ahead, bare rachis `⠒` (moss) beyond.
-- While the agent unfurls the gardener walks in place against the curl, its feet trading places every two coil steps (`⡖⡳ ⡖⡳ ⢖⢳ ⢖⢳`). Only its feet move.
+- Length is the share of milestones reached. The gardener `⢞⡳` (frond) at the growing end, a curled crozier `⠽` (crozier) just ahead, bare rachis `⠒` (moss) beyond.
+- While the agent unfurls the gardener walks in place against the curl, its feet trading places every two coil steps (`⡞⡳ ⡞⡳ ⢞⢳ ⢞⢳`). Only its feet move.
 - A milestone unrolls the curl one notch a coil step (`⠽ ⠵ ⠔ ⠒`), then the gardener stands on the new share with a fresh curl ahead, and the new segment is sprout for two seconds before it settles to frond. The count changes at once.
 - Curled, under reduced motion, and in the one row frond, it stands still with the curl tight.
 - Stem start moss, frond frond, count secondary.
@@ -171,7 +171,7 @@ All in `fern/hooks/words.ts`. Caps are in terminal cells. `fern/tests/words.test
 ## Layout
 
 - Pane: one cell gutter, a two cell mark column and a space, text to one cell before the edge. A one cell mark gets two spaces so names align. Asks for 44 columns, fits 24 and up.
-- Header: `⢖⡳ fern` left, life-stage counts right, then a rule.
+- Header: `⢞⡳ fern` left, life-stage counts right, then a rule.
 - Running agents first, as trees: head row (coil, type, model, word, clock), task, the two frond bar rows, current milestone or step.
 - Finished agents follow, newest first, one row each, word before clock.
 
@@ -181,7 +181,7 @@ The pane never draws past its rows, and nothing leaves it unsaid. It takes the f
 
 1. Two lanes of trees side by side, the first agents on the left. Each lane is half the pane, so a head row keeps its type and clock and drops the word, and the model unless it fits whole. Only where a lane gets 22 cells.
 2. The finished agents fold into one row: `🌿 5 frond · ✗ 1 wilted`, in the header's words and tones.
-3. One stack again, the most finished trees folding to one row each until it fits, so the agents with most still to grow keep their trees: `⣇  reviewer  Task numbe… ⠒⠚⢖⡳⠽⠒ 1/4  07:00`. The one row frond is the bar's lower row, its gardener standing still before a tight curl. It goes before the task when the row is short.
+3. One stack again, the most finished trees folding to one row each until it fits, so the agents with most still to grow keep their trees: `⣇  reviewer  Task numbe… ⠒⠚⢞⡳⠽⠒ 1/4  07:00`. The one row frond is the bar's lower row, its gardener standing still before a tight curl. It goes before the task when the row is short.
 4. All rows, in a window the pane scrolls itself. A cue names what is out of view on each side, `↑ 2 more unfurling` on the top row, `↓ 3 more unfurling · 1 more curled` closing the list.
 
 - The step follows from the board and the pane's size alone, so it changes only when an agent starts, ends or grows a row, and grows back the same way. A window left scrolled starts at the top once everything fits again.

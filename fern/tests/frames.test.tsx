@@ -198,7 +198,7 @@ test('sample frames: an agent appearing at tick 0 and tick 1, then agents with a
   expect(next.length).toBe(board.length)
   show('toasts', [[{ text: endText({ ...CARD, outcome: 'done', finishedAt: CARD.startTime + 64 * SECOND }) }], [{ text: endText({ ...CARD, type: 'explorer', outcome: 'failed', finishedAt: CARD.startTime + 12 * SECOND }) }]])
   for (const line of [...tick0, ...board]) expect(HEAVY.test(line)).toBe(false)
-  expect(board.join('\n')).toMatch(/[⡖⢖][⡳⢳][⠽⠵⠔⠒]/u)
+  expect(board.join('\n')).toMatch(/[⡞⢞][⡳⢳][⠽⠵⠔⠒]/u)
   expect(board.join('\n')).toContain(' 3/5')
 })
 
