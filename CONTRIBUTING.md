@@ -23,7 +23,7 @@ There is no promise of review, approval or merge. The maintainer merges what fit
 
 ## Before you open a pull request
 
-1. Run the tests: `claude plugin test fern`.
+1. Run the tests: `claude plugin test fern` for the mod and `bun test cli` for the CLI and the garden.
 2. Follow [DESIGN.md](DESIGN.md). It lists the tokens, glyphs and rules the tests check.
 3. Try it live from your clone: `claude --plugin-dir fern`. It takes the place of an installed Fern for that session.
 

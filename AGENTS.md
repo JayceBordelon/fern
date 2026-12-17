@@ -1,6 +1,6 @@
 # Agents
 
-Notes for coding agents working on Fern, a Claude Code mod in `fern/`.
+Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `fern` CLI with its standalone garden in `cli/`.
 
 ## Run
 
@@ -12,6 +12,20 @@ Notes for coding agents working on Fern, a Claude Code mod in `fern/`.
 - Engine tests and the garden: the big fern's height follows the context window (`session.usage`, then each `session.measure`), so a test that needs a tall fern, or a pod, answers `session.usage` with a percent. A test that raises `session.compact` passes at least one message and its core answers with at least one, or the engine refuses it. A `/clear` reaches the mod as `session.end` with reason `clear`.
 - Before rebuilding the demo SVGs, rebuild them once from an unchanged checkout into a scratch folder: if even those differ from the committed ones, the local Geist Mono build differs, so leave the demos as they are.
 - Type-check: `bunx -p typescript tsc -p fern`. Its types are laid by the engine in `fern/.claude-plugin/types` (ignored by git) once a session loads the mod. A fresh worktree has none, so copy that folder from a checkout a session has loaded.
+
+## The CLI and the garden
+
+- Tests: `bun test cli`. Type-check: `bun install`, then `bunx tsc -p cli`. Run it from the checkout with `bun cli/fern.ts <command>`.
+- The drawing core is `fern/hooks/{tokens,garden,crew,pane,badge,words}.ts`. It must never import `claude-code`, since the CLI draws with it outside Claude Code (`cli/tests/repo.test.ts` checks).
+- The flow is ingest (`cli/otlp.ts`, `cli/ingest.ts` and the mapping files in `cli/mappings`), the log (`cli/store.ts`), the reducer (`cli/reducer.ts`), then the view (`cli/view.ts`, `cli/tui.ts`). Every message takes that one path.
+- Test with a throwaway `FERN_HOME`, or the real config dir gets a `roles.json`. tmux keeps its server's environment, so pass `FERN_HOME` inside the command a tmux pane runs.
+- What the harnesses actually send, checked on claude 2.1.352 and codex 0.178.0:
+  - Claude Code puts the bare event name in the `event.name` attribute (`api_request`) and `context_window_size` on every `api_request`. Main thread requests carry `query_source` `repl_main_thread` (interactive) or `sdk` (`-p`), subagent ones carry `agent_id`. Side requests (titles and the like) carry neither and are skipped.
+  - Codex puts its event name in `event.name` too (`codex.sse_event`), sends many token counts as strings, and sends no context window: the garden reads `codex debug models` once at start.
+  - Codex honors `OTEL_RESOURCE_ATTRIBUTES`, so `fern.run` reaches the garden from both.
+  - Codex asks approval for MCP tools even under `approval_policy = never` and then refuses, so Fern sets `mcp_servers.garden.default_tools_approval_mode = "approve"` (values: `auto`, `prompt`, `writes`, `approve`).
+  - `codex exec resume` takes neither `-s` nor `-C`: the sandbox goes in as `-c sandbox_mode=...` and the workspace is the process's own cwd.
+- Never read credential files, the Keychain or `.claude.json`. Identity is `claude auth status --json` and `codex login status` only.
 
 ## Design
 
