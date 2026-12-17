@@ -1,0 +1,84 @@
+# How the garden works
+
+`fern garden` is one process: a daemon and its view. Ingest, reduce, render.
+
+1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.
+2. **Reduce.** Every message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.
+3. **Render.** Fern's own drawing core (the same one the Claude Code mod draws its pane with) turns a run into the garden, redrawn on each change and each resize.
+
+Holding port 4318 is the lock. A second `fern garden` finds it taken and becomes a viewer of the first.
+
+## Runs
+
+`fern start` gives each session a run id and sends it as the OTLP resource attribute `fern.run`. Everything in a run shares one garden: the driver, its subagents and its workers. A session started without Fern is a run of its own.
+
+## What each harness sends
+
+| Signal | Claude Code | Codex |
+| --- | --- | --- |
+| Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) |
+| Pruning | `compaction`, and `/clear` through the mod's hook | none sent, so a fill drop over 40% counts as one |
+| Subagents | the mod's `SubagentStart` and `SubagentStop` hooks | not shown yet |
+| Model and effort | `model`, `effort` | `model`, `reasoning_effort` |
+| Workers | started by the garden itself | started by the garden itself |
+
+When a harness does not send something, the garden shows nothing for it and says so on its bottom line. It never guesses.
+
+Gemini CLI and Cline send OTel too and could get mapping files later. Cursor CLI cannot reach localhost, and opencode, Amp and Aider send no usable OTel.
+
+## The log
+
+One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read through `GET /stream?after=<seq>`.
+
+| OS | Path |
+| --- | --- |
+| macOS | `~/Library/Application Support/fern/fern.db` |
+| Linux | `$XDG_STATE_HOME/fern/fern.db`, else `~/.local/state/fern/fern.db` |
+| Windows | `%LOCALAPPDATA%\fern\fern.db` |
+
+`FERN_HOME` overrides it and must be on a local disk.
+
+- Tables: `runs`, `agents` and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
+- Events older than 30 days are dropped. Runs keep their totals.
+- `fern log export --run <id>` writes a run as JSON lines, and `fern garden --replay <file>` plays one back.
+
+## Privacy
+
+- Every listener binds `127.0.0.1`.
+- The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
+- `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
+- Identity comes only from `claude auth status --json` and `codex login status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
+- Fern never reads a harness's own session logs.
+
+Those native logs are the harnesses' own. To keep less of them:
+
+- `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1` stops Claude Code's prompt history, and with it resume.
+- Claude Code's `cleanupPeriodDays` setting keeps recent sessions for resume and drops older ones.
+- Codex's `[history] persistence = "none"` or `max_bytes` trims its history.
+- `--ephemeral` (Codex) and `--no-session-persistence` (Claude) suit one-shot work that is never resumed.
+
+## Setting a harness up by hand
+
+`fern start` does all of this. Without it, the garden can still watch a session, though worker tools need a run and so need `fern start`.
+
+Claude Code:
+
+```sh
+export CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+```
+
+Codex, in `config.toml`:
+
+```toml
+[otel]
+exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/logs", protocol = "binary" } }
+log_user_prompt = false
+```
+
+If managed settings set OTLP variables for Claude Code, it ignores yours.
+
+## The Claude Code mod
+
+- It draws the same garden in a pane beside the chat. Toggle it with `/agents-pane`. Beside a garden that `fern start` launched, it waits until you ask for it.
+- Its hooks post subagents starting and stopping, `/clear` and its milestones tool to the garden. With no garden running they post nowhere and nothing happens.
+- It looks for a new release at most once a day with one request for the published `plugin.json`, and says so in a dim line under the prompt. `FERN_UPDATE_CHECK=0` turns that off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
