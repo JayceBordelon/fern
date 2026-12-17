@@ -44,9 +44,10 @@ def write(name, w, h, label, comp, chrome, body, border):
 
 
 # The hero: the Agents pane through a whole run, drawn frame by frame by the mod's own paneLines. The big gardener
-# tends his fern, then a friend comes for each agent that starts, each in its own color, and grows a small fern of
-# its own in the beds below, saying what it is on. A crowd fills the beds to eight with a +n for the rest, a wilted
-# friend sits quietly by its drooping fern, the others finish, stretch, wave and walk off, and the garden opens out.
+# tends his fern, then a friend comes for each agent that starts, each in its own color, and helps him grow it on
+# the same ground while its track over the scene opens on a coil and fills a milestone at a time. A crowd fills the
+# scene to eight with a +n for the rest, a wilted friend's track ends in a cross, the others finish with a check,
+# stretch, wave and walk off, and the garden opens out.
 PANE_CELLS, PANE_ROWS = 44, 38
 
 
@@ -60,7 +61,7 @@ def hero():
         return title + rows_to_items(grid, x0, y0, frames[min(len(frames) - 1, int(t * 1000 // tick))])
 
     body = comp.animate(scene, round(len(frames) * tick / 1000, 1))
-    write("demo-pane.svg", w, h, "The fern Agents pane: the big green gardener tends his fern while a crew of little gardeners, one for each agent and each in its own color, grow small ferns of their own in the beds below as their agents reach milestones, walk over to tend each other's ferns and say what they are on, then stretch, wave and walk off when done, while one that wilts sits quietly by its drooping fern", comp, chrome, body, border)
+    write("demo-pane.svg", w, h, "The fern Agents pane: the big green gardener tends his fern while a crew of little gardeners, one for each agent and each in its own color, walk in and help him grow it on the same ground, each with a track over the scene that opens on a spinning coil, fills a milestone at a time and ends in a check when its agent is done or a cross when it wilts, then they stretch, wave and walk off", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 

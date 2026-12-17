@@ -60,4 +60,4 @@ divider = f'<path d="M{px - grid.cw + 0.5:.1f} {y0 - 0.705 * grid.lh:.1f}V{y0 + 
 box_y = y0 + (ROWS + 1) * grid.lh - 0.705 * grid.lh + 2
 prompt = (f'<rect x="{x0 - 4.5}" y="{box_y + 0.5:.1f}" width="{COLS * grid.cw + 8:.1f}" height="{grid.lh * 2 - 4:.1f}" '
           f'rx="7" fill="none" stroke="{TINTS["mossDeep"]}"/>')
-demo.write("preview.svg", w, h, "Claude Code in a terminal with fern: your message in a moss clearing, tool calls as braille leaves, and the Agents pane where a crew of little gardeners grow ferns beside the big one", comp, chrome + divider + prompt, comp.still(items), border)
+demo.write("preview.svg", w, h, "Claude Code in a terminal with fern: your message in a moss clearing, tool calls as braille leaves, and the Agents pane where a crew of little gardeners help the big one grow his fern, each with a track over the scene", comp, chrome + divider + prompt, comp.still(items), border)
