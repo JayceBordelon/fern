@@ -21,7 +21,7 @@ All colors live in `fern/hooks/tokens.ts`. Nothing else spells a color, and `fer
 | secondary | `#A4A7A4` | 248 | Arguments, tasks, counts, the gardener's tools, the moon. |
 | dim | `#6F7472` | 243 | Models, clocks, state words, hints, the `+n` of friends out of view. Stones, stars, dried tips and the swept heap in the garden. |
 | line | `#1F262D` | 235 | The rule under the pane header. |
-| ember | `#E06C75` | 167 | Failures only: `✗`, wilted words (a wilted friend's among them), a failed tool row, a context bar nearly out. |
+| ember | `#E06C75` | 167 | Failures only: `✗`, wilted words (a wilted friend's among them), a failed tool row, a context bar nearly out. The one warning: a worker's `! full` access mark in the standalone garden. |
 
 #### The crew
 
@@ -99,6 +99,8 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | `3/5 ⠶⠶⠶⠒⠒` | friend's track | Milestones reached of all, then a segment a milestone, `⠶` reached in the friend's color, `⠒` to come in moss. With no milestones no count, only four moss `⠒` with one `⠖` in the friend's color drifting along them a cell a second. |
 | `⡪ ⢕` | sparkle | A segment just reached, flickering in sprout while its friend cheers. |
 | `•` | agent dot | One per unfurling agent, up to 6, then a dim `+n`. Frond. |
+| `⡜⢣ ⢎⡱ ⠪⠕` | family marks | Two cells, the first of a model badge: a peak for Anthropic, a ring for OpenAI, a diamond for any other. Drawn in braille in the scene's own style, never a copy of anyone's logo. In the friend's color on its badge, frond in the header. |
+| `! full` | full access | A worker running with full access, at the end of its badge. Ember. Never cut. |
 
 ### The garden: the big gardener
 
@@ -153,6 +155,26 @@ While subagents run the big gardener has a crew (`fern/hooks/crew.ts` plans it, 
 - **Fit.** Up to eight friends are shown, as many as have stations and lines, and the rest are counted in a dim `+n` on the scene's bottom row. Too small for one, the garden stands alone with the `+n`, and too small for that the `+n` stands alone.
 - **Reduced motion.** One still frame: every friend at its station holding a chore, a finished one with its arms up, a wilted one sitting, no shimmer or sparkle, every track whole. The pane redraws only when the board changes and once when a finished friend is due to leave.
 
+### The standalone garden
+
+`fern garden` draws the same pane for any harness (`cli/view.ts` and `cli/tui.ts`, through `fern/hooks/pane.ts`). The driver is the big gardener and the fern follows its context window. Its subagents and workers are the crew.
+
+```
+ ⢞⡳ fern  ⡜⢣ claude-opus-5-5 · high · work          2 unfurling
+ ────────────────────────────────────────────────────────────────
+ ⢸ ⢎⡱ reviewer gpt-6.3-astra · xhigh · work ! full
+   1/3 ⠶⠒⠒ Read the diff
+ ⢸ ⡜⢣ Explore claude-sonnet-5-5 · medium
+   ⠒⠒⠖⠒ Explore
+```
+
+- **Header.** After `⢞⡳ fern`, two cells, then the driver's badge: its family mark in frond, its model, effort and profile in dim. Cut before the counts on the right are.
+- **Badges.** A badged friend's track takes two rows: the badge first (its mark, its family mark and role in its color, then model, effort and profile in dim, `·` between), then its track under it, indented two cells to line up under the badge. Short of room the profile goes first, then the effort, then the role, then the model is cut with `…`. The full access mark always stays. A model the harness never named reads `model not reported`.
+- **Rows.** With two rows a track, friends share a line only when their badges and tracks would take more than a quarter of the body.
+- **Bottom line.** One dim row under the scene: which run is shown and how full, or plainly what the harness does not report (`codex has not reported a context window for …`), or what the garden waits for.
+- **Models.** Badges carry the exact model id (`gpt-6.3-astra`, `claude-opus-5-5`), never a family name, since two families may share a garden.
+- The Agents pane in Claude Code draws no badges, so its tracks stay one row.
+
 ## Words
 
 The pane header uses plain words: `unfurling` (running), `curled` (waiting), `frond` (done), `wilted` (failed), `dormant` (nothing running). Everywhere else Fern uses its voice.
@@ -192,7 +214,7 @@ All in `fern/hooks/words.ts`. Caps are in terminal cells. `fern/tests/words.test
 ## Type and case
 
 - Labels are short and lowercase.
-- The main model uses its known name: `claude-opus-5-5[1m]` is `Opus 5.5`. An agent's model is its lowercase family (`opus`).
+- The main model uses its known name: `claude-opus-5-5[1m]` is `Opus 5.5`. An agent's model is its lowercase family (`opus`). A badge in the standalone garden keeps the exact model id.
 - User text, paths, commands and agent tasks keep their own case.
 - Clocks are fixed width `mm:ss`.
 - A row never wraps. Overflow ends in `…`, keeping one space before the right column.
