@@ -1,0 +1,200 @@
+{
+  "roles": [
+    {
+      "name": "researcher",
+      "purpose": "Finds answers in docs and on the web, with sources.",
+      "preamble": "You are a researcher. Answer the question with sources. Report findings, change nothing.",
+      "candidates": [
+        {
+          "provider": "anthropic",
+          "model": "claude-opus-5-5",
+          "effort": "high",
+          "cost": "$$$",
+          "when": "Web and docs research with citations.",
+          "default": true
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "cost": "$$",
+          "when": "Cheaper cross-family second opinion."
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-5-5",
+          "effort": "high",
+          "cost": "$$",
+          "when": "Routine lookups."
+        }
+      ]
+    },
+    {
+      "name": "explorer",
+      "purpose": "Searches the codebase and traces call paths.",
+      "preamble": "You are an explorer. Find where things live in the code and answer with file and line references. Change nothing.",
+      "candidates": [
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-5-5",
+          "effort": "medium",
+          "cost": "$$",
+          "when": "Codebase search and call-path tracing.",
+          "default": true
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-6.1-terra",
+          "effort": "medium",
+          "cost": "$",
+          "when": "Wide parallel fan-out over large repos."
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5",
+          "effort": "medium",
+          "cost": "¢",
+          "when": "Grep-and-summarize passes."
+        }
+      ]
+    },
+    {
+      "name": "implementer",
+      "purpose": "Makes a well-scoped code change and runs the checks.",
+      "preamble": "You are an implementer. Make the change described, keep the diff small, run the project checks and report what changed.",
+      "candidates": [
+        {
+          "provider": "anthropic",
+          "model": "claude-opus-5-5",
+          "effort": "high",
+          "cost": "$$$",
+          "when": "Normal well-scoped code changes.",
+          "default": true
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "cost": "$$",
+          "when": "Everyday coding, cheaper per token."
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-5-5",
+          "effort": "medium",
+          "cost": "$$",
+          "when": "Small mechanical edits."
+        }
+      ]
+    },
+    {
+      "name": "implementer-hard",
+      "purpose": "Takes on risky or multi-file changes.",
+      "preamble": "You are an implementer for a hard change. Plan before editing, keep the diff reviewable, run every check and report what changed and what is left.",
+      "candidates": [
+        {
+          "provider": "openai",
+          "model": "gpt-6.3-astra",
+          "effort": "xhigh",
+          "cost": "$$$$",
+          "when": "Risky or multi-file changes.",
+          "default": true
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-fable-5-2",
+          "effort": "high",
+          "cost": "$$$$",
+          "when": "Same tier, Claude family."
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-opus-5-5",
+          "effort": "xhigh",
+          "cost": "$$$",
+          "when": "Cheaper, raise effort not tier."
+        }
+      ]
+    },
+    {
+      "name": "reviewer",
+      "purpose": "Reviews a finished diff for bugs and broken rules.",
+      "preamble": "You are a reviewer. Read the diff and report correctness bugs and broken repo rules with file and line references. Change nothing.",
+      "candidates": [
+        {
+          "provider": "openai",
+          "model": "gpt-6.3-astra",
+          "effort": "xhigh",
+          "cost": "$$$$",
+          "when": "Adversarial review, opposite family from the implementer.",
+          "default": true
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-fable-5-2",
+          "effort": "high",
+          "cost": "$$$$",
+          "when": "Review of Codex-written diffs."
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-opus-5-5",
+          "effort": "xhigh",
+          "cost": "$$$",
+          "when": "Routine pre-merge review."
+        }
+      ]
+    },
+    {
+      "name": "long-horizon",
+      "purpose": "Runs long autonomous work.",
+      "preamble": "You are working on a long task on your own. Keep going until it is done, checkpoint progress as milestones and report at the end.",
+      "candidates": [
+        {
+          "provider": "openai",
+          "model": "gpt-6.3-astra",
+          "effort": "persistent",
+          "cost": "$$$$",
+          "when": "Multi-hour or day-long autonomous work (up to 24h).",
+          "default": true
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-6.3-astra",
+          "effort": "ultra",
+          "cost": "$$$$",
+          "when": "Max reasoning plus automatic subagent delegation."
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-fable-5-2",
+          "effort": "ultracode",
+          "cost": "$$$$",
+          "when": "Claude-side equivalent: Fable with ultracode workflows."
+        }
+      ]
+    },
+    {
+      "name": "quick-lookup",
+      "purpose": "Answers a one-shot question fast.",
+      "preamble": "Answer briefly.",
+      "candidates": [
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5",
+          "effort": "low",
+          "cost": "¢",
+          "when": "One-shot facts, classification.",
+          "default": true
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "effort": "low",
+          "cost": "¢",
+          "when": "Cheap cross-family option."
+        }
+      ]
+    }
+  ]
+}
