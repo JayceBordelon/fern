@@ -1,10 +1,10 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { FRAME_MS, GARDEN, SCENE, act, drawGarden, plantOf, reachable, sceneSize, seeded } from '../hooks/garden'
+import { BEHAVIORS, FRAME_MS, GARDEN, SCENE, act, drawGarden, sceneSize, seeded, trimmable } from '../hooks/garden'
 import type { Art, Behavior, Garden, Shot, Size } from '../hooks/garden'
 import { emptyRows, sceneFor } from '../hooks/register'
-import { SPINNER, TIP, TOKENS, cellsOf, tipAt } from '../hooks/tokens'
+import { CROZIER, CURL, DIM, FROND, MOSS, SECONDARY, SPINNER, SPROUT, TIP, UNROLL, cellsOf, fit, tipAt } from '../hooks/tokens'
 
 // The test runtime has a console, which the mod's es2023 lib does not declare.
 declare const console: { log: (text: string) => void }
@@ -16,12 +16,17 @@ const T0 = 1_800_000_000_000
 const SECOND = 1000
 const MINUTE = 60 * SECOND
 const PANE_ID = 'agents-pane'
+// Pane bodies the scene is drawn for: a typical docked pane, a tall one, a wide one, and down to the smallest.
 const SIZES: Size[] = [
-  { cells: 40, rows: 18 },
-  { cells: 28, rows: 15 },
-  { cells: 16, rows: 6 },
+  { cells: 50, rows: 34 },
+  { cells: 44, rows: 28 },
+  { cells: 60, rows: 48 },
+  { cells: 90, rows: 28 },
+  { cells: 28, rows: 14 },
+  { cells: SCENE.minCells, rows: SCENE.minRows },
 ]
-const BEHAVIORS: Behavior[] = ['stroll', 'look', 'sit', 'trim', 'water']
+// The only tokens the garden draws in.
+const PALETTE = new Set([FROND, SPROUT, MOSS, CROZIER, SECONDARY, DIM])
 
 type $ = Engine
 
@@ -42,111 +47,186 @@ function text(art: Art) {
   return art.map(row => row.map(([run]) => run).join(''))
 }
 
-test('every behavior is picked, plays out and ends standing, never faster than four frames a second', () => {
-  for (const size of SIZES) {
-    const shots = afternoon(size, 7, 80)
-    const seen = new Set(shots.map(one => one.garden.last))
-    for (const name of BEHAVIORS) if (name !== 'trim' || reachable(size, GARDEN).length > 0) expect(seen.has(name)).toBe(true)
-    for (const one of shots) expect(one.ms).toBeGreaterThanOrEqual(FRAME_MS)
-    const random = seeded(3)
-    let garden: Garden = GARDEN
-    for (let i = 0; i < 40; i++) {
-      const next = act(garden, size, random)
-      expect(next.length).toBeGreaterThan(0)
-      expect(next.length).toBeLessThan(400)
-      garden = next.at(-1)?.garden ?? garden
-      expect(garden.pose).toBe('stand')
-      expect(garden.leaf).toBeUndefined()
-    }
-  }
-})
+function during(shots: readonly Shot[], name: Behavior) {
+  return shots.filter(one => one.garden.last === name)
+}
 
-test('mostly calm: the gardener stands still far longer than it moves, and never does the same thing twice in a row', () => {
-  const shots = afternoon(SIZES[0]!, 11, 120)
-  const still = shots.filter(one => one.ms > FRAME_MS * 4).reduce((sum, one) => sum + one.ms, 0)
-  const total = shots.reduce((sum, one) => sum + one.ms, 0)
-  expect(still / total).toBeGreaterThan(0.6)
-  const acts = shots.map(one => one.garden.last).filter((one, i, all) => i === 0 || one !== all[i - 1])
-  for (let i = 1; i < acts.length; i++) expect(acts[i]).not.toBe(acts[i - 1])
-})
+function show(title: string, art: Art) {
+  if (SHOW) console.log(`\n${title}\n${text(art).join('\n')}`)
+}
 
-test('trimming cuts a low pinna and its leaf falls to the ground, and watering grows the fern back', () => {
-  const size = SIZES[0]!
-  const shots = afternoon(size, 5, 120)
-  const cut = shots.findIndex(one => one.garden.trimmed.length > 0)
-  expect(cut).toBeGreaterThan(0)
-  expect(shots.slice(0, cut).some(one => one.garden.pose === 'snip')).toBe(true)
-  const fall = shots.slice(cut)
-  const landed = fall.findIndex((one, i) => i > 0 && one.garden.leaf === undefined)
-  const falling = fall.slice(0, landed).filter(one => one.garden.leaf !== undefined).map(one => one.garden.leaf?.y ?? 0)
-  expect(falling.length).toBeGreaterThan(1)
-  for (let i = 1; i < falling.length; i++) expect(falling[i]).toBeGreaterThanOrEqual(falling[i - 1] ?? 0)
-  expect(falling.at(-1)).toBe(size.rows * 4 - 2)
-  // A trimmed pinna is shorter, so the fern draws fewer dots.
-  const before = plantOf(size, GARDEN).dots.length
-  expect(plantOf(size, { ...GARDEN, trimmed: [shots[cut]?.garden.trimmed[0] ?? 0] }).dots.length).toBeLessThan(before)
-  // Watering pours drops, then regrows what was cut, opens the fiddlehead a stage, or perks the fern up.
-  const pour = shots.findIndex(one => one.garden.pose === 'pour')
-  expect(pour).toBeGreaterThan(0)
-  const after = shots.slice(pour).find(one => one.garden.pose !== 'pour')?.garden
-  const was = shots[pour]?.garden
-  expect(after !== undefined && was !== undefined).toBe(true)
-  if (after !== undefined && was !== undefined) {
-    const isGrown = after.fresh.length > 0 || after.growth > was.growth || after.isPerky
-    expect(isGrown).toBe(true)
-  }
-  if (SHOW) for (const i of [cut - 1, cut + 1, pour]) console.log(`\n${text(drawGarden(shots[i]?.garden ?? GARDEN, size)).join('\n')}`)
-})
-
-test('every frame fills its scene exactly, in token colors, with the fern reaching the top row and the ground along the bottom', () => {
-  const tokens = new Set(Object.values(TOKENS))
-  for (const size of SIZES) {
-    for (const shot of [{ garden: GARDEN, ms: 0 }, ...afternoon(size, 2, 30)]) {
-      const art = drawGarden(shot.garden, size)
-      expect(art.length).toBe(size.rows)
-      for (const row of art) {
-        expect(cellsOf(row.map(([run]) => run).join(''))).toBe(size.cells)
-        for (const [, tone] of row) if (tone !== undefined) expect(tokens.has(tone)).toBe(true)
-      }
-      const rows = text(art)
-      expect(rows[0]?.trim()).not.toBe('')
-      expect(rows.at(-1)?.startsWith(' ')).toBe(false)
-      expect(rows.at(-1)?.endsWith(' ')).toBe(false)
-    }
-  }
-})
-
-test('the scene grows with the pane up to its largest, keeps to the pane, and gives way to the caption when there is no room', () => {
-  expect(sceneSize(80, 60)).toEqual({ cells: SCENE.maxCells, rows: SCENE.maxRows })
-  expect(sceneSize(SCENE.minCells - 1, 40)).toBeUndefined()
-  expect(sceneSize(40, SCENE.minRows - 1)).toBeUndefined()
-  for (const cells of [20, 24, 30, 44, 60, 90]) {
-    for (const height of [8, 14, 24, 45]) {
-      const rows = emptyRows(cells, height, afternoon(sceneFor(cells, height) ?? SIZES[2]!, cells + height, 4).at(-1)?.garden)
-      expect(rows.length).toBeLessThanOrEqual(Math.max(1, height - 2))
-      for (const row of rows) expect(cellsOf(row.map(one => one.text).join(''))).toBeLessThanOrEqual(cells)
-    }
-  }
-})
-
-// Braille is one cell in every terminal and font Fern targets, and has no emoji or ambiguous width form.
 const isBraille = (char: string) => (char.codePointAt(0) ?? 0) >= 0x2800 && (char.codePointAt(0) ?? 0) <= 0x28ff
 
-test('the small gardener is two braille cells, leans and waters the rachis ahead once a coil turn, and holds still without a step', () => {
+test('every behavior is picked, plays out and ends standing with nothing in the air, never faster than eight frames a second', () => {
+  for (const size of SIZES.slice(0, 3)) {
+    const shots = afternoon(size, 7, 90)
+    const seen = new Set(shots.map(one => one.garden.last))
+    for (const name of BEHAVIORS) expect(seen.has(name) ? name : `${name} never played at ${size.cells}x${size.rows}`).toBe(name)
+    for (const one of shots) expect(one.ms).toBeGreaterThanOrEqual(FRAME_MS)
+    expect(FRAME_MS).toBeGreaterThanOrEqual(SECOND / 8)
+  }
+  const random = seeded(3)
+  let garden: Garden = GARDEN
+  for (let i = 0; i < 40; i++) {
+    const next = act(garden, SIZES[0]!, random)
+    expect(next.length).toBeGreaterThan(0)
+    expect(next.length).toBeLessThan(400)
+    garden = next.at(-1)?.garden ?? garden
+    expect(garden.me.legs).toBe('stand')
+    expect(garden.me.tool).toBeUndefined()
+    expect([garden.drops, garden.rain, garden.splashes, garden.flies, garden.specks].every(one => one.length === 0)).toBe(true)
+    expect(garden.piece ?? garden.leaf ?? garden.zz).toBeUndefined()
+  }
+})
+
+test('mostly calm: long still rests between behaviors, and never the same thing twice in a row', () => {
+  for (const size of SIZES.slice(0, 2)) {
+    const shots = afternoon(size, 11, 120)
+    const still = shots.filter(one => one.ms > FRAME_MS * 4).reduce((sum, one) => sum + one.ms, 0)
+    const total = shots.reduce((sum, one) => sum + one.ms, 0)
+    expect(still / total).toBeGreaterThan(0.6)
+    const acts = shots.map(one => one.garden.last).filter((one, i, all) => i === 0 || one !== all[i - 1])
+    for (let i = 1; i < acts.length; i++) expect(acts[i]).not.toBe(acts[i - 1])
+  }
+})
+
+test('trimming: it walks over with the shears, snips twice, and the cut frond tumbles down, turning, to lie on the ground', () => {
+  const size = SIZES[0]!
+  expect(trimmable(GARDEN, size).length).toBeGreaterThan(0)
+  const shots = during(afternoon(size, 5, 60), 'trim')
+  expect(shots.some(one => one.garden.me.legs === 'pass' && one.garden.me.tool === 'snip')).toBe(true)
+  const snips = shots.filter(one => one.garden.me.tool === 'shears').length
+  expect(snips).toBeGreaterThanOrEqual(2)
+  const fall = shots.filter(one => one.garden.piece !== undefined)
+  expect(fall.length).toBeGreaterThan(4)
+  // The first cut's fall, frame by frame: it only ever goes down.
+  const start = shots.findIndex(one => one.garden.piece !== undefined)
+  const end = shots.findIndex((one, i) => i > start && one.garden.piece === undefined)
+  const pieces = shots.slice(start, end).map(one => one.garden.piece!)
+  for (let i = 1; i < pieces.length; i++) expect(pieces[i]!.y).toBeGreaterThanOrEqual(pieces[i - 1]!.y)
+  expect(new Set(pieces.map(one => one.turn)).size).toBeGreaterThan(2)
+  // It lands and lies a while, then is gone, and the frond stays cut until a drink grows it back.
+  expect(fall.some(one => one.ms >= 2 * SECOND)).toBe(true)
+  expect(fall.at(-1)?.garden.fern.cut.length).toBeGreaterThan(0)
+  show('trim', drawGarden(fall[2]!.garden, size))
+})
+
+test('watering: the can tips, drops arc down and splash, and the fern answers by regrowing, unrolling, growing a frond or perking up', () => {
+  const size = SIZES[0]!
+  const shots = afternoon(size, 5, 80)
+  const waters = shots.map((one, i) => ({ one, i })).filter(({ one }) => one.garden.last === 'water')
+  const pours = waters.filter(({ one }) => one.garden.me.tool === 'pour' && one.garden.rain.length > 2)
+  expect(pours.length).toBeGreaterThan(4)
+  expect(waters.some(({ one }) => one.garden.splashes.length > 0)).toBe(true)
+  const before = shots[waters[0]!.i - 1]?.garden.fern ?? GARDEN.fern
+  const after = shots[waters.at(-1)!.i]!.garden.fern
+  const answered = after.cut.length < before.cut.length || after.fiddle !== before.fiddle || after.grown > before.grown || waters.some(({ one }) => one.garden.fern.perk > 0)
+  expect(answered).toBe(true)
+  show('water', drawGarden(pours[2]!.one.garden, size))
+})
+
+test('unrolling: it reaches the young fiddlehead and rolls its curl open a notch over several frames, as the tip gardener does', () => {
+  const size = SIZES[0]!
+  const shots = during(afternoon(size, 3, 60), 'unroll')
+  expect(shots.length).toBeGreaterThan(0)
+  const pushing = shots.filter(one => one.garden.me.arms === 'push' || one.garden.me.arms === 'hold')
+  expect(pushing.length).toBeGreaterThan(3)
+  const stages = [...new Set(shots.map(one => one.garden.fern.fiddle))]
+  expect(stages.length).toBeGreaterThanOrEqual(5)
+})
+
+test('napping, misting, patting, rain, a firefly and a falling leaf each have their own frames', () => {
+  const shots = afternoon(SIZES[0]!, 2, 120)
+  const nap = during(shots, 'sit')
+  expect(nap.some(one => one.garden.zz !== undefined && one.garden.me.face === 'asleep' && one.garden.me.legs === 'sit')).toBe(true)
+  expect(nap.some(one => one.garden.me.arms === 'up')).toBe(true)
+  expect(during(shots, 'mist').some(one => one.garden.me.tool === 'mister' && one.garden.drops.length > 6)).toBe(true)
+  expect(during(shots, 'mist').at(-1)?.garden.fern.dew).toBe(true)
+  const pat = during(shots, 'pat')
+  expect(pat.some(one => one.garden.me.legs === 'kneel' && one.garden.specks.length > 0)).toBe(true)
+  expect(pat.at(-1)?.garden.fern.seeds.length).toBeGreaterThan(0)
+  const rain = during(shots, 'rain')
+  expect(rain.some(one => one.garden.rain.length > 0 && one.garden.me.gy === -1)).toBe(true)
+  expect(rain.some(one => one.garden.fern.sway !== 0)).toBe(true)
+  const fly = during(shots, 'firefly')
+  expect(fly.some(one => one.garden.flies.some(f => f.glow === 2) && one.garden.me.face === 'happy')).toBe(true)
+  expect(during(shots, 'leaf').some(one => one.garden.leaf !== undefined)).toBe(true)
+  show('nap', drawGarden(nap.find(one => one.garden.zz !== undefined)!.garden, SIZES[0]!))
+})
+
+test('every frame fills its scene exactly, one cell a glyph, in the garden\'s tokens only, with soil along the bottom', () => {
+  for (const size of SIZES) {
+    for (const shot of [{ garden: GARDEN, ms: 0 }, ...afternoon(size, 2, 16).filter((_, i) => i % 5 === 0)]) {
+      const art = drawGarden(shot.garden, size, 'napping in the shade')
+      expect(art.length).toBe(size.rows)
+      // Checked in bulk: one expect per frame keeps the test quick.
+      const lines = art.map(row => row.map(([run]) => run).join(''))
+      expect(lines.filter(line => cellsOf(line) !== size.cells || Array.from(line).length !== size.cells)).toEqual([])
+      expect(lines.flatMap(line => Array.from(line)).filter(char => !isBraille(char) && !/^[ a-z…-]$/.test(char))).toEqual([])
+      expect(art.flatMap(row => row.flatMap(([, tone]) => (tone === undefined || PALETTE.has(tone) ? [] : [tone.hex])))).toEqual([])
+      const rows = text(art)
+      expect(rows.at(-1)).toContain(fit('napping in the shade', size.cells - 2))
+      // The ground line runs across the scene above the soil.
+      expect(rows.slice(-3).some(line => (line.match(/[⠁-⣿]/gu) ?? []).length > size.cells / 2)).toBe(true)
+    }
+  }
+})
+
+test('the scene grows with the pane: every row and column of the body at any size, the phrase alone when too small', () => {
+  expect(sceneSize(120, 80)).toEqual({ cells: 120, rows: 80 })
+  expect(sceneSize(SCENE.minCells - 1, 40)).toBeUndefined()
+  expect(sceneSize(40, SCENE.minRows - 1)).toBeUndefined()
+  for (const cells of [16, 24, 30, 44, 50, 60, 90]) {
+    for (const height of [6, 9, 14, 30, 36, 50]) {
+      const size = sceneFor(cells, height)
+      const rows = emptyRows(cells, height, afternoon(size ?? SIZES.at(-1)!, cells + height, 3).at(-1)?.garden)
+      expect(rows.length).toBeLessThanOrEqual(Math.max(1, height - 2))
+      if (size !== undefined) {
+        expect(rows.length).toBe(height - 2)
+        for (const row of rows) expect(cellsOf(row.map(one => one.text).join(''))).toBe(cells)
+      } else {
+        expect(rows.filter(row => row.length > 0).length).toBe(1)
+      }
+    }
+  }
+  // A big pane gets the big gardener, a small one the small: the same creature drawn twice as fine.
+  const dots = (size: Size) => text(drawGarden(GARDEN, size)).join('').length
+  expect(dots({ cells: 50, rows: 34 })).toBeGreaterThan(dots({ cells: 24, rows: 12 }))
+})
+
+// The tip gardener's dots, without its bottom row (its feet), so a walking frame compares with the still one.
+function body(glyphs: string) {
+  return Array.from(glyphs).map(char => ((char.codePointAt(0) ?? 0) - 0x2800) & ~0xc0)
+}
+
+test('the tip gardener is two braille cells, walks in place with only its feet moving, and holds still without a step', () => {
   expect(cellsOf(TIP)).toBe(2)
   const frames = SPINNER.map((_, step) => tipAt(step))
   for (const frame of frames) {
-    for (const char of Array.from(frame.tip + frame.drop.trim() + frame.ahead)) expect(isBraille(char)).toBe(true)
+    expect(Array.from(frame.tip).every(isBraille)).toBe(true)
     expect(cellsOf(frame.tip)).toBe(2)
-    expect(cellsOf(frame.drop)).toBe(1)
-    expect(cellsOf(frame.ahead)).toBe(1)
+    expect(body(frame.tip)).toEqual(body(TIP))
+    expect(frame.curl).toBe(CURL)
   }
-  // A drop falls one dot a step through the cell above, then lands on the rachis, and most of the turn is still.
-  const falling = frames.map(frame => frame.drop).filter(drop => drop.trim() !== '')
-  expect(falling.length).toBe(4)
-  expect(frames.filter(frame => frame.ahead !== '⠒').length).toBe(1)
-  expect(frames.filter(frame => frame.tip === TIP && frame.drop === ' ' && frame.ahead === '⠒').length).toBeGreaterThan(SPINNER.length / 2)
-  expect(tipAt(undefined)).toEqual({ tip: TIP, drop: ' ', ahead: '⠒' })
+  // Its feet trade places at least once a few steps, at the coil's own pace.
+  expect(new Set(frames.map(frame => frame.tip)).size).toBeGreaterThanOrEqual(2)
+  expect(tipAt(undefined)).toEqual({ tip: TIP, curl: CURL, isUnrolling: false, isFresh: false })
+})
+
+test('a milestone unrolls the curl ahead one notch a step, then the new segment stays fresh a while and settles', () => {
+  for (const char of UNROLL) {
+    expect(isBraille(char)).toBe(true)
+    expect(cellsOf(char)).toBe(1)
+  }
+  const unrolled = UNROLL.map((_, since) => tipAt(3, since))
+  expect(unrolled.map(one => one.curl)).toEqual(UNROLL)
+  expect(unrolled.every(one => one.isUnrolling && one.isFresh)).toBe(true)
+  const after = tipAt(3, UNROLL.length)
+  expect(after.curl).toBe(CURL)
+  expect(after.isUnrolling).toBe(false)
+  expect(after.isFresh).toBe(true)
+  expect(tipAt(3, 60).isFresh).toBe(false)
+  if (SHOW) console.log([TIP, ...SPINNER.slice(0, 4).map((_, step) => tipAt(step).tip + CURL), ...UNROLL.map(curl => TIP + curl)].join('\n'))
 })
 
 function agent(id: string): AgentInfo {
@@ -193,7 +273,7 @@ function setup(on: On, world: { list: AgentInfo[]; isShown: boolean }, isStill =
   return { clock, frames }
 }
 
-const PANE = { plugin: 'fern', surface: 'terminal', component: 'Pane', requestId: PANE_ID, viewport: { columns: 180, rows: 45, isFullscreen: true }, props: { title: 'Agents', isFocused: false, bodyColumns: 44, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as const
+const PANE = { plugin: 'fern', surface: 'terminal', component: 'Pane', requestId: PANE_ID, viewport: { columns: 180, rows: 45, isFullscreen: true }, props: { title: 'Agents', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 36 }, view: {} } } as const
 
 function flat(node: unknown): string {
   if (typeof node === 'string') return node
@@ -201,14 +281,14 @@ function flat(node: unknown): string {
   return ((node as { children?: unknown[] }).children ?? []).map(flat).join('')
 }
 
-test('the gardener plays while the empty pane is shown, at four frames a second at most, and stops the moment an agent starts', async ($, on) => {
+test('the gardener plays while the empty pane is shown, at eight frames a second at most, and stops the moment an agent starts', async ($, on) => {
   const world = { list: [] as AgentInfo[], isShown: true }
   const { clock, frames } = setup(on, world)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(PANE)
   const first = flat(await ui.drawn())
   await clock.advance(MINUTE)
-  expect(frames.length).toBeGreaterThan(3)
+  expect(frames.length).toBeGreaterThan(10)
   for (let i = 1; i < frames.length; i++) expect((frames[i] ?? 0) - (frames[i - 1] ?? 0)).toBeGreaterThanOrEqual(FRAME_MS)
   expect(flat(await ui.drawn())).not.toBe(first)
 
@@ -232,7 +312,7 @@ test('a hidden pane puts the gardener to rest: no frames while nobody can see it
   await ui.unmount()
 })
 
-test('under reduced motion the gardener holds one still frame beside its fern', async ($, on) => {
+test('under reduced motion the garden holds one still, detailed frame that fills the pane', async ($, on) => {
   const world = { list: [] as AgentInfo[], isShown: true }
   const { clock, frames } = setup(on, world, true)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
@@ -242,7 +322,7 @@ test('under reduced motion the gardener holds one still frame beside its fern', 
   expect(frames.length).toBe(0)
   expect(flat(await ui.drawn())).toBe(first)
   const size = sceneFor(PANE.props.bodyColumns, PANE.props.scroll.bodyRows)
-  expect(size).toBeDefined()
-  if (size !== undefined) for (const row of text(drawGarden(GARDEN, size))) expect(first).toContain(row.trim())
+  expect(size).toEqual({ cells: 50, rows: 34 })
+  if (size !== undefined) for (const row of text(drawGarden(GARDEN, size)).slice(0, -1)) expect(first).toContain(row)
   await ui.unmount()
 })

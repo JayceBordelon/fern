@@ -9,8 +9,8 @@ A fern-themed mod for Claude Code: subagents grow braille fronds as they reach t
 ## What it shows
 
 - **Agents pane.** One row per subagent: a braille coil, its type and model, a plant word and a clock. Toggle it with `/agents-pane`. When agents outnumber its rows it splits into two lanes, then folds rows, then shows `↓ 3 more unfurling`: scroll the pane with the mouse wheel to see them.
-- **Fronds.** Each milestone grows the agent's frond, a tiny green gardener `⡮⢵` watering its tip. Done opens into 🌿. A failure wilts with an ember `✗`.
-- **Garden.** With no agents the pane shows the gardener tending a braille fern: strolling, trimming, watering, napping. It is still most of the time and stops the moment an agent starts.
+- **Fronds.** Each milestone grows the agent's frond: a tiny green gardener `⢖⡳` at its tip pushes the curled fiddlehead ahead, which unrolls a notch as it steps forward. Done opens into 🌿. A failure wilts with an ember `✗`.
+- **Garden.** With no agents the whole pane becomes a braille garden: the gardener tends a big fern under the moon, trimming, watering, misting, unrolling its fiddlehead, napping, watching fireflies and the odd shower. It rests most of the time and stops the moment an agent starts.
 - **Transcript.** Your messages sit in a moss clearing. Tool calls hang off a stem as braille leaves.
 - **Band.** Under the prompt: folder, model, a braille context bar that turns tan then ember as it fills, a dot per running agent, and a coil with a new plant word every five seconds.
 - **Theme.** Claude Code's own interface in the same greens.

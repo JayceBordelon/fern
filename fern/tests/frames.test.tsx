@@ -170,7 +170,8 @@ test('sample frames: an agent appearing at tick 0 and tick 1, then agents with a
   await clock.settle()
   const paneAt = async () => draw($, 'Pane', PANE_PROPS, { requestId: 'agents-pane' })
   const empty = show(`empty pane (${PANE_COLUMNS} columns)`, await paneAt())
-  expect(IDLE_PHRASES).toContain(empty.filter(line => line.trim() !== '').at(-1)?.trim())
+  // The idle phrase sits on the garden's bottom row, amid the soil.
+  expect(empty.some(line => IDLE_PHRASES.includes(line.replace(/[⠀-⣿]/gu, ' ').trim()))).toBe(true)
 
   list.push(agent('a1', { type: 'implementer', description: 'Restyle the countdown', startTime: clock.now() }))
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
@@ -197,7 +198,7 @@ test('sample frames: an agent appearing at tick 0 and tick 1, then agents with a
   expect(next.length).toBe(board.length)
   show('toasts', [[{ text: endText({ ...CARD, outcome: 'done', finishedAt: CARD.startTime + 64 * SECOND }) }], [{ text: endText({ ...CARD, type: 'explorer', outcome: 'failed', finishedAt: CARD.startTime + 12 * SECOND }) }]])
   for (const line of [...tick0, ...board]) expect(HEAVY.test(line)).toBe(false)
-  expect(board.join('\n')).toMatch(/⡮[⢵⡵][⠒⠚]/u)
+  expect(board.join('\n')).toMatch(/[⡖⢖][⡳⢳][⠽⠵⠔⠒]/u)
   expect(board.join('\n')).toContain(' 3/5')
 })
 

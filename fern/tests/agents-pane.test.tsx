@@ -152,30 +152,23 @@ const RULE = ` ${'─'.repeat(WIDTH - 2)}`
 // The header: the small gardener and the name, then the board's life stages at the right.
 const header = (tally: string) => ` ${TIP} fern${tally.padStart(WIDTH - 9)}`
 const IDLE_HEADER = header('dormant')
-// The empty pane: the header and its rule, then the fern and an idle phrase as one block, centered both ways in
-// the rows below the header. Returns where the block sits so a test can check it is centered.
+// The empty pane: the header and its rule, then the garden filling every row and column below, the idle phrase on
+// its bottom row amid the soil. Too small for the garden, the phrase stands alone in the middle.
 function emptyBlock(out: string[], width: number, height: number) {
   expect(out[0]).toBe(` ${TIP} fern${'dormant'.padStart(width - 9)}`)
   expect(out[1]).toBe(` ${'─'.repeat(width - 2)}`)
   const body = out.slice(2)
-  const first = body.findIndex(line => line.trim() !== '')
-  const caption = body.at(-1) ?? ''
-  expect(IDLE_PHRASES).toContain(caption.trim())
-  const art = body.slice(first, -1).filter(line => line.trim() !== '')
-  const left = (line: string) => Array.from(line).findIndex(char => char !== ' ' && char !== '⠀')
-  const right = (line: string) => width - cellsOf(line.replace(/[ ⠀]+$/u, ''))
-  return {
-    art,
-    above: first,
-    below: height - 2 - body.length,
-    captionMargins: [left(caption), right(caption)],
-    artMargins: art.length === 0 ? [0, 0] : [Math.min(...art.map(left)), Math.min(...art.map(right))],
-  }
+  const words = (line: string) => line.replace(/[⠀-⣿]/gu, ' ').trim()
+  expect(IDLE_PHRASES).toContain(words(body.at(-1) ?? ''))
+  const art = body.slice(0, -1)
+  const isScene = art.some(line => /[⠁-⣿]/u.test(line))
+  return { art: isScene ? art : [], body, caption: words(body.at(-1) ?? ''), filled: body.length === height - 2 }
 }
 
 function isEmptyPane(out: string[], width = WIDTH, height = 40) {
   const block = emptyBlock(out, width, height)
-  expect(block.art.length).toBeGreaterThan(0)
+  expect(block.art.length).toBe(height - 3)
+  expect(block.filled).toBe(true)
   return block
 }
 
@@ -578,12 +571,18 @@ test('the green family: the coil, the frond and the tip gardener in frond, the b
   await poke($, clock)
   await $.tool.call({ tool: MILESTONES, tool_use_id: 's1', agentId: 'a1', action: 'set', milestones: ['A', 'B'] })
   await $.tool.call({ tool: MILESTONES, tool_use_id: 'd1', agentId: 'a1', action: 'done', milestone: 1 })
+  // Once the curl ahead has unrolled, the newest segment opens in sprout, then settles to frond.
+  await clock.advance(SECOND / 2)
+  const fresh = await tree($, WIDTH)
+  await clock.advance(3 * SECOND)
   const drawn = await tree($, WIDTH)
+  expect(colorsIn(fresh).has(SPROUT_HEX)).toBe(true)
   const bar = frondBar(1, 2, layout(WIDTH).inner)
   expect(marks(drawn, bar.frond)[0]?.color).toBe(FROND_HEX)
   expect(marks(drawn, bar.above)[0]?.color).toBe(FROND_HEX)
-  expect(colorsOn(drawn, /^⡮[⢵⡵]$/u)).toEqual(new Set([FROND_HEX]))
-  expect(marks(drawn, bar.stem)[0]?.color).toBe(MOSS_HEX)
+  expect(colorsOn(drawn, /^[⡖⢖][⡳⢳]$/u)).toEqual(new Set([FROND_HEX]))
+  expect(colorsOn(drawn, /^[⠽⠵⠔]$/u)).toEqual(new Set([CROZIER_HEX]))
+  expect(marks(drawn, bar.stem.slice(1))[0]?.color).toBe(MOSS_HEX)
   await $.tool.call({ tool: MILESTONES, tool_use_id: 'd2', agentId: 'a1', action: 'done', milestone: 2 })
   // The open frond is the herb, which brings its own colors and is drawn with none.
   expect(marks(await tree($, WIDTH), FROND_EMOJI)[0]?.color).toBeUndefined()
@@ -626,56 +625,56 @@ function colorsIn(node: unknown): Set<unknown> {
   return new Set([...own, ...(el.children ?? []).flatMap(kid => [...colorsIn(kid)])])
 }
 
-test('the empty pane draws a braille fern and centers it with its caption, across and down, within a cell', async ($, on) => {
+test('the empty pane fills every row and column under the header with the garden, its phrase on the bottom row', async ($, on) => {
   truecolor(on)
   const { clock } = setup(on)
   await start($)
   await clock.settle()
-  for (const width of [30, 44, 60, 90]) {
-    for (const height of [24, 30, 45]) {
-      const out = (await draw($, width, `empty ${width}x${height}`, height)).map(line => line.trimEnd())
-      const block = isEmptyPane(out, width, height)
-      expect(Math.abs((block.artMargins[0] ?? 0) - (block.artMargins[1] ?? 0))).toBeLessThanOrEqual(1)
-      expect(Math.abs((block.captionMargins[0] ?? 0) - (block.captionMargins[1] ?? 0))).toBeLessThanOrEqual(1)
-      expect(Math.abs(block.above - block.below)).toBeLessThanOrEqual(1)
+  for (const width of [30, 44, 50, 60, 90]) {
+    for (const height of [24, 36, 50]) {
+      const ui = await $.ui.mount(pane(width, height))
+      const out = lines(await ui.drawn(), width)
+      await ui.unmount()
+      isEmptyPane(out, width, height)
+      expect(out.length).toBe(height)
+      for (const line of out.slice(2)) expect(cellsOf(line)).toBe(width)
+      // The scene reaches both edges and both ends: something is drawn in the first and last columns.
+      expect(out.slice(2).some(line => line[0] !== ' ')).toBe(true)
+      expect(out.slice(2).some(line => line.at(-1) !== ' ')).toBe(true)
     }
   }
-  // A big pane gets the big fern, at least fourteen rows and twenty four cells wide.
-  const big = isEmptyPane((await draw($, 60, 'big', 45)).map(line => line.trimEnd()), 60, 45)
-  expect(big.art.length).toBeGreaterThanOrEqual(14)
-  expect(Math.max(...big.art.map(line => cellsOf(line.trim())))).toBeGreaterThanOrEqual(24)
   const colors = colorsIn(await tree($, 60))
   for (const tone of [FROND_HEX, SPROUT_HEX, MOSS_HEX, CROZIER_HEX]) expect(colors.has(tone)).toBe(true)
 })
 
-test('a short pane swaps to the small fern, then to the caption alone, and never cuts the header', async ($, on) => {
+test('a short pane gets a smaller garden that still fills it, then the phrase alone, and never cuts the header', async ($, on) => {
   const { clock } = setup(on)
   await start($)
   await clock.settle()
-  const big = emptyBlock((await draw($, WIDTH, 'tall', 40)).map(line => line.trimEnd()), WIDTH, 40)
-  const small = emptyBlock((await draw($, WIDTH, 'short', 14)).map(line => line.trimEnd()), WIDTH, 14)
-  expect(small.art.length).toBeGreaterThan(0)
+  const big = emptyBlock(await draw($, WIDTH, 'tall', 40), WIDTH, 40)
+  const small = emptyBlock(await draw($, WIDTH, 'short', 14), WIDTH, 14)
+  expect(small.filled).toBe(true)
+  expect(small.art.length).toBe(11)
   expect(small.art.length).toBeLessThan(big.art.length)
-  expect(Math.abs(small.above - small.below)).toBeLessThanOrEqual(1)
-  const tiny = (await draw($, WIDTH, 'tiny', 5)).map(line => line.trimEnd())
+  const tiny = await draw($, WIDTH, 'tiny', 5)
   const bare = emptyBlock(tiny, WIDTH, 5)
   expect(bare.art).toEqual([])
   expect(tiny.length).toBeLessThanOrEqual(5)
 })
 
-test('a new caption never moves the block down or up: the fern keeps its rows whatever the phrase', async ($, on) => {
+test('a new caption never moves the garden: the scene keeps its rows whatever the phrase', async ($, on) => {
   const { clock, world } = setup(on)
   on('turn.complete', (_, e) => ({ text: e.answer }))
   await start($)
   await clock.settle()
-  const before = emptyBlock((await draw($, WIDTH, 'before')).map(line => line.trimEnd()), WIDTH, 40)
+  const before = emptyBlock(await draw($, WIDTH, 'before'), WIDTH, 40)
   // An agent comes and goes and a turn ends, so a new idle phrase is drawn.
   await $.turn.start({ text: 'go', turnId: 'main' })
   await $.turn.complete({ turnId: 'main', answer: '', durationMs: SECOND, isAborted: false, reason: 'answer' })
   world.list = []
-  const after = emptyBlock((await draw($, WIDTH, 'after')).map(line => line.trimEnd()), WIDTH, 40)
-  expect(after.above).toBe(before.above)
-  expect(after.art).toEqual(before.art)
+  const after = emptyBlock(await draw($, WIDTH, 'after'), WIDTH, 40)
+  expect(after.body.length).toBe(before.body.length)
+  expect(after.art.length).toBe(before.art.length)
 })
 
 // Eight agents at work, each with a task and a plan, as many as overflowed the pane before it learned to fit.
@@ -717,7 +716,7 @@ test('eight agents fit any height: trees in a tall pane, two lanes in a mid one,
   // The most finished fold to one row first, so the newest agent with nothing reached keeps its tree.
   expect(short.filter(line => line.startsWith(' │  Task number')).map(line => line.trim())).toEqual(['│  Task number 5 for the crew'])
   // One row each: the type, the task cut short, the frond's lower row and its count, the clock.
-  expect(short[2]).toMatch(/^ ⠈ {2}implementer {2}Task n\S*… ⠒⡮⢵⠒+ 0\/4/u)
+  expect(short[2]).toMatch(/^ ⠈ {2}implementer {2}Task n\S*… ⠒⢖⡳⠽⠒+ 0\/4/u)
   expect(short[2]).toMatch(/ 0\/4 {2}08:00$/)
   expect(short.join('\n')).not.toMatch(/[↑↓]/)
   for (const width of WIDTHS) for (const height of [20, 30, 50]) expect((await draw($, width, `crew ${width}x${height}`, height)).length).toBeLessThanOrEqual(height)

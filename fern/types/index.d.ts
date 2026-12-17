@@ -28,6 +28,8 @@ export type Plan = {
   names: string[]
   /** One flag per name, true once the agent marked that milestone done. */
   reached: boolean[]
+  /** When a milestone was last newly reached, in ms since the epoch, so the tip can unroll the curl ahead. */
+  grewAt?: number
 }
 
 declare module 'claude-code' {

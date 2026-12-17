@@ -1,103 +1,118 @@
-// The empty pane's garden: a small gardener tending a braille fern while no agent runs. Everything here is plain
-// drawing and planning with no engine calls, so register.tsx's timer plays it and a test can step it by hand.
-import { CROZIER, FROND, MOSS, SECONDARY, SPROUT } from './tokens'
+// The empty pane's garden: a gardener tending a big braille fern in a small world that fills the whole pane.
+// Everything here is plain drawing and planning with no engine calls, so register.tsx's timer plays it and a test
+// can step it by hand. The ground, the fern and every sprite are worked out once and kept, so a frame copies the
+// still scene and stamps only what moves on top.
+import { CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, fit } from './tokens'
 import type { Tone } from './tokens'
 
-// Pacing in ms. Nothing changes faster than FRAME_MS, four frames a second at most, and most of the time the
-// gardener just stands, so the pane is still for seconds at a time.
-export const FRAME_MS = 250
-const REST_MS = [3000, 8000]
-const LOOK_MS = [1200, 2400]
-const SIT_MS = [5000, 10000]
-const SNIP_MS = [400, 300]
-const LEAF_MS = 300
-const LEAF_REST_MS = 2500
-const POUR_MS = 300
-const POURS = 9
-const PERK_MS = 5000
+// Pacing in ms. While something happens the scene moves at up to eight frames a second. Between behaviors the
+// gardener rests for seconds with nothing moving but a blink, so the pane is still most of the time.
+export const FRAME_MS = 125
+const REST_MS = [6000, 12000]
+const BLINK_MS = 160
+const LOOK_MS = [1400, 2600]
+const SIT_MS = [4000, 7000]
+const NAP_MS = [9000, 15000]
+const ZZ_MS = 700
+const SNIP_MS = 180
+const LAND_MS = 3000
+const HAPPY_MS = 1600
+const PERK_MS = 4000
+const RAIN_STEPS = [30, 44]
+const RAIN_MS = 150
+const FLY_MS = 160
+const HOVER_MS = 420
+const LEAF_MS = 220
+const PAT_MS = 180
+const UNROLL_MS = 260
 // How often each behavior is picked after a rest. The same one never runs twice in a row.
-const WEIGHTS = { stroll: 3, look: 2, sit: 1, trim: 2, water: 2 }
+const WEIGHTS = { stroll: 3, look: 2, trim: 2, water: 2, mist: 1, unroll: 2, sit: 2, stretch: 1, firefly: 2, pat: 1, rain: 1, leaf: 1 }
+// The chance, at each new behavior, that an outer frond's tip dries out and wants trimming.
+const DRY_CHANCE = 0.3
 
-// The scene in cells: as large as the pane allows up to max, never drawn below min, and no taller than
-// `aspect` of its width so a narrow pane gets a squat plant rather than a pole.
-export const SCENE = { maxCells: 40, maxRows: 18, minCells: 16, minRows: 6, aspect: 0.55 }
+// The scene takes the whole pane body when it is at least this big, and the big gardener from `bigCells` by `bigRows`.
+export const SCENE = { minCells: 16, minRows: 7, bigCells: 30, bigRows: 20 }
 
-// The gardener, facing right, in braille dots: `g` body, `e` an eye (a hole that hides what is behind it),
-// `.` nothing. A round green body with a sprout on its head, two tall eyes, stubby arms and four legs.
-const HEAD = ['......gg....', '.....gg.....', '......g.....', '.gggggggggg.', '.gggggggggg.']
-const EYES = { open: ['.gggggeggeg.', '.gggggeggeg.', '.gggggeggeg.'], shut: ['.gggggggggg.', '.gggggeggeg.', '.gggggggggg.'] }
-const TRUNK = ['gggggggggggg', '.gggggggggg.']
-const LEGS = { stand: ['..g.g..g.g..', '..g.g..g.g..'], step: ['..g.g..g.g..', '...g.g..g.g.'] }
-const GARDENER = { width: 12, height: 12 }
-// Tools, anchored to the right of the body: `t` steel. Shears open and shut at the pinna tip, the can is held
-// high with its spout tipped down, and drops fall from the spout to the ground.
-const SHEARS = { snip: ['.t', 't.', '.t'], shut: ['..', 'tt', '..'] }
-const CAN = ['.ttt....', 't...t...', 'ttttt...', 'tttttt..', 'ttttt.t.', '.......t']
-const CAN_TOP = 0
-// A cut leaf, as dots around where it is.
-const LEAF = [[0, 0], [1, 0], [1, -1]] as const
-// Where a walk ends, in dots: the shear blades just ahead of the body, the spout `aim` dots short of the base.
-const SHEAR_REACH = GARDENER.width + 1
-const SPOUT = { x: GARDENER.width + CAN[0]!.length - 1, y: CAN_TOP + CAN.length, aim: 3 }
-const WALK_STEP = 1
+export type Behavior = keyof typeof WEIGHTS
+export const BEHAVIORS = Object.keys(WEIGHTS) as Behavior[]
+export type Size = { cells: number; rows: number }
+type P = { x: number; y: number }
 
-// The fern, as fronds rising from one base: start angle in degrees (-90 is straight up), the total turn along
-// the frond, its length as a share of the plant's height and its pinnae's size. The first frond reaches the top row.
-const FRONDS = [
-  { angle: -92, turn: 14, share: 0.98, pinnae: 1 },
-  { angle: -108, turn: -46, share: 0.74, pinnae: 0.75 },
-  { angle: -72, turn: 46, share: 0.7, pinnae: 0.75 },
-  { angle: -128, turn: -78, share: 0.46, pinnae: 0.5 },
-  { angle: -50, turn: 78, share: 0.44, pinnae: 0.5 },
-]
-// Pinnae: every `gap` dots from `from` of the way up, alternating sides at `spread` degrees off the rachis,
-// longest `longest` of the plant's height at the base. Past `young` of a frond's length they are new, in sprout.
-const PINNA = { from: 0.1, gap: 4, spread: 62, longest: 0.16, young: 0.7, trimmed: 0.45 }
-// The curled tip each frond ends in: dots in the curl, and how fast it winds.
-const CURL = { dots: 6, turn: 55 }
-// The young fiddlehead beside the base: its stem grows and its curl opens one stage per watering.
-const FIDDLEHEAD = { offset: -0.16, angle: -98, share: 0.08, grow: 0.025, curl: 12, stages: 4 }
-// A watered fern perks up: every frond's turn is scaled by this while it lasts.
-const PERK = 0.6
-// The gardener's outline: plant dots this close to it are cleared, so it reads in front of the fern.
-const HALO = 1
-
-// Layers, bottom first. A braille cell takes one color, the topmost of the dots in it.
-const LAYERS: readonly Tone[] = [MOSS, FROND, SPROUT, CROZIER, FROND, SPROUT, SECONDARY, FROND]
-const Z = { ground: 0, frond: 1, sprout: 2, crozier: 3, leaf: 4, drop: 5, tool: 6, gardener: 7 }
-
-export type Pose = 'stand' | 'step' | 'blink' | 'sit' | 'nap' | 'snip' | 'shut' | 'pour'
-export type Garden = {
-  // The gardener's left edge, in dots from the scene's left.
+export type Legs = 'stand' | 'stride' | 'pass' | 'reach' | 'sit' | 'kneel'
+export type Face = 'open' | 'blink' | 'happy' | 'sleepy' | 'asleep'
+export type Arms = 'rest' | 'swing' | 'swang' | 'up' | 'palm' | 'carry' | 'pour' | 'mist' | 'push' | 'hold'
+export type Tool = 'shears' | 'snip' | 'can' | 'pour' | 'mister'
+export type Gardener = {
+  // The body's left edge in dots, or -1 for its spot beside the fern.
   x: number
   facing: 1 | -1
-  pose: Pose
-  // The dot row the shears cut at, while trimming.
-  cut?: number
-  // The falling drops' phase while watering.
-  drop?: number
-  // A cut leaf on its way down, in dots.
-  leaf?: { x: number; y: number }
-  // Pinnae cut short and pinnae just regrown, by id.
-  trimmed: number[]
+  legs: Legs
+  face: Face
+  // Where its eyes look, each -1, 0 or 1: back or ahead, up or down.
+  gx: number
+  gy: number
+  arms: Arms
+  // While its arms hold something at a spot: that spot in scene dots, the tool's working end on it.
+  hand?: P
+  tool?: Tool
+  // The head sprout's sway, -1 back to 1 forward.
+  lean: number
+}
+export type Fern = {
+  // Fronds cut short, as [frond, dots kept along it].
+  cut: Array<[number, number]>
+  // A frond whose tip has dried, as [frond, dot it dries from].
+  dry?: [number, number]
+  // Fronds just regrown, their new growth in sprout.
   fresh: number[]
-  growth: number
-  isPerky: boolean
+  // The young fiddlehead: 0 tightly curled, 1 open into a young frond.
+  fiddle: number
+  // Fronds grown from fiddleheads so far.
+  grown: number
+  // 0 to 1, how far the fronds lift after a drink.
+  perk: number
+  sway: number
+  dew: boolean
+  // Seedlings patted into the soil, by x in dots.
+  seeds: number[]
+}
+export type Fly = P & { glow: number }
+export type Piece = { frond: number; from: number; x: number; y: number; turn: number; isDry: boolean }
+export type Garden = {
+  me: Gardener
+  fern: Fern
+  // Water in the air: mist, one dot each, and the can's stream and rain, two dot streaks.
+  drops: P[]
+  rain: P[]
+  splashes: P[]
+  flies: Fly[]
+  // A cut frond on its way down or lying on the ground.
+  piece?: Piece
+  // A leaflet drifting down.
+  leaf?: P & { turn: number }
+  specks: P[]
+  // The nap's rising z, by step.
+  zz?: number
   last?: Behavior
 }
-export type Behavior = keyof typeof WEIGHTS
-export type Size = { cells: number; rows: number }
 export type Shot = { garden: Garden; ms: number }
 // Rows of [text, token] runs. A run with no token is blank.
 export type Art = ReadonlyArray<ReadonlyArray<readonly [string, Tone | undefined]>>
 
-export const GARDEN: Garden = { x: 8, facing: 1, pose: 'stand', trimmed: [], fresh: [], growth: 1, isPerky: false }
+const ME: Gardener = { x: -1, facing: 1, legs: 'stand', face: 'open', gx: 0, gy: 0, arms: 'rest', lean: 0 }
+export const GARDEN: Garden = {
+  me: ME,
+  fern: { cut: [], fresh: [], fiddle: 0.25, grown: 0, perk: 0, sway: 0, dew: false, seeds: [] },
+  drops: [],
+  rain: [],
+  splashes: [],
+  flies: [],
+  specks: [],
+}
 
-// The largest scene that fits `cells` across and `rows` down, or none when even the smallest does not.
+// The scene for a pane body `cells` across and `rows` down: all of it, or none when even the smallest does not fit.
 export function sceneSize(cells: number, rows: number): Size | undefined {
-  const across = Math.min(SCENE.maxCells, cells)
-  const down = Math.min(SCENE.maxRows, rows, Math.round(across * SCENE.aspect))
-  return across >= SCENE.minCells && down >= SCENE.minRows ? { cells: across, rows: down } : undefined
+  return cells >= SCENE.minCells && rows >= SCENE.minRows ? { cells, rows } : undefined
 }
 
 // A seeded random source, so a test can replay the same afternoon.
@@ -112,154 +127,713 @@ export function seeded(seed: number) {
   }
 }
 
-type Dot = { x: number; y: number; z: number }
-type Pinna = { id: number; dots: Dot[]; tip: { x: number; y: number } }
+// Layers, bottom first. A braille cell takes the color of the topmost dot in it. A cell holding anything from
+// `ACTOR` up shows only those dots, so the gardener, its tools and what moves always read in front of the plant.
+const Z = { soil: 1, stone: 2, moon: 3, mound: 4, back: 5, withered: 6, front: 7, young: 8, crozier: 9, dew: 10, seed: 11, piece: 12, dry: 13, body: 14, leaf: 15, tool: 16, water: 17, glow: 18, fly: 19, speck: 20 } as const
+const TONES: ReadonlyArray<Tone | undefined> = [undefined, MOSS, DIM, SECONDARY, MOSS, MOSS, DIM, FROND, SPROUT, CROZIER, SPROUT, SPROUT, FROND, DIM, FROND, SPROUT, SECONDARY, SPROUT, FROND, SPROUT, DIM]
+const ACTOR = Z.piece
+// Plant dots this close to the gardener or its tools are cleared, so it never melts into a frond of the same green.
+const HALO = 1
 
-function dims(size: Size) {
-  return { w: size.cells * 2, h: size.rows * 4 }
+// The gardener, in braille dots, facing right: `g` frond, `s` sprout leaf, `.` nothing. A round green body with a
+// sprout on its head, eyes and a mouth cut out of it, two legs and arms drawn from the shoulder to wherever the
+// hand is. Two sizes share every pose, so a small pane gets the small one doing the same things.
+type ToolArt = { art: readonly string[]; grip: P; hot: P }
+type Kit = {
+  body: readonly string[]
+  w: number
+  eyes: readonly P[]
+  faces: Readonly<Record<Face, readonly P[]>>
+  mouth: P
+  mouths: Readonly<Record<Face, readonly P[]>>
+  legs: Readonly<Record<Legs, readonly string[]>>
+  shoulder: { front: P; back: P }
+  hands: Readonly<Record<Exclude<Arms, 'hold'>, { front: P; back: P }>>
+  thick: number
+  sprout: { art: readonly string[]; x: number }
+  tools: Readonly<Record<Tool, ToolArt>>
+  // How far the front hand reaches ahead when it holds a tool at something, and up and down from the shoulder.
+  reach: number
+  up: number
+  down: number
+  // Where its eyes look from, where the nap's first z floats, and how many dots a fiddlehead's curl takes.
+  eye: P
+  zz: P
+  curl: number
 }
 
-function line(x: number, y: number, angle: number, length: number, z: number, turn = 0): Dot[] {
-  const out: Dot[] = []
-  let a = angle
-  for (let i = 0; i <= length; i++, a += turn) {
-    out.push({ x: Math.round(x), y: Math.round(y), z })
-    x += Math.cos((a * Math.PI) / 180)
-    y += Math.sin((a * Math.PI) / 180)
+const pts = (...xy: number[]) => Array.from({ length: xy.length / 2 }, (_, i) => ({ x: xy[i * 2] ?? 0, y: xy[i * 2 + 1] ?? 0 }))
+const both = (fx: number, fy: number, bx: number, by: number) => ({ front: { x: fx, y: fy }, back: { x: bx, y: by } })
+
+// Tips a tool forward around its grip, for pouring.
+function tilt(tool: ToolArt, slope: number): ToolArt {
+  const shift = (x: number) => Math.round((x - tool.grip.x) * slope)
+  const width = Math.max(...tool.art.map(row => row.length))
+  const shifts = Array.from({ length: width }, (_, x) => shift(x))
+  const lift = Math.min(0, ...shifts)
+  const rows = tool.art.length + Math.max(0, ...shifts) - lift
+  const out = Array.from({ length: rows }, () => Array.from({ length: width }, () => '.'))
+  tool.art.forEach((row, y) => Array.from(row).forEach((char, x) => char !== '.' && (out[y + shift(x) - lift]![x] = char)))
+  return { art: out.map(row => row.join('')), grip: { x: tool.grip.x, y: tool.grip.y - lift }, hot: { x: tool.hot.x, y: tool.hot.y + shift(tool.hot.x) - lift } }
+}
+
+const BIG_CAN: ToolArt = { art: ['...ttt.......', '..t...t......', '.ttttttt...tt', '.t.....t..t..', '.t.....ttt...', '.t.....t.....', '.ttttttt.....'], grip: { x: 4, y: 0 }, hot: { x: 12, y: 2 } }
+const SMALL_CAN: ToolArt = { art: ['.tt....', 't..t...', 'tttt..t', 'tttt.t.', 'ttttt..'], grip: { x: 1, y: 0 }, hot: { x: 6, y: 2 } }
+
+const BIG: Kit = {
+  body: [
+    '.......gggggg.......',
+    '.....gggggggggg.....',
+    '...gggggggggggggg...',
+    '..gggggggggggggggg..',
+    '.gggggggggggggggggg.',
+    '.gggggggggggggggggg.',
+    'gggggggggggggggggggg',
+    'gggggggggggggggggggg',
+    'gggggggggggggggggggg',
+    'gggggggggggggggggggg',
+    'gggggggggggggggggggg',
+    'gggggggggggggggggggg',
+    '.gggggggggggggggggg.',
+    '.gggggggggggggggggg.',
+    '..gggggggggggggggg..',
+    '...gggggggggggggg...',
+    '.....gggggggggg.....',
+  ],
+  w: 20,
+  eyes: pts(9, 8, 13, 8),
+  faces: {
+    open: pts(0, 0, 1, 0, 0, 1, 1, 1, 0, 2, 1, 2),
+    blink: pts(0, 2, 1, 2),
+    happy: pts(0, 0, 1, 0, -1, 1, 2, 1),
+    sleepy: pts(0, 1, 1, 1, 0, 2, 1, 2),
+    asleep: pts(-1, 1, 0, 2, 1, 2, 2, 1),
+  },
+  mouth: { x: 10, y: 12 },
+  mouths: {
+    open: [],
+    blink: [],
+    happy: pts(0, 0, 1, 1, 2, 1, 3, 0),
+    sleepy: [],
+    asleep: pts(1, 1, 2, 1),
+  },
+  legs: {
+    stand: ['......gg....gg......', '......gg....gg......', '......ggg...ggg.....'],
+    stride: ['.....gg......gg.....', '....gg........gg....', '....ggg.......ggg...'],
+    pass: ['.......gg..gg.......', '......gg...gg.......', '.....gg....gg.......', '...........ggg......'],
+    reach: ['.......gg..gg.......', '.......gg...gg......', '.......gg....gg.....', '.......ggg..........'],
+    sit: ['..............ggg...', '..........ggggggg...'],
+    kneel: ['......gg....gggg....', '.ggggg.........gg...'],
+  },
+  shoulder: { front: { x: 16, y: 10 }, back: { x: 3, y: 10 } },
+  hands: {
+    rest: both(20, 13, -1, 13),
+    swing: both(21, 11, -2, 14),
+    swang: both(19, 14, 0, 11),
+    up: both(17, -5, 2, -5),
+    palm: both(23, 5, -1, 13),
+    carry: both(21, 11, -1, 13),
+    pour: both(23, -1, -1, 13),
+    mist: both(22, 4, -1, 13),
+    push: both(22, 12, 20, 10),
+  },
+  thick: 2,
+  sprout: { art: ['.ss......ss.', 'ssss....ssss', '.ssss..ssss.', '...ssggss...', '.....gg.....', '.....gg.....'], x: 4 },
+  tools: {
+    shears: { art: ['.......tt', '.....tt..', 'ttt.t....', '...t.....', 'ttt.t....', '.....tt..', '.......tt'], grip: { x: 1, y: 3 }, hot: { x: 7, y: 3 } },
+    snip: { art: ['.........', '.........', 'ttt......', '...tttttt', 'ttt......', '.........', '.........'], grip: { x: 1, y: 3 }, hot: { x: 7, y: 3 } },
+    can: BIG_CAN,
+    pour: tilt(BIG_CAN, 0.45),
+    mister: { art: ['..tttt', '..tt..', '.tttt.', 't.tt..', '.tttt.', '.tttt.', '.tttt.'], grip: { x: 0, y: 3 }, hot: { x: 5, y: 0 } },
+  },
+  reach: 21,
+  up: 18,
+  down: 7,
+  eye: { x: 11, y: 9 },
+  zz: { x: 19, y: -4 },
+  curl: 18,
+}
+
+const SMALL: Kit = {
+  body: ['..gggggg..', '.gggggggg.', 'gggggggggg', 'gggggggggg', 'gggggggggg', '.gggggggg.', '..gggggg..'],
+  w: 10,
+  eyes: pts(4, 3, 6, 3),
+  faces: { open: pts(0, 0, 0, 1), blink: pts(0, 1), happy: pts(0, 0), sleepy: pts(0, 1), asleep: pts(0, 1) },
+  mouth: { x: 5, y: 5 },
+  mouths: { open: [], blink: [], happy: pts(0, 0), sleepy: [], asleep: [] },
+  legs: {
+    stand: ['..g....g..', '..gg...gg.'],
+    stride: ['.g.....g..', '.gg.....gg'],
+    pass: ['...g..g...', '..g...g...', '......gg..'],
+    reach: ['...g..g...', '...g...g..', '...gg.....'],
+    sit: ['.....gggg.'],
+    kneel: ['.ggg..gg..'],
+  },
+  shoulder: { front: { x: 8, y: 3 }, back: { x: 1, y: 3 } },
+  hands: {
+    rest: both(10, 5, -1, 5),
+    swing: both(11, 4, -2, 5),
+    swang: both(10, 6, -1, 4),
+    up: both(9, -3, 0, -3),
+    palm: both(12, 1, -1, 5),
+    carry: both(11, 4, -1, 5),
+    pour: both(11, 1, -1, 5),
+    mist: both(11, 1, -1, 5),
+    push: both(11, 5, 10, 4),
+  },
+  thick: 1,
+  sprout: { art: ['s...s', 'ss.ss', '..g..'], x: 2 },
+  tools: {
+    shears: { art: ['..t', 'tt.', '..t'], grip: { x: 0, y: 1 }, hot: { x: 2, y: 1 } },
+    snip: { art: ['...', 'ttt', '...'], grip: { x: 0, y: 1 }, hot: { x: 2, y: 1 } },
+    can: SMALL_CAN,
+    pour: tilt(SMALL_CAN, 0.5),
+    mister: { art: ['.tt', 'tt.', 'tt.'], grip: { x: 0, y: 1 }, hot: { x: 2, y: 0 } },
+  },
+  reach: 10,
+  up: 6,
+  down: 3,
+  eye: { x: 5, y: 4 },
+  zz: { x: 9, y: -2 },
+  curl: 8,
+}
+
+// The fern, as fronds from one crown: start angle in degrees (-90 is straight up), the total bend along it, its
+// length as a share of the fern's height, its pinnae's size and where it leaves the crown. Back fronds are moss,
+// front ones frond with new growth in sprout at the tips. Fiddleheads unroll into the slots, one after another.
+// A narrow pane stands the fronds up, the low ones only `give` as much, so they still arch out near the ground.
+type Spec = { isBack: boolean; angle: number; share: number; bend: number; pinnae: number; dx: number; give: number }
+const spec = (isBack: boolean, angle: number, share: number, bend: number, pinnae: number, dx: number, give = 1): Spec => ({ isBack, angle, share, bend, pinnae, dx, give })
+const FRONDS: readonly Spec[] = [
+  spec(true, -128, 0.9, -84, 0.9, -1),
+  spec(true, -52, 0.92, 84, 0.9, 1),
+  spec(true, -106, 0.98, -60, 0.85, -0.4),
+  spec(true, -76, 0.96, 58, 0.85, 0.4),
+  spec(false, -160, 0.56, -66, 0.8, -1.2, 0.3),
+  spec(false, -20, 0.58, 68, 0.8, 1.2, 0.3),
+  spec(false, -118, 0.88, -80, 0.95, -0.6),
+  spec(false, -62, 0.9, 78, 0.95, 0.6),
+  spec(false, -96, 1, -46, 1, 0),
+]
+const SLOTS: readonly Spec[] = [
+  spec(false, -82, 0.78, 40, 0.85, 0.2),
+  spec(false, -108, 0.72, -50, 0.85, -0.2),
+  spec(false, -70, 0.62, 60, 0.8, 0.5),
+  spec(false, -122, 0.54, -64, 0.8, -0.6),
+  spec(false, -92, 0.66, 18, 0.8, 0.1),
+]
+// Two croziers that stay curled by the crown, for the look of a fern still growing.
+const CROZIERS: readonly Spec[] = [spec(false, -76, 0.16, 10, 0, 0.9), spec(false, -116, 0.11, -10, 0, -0.8)]
+// Pinnae: every `gap` dots from `from` to `to` of the way along, alternating sides `spread` degrees off the rachis
+// and sweeping toward the tip, longest `longest` of the fern's height a third of the way up.
+const PINNA = { from: 0.18, to: 0.94, spread: 58, sweep: 0.08, longest: 0.13, gap: 3 }
+// New growth: past these shares of a frond its rachis and pinnae are sprout.
+const YOUNG = { front: 0.8, grown: 0.6, fresh: 0.5 }
+
+type Line = P[]
+type Shape = { spec: Spec; rachis: Line; pinnae: Array<{ at: number; line: Line }>; isGrown: boolean }
+type Fiddle = { stem: Line; curl: Line; pinnae: Line[] }
+type Layout = {
+  key: string
+  w: number
+  h: number
+  cells: number
+  rows: number
+  ground: number
+  kit: Kit
+  base: P
+  fern: number
+  crown: number
+  mound: { w: number; h: number }
+  // How upright the fronds stand (1 as drawn, less in a narrow pane) and how far x is pressed after that.
+  k: number
+  fx: number
+  span: number
+}
+
+const rad = (deg: number) => (deg * Math.PI) / 180
+const clamp = (v: number, low: number, high: number) => Math.min(high, Math.max(low, v))
+
+function hash(x: number, y: number, salt: number) {
+  let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(salt, 982451653)) | 0
+  n = Math.imul(n ^ (n >>> 13), 1274126177)
+  return ((n ^ (n >>> 16)) >>> 0) / 2 ** 32
+}
+
+// The dots from a to b, rounded, with no gaps.
+function segment(a: P, b: P): P[] {
+  let [x, y] = [Math.round(a.x), Math.round(a.y)]
+  const [x1, y1] = [Math.round(b.x), Math.round(b.y)]
+  const [dx, dy] = [Math.abs(x1 - x), -Math.abs(y1 - y)]
+  const [sx, sy] = [x < x1 ? 1 : -1, y < y1 ? 1 : -1]
+  let err = dx + dy
+  const out: P[] = []
+  while (true) {
+    out.push({ x, y })
+    if (x === x1 && y === y1) return out
+    const e2 = 2 * err
+    if (e2 >= dy) {
+      err += dy
+      x += sx
+    }
+    if (e2 <= dx) {
+      err += dx
+      y += sy
+    }
+  }
+}
+
+function polyline(line: readonly P[]): P[] {
+  if (line.length === 1) return [{ x: Math.round(line[0]!.x), y: Math.round(line[0]!.y) }]
+  return line.slice(1).flatMap((p, i) => segment(line[i]!, p))
+}
+
+function profile(t: number) {
+  return t < 0.3 ? 0.6 + (0.4 * t) / 0.3 : ((1 - t) / 0.7) ** 0.85
+}
+
+// A frond's rachis from the crown: one point a dot, the bend growing toward the tip. Perked up it stands taller
+// and straighter, swayed it leans a little. Its x is pressed by the layout's `fx` so the fern fits the pane.
+function grow(L: Layout, one: Spec, length: number, bend: number, perk: number, sway: number): Line {
+  const start = { x: L.base.x + one.dx * L.crown, y: L.base.y }
+  const k = 1 - (1 - L.k) * one.give
+  const total = bend * Math.sqrt(k) * (1 - 0.45 * perk) + sway * 7 * one.share
+  const angle = -90 + (one.angle + 90) * k
+  let a = angle + (-90 - angle) * 0.1 * perk + sway * 2.5
+  let [x, y] = [start.x, start.y]
+  const out: Line = [{ ...start }]
+  for (let i = 1; i <= length; i++) {
+    a += total * (0.5 / length + i / (length * length))
+    x += Math.cos(rad(a))
+    y += Math.sin(rad(a))
+    out.push({ x: start.x + (x - start.x) * L.fx, y })
   }
   return out
 }
 
-// The fern for a scene: its dots by layer and its pinnae by id.
-export function plantOf(size: Size, garden: Pick<Garden, 'trimmed' | 'fresh' | 'growth' | 'isPerky'>) {
-  const { w, h } = dims(size)
-  const base = { x: Math.floor(w / 2), y: h - 2 }
-  const height = h - 2
-  const dots: Dot[] = []
-  const pinnae: Pinna[] = []
-  FRONDS.forEach((frond, f) => {
-    const isMain = f === 0
-    const length = Math.round(frond.share * height)
-    const turn = (frond.turn * (garden.isPerky ? PERK : 1)) / Math.max(1, length)
-    let [x, y, a] = [base.x, base.y, frond.angle]
-    for (let s = 0, side = f % 2; isMain ? y > CURL.dots / 2 + 1 && s < 2 * height : s < length; s++, a += turn) {
-      dots.push({ x: Math.round(x), y: Math.round(y), z: Z.frond })
-      const share = s / Math.max(1, length)
-      if (share >= PINNA.from && s % PINNA.gap === 0) {
-        const id = f * 100 + s
-        const isCut = garden.trimmed.includes(id)
-        const full = Math.max(1, Math.round(PINNA.longest * frond.pinnae * height * (1 - share) ** 0.8))
-        const angle = a + (side === 0 ? -PINNA.spread : PINNA.spread)
-        const z = garden.fresh.includes(id) || share > PINNA.young ? Z.sprout : Z.frond
-        const run = line(x, y, angle, isCut ? Math.max(1, Math.round(full * PINNA.trimmed)) : full, z).slice(1)
-        const tip = line(x, y, angle, full, z).at(-1) ?? { x, y }
-        pinnae.push({ id, dots: run, tip })
-        dots.push(...run)
-        side = 1 - side
-      }
-      x += Math.cos((a * Math.PI) / 180)
-      y += Math.sin((a * Math.PI) / 180)
+function pinnaeOf(L: Layout, rachis: Line, size: number, from = PINNA.from, to = PINNA.to) {
+  const n = rachis.length - 1
+  const longest = Math.max(1.5, L.fern * PINNA.longest * size)
+  const out: Array<{ at: number; line: Line }> = []
+  for (let i = PINNA.gap; i < n; i += PINNA.gap) {
+    const t = i / n
+    const length = Math.round(longest * profile(t))
+    if (t < from || t > to || length < 1) continue
+    const [a, b, at] = [rachis[i - 1]!, rachis[i + 1]!, rachis[i]!]
+    const tangent = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI
+    let angle = tangent + ((i / PINNA.gap) % 2 === 0 ? -1 : 1) * PINNA.spread
+    let [x, y] = [at.x, at.y]
+    const line: Line = [{ x, y }]
+    for (let k = 0; k < length; k++) {
+      x += Math.cos(rad(angle))
+      y += Math.sin(rad(angle))
+      line.push({ x, y })
+      angle += (tangent - angle) * PINNA.sweep
     }
-    // The tip curls inward: toward the inside of the frond's own bend, tighter as it goes.
-    const sign = frond.turn >= 0 ? 1 : -1
-    dots.push(...line(x, y, a, CURL.dots, Z.crozier, sign * CURL.turn))
-  })
-  const stage = Math.min(FIDDLEHEAD.stages, garden.growth)
-  const stem = Math.round((FIDDLEHEAD.share + FIDDLEHEAD.grow * stage) * height)
-  const stalk = line(base.x + Math.round(FIDDLEHEAD.offset * w), base.y, FIDDLEHEAD.angle, stem, Z.frond)
-  const top = stalk.at(-1) ?? base
-  const curl = Math.max(3, FIDDLEHEAD.curl - stage * 2)
-  dots.push(...stalk, ...line(top.x, top.y, FIDDLEHEAD.angle, curl, Z.crozier, 360 / curl - 4).slice(1))
-  return { dots, pinnae, w, h }
-}
-
-// Pinnae the shears can reach from the ground: their tips at the gardener's arm height, inside the scene.
-export function reachable(size: Size, garden: Garden) {
-  const { pinnae, w, h } = plantOf(size, garden)
-  const top = h - 1 - GARDENER.height
-  return pinnae.filter(one => one.tip.y >= top + 1 && one.tip.y <= h - 4 && one.tip.x >= SHEAR_REACH + 1 && one.tip.x <= w - SHEAR_REACH - 2 && !garden.trimmed.includes(one.id))
-}
-
-function sprite(pose: Pose) {
-  const eyes = pose === 'blink' || pose === 'nap' ? EYES.shut : EYES.open
-  const legs = pose === 'sit' || pose === 'nap' ? [] : pose === 'step' ? LEGS.step : LEGS.stand
-  return [...HEAD, ...eyes, ...TRUNK, ...legs]
-}
-
-// The left edges the gardener may stand at with its tools inside the scene.
-function bounds(size: Size) {
-  const { w } = dims(size)
-  const tools = CAN[0]!.length
-  return { min: tools, max: Math.max(tools, w - GARDENER.width - tools) }
-}
-
-function clamp(x: number, size: Size) {
-  const { min, max } = bounds(size)
-  return Math.min(max, Math.max(min, x))
-}
-
-// One frame of the scene as rows of braille runs, exactly `size` cells across and down.
-export function drawGarden(garden: Garden, size: Size): Art {
-  const { w, h } = dims(size)
-  const { dots } = plantOf(size, garden)
-  const grid = new Map<number, number>()
-  const put = (x: number, y: number, z: number) => {
-    if (x < 0 || y < 0 || x >= w || y >= h) return
-    const key = y * w + x
-    if ((grid.get(key) ?? -1) <= z) grid.set(key, z)
+    out.push({ at: i, line })
   }
-  // The ground: a moss line along the bottom dot row with a tuft every so often.
+  return out
+}
+
+function frondOf(L: Layout, one: Spec, perk: number, sway: number, isGrown = false): Shape {
+  const length = Math.max(4, Math.round(one.share * L.fern * (1 + 0.04 * perk)))
+  const rachis = grow(L, one, length, one.bend, perk, sway)
+  return { spec: one, rachis, pinnae: pinnaeOf(L, rachis, one.pinnae), isGrown }
+}
+
+// A fiddlehead at a stage of unrolling: its stem lengthens and straightens, its crozier curl at the top winds
+// looser and shorter, and past halfway young pinnae open along it. At 1 it is a young frond with no curl left.
+function fiddleOf(L: Layout, one: Spec, stage: number): Fiddle {
+  const length = Math.max(2, Math.round(one.share * L.fern * (0.12 + 0.88 * stage ** 1.5)))
+  const stem = grow(L, one, length, one.bend * stage, 0, 0)
+  const dots = Math.round(L.kit.curl * (1 - stage))
+  const curl: Line = []
+  if (dots > 1) {
+    const [tail, before] = [stem.at(-1)!, stem.at(-2) ?? stem.at(-1)!]
+    let a = (Math.atan2(tail.y - before.y, tail.x - before.x) * 180) / Math.PI
+    const sign = one.angle >= -90 ? 1 : -1
+    let [x, y] = [tail.x, tail.y]
+    for (let j = 0; j < dots; j++) {
+      a += sign * (18 + (40 * j) / dots)
+      x += Math.cos(rad(a))
+      y += Math.sin(rad(a))
+      curl.push({ x, y })
+    }
+  }
+  const pinnae = stage > 0.45 ? pinnaeOf(L, stem, (0.75 * (stage - 0.45)) / 0.55, 0.15, 0.9).map(one => one.line) : []
+  return { stem, curl, pinnae }
+}
+
+const layouts = new Map<string, Layout>()
+
+// Where everything sits for a scene: the ground two cell rows above the bottom (the caption's row), the fern on a
+// mossy mound right of center, as tall as the sky allows and pressed across to fit.
+function layoutOf(size: Size): Layout {
+  const key = `${size.cells}x${size.rows}`
+  const known = layouts.get(key)
+  if (known !== undefined) return known
+  const [w, h] = [size.cells * 2, size.rows * 4]
+  const kit = size.cells >= SCENE.bigCells && size.rows >= SCENE.bigRows ? BIG : SMALL
+  const ground = h - 4 - 4 * clamp(Math.round(size.rows / 16), 1, 2)
+  const mound = { w: Math.max(8, Math.round(w * 0.2)), h: kit === BIG ? 5 : 2 }
+  const base = { x: Math.round(w * 0.56), y: ground - mound.h }
+  const sky = Math.max(2, Math.round(h * 0.06))
+  const fern = Math.max(8, Math.round(Math.min(base.y - sky, w * 0.95)))
+  const L: Layout = { key, w, h, cells: size.cells, rows: size.rows, ground, kit, base, fern, crown: mound.w * 0.12, mound, k: 1, fx: 1, span: 0 }
+  // Stand the fronds up in a narrow pane, then press what is still too wide, so the widest fronds keep a little
+  // ground clear at each side.
+  const room = (side: number) => (side < 0 ? base.x : w - 1 - base.x) - w * 0.04
+  const reach = (side: number) => {
+    const all = [...FRONDS, ...SLOTS].map(one => frondOf(L, one, 0, 0)).flatMap(one => [...one.rachis, ...one.pinnae.flatMap(p => p.line)])
+    return Math.max(1, ...all.map(p => side * (p.x - base.x)))
+  }
+  const fits = () => reach(-1) <= room(-1) && reach(1) <= room(1)
+  while (L.k > 0.4 && !fits()) L.k = Math.round((L.k - 0.05) * 100) / 100
+  L.fx = Math.min(1, room(-1) / reach(-1), room(1) / reach(1))
+  L.span = reach(-1) * L.fx
+  layouts.set(key, L)
+  return L
+}
+
+function bounds(L: Layout) {
+  return { min: 2, max: Math.max(2, L.w - L.kit.w - 2) }
+}
+
+// Its spot: on the ground left of the fern, facing it.
+function home(L: Layout) {
+  const { min, max } = bounds(L)
+  return clamp(Math.round(L.base.x - L.span * 0.5 - L.kit.w), min, max)
+}
+
+// The top of the soil where x stands: the ground, or the mound by the crown.
+function surfaceAt(L: Layout, x: number) {
+  const half = L.mound.w / 2
+  const dx = x - L.base.x
+  return Math.abs(dx) > half ? L.ground : L.ground - Math.round(L.mound.h * Math.sqrt(Math.max(0, 1 - (dx / half) ** 2)))
+}
+
+type FernShape = { fronds: Shape[]; fiddles: Array<{ fiddle: Fiddle; isGrowing: boolean }> }
+const shapes = new Map<string, FernShape>()
+
+// The fern's lines for a state, kept for the few states a behavior passes through.
+function fernShape(L: Layout, perk: number, sway: number, grown: number, fiddle: number): FernShape {
+  const key = `${L.key}|${perk}|${sway}|${grown}|${fiddle}`
+  const known = shapes.get(key)
+  if (known !== undefined) return known
+  const slots = Math.min(grown, SLOTS.length)
+  const fronds = [...FRONDS.map(one => frondOf(L, one, perk, sway)), ...SLOTS.slice(0, slots).map(one => frondOf(L, one, perk, sway, true))]
+  const fiddles = [...CROZIERS.map(one => ({ fiddle: fiddleOf(L, one, 0.05), isGrowing: false }))]
+  const next = SLOTS[slots]
+  if (next !== undefined) fiddles.push({ fiddle: fiddleOf(L, next, fiddle), isGrowing: true })
+  const shape = { fronds, fiddles }
+  remember(shapes, key, shape, 24)
+  return shape
+}
+
+function remember<T>(map: Map<string, T>, key: string, value: T, limit: number) {
+  if (map.size >= limit) map.delete(map.keys().next().value as string)
+  map.set(key, value)
+}
+
+type Grid = { w: number; h: number; z: Uint8Array }
+function put(grid: Grid, x: number, y: number, z: number) {
+  const [rx, ry] = [Math.round(x), Math.round(y)]
+  if (rx < 0 || ry < 0 || rx >= grid.w || ry >= grid.h) return
+  const at = ry * grid.w + rx
+  if (grid.z[at]! < z) grid.z[at] = z
+}
+
+function stamp(grid: Grid, art: readonly string[], left: number, top: number, z: Readonly<Record<string, number>>) {
+  art.forEach((row, y) => Array.from(row).forEach((char, x) => z[char] !== undefined && put(grid, left + x, top + y, z[char]!)))
+}
+
+const grounds = new Map<string, Uint8Array>()
+
+// The ground: a moss line with tufts, a mossy mound under the fern, a stone and pebbles, specks of soil below, and
+// any seedlings the gardener patted in.
+function groundOf(L: Layout, seeds: readonly number[]) {
+  const key = `${L.key}|${seeds.join(',')}`
+  const known = grounds.get(key)
+  if (known !== undefined) return known
+  const { w, h, ground } = L
+  const grid: Grid = { w, h, z: new Uint8Array(w * h) }
+  const isBig = L.kit === BIG
   for (let x = 0; x < w; x++) {
-    put(x, h - 1, Z.ground)
-    if (x % 7 === 2 || x % 11 === 5) put(x, h - 2, Z.ground)
-  }
-  for (const one of dots) put(one.x, one.y, one.z)
-  const left = clamp(garden.x, size)
-  const shape = sprite(garden.pose)
-  const top = h - 1 - shape.length
-  // Facing left mirrors the sprite and its tools around the body.
-  const at = (dx: number) => (garden.facing === 1 ? left + dx : left + GARDENER.width - 1 - dx)
-  // What stands in front of the fern. An eye is a hole, kept clear like the halo around everything here.
-  const front: Dot[] = shape.flatMap((row, dy) => Array.from(row).flatMap((char, dx) => (char === '.' ? [] : [{ x: at(dx), y: top + dy, z: char === 'e' ? -1 : Z.gardener }])))
-  const tool = (art: readonly string[], dx: number, y: number) =>
-    art.forEach((row, ry) => Array.from(row).forEach((char, rx) => char === 't' && front.push({ x: at(dx + rx), y: y + ry, z: Z.tool })))
-  if (garden.pose === 'snip' || garden.pose === 'shut') tool(SHEARS[garden.pose], GARDENER.width, (garden.cut ?? top + 8) - 1)
-  if (garden.pose === 'pour' && garden.drop !== undefined) {
-    tool(CAN, GARDENER.width, top + CAN_TOP)
-    // Two drops at a time, falling from the spout to the ground and starting again.
-    const fall = h - 1 - (top + SPOUT.y)
-    for (const offset of [0, Math.ceil(fall / 2)]) front.push({ x: at(SPOUT.x), y: top + SPOUT.y + ((garden.drop + offset) % fall), z: Z.drop })
-  }
-  if (garden.leaf !== undefined) for (const [dx, dy] of LEAF) front.push({ x: garden.leaf.x + dx * garden.facing, y: garden.leaf.y + dy, z: Z.leaf })
-  for (const one of front) {
-    for (let dy = -HALO; dy <= HALO; dy++) {
-      for (let dx = -HALO; dx <= HALO; dx++) if ((grid.get((one.y + dy) * w + one.x + dx) ?? Z.ground) > Z.ground) grid.delete((one.y + dy) * w + one.x + dx)
+    if (hash(x, ground, 1) > 0.06) put(grid, x, ground, Z.soil)
+    const tuft = hash(x, 0, 2)
+    if (tuft < 0.17) {
+      const tall = 1 + Math.floor(hash(x, 1, 3) * (isBig ? 3 : 2))
+      const lean = hash(x, 2, 4) < 0.5 ? -1 : 1
+      for (let k = 1; k <= tall; k++) put(grid, x + (k === tall && tall > 1 ? lean : 0), ground - k, Z.soil)
+    }
+    for (let y = ground + 1; y < h; y++) {
+      const isCaption = y >= h - 4
+      if (hash(x, y, 5) < (isCaption ? 0.035 : 0.1)) put(grid, x, y, Z.soil)
+      else if (!isCaption && hash(x, y, 6) < 0.008) stamp(grid, ['dd'], x, y, { d: Z.stone })
     }
   }
-  for (const one of front) if (one.z >= 0) put(one.x, one.y, one.z)
-  const rows: Array<Array<readonly [string, Tone | undefined]>> = []
-  for (let cy = 0; cy < size.rows; cy++) {
-    const runs: Array<[string, Tone | undefined]> = []
-    for (let cx = 0; cx < size.cells; cx++) {
-      let bits = 0
-      let z = -1
-      for (let col = 0; col < 2; col++) {
-        for (let dot = 0; dot < 4; dot++) {
-          const layer = grid.get((cy * 4 + dot) * w + cx * 2 + col)
-          if (layer === undefined) continue
-          bits |= BITS[col]![dot]!
-          z = Math.max(z, layer)
-        }
+  const half = Math.round(L.mound.w / 2)
+  for (let dx = -half; dx <= half; dx++) {
+    const x = L.base.x + dx
+    const top = surfaceAt(L, x)
+    put(grid, x, top, Z.mound)
+    for (let y = top + 1; y < ground; y++) if ((x + y) % 2 === 0 && hash(x, y, 7) < 0.75) put(grid, x, y, Z.mound)
+  }
+  const stone = isBig ? ['..ddd..', '.d...d.', 'd.....d'] : ['.dd.', 'd..d']
+  const pebble = isBig ? ['.dd.', 'd..d'] : ['dd']
+  stamp(grid, stone, Math.round(w * 0.08), ground - stone.length, { d: Z.stone })
+  stamp(grid, pebble, Math.round(w * 0.9), ground - pebble.length, { d: Z.stone })
+  if (isBig) stamp(grid, ['dd'], Math.round(w * 0.3), ground - 1, { d: Z.stone })
+  for (const x of seeds) stamp(grid, isBig ? ['s.s', 'sgs', '.g.'] : ['s.s', '.s.'], x - 1, ground - (isBig ? 3 : 2), { s: Z.seed, g: Z.seed })
+  // The sky over the fern: a thin crescent moon and a few faint stars, where there is room for them.
+  const sky = L.base.y - L.fern - 2
+  if (sky >= 10) {
+    const r = isBig ? 5 : 3
+    const moon = { x: Math.round(w * 0.16), y: Math.round(sky / 2) }
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const isIn = dx * dx + dy * dy <= r * r
+        const isShadow = (dx - r * 0.55) ** 2 + (dy + r * 0.35) ** 2 <= r * r
+        if (isIn && !isShadow) put(grid, moon.x + dx, moon.y + dy, Z.moon)
       }
-      const tone = bits === 0 ? undefined : LAYERS[z]
-      const text = bits === 0 ? ' ' : String.fromCharCode(BRAILLE + bits)
-      const last = runs.at(-1)
-      if (last !== undefined && last[1] === tone) last[0] += text
-      else runs.push([text, tone])
     }
-    rows.push(runs)
+    for (let i = 0; i < Math.round((w * sky) / 220); i++) {
+      const [x, y] = [Math.floor(hash(i, 1, 8) * w), 1 + Math.floor(hash(i, 2, 9) * (sky - 2))]
+      if (Math.abs(x - moon.x) > r + 3 || Math.abs(y - moon.y) > r + 3) put(grid, x, y, Z.stone)
+    }
   }
-  return rows
+  remember(grounds, key, grid.z, 8)
+  return grid.z
+}
+
+const stills = new Map<string, Uint8Array>()
+
+// The still scene for a fern state: the ground, then the fern by layer, back fronds first.
+function stillOf(L: Layout, fern: Fern) {
+  const key = `${L.key}|${JSON.stringify(fern)}`
+  const known = stills.get(key)
+  if (known !== undefined) return known
+  const grid: Grid = { w: L.w, h: L.h, z: groundOf(L, fern.seeds).slice() }
+  const shape = fernShape(L, fern.perk, fern.sway, fern.grown, fern.fiddle)
+  const order = shape.fronds.map((_, i) => i).sort((a, b) => Number(shape.fronds[b]!.spec.isBack) - Number(shape.fronds[a]!.spec.isBack))
+  for (const index of order) {
+    const frond = shape.fronds[index]!
+    const n = frond.rachis.length - 1
+    const keep = fern.cut.find(([one]) => one === index)?.[1] ?? n + 1
+    const dry = fern.dry?.[0] === index ? fern.dry[1] : n + 1
+    const young = fern.fresh.includes(index) ? YOUNG.fresh : frond.isGrown ? YOUNG.grown : YOUNG.front
+    const zOf = (i: number) => (i >= dry ? Z.withered : frond.spec.isBack ? Z.back : i / n > young ? Z.young : Z.front)
+    const kept = frond.rachis.slice(0, Math.min(keep, n + 1))
+    polyline(kept).forEach((p, i) => put(grid, p.x, p.y, zOf(Math.min(n, Math.round((i / Math.max(1, kept.length)) * kept.length)))))
+    for (const pinna of frond.pinnae) {
+      if (pinna.at >= keep) continue
+      const z = zOf(pinna.at)
+      for (const p of polyline(pinna.line).slice(1)) put(grid, p.x, p.y, z)
+      if (fern.dew && !frond.spec.isBack && (pinna.at / PINNA.gap) % 3 === 1) put(grid, pinna.line.at(-1)!.x, pinna.line.at(-1)!.y + 1, Z.dew)
+    }
+  }
+  for (const { fiddle } of shape.fiddles) {
+    for (const p of polyline(fiddle.stem)) put(grid, p.x, p.y, Z.young)
+    for (const line of fiddle.pinnae) for (const p of polyline(line).slice(1)) put(grid, p.x, p.y, Z.young)
+    if (fiddle.curl.length > 0) for (const p of polyline([fiddle.stem.at(-1)!, ...fiddle.curl])) put(grid, p.x, p.y, Z.crozier)
+  }
+  remember(stills, key, grid.z, 12)
+  return grid.z
+}
+
+type Mark = { x: number; y: number; z: number }
+type Sprite = { marks: Mark[]; holes: P[]; ring: P[] }
+const sprites = new Map<string, Sprite>()
+
+function arm(from: P, to: P, thick: number): P[] {
+  const isFlat = Math.abs(to.x - from.x) >= Math.abs(to.y - from.y)
+  return segment(from, to).flatMap(p => (thick === 1 ? [p] : isFlat ? [p, { x: p.x, y: p.y + 1 }] : [p, { x: p.x + 1, y: p.y }]))
+}
+
+// The gardener drawn facing right, relative to its body's top left corner, with the front hand at `hand`.
+function spriteOf(kit: Kit, me: Gardener, hand: P) {
+  const key = `${kit.w}|${me.legs}|${me.face}|${me.gx}|${me.gy}|${me.arms}|${me.tool}|${me.lean}|${hand.x},${hand.y}`
+  const known = sprites.get(key)
+  if (known !== undefined) return known
+  const marks: Mark[] = []
+  const add = (art: readonly string[], left: number, top: number, shift = (_: number) => 0) =>
+    art.forEach((row, y) => Array.from(row).forEach((char, x) => char !== '.' && marks.push({ x: left + x + shift(y), y: top + y, z: char === 's' ? Z.leaf : char === 't' ? Z.tool : Z.body })))
+  const height = kit.body.length
+  add(kit.legs[me.legs], 0, height)
+  add(kit.body, 0, 0)
+  const sprout = kit.sprout.art
+  add(sprout, kit.sprout.x, -sprout.length, y => Math.round(me.lean * (sprout.length - 1 - y) * 0.5))
+  const pose = kit.hands[me.arms === 'hold' ? 'rest' : me.arms]
+  for (const p of arm(kit.shoulder.back, pose.back, kit.thick)) marks.push({ ...p, z: Z.body })
+  for (const p of arm(kit.shoulder.front, hand, kit.thick)) marks.push({ ...p, z: Z.body })
+  if (me.tool !== undefined) {
+    const tool = kit.tools[me.tool]
+    add(tool.art, hand.x - tool.grip.x, hand.y - tool.grip.y)
+  }
+  const look = me.face === 'open' || me.face === 'sleepy' ? { x: me.gx, y: me.gy } : { x: 0, y: 0 }
+  const holes = [
+    ...kit.eyes.flatMap(eye => kit.faces[me.face].map(p => ({ x: eye.x + p.x + look.x, y: eye.y + p.y + look.y }))),
+    ...kit.mouths[me.face].map(p => ({ x: kit.mouth.x + p.x, y: kit.mouth.y + p.y })),
+  ]
+  // The dots just around it, worked out once: what the plant clears so the gardener keeps its outline.
+  const taken = new Set(marks.map(m => `${m.x},${m.y}`))
+  const ring = new Map<string, P>()
+  for (const m of marks) {
+    for (let dy = -HALO; dy <= HALO; dy++) {
+      for (let dx = -HALO; dx <= HALO; dx++) {
+        const key = `${m.x + dx},${m.y + dy}`
+        if (!taken.has(key)) ring.set(key, { x: m.x + dx, y: m.y + dy })
+      }
+    }
+  }
+  const sprite = { marks, holes, ring: [...ring.values()] }
+  remember(sprites, key, sprite, 160)
+  return sprite
+}
+
+// Where the gardener stands: its body's top row in the scene, and how its own dots map to the scene's and back.
+function placeOf(L: Layout, me: Gardener) {
+  const kit = L.kit
+  const top = L.ground - kit.legs[me.legs].length - kit.body.length
+  const left = me.x < 0 ? home(L) : me.x
+  const sx = (lx: number) => (me.facing === 1 ? left + lx : left + kit.w - 1 - lx)
+  const lx = (x: number) => (me.facing === 1 ? x - left : left + kit.w - 1 - x)
+  return { top, left, sx, lx }
+}
+
+function toolOffset(kit: Kit, tool: Tool | undefined) {
+  const art = tool === undefined ? undefined : kit.tools[tool]
+  return art === undefined ? { x: 0, y: 0 } : { x: art.hot.x - art.grip.x, y: art.hot.y - art.grip.y }
+}
+
+// The front hand in the gardener's own dots: where its arms' pose puts it, or holding the tool's end at `hand`.
+function handOf(L: Layout, me: Gardener) {
+  const kit = L.kit
+  if (me.arms !== 'hold' || me.hand === undefined) return kit.hands[me.arms === 'hold' ? 'rest' : me.arms].front
+  const place = placeOf(L, me)
+  const off = toolOffset(kit, me.tool)
+  return { x: Math.round(place.lx(me.hand.x) - off.x), y: Math.round(me.hand.y - place.top - off.y) }
+}
+
+// The scene point the held tool works at: shear blades, spout or nozzle, or the bare hand.
+function hotOf(L: Layout, me: Gardener): P {
+  const place = placeOf(L, me)
+  const hand = handOf(L, me)
+  const off = toolOffset(L.kit, me.tool)
+  return { x: place.sx(hand.x + off.x), y: place.top + hand.y + off.y }
+}
+
+function eyeOf(L: Layout, me: Gardener): P {
+  const place = placeOf(L, me)
+  return { x: place.sx(L.kit.eye.x), y: place.top + L.kit.eye.y }
+}
+
+function sproutTipOf(L: Layout, me: Gardener): P {
+  const place = placeOf(L, me)
+  const art = L.kit.sprout
+  return { x: place.sx(art.x + Math.floor(art.art[0]!.length / 2)), y: place.top - art.art.length }
+}
+
+// Where the body stands so the tool's working end, held at arm's reach, is at `hot`.
+function stanceFor(L: Layout, hot: P, tool: Tool | undefined, facing: 1 | -1) {
+  const lx = L.kit.reach + toolOffset(L.kit, tool).x
+  return Math.round(facing === 1 ? hot.x - lx : hot.x - (L.kit.w - 1 - lx))
+}
+
+function canHold(L: Layout, hot: P, tool: Tool | undefined, legs: Legs = 'stand') {
+  const kit = L.kit
+  const top = L.ground - kit.legs[legs].length - kit.body.length
+  const y = hot.y - top - toolOffset(kit, tool).y
+  return y >= kit.shoulder.front.y - kit.up && y <= kit.shoulder.front.y + kit.down
+}
+
+// A cut frond's lines, relative to where it was cut.
+function pieceLines(L: Layout, grown: number, fiddle: number, frond: number, from: number): Line[] {
+  const shape = fernShape(L, 0, 0, grown, fiddle).fronds[frond]
+  if (shape === undefined) return []
+  const origin = shape.rachis[from] ?? shape.rachis.at(-1)!
+  const rel = (line: Line) => line.map(p => ({ x: p.x - origin.x, y: p.y - origin.y }))
+  return [rel(shape.rachis.slice(from)), ...shape.pinnae.filter(one => one.at >= from).map(one => rel(one.line))]
+}
+
+function turned(lines: readonly Line[], turn: number) {
+  const [c, s] = [Math.cos(rad(turn)), Math.sin(rad(turn))]
+  return lines.map(line => line.map(p => ({ x: p.x * c - p.y * s, y: p.x * s + p.y * c })))
+}
+
+const LEAFLETS = [pts(0, 0, 1, 0, 2, -1), pts(0, 0, 1, 1, 2, 1), pts(0, 0, 1, -1, 1, -2), pts(0, 0, -1, 1, -1, 2)]
+const SPLASH = pts(-1, -1, 1, -1, -2, -2, 2, -2)
+
+let lastDrawn: { garden: Garden; key: string; art: Art } | undefined
+
+// One frame of the scene as rows of braille runs, exactly `size` cells across and down, with `caption` centered
+// on the bottom row under the soil.
+export function drawGarden(garden: Garden, size: Size, caption = ''): Art {
+  const L = layoutOf(size)
+  const key = `${L.key}|${caption}`
+  if (lastDrawn !== undefined && lastDrawn.garden === garden && lastDrawn.key === key) return lastDrawn.art
+  const { w, h, kit } = L
+  const grid: Grid = { w, h, z: stillOf(L, garden.fern).slice() }
+  const me = garden.me
+  const place = placeOf(L, me)
+  const sprite = spriteOf(kit, me, handOf(L, me))
+  // What stands in front of the plant clears it, one dot around, so the gardener keeps its outline.
+  for (const p of sprite.ring) {
+    const [x, y] = [place.sx(p.x), place.top + p.y]
+    if (x < 0 || y < 0 || x >= w || y >= h) continue
+    const z = grid.z[y * w + x]!
+    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
+  }
+  for (const m of sprite.marks) {
+    const [x, y] = [place.sx(m.x), place.top + m.y]
+    if (x < 0 || y < 0 || x >= w || y >= h) continue
+    const z = grid.z[y * w + x]!
+    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
+    put(grid, x, y, m.z)
+  }
+  for (const hole of sprite.holes) {
+    const [x, y] = [place.sx(hole.x), place.top + hole.y]
+    if (x >= 0 && y >= 0 && x < w && y < h) grid.z[y * w + x] = 0
+  }
+  if (garden.piece !== undefined) {
+    const piece = garden.piece
+    const lines = turned(pieceLines(L, garden.fern.grown, garden.fern.fiddle, piece.frond, piece.from), piece.turn)
+    for (const line of lines) for (const p of polyline(line)) put(grid, p.x + piece.x, p.y + piece.y, piece.isDry ? Z.dry : Z.piece)
+  }
+  if (garden.leaf !== undefined) for (const p of LEAFLETS[garden.leaf.turn % LEAFLETS.length]!) put(grid, garden.leaf.x + p.x, garden.leaf.y + p.y, Z.piece)
+  for (const p of garden.drops) put(grid, p.x, p.y, Z.water)
+  for (const p of garden.rain) {
+    put(grid, p.x, p.y, Z.water)
+    put(grid, p.x, p.y + 1, Z.water)
+  }
+  for (const p of garden.splashes) for (const s of SPLASH) put(grid, p.x + s.x, p.y + s.y, Z.water)
+  for (const p of garden.specks) put(grid, p.x, p.y, Z.speck)
+  for (const fly of garden.flies) {
+    put(grid, fly.x, fly.y, fly.glow === 0 ? Z.glow : Z.fly)
+    if (fly.glow === 2) for (const s of pts(-1, 0, 1, 0, 0, -1, 0, 1)) put(grid, fly.x + s.x, fly.y + s.y, Z.fly)
+  }
+  // Words laid over cells: the nap's z rising from the head, and the caption on the bottom row.
+  const over = new Map<number, readonly [string, Tone | undefined]>()
+  const write = (cx: number, cy: number, char: string, tone: Tone | undefined) => {
+    if (cx >= 0 && cy >= 0 && cx < L.cells && cy < L.rows) over.set(cy * L.cells + cx, [char, tone])
+  }
+  if (garden.zz !== undefined) {
+    const at = { x: place.sx(kit.zz.x), y: place.top + kit.zz.y }
+    for (let k = 0; k < 3; k++) {
+      if (k > garden.zz % 4 || garden.zz % 4 === 3) continue
+      write(Math.floor(at.x / 2) + k * me.facing, Math.floor(at.y / 4) - k, 'z', SPROUT)
+    }
+  }
+  const words = Array.from(fit(caption, L.cells - 2))
+  if (words.length > 0) {
+    const start = Math.floor((L.cells - words.length) / 2)
+    write(start - 1, L.rows - 1, ' ', undefined)
+    write(start + words.length, L.rows - 1, ' ', undefined)
+    words.forEach((char, i) => write(start + i, L.rows - 1, char, DIM))
+  }
+  const art = encode(grid, L, over)
+  lastDrawn = { garden, key, art }
+  return art
 }
 
 const BRAILLE = 0x2800
@@ -268,113 +842,476 @@ const BITS = [
   [0x08, 0x10, 0x20, 0x80],
 ]
 
+function encode(grid: Grid, L: Layout, over: ReadonlyMap<number, readonly [string, Tone | undefined]>): Art {
+  const rows: Array<Array<[string, Tone | undefined]>> = []
+  const z = grid.z
+  for (let cy = 0; cy < L.rows; cy++) {
+    const runs: Array<[string, Tone | undefined]> = []
+    for (let cx = 0; cx < L.cells; cx++) {
+      let cell = over.get(cy * L.cells + cx)
+      if (cell === undefined) {
+        let [top, all, front] = [0, 0, 0]
+        for (let dot = 0; dot < 4; dot++) {
+          const at = (cy * 4 + dot) * L.w + cx * 2
+          for (let col = 0; col < 2; col++) {
+            const one = z[at + col]!
+            if (one === 0) continue
+            const bit = BITS[col]![dot]!
+            all |= bit
+            if (one >= ACTOR) front |= bit
+            if (one > top) top = one
+          }
+        }
+        const bits = top >= ACTOR ? front : all
+        cell = bits === 0 ? BLANK : [String.fromCharCode(BRAILLE + bits), TONES[top]]
+      }
+      const last = runs.at(-1)
+      if (last !== undefined && last[1] === cell[1]) last[0] += cell[0]
+      else runs.push([cell[0], cell[1]])
+    }
+    rows.push(runs)
+  }
+  return rows
+}
+
+const BLANK = [' ', undefined] as const
+
 function between(range: readonly number[], random: () => number) {
   const [low = 0, high = low] = range
   return Math.round(low + (high - low) * random())
 }
 
-// Walks one dot a frame to `target`, facing the way it goes, its legs taking turns.
-function walk(garden: Garden, target: number): Shot[] {
-  const shots: Shot[] = []
-  const facing = target < garden.x ? -1 : 1
-  let g: Garden = { ...garden, facing }
-  while (g.x !== target) {
-    g = { ...g, x: g.x + facing * Math.min(WALK_STEP, Math.abs(target - g.x)), pose: g.pose === 'step' ? 'stand' : 'step' }
-    shots.push({ garden: g, ms: FRAME_MS })
+const GAIT: readonly Legs[] = ['stride', 'pass', 'stride', 'reach']
+const SWING: readonly Arms[] = ['swing', 'rest', 'swang', 'rest']
+const STILL_EFFECTS = { drops: [], rain: [], splashes: [], flies: [], specks: [], piece: undefined, leaf: undefined, zz: undefined }
+
+// A behavior being filmed: each change becomes the next shot, shown for `ms`.
+class Reel {
+  shots: Shot[] = []
+  constructor(
+    public g: Garden,
+    readonly L: Layout,
+    readonly random: () => number,
+  ) {}
+
+  set(change: Partial<Garden>, ms = FRAME_MS) {
+    this.g = { ...this.g, ...change }
+    this.shots.push({ garden: this.g, ms: Math.max(FRAME_MS, Math.round(ms)) })
+    return this
   }
-  if (g.pose !== 'stand') shots.push({ garden: { ...g, pose: 'stand' }, ms: FRAME_MS })
-  return shots
-}
 
-function after(shots: Shot[], garden: Garden) {
-  return shots.at(-1)?.garden ?? garden
-}
-
-// A quiet stand with one blink somewhere in it.
-function rest(garden: Garden, random: () => number): Shot[] {
-  const g: Garden = { ...garden, pose: 'stand' }
-  const total = between(REST_MS, random)
-  const first = Math.round(total * (0.3 + 0.4 * random()))
-  return [
-    { garden: g, ms: first },
-    { garden: { ...g, pose: 'blink' }, ms: FRAME_MS },
-    { garden: g, ms: Math.max(FRAME_MS, total - first) },
-  ]
-}
-
-function stroll(garden: Garden, size: Size, random: () => number): Shot[] {
-  const { min, max } = bounds(size)
-  const target = Math.round(min + (max - min) * random())
-  return walk(garden, Math.abs(target - garden.x) < 6 ? clamp(garden.x + (garden.x > (min + max) / 2 ? -10 : 10), size) : target)
-}
-
-function look(garden: Garden, random: () => number): Shot[] {
-  const away: Garden = { ...garden, facing: garden.facing === 1 ? -1 : 1, pose: 'stand' }
-  return [
-    { garden: away, ms: between(LOOK_MS, random) },
-    { garden: { ...away, pose: 'blink' }, ms: FRAME_MS },
-    { garden: { ...garden, pose: 'stand' }, ms: between(LOOK_MS, random) },
-  ]
-}
-
-function sit(garden: Garden, random: () => number): Shot[] {
-  const g: Garden = { ...garden, pose: 'sit' }
-  return [
-    { garden: g, ms: between(SIT_MS, random) },
-    { garden: { ...g, pose: 'nap' }, ms: Math.round(between(SIT_MS, random) / 2) },
-    { garden: g, ms: between(LOOK_MS, random) },
-    { garden: { ...g, pose: 'stand' }, ms: FRAME_MS },
-  ]
-}
-
-// Walks up to a low pinna, snips it twice, and watches the cut leaf fall and lie on the ground a while.
-function trim(garden: Garden, size: Size, random: () => number): Shot[] {
-  const choices = reachable(size, garden)
-  const pinna = choices[Math.floor(random() * choices.length)]
-  if (pinna === undefined) return stroll(garden, size, random)
-  const facing = pinna.tip.x < garden.x + GARDENER.width / 2 ? -1 : 1
-  const target = clamp(facing === 1 ? pinna.tip.x - SHEAR_REACH : pinna.tip.x + SHEAR_REACH - GARDENER.width + 1, size)
-  const walked = walk({ ...garden, fresh: [] }, target)
-  const there: Garden = { ...after(walked, garden), facing, cut: pinna.tip.y }
-  const shots: Shot[] = [...walked]
-  for (const [i, ms] of [...SNIP_MS, ...SNIP_MS].entries()) shots.push({ garden: { ...there, pose: i % 2 === 0 ? 'snip' : 'shut' }, ms })
-  const cut: Garden = { ...there, pose: 'stand', cut: undefined, trimmed: [...there.trimmed, pinna.id] }
-  const { h } = dims(size)
-  for (let y = pinna.tip.y, i = 0; y < h - 2; y = Math.min(h - 2, y + 2), i++) {
-    shots.push({ garden: { ...cut, leaf: { x: pinna.tip.x + (i % 2 === 0 ? 0 : facing), y } }, ms: LEAF_MS })
+  me(change: Partial<Gardener>, ms = FRAME_MS) {
+    return this.set({ me: { ...this.g.me, ...change } }, ms)
   }
-  shots.push({ garden: { ...cut, leaf: { x: pinna.tip.x, y: h - 2 } }, ms: LEAF_REST_MS }, { garden: cut, ms: FRAME_MS })
-  return shots
+
+  fern(change: Partial<Fern>, ms = FRAME_MS, me: Partial<Gardener> = {}) {
+    return this.set({ fern: { ...this.g.fern, ...change }, me: { ...this.g.me, ...me } }, ms)
+  }
+
+  // Walks one dot a frame to `target`, facing the way it goes: legs stride and pass in turn, the body bobs on
+  // each pass, arms swing (or carry a tool) and the head sprout trails a step behind.
+  walk(target: number, carry?: Tool) {
+    const { min, max } = bounds(this.L)
+    const to = clamp(Math.round(target), min, max)
+    const facing = to < this.g.me.x ? -1 : 1
+    for (let i = 0; this.g.me.x !== to; i++) {
+      this.me({ x: this.g.me.x + facing, facing, legs: GAIT[i % 4]!, arms: carry === undefined ? SWING[i % 4]! : 'carry', tool: carry, lean: i % 2 === 0 ? -1 : 0, face: 'open', gx: 0, gy: 0, hand: undefined })
+    }
+    return this.me({ legs: 'stand', arms: carry === undefined ? 'rest' : 'carry', lean: 0 })
+  }
+
+  face(facing: 1 | -1) {
+    return this.g.me.facing === facing ? this : this.me({ facing })
+  }
+
+  // Eyes on a point: ahead or back, up or down, turning round when it is well behind.
+  watch(p: P) {
+    const me = this.g.me
+    const eye = eyeOf(this.L, me)
+    const dx = p.x - eye.x
+    const facing = dx * me.facing < -this.L.kit.w ? (me.facing === 1 ? -1 : 1) : me.facing
+    return { facing, gx: Math.abs(dx) < 3 ? 0 : Math.sign(dx) * facing, gy: p.y < eye.y - 4 ? -1 : p.y > eye.y + 4 ? 1 : 0 } as const
+  }
 }
 
-// Walks to the base with the can, pours, and the plant answers: cut pinnae grow back in sprout, else the
-// young fiddlehead uncurls a stage, else the whole fern perks up for a few seconds.
-function water(garden: Garden, size: Size): Shot[] {
-  const { w } = dims(size)
-  const base = Math.floor(w / 2)
-  const facing = garden.x + GARDENER.width / 2 < base ? 1 : -1
-  const target = clamp(facing === 1 ? base - SPOUT.aim - SPOUT.x : base + SPOUT.aim + SPOUT.x - GARDENER.width + 1, size)
-  const walked = walk({ ...garden, fresh: [] }, target)
-  const there: Garden = { ...after(walked, garden), facing }
-  const pours = Array.from({ length: POURS }, (_, drop): Shot => ({ garden: { ...there, pose: 'pour', drop }, ms: POUR_MS }))
-  const grown: Garden =
-    there.trimmed.length > 0
-      ? { ...there, fresh: there.trimmed, trimmed: [] }
-      : there.growth < FIDDLEHEAD.stages
-        ? { ...there, growth: there.growth + 1 }
-        : { ...there, isPerky: true }
-  const shots = [...walked, ...pours, { garden: { ...grown, pose: 'stand' as const }, ms: grown.isPerky ? PERK_MS : FRAME_MS * 4 }]
-  return grown.isPerky ? [...shots, { garden: { ...grown, pose: 'blink', isPerky: false }, ms: FRAME_MS }] : shots
+function pick<T>(list: readonly T[], random: () => number): T | undefined {
+  return list[Math.floor(random() * list.length)]
+}
+
+type Cut = { frond: number; at: number; point: P; facing: 1 | -1; x: number; isDry: boolean }
+
+// Spots along the fronds the shears can reach from the ground: half to four fifths of the way out, at arm's
+// height, with room to stand. A dried frond is cut where it dries.
+function cutsOf(L: Layout, g: Garden): Cut[] {
+  const shape = fernShape(L, 0, 0, g.fern.grown, g.fern.fiddle)
+  const { min, max } = bounds(L)
+  const out: Cut[] = []
+  shape.fronds.forEach((frond, index) => {
+    if (g.fern.cut.some(([one]) => one === index)) return
+    const n = frond.rachis.length - 1
+    const dry = g.fern.dry?.[0] === index ? g.fern.dry[1] : undefined
+    const spots = dry === undefined ? Array.from({ length: Math.round(n * 0.45) }, (_, k) => Math.round(n * 0.45) + k) : [dry]
+    for (const at of spots) {
+      const p = frond.rachis[at]
+      if (p === undefined || !canHold(L, p, 'shears')) continue
+      const toward: 1 | -1 = p.x < L.base.x ? 1 : -1
+      for (const facing of [toward, toward === 1 ? -1 : 1] as const) {
+        const x = stanceFor(L, p, 'shears', facing)
+        if (x < min || x > max) continue
+        out.push({ frond: index, at, point: { x: Math.round(p.x), y: Math.round(p.y) }, facing, x, isDry: dry !== undefined })
+        return
+      }
+    }
+  })
+  return out
+}
+
+function stroll(r: Reel) {
+  const { min, max } = bounds(r.L)
+  const x = r.g.me.x
+  let target = clamp(Math.round(min + (max - min) * r.random()), x - 40, x + 40)
+  if (Math.abs(target - x) < 10) target = clamp(x + (x > (min + max) / 2 ? -16 : 16), min, max)
+  r.walk(target)
+  if (r.random() < 0.5) r.me({ gx: 1, gy: -1 }, between(LOOK_MS, r.random)).me({ gx: 0, gy: 0 })
+}
+
+function look(r: Reel) {
+  const facing = r.g.me.facing
+  r.me({ facing: facing === 1 ? -1 : 1, gx: 1 }, between(LOOK_MS, r.random))
+  r.me({ gx: 0, gy: -1 }, 900)
+  r.me({ face: 'blink', gy: 0 }, BLINK_MS)
+  r.me({ facing, face: 'open', gx: 1 }, between(LOOK_MS, r.random))
+  r.me({ gx: 0 })
+}
+
+// Walks up to a frond with the shears shut, raises them to it, snips twice, and the cut piece tumbles down,
+// turning as it falls, and lies on the ground a while before it is gone.
+function trim(r: Reel) {
+  const all = cutsOf(r.L, r.g)
+  const dry = all.filter(one => one.isDry)
+  const cut = pick(dry.length > 0 ? dry : all, r.random)
+  if (cut === undefined) return stroll(r)
+  r.walk(cut.x, 'snip').face(cut.facing)
+  const from = hotOf(r.L, r.g.me)
+  for (let k = 1; k <= 3; k++) {
+    const hand = { x: Math.round(from.x + ((cut.point.x - from.x) * k) / 3), y: Math.round(from.y + ((cut.point.y - from.y) * k) / 3) }
+    r.me({ arms: 'hold', tool: 'snip', hand, gy: cut.point.y < eyeOf(r.L, r.g.me).y - 4 ? -1 : 0 })
+  }
+  for (let k = 0; k < 2; k++) r.me({ tool: 'shears' }, SNIP_MS).me({ tool: 'snip' }, SNIP_MS)
+  const fern = { ...r.g.fern, cut: [...r.g.fern.cut, [cut.frond, cut.at] as [number, number]], dry: cut.isDry ? undefined : r.g.fern.dry }
+  const lines = pieceLines(r.L, fern.grown, fern.fiddle, cut.frond, cut.at)
+  const tip = lines[0]?.at(-1) ?? { x: 1, y: 0 }
+  const angle = (Math.atan2(tip.y, tip.x) * 180) / Math.PI
+  const flat = Math.abs(angle) < 90 ? -angle : 180 - angle
+  const lowest = (turn: number) => Math.max(0, ...turned(lines, turn).flatMap(line => line.map(p => p.y)))
+  const spin = cut.facing
+  const end = r.L.ground - 1 - lowest(flat)
+  const steps = clamp(Math.round(Math.sqrt(Math.max(1, end - cut.point.y)) * 1.8), 5, 12)
+  const turnAt = (k: number) => flat - (steps - k) * 32 * spin
+  // The lowest it may be at each step and every step after, so it only ever falls and never sinks into the soil.
+  const floors = Array.from({ length: steps + 1 }, (_, k) => r.L.ground - 1 - lowest(turnAt(k)))
+  for (let k = steps - 1; k >= 0; k--) floors[k] = Math.min(floors[k]!, floors[k + 1]!)
+  for (let k = 1; k <= steps; k++) {
+    const turn = turnAt(k)
+    const y = Math.min(cut.point.y + (end - cut.point.y) * (k / steps) ** 1.5, floors[k]!)
+    const piece = { frond: cut.frond, from: cut.at, x: Math.round(cut.point.x + spin * k * 0.8), y: Math.round(y), turn, isDry: cut.isDry }
+    r.set({ fern, piece, me: { ...r.g.me, ...(k === 1 ? {} : { arms: 'carry', hand: undefined, tool: 'snip' }), ...r.watch(piece) } })
+  }
+  r.me({ face: 'happy', gy: 1 }, LAND_MS)
+  r.set({ piece: undefined, me: { ...r.g.me, tool: undefined, arms: 'rest', face: 'open', gx: 0, gy: 0 } })
+}
+
+// How a drop poured from `from` falls: a short arc toward where the gardener faces, down to the soil.
+function arcOf(L: Layout, from: P, facing: number): P[] {
+  const out: P[] = []
+  for (let j = 0; j < 80; j++) {
+    const x = from.x + facing * 1.3 * j
+    const y = from.y - j * 0.3 + (0.32 * j * (j + 1)) / 2
+    const floor = surfaceAt(L, Math.round(x)) - 1
+    if (y >= floor) return [...out, { x: Math.round(x), y: floor }]
+    out.push({ x: Math.round(x), y: Math.round(y) })
+  }
+  return out
+}
+
+// The fern answers a drink: cut fronds grow back in sprout, else the young fiddlehead unrolls a stage, else it
+// opens into a new frond and the next fiddlehead starts, else the whole fern perks up a while.
+function answer(r: Reel) {
+  const fern = r.g.fern
+  const shape = fernShape(r.L, 0, 0, fern.grown, fern.fiddle)
+  if (fern.cut.length > 0) {
+    const fronds = fern.cut.map(([one]) => one)
+    for (let k = 1; k <= 6; k++) {
+      const cut = fern.cut.map(([one, keep]): [number, number] => [one, Math.round(keep + ((shape.fronds[one]!.rachis.length - keep) * k) / 6)])
+      r.fern({ cut: k === 6 ? [] : cut, fresh: fronds })
+    }
+    return
+  }
+  if (fern.grown < SLOTS.length && fern.fiddle < 1) return unrollFrames(r)
+  if (fern.grown < SLOTS.length) {
+    r.fern({ grown: fern.grown + 1, fiddle: 0, fresh: [FRONDS.length + fern.grown] }, 400)
+    r.fern({ fiddle: 0.05 }, 300)
+    return
+  }
+  r.fern({ perk: 0.5 }).fern({ perk: 1 }, PERK_MS).fern({ perk: 0.5 }).fern({ perk: 0 })
+}
+
+// The young fiddlehead uncurls a quarter of its way in five steps.
+function unrollFrames(r: Reel, ms = FRAME_MS * 2, me: Partial<Gardener> = {}) {
+  const from = r.g.fern.fiddle
+  const to = Math.min(1, Math.round((from + 0.25) * 4) / 4)
+  for (let k = 1; k <= 5; k++) r.fern({ fiddle: Math.round((from + ((to - from) * k) / 5) * 100) / 100 }, ms, me)
+}
+
+// Walks to the fern with the can, tips it, and a stream of drops arcs down onto the soil by the crown, each one
+// splashing where it lands. Then the fern answers.
+function water(r: Reel) {
+  const L = r.L
+  const facing = sideOf(L, r.g.me)
+  const land = L.base.x - facing * Math.round(L.mound.w * 0.2)
+  const probe = { ...r.g.me, x: 0, facing, arms: 'pour' as const, tool: 'pour' as const }
+  const spout = hotOf(L, probe)
+  const arc = arcOf(L, spout, facing)
+  const reach = (arc.at(-1)?.x ?? spout.x) - spout.x
+  const x = Math.round(land - reach - spout.x)
+  r.walk(x, 'can').face(facing).me({ arms: 'pour', tool: 'pour', gy: 1 })
+  const stream = arcOf(L, hotOf(L, r.g.me), facing)
+  const pours = 16
+  for (let k = 0; k < pours + stream.length; k++) {
+    const drops: P[] = []
+    const splashes: P[] = []
+    for (let e = 0; e < pours && e <= k; e++) {
+      const j = k - e
+      if (j < stream.length - 1) drops.push(stream[j]!)
+      else if (j === stream.length - 1 && e % 2 === 0) splashes.push(stream[j]!)
+    }
+    if (drops.length === 0 && splashes.length === 0) break
+    r.set({ rain: drops, splashes, me: { ...r.g.me, arms: k < pours ? 'pour' : 'carry', tool: k < pours ? 'pour' : 'can' } })
+  }
+  r.set({ rain: [], splashes: [], me: { ...r.g.me, arms: 'carry', tool: 'can', gy: 0 } })
+  answer(r)
+  r.me({ face: 'happy' }, HAPPY_MS).me({ face: 'open', tool: undefined, arms: 'rest' })
+}
+
+// Mists the fronds from a little spray bottle: three puffs of fine drops fan out, dew beads on the pinnae and the
+// fronds shiver.
+function mist(r: Reel) {
+  const L = r.L
+  const facing = sideOf(L, r.g.me)
+  const spot = { x: L.base.x - facing * Math.round(L.span * 0.45), y: L.base.y - Math.round(L.fern * 0.35) }
+  r.walk(stanceFor(L, { x: spot.x - facing * 6, y: spot.y }, 'mister', facing), 'mister').face(facing).me({ arms: 'mist', tool: 'mister', gy: -1 })
+  const nozzle = hotOf(L, r.g.me)
+  for (let puff = 0; puff < 3; puff++) {
+    for (let k = 0; k < 4; k++) {
+      const drops = Array.from({ length: 6 + 3 * k }, () => {
+        const d = 2 + 2 * k + 4 * r.random()
+        const a = rad(-12 + (r.random() - 0.5) * 50)
+        return { x: Math.round(nozzle.x + facing * d * Math.cos(a)), y: Math.round(nozzle.y + d * Math.sin(a)) }
+      })
+      r.set({ drops })
+    }
+    r.set({ drops: [] }, 250)
+  }
+  r.fern({ dew: true, sway: facing }, 160).fern({ sway: -facing }, 160).fern({ sway: 0 })
+  r.me({ face: 'happy', arms: 'carry', gy: 0 }, HAPPY_MS).me({ face: 'open', tool: undefined, arms: 'rest' })
+}
+
+// Kneels by the young fiddlehead and, with both hands, gently rolls its curl open a notch, as the small
+// gardener at a frond's tip does with every milestone, then sits back to look.
+function curlSpot(L: Layout, g: Garden, facing: 1 | -1): P | undefined {
+  if (g.fern.grown >= SLOTS.length || g.fern.fiddle >= 1) return undefined
+  const young = fernShape(L, 0, 0, g.fern.grown, g.fern.fiddle).fiddles.find(one => one.isGrowing)?.fiddle
+  const top = young?.curl.at(-1) ?? young?.stem.at(-1)
+  if (top === undefined) return undefined
+  const spot = { x: Math.round(top.x - facing * 2), y: Math.round(top.y) }
+  const x = stanceFor(L, spot, undefined, facing)
+  const { min, max } = bounds(L)
+  return canHold(L, spot, undefined) && x >= min && x <= max ? spot : undefined
+}
+
+function sideOf(L: Layout, me: Gardener): 1 | -1 {
+  return me.x + L.kit.w / 2 < L.base.x ? 1 : -1
+}
+
+function unroll(r: Reel) {
+  const L = r.L
+  const facing = sideOf(L, r.g.me)
+  const spot = curlSpot(L, r.g, facing)
+  if (spot === undefined) return look(r)
+  const legs: Legs = canHold(L, spot, undefined, 'kneel') ? 'kneel' : 'stand'
+  r.walk(stanceFor(L, spot, undefined, facing)).face(facing)
+  if (legs === 'kneel') r.me({ legs }, 300)
+  r.me({ arms: 'push', gy: spot.y < eyeOf(L, r.g.me).y - 4 ? -1 : 0 }, 300)
+  for (let k = 0; k < 2; k++) {
+    r.me({ arms: 'hold', hand: spot }, UNROLL_MS)
+    unrollFrames(r, UNROLL_MS / 2, { arms: 'push', hand: undefined })
+    if (r.g.fern.fiddle >= 1 || k === 1) break
+  }
+  r.me({ arms: 'rest', face: 'happy', gy: -1 }, HAPPY_MS)
+  if (r.g.fern.fiddle >= 1) r.fern({ grown: r.g.fern.grown + 1, fiddle: 0, fresh: [FRONDS.length + r.g.fern.grown] }, 400).fern({ fiddle: 0.05 }, 300)
+  r.me({ legs: 'stand', face: 'open', gy: 0 })
+}
+
+// Sits down a while, grows sleepy and naps with a small z rising over its head, wakes and stretches.
+function sit(r: Reel) {
+  r.me({ legs: 'sit' }, between(SIT_MS, r.random))
+  if (r.random() < 0.5) r.me({ gx: 1, gy: -1 }, 1500).me({ gx: 0, gy: 0 })
+  r.me({ face: 'sleepy' }, 1800)
+  const naps = Math.round(between(NAP_MS, r.random) / ZZ_MS)
+  for (let k = 0; k < naps; k++) r.set({ zz: k, me: { ...r.g.me, face: 'asleep', lean: 1 } }, ZZ_MS)
+  r.set({ zz: undefined, me: { ...r.g.me, face: 'blink', lean: 0 } }, BLINK_MS)
+  r.me({ face: 'open' }, 900).me({ legs: 'stand' }, 300)
+  stretch(r)
+}
+
+function stretch(r: Reel) {
+  r.me({ arms: 'palm', face: 'happy' }, 250)
+  r.me({ arms: 'up', legs: 'pass', lean: 1 }, 900)
+  r.me({ lean: -1 }, 250)
+  r.me({ arms: 'rest', legs: 'stand', face: 'open', lean: 0 })
+}
+
+function flight(from: P, to: P): P[] {
+  const steps = Math.max(4, Math.round(Math.hypot(to.x - from.x, to.y - from.y) / 1.6))
+  return Array.from({ length: steps }, (_, k) => {
+    const t = (k + 1) / steps
+    const e = t * t * (3 - 2 * t)
+    return { x: Math.round(from.x + (to.x - from.x) * e), y: Math.round(from.y + (to.y - from.y) * e + Math.sin(t * Math.PI * 3) * 2) }
+  })
+}
+
+// A firefly wanders in, glowing, its eyes following it, hovers over its head sprout a while, then drifts away.
+// Sometimes a second one glows far off across the sky.
+function firefly(r: Reel) {
+  const L = r.L
+  const tip = sproutTipOf(L, r.g.me)
+  const fromLeft = r.random() < 0.5
+  const start = { x: fromLeft ? -1 : L.w, y: Math.round(L.h * (0.1 + 0.25 * r.random())) }
+  const loiter = { x: Math.round(L.w * (0.3 + 0.4 * r.random())), y: Math.round(L.h * (0.12 + 0.2 * r.random())) }
+  const hover = { x: tip.x, y: Math.max(1, tip.y - 6) }
+  const near = { x: hover.x + (fromLeft ? -10 : 10), y: Math.max(1, hover.y - 10) }
+  const away = { x: fromLeft ? L.w : -1, y: Math.round(L.h * (0.05 + 0.2 * r.random())) }
+  const far = r.random() < 0.5 ? { x: fromLeft ? L.w - 2 : 1, y: Math.round(L.h * 0.08), dir: fromLeft ? -1 : 1 } : undefined
+  let k = 0
+  const frame = (p: P, glow: number, ms: number, me: Partial<Gardener>) => {
+    const flies: Fly[] = [{ ...p, glow }]
+    if (far !== undefined) {
+      const x = far.x + far.dir * k * 0.5
+      if (x >= 0 && x < L.w) flies.push({ x: Math.round(x), y: Math.round(far.y + 2 * Math.sin(k * 0.25)), glow: k % 9 < 2 ? 1 : 0 })
+    }
+    k++
+    r.set({ flies, me: { ...r.g.me, ...me } }, ms)
+  }
+  const glowAt = (i: number) => (i % 8 < 2 ? 2 : i % 8 === 5 ? 0 : 1)
+  for (const p of [...flight(start, loiter), ...flight(loiter, near), ...flight(near, hover)]) frame(p, glowAt(k), FLY_MS, r.watch(p))
+  for (let i = 0; i < 6; i++) frame(hover, i % 2 === 0 ? 2 : 1, HOVER_MS, { face: 'happy', gx: 0, gy: -1 })
+  for (const p of flight(hover, away)) frame(p, glowAt(k), FLY_MS, { face: 'open', ...r.watch(p) })
+  r.set({ flies: [], me: { ...r.g.me, gx: 0, gy: 0, face: 'open' } })
+}
+
+// Kneels at the edge of the mound and pats the soil three times, puffs of soil jumping, and a seedling comes up.
+function pat(r: Reel) {
+  const L = r.L
+  const side = r.g.me.x + L.kit.w / 2 < L.base.x ? -1 : 1
+  const spotX = clamp(L.base.x + side * Math.round(L.mound.w / 2 + 4 + 6 * r.random()), 3, L.w - 4)
+  const facing: 1 | -1 = side === -1 ? 1 : -1
+  const spot = { x: spotX, y: L.ground - 1 }
+  r.walk(stanceFor(L, spot, undefined, facing)).face(facing).me({ legs: 'kneel', gy: 1 }, 300)
+  for (let k = 0; k < 3; k++) {
+    r.me({ arms: 'hold', hand: { x: spot.x, y: spot.y - 2 * L.kit.thick - 1 } }, PAT_MS)
+    r.set({ me: { ...r.g.me, hand: spot }, specks: [{ x: spot.x - 2, y: spot.y - 1 }, { x: spot.x + 2, y: spot.y - 2 }, { x: spot.x + 1, y: spot.y - 3 }] }, PAT_MS)
+    r.set({ specks: [] }, PAT_MS)
+  }
+  const seeds = [...r.g.fern.seeds.filter(x => Math.abs(x - spot.x) > 3), spot.x].slice(-3)
+  r.fern({ seeds }, HAPPY_MS, { arms: 'rest', hand: undefined, face: 'happy' })
+  r.me({ legs: 'stand', face: 'open', gy: 0 })
+}
+
+// A light shower: drops streak down and splash on the ground, the gardener looks up and holds out a hand, the
+// fern sways and perks up, and dew is left on the fronds.
+function rain(r: Reel) {
+  const L = r.L
+  const steps = between(RAIN_STEPS, r.random)
+  const count = Math.max(1, Math.round(L.w / 40))
+  let drops: P[] = []
+  for (let k = 0; k < steps + 14; k++) {
+    const splashes: P[] = []
+    drops = drops.flatMap(p => {
+      const next = { x: p.x, y: p.y + 3 }
+      if (next.y < surfaceAt(L, p.x) - 1) return [next]
+      splashes.push({ x: p.x, y: surfaceAt(L, p.x) - 1 })
+      return []
+    })
+    if (k < steps) for (let i = 0; i < count; i++) if (r.random() < 0.75) drops.push({ x: Math.floor(r.random() * L.w), y: Math.floor(r.random() * 4) - 2 })
+    const place = placeOf(L, r.g.me)
+    const box = { left: place.sx(0) < place.sx(L.kit.w - 1) ? place.sx(0) : place.sx(L.kit.w - 1), top: place.top - L.kit.sprout.art.length }
+    const shown = drops.filter(p => !(p.x >= box.left && p.x < box.left + L.kit.w && p.y >= box.top))
+    const me: Partial<Gardener> = k === 4 ? { gy: -1 } : k === 8 ? { face: 'happy', arms: 'palm' } : k === steps ? { arms: 'rest', gy: 0 } : {}
+    const sway = [0, 1, 0, -1][Math.floor(k / 6) % 4]!
+    const perk = Math.min(1, Math.floor((k / steps) * 4) / 4)
+    r.set({ rain: shown, splashes, fern: { ...r.g.fern, sway, perk }, me: { ...r.g.me, ...me } }, RAIN_MS)
+  }
+  r.set({ rain: [], splashes: [], fern: { ...r.g.fern, sway: 0, perk: 0.5, dew: true }, me: { ...r.g.me, face: 'happy', arms: 'rest', gy: 0 } }, HAPPY_MS)
+  r.fern({ perk: 0 }, FRAME_MS, { face: 'open' })
+}
+
+// A leaflet lets go of a high pinna and drifts down, swinging side to side, its eyes on it all the way.
+function leaf(r: Reel) {
+  const L = r.L
+  const shape = fernShape(L, 0, 0, r.g.fern.grown, r.g.fern.fiddle)
+  const tips = shape.fronds.filter(one => !one.spec.isBack).flatMap(one => one.pinnae.map(p => p.line.at(-1)!)).filter(p => p.y < L.base.y - L.fern * 0.4)
+  const from = pick(tips, r.random)
+  if (from === undefined) return look(r)
+  const side = r.random() < 0.5 ? -1 : 1
+  for (let k = 0, y = from.y; y < L.ground - 1; k++, y += 1.3) {
+    const p = { x: Math.round(clamp(from.x + side * 4 * Math.sin(k * 0.45), 1, L.w - 3)), y: Math.round(y), turn: k % 4 }
+    r.set({ leaf: p, me: { ...r.g.me, ...r.watch(p) } }, LEAF_MS)
+  }
+  r.me({ face: 'happy' }, 2000)
+  r.set({ leaf: undefined, me: { ...r.g.me, face: 'open', gx: 0, gy: 0 } })
+}
+
+const BEHAVE: Readonly<Record<Behavior, (r: Reel) => void>> = { stroll, look, trim, water, mist, unroll, sit, stretch, firefly, pat, rain, leaf }
+
+// A quiet stand with one blink in it, and now and then a bob of the head sprout.
+function rest(r: Reel) {
+  const total = between(REST_MS, r.random)
+  const first = Math.round(total * (0.3 + 0.4 * r.random()))
+  r.set({ ...STILL_EFFECTS, me: { ...r.g.me, legs: 'stand', arms: 'rest', face: 'open', gx: 0, gy: 0, lean: 0, tool: undefined, hand: undefined } }, first)
+  r.me({ face: 'blink' }, BLINK_MS)
+  if (r.random() < 0.4) r.me({ face: 'open', lean: 1 }, 250).me({ lean: 0 }, 250)
+  r.me({ face: 'open' }, Math.max(FRAME_MS, total - first))
+}
+
+// The gardener at the start of a behavior: standing at its spot, nothing in the air, the fern at ease. Now and
+// then a frond's tip dries, so there is something to trim.
+function settle(garden: Garden, L: Layout, random: () => number): Garden {
+  const { min, max } = bounds(L)
+  const x = garden.me.x < 0 ? home(L) : clamp(garden.me.x, min, max)
+  let fern: Fern = { ...garden.fern, perk: 0, sway: 0, seeds: garden.fern.seeds.filter(one => one > 1 && one < L.w - 2) }
+  if (fern.dew && random() < 0.4) fern = { ...fern, dew: false }
+  const g: Garden = { ...garden, ...STILL_EFFECTS, me: { ...ME, x, facing: garden.me.facing }, fern }
+  if (fern.dry !== undefined || random() >= DRY_CHANCE) return g
+  const dry = pick(cutsOf(L, g), random)
+  return dry === undefined ? g : { ...g, fern: { ...fern, dry: [dry.frond, dry.at] } }
 }
 
 // The next behavior and the rest after it, as frames to show in turn. Every list ends standing still.
 export function act(garden: Garden, size: Size, random: () => number): Shot[] {
-  const names = (Object.keys(WEIGHTS) as Behavior[]).filter(name => name !== garden.last && (name !== 'trim' || reachable(size, garden).length > 0))
-  const total = names.reduce((sum, name) => sum + WEIGHTS[name], 0)
-  let pick = random() * total
-  const name = names.find(one => (pick -= WEIGHTS[one]) < 0) ?? 'stroll'
-  const g: Garden = { ...garden, x: clamp(garden.x, size), last: name, isPerky: false, pose: 'stand' }
-  const shots =
-    name === 'stroll' ? stroll(g, size, random) : name === 'look' ? look(g, random) : name === 'sit' ? sit(g, random) : name === 'trim' ? trim(g, size, random) : water(g, size)
-  return [...shots, ...rest(after(shots, g), random)]
+  const L = layoutOf(size)
+  const g = settle(garden, L, random)
+  const canTrim = cutsOf(L, g).length > 0
+  const names = BEHAVIORS.filter(name => name !== garden.last && (name !== 'trim' || canTrim) && (name !== 'unroll' || curlSpot(L, g, sideOf(L, g.me)) !== undefined))
+  const weight = (name: Behavior) => WEIGHTS[name] * (name === 'trim' && g.fern.dry !== undefined ? 2 : 1)
+  let left = random() * names.reduce((sum, name) => sum + weight(name), 0)
+  const name = names.find(one => (left -= weight(one)) < 0) ?? 'stroll'
+  const r = new Reel({ ...g, last: name }, L, random)
+  BEHAVE[name](r)
+  rest(r)
+  return r.shots
+}
+
+// For tests: the spots the shears can reach now.
+export function trimmable(garden: Garden, size: Size) {
+  return cutsOf(layoutOf(size), garden)
 }

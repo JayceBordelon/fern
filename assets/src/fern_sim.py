@@ -8,7 +8,7 @@ from brand import FROND, SPROUT, MOSS, CROZIER, TEXT, SEC, DIM, LINE, EMBER, GAR
 from term import EMOJI, width
 
 HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "fern", "hooks")
-TONES = {"frond": FROND, "sprout": SPROUT, "moss": MOSS, "crozier": CROZIER, "text": TEXT, "secondary": SEC, None: None}
+TONES = {"frond": FROND, "sprout": SPROUT, "moss": MOSS, "crozier": CROZIER, "text": TEXT, "secondary": SEC, "dim": DIM, None: None}
 
 
 def _source(name):
@@ -27,10 +27,10 @@ def words():
     return sets
 
 
-def garden(columns, rows, seed, count):
+def garden(columns, rows, seed, count, caption=""):
     """The empty pane's garden for a pane body: [(ms, rows of (text, tone) runs)], the still frame first."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "garden_frames.ts")
-    out = subprocess.run(["bun", script, str(columns), str(rows), str(seed), str(count)], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["bun", script, str(columns), str(rows), str(seed), str(count), caption], check=True, capture_output=True, text=True).stdout
     return [(f["ms"], [[(t, TONES[tone]) for t, tone in row] for row in f["rows"]]) for f in json.loads(out)["frames"]]
 
 
@@ -114,11 +114,12 @@ def js_round(v):
     return int(v + 0.5) if v >= 0 else -int(-v + 0.5)
 
 
-def frond_bar(reached, total, cells):
+def frond_bar(reached, total, cells, drawn=None):
     count = f" {reached}/{total}"
     inside = max(2, cells - 1 - len(count))
-    is_open = total > 0 and reached >= total
-    grown = inside - 2 if is_open else (0 if total == 0 else js_round(reached / total * (inside - 2)))
+    drawn = reached if drawn is None else drawn
+    is_open = total > 0 and drawn >= total
+    grown = inside - 2 if is_open else (0 if total == 0 else js_round(drawn / total * (inside - 2)))
     w = grown * 2
     dots = {(x, 5) for x in range(w)}
     i = base = 0
@@ -158,30 +159,39 @@ def head_row(card, cells, now):
     return spread(left, right, cells - GUTTER)
 
 
-# The tip gardener at a coil step, as tipAt in tokens.ts: it leans in, a drop falls through the row above the
-# bare rachis ahead and lands on it, then it rests until the coil comes round again.
-TIP_LEAN = "⡮⡵"
-DROP = ["⠈", "⠐", "⠠", "⢀"]
+# The tip gardener at a coil step, as tipAt in tokens.ts: it walks in place against the curled crozier ahead, and
+# `since` coil steps after a milestone the curl unrolls a notch, then the new segment stays sprout a while.
+TIP_WALK = ["⡖⡳", "⡖⡳", "⢖⢳", "⢖⢳"]
+CURL = "⠽"
+UNROLL = ["⠽", "⠵", "⠔", "⠒"]
+SETTLE_STEPS = 20
 
 
-def tip_at(step):
-    at = -1 if step is None else step % len(COIL)
-    return {"tip": TIP_LEAN if at in (0, 1) else GARDENER, "drop": DROP[at] if 0 <= at < len(DROP) else " ",
-            "ahead": "⠚" if at == len(DROP) else "⠒"}
+def tip_at(step, since=None):
+    if step is None:
+        return {"tip": GARDENER, "curl": CURL, "unrolling": False, "fresh": False}
+    new = since is not None and since >= 0
+    unrolling = new and since < len(UNROLL)
+    return {"tip": TIP_WALK[step % len(TIP_WALK)], "curl": UNROLL[since] if unrolling else CURL, "unrolling": unrolling,
+            "fresh": new and since < SETTLE_STEPS}
 
 
-def detail_rows(card, cells, step=None):
+def detail_rows(card, cells, step=None, since=None):
     inner = max(1, cells - GUTTER - MARK - GUTTER)
     rows = [[(fit(card["task"], inner), SEC)]]
     plan = card.get("plan")
     if plan:
-        reached, names = plan
-        bar = frond_bar(reached, len(names), inner)
-        tip = tip_at(None if bar["open"] or not bar["stem"] else step)
-        rows.append([gap(1), (bar["above"], FROND)] + ([] if bar["open"] else [gap(2), (tip["drop"], SPROUT)]))
-        lower = [(bar["tip"], None)] if bar["open"] else [(tip["tip"], FROND), (tip["ahead"], MOSS if tip["ahead"] == "⠒" else SPROUT),
-                                                        (bar["stem"][1:], MOSS)]
-        rows.append([("⠒", MOSS), (bar["frond"], FROND)] + lower + [(bar["count"], SEC)])
+        reached, names = plan[0], plan[1]
+        tip = tip_at(step, since if reached > 0 else None)
+        bar = frond_bar(reached, len(names), inner, reached - 1 if tip["unrolling"] else reached)
+        fresh = len(frond_bar(reached, len(names), inner, reached - 1)["frond"]) if tip["fresh"] and not tip["unrolling"] else len(bar["frond"])
+        grown = lambda text: [(text[:fresh], FROND), (text[fresh:], SPROUT)]
+        rows.append([gap(1)] + grown(bar["above"]))
+        if bar["open"]:
+            end = [(bar["tip"], None)]
+        else:
+            end = [(tip["tip"], FROND)] + ([(tip["curl"], MOSS if tip["curl"] == "⠒" else CROZIER), (bar["stem"][1:], MOSS)] if bar["stem"] else [])
+        rows.append([("⠒", MOSS)] + grown(bar["frond"]) + end + [(bar["count"], SEC)])
         now = names[reached] if reached < len(names) else "all reached"
         rows.append([(fit(now, inner), DIM)])
     elif card.get("step"):
@@ -211,18 +221,13 @@ def header(board, cells):
 
 
 def empty_rows(cells, height, caption, drawings):
-    """The garden frame if it fits, then the caption under it, centered both ways, as emptyRows does."""
+    """The garden filling the body with the caption on its bottom row, as emptyRows does, else the caption alone."""
     room = max(1, height - 2)
-    art_w = lambda a: max(sum(width(t) for t, _ in row) for row in a)
-    fits = lambda a: len(a) + 2 <= room and art_w(a) + 2 * GUTTER <= cells
-    drawing = next((a for a in drawings if fits(a)), [])
-    block = 1 if not drawing else len(drawing) + 2
-    top = max(0, (room - block) // 2)
-    indent = gap((cells - (art_w(drawing) if drawing else 0)) // 2)
-    drawn = [[indent] + [(t, tone) for t, tone in row] for row in drawing]
+    drawing = next((a for a in drawings if len(a) == room), None)
+    if drawing:
+        return [[(t, tone) for t, tone in row] for row in drawing]
     cap = fit(caption, cells - 2 * GUTTER)
-    under = [[]] if drawing else []
-    return [[] for _ in range(top)] + drawn + under + [[gap((cells - width(cap)) // 2), (cap, DIM)]]
+    return [[] for _ in range((room - 1) // 2)] + [[gap((cells - width(cap)) // 2), (cap, DIM)]]
 
 
 def pane_lines(board, cells, now, height, caption="", drawings=()):
@@ -235,7 +240,8 @@ def pane_lines(board, cells, now, height, caption="", drawings=()):
         if i:
             out.append([])
         out.append(head_row(c, cells, now))
-        out += detail_rows(c, cells, now // 100)
+        grew = c.get("grew")
+        out += detail_rows(c, cells, now // 100, None if grew is None else (now - grew) // 100)
     if live and ended:
         out.append([])
     return out + [head_row(c, cells, now) for c in ended]

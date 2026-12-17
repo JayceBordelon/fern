@@ -2,7 +2,10 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import { PROGRESS_CHECK_AFTER_CALLS, SPIN_MS } from '../hooks/register'
-import { SPINNER } from '../hooks/tokens'
+import { SPINNER, TIP, UNROLL } from '../hooks/tokens'
+
+// The tip gardener walking in place: only its feet change, so any of its poses.
+const TIP_POSES = '[⡖⢖][⡳⢳]'
 
 const T0 = 1_800_000_000_000
 const SECOND = 1000
@@ -131,24 +134,29 @@ test('a subagent sets milestones and its frond unfurls straight to each reached 
   expect(String(set.result)).toContain('M1 Read record')
   await poke($, clock)
   let out = (await draw($)).map(still)
-  expect(out[0]).toMatch(/^ ⡮⢵ fern +1 unfurling$/u)
+  expect(out[0]).toMatch(/^ ⢖⡳ fern +1 unfurling$/u)
   expect(out[2]).toMatch(/^ ⠈ {2}general-purpose  opus .*\d\d:\d\d$/)
   expect(out[3]).toBe(' │  Draft the issues memo')
-  // Two rows of frond: the pinnae that rise, then the stem, frond, tip and bare rachis.
+  // Two rows of frond: the pinnae that rise, then the stem, frond, the tip walking in place, the curl ahead and
+  // the bare rachis.
   expect(out[4]).toBe(' │')
-  expect(out[5]).toMatch(new RegExp(`^ │  ⠒⡮[⢵⡵][⠒⠚]⠒{31} 0/4$`, 'u'))
+  expect(out[5]).toMatch(new RegExp(`^ │  ⠒${TIP_POSES}⠽⠒{31} 0/4$`, 'u'))
   expect(out[6]).toBe(' └  Read record')
 
   await milestones($, { agentId: 'a1', action: 'done', milestone: 1 })
   await milestones($, { agentId: 'a1', action: 'done', milestone: 'List issues' })
-  // The very next frame shows the new share whole: no easing in between.
+  // The curl ahead unrolls a notch over a few coil steps, then the gardener stands on the new share whole.
   out = (await draw($)).map(still)
-  expect(out[4]).toMatch(/^ │ {3}[⠀-⣿]{16}(?: {2}[ ⠈⠐⠠⢀])?$/u)
-  expect(out[5]).toMatch(/^ │  ⠒[⠀-⣿]{16}⡮[⢵⡵][⠒⠚]⠒{15} 2\/4$/u)
+  expect(out[5]).toMatch(new RegExp(`^ │  ⠒[⠀-⣿]{8}${TIP_POSES}[⠽⠵⠔⠒]⠒{23} 2/4$`, 'u'))
+  await clock.advance(UNROLL.length * SPIN_MS)
+  out = (await draw($)).map(still)
+  expect(out[4]).toMatch(/^ │ {3}[⠀-⣿]{16}$/u)
+  expect(out[5]).toMatch(new RegExp(`^ │  ⠒[⠀-⣿]{16}${TIP_POSES}⠽⠒{15} 2/4$`, 'u'))
   expect(out[6]).toBe(' └  Draft memo')
   await clock.advance(SPIN_MS)
   const next = (await draw($)).map(still)
-  expect(next.slice(4, 6)).toEqual(out.slice(4, 6))
+  expect(next[4]).toEqual(out[4])
+  expect(next[5]?.replace(new RegExp(TIP_POSES, 'u'), TIP)).toEqual(out[5]?.replace(new RegExp(TIP_POSES, 'u'), TIP))
 })
 
 test('a bad call is refused with a reason the model can act on', async ($, on) => {

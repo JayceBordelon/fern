@@ -64,7 +64,8 @@ def hero():
             done = t >= 10.2
             b.append({"type": "implementer", "model": "opus", "task": "Restyle the countdown", "start": 1200,
                       "outcome": "done" if done else "running", "mood": impl_done if done else impl_word,
-                      "finished": 10200 if done else None, "plan": (reached, names)})
+                      "finished": 10200 if done else None, "plan": (reached, names),
+                      "grew": round(marks[reached - 1] * 1000) if reached else None})
         if t >= 2.0:
             failed = t >= 6.4
             step = [s for at, s in steps if t >= at][-1]
@@ -73,7 +74,7 @@ def hero():
                       "finished": 6400 if failed else None, "step": step})
         return b
 
-    still = [garden(cells, height, 1, 0)[0][1]]
+    still = [garden(cells, height, 1, 0, idle)[0][1]]
 
     def scene(t):
         rows = pane_lines(board(t), cells, int(t * 1000), height, idle, still)
@@ -132,18 +133,18 @@ def spinner():
     return comp, drawn, (w, h, chrome + prompt, border)
 
 
-# The empty pane: the gardener tends its fern, trimming a pinna, watering the regrowth, strolling and looking
-# about. Played from the mod's own garden module, with each rest cut to REST_CAP seconds so the loop stays short.
+# The empty pane: the garden fills it, and the gardener strolls, trims a frond, waters the regrowth and watches a
+# firefly. Played from the mod's own garden module, with each rest cut to REST_CAP seconds so the loop stays short.
 REST_CAP = 1.5
 
 
 def empty():
     grid = Grid(15, 20)
-    cells, height = 44, 26
+    cells, height = 50, 36
     w, h, x0, y0, chrome, border, title = window(grid, cells, height, "agents pane")
     comp = Composer(grid)
     caption = word("idle", "napping in the shade")
-    frames = garden(cells, height, 2, 4)
+    frames = garden(cells, height, 3, 4, caption)
     starts, total = [], 0.0
     for ms, _ in frames:
         starts.append(total)
@@ -154,7 +155,7 @@ def empty():
         return title + rows_to_items(grid, x0, y0, pane_lines([], cells, 0, height, caption, [art]))
 
     body = comp.animate(scene, round(total, 1))
-    write("demo-empty.svg", w, h, "The empty fern Agents pane: a small green gardener trims its braille fern, waters it and strolls about", comp, chrome, body, border)
+    write("demo-empty.svg", w, h, "The empty fern Agents pane: a braille garden fills it, and a round green gardener with a sprout on its head trims its big fern, waters it and watches a firefly under the moon", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 

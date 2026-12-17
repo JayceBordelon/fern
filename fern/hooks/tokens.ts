@@ -115,19 +115,29 @@ export function braille(dots: ReadonlySet<string>, cells: number, row: number) {
 
 // The coil held still, for reduced motion: half wound.
 export const STILL_COIL = '⣸'
-// The gardener, small: the empty pane's gardener in two braille cells, a round head, two eyes, a body and legs.
-// It stands at a frond bar's growing tip and marks the pane header, Claude's replies, agent calls and a curled agent.
-export const TIP = '⡮⢵'
-// While its agent runs, the tip gardener waters the bare rachis ahead once a coil turn: it leans in, a drop
-// falls through the row above, one dot a step, and lands on the rachis. Then it rests until the next turn.
-const TIP_LEAN = '⡮⡵'
-const DROP = ['⠈', '⠐', '⠠', '⢀']
-const LANDED = '⠚'
+// The gardener, small: the empty pane's gardener in two braille cells, a sprout on top, a round body, two eyes
+// low and close together, and tiny feet. It stands at a frond bar's growing tip and marks the pane header, Claude's
+// replies, agent calls and a curled agent.
+export const TIP = '⢖⡳'
+// While its agent runs the tip gardener walks in place against the curled crozier just ahead, pushing it open: its
+// feet trade places every two coil steps, and nothing else of it moves.
+const TIP_WALK = ['⡖⡳', '⡖⡳', '⢖⢳', '⢖⢳']
+// The crozier ahead of it, tightly curled, and the notches it opens through, one a coil step, when a milestone is
+// reached. Then the gardener steps forward onto the new segment and a fresh curl waits ahead again.
+export const CURL = '⠽'
+export const UNROLL = ['⠽', '⠵', '⠔', '⠒']
+// The coil steps the newest segment stays sprout before it settles to frond.
+export const SETTLE_STEPS = 20
 
-// The tip gardener at a coil step: itself, the drop in the cell above the rachis ahead, and that rachis cell.
-export function tipAt(step: number | undefined) {
-  const at = step === undefined ? -1 : ((step % SPINNER.length) + SPINNER.length) % SPINNER.length
-  return { tip: at === 0 || at === 1 ? TIP_LEAN : TIP, drop: DROP[at] ?? ' ', ahead: at === DROP.length ? LANDED : BARE_STEM }
+// The tip gardener at a coil step, `since` coil steps after its agent last reached a milestone: its pose, the curl
+// ahead, whether it is still unrolling (so the bar keeps its old length a moment) and whether the new segment is
+// still fresh. No step is the still frame: standing, the curl tight, nothing fresh.
+export function tipAt(step: number | undefined, since?: number) {
+  if (step === undefined) return { tip: TIP, curl: CURL, isUnrolling: false, isFresh: false }
+  const at = ((step % TIP_WALK.length) + TIP_WALK.length) % TIP_WALK.length
+  const isNew = since !== undefined && since >= 0
+  const isUnrolling = isNew && since < UNROLL.length
+  return { tip: TIP_WALK[at] ?? TIP, curl: isUnrolling ? (UNROLL[since] ?? CURL) : CURL, isUnrolling, isFresh: isNew && since < SETTLE_STEPS }
 }
 // What is still to grow: the bare rachis ahead of the tip, a line of braille dots on the cell's second dot row,
 // level with the tip and the text beside it.

@@ -2,13 +2,13 @@ import { atom, read, update } from 'claude-code'
 import type { AgentInfo, AgentStatus, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Card, Outcome, Plan } from '../types'
-import { DIM, EMBER, FROND, FROND_MARK, LINE, MOSS, OPEN, BARE_STEM, SECONDARY, SEPARATOR, SPROUT, braille, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, display, family, fit, modelName, oneLine, paint, spinnerGlyph, spinStep, stopwatch, tipAt, toolWord } from './tokens'
+import { CROZIER, DIM, EMBER, FROND, FROND_MARK, LINE, MOSS, OPEN, BARE_STEM, SECONDARY, SEPARATOR, SPROUT, braille, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, display, family, fit, modelName, oneLine, paint, spinnerGlyph, spinStep, stopwatch, tipAt, toolWord } from './tokens'
 import type { Tone } from './tokens'
 import { noteRoot, registerSurfaces, relative } from './surfaces'
 import { ensureDisplay, readDisplay } from './display'
 import { draw, idlePhrases, restIdle, seedVoice } from './words'
 import { FRAME_MS, GARDEN, act, drawGarden, sceneSize, seeded } from './garden'
-import type { Art, Garden, Shot, Size } from './garden'
+import type { Garden, Shot, Size } from './garden'
 
 // The one timer's period: the braille spinner's step. Ten steps make one full turn a second, the pace terminal
 // spinners have always used. Each step changes one glyph, so there is nothing to smooth and nothing to lag behind.
@@ -161,11 +161,12 @@ export function layout(width: number) {
 
 // The frond bar in exactly `cells` cells across two rows. The lower row is `⠒⠚⢖⠚@⠒⠒⠒ 2/4`, the stem start,
 // the frond, the tip and the bare rachis, then the count. The upper row holds the pinnae that rise, over the frond.
-export function frondBar(reached: number, total: number, cells: number) {
+// It is drawn grown to `drawn` milestones, which lags `reached` a moment while the curl ahead unrolls.
+export function frondBar(reached: number, total: number, cells: number, drawn = reached) {
   const count = ` ${reached}/${total}`
   const inside = Math.max(2, cells - FROND_BAR.start.length - count.length)
-  const isOpen = total > 0 && reached >= total
-  const grown = isOpen ? inside - cellsOf(FROND_BAR.open) : total === 0 ? 0 : Math.round((reached / total) * (inside - cellsOf(FROND_BAR.tip)))
+  const isOpen = total > 0 && drawn >= total
+  const grown = isOpen ? inside - cellsOf(FROND_BAR.open) : total === 0 ? 0 : Math.round((drawn / total) * (inside - cellsOf(FROND_BAR.tip)))
   const width = grown * 2
   const dots = new Set<string>()
   for (let x = 0; x < width; x++) dots.add(`${x},${FROND_SHAPE.rachis}`)
@@ -213,6 +214,8 @@ let isTending = false
 // Counts wakes and rests, so a frame that was already on its way when the gardener rested never plays.
 let gardenRun = 0
 let scene: Size | undefined
+// The scene the frames still to play were planned for: a resized pane plans afresh.
+let plannedFor = ''
 let random = seeded(0)
 
 // A changed progress summary is the newest step, as a tool call is.
@@ -364,7 +367,11 @@ async function tend($: $, run: number) {
   const isShown = panes.some(pane => pane.id === PANE_ID && pane.isShown && pane.isPlaced)
   if (run !== gardenRun) return
   if (board.length > 0 || display.isStill || !isShown || scene === undefined) return restGarden()
-  if (shots.length === 0) shots = act(garden, scene, random)
+  const key = `${scene.cells}x${scene.rows}`
+  if (shots.length === 0 || key !== plannedFor) {
+    shots = act(garden, scene, random)
+    plannedFor = key
+  }
   const shot = shots.shift() ?? { garden, ms: FRAME_MS }
   garden = shot.garden
   void update($, gardenFrame, n => n + 1)
@@ -527,7 +534,7 @@ async function answerMilestones($: $, call: MilestoneCall, agentId: string | und
       return { deny: `"milestone" must be a number from 1 to ${plan.names.length} or one of the names.` }
     }
     const reached = plan.reached.map((flag, i) => flag || i === index)
-    const next = { ...plan, reached }
+    const next = plan.reached[index] === true ? { ...plan, reached } : { ...plan, reached, grewAt: await $.clock.now() }
     await update($, plans, before => ({ ...before, [id]: next }))
     return { result: `${MILESTONE_MARK}${index + 1} reached (${milestoneLine(next)}).` }
   }
@@ -625,22 +632,34 @@ function headRow(card: Card, cells: number, step: number, now: number): Segment[
   return spread(left, right, cells - GRID.gutter)
 }
 
-// Under a running agent, as a tree: its task, its unfurling frond, then the milestone or step it is on. The tip
-// gardener waters the rachis ahead while the agent unfurls, and stands still while it waits or motion is reduced.
-function detailRows(card: Card, plan: Plan | undefined, cells: number, step: number): Lines {
+// The frond bar's lower row from the tip on: the small gardener (or the open frond) and the curl ahead on the
+// bare rachis.
+function tipRun(bar: ReturnType<typeof frondBar>, tip: ReturnType<typeof tipAt>): Segment[] {
+  if (bar.isOpen) return [{ text: bar.tip }]
+  const ahead = bar.stem === '' ? [] : [run(tip.curl, tip.curl === BARE_STEM ? MOSS : CROZIER), run(bar.stem.slice(1), MOSS)]
+  return [run(tip.tip, FROND), ...ahead]
+}
+
+// Under a running agent, as a tree: its task, its unfurling frond, then the milestone or step it is on. While the
+// agent unfurls the tip gardener walks in place against the curl ahead, and each milestone unrolls the curl a
+// notch, steps it forward and opens a fresh segment behind it in sprout. It stands still while the agent waits or
+// motion is reduced.
+function detailRows(card: Card, plan: Plan | undefined, cells: number, step: number, now: number): Lines {
   const grid = layout(cells)
   const rows: Segment[][] = []
   if (card.type !== '' && card.description !== '') rows.push([run(fit(card.description, grid.inner), SECONDARY)])
   if (plan !== undefined) {
     const reached = plan.reached.filter(Boolean).length
-    const bar = frondBar(reached, plan.names.length, grid.inner)
-    const tip = tipAt(display.isStill || card.isWaiting === true || bar.stem === '' ? undefined : step)
-    const ahead = tip.ahead === BARE_STEM ? [run(bar.stem, MOSS)] : [run(tip.ahead, SPROUT), run(bar.stem.slice(1), MOSS)]
-    const end = bar.isOpen ? [{ text: bar.tip }] : [run(tip.tip, FROND), ...ahead]
-    rows.push([gap(FROND_BAR.start.length), run(bar.above, FROND), ...(bar.isOpen ? [] : [gap(cellsOf(bar.tip)), run(tip.drop, SPROUT)])])
-    rows.push([run(bar.start, MOSS), run(bar.frond, FROND), ...end, run(bar.count, SECONDARY)])
-    const now = current(plan)
-    rows.push([run(fit(now === undefined ? ALL_REACHED : (now.name ?? ''), grid.inner), DIM)])
+    const isStill = display.isStill || card.isWaiting === true
+    const since = plan.grewAt === undefined || reached === 0 ? undefined : Math.floor((now - plan.grewAt) / SPIN_MS)
+    const tip = tipAt(isStill ? undefined : step, since)
+    const bar = frondBar(reached, plan.names.length, grid.inner, tip.isUnrolling ? reached - 1 : reached)
+    const fresh = tip.isFresh && !tip.isUnrolling ? frondBar(reached, plan.names.length, grid.inner, reached - 1).frond.length : bar.frond.length
+    const grown = (text: string) => [run(text.slice(0, fresh), FROND), run(text.slice(fresh), SPROUT)]
+    rows.push([gap(FROND_BAR.start.length), ...grown(bar.above)])
+    rows.push([run(bar.start, MOSS), ...grown(bar.frond), ...tipRun(bar, tip), run(bar.count, SECONDARY)])
+    const next = current(plan)
+    rows.push([run(fit(next === undefined ? ALL_REACHED : (next.name ?? ''), grid.inner), DIM)])
   } else if (card.step !== '') {
     rows.push([run(fit(card.step, grid.inner), DIM)])
   }
@@ -671,32 +690,22 @@ const RULE_CELL = '─'
 
 // The rows the pane gives its body after the header and its rule.
 const HEADER_ROWS = 2
-// Between the drawing and its caption.
-const CAPTION_GAP = 1
 
-function artWidth(art: Art) {
-  return Math.max(0, ...art.map(row => row.reduce((sum, [text]) => sum + cellsOf(text), 0)))
-}
-
-// The garden scene a pane body holds, or none when the caption alone fits.
+// The garden scene a pane body holds: every row under the header and every column, or none when it is too small
+// and the caption stands alone.
 export function sceneFor(cells: number, height: number) {
-  return sceneSize(cells - 2 * GRID.gutter, Math.max(1, height - HEADER_ROWS) - CAPTION_GAP - 1)
+  return sceneSize(cells, Math.max(1, height - HEADER_ROWS))
 }
 
-// Nothing running: the gardener and its fern with an idle phrase under them, as one block centered in the body
-// both ways. The scene is as large as fits, else the caption stands alone, so the header is never cut. The
-// block's height never depends on the caption, so a new caption only re-centers itself across the row.
+// Nothing running: the gardener tends its fern in a scene that fills the body, the idle phrase on its bottom row
+// under the soil. Too small for the scene, the phrase stands alone in the middle, so the header is never cut.
 export function emptyRows(cells: number, height: number, garden: Garden = GARDEN): Lines {
   const room = Math.max(1, height - HEADER_ROWS)
   const size = sceneFor(cells, height)
-  const art = size === undefined ? [] : drawGarden(garden, size)
-  const block = art.length === 0 ? 1 : art.length + CAPTION_GAP + 1
-  const top = Math.max(0, Math.floor((room - block) / 2))
-  const indent = gap(Math.floor((cells - artWidth(art)) / 2))
-  const drawn = art.map(row => [indent, ...row.map(([text, tone]): Segment => (tone === undefined ? { text } : run(text, tone)))])
   const caption = fit(idlePhrases().caption, cells - 2 * GRID.gutter)
-  const under = art.length === 0 ? [] : Array.from({ length: CAPTION_GAP }, (): Segment[] => [])
-  return [...Array.from({ length: top }, (): Segment[] => []), ...drawn, ...under, [gap(Math.floor((cells - cellsOf(caption)) / 2)), run(caption, DIM)]]
+  if (size !== undefined) return drawGarden(garden, size, caption).map(row => row.map(([text, tone]): Segment => (tone === undefined ? { text } : run(text, tone))))
+  const top = Math.max(0, Math.floor((room - 1) / 2))
+  return [...Array.from({ length: top }, (): Segment[] => []), [gap(Math.floor((cells - cellsOf(caption)) / 2)), run(caption, DIM)]]
 }
 
 // A running agent in one row, for a full pane: mark, type, task, the frond's lower row and count, the clock.
@@ -707,7 +716,7 @@ function compactRow(card: Card, plan: Plan | undefined, cells: number, step: num
   const clock = [gap(GRID.gap), run(stopwatch(now - card.startTime), DIM)]
   const room = cells - GRID.gutter - width(left) - 1
   const bar = plan === undefined ? undefined : frondBar(plan.reached.filter(Boolean).length, plan.names.length, COMPACT_FROND)
-  const frond = bar === undefined ? [] : [run(bar.start, MOSS), run(bar.frond, FROND), bar.isOpen ? { text: bar.tip } : run(bar.tip, FROND), run(bar.stem, MOSS), run(bar.count, SECONDARY)]
+  const frond = bar === undefined ? [] : [run(bar.start, MOSS), run(bar.frond, FROND), ...tipRun(bar, tipAt(undefined)), run(bar.count, SECONDARY)]
   const right = width(frond) + width(clock) <= room ? [...frond, ...clock] : clock
   const taskRoom = room - width(right) - GRID.gap
   const task = card.type !== '' && card.description !== '' && taskRoom >= TASK_MIN ? [gap(GRID.gap), run(card.description, SECONDARY)] : []
@@ -774,7 +783,7 @@ export type Fit = { lines: Lines; reach: number }
 function fitAgents(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, rows: number, now: number, step: number, offset = 0): Fit {
   const live = board.filter(one => one.outcome === 'running').sort((a, b) => a.startTime - b.startTime)
   const ended = board.filter(one => one.outcome !== 'running').sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
-  const trees = (width: number) => live.map(one => [headRow(one, width, step, now), ...detailRows(one, planned[one.id], width, step)])
+  const trees = (width: number) => live.map(one => [headRow(one, width, step, now), ...detailRows(one, planned[one.id], width, step, now)])
   const single = live.map(one => compactRow(one, planned[one.id], cells, step, now))
   const under = (lines: Lines) => (live.length > 0 && lines.length > 0 ? [[], ...lines] : lines)
   const finished = under(ended.map(one => headRow(one, cells, step, now)))
