@@ -53,7 +53,8 @@ export function claudeMcp(run: string, agent?: string) {
   return JSON.stringify({ mcpServers: { garden: { type: 'http', url: `${GARDEN_URL}/mcp`, headers } } })
 }
 
-// Codex: telemetry and the garden's MCP server through config overrides, the server as Fern's own stdio shim.
+// Codex: telemetry and the garden's MCP server through config overrides, the server as Fern's own stdio shim, its
+// tools approved so a worker with no one to ask can still report milestones.
 export function codexConfig(run: string, agent?: string): string[] {
   const shim = self()
   const args = [...shim.slice(1), 'mcp', '--run', run, ...(agent === undefined ? [] : ['--agent', agent])]
@@ -62,6 +63,7 @@ export function codexConfig(run: string, agent?: string): string[] {
     '-c', 'otel.log_user_prompt=false',
     '-c', `mcp_servers.garden.command=${JSON.stringify(shim[0])}`,
     '-c', `mcp_servers.garden.args=${JSON.stringify(args)}`,
+    '-c', 'mcp_servers.garden.default_tools_approval_mode="approve"',
   ]
 }
 
