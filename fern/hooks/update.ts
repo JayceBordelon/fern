@@ -11,7 +11,8 @@ type $ = EngineInterface
 export const LATEST_URL = 'https://raw.githubusercontent.com/JayceBordelon/fern/main/fern/.claude-plugin/plugin.json'
 export const CHECK_EVERY_MS = 24 * 60 * 60_000
 export const TIMEOUT_MS = 5000
-export const UPDATE_COMMAND = '/plugin marketplace update fern'
+// The one command that updates an installed copy: a marketplace refresh from the shell leaves the plugin as it was.
+export const UPDATE_COMMAND = 'claude plugin update fern@fern'
 // The last check, kept between sessions: when it ran and the newest version it has heard of.
 export const CHECKED_KEY = 'updateCheck'
 const OPT_OUT = '0'

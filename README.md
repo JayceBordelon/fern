@@ -43,14 +43,13 @@ If it asks, add the marketplace and pick a scope (user scope gives you Fern in e
 
 ## Update
 
-A new release reaches you when you ask for it:
+A new release reaches you when you ask for it, from a shell:
 
-```text
-/plugin marketplace update fern
-/reload-plugins
+```sh
+claude plugin update fern@fern
 ```
 
-From a shell, `claude plugin update fern@fern`, then start a new session. To get releases without asking, open `/plugin`, go to Marketplaces, pick fern and turn on auto-update.
+Then run `/reload-plugins` in an open session, or start a new one. In a session you can also open `/plugin`, pick fern on the Installed tab and choose Update now. To get releases without asking, open `/plugin`, go to Marketplaces, pick fern and turn on auto-update.
 
 Fern looks for a new release at most once a day, with one plain request for the published `plugin.json` on GitHub, and says so in a dim line in the band until your first prompt. Set `FERN_UPDATE_CHECK=0` to turn the check off. It also stays off under `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
 
