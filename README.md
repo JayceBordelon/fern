@@ -1,4 +1,9 @@
-# Fern
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
+    <img alt="fern, a terminal mod for Claude Code" src="assets/banner.svg" width="100%">
+  </picture>
+</p>
 
 A fern-themed mod for Claude Code: a braille gardener tends a fern that grows with the context window and dries out as it fills, prunes it back when the conversation is compacted, and a crew of little gardeners, one for each subagent, helps him grow it as their agents reach milestones.
 
