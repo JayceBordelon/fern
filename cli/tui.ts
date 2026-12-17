@@ -29,7 +29,7 @@ function readDisplay(env: NodeJS.ProcessEnv) {
 // The big gardener's scene, played on from frame to frame: behaviors in turn, the fern easing toward the driver's
 // fill, and a pruning whenever the run reports one.
 class Scene {
-  garden: Garden = GARDEN
+  garden: Garden = grownTo(GARDEN, 0)
   private shots: Shot[] = []
   private due = 0
   private eased = 0
