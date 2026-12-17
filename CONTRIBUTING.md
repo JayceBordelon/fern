@@ -25,7 +25,7 @@ There is no promise of review, approval or merge. The maintainer merges what fit
 
 1. Run the tests: `claude plugin test fern`.
 2. Follow [DESIGN.md](DESIGN.md). It lists the tokens, glyphs and rules the tests check.
-3. Try it live: `claude --plugin-dir fern`.
+3. Try it live from your clone: `claude --plugin-dir fern`. It takes the place of an installed Fern for that session.
 
 ## Adding silly words
 

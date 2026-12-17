@@ -31,13 +31,30 @@ A fern-themed mod for Claude Code: a braille gardener tends a fern that grows wi
 
 - **Band.** The context bar fills from green to tan to ember, with a dot for each running agent.
 
-## Install and run
+## Install
 
-```sh
-git clone https://github.com/JayceBordelon/fern
-cd fern
-claude --plugin-dir fern
+At the Claude Code prompt:
+
+```text
+/plugin install fern --marketplace JayceBordelon/fern
 ```
+
+If it asks, add the marketplace and pick a scope (user scope gives you Fern in every project). From a shell, the same is `claude plugin install fern --marketplace JayceBordelon/fern`. Or in two steps, `/plugin marketplace add JayceBordelon/fern`, then `/plugin install fern@fern`.
+
+## Update
+
+A new release reaches you when you ask for it:
+
+```text
+/plugin marketplace update fern
+/reload-plugins
+```
+
+From a shell, `claude plugin update fern@fern`, then start a new session. To get releases without asking, open `/plugin`, go to Marketplaces, pick fern and turn on auto-update.
+
+Fern looks for a new release at most once a day, with one plain request for the published `plugin.json` on GitHub, and says so in a dim line in the band until your first prompt. Set `FERN_UPDATE_CHECK=0` to turn the check off. It also stays off under `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
+
+To work on Fern itself, run it from a clone with `claude --plugin-dir fern` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Milestones tool
 

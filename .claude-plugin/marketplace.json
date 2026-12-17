@@ -1,0 +1,12 @@
+{
+  "name": "fern",
+  "description": "Fern, a fern-themed mod for Claude Code.",
+  "owner": { "name": "JayceBordelon", "url": "https://github.com/JayceBordelon" },
+  "plugins": [
+    {
+      "name": "fern",
+      "source": "./fern",
+      "description": "A fern-themed Claude Code where subagents grow braille fronds as they reach milestones."
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import { draw, idlePhrases, restIdle, seedVoice } from './words'
 import { EASE_MS, FRAME_MS, GARDEN, act, drawCrew, drawGarden, easedTo, grownTo, needOf, nurtured, pruneTo, pruned, regrounded, sceneSize, seeded } from './garden'
 import type { Art, Garden, Shot, Size } from './garden'
 import { CREW_MS, crewPlan, freeColor, leavesAt, legendOf, matesOf, posesOf } from './crew'
+import { checkForUpdate, dismissUpdate } from './update'
 import type { CrewPlan, Mate } from './crew'
 
 // The one timer's period: the braille spinner's step. Ten steps make one full turn a second, the pace terminal
@@ -742,6 +743,7 @@ export const register: Register = on => {
     void registerToggle($)
     void closeStrays($).catch(() => undefined)
     void keepOpen($).catch(() => undefined)
+    if (e.isInteractive) void checkForUpdate($).catch(() => undefined)
     await registerMilestones($)
     return next(e)
   })
@@ -786,6 +788,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       const now = await $.clock.now()
       await update($, startedAt, () => now)
+      void dismissUpdate($).catch(() => undefined)
       void noteSession($).catch(() => undefined)
       startTicking($)
     } else {

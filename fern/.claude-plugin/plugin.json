@@ -1,7 +1,17 @@
 {
   "name": "fern",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "A fern-themed Claude Code where subagents grow braille fronds as they reach milestones.",
+  "author": {
+    "name": "JayceBordelon",
+    "url": "https://github.com/JayceBordelon"
+  },
+  "repository": "https://github.com/JayceBordelon/fern",
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "network": {
+    "hosts": [
+      "raw.githubusercontent.com"
+    ]
+  }
 }

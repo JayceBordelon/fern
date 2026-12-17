@@ -3,6 +3,7 @@ import type { On, OpEventResult, SettingsSource } from 'claude-code'
 import type { Tone } from './tokens'
 
 import { ensureDisplay } from './display'
+import { updateLine } from './update'
 import { CAPS, idlePhrases, turnEnd, workingWord } from './words'
 import { BAR_FULL, BAR_HALF, BAR_TRACK, CLEARING, CROZIER, DIM, ELLIPSIS, EMBER, FROND, MOSS, OPEN, SECONDARY, SEPARATOR, SPROUT, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, contextBar, display, family, fit, oneLine, paint, spinnerGlyph, stopwatch, themed, toolWord } from './tokens'
 
@@ -240,6 +241,11 @@ export function withTheme(out: OpEventResult<'settings.read'>, source: SettingsS
   return { value: { ...out.value, theme: themed(out.value.theme) } }
 }
 
+// Idle, the band's right side is the idle phrase, or a newer release's line in its place while that fits whole.
+export function idleRight(notice: string | undefined, width: number) {
+  return notice !== undefined && cellsOf(notice) + PAIR.length <= width ? notice : idlePhrases().band.padStart(CAPS.idle)
+}
+
 export function noteRoot(cwd: string) {
   root = cwd
 }
@@ -262,8 +268,9 @@ export function registerSurfaces(on: On) {
     const now = isBusy ? await $.clock.now() : 0
     const running = board.filter(one => one.outcome === 'running').length
     const coil = display.isStill ? STILL_COIL : spinnerGlyph(step)
-    const state = isBusy ? `${coil} ${workingWord(since, now, display.isStill).padEnd(CAPS.working)} ${stopwatch(now - since)}` : idlePhrases().band.padStart(CAPS.idle)
-    const band = bandParts({ place: folder, model, percent: filled, running }, state, hintWidth(e.viewport?.columns, e.props.hint))
+    const width = hintWidth(e.viewport?.columns, e.props.hint)
+    const state = isBusy ? `${coil} ${workingWord(since, now, display.isStill).padEnd(CAPS.working)} ${stopwatch(now - since)}` : idleRight(await updateLine($), width)
+    const band = bandParts({ place: folder, model, percent: filled, running }, state, width)
     const mark = isBusy && band.right.startsWith(coil) ? coil : ''
     return (
       <Text wrap="truncate-end">

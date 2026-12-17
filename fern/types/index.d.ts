@@ -32,6 +32,12 @@ export type Plan = {
   grewAt?: number
 }
 
+/** A newer release this session heard of, and whether the band still shows it. `latest` is null when the first prompt came before any check. */
+export type UpdateNotice = {
+  latest: string | null
+  isShown: boolean
+}
+
 declare module 'claude-code' {
   interface PluginState {
     fern: {
@@ -45,6 +51,7 @@ declare module 'claude-code' {
       context: number | null
       place: string | null
       gardenFrame: Frame
+      update: UpdateNotice | null
     }
   }
 }
