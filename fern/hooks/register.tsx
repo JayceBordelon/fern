@@ -91,6 +91,14 @@ export const SMALL_FERN: Art = [
 // text out to the right gutter. A one cell mark gets two spaces, so every name starts in the same column.
 export const GRID = { gutter: 1, mark: 3, gap: 2 }
 
+// A full pane. Two lanes open only where each keeps a mark, an 11 cell type and a clock on its head row.
+const LANE_MIN = 22
+// A one row agent's frond with its count, and the least task worth drawing beside it.
+const COMPACT_FROND = 10
+const TASK_MIN = 6
+export const CUE_UP = '↑'
+export const CUE_DOWN = '↓'
+
 // The milestones tool, served by this mod and offered to every agent.
 const TOOL_NAME = 'milestones'
 const TOOL_ID = 'mcp__fern__milestones'
@@ -222,6 +230,9 @@ let syncing: Promise<void> | undefined
 let isStale = false
 // Learned from what the terminal draws: whether a pane opened unasked docks as a sidebar.
 let docks: boolean | undefined
+// On the pane's last rung: how many running agents its window has scrolled past, and how many it may.
+let scrolledPast = 0
+let scrollReach = 0
 // Each agent's latest step, from its tool calls and its progress summaries.
 const steps = new Map<string, string>()
 const summaries = new Map<string, string>()
@@ -599,7 +610,9 @@ function headRow(card: Card, cells: number, step: number, now: number): Segment[
   const name = run(kindOf(card), isLive ? TEXT : SECONDARY)
   const model = card.model === undefined ? [] : [gap(GRID.gap), run(card.model, DIM)]
   const mark = markOf(card, step)
-  const left = [gap(GRID.gutter), mark, gap(GRID.mark - cellsOf(mark.text)), name, ...model]
+  const head = [gap(GRID.gutter), mark, gap(GRID.mark - cellsOf(mark.text)), name]
+  // The model shows whole or not at all, so a narrow lane keeps the name.
+  const left = width(head) + width(model) + 1 + cellsOf(time) <= cells - GRID.gutter ? [...head, ...model] : head
   const room = cells - GRID.gutter - width(left) - 1 - GRID.gap - cellsOf(time)
   const word = wordsOf(card).find(one => cellsOf(one.text) <= room)
   const right = word === undefined ? [run(time, DIM)] : [run(word.text, word.tone), gap(GRID.gap), run(time, DIM)]
@@ -671,16 +684,129 @@ export function emptyRows(cells: number, height: number): Lines {
   return [...Array.from({ length: top }, (): Segment[] => []), ...drawn, ...under, [gap(Math.floor((cells - cellsOf(caption)) / 2)), run(caption, DIM)]]
 }
 
-// The whole pane as lines: running agents first as trees, then finished ones newest first, one row each.
-// Every row is drawn whole from the first frame: nothing enters, fades or eases.
-export function paneLines(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, step: number, height = PANE_ROWS): Lines {
-  const out: Lines = [headerOf(board, cells), ruleOf(cells)]
-  if (board.length === 0) return [...out, ...emptyRows(cells, height)]
+// A running agent in one row, for a full pane: mark, type, task, the frond's lower row and count, the clock.
+// The frond goes before the task when the row is short, and the type and the clock always stay.
+function compactRow(card: Card, plan: Plan | undefined, cells: number, step: number, now: number): Segment[] {
+  const mark = markOf(card, step)
+  const left = [gap(GRID.gutter), mark, gap(GRID.mark - cellsOf(mark.text)), run(kindOf(card), TEXT)]
+  const clock = [gap(GRID.gap), run(stopwatch(now - card.startTime), DIM)]
+  const room = cells - GRID.gutter - width(left) - 1
+  const bar = plan === undefined ? undefined : frondBar(plan.reached.filter(Boolean).length, plan.names.length, COMPACT_FROND)
+  const frond = bar === undefined ? [] : [run(bar.start, MOSS), run(bar.frond, FROND), bar.isOpen ? { text: bar.tip } : run(bar.tip, CROZIER), run(bar.stem, MOSS), run(bar.count, SECONDARY)]
+  const right = width(frond) + width(clock) <= room ? [...frond, ...clock] : clock
+  const taskRoom = room - width(right) - GRID.gap
+  const task = card.type !== '' && card.description !== '' && taskRoom >= TASK_MIN ? [gap(GRID.gap), run(card.description, SECONDARY)] : []
+  return spread([...left, ...task], right, cells - GRID.gutter)
+}
+
+// The finished agents folded into one row, in the header's plain words.
+function summaryRow(ended: readonly Card[]): Segment[] {
+  const fronds = ended.filter(one => one.outcome === 'done').length
+  const wilted = ended.length - fronds
+  const wilt = [run(`${wilted} ${WORDS.failed}`, EMBER)]
+  if (fronds === 0) return [gap(GRID.gutter), run(WILT_MARK, EMBER), gap(GRID.mark - 1), ...wilt]
+  const tail = wilted === 0 ? [] : [run(SEPARATOR, SECONDARY), run(`${WILT_MARK} `, EMBER), ...wilt]
+  return [gap(GRID.gutter), { text: FROND_MARK }, gap(GRID.mark - cellsOf(FROND_MARK)), run(`${fronds} ${WORDS.done}`, SPROUT), ...tail]
+}
+
+// The cue for running agents out of view, above or below, counted as the header counts them.
+function cueRow(arrow: string, hidden: readonly Card[]): Segment[] {
+  const curled = hidden.filter(one => one.isWaiting === true).length
+  const unfurling = hidden.length - curled
+  const parts = [...(unfurling > 0 ? [`${unfurling} more ${WORDS.running}`] : []), ...(curled > 0 ? [`${curled} more ${WORDS.waiting}`] : [])]
+  return [gap(GRID.gutter), run(arrow, FROND), gap(GRID.mark - 1), run(parts.join(SEPARATOR), SECONDARY)]
+}
+
+function padded(line: readonly Segment[], cells: number): Segment[] {
+  return [...line, gap(cells - width(line))]
+}
+
+// Agents one under another, a blank row beside each tree.
+function stacked(blocks: readonly Lines[]): Lines {
+  return blocks.flatMap((block, i) => (i > 0 && (block.length > 1 || (blocks[i - 1]?.length ?? 0) > 1) ? [[], ...block] : block))
+}
+
+// Two lanes side by side, split where the taller is shortest, the first agents on the left.
+function laned(build: (cells: number) => Lines[], cells: number): Lines {
+  const leftCells = Math.floor(cells / 2)
+  const left = build(leftCells)
+  const right = build(cells - leftCells)
+  let best = { at: 1, rows: Infinity }
+  for (let at = 1; at < left.length; at++) {
+    const rows = Math.max(stacked(left.slice(0, at)).length, stacked(right.slice(at)).length)
+    if (rows <= best.rows) best = { at, rows }
+  }
+  const a = stacked(left.slice(0, best.at))
+  const b = stacked(right.slice(best.at))
+  return Array.from({ length: best.rows }, (_, r) => [...padded(a[r] ?? [], leftCells), ...(b[r] ?? [])])
+}
+
+// The most finished agents fold to one row first, so the ones with most still to grow keep their trees.
+function foldOrder(live: readonly Card[], planned: Readonly<Record<string, Plan>>) {
+  const share = (card: Card) => {
+    const plan = planned[card.id]
+    return plan === undefined || plan.names.length === 0 ? 0 : plan.reached.filter(Boolean).length / plan.names.length
+  }
+  return live.map((card, i) => ({ card, i })).sort((a, b) => share(b.card) - share(a.card) || a.card.startTime - b.card.startTime).map(one => one.i)
+}
+
+// The pane's lines, and how many running agents its window may scroll past: 0 while everything fits.
+export type Fit = { lines: Lines; reach: number }
+
+// The rows under the header: running agents first, then finished ones newest first. A full pane steps down
+// one rung at a time: two lanes of trees, the finished folded into one row, the most finished trees folded to
+// one row each, and last a scrolling window of rows with a cue for each side out of view.
+function fitAgents(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, rows: number, now: number, step: number, offset = 0): Fit {
   const live = board.filter(one => one.outcome === 'running').sort((a, b) => a.startTime - b.startTime)
   const ended = board.filter(one => one.outcome !== 'running').sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
-  live.forEach((one, i) => out.push(...(i > 0 ? [[]] : []), headRow(one, cells, step, now), ...detailRows(one, planned[one.id], cells)))
-  if (live.length > 0 && ended.length > 0) out.push([])
-  return [...out, ...ended.map(one => headRow(one, cells, step, now))]
+  const trees = (width: number) => live.map(one => [headRow(one, width, step, now), ...detailRows(one, planned[one.id], width)])
+  const single = live.map(one => compactRow(one, planned[one.id], cells, step, now))
+  const under = (lines: Lines) => (live.length > 0 && lines.length > 0 ? [[], ...lines] : lines)
+  const finished = under(ended.map(one => headRow(one, cells, step, now)))
+  const folded = ended.length === 0 ? [] : under([summaryRow(ended)])
+  const canLane = live.length > 1 && Math.floor(cells / 2) >= LANE_MIN
+  const tried = [
+    () => [...stacked(trees(cells)), ...finished],
+    ...(canLane ? [() => [...laned(trees, cells), ...finished]] : []),
+    () => [...(canLane ? laned(trees, cells) : stacked(trees(cells))), ...folded],
+  ]
+  for (const draw of tried) {
+    const lines = draw()
+    if (lines.length <= rows) return { lines, reach: 0 }
+  }
+  const full = trees(cells)
+  const isFolded = live.map(() => false)
+  for (const i of foldOrder(live, planned)) {
+    isFolded[i] = true
+    const lines = [...stacked(live.map((_, k) => (isFolded[k] ? [single[k] ?? []] : (full[k] ?? [])))), ...folded]
+    if (lines.length <= rows) return { lines, reach: 0 }
+  }
+  // A tiny pane gives up the blank row, then the summary, before any running agent.
+  const tail = rows - folded.length >= 2 ? folded : rows >= 3 && ended.length > 0 ? [summaryRow(ended)] : []
+  const room = Math.max(1, rows - tail.length)
+  // Scrolling needs a row for each cue and one for an agent between them.
+  const reach = room >= 3 ? Math.max(0, live.length - (room - 1)) : 0
+  const from = Math.min(Math.max(0, offset), reach)
+  const above = from > 0 ? 1 : 0
+  const below = from + room - above < live.length ? 1 : 0
+  const shown = Math.max(0, Math.min(live.length - from, room - above - below))
+  const hiddenBelow = live.slice(from + shown)
+  const lines = [
+    ...(above > 0 ? [cueRow(CUE_UP, live.slice(0, from))] : []),
+    ...single.slice(from, from + shown),
+    ...(hiddenBelow.length > 0 ? [cueRow(CUE_DOWN, hiddenBelow)] : []),
+    ...tail,
+  ]
+  return { lines, reach }
+}
+
+// The whole pane: the header and its rule, then the agents fitted to the body's rows.
+// Every row is drawn whole from the first frame: nothing enters, fades or eases.
+export function paneFit(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, step: number, height = PANE_ROWS, offset = 0): Fit {
+  const out: Lines = [headerOf(board, cells), ruleOf(cells)]
+  if (board.length === 0) return { lines: [...out, ...emptyRows(cells, height)], reach: 0 }
+  const fitted = fitAgents(board, planned, cells, Math.max(1, height - HEADER_ROWS), now, step, offset)
+  return { ...fitted, lines: [...out, ...fitted.lines] }
 }
 
 export const register: Register = on => {
@@ -799,11 +925,24 @@ export const register: Register = on => {
     return next({ ...e, props: { ...e.props, isHidden: true } })
   })
 
+  // On its last rung the pane scrolls its own list, so the cues stay put. Otherwise the engine's window moves as ever.
+  on('ui.scroll', { requestId: PANE_ID }, async ($, e, next) => {
+    if (scrollReach === 0) return next(e)
+    const to = Math.min(scrollReach, Math.max(0, scrolledPast + e.by))
+    if (to === scrolledPast) return {}
+    scrolledPast = to
+    $.ui.invalidate('ui.render')
+    return {}
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e) => {
     await ensureDisplay($)
     const { Box, Text } = $.ui.resolve(e)
     const [step, board, now, planned] = await Promise.all([read($, paneFrame), read($, cards), $.clock.now(), read($, plans)])
-    const lines = paneLines(board, planned, e.props.bodyColumns, now, step, e.props.scroll.bodyRows)
+    const { lines, reach } = paneFit(board, planned, e.props.bodyColumns, now, step, e.props.scroll.bodyRows, scrolledPast)
+    scrollReach = reach
+    // Once everything fits again, the next overflow starts at the top.
+    scrolledPast = Math.min(scrolledPast, reach)
     return (
       <Box flexDirection="column">
         {lines.map(segments => (

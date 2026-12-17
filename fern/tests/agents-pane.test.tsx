@@ -675,3 +675,131 @@ test('a new caption never moves the block down or up: the fern keeps its rows wh
   expect(after.above).toBe(before.above)
   expect(after.art).toEqual(before.art)
 })
+
+// Eight agents at work, each with a task and a plan, as many as overflowed the pane before it learned to fit.
+const CREW = ['implementer', 'reviewer', 'explorer', 'researcher', 'implementer', 'reviewer', 'explorer', 'researcher']
+async function crew($: $, clock: MockClock, world: { list: AgentInfo[] }, reached: (i: number) => number = i => i % 4) {
+  world.list = CREW.map((type, i) => agent(`a${i + 1}`, { type, description: `Task number ${i + 1} for the crew`, startTime: T0 - (8 - i) * MINUTE }))
+  await poke($, clock)
+  for (const [i, one] of world.list.entries()) {
+    await $.tool.call({ tool: MILESTONES, tool_use_id: `s${i}`, agentId: one.id, action: 'set', milestones: ['Read', 'Change', 'Test', 'Ship'] })
+    for (let m = 1; m <= reached(i); m++) await $.tool.call({ tool: MILESTONES, tool_use_id: `d${i}${m}`, agentId: one.id, action: 'done', milestone: m })
+  }
+}
+const CLOCKED = /\d\d:\d\d/g
+// Every agent's clock on screen, lanes included: one per agent drawn, in any form.
+const clocks = (out: string[]) => out.flatMap(line => line.match(CLOCKED) ?? []).length
+const scrollPane = (by: number, bodyRows: number) => ({ component: 'Pane', requestId: PANE_ID, offset: 0, by, bodyRows, contentRows: bodyRows, origin: { kind: 'person' } }) as const
+
+test('eight agents fit any height: trees in a tall pane, two lanes in a mid one, trees folded to rows in a short one', async ($, on) => {
+  const { clock, world } = setup(on)
+  await start($)
+  await crew($, clock, world)
+  const tall = trimmed(await draw($, WIDTH, '8 agents, 50 rows', 50))
+  expect(tall.length).toBeLessThanOrEqual(50)
+  expect(tall[0]).toBe(header('8 unfurling'))
+  expect(tall.filter(line => line.startsWith(' │  Task number')).length).toBe(8)
+  expect(clocks(tall)).toBe(8)
+
+  const mid = trimmed(await draw($, WIDTH, '8 agents, 30 rows', 30))
+  expect(mid.length).toBeLessThanOrEqual(30)
+  // Two lanes: each head row holds two agents, side by side, and every tree keeps its frond.
+  const heads = mid.filter(line => (line.match(CLOCKED) ?? []).length === 2)
+  expect(heads.length).toBe(4)
+  expect(clocks(mid)).toBe(8)
+  expect(mid.filter(line => / \d\/4.* \d\/4$/.test(line)).length).toBe(4)
+
+  const short = trimmed(await draw($, WIDTH, '8 agents, 20 rows', 20))
+  expect(short.length).toBeLessThanOrEqual(20)
+  expect(clocks(short)).toBe(8)
+  // The most finished fold to one row first, so the newest agent with nothing reached keeps its tree.
+  expect(short.filter(line => line.startsWith(' │  Task number')).map(line => line.trim())).toEqual(['│  Task number 5 for the crew'])
+  // One row each: the type, the task cut short, the frond's lower row and its count, the clock.
+  expect(short[2]).toMatch(/^ ⠈ {2}implementer {2}Task n\S*… ⠒@⠒+ 0\/4/)
+  expect(short[2]).toMatch(/ 0\/4 {2}08:00$/)
+  expect(short.join('\n')).not.toMatch(/[↑↓]/)
+  for (const width of WIDTHS) for (const height of [20, 30, 50]) expect((await draw($, width, `crew ${width}x${height}`, height)).length).toBeLessThanOrEqual(height)
+})
+
+test('finished agents fold into one summary row before a running tree gives up a row', async ($, on) => {
+  truecolor(on)
+  const { clock, world } = setup(on)
+  await start($)
+  await crew($, clock, world)
+  world.list = [
+    ...world.list,
+    ...[1, 2, 3, 4, 5].map(i => agent(`f${i}`, { type: 'explorer', startTime: T0 - MINUTE, status: 'completed' })),
+    agent('w1', { type: 'explorer', startTime: T0 - MINUTE, status: 'failed' }),
+  ]
+  await poke($, clock)
+  const roomy = trimmed(await draw($, WIDTH, 'finished as rows', 40))
+  expect(roomy.filter(line => line.startsWith(` ${FROND_EMOJI} explorer`)).length).toBe(5)
+  const out = trimmed(await draw($, WIDTH, 'finished folded', 30))
+  expect(out.length).toBeLessThanOrEqual(30)
+  expect(out[0]).toBe(header('8 unfurling · 5 frond · 1 wilted'))
+  expect(out.at(-1)).toBe(` ${FROND_EMOJI} 5 frond · ✗ 1 wilted`)
+  expect(out.filter(line => line.includes(`${FROND_EMOJI} explorer`)).length).toBe(0)
+  expect(clocks(out)).toBe(8)
+  const drawn = await tree($, WIDTH)
+  expect(marks(drawn, '1 wilted').at(-1)?.color).toBe(EMBER_HEX)
+})
+
+test('when even one row each cannot fit, the last row says how many are below, and the pane scrolls its own list', async ($, on) => {
+  truecolor(on)
+  const { clock, world } = setup(on)
+  await start($)
+  await crew($, clock, world)
+  const top = trimmed(await draw($, WIDTH, 'overflow at the top', 8))
+  expect(top.length).toBe(8)
+  expect(top[0]).toBe(header('8 unfurling'))
+  expect(top.at(-1)).toBe(' ↓  3 more unfurling')
+  expect(clocks(top)).toBe(5)
+  const ui = await $.ui.mount(pane(WIDTH, 8))
+  expect(marks(await ui.drawn(), '↓')[0]?.color).toBe(FROND_HEX)
+  await ui.unmount()
+  expect(top[3]).toMatch(/ 1\/4 {2}07:00$/)
+
+  await $.ui.scroll(scrollPane(2, 6))
+  const scrolled = trimmed(await draw($, WIDTH, 'scrolled two', 8))
+  expect(scrolled.length).toBe(8)
+  expect(scrolled[2]).toBe(' ↑  2 more unfurling')
+  expect(scrolled[3]).toMatch(/^ ⠈ {2}explorer/)
+  expect(scrolled.at(-1)).toBe(' ↓  2 more unfurling')
+
+  await $.ui.scroll(scrollPane(99, 6))
+  const end = trimmed(await draw($, WIDTH, 'scrolled to the end', 8))
+  expect(end[2]).toBe(' ↑  3 more unfurling')
+  expect(end.at(-1)).toMatch(/^ ⠈ {2}researcher/)
+  expect(clocks(end)).toBe(5)
+  await $.ui.scroll(scrollPane(-99, 6))
+  expect(trimmed(await draw($, WIDTH, 'back to the top', 8))).toEqual(top)
+  // A curled agent out of view is counted as curled.
+  world.list = world.list.map(one => (one.id === 'a8' ? { ...one, status: 'waiting' as const } : one))
+  await poke($, clock)
+  expect(trimmed(await draw($, WIDTH, 'one curled below', 8)).at(-1)).toBe(' ↓  2 more unfurling · 1 more curled')
+})
+
+test('as agents finish the pane grows back to fuller forms, holds steady between frames, and the next overflow starts at the top', async ($, on) => {
+  const { clock, world } = setup(on)
+  await start($)
+  await crew($, clock, world)
+  await draw($, WIDTH, 'crowded', 8)
+  await $.ui.scroll(scrollPane(3, 6))
+  const finish = (n: number) => (world.list = world.list.map((one, i) => (i < n ? { ...one, status: 'completed' as const } : one)))
+  finish(5)
+  await poke($, clock)
+  const freed = trimmed(await draw($, WIDTH, 'three left', 20))
+  expect(freed.length).toBeLessThanOrEqual(20)
+  expect(freed.join('\n')).not.toMatch(/[↑↓]/)
+  expect(freed.flatMap(line => line.match(/Task number/g) ?? []).length).toBe(3)
+  expect(freed.filter(line => line.startsWith(` ${FROND_EMOJI} `)).length).toBe(5)
+  // Redrawn with nothing changed, it stays the same: no frame steps up and back down.
+  expect(trimmed(await draw($, WIDTH, 'three left again', 20))).toEqual(freed)
+  // The scroll left behind does not carry into the next overflow, which starts at the top.
+  world.list = [...world.list, ...[1, 2, 3, 4, 5].map(i => agent(`n${i}`, { type: 'explorer', startTime: T0 }))]
+  await poke($, clock)
+  const again = trimmed(await draw($, WIDTH, 'crowded again', 8))
+  expect(again[2]).toMatch(/^ ⠈ {2}reviewer/)
+  // The cue closes the running list, and the finished summary keeps the last row.
+  expect(again.slice(-3)).toEqual([' ↓  5 more unfurling', '', ` ${FROND_EMOJI} 5 frond`])
+})

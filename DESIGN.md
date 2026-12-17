@@ -50,7 +50,7 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | Tier | Glyphs | Rule |
 | --- | --- | --- |
 | Safe | ASCII, `─ │ ├ └ ┬ ┴ ╶ ╭ ╮ ╰ ╯ ╱ ╲`, `▎`, all braille, `· • °` | Use freely. Box drawing joins rows above and below, so use it only where a joined line is meant. |
-| Low risk | `✓ ✗`, other one-cell Menlo glyphs | Marks only. |
+| Low risk | `✓ ✗ ↑ ↓`, other one-cell Menlo glyphs | Marks only. |
 | One emoji | `🌿` | Always two cells, drawn with no token color. Every place it appears reserves two cells. |
 | Banned | `⁂ ※ ⁘ ∴ ⁖ ⁙ ⋮ ⌇ ⟲ ⟳ ∿ ‿ ⁕ ⅄` | Apple Symbols only, spills into the next cell. |
 | Banned | `꩜ ൭ ᘓ ꓷ ୧ ⸙ ⸝ ⸜ ⸸ ⸰` | In none of the fonts. |
@@ -67,6 +67,7 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | `🌿` | frond | Finished agent, open bar tip, turn end, finished toast. |
 | `✗` | wilted | Failed agent or tool call. Ember. |
 | `│ └` | tree | Under a running agent, one stem per detail row, a corner for the last. Dim. |
+| `↑ ↓` | cue | Running agents scrolled out of view, in the mark column. Frond, its words secondary. |
 | `├⠔ ├⠢` | leaves | Tool calls, alternating sides. Frond, ember on failure. Middle two dot rows only. |
 | `├@` | growing call | An agent call. `├` frond, `@` crozier, coil at row end while it runs. |
 | `╰─🌿` | turn end | Then a closing word. `╰─` sprout. `╰─@` while waiting on agents. |
@@ -159,6 +160,19 @@ All in `fern/hooks/words.ts`. Caps are in terminal cells. `fern/tests/words.test
 - Header: `@ fern` left, life-stage counts right, then a rule.
 - Running agents first, as trees: head row (coil, type, model, word, clock), task, the two frond bar rows, current milestone or step.
 - Finished agents follow, newest first, one row each, word before clock.
+
+### When the pane is full
+
+The pane never draws past its rows, and nothing leaves it unsaid. It takes the first step that fits:
+
+1. Two lanes of trees side by side, the first agents on the left. Each lane is half the pane, so a head row keeps its type and clock and drops the word, and the model unless it fits whole. Only where a lane gets 22 cells.
+2. The finished agents fold into one row: `🌿 5 frond · ✗ 1 wilted`, in the header's words and tones.
+3. One stack again, the most finished trees folding to one row each until it fits, so the agents with most still to grow keep their trees: `⣇  reviewer  Task numbe… ⠒⠚@⠒⠒⠒ 1/4  07:00`. The one row frond is the bar's lower row. It goes before the task when the row is short.
+4. All rows, in a window the pane scrolls itself. A cue names what is out of view on each side, `↑ 2 more unfurling` on the top row, `↓ 3 more unfurling · 1 more curled` closing the list.
+
+- The step follows from the board and the pane's size alone, so it changes only when an agent starts, ends or grows a row, and grows back the same way. A window left scrolled starts at the top once everything fits again.
+- Rows never swap places: running agents stay in start order in every step.
+- The header always counts every agent.
 - Transcript: speaker mark at column 0, body at column 2, tool calls as leaves at column 2. Tool labels take a 10 cell column.
 - The person's message: every row, `you` included, runs to the edge on the clearing, gutter `▎` at column 0, words pre-wrapped keeping their line breaks. Claude's replies stay on the plain ground. The ctrl+o view keeps the engine's rows.
 - Band above the prompt: folder, model (`Opus 5.5`), context fill (`context 34%`) and unfurling count on the left. Idle phrase, or coil, word and turn clock on the right. The context figure updates after each turn and is hidden until the first one reports it.
