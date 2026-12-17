@@ -259,13 +259,6 @@ export function registerSurfaces(on: On) {
   // Fern colors everything the engine draws itself, unless the person picked a custom theme of their own.
   on('settings.read', async ($, e, next) => withTheme(await next(e), e.source))
 
-  // One blank row above the prompt, so the input never crowds the last message.
-  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
-    if (e.props.hasSurvey || e.plugin !== 'fern') return next(e)
-    const { Text } = $.ui.resolve(e)
-    return <Text> </Text>
-  })
-
   // The band under the prompt, after the engine's permission mode label: where the session is, what it runs on, the
   // context bar and a dot per unfurling agent, then an idle phrase, or the coil, the turn's silly word and the turn
   // clock. Both right parts are padded to their caps, so a new word never moves the clock or the left side. It

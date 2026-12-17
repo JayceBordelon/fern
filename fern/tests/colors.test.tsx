@@ -82,7 +82,6 @@ async function drawn($: $, component: string, props: Record<string, unknown>, re
 
 const CALL = { tool_use_id: 'u1', isRunning: false, isErrored: false, isInterrupted: false, isExpanded: false }
 const PANE = { title: 'Agents', isFocused: false, bodyColumns: 44, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }
-const BAND = { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 70, scroll: { offset: 0, bodyRows: 4 }, view: {} }
 const HINT = { isDraft: false, isWorking: true, hint: '⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt' }
 
 // Every Text whose own words hold a glyph wider than one cell, with the color it was given.
@@ -113,7 +112,6 @@ async function everySurface($: $, on: On, isTrueColor: boolean, theme = 'dark') 
   const trees = [
     await drawn($, 'Pane', PANE, 'agents-pane'),
     await drawn($, 'Spinner', { word: 'Working', message: null, suffix: '', mode: 'responding' }),
-    await drawn($, 'AbovePrompt', BAND),
     await drawn($, 'PromptHint', HINT),
     await drawn($, 'PromptHint', { ...HINT, isWorking: false }),
     await drawn($, 'UserMessage', { text: 'Make it green', origin: { kind: 'composer' }, isExpanded: false }),

@@ -305,12 +305,19 @@ test('the band sits under the prompt after the mode label: folder and model, the
   expect(marks(busy, coil)[0]?.color).toBe(FROND_HEX)
 })
 
-test('above the prompt is one blank row, and a survey keeps the band', async ($, on) => {
+test('fern draws nothing above the prompt, so the engine shows no [-] to collapse it', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
-  const band = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 60, scroll: { offset: 0, bodyRows: 4 }, view: {} }
-  expect(lines(await draw($, 'AbovePrompt', band))).toEqual([' '])
-  expect(flat(await draw($, 'AbovePrompt', { ...band, hasSurvey: true }))).not.toContain('countdown')
+  const ui = await $.ui.mount({
+    plugin: 'fern',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    requestId: 'r1',
+    viewport: { columns: COLUMNS, rows: 45, isFullscreen: true },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 60, scroll: { offset: 0, bodyRows: 4 }, view: {} },
+  } as unknown as Parameters<$['ui']['mount']>[0])
+  expect(await ui.keepsBeneath()).toBe(true)
+  await ui.unmount()
 })
 
 test('the band shows the running agents as frond dots, which the engine would otherwise draw as a yellow status warning', async ($, on) => {
