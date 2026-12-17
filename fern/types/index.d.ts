@@ -21,6 +21,19 @@ export type Card = {
   finishedAt?: number
   /** Its friend's color in the garden, an index into the crew tokens, kept for its whole run. */
   color?: number
+  /** Who it runs on, drawn over its track. Only the standalone garden sets it. */
+  badge?: Badge
+}
+
+/** The model an agent runs on, as its badge draws it. */
+export type Badge = {
+  family: 'anthropic' | 'openai' | 'neutral'
+  model?: string
+  effort?: string
+  profile?: string
+  role?: string
+  /** A worker given full access, drawn plainly so nobody misses it. */
+  full?: boolean
 }
 
 /** The milestones one agent declared, and which of them it has reached. */

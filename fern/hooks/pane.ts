@@ -1,6 +1,7 @@
 // The Agents pane drawn as rows of colored text: the header and its rule, then the garden with the crew in it.
 // Nothing here calls the engine, so the Claude Code mod and the standalone garden draw the same pane from it.
-import type { Card, Plan } from '../types'
+import type { Badge, Card, Plan } from '../types'
+import { badgeRuns } from './badge'
 import { DIM, EMBER, FROND, LINE, SECONDARY, SEPARATOR, SPROUT, TEXT, TIP, WORDS, cellsOf, display, fit, paint } from './tokens'
 import type { Tone } from './tokens'
 import { idlePhrases } from './words'
@@ -47,8 +48,9 @@ function spread(left: readonly Segment[], right: readonly Segment[], cells: numb
   return [...kept, gap(cells - used - width(right)), ...right]
 }
 
-// The header: the small gardener and the name, and the board in life-stage counts at the right.
-function headerOf(board: readonly Card[], cells: number): Segment[] {
+// The header: the small gardener and the name, the badge of the session he stands for when the standalone garden
+// names one, and the board in life-stage counts at the right.
+function headerOf(board: readonly Card[], cells: number, driver?: Badge): Segment[] {
   const unfurling = board.filter(one => one.outcome === 'running' && one.isWaiting !== true).length
   const curled = board.filter(one => one.outcome === 'running' && one.isWaiting === true).length
   const fronds = board.filter(one => one.outcome === 'done').length
@@ -60,7 +62,11 @@ function headerOf(board: readonly Card[], cells: number): Segment[] {
     ...(wilted > 0 ? [[run(`${wilted} ${WORDS.failed}`, EMBER)]] : []),
   ]
   const tally = parts.length === 0 ? [run(WORDS.idle, DIM)] : parts.flatMap((part, i) => (i === 0 ? part : [run(SEPARATOR, SECONDARY), ...part]))
-  return spread([gap(GUTTER), run(TIP, FROND), gap(1), run(HEADER, TEXT)], tally, cells - GUTTER)
+  const left = [gap(GUTTER), run(TIP, FROND), gap(1), run(HEADER, TEXT)]
+  if (driver === undefined) return spread(left, tally, cells - GUTTER)
+  const room = cells - GUTTER - width(left) - 2 - width(tally) - 1
+  const badge = room < 2 ? [] : [gap(2), ...segments([badgeRuns(driver, FROND, room)])[0]!]
+  return spread([...left, ...badge], tally, cells - GUTTER)
 }
 
 function ruleOf(cells: number): Segment[] {
@@ -102,7 +108,7 @@ export function emptyRows(cells: number, height: number, garden: Garden = GARDEN
 // The scene with a crew in it: the lines of words on top, the big gardener's garden under them and where each
 // friend works in it, for these friends in this body.
 export function crewFor(cells: number, height: number, mates: readonly Mate[]): CrewPlan {
-  return crewPlan(cells, Math.max(1, height - HEADER_ROWS), mates.map(one => one.color))
+  return crewPlan(cells, Math.max(1, height - HEADER_ROWS), mates.map(one => one.color), mates.some(one => one.badge !== undefined) ? 2 : 1)
 }
 
 // Agents running: a line of words for the friends, then the big gardener's garden with a friend for each agent
@@ -116,8 +122,8 @@ export function crewRows(plan: CrewPlan, mates: readonly Mate[], now: number, ga
 
 // The whole pane: the header and its rule, then the garden, with the crew in it while agents run.
 // Every row is drawn whole from the first frame: nothing enters, fades or eases.
-export function paneLines(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, height = PANE_ROWS, garden: Garden = GARDEN, isStill = display.isStill): Lines {
-  const out: Lines = [headerOf(board, cells), ruleOf(cells)]
+export function paneLines(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, height = PANE_ROWS, garden: Garden = GARDEN, isStill = display.isStill, driver?: Badge): Lines {
+  const out: Lines = [headerOf(board, cells, driver), ruleOf(cells)]
   const mates = matesOf(board, planned, now, cells)
   if (mates.length === 0) return [...out, ...emptyRows(cells, height, garden)]
   return [...out, ...crewRows(crewFor(cells, height, mates), mates, now, garden, isStill)]

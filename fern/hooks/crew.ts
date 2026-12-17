@@ -8,7 +8,8 @@
 // so a test can draw any moment of it.
 import { BAR_FULL, BAR_HALF, BAR_TRACK, CREW, DIM, DONE_MARK, EMBER, MOSS, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, WORDS, cellsOf, fit } from './tokens'
 import type { Tone } from './tokens'
-import type { Card, Plan } from '../types'
+import type { Badge, Card, Plan } from '../types'
+import { badgeRuns } from './badge'
 import { SCENE, sceneSize, stationsIn } from './garden'
 import type { Arms, Art, Gardener, Legs, Size, Station } from './garden'
 
@@ -49,16 +50,17 @@ export const BUILDS: Readonly<Record<Build, { w: number }>> = { mini: { w: 10 },
 export type MateState = 'working' | 'waiting' | 'done' | 'failed'
 // A friend as drawn: its color, where its agent stands, its milestones reached of all (none declared is 0 of 0),
 // what it says, when its agent started and ended, and when it last reached a milestone.
-export type Mate = { id: string; color: number; state: MateState; reached: number; total: number; label: string; startTime: number; finishedAt?: number; grewAt?: number }
+export type Mate = { id: string; color: number; state: MateState; reached: number; total: number; label: string; startTime: number; finishedAt?: number; grewAt?: number; badge?: Badge }
 // The chores a friend does for the big fern, and a friend's pose with the chore it is at and its beat in it.
 export type Chore = 'water' | 'mist' | 'soil' | 'tie' | 'unroll' | 'sweep'
 export type Pose = Gardener & { chore?: Chore; beat?: number }
 // How the big fern is doing, which sets the chores: how wilted, whether it is a young shrub, whether it is being
 // pruned now.
 export type Need = { wilt: number; isYoung: boolean; isPruning: boolean }
-// The whole pane body: `legend` rows of words on top, `perRow` friends to a row, then the big gardener's scene
-// (none when there is no room for it) with a station for each friend shown, and how many more there are.
-export type CrewPlan = { build: Build; cells: number; rows: number; legend: number; perRow: number; main?: Size; slots: Station[]; more: number }
+// The whole pane body: `legend` rows of words on top, `perRow` friends to a row and `trackRows` rows to a track (two
+// when friends wear a badge over their track), then the big gardener's scene (none when there is no room for it)
+// with a station for each friend shown, and how many more there are.
+export type CrewPlan = { build: Build; cells: number; rows: number; legend: number; perRow: number; trackRows: number; main?: Size; slots: Station[]; more: number }
 // What garden.ts draws.
 export type Crew = { plan: CrewPlan; mates: readonly Mate[]; poses: ReadonlyArray<Pose | undefined> }
 
@@ -134,6 +136,7 @@ export function matesOf(board: readonly Card[], plans: Readonly<Record<string, P
       startTime: card.startTime,
       ...(card.finishedAt === undefined ? {} : { finishedAt: card.finishedAt }),
       ...(plan?.grewAt === undefined ? {} : { grewAt: plan.grewAt }),
+      ...(card.badge === undefined ? {} : { badge: card.badge }),
     }
   })
 }
@@ -150,22 +153,22 @@ export function freeColor(board: readonly Card[], now: number, cells: number) {
 // eight, with a line of tracks for every `perRow` of them over the scene (as few to a line as LEGEND_SHARE allows)
 // and a station each on its ground, the mini friends before the tiny ones. Too small for even one, the garden stands alone with the count, and too small for
 // that, nothing but the count.
-export function crewPlan(cells: number, rows: number, colors: readonly number[]): CrewPlan {
+export function crewPlan(cells: number, rows: number, colors: readonly number[], trackRows = 1): CrewPlan {
   const count = colors.length
   const fits = Math.max(1, Math.floor((cells - 2 * GUTTER) / ENTRY_MIN))
   for (let shown = Math.min(count, CREW_MAX); shown >= 1; shown--) {
-    const most = Math.max(1, Math.floor(rows * LEGEND_SHARE))
+    const most = Math.max(1, Math.floor((rows * LEGEND_SHARE) / trackRows))
     const perRow = Math.min(fits, Math.max(1, Math.ceil(shown / most)))
-    const legend = Math.ceil(shown / perRow)
+    const legend = Math.ceil(shown / perRow) * trackRows
     const main = sceneSize(cells, rows - legend)
     if (main === undefined) continue
     const isBig = main.cells >= SCENE.bigCells && main.rows >= SCENE.bigRows
     for (const build of isBig ? (['mini', 'tiny'] as const) : (['tiny'] as const)) {
       const stations = stationsIn(main, build)
-      if (stations.length >= shown) return { build, cells, rows, legend, perRow, main, slots: slotsFor(stations, colors.slice(0, shown)), more: count - shown }
+      if (stations.length >= shown) return { build, cells, rows, legend, perRow, trackRows, main, slots: slotsFor(stations, colors.slice(0, shown)), more: count - shown }
     }
   }
-  return { build: 'tiny', cells, rows, legend: 0, perRow: 1, main: sceneSize(cells, rows), slots: [], more: count }
+  return { build: 'tiny', cells, rows, legend: 0, perRow: 1, trackRows, main: sceneSize(cells, rows), slots: [], more: count }
 }
 
 // Each friend's station: the one its color names while the scene has it, so it keeps its place as others come and
@@ -205,10 +208,10 @@ function cellsIn(runs: readonly Run[]) {
 // a segment for each, filled in its color, the one just reached sparkling a moment, and the milestone it is on, in
 // its color (a wilted one's word in ember). With no milestones, a drifting shimmer, full once done. Short of room
 // the segments go first, then the name, then the mark, so `3/5` is the last thing left.
-export function trackOf(mate: Mate, cells: number, now: number, isStill: boolean): Run[] {
+export function trackOf(mate: Mate, cells: number, now: number, isStill: boolean, isMarked = true): Run[] {
   const tone = CREW[mate.color]
   const words: Run = [mate.label, mate.state === 'failed' ? EMBER : tone]
-  const lead: Run[] = [markOf(mate, now, isStill), [' ', undefined]]
+  const lead: Run[] = isMarked ? [markOf(mate, now, isStill), [' ', undefined]] : [['  ', undefined]]
   const named = (start: Run[]) => {
     const room = cells - cellsIn(start) - 1
     return room >= LABEL_MIN ? [...start, [' ', undefined] as Run, [fit(words[0], room), words[1]] as Run] : undefined
@@ -228,15 +231,24 @@ export function trackOf(mate: Mate, cells: number, now: number, isStill: boolean
   return shown(named([...lead, count, [' ', undefined], ...segments]) ?? named([...lead, count]) ?? whole([...lead, count]) ?? whole([count]) ?? [[fit(count[0], cells), DIM]])
 }
 
-// The lines over the scene: each friend's track, `perRow` to a line, each kept to its share of the line.
+// A badge line over a friend's track: its mark, then its badge.
+function badgeOf(mate: Mate, cells: number, now: number, isStill: boolean): Run[] {
+  const lead: Run[] = [markOf(mate, now, isStill), [' ', undefined]]
+  return [...lead, ...badgeRuns(mate.badge ?? { family: 'neutral' }, CREW[mate.color]!, cells - 2)]
+}
+
+// The lines over the scene: each friend's track, `perRow` to a line, each kept to its share of the line. With two
+// rows to a track the first is its badge and the second its track under it.
 export function legendOf(plan: CrewPlan, mates: readonly Mate[], now = 0, isStill = true): Art {
   const share = Math.floor((plan.cells - 2 * GUTTER) / plan.perRow)
   const shown = mates.slice(0, plan.slots.length)
-  return Array.from({ length: plan.legend }, (_, row) => {
+  return Array.from({ length: plan.legend }, (_, line) => {
+    const row = Math.floor(line / plan.trackRows)
+    const isBadge = plan.trackRows === 2 && line % 2 === 0
     const runs: Run[] = [[' '.repeat(GUTTER), undefined]]
     let used = GUTTER
     for (const mate of shown.slice(row * plan.perRow, (row + 1) * plan.perRow)) {
-      const track = trackOf(mate, share - 1, now, isStill)
+      const track = isBadge ? badgeOf(mate, share - 1, now, isStill) : trackOf(mate, share - 1, now, isStill, plan.trackRows === 1)
       const width = track.reduce((sum, [text]) => sum + cellsOf(text), 0)
       runs.push(...track, [' '.repeat(share - width), undefined])
       used += share
