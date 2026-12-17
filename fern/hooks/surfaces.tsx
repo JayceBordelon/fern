@@ -1,9 +1,10 @@
 import { atom, read } from 'claude-code'
 import type { On, OpEventResult, SettingsSource } from 'claude-code'
+import type { Tone } from './tokens'
 
 import { ensureDisplay } from './display'
 import { CAPS, idlePhrases, turnEnd, workingWord } from './words'
-import { CLEARING, CROZIER, DIM, ELLIPSIS, EMBER, FROND, OPEN, SECONDARY, SEPARATOR, SPROUT, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, display, family, fit, oneLine, paint, spinnerGlyph, stopwatch, themed, toolWord } from './tokens'
+import { CLEARING, CROZIER, DIM, ELLIPSIS, EMBER, FROND, MOSS, OPEN, SECONDARY, SEPARATOR, SPROUT, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, display, family, fit, oneLine, paint, spinnerGlyph, stopwatch, themed, toolWord } from './tokens'
 
 // The mod's own state, as hooks/register.tsx writes it.
 const frame = atom({ plugin: 'fern', key: 'frame' } as const, 0)
@@ -42,7 +43,6 @@ const AGENTS_WORD = 'agents'
 const WORKFLOW_WORD = 'workflow'
 const WORKFLOWS_WORD = 'workflows'
 const AND = ' and '
-const CONTEXT_WORD = 'context'
 // The transcript's stem: each tool call is a small braille leaf off a branch, leaning one way then the other,
 // an agent call grows from the crozier tip, and the turn closes on an open frond. A leaf sits in the middle
 // two dot rows of its cell, so it never touches the rows above or below and never joins them into a box.
@@ -161,20 +161,87 @@ function waitingLine(agents: number, workflows: number) {
   return `${WAITING} ${parts.join(AND)}`
 }
 
-// The context figure as the band names it, `context 34%`, or nothing before the first response reports it.
-export function contextLabel(percent: number | null) {
-  return percent === null ? '' : `${CONTEXT_WORD} ${percent}%`
+// The context window as a braille frond that fills left to right, two dot columns a cell, on a moss rachis.
+export const BAR_CELLS = 12
+export const BAR_MIN = 6
+export const BAR_FULL = '⠶'
+export const BAR_HALF = '⠖'
+export const BAR_TRACK = '⠒'
+export const BAR_WARM = 70
+export const BAR_HOT = 90
+// Running agents as one dot each, past this many a dim count.
+export const AGENT_DOT = '•'
+export const AGENT_DOTS = 6
+
+// Frond while there is room, crozier as it nears full, ember only when it is nearly out.
+export function barTone(percent: number) {
+  if (percent > BAR_HOT) return EMBER
+  if (percent >= BAR_WARM) return CROZIER
+  return FROND
 }
 
-// The band: where the session is on the left, dormant or the turn clock at the right, exactly `width` cells.
-export function bandParts(label: string, right: string, width: number) {
+// Any fill shows at least one dot, and only a full window fills the last one.
+export function contextBar(percent: number, cells: number) {
+  const steps = cells * 2
+  const share = Math.min(100, Math.max(0, percent))
+  const dots = share >= 100 ? steps : Math.min(steps - 1, Math.max(share > 0 ? 1 : 0, Math.round((share / 100) * steps)))
+  const fill = BAR_FULL.repeat(Math.floor(dots / 2)) + (dots % 2 === 1 ? BAR_HALF : '')
+  return { fill, track: BAR_TRACK.repeat(cells - cellsOf(fill)) }
+}
+
+export function agentDots(running: number) {
+  const shown = Math.min(running, AGENT_DOTS)
+  return { dots: AGENT_DOT.repeat(shown), more: running > shown ? `+${running - shown}` : '' }
+}
+
+export type Run = { text: string; tone: Tone }
+export type BandFacts = { place: string | null; model: string | null; percent: number | null; running: number }
+
+function runsCells(runs: readonly Run[]) {
+  return runs.reduce((sum, run) => sum + cellsOf(run.text), 0)
+}
+
+// The left side at its fullest that fits `room`: the agent dots go first, then the bar shrinks to its least,
+// then its figure goes, then the bar, and last the folder and model end in an ellipsis.
+export function bandLeft(facts: BandFacts, room: number): Run[] {
+  const words = [facts.place, facts.model].filter((one): one is string => one !== null && one !== '').join(SEPARATOR)
+  const gap = (runs: Run[]) => (runs.length === 0 || words === '' ? runs : [{ text: SEPARATOR, tone: DIM }, ...runs])
+  const bar = (cells: number, isFigured: boolean): Run[] => {
+    if (facts.percent === null) return []
+    const { fill, track } = contextBar(facts.percent, cells)
+    return [{ text: fill, tone: barTone(facts.percent) }, { text: track, tone: MOSS }, ...(isFigured ? [{ text: ` ${facts.percent}%`, tone: DIM }] : [])]
+  }
+  const { dots, more } = agentDots(facts.running)
+  const agents: Run[] = facts.running === 0 ? [] : [{ text: dots, tone: FROND }, ...(more === '' ? [] : [{ text: more, tone: DIM }])]
+  const tries: Run[][] = [gap([...bar(BAR_CELLS, true), ...(agents.length === 0 || facts.percent === null ? [] : [{ text: SEPARATOR, tone: DIM }]), ...agents])]
+  for (let cells = BAR_CELLS; cells >= BAR_MIN; cells--) tries.push(gap(bar(cells, true)))
+  tries.push(gap(bar(BAR_MIN, false)))
+  for (const tail of tries) {
+    const runs = [{ text: words, tone: DIM }, ...tail].filter(run => run.text !== '')
+    if (runsCells(runs) <= room) return runs
+  }
+  const kept = fit(words, room)
+  return kept === '' ? [] : [{ text: kept, tone: DIM }]
+}
+
+// The band: where the session is on the left, the idle phrase or the turn clock at the right, exactly `width` cells.
+export function bandParts(facts: BandFacts, right: string, width: number) {
   const room = width - cellsOf(right) - PAIR.length
   if (room < 1) {
     const shown = cellsOf(right) <= width ? right : ''
-    return { left: '', fill: ' '.repeat(Math.max(0, width - cellsOf(shown))), right: shown }
+    return { left: [] as Run[], fill: ' '.repeat(Math.max(0, width - cellsOf(shown))), right: shown }
   }
-  const left = fit(label, room)
-  return { left, fill: ' '.repeat(width - cellsOf(left) - cellsOf(right)), right }
+  const left = bandLeft(facts, room)
+  return { left, fill: ' '.repeat(width - runsCells(left) - cellsOf(right)), right }
+}
+
+// The engine draws the permission mode's label, then a dot, ahead of the band, and the hint line opens with that label.
+const MODE_LABEL = /^(.*\bon)\b/
+const HINT_MARGIN = 4
+
+export function hintWidth(columns: number | undefined, hint: string) {
+  const mode = (hint.split(SEPARATOR)[0] ?? '').match(MODE_LABEL)?.[1] ?? ''
+  return Math.max(0, (columns ?? DEFAULT_COLUMNS) - HINT_MARGIN - cellsOf(mode) - cellsOf(SEPARATOR))
 }
 
 // The merged settings, as every reader gets them, carry the theme. A read of one source is left as loaded.
@@ -191,12 +258,19 @@ export function registerSurfaces(on: On) {
   // Fern colors everything the engine draws itself, unless the person picked a custom theme of their own.
   on('settings.read', async ($, e, next) => withTheme(await next(e), e.source))
 
-  // The band above the prompt: where the session is, what it runs on, how full its context is and how many agents
-  // unfurl, then an idle phrase, or the coil, the turn's silly word and the turn clock. Both right parts are padded to their caps, so a
-  // new word never moves the clock or the left side. It carries the agent count the status line would have, since the engine draws a
-  // status line as a warning.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+  // One blank row above the prompt, so the input never crowds the last message.
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     if (e.props.hasSurvey || e.plugin !== 'fern') return next(e)
+    const { Text } = $.ui.resolve(e)
+    return <Text> </Text>
+  })
+
+  // The band under the prompt, after the engine's permission mode label: where the session is, what it runs on, the
+  // context bar and a dot per unfurling agent, then an idle phrase, or the coil, the turn's silly word and the turn
+  // clock. Both right parts are padded to their caps, so a new word never moves the clock or the left side. It
+  // carries the agent count the status line would have, since the engine draws a status line as a warning.
+  on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
     await ensureDisplay($)
     const { Text } = $.ui.resolve(e)
     const [folder, model, filled, since, board] = await Promise.all([read($, place), read($, mainModel), read($, context), read($, startedAt), read($, cards)])
@@ -204,15 +278,15 @@ export function registerSurfaces(on: On) {
     const [step] = isBusy ? await Promise.all([read($, spin), read($, frame)]) : [0]
     const now = isBusy ? await $.clock.now() : 0
     const running = board.filter(one => one.outcome === 'running').length
-    const agents = running === 0 ? '' : `${running} ${WORDS.running}`
-    const label = [folder, model, contextLabel(filled), agents].filter((one): one is string => one !== null && one !== '').join(SEPARATOR)
     const coil = display.isStill ? STILL_COIL : spinnerGlyph(step)
     const state = isBusy ? `${coil} ${workingWord(since, now, display.isStill).padEnd(CAPS.working)} ${stopwatch(now - since)}` : idlePhrases().band.padStart(CAPS.idle)
-    const band = bandParts(label, state, e.props.bodyColumns)
+    const band = bandParts({ place: folder, model, percent: filled, running }, state, hintWidth(e.viewport?.columns, e.props.hint))
     const mark = isBusy && band.right.startsWith(coil) ? coil : ''
     return (
       <Text wrap="truncate-end">
-        <Text color={paint(DIM)}>{band.left}</Text>
+        {band.left.map(run => (
+          <Text color={paint(run.tone)}>{run.text}</Text>
+        ))}
         <Text>{band.fill}</Text>
         {mark === '' ? null : <Text color={paint(FROND)}>{mark}</Text>}
         <Text color={paint(isBusy ? SECONDARY : DIM)}>{band.right.slice(mark.length)}</Text>
@@ -220,13 +294,7 @@ export function registerSurfaces(on: On) {
     )
   })
 
-  // Nothing is drawn under the prompt on the terminal, the hint line with its permission mode and the mode labels
-  // alike, since the band above it names the model and the context. Other surfaces keep the engine's lines.
-  on('ui.render', { component: 'PromptHint' }, ($, e, next) => {
-    if (e.surface !== 'terminal') return next(e)
-    const { Box } = $.ui.resolve(e)
-    return <Box />
-  })
+  // The mode labels at the right of the footer stay hidden on the terminal.
   on('ui.render', { component: 'SessionMode' }, ($, e, next) => {
     if (e.surface !== 'terminal') return next(e)
     const { Box } = $.ui.resolve(e)

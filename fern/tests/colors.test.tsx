@@ -60,6 +60,7 @@ function setup(on: On, list: AgentInfo[], isTrueColor: boolean, theme = 'dark', 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('tool.call', () => ({ result: {} }))
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 160_000, window: 200_000, percent: 80 }, rateLimits: [] } }))
   return clock
 }
 
@@ -73,6 +74,8 @@ async function drawn($: $, component: string, props: Record<string, unknown>, re
     props,
   } as unknown as Parameters<$['ui']['mount']>[0])
   const tree = await ui.drawn()
+  // The band stands in the engine's hint line, so hiding it is meant.
+  if (component === 'PromptHint') expect(await ui.keepsBeneath()).toBe(false)
   await ui.unmount()
   return tree
 }
@@ -80,6 +83,7 @@ async function drawn($: $, component: string, props: Record<string, unknown>, re
 const CALL = { tool_use_id: 'u1', isRunning: false, isErrored: false, isInterrupted: false, isExpanded: false }
 const PANE = { title: 'Agents', isFocused: false, bodyColumns: 44, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }
 const BAND = { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 70, scroll: { offset: 0, bodyRows: 4 }, view: {} }
+const HINT = { isDraft: false, isWorking: true, hint: '⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt' }
 
 // Every Text whose own words hold a glyph wider than one cell, with the color it was given.
 function wide(node: unknown): Array<{ text: string; color: unknown }> {
@@ -110,7 +114,8 @@ async function everySurface($: $, on: On, isTrueColor: boolean, theme = 'dark') 
     await drawn($, 'Pane', PANE, 'agents-pane'),
     await drawn($, 'Spinner', { word: 'Working', message: null, suffix: '', mode: 'responding' }),
     await drawn($, 'AbovePrompt', BAND),
-    await drawn($, 'AbovePrompt', { ...BAND, isWorking: false }),
+    await drawn($, 'PromptHint', HINT),
+    await drawn($, 'PromptHint', { ...HINT, isWorking: false }),
     await drawn($, 'UserMessage', { text: 'Make it green', origin: { kind: 'composer' }, isExpanded: false }),
     await drawn($, 'AssistantMessage', { text: 'On it.', isFirstOfReply: true }),
     await drawn($, 'AssistantMessage', { text: 'Done.', isFirstOfReply: false }),

@@ -110,6 +110,8 @@ async function draw($: $, component: string, props: Record<string, unknown>, ext
     ...extra,
   } as unknown as Parameters<$['ui']['mount']>[0])
   const drawn = await ui.drawn()
+  // The band stands in the engine's hint line, so hiding it is meant.
+  if (component === 'PromptHint') expect(await ui.keepsBeneath()).toBe(false)
   await ui.unmount()
   return rows(drawn)
 }
@@ -143,13 +145,13 @@ test('sample frames: a turn in the transcript, the band, and the Agents pane wit
     [],
     ...(await draw($, 'TurnDuration', { word: 'Baked', durationMs: 83 * SECOND })),
   ]
-  const band = await draw($, 'AbovePrompt', { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: COLUMNS, scroll: { offset: 0, bodyRows: 4 }, view: {} })
+  const band = await draw($, 'PromptHint', { isDraft: false, isWorking: true, hint: '⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt' })
   const spinner = await draw($, 'Spinner', { word: 'Sauteing', message: null, suffix: '…', mode: 'responding' })
   const pane = await draw($, 'Pane', { title: 'Agents', isFocused: false, bodyColumns: PANE_COLUMNS, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }, { requestId: 'agents-pane' })
 
   const frames = [
     show('transcript (72 columns)', transcript),
-    show('spinner, then the band above the prompt', [...spinner, [], ...band]),
+    show('spinner, then the band under the prompt', [...spinner, [], ...band]),
     show(`agents pane (${PANE_COLUMNS} columns)`, pane),
   ]
   for (const frame of frames) for (const line of frame) expect(HEAVY.test(line)).toBe(false)

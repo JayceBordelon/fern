@@ -1,8 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { BRANCH, CLAUDE_MARK, END_MARK, INDENT, LABEL_CELLS, LEAFLETS, YOU_GUTTER, argOf, rowWidth, wrapText, bandParts, contextLabel, countLine, labelCell, noteRoot, withTheme } from '../hooks/surfaces'
-import { CLEARING, CROZIER, DIM, EMBER, FROND, FROND_EMOJI, SECONDARY, SPINNER, SPROUT, TEXT, cellsOf, modelName, themed } from '../hooks/tokens'
+import { AGENT_DOT, BAR_CELLS, BAR_FULL, BAR_HALF, BAR_MIN, BAR_TRACK, BRANCH, CLAUDE_MARK, END_MARK, INDENT, LABEL_CELLS, LEAFLETS, YOU_GUTTER, argOf, rowWidth, wrapText, bandLeft, bandParts, barTone, contextBar, countLine, hintWidth, labelCell, noteRoot, withTheme } from '../hooks/surfaces'
+import { CLEARING, CROZIER, DIM, EMBER, FROND, FROND_EMOJI, MOSS, SECONDARY, SPINNER, SPROUT, TEXT, cellsOf, modelName, themed } from '../hooks/tokens'
 import { CAPS, IDLE_PHRASES, TURN_ENDS, WORKING } from '../hooks/words'
 
 const T0 = 1_800_000_000_000
@@ -101,6 +101,8 @@ async function draw($: $, component: string, props: Record<string, unknown>, col
     props,
   } as unknown as Parameters<$['ui']['mount']>[0])
   const drawn = await ui.drawn()
+  // The band stands in the engine's hint line, so hiding it is meant.
+  if (component === 'PromptHint') expect(await ui.keepsBeneath()).toBe(false)
   await ui.unmount()
   return drawn
 }
@@ -273,44 +275,57 @@ test('a turn closes on the herb, a closing line of its own and a fixed width clo
   expect(marks(waiting, '@ ')[0]?.color).toBe(CROZIER_HEX)
 })
 
-test('the band names the folder and model, then an idle phrase, or the coil, a silly word and the turn clock, all at fixed columns', async ($, on) => {
+// The hint line as the engine reads it in bypass mode: its label, then the band, in a row of HINT_COLUMNS.
+const HINT = { isDraft: false, isWorking: false, hint: '⏵⏵ bypass permissions on (shift+tab to cycle) · ? for shortcuts' }
+const HINT_COLUMNS = 100
+const BAND_CELLS = HINT_COLUMNS - 4 - cellsOf('⏵⏵ bypass permissions on') - cellsOf(' · ')
+
+test('the band sits under the prompt after the mode label: folder and model, then an idle phrase, or the coil, a silly word and the turn clock, all at fixed columns', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
-  const band = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 60, scroll: { offset: 0, bodyRows: 4 }, view: {} }
-  const idle = lines(await draw($, 'AbovePrompt', band))
+  expect(hintWidth(HINT_COLUMNS, HINT.hint)).toBe(BAND_CELLS)
+  expect(hintWidth(COLUMNS, '? for shortcuts')).toBe(COLUMNS - 7)
+  const idle = lines(await draw($, 'PromptHint', HINT, HINT_COLUMNS))
   const resting = idle[0] ?? ''
   expect(resting.startsWith('countdown · Opus 5.5 ')).toBe(true)
   expect(IDLE_PHRASES).toContain(resting.trim().slice('countdown · Opus 5.5'.length).trim())
-  expect(cellsOf(resting)).toBe(60)
+  expect(cellsOf(resting)).toBe(BAND_CELLS)
   await $.turn.start({ text: 'go', turnId: 'main' })
   await clock.advance(75 * SECOND)
-  const busy = await draw($, 'AbovePrompt', { ...band, isWorking: true })
+  const busy = await draw($, 'PromptHint', { ...HINT, isWorking: true }, HINT_COLUMNS)
   const working = still(lines(busy))[0] ?? ''
   const parts = working.match(/^countdown · Opus 5\.5 +(\S) (.+?) +(\d\d:\d\d)$/)
   expect(parts?.[1]).toBe(SPINNER[0])
   expect(WORKING).toContain(parts?.[2])
   expect(parts?.[3]).toBe('01:15')
   // The coil sits where a cap's worth of word, the clock and their spaces leave room, whatever the word.
-  expect(working.indexOf(SPINNER[0] ?? '')).toBe(60 - (CAPS.working + 8))
+  expect(working.indexOf(SPINNER[0] ?? '')).toBe(BAND_CELLS - (CAPS.working + 8))
   const coil = SPINNER.find(glyph => marks(busy, glyph).length > 0) ?? ''
   expect(marks(busy, coil)[0]?.color).toBe(FROND_HEX)
-  const survey = await draw($, 'AbovePrompt', { ...band, hasSurvey: true })
-
-  expect(flat(survey)).not.toContain('countdown')
 })
 
-test('the band counts the running agents, which the engine would otherwise draw as a yellow status warning', async ($, on) => {
+test('above the prompt is one blank row, and a survey keeps the band', async ($, on) => {
+  const { clock } = setup(on)
+  await start($, clock)
+  const band = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 60, scroll: { offset: 0, bodyRows: 4 }, view: {} }
+  expect(lines(await draw($, 'AbovePrompt', band))).toEqual([' '])
+  expect(flat(await draw($, 'AbovePrompt', { ...band, hasSurvey: true }))).not.toContain('countdown')
+})
+
+test('the band shows the running agents as frond dots, which the engine would otherwise draw as a yellow status warning', async ($, on) => {
   const running = (id: string) => ({ id, description: id, label: id, type: 'implementer', status: 'running', kind: 'local_agent', taskStatus: 'running', startTime: T0, cwd: '/', model: 'claude-opus-5-5', tokenCount: 0, tokenSamples: [], hasRow: true })
   const { clock } = setup(on, [running('a1'), running('a2')])
   await start($, clock)
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
   await clock.settle()
-  const band = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 70, scroll: { offset: 0, bodyRows: 4 }, view: {} }
-  const line = lines(await draw($, 'AbovePrompt', band))[0] ?? ''
-  expect(line.startsWith('countdown · Opus 5.5 · 2 unfurling ')).toBe(true)
-  expect(IDLE_PHRASES).toContain(line.slice(70 - CAPS.idle).trim())
+  const drawn = await draw($, 'PromptHint', HINT, 80)
+  const line = lines(drawn)[0] ?? ''
+  expect(line.startsWith(`countdown · Opus 5.5 · ${AGENT_DOT.repeat(2)} `)).toBe(true)
+  expect(marks(drawn, AGENT_DOT.repeat(2))[0]?.color).toBe(FROND_HEX)
+  expect(IDLE_PHRASES).toContain(line.slice(hintWidth(80, HINT.hint) - CAPS.idle).trim())
+  const many = bandLeft({ place: 'x', model: null, percent: null, running: 9 }, 40)
+  expect(many.map(run => run.text).join('')).toBe(`x · ${AGENT_DOT.repeat(6)}+3`)
 })
-
 test('the model is named as people name it, from the session\'s own model id, never a fixed name', () => {
   expect(modelName('claude-opus-5-5[1m]')).toBe('Opus 5.5')
   expect(modelName('claude-opus-5-5')).toBe('Opus 5.5')
@@ -324,43 +339,81 @@ test('the model is named as people name it, from the session\'s own model id, ne
   expect(modelName(undefined)).toBeUndefined()
 })
 
-test('the band names the context window\'s fill beside the model, and follows each measurement', async ($, on) => {
+test('the context bar fills a braille frond on a moss rachis, frond green, crozier near full, ember when nearly out', () => {
+  expect(contextBar(0, BAR_CELLS)).toEqual({ fill: '', track: BAR_TRACK.repeat(BAR_CELLS) })
+  expect(contextBar(50, BAR_CELLS)).toEqual({ fill: BAR_FULL.repeat(6), track: BAR_TRACK.repeat(6) })
+  expect(contextBar(30, BAR_CELLS)).toEqual({ fill: BAR_FULL.repeat(3) + BAR_HALF, track: BAR_TRACK.repeat(8) })
+  expect(contextBar(90, BAR_CELLS)).toEqual({ fill: BAR_FULL.repeat(11), track: BAR_TRACK })
+  expect(contextBar(100, BAR_CELLS)).toEqual({ fill: BAR_FULL.repeat(BAR_CELLS), track: '' })
+  // Any fill shows a dot, and only a full window fills the last one.
+  expect(contextBar(1, BAR_CELLS).fill).toBe(BAR_HALF)
+  expect(contextBar(99, BAR_CELLS).track).toBe('')
+  expect(contextBar(99, BAR_CELLS).fill.endsWith(BAR_HALF)).toBe(true)
+  for (const percent of [0, 1, 34, 50, 90, 99, 100]) expect(cellsOf(Object.values(contextBar(percent, BAR_MIN)).join(''))).toBe(BAR_MIN)
+  expect(barTone(0)).toBe(FROND)
+  expect(barTone(50)).toBe(FROND)
+  expect(barTone(69)).toBe(FROND)
+  expect(barTone(70)).toBe(CROZIER)
+  expect(barTone(90)).toBe(CROZIER)
+  expect(barTone(91)).toBe(EMBER)
+  expect(barTone(100)).toBe(EMBER)
+})
+
+test('the band draws the context window as a bar beside the model, and follows each measurement', async ($, on) => {
   const { clock } = setup(on)
   on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 68_000, window: 200_000, percent: 34 }, rateLimits: [] } }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   await start($, clock)
-  const band = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 70, scroll: { offset: 0, bodyRows: 4 }, view: {} }
-  const first = lines(await draw($, 'AbovePrompt', band))[0] ?? ''
-  expect(first.startsWith('countdown · Opus 5.5 · context 34% ')).toBe(true)
-  expect(cellsOf(first)).toBe(70)
-  await $.session.measure({ context: { tokens: 82_000, window: 200_000, percent: 41.4 }, rateLimits: [], changed: ['context'] })
+  const bar = (percent: number) => Object.values(contextBar(percent, BAR_CELLS)).join('')
+  const first = await draw($, 'PromptHint', HINT, HINT_COLUMNS)
+  const line = lines(first)[0] ?? ''
+  expect(line.startsWith(`countdown · Opus 5.5 · ${bar(34)} 34% `)).toBe(true)
+  expect(cellsOf(line)).toBe(BAND_CELLS)
+  expect(marks(first, contextBar(34, BAR_CELLS).fill)[0]?.color).toBe(FROND_HEX)
+  expect(marks(first, contextBar(34, BAR_CELLS).track)[0]?.color).toBe(MOSS.hex)
+  expect(marks(first, ' 34%')[0]?.color).toBe(DIM_HEX)
+  await $.session.measure({ context: { tokens: 190_000, window: 200_000, percent: 95.2 }, rateLimits: [], changed: ['context'] })
   await clock.settle()
-  expect((lines(await draw($, 'AbovePrompt', band))[0] ?? '').startsWith('countdown · Opus 5.5 · context 41% ')).toBe(true)
-  // A window just compacted has no reading until its next response, and the band says nothing of it meanwhile.
+  const full = await draw($, 'PromptHint', HINT, HINT_COLUMNS)
+  expect((lines(full)[0] ?? '').startsWith(`countdown · Opus 5.5 · ${bar(95)} 95% `)).toBe(true)
+  expect(marks(full, contextBar(95, BAR_CELLS).fill)[0]?.color).toBe(EMBER_HEX)
+  // A window just compacted has no reading until its next response, and the band draws no bar meanwhile.
   await $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: ['context'] })
   await clock.settle()
-  expect((lines(await draw($, 'AbovePrompt', band))[0] ?? '').startsWith('countdown · Opus 5.5 ')).toBe(true)
-  expect(flat(await draw($, 'AbovePrompt', band))).not.toContain('context')
-  expect(contextLabel(null)).toBe('')
-  expect(contextLabel(7)).toBe('context 7%')
+  const none = lines(await draw($, 'PromptHint', HINT, HINT_COLUMNS))[0] ?? ''
+  expect(none.startsWith('countdown · Opus 5.5 ')).toBe(true)
+  expect(none).not.toContain(BAR_TRACK)
 })
 
-test('nothing is drawn under the prompt on the terminal: no hint line, no permission mode, no mode labels', async ($, on) => {
+test('a narrow band drops the agent dots first, then shrinks the bar, then its figure, then the bar, then cuts the words', () => {
+  const facts = { place: 'countdown', model: 'Opus 5.5', percent: 34, running: 2 }
+  const text = (room: number) => bandLeft(facts, room).map(run => run.text).join('')
+  const words = 'countdown · Opus 5.5'
+  const full = `${words} · ${Object.values(contextBar(34, BAR_CELLS)).join('')} 34% · ${AGENT_DOT.repeat(2)}`
+  expect(text(80)).toBe(full)
+  expect(text(cellsOf(full) - 1)).toBe(`${words} · ${Object.values(contextBar(34, BAR_CELLS)).join('')} 34%`)
+  const least = `${words} · ${Object.values(contextBar(34, BAR_MIN)).join('')} 34%`
+  expect(text(cellsOf(least))).toBe(least)
+  expect(text(cellsOf(least) - 1)).toBe(`${words} · ${Object.values(contextBar(34, BAR_MIN)).join('')}`)
+  expect(text(cellsOf(words) + 3 + BAR_MIN - 1)).toBe(words)
+  expect(text(10)).toBe('countdown…')
+  for (const room of [1, 5, 10, 20, 30, 40, 50, 60]) expect(cellsOf(text(room))).toBeLessThanOrEqual(room)
+})
+
+test('the hint line keeps the band on the terminal, and the mode labels stay hidden', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
-  const under = [
-    { component: 'PromptHint', props: { isDraft: false, isWorking: true, hint: '⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt' } },
-    { component: 'SessionMode', props: { modes: ['focus', 'memory paused'] } },
-  ]
-  for (const { component, props } of under) {
-    const ui = await $.ui.mount({ plugin: 'fern', surface: 'terminal', component, requestId: 'r1', viewport: { columns: COLUMNS, rows: 45, isFullscreen: true }, props } as unknown as Parameters<$['ui']['mount']>[0])
-    const drawn = await ui.drawn()
-    expect(flat(drawn)).toBe('')
-    expect(find(drawn, 'Text').length).toBe(0)
-    // Hiding the engine's line is the point, so what is beneath is left out on purpose.
-    expect(await ui.keepsBeneath()).toBe(false)
-    await ui.unmount()
-  }
+  const ui = await $.ui.mount({ plugin: 'fern', surface: 'terminal', component: 'SessionMode', requestId: 'r1', viewport: { columns: COLUMNS, rows: 45, isFullscreen: true }, props: { modes: ['focus', 'memory paused'] } } as unknown as Parameters<$['ui']['mount']>[0])
+  const drawn = await ui.drawn()
+  expect(flat(drawn)).toBe('')
+  expect(find(drawn, 'Text').length).toBe(0)
+  // Hiding the engine's labels is the point, so what is beneath is left out on purpose.
+  expect(await ui.keepsBeneath()).toBe(false)
+  await ui.unmount()
+  const hint = await $.ui.mount({ plugin: 'fern', surface: 'terminal', component: 'PromptHint', requestId: 'r1', viewport: { columns: HINT_COLUMNS, rows: 45, isFullscreen: true }, props: HINT } as unknown as Parameters<$['ui']['mount']>[0])
+  expect(flat(await hint.drawn())).toContain('countdown')
+  expect(await hint.keepsBeneath()).toBe(false)
+  await hint.unmount()
 })
 
 test('rows and the band hold their width down to the narrowest terminal, and nothing draws a block or a heavy rule', async ($, on) => {
@@ -376,8 +429,8 @@ test('rows and the band hold their width down to the narrowest terminal, and not
     for (const tree of drawn) expect(HEAVY.test(flat(tree))).toBe(false)
   }
   for (const width of [1, 4, 5, 9, 20, 50]) {
-    const band = bandParts('countdown · opus', '• working 00:12', width)
-    expect(Array.from(band.left + band.fill + band.right).length).toBe(width)
+    const band = bandParts({ place: 'countdown', model: 'opus', percent: 34, running: 3 }, '• working 00:12', width)
+    expect(cellsOf(band.left.map(run => run.text).join('') + band.fill + band.right)).toBe(width)
   }
   expect(labelCell('notebookedit').length).toBe(LABEL_CELLS)
   expect(countLine([{ tool: 'Read' }, { tool: 'Grep' }, { tool: 'Read' }])).toBe('read 2 · grep 1')

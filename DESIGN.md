@@ -8,17 +8,17 @@ All colors live in `fern/hooks/tokens.ts`. Nothing else spells a color, and `fer
 
 | Token | Hex | 256 | Use |
 | --- | --- | --- | --- |
-| frond | `#7BD88F` | 114 | The primary: coil, frond bar, tool labels, the Claude name, transcript leaves. |
+| frond | `#7BD88F` | 114 | The primary: coil, frond bar, context bar, agent dots, tool labels, the Claude name, transcript leaves. |
 | sprout | `#B8F2C2` | 157 | Just finished: frond count, turn end line, the `you` label and gutter. |
-| moss | `#2F6B3F` | 65 | Still to grow: bare rachis `⠒`, ground and lower stem in the empty pane. |
-| crozier | `#C8A66B` | 179 | Only the `@` tip and the empty fern's curled tips. Never text or a count. |
+| moss | `#2F6B3F` | 65 | Still to grow: bare rachis `⠒`, the context bar's track, ground and lower stem in the empty pane. |
+| crozier | `#C8A66B` | 179 | Only the `@` tip, the empty fern's curled tips and a context bar nearing full. Never text or a count. |
 | clearing | `#142A20` | 234 | The ground under the person's own messages. |
 | background | `#090E13` | 233 | Fern paints no ground. The theme uses it for inverse text. |
 | text | `#C5C9C7` | 251 | A running agent's type, the user's words. |
 | secondary | `#A4A7A4` | 248 | Arguments, tasks, counts, finished agents. |
 | dim | `#6F7472` | 243 | Models, clocks, tree stems, state words, hints. |
 | line | `#1F262D` | 235 | The rule under the pane header. |
-| ember | `#E06C75` | 167 | Failures only: `✗`, wilted words, a failed tool row. |
+| ember | `#E06C75` | 167 | Failures only: `✗`, wilted words, a failed tool row, a context bar nearly out. |
 
 - Every token is an exact color. Fern never draws with a theme key, so a daltonized theme cannot turn it blue.
 - True color draws the hex. Otherwise the fixed 256 color: same hue within 20 degrees for a colored token, nearest grey for a neutral.
@@ -36,7 +36,7 @@ All colors live in `fern/hooks/tokens.ts`. Nothing else spells a color, and `fer
 
 | Tint | Hex | Used for |
 | --- | --- | --- |
-| mossDeep | `#1C3C29` | added lines, hovered message ground |
+| mossDeep | `#1C3C29` | added lines, hovered message ground, the prompt's rules |
 | mossDeeper | `#142A20` | dimmed added lines, message grounds (the clearing) |
 | mossDeepest | `#0F1C1A` | memory, bash and sidebar grounds |
 | emberDeep | `#4A2A30` | removed words |
@@ -74,6 +74,8 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | `▎ you` | you | Sprout gutter on every line, `you` bold sprout, the block on clearing. |
 | `@ claude` | claude | `@` bold crozier, `claude` bold frond, model name dim (`Opus 5.5`), no clearing. |
 | `─` | rule | Under the pane header only. Line. |
+| `⠶⠖⠒` | context bar | Fill `⠶` (a half `⠖`) on a moss rachis `⠒`, two steps a cell. |
+| `•` | agent dot | One per unfurling agent, up to 6, then a dim `+n`. Frond. |
 
 ### Empty pane
 
@@ -175,18 +177,22 @@ The pane never draws past its rows, and nothing leaves it unsaid. It takes the f
 - The header always counts every agent.
 - Transcript: speaker mark at column 0, body at column 2, tool calls as leaves at column 2. Tool labels take a 10 cell column.
 - The person's message: every row, `you` included, runs to the edge on the clearing, gutter `▎` at column 0, words pre-wrapped keeping their line breaks. Claude's replies stay on the plain ground. The ctrl+o view keeps the engine's rows.
-- Band above the prompt: folder, model (`Opus 5.5`), context fill (`context 34%`) and unfurling count on the left. Idle phrase, or coil, word and turn clock on the right. The context figure updates after each turn and is hidden until the first one reports it.
+- One blank row above the prompt, so the input never crowds the last message.
+- The prompt: the engine draws its box, rules above and below and the `❯` caret. Fern can only color the rules, mossDeep, so they sit quiet.
+- Band under the prompt, in the hint line's place, after the engine's permission mode label and its dot: folder, model (`Opus 5.5`), the context bar and its dim figure (`⠶⠶⠶⠶⠒⠒⠒⠒⠒⠒⠒⠒ 32%`) and agent dots on the left. Idle phrase, or coil, word and turn clock on the right. The bar updates after each turn and is hidden until the first one reports it.
+- Context bar: 12 cells, frond below 70%, crozier from 70%, ember above 90%. Any fill shows a dot, only a full window fills the last.
+- A narrow band drops the agent dots first, then shrinks the bar to 6 cells, then drops its figure, then the bar, then cuts the folder and model with `…`.
 - The prompt spinner draws nothing itself. Only an engine message in the word's place (compacting, say) is drawn, dim and alone.
-- Nothing under the prompt: the hint line, permission mode and mode labels are hidden.
+- The mode labels at the right of the footer are hidden. The permission mode label stays: the engine draws it whenever the hint line is hooked, and no hook reaches it.
 
 ## Do and don't
 
 - Do let the fern carry information: the tip is progress, the open frond is done.
-- Do keep crozier on `@` and the curled tips, ember on failures, frond for alive, sprout for just finished.
+- Do keep crozier on `@`, the curled tips and a filling context bar, ember on failures and a context bar nearly out, frond for alive, sprout for just finished.
 - Do keep the clearing and sprout gutter for the person's turns only.
 - Do keep plain words in the pane header.
 - Don't add a second accent or any color outside the tokens.
 - Don't draw with a theme key name.
-- Don't use a status line (Claude Code draws it as a warning) or draw under the prompt.
+- Don't use a status line (Claude Code draws it as a warning). The band under the prompt carries what it would.
 - Don't use a banned glyph.
 - Don't stack box drawing on neighbouring rows unless they should join (`┬` over `┴` makes a box). Use braille for shapes that stay apart.

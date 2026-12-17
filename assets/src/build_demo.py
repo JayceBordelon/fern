@@ -8,7 +8,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from brand import *
 from term import width, EMOJI
-from fern_sim import words, art, pane_lines, stopwatch, SPIN, SEPARATOR, gap
+from fern_sim import words, art, pane_lines, stopwatch, band_left, seg_width, SPIN, SEPARATOR, gap
 from scene import Grid, Composer, rows_to_items, ground
 
 OUT = sys.argv[1]
@@ -83,13 +83,13 @@ def hero():
     return comp, scene, (w, h, chrome, border)
 
 
-# The band above the prompt: the coil and a new silly word every five seconds, then the turn ends and the band
+# The band under the prompt: the coil and a new silly word every five seconds, then the turn ends and the band
 # settles on an idle phrase. The prompt spinner draws nothing, since the band carries it. The clock runs at double
 # speed so the loop stays short.
 def spinner():
     grid = Grid(14, 19)
     cols = 80
-    w, h, x0, y0, chrome, border, title = window(grid, cols, 7, "claude  ~/countdown")
+    w, h, x0, y0, chrome, border, title = window(grid, cols, 6, "claude  ~/countdown")
     comp = Composer(grid)
     picks = [word("working", x) for x in ["photosynthesizing", "mossing about", "composting thoughts",
                                           "lichen-licking", "slug-sledding", "mushroom-whispering"]]
@@ -99,35 +99,35 @@ def spinner():
     run_for = slot * len(picks)
 
     def scene(t):
-        rows = [[] for _ in range(7)]
+        rows = [[] for _ in range(6)]
         rows[0] = [gap(2), ("├⠢ ", FROND), ("edit".ljust(10), FROND), ("src/Countdown.tsx", SEC)]
         busy = t < run_for
         clock = stopwatch(t * 2000)
         if busy:
             w_ = picks[int(t // slot)]
-            label = SEPARATOR.join(["countdown", MODEL, "context 34%", "1 unfurling"])
+            left = band_left("countdown", MODEL, 34, 1)
             right = [(SPIN, FROND), (" " + w_.ljust(20) + " " + clock, SEC)]
             right_w = 1 + 1 + 20 + 1 + len(clock)
         else:
             rows[1] = [gap(2), ("╰─", SPROUT), (EMOJI, None), (" ", None), (end_word + SEPARATOR + stopwatch(run_for * 2000), DIM)]
-            label = SEPARATOR.join(["countdown", MODEL, "context 41%"])
+            left = band_left("countdown", MODEL, 41, 0)
             right = [(idle.rjust(22), DIM)]
             right_w = 22
-        rows[3] = [(label, DIM), gap(cols - width(label) - right_w)] + right
+        rows[5] = left + [gap(cols - seg_width(left) - right_w)] + right
         items = title + rows_to_items(grid, x0, y0, rows)
-        # The prompt, in its moss border.
+        # The prompt, between its quiet moss rules.
         items.append(("box", 0))
-        items += rows_to_items(grid, x0, y0, [[]] * 5 + [[gap(1), (">", SEC)]])
+        items += rows_to_items(grid, x0, y0, [[]] * 4 + [[gap(1), (">", SEC)]])
         return items
 
     def drawn(t):
         return [it for it in scene(t) if it[0] != "box"]
 
-    box_y = y0 + 4 * grid.lh - 0.705 * grid.lh + 6
+    box_y = y0 + 3 * grid.lh - 0.705 * grid.lh + 2
     prompt = (f'<rect x="{x0 - 4.5}" y="{f2(box_y + 0.5)}" width="{f2(cols * grid.cw + 8)}" height="{f2(2 * grid.lh - 4)}" '
-              f'rx="7" fill="none" stroke="{MOSS}"/>')
+              f'rx="7" fill="none" stroke="{TINTS["mossDeep"]}"/>')
     body = comp.animate(drawn, run_for + 3.5)
-    write("demo-spinner.svg", w, h, "The fern band above the prompt: a braille coil and a new silly word every five seconds, then an idle phrase when the turn ends", comp, chrome + prompt, body, border)
+    write("demo-spinner.svg", w, h, "The fern band under the prompt: a braille context bar, a braille coil and a new silly word every five seconds, then an idle phrase when the turn ends", comp, chrome + prompt, body, border)
     return comp, drawn, (w, h, chrome + prompt, border)
 
 

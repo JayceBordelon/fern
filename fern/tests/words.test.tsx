@@ -125,6 +125,8 @@ async function draw($: $, component: string, props: Record<string, unknown>) {
     props,
   } as unknown as Parameters<$['ui']['mount']>[0])
   const text = flat(await ui.drawn())
+  // The band stands in the engine's hint line, so hiding it is meant.
+  if (component === 'PromptHint') expect(await ui.keepsBeneath()).toBe(false)
   await ui.unmount()
   return text
 }
@@ -133,12 +135,12 @@ test('a new spinner word moves nothing: the band keeps the coil and the clock in
   const clock = setup(on)
   await $.session.start({ cwd: '/work/countdown', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: 'go', turnId: 'main' })
-  const BAND = { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 70, scroll: { offset: 0, bodyRows: 4 }, view: {} }
+  const HINT = { isDraft: false, isWorking: true, hint: 'esc to interrupt' }
   const words = new Set<string>()
   const columns = new Set<string>()
   for (let slot = 0; slot < 8; slot++) {
     await clock.advance(WORD_MS)
-    const band = await draw($, 'AbovePrompt', BAND)
+    const band = await draw($, 'PromptHint', HINT)
     const clockAt = band.search(/\d\d:\d\d$/)
     const coilAt = Array.from(band).findIndex(char => SPINNER.includes(char))
     words.add(Array.from(band).slice(coilAt + 2, coilAt + 2 + CAPS.working).join('').trim())

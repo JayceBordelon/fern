@@ -1,13 +1,13 @@
 """A still of a whole session in the fern look: the transcript on the left, the Agents pane on the right, the
-band and the prompt under them. Every row is built the way the mod builds it.
+prompt and the band under them. Every row is built the way the mod builds it.
 
     uv run --with fonttools python build_preview.py ..
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from brand import *
-from term import width, EMOJI
-from fern_sim import pane_lines, SPIN, SEPARATOR, gap
+from term import EMOJI
+from fern_sim import pane_lines, band_left, seg_width, SPIN, SEPARATOR, gap
 from scene import Grid, Composer, rows_to_items, ground
 import build_demo as demo
 
@@ -16,7 +16,7 @@ grid = Grid(14, 19)
 LEFT, PANE, ROWS = 84, 44, 20
 COLS = LEFT + 2 + PANE
 comp = Composer(grid)
-w, h, x0, y0, chrome, border, title = demo.window(grid, COLS, ROWS + 4.4, "claude  ~/countdown")
+w, h, x0, y0, chrome, border, title = demo.window(grid, COLS, ROWS + 5.4, "claude  ~/countdown")
 
 
 def call(leaf, label, arg, color=FROND, note="", tail=None):
@@ -58,15 +58,15 @@ board = [
 ]
 pane = pane_lines(board, PANE, 52000, ROWS)
 
-label = SEPARATOR.join(["countdown", demo.MODEL, "context 34%", "2 unfurling"])
+left_band = band_left("countdown", demo.MODEL, 34, 2)
 right_w = 1 + 1 + 20 + 1 + 5
-band = [(label, DIM), gap(COLS - width(label) - right_w), (SPIN, FROND), (" " + working.ljust(20) + " 00:52", SEC)]
+band = left_band + [gap(COLS - seg_width(left_band) - right_w), (SPIN, FROND), (" " + working.ljust(20) + " 00:52", SEC)]
 
 px = x0 + (LEFT + 2) * grid.cw
 items = title + grounds + rows_to_items(grid, x0, y0, left) + rows_to_items(grid, px, y0, pane)
-items += rows_to_items(grid, x0, y0, [[]] * ROWS + [band, [], [gap(1), (">", SEC)]])
+items += rows_to_items(grid, x0, y0, [[]] * (ROWS + 2) + [[gap(1), (">", SEC)], band])
 divider = f'<path d="M{px - grid.cw + 0.5:.1f} {y0 - 0.705 * grid.lh:.1f}V{y0 + (ROWS - 0.9) * grid.lh:.1f}" stroke="{LINE}"/>'
 box_y = y0 + (ROWS + 1) * grid.lh - 0.705 * grid.lh + 2
 prompt = (f'<rect x="{x0 - 4.5}" y="{box_y + 0.5:.1f}" width="{COLS * grid.cw + 8:.1f}" height="{grid.lh * 2 - 4:.1f}" '
-          f'rx="7" fill="none" stroke="{MOSS}"/>')
+          f'rx="7" fill="none" stroke="{TINTS["mossDeep"]}"/>')
 demo.write("preview.svg", w, h, "Claude Code in a terminal with fern: your message in a moss clearing, tool calls as braille leaves, and the Agents pane growing braille fronds", comp, chrome + divider + prompt, comp.still(items), border)

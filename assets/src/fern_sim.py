@@ -92,6 +92,25 @@ def braille_row(dots, cells, row):
     return out
 
 
+# The band under the prompt, as surfaces.tsx lays out its left side at full width.
+BAR_CELLS = 12
+
+
+def context_bar(percent, cells=BAR_CELLS):
+    steps = cells * 2
+    dots = steps if percent >= 100 else min(steps - 1, max(1 if percent > 0 else 0, js_round(percent / 100 * steps)))
+    fill = "⠶" * (dots // 2) + ("⠖" if dots % 2 else "")
+    tone = EMBER if percent > 90 else CROZIER if percent >= 70 else FROND
+    return [(fill, tone), ("⠒" * (cells - len(fill)), MOSS)]
+
+
+def band_left(place, model, percent, running):
+    segs = [(SEPARATOR.join([place, model]), DIM), (SEPARATOR, DIM)] + context_bar(percent) + [(f" {percent}%", DIM)]
+    if running:
+        segs += [(SEPARATOR, DIM), ("•" * min(running, 6), FROND)]
+    return segs
+
+
 def js_round(v):
     return int(v + 0.5) if v >= 0 else -int(-v + 0.5)
 

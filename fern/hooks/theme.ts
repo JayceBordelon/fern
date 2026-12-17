@@ -114,7 +114,7 @@ export const THEME_OVERRIDES: Record<ThemeKey, string> = {
   skill: FROND.hex,
   ide: CROZIER.hex,
   bashBorder: DIM.hex,
-  promptBorder: MOSS.hex,
+  promptBorder: TINTS.mossDeep,
   promptBorderShimmer: FROND.hex,
   diffAdded: TINTS.mossDeep,
   diffAddedDimmed: CLEARING.hex,
