@@ -26,7 +26,7 @@ const MIN_WIDTH = 8
 const DEFAULT_COLUMNS = 80
 // The tool column: the word, then space out to the argument.
 export const LABEL_CELLS = 10
-// The person's mark is neutral, Claude's is the crozier tip, so the two sides tell apart at a glance.
+// The person's mark is neutral, Claude's is the small gardener, so the two sides tell apart at a glance.
 export const YOU_MARK = '›'
 // The person's messages sit in a clearing: a moss tint across the row, a thin sprout gutter on every line and
 // `you` in bold sprout. Claude's replies have no tint, so the two sides part at a glance.
@@ -44,7 +44,7 @@ const WORKFLOW_WORD = 'workflow'
 const WORKFLOWS_WORD = 'workflows'
 const AND = ' and '
 // The transcript's stem: each tool call is a small braille leaf off a branch, leaning one way then the other,
-// an agent call grows from the crozier tip, and the turn closes on an open frond. A leaf sits in the middle
+// an agent call grows from the small gardener, and the turn closes on an open frond. A leaf sits in the middle
 // two dot rows of its cell, so it never touches the rows above or below and never joins them into a box.
 export const BRANCH = '├'
 export const LEAFLETS = ['⠔', '⠢']
@@ -126,8 +126,9 @@ export function argOf(input: unknown) {
   return field === undefined ? '' : relative(firstLine(String(call[field])))
 }
 
-export function labelCell(word: string) {
-  return fit(word, LABEL_CELLS - 1).padEnd(LABEL_CELLS)
+// `taken` cells of the column already hold a wide mark, so the argument after it still starts in line.
+export function labelCell(word: string, taken = 0) {
+  return fit(word, LABEL_CELLS - 1 - taken).padEnd(LABEL_CELLS - taken)
 }
 
 type CallState = { isRunning: boolean; isErrored: boolean; isInterrupted: boolean }
@@ -324,7 +325,7 @@ export function registerSurfaces(on: On) {
     )
   })
 
-  // A reply opens under the crozier tip and `claude` in bold frond, the model dim, and its words sit in the body
+  // A reply opens under the small gardener and `claude` in bold frond, the model dim, and its words sit in the body
   // column on the plain ground.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     if (e.surface !== 'terminal' || e.props.isSummary === true) return next(e)
@@ -340,7 +341,7 @@ export function registerSurfaces(on: On) {
     return (
       <Box flexDirection="column" marginTop={1}>
         <Text>
-          <Text color={paint(CROZIER)} bold>
+          <Text color={paint(FROND)} bold>
             {CLAUDE_MARK}{' '}
           </Text>
           <Text color={paint(FROND)} bold>
@@ -353,7 +354,7 @@ export function registerSurfaces(on: On) {
     )
   })
 
-  // A call as one leaf off the stem: `├⠔ read      src/file.ts`. An Agent call grows from the tip, `├@ agent`,
+  // A call as one leaf off the stem: `├⠔ read      src/file.ts`. An Agent call grows from the small gardener, `├⡮⢵ agent`,
   // names its type and model, then its task, and carries the coil while it runs.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.surface !== 'terminal' || e.props.isExpanded === true) return next(e)
@@ -379,8 +380,8 @@ export function registerSurfaces(on: On) {
     return (
       <Text wrap="truncate-end">
         <Text color={color}>{' '.repeat(INDENT)}{BRANCH}</Text>
-        {isTip ? <Text color={paint(CROZIER)}>{TIP} </Text> : <Text color={color}>{leafletOf(e.props.tool_use_id)} </Text>}
-        <Text color={color}>{labelCell(toolWord(e.props.tool))}</Text>
+        {isTip ? <Text color={paint(FROND)}>{TIP} </Text> : <Text color={color}>{leafletOf(e.props.tool_use_id)} </Text>}
+        <Text color={color}>{labelCell(toolWord(e.props.tool), isTip ? cellsOf(TIP) - 1 : 0)}</Text>
         <Text color={paint(SECONDARY)}>{arg}</Text>
         <Text color={paint(DIM)}>{note}</Text>
         {state === undefined ? null : <Text color={state.color}>{state.text}</Text>}
@@ -403,7 +404,7 @@ export function registerSurfaces(on: On) {
     )
   })
 
-  // The turn closes on an open frond and a closing line of its own: `╰─❦ fully fronded · 01:04`. The line is kept
+  // The turn closes on an open frond and a closing line of its own: `╰─🌿 fully fronded · 01:04`. The line is kept
   // by the row, so a redraw says the same thing. A turn still waiting on agents stays curled.
   on('ui.render', { component: 'TurnDuration' }, ($, e, next) => {
     if (e.surface !== 'terminal' || e.props.isExpanded === true) return next(e)
@@ -413,7 +414,7 @@ export function registerSurfaces(on: On) {
     return (
       <Text wrap="truncate-end">
         <Text color={paint(SPROUT)}>{' '.repeat(INDENT)}{END_STEM}</Text>
-        {waiting === undefined ? <Text>{OPEN} </Text> : <Text color={paint(CROZIER)}>{TIP} </Text>}
+        {waiting === undefined ? <Text>{OPEN} </Text> : <Text color={paint(FROND)}>{TIP} </Text>}
         <Text color={paint(DIM)}>{fit(words, Math.max(1, rowWidth(e.viewport?.columns) - INDENT - cellsOf(END_MARK) - 1))}</Text>
       </Text>
     )
@@ -441,7 +442,7 @@ export function registerSurfaces(on: On) {
     return (
       <Box flexDirection="column">
         <Text>
-          <Text color={paint(CROZIER)}>{CLAUDE_MARK} </Text>
+          <Text color={paint(FROND)}>{CLAUDE_MARK} </Text>
           <Text color={paint(SECONDARY)}>{QUESTION}</Text>
         </Text>
         {dialog}

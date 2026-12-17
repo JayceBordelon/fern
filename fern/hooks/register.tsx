@@ -2,11 +2,13 @@ import { atom, read, update } from 'claude-code'
 import type { AgentInfo, AgentStatus, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Card, Outcome, Plan } from '../types'
-import { CROZIER, DIM, EMBER, FROND, FROND_MARK, LINE, MOSS, OPEN, BARE_STEM, SECONDARY, SEPARATOR, SPROUT, braille, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, display, family, fit, modelName, oneLine, paint, spinnerGlyph, spinStep, stopwatch, toolWord } from './tokens'
+import { DIM, EMBER, FROND, FROND_MARK, LINE, MOSS, OPEN, BARE_STEM, SECONDARY, SEPARATOR, SPROUT, braille, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, display, family, fit, modelName, oneLine, paint, spinnerGlyph, spinStep, stopwatch, tipAt, toolWord } from './tokens'
 import type { Tone } from './tokens'
 import { noteRoot, registerSurfaces, relative } from './surfaces'
 import { ensureDisplay, readDisplay } from './display'
 import { draw, idlePhrases, restIdle, seedVoice } from './words'
+import { FRAME_MS, GARDEN, act, drawGarden, sceneSize, seeded } from './garden'
+import type { Art, Garden, Shot, Size } from './garden'
 
 // The one timer's period: the braille spinner's step. Ten steps make one full turn a second, the pace terminal
 // spinners have always used. Each step changes one glyph, so there is nothing to smooth and nothing to lag behind.
@@ -43,49 +45,11 @@ export const STEM = '│'
 export const CORNER = '└'
 // The milestone bar is a frond unfurling left to right, drawn in braille over two rows: the rachis runs along
 // the lower row level with the tip, pinnae angle up and down off it toward the tip, alternating sides, longest at the
-// base and shortest by the tip. The crozier tip leads, the bare rachis waits ahead, and the last milestone
-// opens the tip. Braille never reaches past its own cell, so the frond's rows never join the tree beside it.
+// base and shortest by the tip. The small gardener leads at the tip, the bare rachis waits ahead, and the last
+// milestone opens the tip. Braille never reaches past its own cell, so the frond's rows never join the tree beside it.
 export const FROND_BAR = { start: BARE_STEM, tip: TIP, stem: BARE_STEM, open: OPEN }
 // The frond's shape, in braille dots: the rachis row, the gap between pinnae and the longest pinna.
 export const FROND_SHAPE = { rachis: 5, spacing: 3, longest: 3 }
-
-// The empty pane's drawings, in rows of [text, token] runs. A run with no token is blank.
-type Art = ReadonlyArray<ReadonlyArray<readonly [string, Tone | undefined]>>
-
-// The empty pane's fern: an upright frond with alternating pinnae, its tip still curled, a young fiddlehead
-// beside it, on a mossy ground line. Drawn in braille dots, crozier at the two curled tips, sprout on the new
-// leaflets near the top.
-export const FERN: Art = [
-  [['                  ', undefined], ['⣀⣀⡀', FROND], ['       ', undefined]],
-  [['                 ', undefined], ['⡼⢹', FROND], ['⣃', CROZIER], ['⡇', FROND], ['       ', undefined]],
-  [['             ', undefined], ['⢀⠈⢢⢰⡡⠤', SPROUT], ['         ', undefined]],
-  [['            ', undefined], ['⠠⢄⠑⢢⡗⠒⣊⡀', SPROUT], ['        ', undefined]],
-  [['           ', undefined], ['⡀⠑⢄⠑⢺⣉⡩⠤⠄', SPROUT], ['        ', undefined]],
-  [['          ', undefined], ['⠠', FROND], ['⡈⠒⢄⡑⣏⠤⠔⢒⡁', SPROUT], ['        ', undefined]],
-  [['          ', undefined], ['⠤⡈⠑⢄', FROND], ['⣸⠧⠒⢊⣡', SPROUT], ['⠄', FROND], ['        ', undefined]],
-  [['         ', undefined], ['⠐⠤⣈⠑⠤⣸⠒⢊⡡⠤⠒', FROND], ['        ', undefined]],
-  [['    ', undefined], ['⣴', FROND], ['⡲', CROZIER], ['⡄', FROND], [' ', undefined], ['⠈⠢⢄⡀⠑⢆⣸⠊⣁⠤⠒⢉⡀', FROND], ['       ', undefined]],
-  [['    ', undefined], ['⡟⠚⠁', FROND], [' ', undefined], ['⠑⠢⢄⡈⠑⠤⡏⢉⡠⠔⠊⣡⠄', FROND], ['       ', undefined]],
-  [['    ', undefined], ['⡇', FROND], ['   ', undefined], ['⠉⠲⢄⡈⠑⠢⡏⣁⠤⠒⢉⡠⠒', FROND], ['       ', undefined]],
-  [['    ', undefined], ['⡇', FROND], ['  ', undefined], ['⠈⠑⠒⠤⣈⠑⠢⡏⣀⠔⠊⢁⠤⠒⢁', FROND], ['      ', undefined]],
-  [['    ', undefined], ['⡇', FROND], ['  ', undefined], ['⠉⠑⠢⢄⡀⠑⠢⡏⣀⠔⠊⢁⡠⠒⠁', FROND], ['      ', undefined]],
-  [['    ', undefined], ['⡇', FROND], ['      ', undefined], ['⠈⠑⠒⢿⢀⠤⠒⠁', FROND], ['         ', undefined]],
-  [['    ', undefined], ['⡇', FROND], ['         ', undefined], ['⢸⠁', FROND], ['            ', undefined]],
-  [['⣀⣠⣀⣀', MOSS], ['⣇', FROND], ['⣀⣠⣀⣀⣄⣀⣠⣀⣀', MOSS], ['⣼', FROND], ['⣀⣠⣀⣀⣄⣀⣠⣀⣀⣄⣀⣠⣀', MOSS]],
-]
-
-// The same frond, smaller, for a narrow or short pane.
-export const SMALL_FERN: Art = [
-  [['          ', undefined], ['⢀⡀', FROND], ['    ', undefined]],
-  [['        ', undefined], ['⢄', SPROUT], ['⢠', FROND], ['⢿', SPROUT], ['⡮', CROZIER], ['⠇', FROND], ['   ', undefined]],
-  [['      ', undefined], ['⠠⣑⠢⡿⢕⣂', SPROUT], ['    ', undefined]],
-  [['     ', undefined], ['⢄', FROND], ['⠓⢌⣺⠭⢕⣒', SPROUT], ['    ', undefined]],
-  [['    ', undefined], ['⠐⠤⣉⠢', FROND], ['⣼', SPROUT], ['⣊⠥⢖⡀', FROND], ['   ', undefined]],
-  [['    ', undefined], ['⢍⡒⠤⣑⡧⠔⣪⠕⢂', FROND], ['   ', undefined]],
-  [['   ', undefined], ['⠐⠤⣉⠒⠤⡗⡩⠔⣊⠕', FROND], ['   ', undefined]],
-  [['      ', undefined], ['⠉⠓⣏⠔⠊', FROND], ['     ', undefined]],
-  [['⣀⣠⣀⣀⣄⣀⣠⣀', MOSS], ['⣹', FROND], ['⣄⣀⣠⣀⣀⣄⣀', MOSS]],
-]
 
 // The grid, in cells: gutter, the mark (two cells, since the finished mark is a wide emoji) and a space, then
 // text out to the right gutter. A one cell mark gets two spaces, so every name starts in the same column.
@@ -157,6 +121,8 @@ const mainModel = atom({ plugin: 'fern', key: 'mainModel' } as const, null)
 const context = atom({ plugin: 'fern', key: 'context' } as const, null)
 // The session's folder name, for the band.
 const place = atom({ plugin: 'fern', key: 'place' } as const, null)
+// The gardener's frame, written only when the empty pane's scene changes, so the pane redraws just then.
+const gardenFrame = atom({ plugin: 'fern', key: 'gardenFrame' } as const, 0)
 
 type $ = EngineInterface
 
@@ -199,7 +165,7 @@ export function frondBar(reached: number, total: number, cells: number) {
   const count = ` ${reached}/${total}`
   const inside = Math.max(2, cells - FROND_BAR.start.length - count.length)
   const isOpen = total > 0 && reached >= total
-  const grown = isOpen ? inside - cellsOf(FROND_BAR.open) : total === 0 ? 0 : Math.round((reached / total) * (inside - 1))
+  const grown = isOpen ? inside - cellsOf(FROND_BAR.open) : total === 0 ? 0 : Math.round((reached / total) * (inside - cellsOf(FROND_BAR.tip)))
   const width = grown * 2
   const dots = new Set<string>()
   for (let x = 0; x < width; x++) dots.add(`${x},${FROND_SHAPE.rachis}`)
@@ -238,6 +204,16 @@ const steps = new Map<string, string>()
 const summaries = new Map<string, string>()
 // Tool calls each agent made since its last milestones call.
 const callsSinceReport = new Map<string, number>()
+// The gardener: its scene now, the frames still to play, and its own slow timer. It runs only while the empty pane
+// is shown with motion allowed, and stops the moment an agent starts.
+let garden = GARDEN
+let shots: Shot[] = []
+let gardenTimer: Timer | undefined
+let isTending = false
+// Counts wakes and rests, so a frame that was already on its way when the gardener rested never plays.
+let gardenRun = 0
+let scene: Size | undefined
+let random = seeded(0)
 
 // A changed progress summary is the newest step, as a tool call is.
 function noteSummaries(listed: readonly AgentInfo[]) {
@@ -366,6 +342,35 @@ function sweepLater($: $, board: readonly Card[], now: number) {
   })
 }
 
+function restGarden() {
+  gardenTimer?.cancel()
+  gardenTimer = undefined
+  isTending = false
+  gardenRun += 1
+}
+
+function wakeGarden($: $) {
+  if (isTending || display.isStill) return
+  isTending = true
+  const run = ++gardenRun
+  gardenTimer = $.clock.after(FRAME_MS, () => void tend($, run))
+}
+
+// One garden frame: the next shot of the current behavior, or a new behavior once it ends, then a sleep until the
+// scene next changes. A hidden pane, a running agent or reduced motion puts the gardener to rest.
+async function tend($: $, run: number) {
+  gardenTimer = undefined
+  const [board, panes] = await Promise.all([read($, cards), $.ui.panes().catch(() => [])])
+  const isShown = panes.some(pane => pane.id === PANE_ID && pane.isShown && pane.isPlaced)
+  if (run !== gardenRun) return
+  if (board.length > 0 || display.isStill || !isShown || scene === undefined) return restGarden()
+  if (shots.length === 0) shots = act(garden, scene, random)
+  const shot = shots.shift() ?? { garden, ms: FRAME_MS }
+  garden = shot.garden
+  void update($, gardenFrame, n => n + 1)
+  gardenTimer = $.clock.after(Math.max(FRAME_MS, shot.ms), () => void tend($, run))
+}
+
 async function isOpen($: $) {
   return (await $.ui.panes()).some(pane => pane.id === PANE_ID)
 }
@@ -456,6 +461,7 @@ async function refresh($: $) {
   const board = merge(before, listed, now, mainId)
   forget(board)
   await forgetPlans($, board)
+  if (board.length > 0) restGarden()
   if (JSON.stringify(board) !== JSON.stringify(before)) {
     await update($, cards, () => board)
     toastEnds($, before, board)
@@ -588,7 +594,7 @@ function kindOf(card: Card) {
 function markOf(card: Card, step: number): Segment {
   if (card.outcome === 'failed') return run(WILT_MARK, EMBER)
   if (card.outcome === 'done') return { text: FROND_MARK }
-  if (card.isWaiting === true) return run(TIP, CROZIER)
+  if (card.isWaiting === true) return run(TIP, FROND)
   return run(display.isStill ? STILL_COIL : spinnerGlyph(step), FROND)
 }
 
@@ -619,16 +625,20 @@ function headRow(card: Card, cells: number, step: number, now: number): Segment[
   return spread(left, right, cells - GRID.gutter)
 }
 
-// Under a running agent, as a tree: its task, its unfurling frond, then the milestone or step it is on.
-function detailRows(card: Card, plan: Plan | undefined, cells: number): Lines {
+// Under a running agent, as a tree: its task, its unfurling frond, then the milestone or step it is on. The tip
+// gardener waters the rachis ahead while the agent unfurls, and stands still while it waits or motion is reduced.
+function detailRows(card: Card, plan: Plan | undefined, cells: number, step: number): Lines {
   const grid = layout(cells)
   const rows: Segment[][] = []
   if (card.type !== '' && card.description !== '') rows.push([run(fit(card.description, grid.inner), SECONDARY)])
   if (plan !== undefined) {
     const reached = plan.reached.filter(Boolean).length
     const bar = frondBar(reached, plan.names.length, grid.inner)
-    rows.push([gap(FROND_BAR.start.length), run(bar.above, FROND)])
-    rows.push([run(bar.start, MOSS), run(bar.frond, FROND), bar.isOpen ? { text: bar.tip } : run(bar.tip, CROZIER), run(bar.stem, MOSS), run(bar.count, SECONDARY)])
+    const tip = tipAt(display.isStill || card.isWaiting === true || bar.stem === '' ? undefined : step)
+    const ahead = tip.ahead === BARE_STEM ? [run(bar.stem, MOSS)] : [run(tip.ahead, SPROUT), run(bar.stem.slice(1), MOSS)]
+    const end = bar.isOpen ? [{ text: bar.tip }] : [run(tip.tip, FROND), ...ahead]
+    rows.push([gap(FROND_BAR.start.length), run(bar.above, FROND), ...(bar.isOpen ? [] : [gap(cellsOf(bar.tip)), run(tip.drop, SPROUT)])])
+    rows.push([run(bar.start, MOSS), run(bar.frond, FROND), ...end, run(bar.count, SECONDARY)])
     const now = current(plan)
     rows.push([run(fit(now === undefined ? ALL_REACHED : (now.name ?? ''), grid.inner), DIM)])
   } else if (card.step !== '') {
@@ -637,7 +647,7 @@ function detailRows(card: Card, plan: Plan | undefined, cells: number): Lines {
   return rows.map((row, i) => [gap(GRID.gutter), run(i === rows.length - 1 ? CORNER : STEM, DIM), gap(GRID.mark - 1), ...row])
 }
 
-// The header: the crozier and the name, and the board in life-stage counts at the right.
+// The header: the small gardener and the name, and the board in life-stage counts at the right.
 function headerOf(board: readonly Card[], cells: number): Segment[] {
   const unfurling = board.filter(one => one.outcome === 'running' && one.isWaiting !== true).length
   const curled = board.filter(one => one.outcome === 'running' && one.isWaiting === true).length
@@ -650,7 +660,7 @@ function headerOf(board: readonly Card[], cells: number): Segment[] {
     ...(wilted > 0 ? [[run(`${wilted} ${WORDS.failed}`, EMBER)]] : []),
   ]
   const tally = parts.length === 0 ? [run(WORDS.idle, DIM)] : parts.flatMap((part, i) => (i === 0 ? part : [run(SEPARATOR, SECONDARY), ...part]))
-  return spread([gap(GRID.gutter), run(TIP, CROZIER), gap(1), run(HEADER, TEXT)], tally, cells - GRID.gutter)
+  return spread([gap(GRID.gutter), run(TIP, FROND), gap(1), run(HEADER, TEXT)], tally, cells - GRID.gutter)
 }
 
 function ruleOf(cells: number): Segment[] {
@@ -668,13 +678,18 @@ function artWidth(art: Art) {
   return Math.max(0, ...art.map(row => row.reduce((sum, [text]) => sum + cellsOf(text), 0)))
 }
 
-// Nothing running: the fern and an idle phrase under it, as one block centered in the body both ways. The
-// largest drawing that fits is used, then the small one, then the caption alone, so the header is never cut.
-// The block's height never depends on the caption, so a new caption only re-centers itself across the row.
-export function emptyRows(cells: number, height: number): Lines {
+// The garden scene a pane body holds, or none when the caption alone fits.
+export function sceneFor(cells: number, height: number) {
+  return sceneSize(cells - 2 * GRID.gutter, Math.max(1, height - HEADER_ROWS) - CAPTION_GAP - 1)
+}
+
+// Nothing running: the gardener and its fern with an idle phrase under them, as one block centered in the body
+// both ways. The scene is as large as fits, else the caption stands alone, so the header is never cut. The
+// block's height never depends on the caption, so a new caption only re-centers itself across the row.
+export function emptyRows(cells: number, height: number, garden: Garden = GARDEN): Lines {
   const room = Math.max(1, height - HEADER_ROWS)
-  const fits = (art: Art) => art.length + CAPTION_GAP + 1 <= room && artWidth(art) + 2 * GRID.gutter <= cells
-  const art = [FERN, SMALL_FERN].find(fits) ?? []
+  const size = sceneFor(cells, height)
+  const art = size === undefined ? [] : drawGarden(garden, size)
   const block = art.length === 0 ? 1 : art.length + CAPTION_GAP + 1
   const top = Math.max(0, Math.floor((room - block) / 2))
   const indent = gap(Math.floor((cells - artWidth(art)) / 2))
@@ -692,7 +707,7 @@ function compactRow(card: Card, plan: Plan | undefined, cells: number, step: num
   const clock = [gap(GRID.gap), run(stopwatch(now - card.startTime), DIM)]
   const room = cells - GRID.gutter - width(left) - 1
   const bar = plan === undefined ? undefined : frondBar(plan.reached.filter(Boolean).length, plan.names.length, COMPACT_FROND)
-  const frond = bar === undefined ? [] : [run(bar.start, MOSS), run(bar.frond, FROND), bar.isOpen ? { text: bar.tip } : run(bar.tip, CROZIER), run(bar.stem, MOSS), run(bar.count, SECONDARY)]
+  const frond = bar === undefined ? [] : [run(bar.start, MOSS), run(bar.frond, FROND), bar.isOpen ? { text: bar.tip } : run(bar.tip, FROND), run(bar.stem, MOSS), run(bar.count, SECONDARY)]
   const right = width(frond) + width(clock) <= room ? [...frond, ...clock] : clock
   const taskRoom = room - width(right) - GRID.gap
   const task = card.type !== '' && card.description !== '' && taskRoom >= TASK_MIN ? [gap(GRID.gap), run(card.description, SECONDARY)] : []
@@ -759,7 +774,7 @@ export type Fit = { lines: Lines; reach: number }
 function fitAgents(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, rows: number, now: number, step: number, offset = 0): Fit {
   const live = board.filter(one => one.outcome === 'running').sort((a, b) => a.startTime - b.startTime)
   const ended = board.filter(one => one.outcome !== 'running').sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
-  const trees = (width: number) => live.map(one => [headRow(one, width, step, now), ...detailRows(one, planned[one.id], width)])
+  const trees = (width: number) => live.map(one => [headRow(one, width, step, now), ...detailRows(one, planned[one.id], width, step)])
   const single = live.map(one => compactRow(one, planned[one.id], cells, step, now))
   const under = (lines: Lines) => (live.length > 0 && lines.length > 0 ? [[], ...lines] : lines)
   const finished = under(ended.map(one => headRow(one, cells, step, now)))
@@ -802,9 +817,9 @@ function fitAgents(board: readonly Card[], planned: Readonly<Record<string, Plan
 
 // The whole pane: the header and its rule, then the agents fitted to the body's rows.
 // Every row is drawn whole from the first frame: nothing enters, fades or eases.
-export function paneFit(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, step: number, height = PANE_ROWS, offset = 0): Fit {
+export function paneFit(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, step: number, height = PANE_ROWS, offset = 0, garden: Garden = GARDEN): Fit {
   const out: Lines = [headerOf(board, cells), ruleOf(cells)]
-  if (board.length === 0) return { lines: [...out, ...emptyRows(cells, height)], reach: 0 }
+  if (board.length === 0) return { lines: [...out, ...emptyRows(cells, height, garden)], reach: 0 }
   const fitted = fitAgents(board, planned, cells, Math.max(1, height - HEADER_ROWS), now, step, offset)
   return { ...fitted, lines: [...out, ...fitted.lines] }
 }
@@ -814,7 +829,9 @@ export const register: Register = on => {
     // Also raised after a hot reload, whose timers did not survive.
     noteRoot(e.cwd)
     // Each session draws its own order of words.
-    seedVoice(`${await $.session.id().catch(() => '')}${await $.clock.now()}`)
+    const seed = await $.clock.now()
+    seedVoice(`${await $.session.id().catch(() => '')}${seed}`)
+    random = seeded(seed)
     // The engine draws any plugin status line as a yellow warning notice, so this mod keeps none,
     // and clears one an earlier version may have pinned before a reload.
     $.ui.status(undefined)
@@ -856,7 +873,7 @@ export const register: Register = on => {
     const { Text } = $.ui.resolve(e)
     return (
       <Text>
-        <Text color={paint(CROZIER)}>{TIP} </Text>
+        <Text color={paint(FROND)}>{TIP} </Text>
         <Text color={paint(SECONDARY)}>{e.props.text}</Text>
       </Text>
     )
@@ -938,8 +955,10 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e) => {
     await ensureDisplay($)
     const { Box, Text } = $.ui.resolve(e)
-    const [step, board, now, planned] = await Promise.all([read($, paneFrame), read($, cards), $.clock.now(), read($, plans)])
-    const { lines, reach } = paneFit(board, planned, e.props.bodyColumns, now, step, e.props.scroll.bodyRows, scrolledPast)
+    const [step, board, now, planned] = await Promise.all([read($, paneFrame), read($, cards), $.clock.now(), read($, plans), read($, gardenFrame)])
+    scene = sceneFor(e.props.bodyColumns, e.props.scroll.bodyRows)
+    if (board.length === 0) wakeGarden($)
+    const { lines, reach } = paneFit(board, planned, e.props.bodyColumns, now, step, e.props.scroll.bodyRows, scrolledPast, garden)
     scrollReach = reach
     // Once everything fits again, the next overflow starts at the top.
     scrolledPast = Math.min(scrolledPast, reach)

@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, AgentStatus, CommandInfo, On } from 'claude-code'
 import { SPIN_MS, frondBar, layout } from '../hooks/register'
-import { CROZIER, EMBER, FROND, FROND_EMOJI, MOSS, SPINNER, SPROUT, cellsOf } from '../hooks/tokens'
+import { CROZIER, EMBER, FROND, FROND_EMOJI, MOSS, SPINNER, SPROUT, TIP, cellsOf } from '../hooks/tokens'
 import { AGENT_STATES, DONE_WORDS, FAILED_WORDS, IDLE_PHRASES } from '../hooks/words'
 
 // The test runtime has a console, which the mod's es2023 lib does not declare.
@@ -149,13 +149,13 @@ async function spin($: $, isFullscreen: boolean) {
 }
 
 const RULE = ` ${'─'.repeat(WIDTH - 2)}`
-// The header: the crozier tip and the name, then the board's life stages at the right.
-const header = (tally: string) => ` @ fern${tally.padStart(WIDTH - 8)}`
+// The header: the small gardener and the name, then the board's life stages at the right.
+const header = (tally: string) => ` ${TIP} fern${tally.padStart(WIDTH - 9)}`
 const IDLE_HEADER = header('dormant')
 // The empty pane: the header and its rule, then the fern and an idle phrase as one block, centered both ways in
 // the rows below the header. Returns where the block sits so a test can check it is centered.
 function emptyBlock(out: string[], width: number, height: number) {
-  expect(out[0]).toBe(` @ fern${'dormant'.padStart(width - 8)}`)
+  expect(out[0]).toBe(` ${TIP} fern${'dormant'.padStart(width - 9)}`)
   expect(out[1]).toBe(` ${'─'.repeat(width - 2)}`)
   const body = out.slice(2)
   const first = body.findIndex(line => line.trim() !== '')
@@ -236,9 +236,10 @@ test('the pane is up from the start, dormant, with the fiddlehead drawn and no b
   expect(world.isOpen).toBe(true)
   expect(world.background).toBe('transparent')
   isEmptyPane(trimmed(await draw($, WIDTH, 'empty')))
-  // The fern's curled tips are crozier, its leaflets frond and sprout, its ground moss.
+  // The header's small gardener is frond.
   const drawn = await tree($, WIDTH)
-  for (const mark of marks(drawn, '@')) expect([CROZIER_HEX, `ansi256(${CROZIER.ansi})`]).toContain(mark.color)
+  expect(marks(drawn, TIP).length).toBe(1)
+  for (const mark of marks(drawn, TIP)) expect([FROND_HEX, `ansi256(${FROND.ansi})`]).toContain(mark.color)
   for (const width of WIDTHS) await draw($, width, 'empty')
 })
 
@@ -404,15 +405,15 @@ test('finished agents sit under the running ones, one row each: the herb for a f
   expect(trimmed(await draw($, WIDTH, 'two expired')).slice(2).map(line => line.slice(0, 15))).toEqual([` ${FROND_EMOJI} implementer`])
 })
 
-test('a waiting agent is curled: the crozier tip, still, instead of the coil', async ($, on) => {
+test('a waiting agent is curled: the small gardener, still, instead of the coil', async ($, on) => {
   const { clock, world } = setup(on)
   await start($)
   world.list = [agent('a1', { type: 'implementer', description: 'Needs an answer', startTime: T0 - MINUTE, status: 'waiting' })]
   await poke($, clock)
   const out = trimmed(await draw($, WIDTH, 'waiting'))
   expect(out[0]).toBe(header('1 curled'))
-  expect(out[2]).toBe(` @  implementer  opus${'curled  01:00'.padStart(WIDTH - 22)}`)
-  for (const mark of marks(await tree($, WIDTH), '@')) expect([CROZIER_HEX, `ansi256(${CROZIER.ansi})`]).toContain(mark.color)
+  expect(out[2]).toBe(` ${TIP} implementer  opus${'curled  01:00'.padStart(WIDTH - 22)}`)
+  for (const mark of marks(await tree($, WIDTH), TIP)) expect([FROND_HEX, `ansi256(${FROND.ansi})`]).toContain(mark.color)
 })
 
 test('where panes dock the pane stays up through agents coming and going, and nothing closes it', async ($, on) => {
@@ -534,13 +535,13 @@ function dotsOf(row: string) {
 test('the grid and the frond bar: a braille frond tapering to the tip, the bare rachis ahead, and the tip opens on the last milestone', () => {
   expect(layout(24)).toMatchObject({ textStart: 4, inner: 19 })
   const lower = (bar: ReturnType<typeof frondBar>) => bar.start + bar.frond + bar.tip + bar.stem + bar.count
-  expect(lower(frondBar(0, 4, 20))).toBe(`⠒@${'⠒'.repeat(14)} 0/4`)
+  expect(lower(frondBar(0, 4, 20))).toBe(`⠒${TIP}${'⠒'.repeat(13)} 0/4`)
   expect(frondBar(0, 4, 20).above).toBe('')
   const half = frondBar(2, 4, 20)
   expect(Array.from(half.frond).length).toBe(7)
   expect(Array.from(half.above).length).toBe(7)
-  expect(half.tip).toBe('@')
-  expect(half.stem).toBe('⠒'.repeat(7))
+  expect(half.tip).toBe(TIP)
+  expect(half.stem).toBe('⠒'.repeat(6))
   // The rachis runs unbroken along the second dot row of the lower cells, level with the tip.
   const stem = dotsOf(half.frond)
   for (let x = 0; x < 14; x++) expect(stem.has(`${x},1`)).toBe(true)
@@ -553,7 +554,7 @@ test('the grid and the frond bar: a braille frond tapering to the tip, the bare 
   expect(open.isOpen).toBe(true)
   expect(open.tip).toBe(FROND_EMOJI)
   expect(open.stem).toBe('')
-  // The herb takes two cells, so the open frond is one cell shorter and the row keeps its width.
+  // The gardener and the herb both take two cells, so the row keeps its width at every share.
   for (const cells of [12, 20, 40]) for (let n = 0; n <= 5; n++) {
     const bar = frondBar(n, 5, cells)
     expect(cellsOf(lower(bar))).toBe(cells)
@@ -569,7 +570,7 @@ function colorsOn(node: unknown, pattern: RegExp): Set<string> {
   return new Set([...own, ...(el.children ?? []).flatMap(kid => [...colorsOn(kid, pattern)])])
 }
 
-test('the green family: the coil and the frond in frond, the tip in crozier, the bare rachis in moss, the open frond as the herb, ember only for a wilt', async ($, on) => {
+test('the green family: the coil, the frond and the tip gardener in frond, the bare rachis in moss, the open frond as the herb, ember only for a wilt', async ($, on) => {
   truecolor(on)
   const { clock, world } = setup(on)
   await start($)
@@ -581,7 +582,7 @@ test('the green family: the coil and the frond in frond, the tip in crozier, the
   const bar = frondBar(1, 2, layout(WIDTH).inner)
   expect(marks(drawn, bar.frond)[0]?.color).toBe(FROND_HEX)
   expect(marks(drawn, bar.above)[0]?.color).toBe(FROND_HEX)
-  expect(colorsOn(drawn, /^@$/)).toEqual(new Set([CROZIER_HEX]))
+  expect(colorsOn(drawn, /^⡮[⢵⡵]$/u)).toEqual(new Set([FROND_HEX]))
   expect(marks(drawn, bar.stem)[0]?.color).toBe(MOSS_HEX)
   await $.tool.call({ tool: MILESTONES, tool_use_id: 'd2', agentId: 'a1', action: 'done', milestone: 2 })
   // The open frond is the herb, which brings its own colors and is drawn with none.
@@ -590,7 +591,8 @@ test('the green family: the coil and the frond in frond, the tip in crozier, the
   for (const glyph of SPINNER) for (const mark of marks(drawn, glyph)) expect(mark.color).toBe(FROND_HEX)
   world.list = world.list.map(one => ({ ...one, status: 'failed' as const }))
   await poke($, clock)
-  const failed = JSON.stringify(await tree($, WIDTH))
+  // Below the header, whose small gardener stays frond, nothing is green once the only agent wilted.
+  const failed = JSON.stringify(((await tree($, WIDTH)) as Node).children?.slice(1))
   expect(failed).toContain(EMBER_HEX)
   expect(failed).not.toContain(FROND_HEX)
   expect(failed).not.toContain(SPROUT_HEX)
@@ -715,7 +717,7 @@ test('eight agents fit any height: trees in a tall pane, two lanes in a mid one,
   // The most finished fold to one row first, so the newest agent with nothing reached keeps its tree.
   expect(short.filter(line => line.startsWith(' │  Task number')).map(line => line.trim())).toEqual(['│  Task number 5 for the crew'])
   // One row each: the type, the task cut short, the frond's lower row and its count, the clock.
-  expect(short[2]).toMatch(/^ ⠈ {2}implementer {2}Task n\S*… ⠒@⠒+ 0\/4/)
+  expect(short[2]).toMatch(/^ ⠈ {2}implementer {2}Task n\S*… ⠒⡮⢵⠒+ 0\/4/u)
   expect(short[2]).toMatch(/ 0\/4 {2}08:00$/)
   expect(short.join('\n')).not.toMatch(/[↑↓]/)
   for (const width of WIDTHS) for (const height of [20, 30, 50]) expect((await draw($, width, `crew ${width}x${height}`, height)).length).toBeLessThanOrEqual(height)

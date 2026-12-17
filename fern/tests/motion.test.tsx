@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { FERN, SPIN_MS } from '../hooks/register'
+import { SPIN_MS } from '../hooks/register'
 
 // The test runtime has a console, which the mod's es2023 lib does not declare.
 declare const console: { log: (text: string) => void }
@@ -129,7 +129,7 @@ test('an agent is drawn whole in the same frame it starts: no clock time passes 
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await clock.settle()
   const ui = await $.ui.mount(pane(44))
-  expect(text(await ui.drawn())).toContain(FERN[1]?.map(([run]) => run).join('').trim() ?? '')
+  expect(text(await ui.drawn())).toContain('dormant')
   const startedAt = clock.now()
   world.list = [agent('a1', { description: 'Fresh work', startTime: startedAt })]
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })

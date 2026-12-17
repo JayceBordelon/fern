@@ -8,12 +8,11 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from brand import *
 from term import width, EMOJI
-from fern_sim import words, art, pane_lines, stopwatch, band_left, seg_width, SPIN, SEPARATOR, gap
+from fern_sim import words, garden, pane_lines, stopwatch, band_left, seg_width, SPIN, SEPARATOR, gap
 from scene import Grid, Composer, rows_to_items, ground
 
 OUT = sys.argv[1]
 WORDS = words()
-FERNS = [art("FERN"), art("SMALL_FERN")]
 # The main model as the band and the claude header name it.
 MODEL = "Opus 5.5"
 
@@ -74,8 +73,10 @@ def hero():
                       "finished": 6400 if failed else None, "step": step})
         return b
 
+    still = [garden(cells, height, 1, 0)[0][1]]
+
     def scene(t):
-        rows = pane_lines(board(t), cells, int(t * 1000), height, idle, FERNS)
+        rows = pane_lines(board(t), cells, int(t * 1000), height, idle, still)
         return title + rows_to_items(grid, x0, y0, rows)
 
     body = comp.animate(scene, 14.0)
@@ -131,27 +132,34 @@ def spinner():
     return comp, drawn, (w, h, chrome + prompt, border)
 
 
-# The empty pane: the big braille fern, and its caption trying on idle phrases.
+# The empty pane: the gardener tends its fern, trimming a pinna, watering the regrowth, strolling and looking
+# about. Played from the mod's own garden module, with each rest cut to REST_CAP seconds so the loop stays short.
+REST_CAP = 1.5
+
+
 def empty():
     grid = Grid(15, 20)
-    cells, height = 44, 22
+    cells, height = 44, 26
     w, h, x0, y0, chrome, border, title = window(grid, cells, height, "agents pane")
     comp = Composer(grid)
-    captions = [word("idle", x) for x in ["napping in the shade", "waiting for rain", "quiet as a fern",
-                                          "counting raindrops", "just vibing"]]
-    hold = 2.4
+    caption = word("idle", "napping in the shade")
+    frames = garden(cells, height, 2, 4)
+    starts, total = [], 0.0
+    for ms, _ in frames:
+        starts.append(total)
+        total += min(ms / 1000, REST_CAP)
 
     def scene(t):
-        cap = captions[int(t // hold) % len(captions)]
-        return title + rows_to_items(grid, x0, y0, pane_lines([], cells, 0, height, cap, FERNS))
+        art = frames[max(i for i, at in enumerate(starts) if at <= t + 1e-9)][1]
+        return title + rows_to_items(grid, x0, y0, pane_lines([], cells, 0, height, caption, [art]))
 
-    body = comp.animate(scene, hold * len(captions))
-    write("demo-empty.svg", w, h, "The empty fern Agents pane: a big braille fern with its caption trying on idle phrases", comp, chrome, body, border)
+    body = comp.animate(scene, round(total, 1))
+    write("demo-empty.svg", w, h, "The empty fern Agents pane: a small green gardener trims its braille fern, waters it and strolls about", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 
 # A short transcript: your message in its clearing, Claude's bold header, tool calls as leaves, an agent growing
-# from the crozier tip with its coil, and the turn closing on a fern.
+# from the small gardener with its coil, and the turn closing on a fern.
 def transcript():
     grid = Grid(14, 19)
     cols = 70
@@ -160,11 +168,12 @@ def transcript():
     comp = Composer(grid)
     you = "restyle the countdown and keep its tests green"
     end_word = word("turnEnd", "fully fronded")
-    YOU_B, CLAUDE_B, TIP_B = (SPROUT, 700), (FROND, 700), (CROZIER, 700)
+    YOU_B, CLAUDE_B, TIP_B = (SPROUT, 700), (FROND, 700), (FROND, 700)
 
     def call(leaf, label, arg, color=FROND, note="", tail=None):
-        row = [gap(2), ("├", color), (leaf, CROZIER if leaf == "@" else color), (" " + label.ljust(10), color),
-               (arg, SEC)]
+        # The gardener is two cells wide, so its label gives up one and the argument stays in line.
+        row = [gap(2), ("├", color), (leaf, FROND if leaf == GARDENER else color),
+               (" " + label.ljust(10 - (width(leaf) - 1)), color), (arg, SEC)]
         if note:
             row.append(("  " + note, DIM))
         if tail:
@@ -180,7 +189,7 @@ def transcript():
             rows[1] = [("▎ ", SPROUT), ("you", YOU_B)]
             rows[2] = [("▎ ", SPROUT), (you, TEXT)]
         if t >= 1.4:
-            rows[4] = [("@ ", TIP_B), ("claude", CLAUDE_B), (SEPARATOR + MODEL, DIM)]
+            rows[4] = [(GARDENER + " ", TIP_B), ("claude", CLAUDE_B), (SEPARATOR + MODEL, DIM)]
             rows[5] = [gap(2), ("Reading the countdown first.", TEXT)]
         if t >= 2.2:
             rows[6] = call("⠔", "read", "src/Countdown.tsx", tail=[(" …", DIM)] if t < 2.7 else None)
@@ -193,14 +202,14 @@ def transcript():
             rows[10] = [gap(2), ("Two tests wilt on the tick. An implementer takes it from here.", TEXT)]
         if t >= 5.6:
             running = t < 9.4
-            rows[11] = call("@", "agent", "implementer" + SEPARATOR + "opus", note="Restyle the countdown",
+            rows[11] = call(GARDENER, "agent", "implementer" + SEPARATOR + "opus", note="Restyle the countdown",
                             tail=[(" ", None), (SPIN, FROND)] if running else None)
         if t >= 9.6:
             rows[12] = [gap(2), ("╰─", SPROUT), (EMOJI, None), (" ", None), (end_word + SEPARATOR + "00:42", DIM)]
         return title + items + rows_to_items(grid, x0, y0, rows)
 
     body = comp.animate(scene, 13.0)
-    write("demo-transcript.svg", w, h, "A fern transcript: your message in a moss clearing, the bold claude header, tool calls as braille leaves, an agent growing from the crozier tip and the turn closing on a fern", comp, chrome, body, border)
+    write("demo-transcript.svg", w, h, "A fern transcript: your message in a moss clearing, the bold claude header, tool calls as braille leaves, an agent growing from the small gardener and the turn closing on a fern", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 

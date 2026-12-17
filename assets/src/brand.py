@@ -10,6 +10,8 @@ TINTS = {name: hex_.upper() for name, hex_ in re.findall(r"(\w+): '(#[0-9a-fA-F]
 FROND, SPROUT, MOSS, CROZIER = TOKENS["FROND"], TOKENS["SPROUT"], TOKENS["MOSS"], TOKENS["CROZIER"]
 BG, TEXT, SEC, DIM, LINE = TOKENS["BACKGROUND"], TOKENS["TEXT"], TOKENS["SECONDARY"], TOKENS["DIM"], TOKENS["LINE"]
 EMBER, CLEARING = TOKENS["EMBER"], TOKENS["CLEARING"]
+# The small gardener the mod draws at a frond's growing tip and in front of its names, two braille cells.
+GARDENER = re.search(r"export const TIP = '([^']*)'", _src).group(1)
 
 
 def mix(a, b, t):
@@ -39,7 +41,7 @@ CURL="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.
 # three leaflets stepping up the stem, each smaller than the last
 LEAVES=leaf(26,49,-155,18,5)+leaf(26,40.5,-152,14,4.2)+leaf(26,33,-150,10,3.3)
 
-# the crozier: a tan bud at the heart of the curl, the same tip the mod draws as `@`
+# the crozier: a tan bud at the heart of the curl, the tan of the fern's curled tips in the mod
 TIP=(39.82, 27.18, 4.3)
 
 def mark_g(color, transform="", tip=CROZIER):

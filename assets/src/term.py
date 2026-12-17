@@ -2,7 +2,7 @@ import os
 from fontTools.ttLib import TTFont
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
-from brand import f2
+from brand import f2, GARDENER
 # Geist Mono's .otf files. Set FERN_FONTS to the folder that holds them, the user font folder on macOS by default.
 FD=os.environ.get("FERN_FONTS") or os.path.expanduser("~/Library/Fonts")
 FONTS={700:"GeistMono-Bold.otf",400:"GeistMono-Regular.otf",500:"GeistMono-Medium.otf",600:"GeistMono-SemiBold.otf",300:"GeistMono-Light.otf"}
@@ -142,7 +142,7 @@ def frond_bar(reached,total,cells):
     count=f" {reached}/{total}"
     inside=max(2,cells-1-len(count))
     is_open=total>0 and reached>=total
-    grown=inside-1 if is_open else (0 if total==0 else js_round(reached/total*(inside-1)))
+    grown=inside-2 if is_open else (0 if total==0 else js_round(reached/total*(inside-2)))
     width=grown*2; rachis=FROND_SHAPE["rachis"]
     dots={(x,rachis) for x in range(width)}
     i=0; base=0
@@ -152,6 +152,6 @@ def frond_bar(reached,total,cells):
         for k in range(1,length+1):
             if base+k<width: dots.add((base+k,rachis+side*k))
         i+=1; base+=FROND_SHAPE["spacing"]
-    lower=[("⠒","stem"),(braille_row(dots,grown,1),"leaf"),("❦" if is_open else "@","open" if is_open else "tip"),
-           ("⠒"*(inside-grown-1),"stem"),(count,"count")]
+    lower=[("⠒","stem"),(braille_row(dots,grown,1),"leaf"),("❦" if is_open else GARDENER,"open" if is_open else "tip"),
+           ("⠒"*(inside-grown-2),"stem"),(count,"count")]
     return braille_row(dots,grown,0),lower

@@ -9,7 +9,8 @@ A fern-themed mod for Claude Code: subagents grow braille fronds as they reach t
 ## What it shows
 
 - **Agents pane.** One row per subagent: a braille coil, its type and model, a plant word and a clock. Toggle it with `/agents-pane`. When agents outnumber its rows it splits into two lanes, then folds rows, then shows `↓ 3 more unfurling`: scroll the pane with the mouse wheel to see them.
-- **Fronds.** Each milestone grows the agent's frond toward a tan `@` tip. Done opens into 🌿. A failure wilts with an ember `✗`.
+- **Fronds.** Each milestone grows the agent's frond, a tiny green gardener `⡮⢵` watering its tip. Done opens into 🌿. A failure wilts with an ember `✗`.
+- **Garden.** With no agents the pane shows the gardener tending a braille fern: strolling, trimming, watering, napping. It is still most of the time and stops the moment an agent starts.
 - **Transcript.** Your messages sit in a moss clearing. Tool calls hang off a stem as braille leaves.
 - **Band.** Under the prompt: folder, model, a braille context bar that turns tan then ember as it fills, a dot per running agent, and a coil with a new plant word every five seconds.
 - **Theme.** Claude Code's own interface in the same greens.
@@ -43,7 +44,7 @@ claude plugin test fern
 
 - [DESIGN.md](DESIGN.md): tokens, glyphs, words, motion and layout.
 - [CONTRIBUTING.md](CONTRIBUTING.md): issues, pull requests, adding words.
-- `assets/src`: rebuilds the art, for example `uv run --with fonttools python assets/src/build_demo.py assets`. Needs Geist Mono (set `FERN_FONTS` to its folder if it is not in `~/Library/Fonts`) and Chrome for PNG stills.
+- `assets/src`: rebuilds the art, for example `uv run --with fonttools python assets/src/build_demo.py assets`. Needs Geist Mono (set `FERN_FONTS` to its folder if it is not in `~/Library/Fonts`), bun for the garden frames and Chrome for PNG stills.
 
 ## License
 

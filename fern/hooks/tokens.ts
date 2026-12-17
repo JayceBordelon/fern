@@ -10,7 +10,7 @@ export type Tone = { hex: string; ansi: number }
 export const FROND: Tone = { hex: '#7bd88f', ansi: 114 }
 export const SPROUT: Tone = { hex: '#b8f2c2', ansi: 157 }
 export const MOSS: Tone = { hex: '#2f6b3f', ansi: 65 }
-// The tan of a fiddlehead's tip. Only the growing point `@` is ever drawn in it.
+// The tan of a fiddlehead's tip. Only the curled tips of the empty pane's fern are drawn in it.
 export const CROZIER: Tone = { hex: '#c8a66b', ansi: 179 }
 
 // The neutrals, from the Kanso Zen terminal palette.
@@ -115,8 +115,20 @@ export function braille(dots: ReadonlySet<string>, cells: number, row: number) {
 
 // The coil held still, for reduced motion: half wound.
 export const STILL_COIL = '⣸'
-// The fiddlehead's growing point: the crozier tip, the Claude mark and a curled agent.
-export const TIP = '@'
+// The gardener, small: the empty pane's gardener in two braille cells, a round head, two eyes, a body and legs.
+// It stands at a frond bar's growing tip and marks the pane header, Claude's replies, agent calls and a curled agent.
+export const TIP = '⡮⢵'
+// While its agent runs, the tip gardener waters the bare rachis ahead once a coil turn: it leans in, a drop
+// falls through the row above, one dot a step, and lands on the rachis. Then it rests until the next turn.
+const TIP_LEAN = '⡮⡵'
+const DROP = ['⠈', '⠐', '⠠', '⢀']
+const LANDED = '⠚'
+
+// The tip gardener at a coil step: itself, the drop in the cell above the rachis ahead, and that rachis cell.
+export function tipAt(step: number | undefined) {
+  const at = step === undefined ? -1 : ((step % SPINNER.length) + SPINNER.length) % SPINNER.length
+  return { tip: at === 0 || at === 1 ? TIP_LEAN : TIP, drop: DROP[at] ?? ' ', ahead: at === DROP.length ? LANDED : BARE_STEM }
+}
 // What is still to grow: the bare rachis ahead of the tip, a line of braille dots on the cell's second dot row,
 // level with the tip and the text beside it.
 export const BARE_STEM = '⠒'

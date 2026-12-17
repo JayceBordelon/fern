@@ -6,7 +6,7 @@ prompt and the band under them. Every row is built the way the mod builds it.
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from brand import *
-from term import EMOJI
+from term import EMOJI, width
 from fern_sim import pane_lines, band_left, seg_width, SPIN, SEPARATOR, gap
 from scene import Grid, Composer, rows_to_items, ground
 import build_demo as demo
@@ -20,7 +20,8 @@ w, h, x0, y0, chrome, border, title = demo.window(grid, COLS, ROWS + 5.4, "claud
 
 
 def call(leaf, label, arg, color=FROND, note="", tail=None):
-    row = [gap(2), ("├", color), (leaf, CROZIER if leaf == "@" else color), (" " + label.ljust(10), color), (arg, SEC)]
+    # The gardener is two cells wide, so its label gives up one and the argument stays in line.
+    row = [gap(2), ("├", color), (leaf, FROND if leaf == GARDENER else color), (" " + label.ljust(10 - (width(leaf) - 1)), color), (arg, SEC)]
     if note:
         row.append(("  " + note, DIM))
     return row + (tail or [])
@@ -28,21 +29,21 @@ def call(leaf, label, arg, color=FROND, note="", tail=None):
 
 left = [[] for _ in range(ROWS)]
 grounds = []
-left[0] = call("@", "agent", "researcher" + SEPARATOR + "haiku", note="Find the timer API")
+left[0] = call(GARDENER, "agent", "researcher" + SEPARATOR + "haiku", note="Find the timer API")
 left[1] = [gap(2), ("╰─", SPROUT), (EMOJI, None), (" ", None), (demo.word("turnEnd", "fully fronded") + SEPARATOR + "01:41", DIM)]
 for r in (3, 4):
     grounds.append(ground(grid, x0, y0, r, 0, LEFT, CLEARING))
 left[3] = [("▎ ", SPROUT), ("you", (SPROUT, 700))]
 left[4] = [("▎ ", SPROUT), ("restyle the countdown and get its tests passing", TEXT)]
-left[6] = [("@ ", (CROZIER, 700)), ("claude", (FROND, 700)), (SEPARATOR + demo.MODEL, DIM)]
+left[6] = [(GARDENER + " ", (FROND, 700)), ("claude", (FROND, 700)), (SEPARATOR + demo.MODEL, DIM)]
 left[7] = [gap(2), ("I will read the component and run its tests first.", TEXT)]
 left[8] = call("⠔", "read", "src/Countdown.tsx")
 left[9] = call("⠢", "grep", "tick")
 left[10] = call("⠔", "read", "src/Countdown.test.tsx")
 left[11] = call("⠢", "bash", "npm test -- countdown", EMBER, tail=[("  ✗ wilted", EMBER)])
 left[13] = [gap(2), ("Two tests wilt on the tick. Two agents take it from here.", TEXT)]
-left[14] = call("@", "agent", "implementer" + SEPARATOR + "opus", note="Restyle the countdown", tail=[(" ", None), (SPIN, FROND)])
-left[15] = call("@", "agent", "reviewer" + SEPARATOR + "sonnet", note="Review the diff", tail=[(" ", None), (SPIN, FROND)])
+left[14] = call(GARDENER, "agent", "implementer" + SEPARATOR + "opus", note="Restyle the countdown", tail=[(" ", None), (SPIN, FROND)])
+left[15] = call(GARDENER, "agent", "reviewer" + SEPARATOR + "sonnet", note="Review the diff", tail=[(" ", None), (SPIN, FROND)])
 working = demo.word("working", "photosynthesizing")
 
 names = ["Read the component", "Restyle the digits", "Fix the tick", "Run the tests", "Write it up"]

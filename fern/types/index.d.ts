@@ -42,6 +42,7 @@ declare module 'claude-code' {
       mainModel: string | null
       context: number | null
       place: string | null
+      gardenFrame: Frame
     }
   }
 }

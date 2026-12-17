@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { AGENT_DOT, BAR_CELLS, BAR_FULL, BAR_HALF, BAR_MIN, BAR_TRACK, BRANCH, CLAUDE_MARK, END_MARK, INDENT, LABEL_CELLS, LEAFLETS, YOU_GUTTER, argOf, rowWidth, wrapText, bandLeft, bandParts, barTone, contextBar, countLine, hintWidth, labelCell, noteRoot, withTheme } from '../hooks/surfaces'
-import { CLEARING, CROZIER, DIM, EMBER, FROND, FROND_EMOJI, MOSS, SECONDARY, SPINNER, SPROUT, TEXT, cellsOf, modelName, themed } from '../hooks/tokens'
+import { CLEARING, CROZIER, DIM, EMBER, FROND, FROND_EMOJI, MOSS, SECONDARY, SPINNER, SPROUT, TEXT, TIP, cellsOf, modelName, themed } from '../hooks/tokens'
 import { CAPS, IDLE_PHRASES, TURN_ENDS, WORKING } from '../hooks/words'
 
 const T0 = 1_800_000_000_000
@@ -15,7 +15,6 @@ const TEXT_HEX = TEXT.hex
 const SECONDARY_HEX = SECONDARY.hex
 const DIM_HEX = DIM.hex
 const EMBER_HEX = EMBER.hex
-const CROZIER_HEX = CROZIER.hex
 const SPROUT_HEX = SPROUT.hex
 const ROOT = '/work/countdown'
 const THEME = 'custom:fern:fern'
@@ -170,13 +169,13 @@ test('a message from anyone else, and the expanded view, keep the engine\'s row'
   expect(flat(expanded)).not.toContain(`${YOU_GUTTER} you`)
 })
 
-test('a reply opens under the crozier tip and claude in bold, the model dim and no clearing, later blocks draw in the body column, and summaries keep the engine\'s row', async ($, on) => {
+test('a reply opens under the small gardener and claude in bold, the model dim and no clearing, later blocks draw in the body column, and summaries keep the engine\'s row', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
   const first = await draw($, 'AssistantMessage', { text: 'On it.', isFirstOfReply: true })
   expect(lines(first)).toEqual(['', `${CLAUDE_MARK} claude · Opus 5.5`, `${PAD}On it.`])
-  expect(CLAUDE_MARK).toBe('@')
-  expect(marks(first, `${CLAUDE_MARK} `)[0]).toMatchObject({ color: CROZIER_HEX, bold: true })
+  expect(CLAUDE_MARK).toBe(TIP)
+  expect(marks(first, `${CLAUDE_MARK} `)[0]).toMatchObject({ color: FROND_HEX, bold: true })
   expect(marks(first, 'claude')[0]).toMatchObject({ color: FROND_HEX, bold: true })
   expect(texts(first).some(one => one.backgroundColor !== undefined)).toBe(false)
   expect(marks(first, ' · Opus 5.5')[0]?.color).toBe(DIM_HEX)
@@ -227,17 +226,19 @@ test('the word carries the call\'s state: a still frond word with a dim ellipsis
   expect(marks(cut, 'bash      ')[0]?.color).toBe(DIM_HEX)
 })
 
-test('an Agent call grows from the crozier tip, names its type and model, then its task in its own case, and coils while it runs', async ($, on) => {
+test('an Agent call grows from the small gardener, names its type and model, then its task in its own case, and coils while it runs', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
   const tip = `${PAD}${BRANCH}${CLAUDE_MARK} `
   const drawn = await draw($, 'ToolUse', { ...CALL, tool: 'Agent', input: { subagent_type: 'implementer', model: 'opus', description: 'Minimal restyle', prompt: 'x' } })
-  expect(lines(drawn)).toEqual([`${tip}agent     implementer · opus  Minimal restyle`])
-  expect(marks(drawn, `${CLAUDE_MARK} `)[0]?.color).toBe(CROZIER_HEX)
+  // The gardener is two cells wide, so the label gives up one and the argument starts in the usual column.
+  expect(lines(drawn)).toEqual([`${tip}agent    implementer · opus  Minimal restyle`])
+  expect(cellsOf(`${tip}agent    `)).toBe(cellsOf(`${PAD}${BRANCH}${LEAFLETS[0]} ${'read'.padEnd(LABEL_CELLS)}`))
+  expect(marks(drawn, `${CLAUDE_MARK} `)[0]?.color).toBe(FROND_HEX)
   const plain = await draw($, 'ToolUse', { ...CALL, tool: 'Agent', input: { description: 'Look around', prompt: 'x' } })
-  expect(lines(plain)).toEqual([`${tip}agent     general-purpose  Look around`])
+  expect(lines(plain)).toEqual([`${tip}agent    general-purpose  Look around`])
   const running = await draw($, 'ToolUse', { ...CALL, tool: 'Agent', input: { description: 'Look around', prompt: 'x' }, isRunning: true })
-  expect(still(lines(running))).toEqual([`${tip}agent     general-purpose  Look around ${SPINNER[0]}`])
+  expect(still(lines(running))).toEqual([`${tip}agent    general-purpose  Look around ${SPINNER[0]}`])
 })
 
 test('the expanded view gets the engine\'s own tool row', async ($, on) => {
@@ -271,8 +272,8 @@ test('a turn closes on the herb, a closing line of its own and a fixed width clo
   // The same row drawn again keeps its line.
   expect(lines(await draw($, 'TurnDuration', { word: 'Baked', durationMs: 64 * SECOND }))[0]).toBe(line)
   const waiting = await draw($, 'TurnDuration', { word: 'Baked', durationMs: 1000, waitingFor: { agents: [{ id: 'a', agentType: 'x' }, { id: 'b', agentType: 'y' }], workflows: 0 } })
-  expect(lines(waiting)).toEqual([`${PAD}╰─@ curled · waiting on 2 agents`])
-  expect(marks(waiting, '@ ')[0]?.color).toBe(CROZIER_HEX)
+  expect(lines(waiting)).toEqual([`${PAD}╰─${TIP} curled · waiting on 2 agents`])
+  expect(marks(waiting, `${TIP} `)[0]?.color).toBe(FROND_HEX)
 })
 
 // The hint line as the engine reads it in bypass mode: its label, then the band, in a row of HINT_COLUMNS.
@@ -439,19 +440,19 @@ test('rows and the band hold their width down to the narrowest terminal, and not
   expect(argOf({ file_path: '/elsewhere/b.ts' })).toBe('/elsewhere/b.ts')
 })
 
-test('notices keep their own case beside a dim dot, and the question dialog gets the crozier tip as its header', async ($, on) => {
+test('notices keep their own case beside a dim dot, and the question dialog gets the small gardener as its header', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
   expect(lines(await draw($, 'InfoNotice', { text: 'Using model fable', command: 'model' }))).toEqual([`${PAD}· Using model fable  /model`])
   const question = await draw($, 'AskUserQuestion', { tool: 'AskUserQuestion', questions: [] })
   expect(lines(question)[0]).toBe(`${CLAUDE_MARK} question`)
-  expect(marks(question, `${CLAUDE_MARK} `)[0]?.color).toBe(CROZIER_HEX)
+  expect(marks(question, `${CLAUDE_MARK} `)[0]?.color).toBe(FROND_HEX)
 })
 
 test('the agents-pane command answers in one quiet line', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
   const drawn = await draw($, 'CommandOutput', { command: 'agents-pane', args: '', text: 'Agents pane shown', isErrored: false })
-  expect(lines(drawn)).toEqual(['@ Agents pane shown'])
-  expect(marks(drawn, '@ ')[0]?.color).toBe(CROZIER_HEX)
+  expect(lines(drawn)).toEqual([`${TIP} Agents pane shown`])
+  expect(marks(drawn, `${TIP} `)[0]?.color).toBe(FROND_HEX)
 })

@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { OWN_COLORS, TINTS, TOKENS, ansiHex, cellsOf, hsv, isBlue } from '../hooks/tokens'
+import { OWN_COLORS, TINTS, TIP, TOKENS, ansiHex, cellsOf, hsv, isBlue } from '../hooks/tokens'
 import { THEME_BASE, THEME_KEYS, THEME_OVERRIDES, themeFile } from '../hooks/theme'
 
 const T0 = 1_800_000_000_000
@@ -220,7 +220,7 @@ async function tipColor($: $) {
   const find = (node: unknown): unknown => {
     if (node === null || typeof node !== 'object') return undefined
     const el = node as Node
-    if (el.type === 'Text' && (el.children ?? []).join('') === '@') return el.props?.color
+    if (el.type === 'Text' && (el.children ?? []).join('') === TIP) return el.props?.color
     for (const kid of el.children ?? []) {
       const hit = find(kid)
       if (hit !== undefined) return hit
@@ -234,14 +234,14 @@ test('true color is read from COLORTERM, TERM_PROGRAM or TERM, and read again wh
   const env: Record<string, string> = { TERM_PROGRAM: 'ghostty', TERM: 'xterm-256color' }
   setup(on, [], false, 'dark', env)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  expect(await tipColor($)).toBe(TOKENS.crozier.hex)
+  expect(await tipColor($)).toBe(TOKENS.frond.hex)
   // A reload raises session.start again, which reads the display afresh.
   env.FERN_TRUECOLOR = '0'
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  expect(await tipColor($)).toBe(`ansi256(${TOKENS.crozier.ansi})`)
+  expect(await tipColor($)).toBe(`ansi256(${TOKENS.frond.ansi})`)
   delete env.FERN_TRUECOLOR
   delete env.TERM_PROGRAM
   env.TERM = 'xterm-direct'
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  expect(await tipColor($)).toBe(TOKENS.crozier.hex)
+  expect(await tipColor($)).toBe(TOKENS.frond.hex)
 })

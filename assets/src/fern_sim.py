@@ -1,14 +1,14 @@
 """What the mod draws, ported from fern/hooks so the demos show its real frames.
 
-The words and the empty pane's fern are read straight from the mod's source, so a new word or a redrawn fern
-shows up in the demos on the next build.
+The words are read straight from the mod's source and the empty pane's garden is played by the mod's own garden
+module (through bun), so a new word or a redrawn gardener shows up in the demos on the next build.
 """
-import os, re
-from brand import FROND, SPROUT, MOSS, CROZIER, TEXT, SEC, DIM, LINE, EMBER
+import json, os, re, subprocess
+from brand import FROND, SPROUT, MOSS, CROZIER, TEXT, SEC, DIM, LINE, EMBER, GARDENER
 from term import EMOJI, width
 
 HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "fern", "hooks")
-TONES = {"FROND": FROND, "SPROUT": SPROUT, "MOSS": MOSS, "CROZIER": CROZIER, "undefined": None}
+TONES = {"frond": FROND, "sprout": SPROUT, "moss": MOSS, "crozier": CROZIER, "text": TEXT, "secondary": SEC, None: None}
 
 
 def _source(name):
@@ -27,12 +27,11 @@ def words():
     return sets
 
 
-def art(name="FERN"):
-    """The empty pane's drawing as rows of (text, tone) runs."""
-    src = _source("register.tsx")
-    body = re.search(rf"export const {name}: Art = \[\n(.*?)\n\]\n", src, re.S).group(1)
-    return [[(t, TONES[tone]) for t, tone in re.findall(r"\['([^']*)', (\w+)\]", line)]
-            for line in body.split("\n") if line.strip().startswith("[[")]
+def garden(columns, rows, seed, count):
+    """The empty pane's garden for a pane body: [(ms, rows of (text, tone) runs)], the still frame first."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "garden_frames.ts")
+    out = subprocess.run(["bun", script, str(columns), str(rows), str(seed), str(count)], check=True, capture_output=True, text=True).stdout
+    return [(f["ms"], [[(t, TONES[tone]) for t, tone in row] for row in f["rows"]]) for f in json.loads(out)["frames"]]
 
 
 # The pane, as register.tsx lays it out.
@@ -119,7 +118,7 @@ def frond_bar(reached, total, cells):
     count = f" {reached}/{total}"
     inside = max(2, cells - 1 - len(count))
     is_open = total > 0 and reached >= total
-    grown = inside - 2 if is_open else (0 if total == 0 else js_round(reached / total * (inside - 1)))
+    grown = inside - 2 if is_open else (0 if total == 0 else js_round(reached / total * (inside - 2)))
     w = grown * 2
     dots = {(x, 5) for x in range(w)}
     i = base = 0
@@ -131,7 +130,7 @@ def frond_bar(reached, total, cells):
                 dots.add((base + k, 5 + side * k))
         i += 1
         base += 3
-    tip = EMOJI if is_open else "@"
+    tip = EMOJI if is_open else GARDENER
     stem = "⠒" * max(0, inside - grown - width(tip))
     return {"above": braille_row(dots, grown, 0), "frond": braille_row(dots, grown, 1), "tip": tip,
             "open": is_open, "stem": stem, "count": count}
@@ -159,16 +158,30 @@ def head_row(card, cells, now):
     return spread(left, right, cells - GUTTER)
 
 
-def detail_rows(card, cells):
+# The tip gardener at a coil step, as tipAt in tokens.ts: it leans in, a drop falls through the row above the
+# bare rachis ahead and lands on it, then it rests until the coil comes round again.
+TIP_LEAN = "⡮⡵"
+DROP = ["⠈", "⠐", "⠠", "⢀"]
+
+
+def tip_at(step):
+    at = -1 if step is None else step % len(COIL)
+    return {"tip": TIP_LEAN if at in (0, 1) else GARDENER, "drop": DROP[at] if 0 <= at < len(DROP) else " ",
+            "ahead": "⠚" if at == len(DROP) else "⠒"}
+
+
+def detail_rows(card, cells, step=None):
     inner = max(1, cells - GUTTER - MARK - GUTTER)
     rows = [[(fit(card["task"], inner), SEC)]]
     plan = card.get("plan")
     if plan:
         reached, names = plan
         bar = frond_bar(reached, len(names), inner)
-        rows.append([gap(1), (bar["above"], FROND)])
-        rows.append([("⠒", MOSS), (bar["frond"], FROND), (bar["tip"], None if bar["open"] else CROZIER),
-                     (bar["stem"], MOSS), (bar["count"], SEC)])
+        tip = tip_at(None if bar["open"] or not bar["stem"] else step)
+        rows.append([gap(1), (bar["above"], FROND)] + ([] if bar["open"] else [gap(2), (tip["drop"], SPROUT)]))
+        lower = [(bar["tip"], None)] if bar["open"] else [(tip["tip"], FROND), (tip["ahead"], MOSS if tip["ahead"] == "⠒" else SPROUT),
+                                                        (bar["stem"][1:], MOSS)]
+        rows.append([("⠒", MOSS), (bar["frond"], FROND)] + lower + [(bar["count"], SEC)])
         now = names[reached] if reached < len(names) else "all reached"
         rows.append([(fit(now, inner), DIM)])
     elif card.get("step"):
@@ -194,11 +207,11 @@ def header(board, cells):
         tally = []
         for i, p in enumerate(parts):
             tally += ([] if i == 0 else [(SEPARATOR, SEC)]) + p
-    return spread([gap(GUTTER), ("@", CROZIER), gap(1), ("fern", TEXT)], tally, cells - GUTTER)
+    return spread([gap(GUTTER), (GARDENER, FROND), gap(1), ("fern", TEXT)], tally, cells - GUTTER)
 
 
 def empty_rows(cells, height, caption, drawings):
-    """The largest drawing that fits, then the caption under it, centered both ways, as emptyRows does."""
+    """The garden frame if it fits, then the caption under it, centered both ways, as emptyRows does."""
     room = max(1, height - 2)
     art_w = lambda a: max(sum(width(t) for t, _ in row) for row in a)
     fits = lambda a: len(a) + 2 <= room and art_w(a) + 2 * GUTTER <= cells
@@ -222,7 +235,7 @@ def pane_lines(board, cells, now, height, caption="", drawings=()):
         if i:
             out.append([])
         out.append(head_row(c, cells, now))
-        out += detail_rows(c, cells)
+        out += detail_rows(c, cells, now // 100)
     if live and ended:
         out.append([])
     return out + [head_row(c, cells, now) for c in ended]
