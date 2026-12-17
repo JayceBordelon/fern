@@ -1,10 +1,10 @@
 import { expect, test } from 'claude-code/testing'
-import { BUILDS, CREW_MAX, CREW_MS, ENTRY_MIN, SPARKLE, labelOf, leaveMs, legendOf, matesOf, posesOf, progressOf, trackOf } from '../hooks/crew'
+import { BUILDS, CREW_MAX, CREW_MS, ENTRY_MIN, SPARKLE, labelOf, leaveMs, legendOf, markOf, matesOf, posesOf, progressOf, trackOf } from '../hooks/crew'
 import type { CrewPlan, Mate, Need, Pose } from '../hooks/crew'
 import { GARDEN, drawCrew, grownTo, needOf, pruneTo } from '../hooks/garden'
 import { crewFor, paneLines } from '../hooks/register'
 import type { Lines } from '../hooks/register'
-import { BACKGROUND, BAR_FULL, BAR_HALF, BAR_TRACK, BUDDY, CREW, CROZIER, EMBER, FROND, MOSS, SPROUT, ansiHex, cellsOf, hsv, paint } from '../hooks/tokens'
+import { BACKGROUND, BAR_FULL, BAR_HALF, BAR_TRACK, BUDDY, CREW, CROZIER, DIM, DONE_MARK, EMBER, FROND, MOSS, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, ansiHex, cellsOf, hsv, paint } from '../hooks/tokens'
 import { IDLE_PHRASES } from '../hooks/words'
 import type { Card, Plan } from '../types'
 
@@ -230,20 +230,25 @@ function plain(runs: ReadonlyArray<readonly [string, unknown]>) {
   return runs.map(([text]) => text).join('')
 }
 
+// A track without its mark and the gap after it, the two cells every track opens on.
+function body(runs: ReadonlyArray<readonly [string, unknown]>) {
+  return plain(runs).slice(2)
+}
+
 test('a friend\'s track counts its milestones, a segment each filled in its color, and names the one it is on, at none, some and all reached', () => {
   const tone = CREW[2]!
   const none = trackOf(mate({ total: 5, label: 'Read the code' }), 40, T0, true)
-  expect(plain(none)).toBe(`0/5 ${BAR_TRACK.repeat(5)} Read the code`)
+  expect(plain(none)).toBe(`${STILL_DOT} 0/5 ${BAR_TRACK.repeat(5)} Read the code`)
   const some = trackOf(mate({ reached: 3, total: 5, label: 'Write it up' }), 40, T0, true)
-  expect(plain(some)).toBe(`3/5 ${BAR_FULL.repeat(3)}${BAR_TRACK.repeat(2)} Write it up`)
+  expect(plain(some)).toBe(`${STILL_DOT} 3/5 ${BAR_FULL.repeat(3)}${BAR_TRACK.repeat(2)} Write it up`)
   expect(some.filter(([text]) => text === BAR_FULL).every(([, color]) => color === tone)).toBe(true)
   expect(some.filter(([text]) => text === BAR_TRACK).every(([, color]) => color === MOSS)).toBe(true)
   expect(some.find(([text]) => text === 'Write it up')?.[1]).toBe(tone)
   const all = trackOf(mate({ reached: 5, total: 5, state: 'done', label: 'fluffed' }), 40, T0, true)
-  expect(plain(all)).toBe(`5/5 ${BAR_FULL.repeat(5)} fluffed`)
+  expect(plain(all)).toBe(`${DONE_MARK} 5/5 ${BAR_FULL.repeat(5)} fluffed`)
   // Wilted, the word is ember and the segments stay where it stopped.
   const wilt = trackOf(mate({ reached: 2, total: 5, state: 'failed', label: 'sunscorched' }), 40, T0, true)
-  expect(plain(wilt)).toBe(`2/5 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(3)} sunscorched`)
+  expect(plain(wilt)).toBe(`${WILT_MARK} 2/5 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(3)} sunscorched`)
   expect(wilt.at(-1)?.[1]).toBe(EMBER)
   // From what the board says, a finished agent has reached them all, and one with no plan has none to count.
   expect(progressOf(card(0, { outcome: 'done' }), { names: ['A', 'B'], reached: [true, false] })).toEqual({ reached: 2, total: 2 })
@@ -252,7 +257,7 @@ test('a friend\'s track counts its milestones, a segment each filled in its colo
 })
 
 test('with no milestones the track claims no share: no count, only a shimmer drifting along its bar, full once done', () => {
-  const at = (ms: number) => plain(trackOf(mate(), 40, T0 + ms, false))
+  const at = (ms: number) => body(trackOf(mate(), 40, T0 + ms, false))
   const seen = new Set([0, 1, 2, 3, 4, 5].map(s => at(s * SECOND)))
   expect(seen.size).toBeGreaterThan(2)
   for (const one of seen) {
@@ -263,14 +268,18 @@ test('with no milestones the track claims no share: no count, only a shimmer dri
   }
   // It drifts slowly: the same for a whole second.
   expect(at(SECOND)).toBe(at(SECOND + 900))
-  expect(plain(trackOf(mate({ state: 'done', label: 'fluffed' }), 40, T0, false))).toBe(`${BAR_FULL.repeat(4)} fluffed`)
+  expect(plain(trackOf(mate({ state: 'done', label: 'fluffed' }), 40, T0, false))).toBe(`${DONE_MARK} ${BAR_FULL.repeat(4)} fluffed`)
 })
 
-test('short of room the segments go first, then the name, so the count stands alone in the smallest pane', () => {
+test('short of room the segments go first, then the name, then the mark, so the count stands alone in the smallest pane', () => {
   const one = mate({ reached: 3, total: 5, label: 'Write it up' })
-  expect(plain(trackOf(one, 14, T0, true))).toBe('3/5 Write it…')
-  expect(plain(trackOf(one, 9, T0, true))).toBe('3/5')
-  expect(plain(trackOf(mate({ label: 'Read the code' }), 9, T0, true))).toBe(`${BAR_HALF}${BAR_TRACK.repeat(3)}`)
+  expect(plain(trackOf(one, 16, T0, true))).toBe(`${STILL_DOT} 3/5 Write it…`)
+  expect(plain(trackOf(one, 9, T0, true))).toBe(`${STILL_DOT} 3/5`)
+  expect(plain(trackOf(one, 5, T0, true))).toBe(`${STILL_DOT} 3/5`)
+  expect(plain(trackOf(one, 4, T0, true))).toBe('3/5')
+  expect(plain(trackOf(one, 3, T0, true))).toBe('3/5')
+  expect(plain(trackOf(mate({ label: 'Read the code' }), 9, T0, true))).toBe(`${STILL_DOT} ${BAR_HALF}${BAR_TRACK.repeat(3)}`)
+  expect(plain(trackOf(mate({ label: 'Read the code' }), 5, T0, true))).toBe(`${BAR_HALF}${BAR_TRACK.repeat(3)}`)
   // The narrowest pane a crew fits in still says where each friend is.
   for (const n of [1, 3]) {
     const board = crew(n)
@@ -287,8 +296,8 @@ test('a milestone reached is a beat: its segment sparkles a moment and its frien
   const one = mate({ reached: 2, total: 4, grewAt })
   const sparkle = trackOf(one, 40, grewAt + CREW_MS, false)
   expect(sparkle.some(([text, color]) => (SPARKLE as readonly string[]).includes(text) && color === SPROUT)).toBe(true)
-  expect(plain(sparkle).startsWith('2/4 ⠶')).toBe(true)
-  expect(plain(trackOf(one, 40, grewAt + 10 * SECOND, false))).toBe(`2/4 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(2)} Read the code`)
+  expect(body(sparkle).startsWith('2/4 ⠶')).toBe(true)
+  expect(body(trackOf(one, 40, grewAt + 10 * SECOND, false))).toBe(`2/4 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(2)} Read the code`)
   const mates = [one]
   const plan = crewFor(44, 40, mates)
   const hops = Array.from({ length: 10 }, (_, k) => posesOf(plan, mates, grewAt + k * CREW_MS, false)[0]!)
@@ -425,4 +434,85 @@ test('friends\' frames: 1, 3 and 8 friends helping in a 44 column pane, and 3 at
   expect(out).toContain('3/5')
   expect(out).toContain('2/2')
   expect(out).toContain(BAR_HALF)
+})
+
+test('a working friend\'s track opens on the coil in its color, stepping with the crew\'s frames and no faster', () => {
+  const tone = CREW[2]!
+  const one = mate({ reached: 1, total: 4 })
+  const glyphs = Array.from({ length: SPINNER.length }, (_, k) => trackOf(one, 40, T0 + k * CREW_MS, false)[0]!)
+  expect(glyphs.every(([, color]) => color === tone)).toBe(true)
+  // A full turn of the coil, one glyph a frame, in the coil's own order.
+  const start = SPINNER.indexOf(glyphs[0]![0])
+  expect(start).toBeGreaterThanOrEqual(0)
+  expect(glyphs.map(([text]) => text)).toEqual(SPINNER.map((_, k) => SPINNER[(start + k) % SPINNER.length]))
+  // Within a frame it holds, so nothing ticks between the crew timer's frames.
+  expect(markOf(one, T0 + 10, false)).toEqual(markOf(one, T0 + CREW_MS - 10, false))
+  expect(trackOf(one, 40, T0, false)[1]).toEqual([' ', undefined])
+})
+
+test('a waiting friend holds the coil still, a done one shows a check in its color and a wilted one a dim cross, none of them moving', () => {
+  const tone = CREW[2]!
+  const at = (over: Partial<Mate>, isStill = false) => new Set([0, 1, 2, 5, 9].map(k => JSON.stringify(markOf(mate(over), T0 + k * CREW_MS, isStill))))
+  expect(at({ state: 'waiting' })).toEqual(new Set([JSON.stringify([STILL_COIL, tone])]))
+  expect(at({ state: 'done' })).toEqual(new Set([JSON.stringify([DONE_MARK, tone])]))
+  expect(at({ state: 'failed' })).toEqual(new Set([JSON.stringify([WILT_MARK, DIM])]))
+  expect(plain(trackOf(mate({ state: 'failed', reached: 2, total: 5, label: 'sunscorched' }), 40, T0, false)).startsWith(`${WILT_MARK} 2/5`)).toBe(true)
+})
+
+test('under reduced motion a working or waiting friend\'s mark is a still dot in its color', () => {
+  const tone = CREW[2]!
+  for (const state of ['working', 'waiting'] as const) {
+    const marks = new Set([0, 1, 2, 7].map(k => JSON.stringify(markOf(mate({ state }), T0 + k * CREW_MS, true))))
+    expect(marks).toEqual(new Set([JSON.stringify([STILL_DOT, tone])]))
+  }
+  expect(markOf(mate({ state: 'done' }), T0, true)).toEqual([DONE_MARK, tone])
+  expect(markOf(mate({ state: 'failed' }), T0, true)).toEqual([WILT_MARK, DIM])
+})
+
+test('every mark is one cell and a gap, so each track\'s count starts in the same column whatever its agent is doing', () => {
+  for (const glyph of [...SPINNER, STILL_COIL, STILL_DOT, DONE_MARK, WILT_MARK]) expect(cellsOf(glyph)).toBe(1)
+  const states = ['working', 'waiting', 'done', 'failed'] as const
+  const mates = states.map((state, i) => mate({ id: `a${i}`, color: i, state, reached: state === 'done' ? 3 : 1, total: 3, label: 'Read the code' }))
+  for (const isStill of [false, true]) {
+    const plan = crewFor(44, 40, mates)
+    const legend = legendOf(plan, mates, T0 + 3 * CREW_MS, isStill)
+    const share = Math.floor((plan.cells - 2) / plan.perRow)
+    const columns = legend.flatMap(row => {
+      const line = row.map(([text]) => text).join('')
+      return Array.from({ length: plan.perRow }, (_, k) => line.slice(1 + k * share, 1 + (k + 1) * share)).filter(one => one.trim() !== '').map(one => one.search(/\d/))
+    })
+    expect(columns.length).toBe(states.length)
+    expect(new Set(columns)).toEqual(new Set([2]))
+  }
+})
+
+test('the mark goes before the count is ever cut, and every track fits its share from the narrowest pane up', () => {
+  const states = ['working', 'waiting', 'done', 'failed'] as const
+  for (const state of states) {
+    for (const total of [0, 3, 12]) {
+      const one = mate({ state, reached: state === 'done' ? total : Math.min(1, total), total, label: 'Find the timer API' })
+      const count = `${one.reached}/${one.total}`
+      for (let cells = 1; cells <= 60; cells++) {
+        for (const isStill of [false, true]) {
+          const track = trackOf(one, cells, T0 + 3 * CREW_MS, isStill)
+          const line = plain(track)
+          expect(cellsOf(line) <= cells ? 'fits' : `${state} ${total} at ${cells}: ${line}`).toBe('fits')
+          if (total === 0) continue
+          // The count is whole wherever it fits, and the mark is there only beside the whole count.
+          if (cellsOf(count) <= cells) expect(line.includes(count) ? 'whole' : `${cells}: ${line}`).toBe('whole')
+          const mark = markOf(one, T0 + 3 * CREW_MS, isStill)
+          if (cellsOf(count) + 2 > cells) expect(line.startsWith(`${mark[0]} `) ? `${cells}: ${line}` : 'no mark').toBe('no mark')
+          else expect(track[0]).toEqual(mark)
+        }
+      }
+    }
+  }
+  // In the narrowest pane each friend shows its mark and its count side by side.
+  for (const n of [1, 3]) {
+    const board = crew(n)
+    const plans = Object.fromEntries(board.map(one => [one.id, { names: ['A', 'B', 'C', 'D', 'E'], reached: [true, true, true, false, false] }]))
+    const lines = text(paneLines(board, plans, WIDTHS[0]!, T0 + MINUTE, 30, GARDEN, true))
+    const plan = crewFor(WIDTHS[0]!, 30, matesOf(board, plans, T0, WIDTHS[0]!))
+    for (const line of lines.slice(2, 2 + plan.legend)) expect(line).toContain(`${STILL_DOT} 3/5`)
+  }
 })

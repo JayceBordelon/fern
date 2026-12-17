@@ -6,7 +6,7 @@
 // and walks off quietly.
 // Everything here follows from the board and the clock alone, with no engine calls and nothing kept between frames,
 // so a test can draw any moment of it.
-import { BAR_FULL, BAR_HALF, BAR_TRACK, CREW, DIM, EMBER, MOSS, SPROUT, WORDS, cellsOf, fit } from './tokens'
+import { BAR_FULL, BAR_HALF, BAR_TRACK, CREW, DIM, DONE_MARK, EMBER, MOSS, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, WORDS, cellsOf, fit } from './tokens'
 import type { Tone } from './tokens'
 import type { Card, Plan } from '../types'
 import { SCENE, sceneSize, stationsIn } from './garden'
@@ -186,29 +186,46 @@ function slotsFor(stations: readonly Station[], colors: readonly number[]) {
 
 type Run = readonly [string, Tone | undefined]
 
-// A friend's track in `cells` cells at `now`, without its trailing gap: the count of milestones reached, a segment
-// for each, filled in its color, the one just reached sparkling a moment, and the milestone it is on, in its color
-// (a wilted one's word in ember). With no milestones, a drifting shimmer, full once done. Short of room the segments
-// go first, then the name, so `3/5` is the last thing left.
+// The mark a friend's track opens on: the coil, stepping with the crew's frames, while its agent works, the coil
+// held still while it waits, a dot for either under reduced motion, a check once done, and the wilt mark, dim, once
+// wilted. One cell, so every track's count starts in the same column.
+export function markOf(mate: Mate, now: number, isStill: boolean): Run {
+  const tone = CREW[mate.color]
+  if (mate.state === 'done') return [DONE_MARK, tone]
+  if (mate.state === 'failed') return [WILT_MARK, DIM]
+  if (isStill) return [STILL_DOT, tone]
+  return [mate.state === 'waiting' ? STILL_COIL : SPINNER[Math.floor(now / CREW_MS) % SPINNER.length]!, tone]
+}
+
+function cellsIn(runs: readonly Run[]) {
+  return runs.reduce((sum, [text]) => sum + cellsOf(text), 0)
+}
+
+// A friend's track in `cells` cells at `now`, without its trailing gap: its mark, the count of milestones reached,
+// a segment for each, filled in its color, the one just reached sparkling a moment, and the milestone it is on, in
+// its color (a wilted one's word in ember). With no milestones, a drifting shimmer, full once done. Short of room
+// the segments go first, then the name, then the mark, so `3/5` is the last thing left.
 export function trackOf(mate: Mate, cells: number, now: number, isStill: boolean): Run[] {
   const tone = CREW[mate.color]
   const words: Run = [mate.label, mate.state === 'failed' ? EMBER : tone]
-  const named = (lead: Run[]) => {
-    const room = cells - lead.reduce((sum, [text]) => sum + cellsOf(text), 0) - 1
-    return room >= LABEL_MIN ? [...lead, [' ', undefined] as Run, [fit(words[0], room), words[1]] as Run] : undefined
+  const lead: Run[] = [markOf(mate, now, isStill), [' ', undefined]]
+  const named = (start: Run[]) => {
+    const room = cells - cellsIn(start) - 1
+    return room >= LABEL_MIN ? [...start, [' ', undefined] as Run, [fit(words[0], room), words[1]] as Run] : undefined
   }
+  const whole = (runs: Run[]) => (cellsIn(runs) <= cells ? runs : undefined)
+  const shown = (runs: Run[]) => runs.filter(([text]) => text !== '')
   if (mate.total === 0) {
     const isFull = mate.state === 'done'
     const at = isStill ? 0 : Math.floor(now / SHIMMER_MS) % SHIMMER_CELLS
     const bar: Run[] = isFull ? [[BAR_FULL.repeat(SHIMMER_CELLS), tone]] : [[BAR_TRACK.repeat(at), MOSS], [BAR_HALF, tone], [BAR_TRACK.repeat(SHIMMER_CELLS - at - 1), MOSS]]
-    return (named(bar) ?? (cells >= SHIMMER_CELLS ? bar : [[fit(words[0], cells), words[1]]])).filter(([text]) => text !== '')
+    return shown(named([...lead, ...bar]) ?? whole([...lead, ...bar]) ?? whole(bar) ?? [[fit(words[0], cells), words[1]]])
   }
   const count: Run = [`${mate.reached}/${mate.total}`, tone]
   const isCheering = !isStill && mate.grewAt !== undefined && now - mate.grewAt >= 0 && now - mate.grewAt < CHEER_MS && mate.reached > 0
   const fresh = isCheering ? mate.reached - 1 : -1
   const segments: Run[] = Array.from({ length: mate.total }, (_, k): Run => (k === fresh ? [SPARKLE[Math.floor(now / CREW_MS) % SPARKLE.length]!, SPROUT] : k < mate.reached ? [BAR_FULL, tone] : [BAR_TRACK, MOSS]))
-  const full = named([count, [' ', undefined], ...segments]) ?? named([count])
-  return (full ?? (cellsOf(count[0]) <= cells ? [count] : [[fit(count[0], cells), DIM]])).filter(([text]) => text !== '')
+  return shown(named([...lead, count, [' ', undefined], ...segments]) ?? named([...lead, count]) ?? whole([...lead, count]) ?? whole([count]) ?? [[fit(count[0], cells), DIM]])
 }
 
 // The lines over the scene: each friend's track, `perRow` to a line, each kept to its share of the line.

@@ -144,6 +144,10 @@ export const OPEN = FROND_EMOJI
 // The glyphs that keep their own colors, so the token colors never reach them.
 export const OWN_COLORS: readonly string[] = [FROND_EMOJI]
 export const WILT_MARK = '✗'
+// A friend's track opens on a mark of where its agent stands: the coil while it works, a dot in its place under
+// reduced motion, a check once it is done and the wilt mark, dim, once it failed.
+export const DONE_MARK = '✓'
+export const STILL_DOT = '•'
 // The words of a frond's life, used for every state Fern names.
 export const WORDS = { running: 'unfurling', done: 'frond', failed: 'wilted', waiting: 'curled', idle: 'dormant', ended: 'unfurled' }
 
