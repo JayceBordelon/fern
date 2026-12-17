@@ -127,8 +127,8 @@ function dots(out: string[], from: number) {
   return n
 }
 
-test('a subagent sets milestones: its friend\'s track counts them and says the one it is on, and the big fern grows with each one reached', async ($, on) => {
-  // Held still, so the friend holds its pose and only its track and the fern change from one drawing to the next.
+test('a subagent sets milestones: its friend\'s sprig grows a leaf for each one reached, its bubble names the one it is on, and the big fern grows with each', async ($, on) => {
+  // Held still, so the friend holds its pose and only its sprig, its bubble and the fern change between drawings.
   on('env.get', (_, e) => ({ value: e.name === 'FERN_REDUCED_MOTION' ? '1' : undefined }))
   // The context window half full, so the big fern stands tall enough to show its new growth.
   on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 100_000, window: 200_000, percent: 50 }, rateLimits: [] } }))
@@ -136,31 +136,35 @@ test('a subagent sets milestones: its friend\'s track counts them and says the o
   await start($, clock)
   world.list = [agent('a1', { description: 'Draft the issues memo' })]
   await poke($, clock)
-  // Before a plan, the friend says its task, with no count.
-  expect((await draw($)).join('\n')).toContain('Draft the issues memo')
-  expect((await draw($)).join('\n')).not.toMatch(/\d\/\d/)
+  // Before a plan, the friend thinks, with no count anywhere and no rows of words over the scene.
+  const bare = await draw($)
+  expect(bare.join('\n')).toContain('thinking…')
+  expect(bare.join('\n')).not.toMatch(/\d\/\d/)
+  expect(bare.join('\n')).not.toContain('Draft the issues memo')
 
   const set = await milestones($, { agentId: 'a1', action: 'set', milestones: ['Read record', 'List issues', 'Draft memo', 'Check cites'] })
   expect(String(set.result)).toContain('M1 Read record')
   await poke($, clock)
   const out = await draw($)
   expect(out[0]).toMatch(/^ ⢞⡳ fern +1 unfurling$/u)
-  const line = out.findIndex(row => row.includes('Read record'))
-  expect(line).toBeGreaterThan(1)
-  expect(out[line]).toContain('0/4 ⠒⠒⠒⠒ Read record')
+  expect(out.join('\n')).toContain('Read record')
+  expect(out.join('\n')).not.toMatch(/\d\/\d/)
 
   await milestones($, { agentId: 'a1', action: 'done', milestone: 1 })
   await milestones($, { agentId: 'a1', action: 'done', milestone: 'List issues' })
   await clock.advance(10 * CREW_MS)
   const grown = await draw($)
-  expect(grown[line]).toContain('2/4 ⠶⠶⠒⠒ Draft memo')
+  expect(grown.join('\n')).toContain('Draft memo')
   expect(grown.join('\n')).not.toContain('Read record')
+  // Two leaves on the sprig: more dots under the bubble than before.
+  const top = grown.findIndex(row => row.includes('Draft memo'))
+  expect(dots(grown, top + 2)).toBeGreaterThan(dots(out, top + 2))
   for (const n of [3, 4]) await milestones($, { agentId: 'a1', action: 'done', milestone: n })
   await clock.advance(10 * CREW_MS)
   const full = await draw($)
-  // All reached, it says its task again, every segment filled, and the big fern has grown with each.
-  expect(full[line]).toContain('4/4 ⠶⠶⠶⠶ Draft the issues memo')
-  expect(dots(full, line + 1)).toBeGreaterThan(dots(out, line + 1))
+  // All reached, it thinks calmly again, and the big fern has grown with each.
+  expect(full.join('\n')).toContain('thinking…')
+  expect(dots(full, top + 2)).toBeGreaterThan(dots(grown, top + 2))
 })
 
 test('a bad call is refused with a reason the model can act on', async ($, on) => {
@@ -179,7 +183,8 @@ test('a bad call is refused with a reason the model can act on', async ($, on) =
 test('the main conversation sets milestones for an agent named by its description', async ($, on) => {
   const { clock, world } = setup(on)
   await start($, clock)
-  world.list = [agent('a7', { description: 'Rename the mock' })]
+  // Started a minute ago, so its friend is at its station with room for a bubble.
+  world.list = [agent('a7', { description: 'Rename the mock', startTime: T0 - MINUTE })]
   await poke($, clock)
   const out = await milestones($, { agent: 'rename the mock', action: 'set', milestones: ['Cut code', 'Rename', 'Release'] })
   expect(String(out.result)).toContain('M3 Release')

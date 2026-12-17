@@ -1,12 +1,15 @@
 // The pane's garden: a gardener tending a big braille fern in a small world that fills the whole pane, the fern as
 // tall as the context window is full and wilting as it nears full, and his crew of friends helping him grow it on
-// the same ground while subagents run.
+// the same ground while subagents run, each with a sprig of its milestones beside it and a thought over its head.
 // Everything here is plain drawing and planning with no engine calls, so register.tsx's timer plays it and a test
 // can step it by hand. The ground, the fern and every sprite are worked out once and kept, so a frame copies the
 // still scene and stamps only what moves on top.
-import { ASH, BUDDY, CREW, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, STRAW, fit } from './tokens'
+import { ASH, BUDDY, CREW, CROZIER, DIM, EMBER, FROND, MOSS, SECONDARY, SPROUT, STRAW, cellsOf, fit } from './tokens'
 import type { Tone } from './tokens'
-import type { Build, Crew, Pose } from './crew'
+import { CHEER_MS as LEAF_CHEER_MS, CREW_MS } from './crew'
+import type { Build, Crew, Mate, Pose } from './crew'
+import { cloudOf, placeBubbles } from './thoughts'
+import type { Asker, Box } from './thoughts'
 
 // Pacing in ms. While something happens the scene moves at up to eight frames a second. Between behaviors the
 // gardener rests for seconds with nothing moving but a blink, so the pane is still most of the time.
@@ -518,8 +521,9 @@ const TINY: Kit = {
 
 // A friend is the gardener a size down: the small one beside the big gardener, the tiny one beside the small.
 const FRIEND_KITS: Readonly<Record<Build, Kit>> = { mini: SMALL, tiny: TINY }
-// Friends stand at least this many dots apart, and at most this many work in a scene.
-const STATION_GAP = 2
+// Friends stand at least this many dots apart, room for the sprig each carries behind it, and at most this many
+// work in a scene.
+const STATION_GAP: Readonly<Record<Build, number>> = { mini: 4, tiny: 4 }
 const FRIEND_LIMIT = 8
 export type Station = { x: number; facing: 1 | -1 }
 
@@ -1141,15 +1145,19 @@ function stampActor(grid: Grid, L: Layout, who: Gardener, body: number, kit = L.
 export function stationsIn(size: Size, build: Build): Station[] {
   const L = layoutOf(size)
   const w = FRIEND_KITS[build].w
-  const pitch = w + STATION_GAP
-  const { min, max } = { min: 2, max: L.w - w - 2 }
+  const gap = STATION_GAP[build]
+  const pitch = w + gap
+  const reach = -SPRIG_REACH[build]
   const me = home(L)
   const out: Array<Station & { rank: number }> = []
   for (let k = -Math.ceil(L.w / pitch); k <= Math.ceil(L.w / pitch); k++) {
     const x = 2 * Math.round((L.base.x - w / 2 + k * pitch) / 2)
-    const isClear = x + w <= me - STATION_GAP || x >= me + L.kit.w + STATION_GAP
+    const facing = x + w / 2 <= L.base.x ? 1 : -1
+    // Its sprig is behind it, so it needs that much more room on the side away from the fern.
+    const [min, max] = facing === 1 ? [2 + reach, L.w - w - 2] : [2, L.w - w - 2 - reach]
+    const isClear = x + w + (facing === 1 ? 0 : reach) <= me - gap || x - (facing === 1 ? reach : 0) >= me + L.kit.w + gap
     if (x < min || x > max || !isClear) continue
-    out.push({ x, facing: x + w / 2 <= L.base.x ? 1 : -1, rank: k === 0 ? Infinity : Math.abs(k) * 2 + (k < 0 ? 1 : 0) })
+    out.push({ x, facing, rank: k === 0 ? Infinity : Math.abs(k) * 2 + (k < 0 ? 1 : 0) })
   }
   return out
     .sort((a, b) => a.rank - b.rank)
@@ -1158,26 +1166,164 @@ export function stationsIn(size: Size, build: Build): Station[] {
 }
 
 // The crew's scene: the big gardener's garden with his friends at work in it on the same ground, each behind him,
-// and the count of friends out of view on the bottom row. Where they work the fern answers: new growth greens the
-// tips of the fronds nearest them, dew beads where they mist and it perks up while they water or prop it.
+// a sprig beside each and a thought bubble over each that has room, and the count of friends out of view on the
+// bottom row. Where they work the fern answers: new growth greens the tips of the fronds nearest them, dew beads
+// where they mist and it perks up while they water or prop it.
 export function drawCrew(garden: Garden, crew: Crew): Art {
+  const laid = layCrew(garden, crew)
+  if (laid === undefined) return []
+  const { L, grid, over, bubbles } = laid
+  for (const { bubble, mate } of bubbles) {
+    const edge = mate.state === 'failed' ? DIM : CREW[mate.color]
+    const words = mate.state === 'failed' ? EMBER : mate.thought === undefined && mate.state !== 'done' ? DIM : CREW[mate.color]
+    const cloud = cloudOf(bubble.text)
+    text(over, L.cells, bubble.left, bubble.row - 1, cloud.top, edge)
+    text(over, L.cells, bubble.left, bubble.row, cloud.middle, edge)
+    text(over, L.cells, bubble.left + 2, bubble.row, bubble.text, words)
+    text(over, L.cells, bubble.left, bubble.row + 1, cloud.bottom, edge)
+    for (const round of bubble.trail) if (round.glyph !== undefined) write(over, L.cells, round.col, round.row, round.glyph, edge)
+  }
+  if (crew.plan.more > 0) centered(over, L.cells, L.rows - 1, `+${crew.plan.more}`, DIM)
+  return encode(grid, L.cells, L.rows, over)
+}
+
+// The thought bubbles in a crew's scene, each with its friend's id, and the boxes they keep clear of: the big
+// gardener, his buddy, and every friend with its sprig.
+export function bubblesOf(garden: Garden, crew: Crew) {
+  const laid = layCrew(garden, crew)
+  return { bubbles: laid?.bubbles.map(({ bubble, mate }) => ({ ...bubble, id: mate.id })) ?? [], blocked: laid?.blocked ?? [] }
+}
+
+// The crew's scene laid out: everyone stamped in the grid, and a bubble for each friend at its station that has room.
+function layCrew(garden: Garden, crew: Crew) {
   const { plan } = crew
-  if (plan.main === undefined) return []
+  if (plan.main === undefined) return undefined
   const L = layoutOf(plan.main)
   const kit = FRIEND_KITS[plan.build]
+  const [now, isStill] = [crew.now ?? 0, crew.isStill ?? true]
   const poses = crew.poses.map(pose => (pose === undefined || kit !== TINY ? pose : { ...pose, tool: undefined }))
   const g = helped(L, garden, poses, kit)
   const grid: Grid = { w: L.w, h: L.h, z: stillOf(L, g.fern).slice() }
   const over: Over = new Map()
+  const askers: Asker[] = []
+  const owners: Mate[] = []
+  const blocked: Box[] = [actorBox(L, g.me, L.kit), ...(g.buddy === undefined ? [] : [actorBox(L, g.buddy, L.kit)])]
   poses.forEach((pose, i) => {
     const mate = crew.mates[i]
     if (pose === undefined || mate === undefined) return
     stampActor(grid, L, pose, Z.friend + mate.color, kit)
     choreAt(grid, L, pose, kit)
+    const box = friendBox(L, pose, kit, sprigAt(grid, L, pose, mate, kit, now, isStill))
+    blocked.push(box)
+    if (pose.x !== plan.slots[i]?.x) return
+    askers.push({ col: Math.floor((placeOf(L, pose, kit).left + kit.w / 2) / 2), top: box.top, text: mate.thought ?? mate.label, least: mate.thought === undefined ? 2 : 1, activeAt: mate.activeAt })
+    owners.push(mate)
   })
   paint(grid, L, g, over)
-  if (plan.more > 0) centered(over, L.cells, L.rows - 1, `+${plan.more}`, DIM)
-  return encode(grid, L.cells, L.rows, over)
+  const bubbles = placeBubbles(L.cells, askers, blocked).map(bubble => ({ bubble, mate: owners[bubble.index]! }))
+  return { L, grid, over, bubbles, blocked }
+}
+
+// Words laid over a row from cell `cx`, a wide glyph taking the cell after it too.
+function text(over: Over, cells: number, cx: number, cy: number, words: string, tone: Tone | undefined) {
+  let at = cx
+  for (const char of Array.from(words)) {
+    write(over, cells, at, cy, char, tone)
+    if (cellsOf(char) === 2) write(over, cells, ++at, cy, '', tone)
+    at += 1
+  }
+}
+
+// The cells a gardener takes up this frame, arms and tools included.
+function actorBox(L: Layout, who: Gardener, kit: Kit): Box {
+  const place = placeOf(L, who, kit)
+  const marks = spriteOf(kit, who, handOf(L, who, kit)).marks
+  const xs = marks.map(m => place.sx(m.x))
+  const ys = marks.map(m => place.top + m.y)
+  return { left: Math.floor(Math.min(...xs) / 2), right: Math.floor(Math.max(...xs) / 2), top: Math.floor(Math.min(...ys) / 4), bottom: Math.floor(Math.max(...ys) / 4) }
+}
+
+// The cells a friend and its sprig take up this frame, from its sprig's tip to its front hand.
+function friendBox(L: Layout, pose: Pose, kit: Kit, sprig: readonly P[]): Box {
+  const place = placeOf(L, pose, kit)
+  const xs = [place.sx(SPRIG_REACH[kit === TINY ? 'tiny' : 'mini']), place.sx(kit.w + 1), ...sprig.map(p => p.x)]
+  const ys = [place.top - kit.sprout.art.length, ...sprig.map(p => p.y)]
+  return { left: Math.floor(Math.max(0, Math.min(...xs)) / 2), right: Math.floor(Math.max(...xs) / 2), top: Math.floor(Math.max(0, Math.min(...ys)) / 4), bottom: Math.floor((L.ground - 1) / 4) }
+}
+
+// How far behind a friend its sprig reaches, in its own dots.
+const SPRIG_REACH: Readonly<Record<Build, number>> = { mini: -3, tiny: -2 }
+// A sprig with no milestones is a bud that sways a step every SWAY_MS, out and back.
+export const SWAY_MS = 600
+const SWAY: ReadonlyArray<readonly [number, number]> = [[0, 0], [0, -1], [-1, -1], [0, -1]]
+// The tiny friend's sprig shows its milestones on this many nodes at most, scaled.
+export const TINY_NODES = 4
+
+// A friend's sprig in its own dots, facing right, from the dot row under its feet up: held in its back hand, a node
+// every other dot up the stem, each node a leaf out and up once its milestone is reached, else a bud. With no
+// milestones, a bud that sways. Wilted, gray, the leaves hanging and the tip bent over. The tiny friend's is one cell:
+// a node a dot, a leaf a dot beside it, at most TINY_NODES.
+export function sprigOf(build: Build, mate: Pick<Mate, 'reached' | 'total' | 'state'>, now: number, isStill: boolean) {
+  const isWilted = mate.state === 'failed'
+  const sway = SWAY[isStill || isWilted ? 0 : Math.floor(now / SWAY_MS) % SWAY.length]!
+  const stem: P[] = []
+  const leaves: P[] = []
+  const buds: P[] = []
+  if (build === 'tiny') {
+    const nodes = Math.min(mate.total, TINY_NODES)
+    const full = mate.total === 0 ? 0 : mate.reached >= mate.total ? nodes : Math.min(nodes - 1, Math.ceil((mate.reached * nodes) / mate.total))
+    if (nodes === 0) return { stem: pts(-1, -1, -1, -2), leaves, buds: [{ x: -1 + sway[1], y: -3 }], tip: { x: -1, y: -3 } }
+    for (let k = 0; k < nodes; k++) stem.push({ x: -1, y: -1 - k })
+    for (let k = 0; k < full; k++) leaves.push({ x: -2, y: -1 - k })
+    return { stem, leaves, buds, tip: { x: -2, y: -full } }
+  }
+  if (mate.total === 0) {
+    stem.push(...pts(-1, -1, -1, -2, -1, -3))
+    const [low, high] = isWilted ? [-1, -2] : sway
+    buds.push({ x: -1 + low, y: -4 }, { x: -2 + low, y: -4 }, { x: -1 + high, y: isWilted ? -3 : -5 }, { x: -2 + high, y: isWilted ? -3 : -5 })
+    return { stem, leaves, buds, tip: { x: -2, y: -5 } }
+  }
+  const top = -2 * mate.total - 1
+  for (let y = -1; y >= top + (isWilted ? 2 : 0); y--) stem.push({ x: -1, y })
+  if (isWilted) stem.push({ x: -2, y: top + 1 }, { x: -3, y: top + 2 })
+  for (let k = 0; k < mate.total; k++) {
+    const y = -2 - 2 * k
+    if (k < mate.reached) leaves.push({ x: -2, y }, { x: -3, y: isWilted ? y + 1 : y - 1 })
+    else buds.push({ x: -2, y })
+  }
+  return { stem, leaves, buds, tip: { x: -3, y: -3 - 2 * Math.max(0, mate.reached - 1) } }
+}
+
+// A friend's sprig drawn behind it in the green of a new leaf, or gray once wilted, clear of the plant around it,
+// the newest leaf sparkling in the friend's color while it cheers. Returns the scene dots it took.
+function sprigAt(grid: Grid, L: Layout, pose: Pose, mate: Mate, kit: Kit, now: number, isStill: boolean): P[] {
+  const build: Build = kit === TINY ? 'tiny' : 'mini'
+  const sprig = sprigOf(build, mate, now, isStill)
+  const place = placeOf(L, pose, kit)
+  const foot = place.top + kit.body.length + kit.legs[pose.legs].length
+  const at = (p: P) => ({ x: place.sx(p.x), y: foot + p.y })
+  const z = mate.state === 'failed' ? Z.dry : Z.leaf
+  const dots = [...sprig.stem, ...sprig.leaves, ...sprig.buds].map(at)
+  for (const p of dots) {
+    for (let dy = -HALO; dy <= HALO; dy++) {
+      for (let dx = -HALO; dx <= HALO; dx++) {
+        const [x, y] = [p.x + dx, p.y + dy]
+        if (x < 0 || y < 0 || x >= grid.w || y >= grid.h) continue
+        const one = grid.z[y * grid.w + x]!
+        if (one >= Z.mound && one < ACTOR) grid.z[y * grid.w + x] = 0
+      }
+    }
+  }
+  for (const p of dots) put(grid, p.x, p.y, z)
+  const since = mate.grewAt === undefined ? Infinity : now - mate.grewAt
+  if (!isStill && mate.reached > 0 && since >= 0 && since < LEAF_CHEER_MS) {
+    const beat = Math.floor(now / CREW_MS) % 2
+    for (const p of beat === 0 ? pts(-1, -1, -2, -2, 1, -2) : pts(-2, -1, -1, -2, -1, 0)) {
+      const spark = at({ x: sprig.tip.x + p.x, y: sprig.tip.y + p.y })
+      put(grid, spark.x, spark.y, Z.friend + mate.color)
+    }
+  }
+  return dots
 }
 
 // The fern as the crew's work leaves it this frame.
@@ -2178,8 +2324,7 @@ function rest(r: Reel) {
 }
 
 // The garden in a scene of another size: what lies on the ground is set back on it, the gardener in bounds, nothing
-// in the air, and a pod that was falling hangs on its frond again. The scene shrinks to make room for the crew's
-// tracks when an agent starts and grows back when the last friend leaves.
+// in the air, and a pod that was falling hangs on its frond again, as when the pane is resized.
 function grounded(garden: Garden, L: Layout): Garden {
   const { min, max } = bounds(L)
   const kit = L.kit

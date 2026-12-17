@@ -3,6 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import { CREW, CROZIER, DIM, EMBER, FROND, MOSS, SPROUT } from '../hooks/tokens'
 import { CREW_MS } from '../hooks/crew'
+import { THINKING } from '../hooks/thoughts'
 import { endText } from '../hooks/register'
 import { IDLE_PHRASES } from '../hooks/words'
 import type { Card } from '../types'
@@ -156,9 +157,11 @@ test('sample frames: a turn in the transcript, the band, and the Agents pane wit
     show(`agents pane (${PANE_COLUMNS} columns)`, pane),
   ]
   for (const frame of frames) for (const line of frame) expect(HEAVY.test(line)).toBe(false)
-  // Two friends, each saying what it is on in its own color: the first its milestone, the second its task.
-  expect(frames[2]?.join('\n')).toContain('Ease the last ten')
-  expect(frames[2]?.join('\n')).toContain('Review the diff')
+  // Two friends, each thinking in its own color: the first of the milestone it is on, a word short to make room for
+  // its neighbour's bubble, the second calmly, its last call long done. No track rows over the scene.
+  expect(frames[2]?.join('\n')).toContain('Ease the last')
+  expect(frames[2]?.join('\n')).toContain(THINKING)
+  expect(frames[2]?.join('\n')).not.toMatch(/\d\/\d/)
   expect(frames[2]?.join('\n')).toMatch(/1{4,}/)
   expect(frames[2]?.join('\n')).toMatch(/2{4,}/)
 })
@@ -196,15 +199,18 @@ test('sample frames: a friend appearing at one crew frame and the next, then fri
   list.splice(2, 2, { ...(list[2] as AgentInfo), status: 'completed' }, { ...(list[3] as AgentInfo), status: 'failed' })
   await $.turn.start({ text: '', turnId: 't3', agentId: 'a2' })
   await clock.settle()
+  // A moment after the two finish, the second running agent starts its tests: the newest thing in the garden.
+  await clock.advance(SECOND)
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'g1', agentId: 'a2', command: 'npm test -- countdown' })
   const board = show(`two running (with and without milestones), one done, one failed (${PANE_COLUMNS} columns)`, await paneAt())
   await clock.advance(CREW_MS)
   const next = show('the same pane at the next crew frame', await paneAt())
   expect(next.length).toBe(board.length)
   show('toasts', [[{ text: endText({ ...CARD, outcome: 'done', finishedAt: CARD.startTime + 64 * SECOND }) }], [{ text: endText({ ...CARD, type: 'explorer', outcome: 'failed', finishedAt: CARD.startTime + 12 * SECOND }) }]])
   for (const line of [...tick0, ...board]) expect(HEAVY.test(line)).toBe(false)
-  // The first says the milestone it is on, the done and the wilted their words, the wilted one in ember.
-  expect(board.join('\n')).toContain('Run the tests')
-  expect(board.join('\n')).toContain('Review the diff')
+  // Four friends in a narrow pane: the most recently busy get the bubbles, the second thinking of its call and the
+  // wilted one its word, in ember.
+  expect(board.join('\n')).toContain('Run tests')
   expect(board.join('\n')).toMatch(/e{5,}/)
 })
 

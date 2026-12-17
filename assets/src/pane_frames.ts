@@ -4,9 +4,9 @@
 //
 // prints {"tick": ms, "frames": [rows of [text, token or null], ...]}, one frame a crew step, or with `seconds` the
 // one frame at that moment. The big gardener tends his fern, then agents start one by one and a friend in its own
-// color walks in for each to help him, its track over the scene filling a milestone at a time. A crowd fills the
-// scene to eight and the rest are counted in a +n, one friend wilts and sits quietly, the others finish, stretch,
-// wave and walk off, and the garden opens back out.
+// color walks in for each to help him, thinking over its head what its agent is doing, its sprig gaining a leaf a
+// milestone at a time. A crowd fills the scene and the rest are counted in a +n, one friend wilts and sits quietly,
+// the others finish, stretch, wave and walk off, and the garden opens back out.
 import { paneLines, sceneFor, crewFor } from '../../fern/hooks/register'
 import { CREW_MS, matesOf } from '../../fern/hooks/crew'
 import { GARDEN, act, regrounded, seeded } from '../../fern/hooks/garden'
@@ -14,6 +14,7 @@ import type { Garden, Shot, Size } from '../../fern/hooks/garden'
 import { TOKENS, display } from '../../fern/hooks/tokens'
 import { DONE_WORDS, FAILED_WORDS } from '../../fern/hooks/words'
 import type { Card, Plan } from '../../fern/types'
+import type { Call } from '../../fern/hooks/thoughts'
 
 const [columns = 44, rows = 38] = process.argv.slice(2, 4).map(Number)
 const at = process.argv[4] === undefined ? undefined : Number(process.argv[4])
@@ -39,9 +40,14 @@ const AGENTS: Agent[] = [
 ]
 const END = 44
 
+// What the agents do, a call every few seconds each, in turn.
+const CALLS = ['Read Countdown.tsx', 'grep tick', 'Edit Countdown.tsx', 'Run tests', 'Fetch react docs', 'Search the web', 'git diff', 'Read README.md']
+const CALL_EVERY = 3.5
+
 function board(t: number) {
   const cards: Card[] = []
   const plans: Record<string, Plan> = {}
+  const minds: Record<string, Call[]> = {}
   AGENTS.forEach((one, i) => {
     if (t < one.start) return
     const id = `a${i}`
@@ -58,7 +64,12 @@ function board(t: number) {
       plans[id] = { names: one.milestones, reached, ...(last === undefined ? {} : { grewAt: T0 + last * S }) }
     }
   })
-  return { cards, plans }
+  AGENTS.forEach((one, i) => {
+    const calls: Call[] = []
+    for (let at = one.start + 1 + (i % 3); at <= Math.min(t, one.ends); at += CALL_EVERY) calls.push({ text: CALLS[(i + calls.length) % CALLS.length]!, at: T0 + at * S, endAt: T0 + (at + 0.8) * S })
+    if (calls.length > 0) minds[`a${i}`] = calls.slice(-8)
+  })
+  return { cards, plans, minds }
 }
 
 // The big gardener plays his own behaviors all along, set back on the ground whenever the tracks over the scene come
@@ -89,8 +100,8 @@ function gardenAt(ms: number, cards: Card[], plans: Record<string, Plan>) {
 }
 
 function frame(ms: number) {
-  const { cards, plans } = board(ms / S)
-  const lines = paneLines(cards, plans, columns, T0 + ms, rows, gardenAt(ms, cards, plans), false)
+  const { cards, plans, minds } = board(ms / S)
+  const lines = paneLines(cards, plans, columns, T0 + ms, rows, gardenAt(ms, cards, plans), false, minds)
   return lines.map(row => row.map(({ text, color }) => [text, color === undefined ? null : (names.get(color) ?? null)]))
 }
 
