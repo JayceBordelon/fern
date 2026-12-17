@@ -108,3 +108,11 @@ test('a worker session is the worker, not the driver', () => {
   expect(events(out)[0]!.agent_id).toBe('w1')
   expect(agents(out)).toEqual([])
 })
+
+test('a worker heard from before its driver leaves the run for the driver\'s telemetry to name', () => {
+  const ingest = new Ingest()
+  const first = ingest.workerStart({ run_id: 'r1', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', profile: null, access: null, first_ms: NOW }, 'codex', NOW)
+  expect(first[0]).toEqual({ run: { run_id: 'r1', harness: 'unknown', profile: null, label: null, started_ms: NOW } })
+  const rec = decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!
+  expect(ingest.record(rec, NOW + 1)[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', profile: 'work', label: null, started_ms: NOW } })
+})

@@ -97,9 +97,12 @@ export class Ingest {
     this.windows = windows
   }
 
-  private run(out: Msg[], run_id: string, harness: string, profile: string | null, now: number) {
-    if (this.runs.has(run_id)) return
-    const run: Run = { run_id, harness, profile, label: null, started_ms: now }
+  // A run is named by whoever is heard from first. Its driver's telemetry, once it comes, names its harness and
+  // profile.
+  private run(out: Msg[], run_id: string, harness: string | null, profile: string | null, now: number) {
+    const was = this.runs.get(run_id)
+    const run: Run = was === undefined ? { run_id, harness: harness ?? 'unknown', profile, label: null, started_ms: now } : { ...was, harness: harness ?? was.harness, profile: profile ?? was.profile }
+    if (was !== undefined && was.harness === run.harness && was.profile === run.profile) return
     this.runs.set(run_id, run)
     out.push({ run })
   }
@@ -131,7 +134,7 @@ export class Ingest {
     const run_id = known?.run ?? str(rec.resource['fern.run']) ?? session
     const agent_id = sub ?? known?.agent ?? MAIN
     if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
-    this.run(out, run_id, m.harness, str(rec.resource['fern.profile']), recv)
+    if (agent_id === MAIN) this.run(out, run_id, m.harness, str(rec.resource['fern.profile']), recv)
     const model = str(rec.attrs[m.model])
     const effort = str(rec.attrs[spec.effort ?? m.effort])
     this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, family: m.family, model, effort, profile: null, access: null, first_ms: recv })
@@ -214,7 +217,7 @@ export class Ingest {
   // A worker Fern started: its agent row now, its native session once the harness names it, its end when it exits.
   workerStart(agent: Agent, harness: string, now: number): Msg[] {
     const out: Msg[] = []
-    this.run(out, agent.run_id, harness, null, now)
+    this.run(out, agent.run_id, null, null, now)
     this.agent(out, agent)
     out.push({ event: blank({ run_id: agent.run_id, agent_id: agent.agent_id, session_id: '', harness, kind: 'agent_start', ts_ms: now, recv_ms: now, dkey: hash(['worker', agent.run_id, agent.agent_id, now]) }) })
     return out

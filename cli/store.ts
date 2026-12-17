@@ -34,7 +34,7 @@ export class Store {
   // One transaction for one batch. Returns the messages that are new, events numbered with their seq.
   write(msgs: readonly Msg[]): Msg[] {
     const insertEvent = this.db.prepare(`INSERT OR IGNORE INTO events (${EVENT_COLUMNS.join(', ')}) VALUES (${EVENT_COLUMNS.map(() => '?').join(', ')}) RETURNING seq`)
-    const upsertRun = this.db.prepare('INSERT INTO runs (run_id, harness, profile, label, started_ms) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO NOTHING')
+    const upsertRun = this.db.prepare('INSERT INTO runs (run_id, harness, profile, label, started_ms) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness, profile = excluded.profile')
     const upsertAgent = this.db.prepare(
       'INSERT INTO agents (run_id, agent_id, parent_id, role, family, model, effort, profile, access, first_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = excluded.role, model = excluded.model, effort = excluded.effort',
     )
