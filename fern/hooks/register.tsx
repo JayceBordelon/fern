@@ -9,10 +9,8 @@ import { ensureDisplay, readDisplay } from './display'
 import { draw, idlePhrases, restIdle, seedVoice } from './words'
 import { EASE_MS, FRAME_MS, GARDEN, act, drawCrew, drawGarden, easedTo, grownTo, needOf, nurtured, pruneTo, pruned, regrounded, sceneSize, seeded } from './garden'
 import type { Art, Garden, Shot, Size } from './garden'
-import { CREW_MS, crewPlan, freeColor, leavesAt, matesOf, posesOf } from './crew'
+import { CREW_MS, crewPlan, freeColor, leavesAt, legendOf, matesOf, posesOf } from './crew'
 import type { CrewPlan, Mate } from './crew'
-import { CALLS_KEPT, callText } from './thoughts'
-import type { Call } from './thoughts'
 
 // The one timer's period: the braille spinner's step. Ten steps make one full turn a second, the pace terminal
 // spinners have always used. Each step changes one glyph, so there is nothing to smooth and nothing to lag behind.
@@ -145,8 +143,6 @@ let isStale = false
 let docks: boolean | undefined
 // Tool calls each agent made since its last milestones call.
 const callsSinceReport = new Map<string, number>()
-// Each agent's latest tool calls, for its friend's thought bubble. A reload empties it, and the friends think again.
-const minds = new Map<string, Call[]>()
 // The gardener: its scene now, the frames still to play, how long the one showing has left, and its own slow timer.
 // It runs while the pane is shown with motion allowed, with or without a crew around it.
 let garden = GARDEN
@@ -224,20 +220,6 @@ function moodOf(prior: Card | undefined, outcome: Outcome) {
 function forget(board: readonly Card[]) {
   const kept = new Set(board.map(one => one.id))
   for (const id of callsSinceReport.keys()) if (!kept.has(id)) callsSinceReport.delete(id)
-  for (const id of minds.keys()) if (!kept.has(id)) minds.delete(id)
-}
-
-// A subagent's tool call as its friend thinks it, kept from when it starts. The caller marks when it ends.
-async function think($: $, id: string, tool: string, input: Readonly<Record<string, unknown>>) {
-  const at = await $.clock.now().catch(() => undefined)
-  if (at === undefined) return undefined
-  const call: Call = { text: callText(tool, input), at }
-  minds.set(id, [...(minds.get(id) ?? []), call].slice(-CALLS_KEPT))
-  return call
-}
-
-async function settle($: $, call: Call | undefined) {
-  if (call !== undefined) call.endAt = await $.clock.now().catch(() => call.at)
 }
 
 // A plan outlives a reload in state, and leaves with its agent's card.
@@ -714,26 +696,26 @@ export function emptyRows(cells: number, height: number, garden: Garden = GARDEN
   return alone(caption, cells, height, DIM)
 }
 
-// The scene with a crew in it: the big gardener's garden filling the body and where each friend works in it, for
-// these friends in this body.
+// The scene with a crew in it: the lines of words on top, the big gardener's garden under them and where each
+// friend works in it, for these friends in this body.
 export function crewFor(cells: number, height: number, mates: readonly Mate[]): CrewPlan {
   return crewPlan(cells, Math.max(1, height - HEADER_ROWS), mates.map(one => one.color))
 }
 
-// Agents running: the big gardener's garden with a friend for each agent helping him grow his fern, each with its
-// sprig and its thought. Too small for any of it, the count of friends stands alone.
+// Agents running: a line of words for the friends, then the big gardener's garden with a friend for each agent
+// helping him grow his fern. Too small for any of it, the count of friends stands alone.
 export function crewRows(plan: CrewPlan, mates: readonly Mate[], now: number, garden: Garden = GARDEN, isStill = display.isStill): Lines {
   const height = plan.rows + HEADER_ROWS
   if (plan.main === undefined) return alone(`+${mates.length}`, plan.cells, height, DIM)
   const poses = posesOf(plan, mates, now, isStill, needOf(garden))
-  return segments(drawCrew(garden, { plan, mates, poses, now, isStill }))
+  return segments([...legendOf(plan, mates, now, isStill), ...drawCrew(garden, { plan, mates, poses })])
 }
 
-// The whole pane: the header and its rule, then the garden, with the crew in it while agents run. `thinking` holds
-// each agent's recent tool calls for its friend's bubble.
-export function paneLines(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, height = PANE_ROWS, garden: Garden = GARDEN, isStill = display.isStill, thinking: Readonly<Record<string, readonly Call[]>> = {}): Lines {
+// The whole pane: the header and its rule, then the garden, with the crew in it while agents run.
+// Every row is drawn whole from the first frame: nothing enters, fades or eases.
+export function paneLines(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, height = PANE_ROWS, garden: Garden = GARDEN, isStill = display.isStill): Lines {
   const out: Lines = [headerOf(board, cells), ruleOf(cells)]
-  const mates = matesOf(board, planned, now, cells, thinking, isStill)
+  const mates = matesOf(board, planned, now, cells)
   if (mates.length === 0) return [...out, ...emptyRows(cells, height, garden)]
   return [...out, ...crewRows(crewFor(cells, height, mates), mates, now, garden, isStill)]
 }
@@ -841,8 +823,6 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // A subagent's tool call is its friend's thought, and an agent with an open plan is reminded now and then to report.
-  // A failure here never costs the call itself.
   on('tool.call', async ($, e, next) => {
     const id = e.agentId
     if (id === undefined) return next(e)
@@ -850,20 +830,15 @@ export const register: Register = on => {
       callsSinceReport.set(id, 0)
       return next(e)
     }
-    const call = await think($, id, e.tool, e as Readonly<Record<string, unknown>>)
-    try {
-      const plan = await read($, plans).then(all => all[id], () => undefined)
-      if (plan === undefined || current(plan) === undefined) return await next(e)
-      const count = (callsSinceReport.get(id) ?? 0) + 1
-      const isDue = count >= PROGRESS_CHECK_AFTER_CALLS
-      callsSinceReport.set(id, isDue ? 0 : count)
-      const out = await next(e)
-      if (!isDue || out.deny !== undefined) return out
-      return { ...out, context: [...(out.context ?? []), PROGRESS_CHECK] }
-    } finally {
-      await settle($, call)
-    }
-  }).catch(($, e, next) => (next.called ? undefined : next(e)))
+    const plan = await read($, plans).then(all => all[id], () => undefined)
+    if (plan === undefined || current(plan) === undefined) return next(e)
+    const count = (callsSinceReport.get(id) ?? 0) + 1
+    const isDue = count >= PROGRESS_CHECK_AFTER_CALLS
+    callsSinceReport.set(id, isDue ? 0 : count)
+    const out = await next(e)
+    if (!isDue || out.deny !== undefined) return out
+    return { ...out, context: [...(out.context ?? []), PROGRESS_CHECK] }
+  })
 
   // The band already carries the coil, the word and the turn clock, so the prompt spinner draws none of them.
   // Only a message the engine puts in the word's place (compacting, say) is kept, dim and on its own.
@@ -891,7 +866,7 @@ export const register: Register = on => {
     noteScene($, mates.length === 0 ? sceneFor(cells, height) : crewFor(cells, height, mates).main)
     wakeGarden($)
     if (mates.length > 0) wakeCrew($, board, now)
-    const lines = paneLines(board, planned, cells, now, height, garden, display.isStill, Object.fromEntries(minds))
+    const lines = paneLines(board, planned, cells, now, height, garden)
     return (
       <Box flexDirection="column">
         {lines.map(segments => (

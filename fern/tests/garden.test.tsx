@@ -617,6 +617,7 @@ test('the gardener plays while the pane is shown, at eight frames a second at mo
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
   await clock.settle()
   const drawn = await ui.drawn()
+  expect(flat(drawn)).toContain('a1')
   expect(colorsOf(drawn)).toContain(CREW[0]?.hex)
   const count = frames.length
   await clock.advance(MINUTE)

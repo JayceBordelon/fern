@@ -1,10 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, AgentStatus, CommandInfo, On } from 'claude-code'
-import { SPIN_MS, crewFor } from '../hooks/register'
-import type { Mate } from '../hooks/crew'
-import { THINKING, THOUGHT_DWELL_MS } from '../hooks/thoughts'
-import { CREW, CROZIER, DIM, EMBER, FROND, FROND_EMOJI, MOSS, SPROUT, TIP, cellsOf } from '../hooks/tokens'
+import { SPIN_MS } from '../hooks/register'
+import { CREW, CROZIER, EMBER, FROND, FROND_EMOJI, MOSS, SPROUT, TIP, cellsOf } from '../hooks/tokens'
 import { DONE_WORDS, FAILED_WORDS, IDLE_PHRASES } from '../hooks/words'
 
 // The test runtime has a console, which the mod's es2023 lib does not declare.
@@ -180,15 +178,6 @@ const MOSS_HEX = MOSS.hex
 const CROZIER_HEX = CROZIER.hex
 const MILESTONES = 'mcp__fern__milestones'
 
-// The colors of the runs that hold `text`: bubble words share a run with their cloud when drawn in one color.
-function inks(node: unknown, text: string): unknown[] {
-  if (node === null || typeof node !== 'object') return []
-  const el = node as Node
-  const kids = (el.children ?? []).flatMap(kid => inks(kid, text))
-  if (kids.length > 0) return kids
-  return el.type === 'Text' && el.props?.color !== undefined && flat(el).includes(text) ? [el.props.color] : []
-}
-
 // Every Text node drawn with this exact text, with the color it was given.
 function marks(node: unknown, text: string): Array<{ color?: unknown; dimColor?: unknown }> {
   if (node === null || typeof node !== 'object') return []
@@ -216,12 +205,7 @@ function colorsIn(node: unknown): Set<unknown> {
   return new Set([...own, ...(el.children ?? []).flatMap(kid => [...colorsIn(kid)])])
 }
 
-// How many friends a 44 column pane shows for `n` agents, the rest counted in a +n.
-function shownOf(n: number, width = WIDTH, height = 40) {
-  return crewFor(width, height, Array.from({ length: n }, (_, i) => ({ color: i % CREW.length }) as Mate)).slots.length
-}
-
-// The friends on screen, by their colors: each friend, its bubble and its sprig's sparkle are drawn in its own color.
+// The friends on screen, by their colors: each friend and its track are drawn in its own color.
 function friendsIn(node: unknown) {
   const used = colorsIn(node)
   return CREW.filter(tone => used.has(tone.hex)).length
@@ -258,7 +242,7 @@ test('the toggle only ever shows the pane, it never hides it', async ($, on) => 
   expect(world.closed).toBe(0)
 })
 
-test('a running agent is a friend helping the big gardener, in its own color, thinking over its head what its agent is doing', async ($, on) => {
+test('a running agent is a friend helping the big gardener, in its own color, its track saying what it is on over the scene', async ($, on) => {
   truecolor(on)
   const { clock, world } = setup(on)
   await start($)
@@ -268,53 +252,30 @@ test('a running agent is a friend helping the big gardener, in its own color, th
   expect(out[0]).toBe(header('1 unfurling'))
   expect(out[1]).toBe(RULE)
   expect(out.length).toBe(40)
-  // No track rows over the scene: the task is not written out, and the friend thinks calmly until a tool runs.
-  expect(out.join('\n')).not.toContain('YAML preview restyle')
-  expect(out.join('\n')).toContain(THINKING)
+  expect(out.join('\n')).toContain('YAML preview restyle')
   const drawn = await tree($, WIDTH)
   expect(friendsIn(drawn)).toBe(1)
-  expect(marks(drawn, THINKING)[0]?.color).toBe(DIM.hex)
-  // Its agent's tool call, in its own color, a verb and the file's name, held a moment after the call ends.
-  await $.tool.call({ tool: 'Read', tool_use_id: 'r1', agentId: 'a1', file_path: '/repo/fern/hooks/garden.ts' })
-  const reading = await tree($, WIDTH)
-  expect(inks(reading, 'Read garden.ts')[0]).toBe(CREW[0]?.hex)
-  await clock.advance(THOUGHT_DWELL_MS)
-  expect((await draw($, WIDTH, 'thinking again')).join('\n')).toContain(THINKING)
-  // A command shows its first word only, never what it carries.
-  await $.tool.call({ tool: 'Bash', tool_use_id: 'b1', agentId: 'a1', command: 'API_TOKEN=sk-ant-api03-abcdefghijklmnop1234 curl -H "x: y" https://example.com/secret' })
-  const running = (await draw($, WIDTH, 'a command')).join('\n')
-  expect(running).toContain('Run curl')
-  expect(running).not.toContain('sk-ant')
-  expect(running).not.toContain('example.com')
-  // The main conversation's own calls are nobody's thought.
-  await clock.advance(THOUGHT_DWELL_MS)
-  await $.tool.call({ tool: 'Read', tool_use_id: 'm1', file_path: '/repo/main.ts' })
-  expect((await draw($, WIDTH, 'a main call')).join('\n')).not.toContain('main.ts')
+  expect(marks(drawn, 'YAML preview restyle')[0]?.color).toBe(CREW[0]?.hex)
   // The big gardener and his fern are still there, in the green family.
   for (const tone of [FROND_HEX, SPROUT_HEX, MOSS_HEX]) expect(colorsIn(drawn).has(tone)).toBe(true)
   for (const width of WIDTHS) await draw($, width, 'one running, narrow')
 })
 
-test('0, 1, 3, 8 and 12 agents: a friend each as many as fit, up to eight, each its own color, and +n for the rest', async ($, on) => {
+test('0, 1, 3, 8 and 12 agents: a friend each up to eight, each its own color, and +4 for the rest', async ($, on) => {
   truecolor(on)
   const { clock, world } = setup(on)
   await start($)
   for (const n of [0, 1, 3, 8, 12]) {
     world.list = Array.from({ length: n }, (_, i) => agent(`a${n}x${i}`, { description: TASKS[i] ?? `Task ${i}`, startTime: clock.now() + i }))
     await poke($, clock)
-    // Once they have walked in to their stations.
-    await clock.advance(20 * SECOND)
     const out = await draw($, WIDTH, `${n} agents`)
     const drawn = await tree($, WIDTH)
-    const shown = shownOf(n)
-    expect(shown >= Math.min(n, 3) && shown <= 8 ? 'some' : `${shown} of ${n}`).toBe('some')
-    // Each in its own color, though the big gardener may stand in front of one as he works.
-    expect(friendsIn(drawn) >= shown - 1 && friendsIn(drawn) <= shown ? 'all there' : `${friendsIn(drawn)} of ${shown}`).toBe('all there')
+    expect(friendsIn(drawn)).toBe(Math.min(n, 8))
     if (n === 0) isEmptyPane(out)
     else {
       expect(out[0]).toBe(header(`${n} unfurling`))
-      // Those that do not fit are counted on the scene's bottom row, under the soil.
-      if (n > shown) expect(out.at(-1)).toContain(` +${n - shown} `)
+      // Past eight the rest are counted on the scene's bottom row, under the soil.
+      if (n > 8) expect(out.at(-1)).toContain(` +${n - 8} `)
       else expect(out.at(-1)).not.toContain('+')
     }
     for (const width of WIDTHS) for (const height of [8, 14, 24, 40]) expect((await draw($, width, `${n} agents ${width}x${height}`, height)).length).toBeLessThanOrEqual(height)
@@ -331,10 +292,9 @@ test('a new agent is drawn whole in the very frame it starts, and finished frien
   await start($)
   world.list = [agent('a1', { type: 'implementer', description: 'Fresh work', startTime: T0 })]
   await poke($, clock)
-  await draw($, WIDTH, 'tick 0')
+  const first = await draw($, WIDTH, 'tick 0')
+  expect(first.join('\n')).toContain('Fresh work')
   expect(friendsIn(await tree($, WIDTH))).toBe(1)
-  // It walks in to its station and works a while before it finishes there.
-  await clock.advance(20 * SECOND)
 
   world.list = world.list.map(one => ({ ...one, status: 'completed' as const }))
   await poke($, clock)
@@ -376,7 +336,7 @@ test('a waiting agent is curled: its friend keeps tending the fern, calmly, and 
   await poke($, clock)
   const out = await draw($, WIDTH, 'waiting')
   expect(out[0]).toBe(header('1 curled'))
-  expect(out.join('\n')).toContain(THINKING)
+  expect(out.join('\n')).toContain('Needs an answer')
   expect(friendsIn(await tree($, WIDTH))).toBe(1)
 })
 
@@ -440,7 +400,7 @@ test('a built-in with the command name is never registered over, and the pane st
   expect(logged.some(line => line.includes('not registered'))).toBe(true)
   world.list = [agent('a1', { type: 'implementer', description: 'Case deep dive', startTime: T0 - MINUTE })]
   await poke($, clock)
-  expect((await draw($, WIDTH, 'after a taken name')).join('\n')).toContain(THINKING)
+  expect((await draw($, WIDTH, 'after a taken name')).join('\n')).toContain('Case deep dive')
 })
 
 test('a refused registration is caught and session.start goes on', async ($, on) => {
@@ -480,13 +440,9 @@ test('a stored friend color is kept when the module starts over, so a friend nev
   world.list = [agent('a1', { type: 'implementer', description: 'Case deep dive', startTime: T0 - MINUTE }), agent('a2', { description: 'Second', startTime: T0 })]
   await start($)
   await poke($, clock)
-  await $.tool.call({ tool: 'Read', tool_use_id: 'r1', agentId: 'a1', file_path: '/a.ts' })
-  await $.tool.call({ tool: 'Edit', tool_use_id: 'r2', agentId: 'a2', file_path: '/b.ts', old_string: 'a', new_string: 'b' })
   const drawn = await tree($, WIDTH)
-  expect(colorsIn(drawn).has(CREW[5]?.hex)).toBe(true)
-  expect(colorsIn(drawn).has(CREW[0]?.hex)).toBe(true)
-  expect(colorsIn(drawn).has(CREW[1]?.hex)).toBe(false)
-  expect(inks(drawn, 'Read a.ts')[0]).toBe(CREW[5]?.hex)
+  expect(marks(drawn, 'Case deep dive')[0]?.color).toBe(CREW[5]?.hex)
+  expect(marks(drawn, 'Second')[0]?.color).toBe(CREW[0]?.hex)
 })
 
 test('under reduced motion the pane holds one still frame with every friend at its station and every line whole', async ($, on) => {
@@ -499,11 +455,8 @@ test('under reduced motion the pane holds one still frame with every friend at i
   const first = await draw($, WIDTH, 'still crew')
   await clock.advance(20 * SECOND)
   expect(await draw($, WIDTH, 'still crew later')).toEqual(first)
-  expect(friendsIn(await tree($, WIDTH))).toBe(shownOf(8))
-  // Held still, a bubble names the milestone its friend is on, never a tool call that would change the frame.
+  expect(friendsIn(await tree($, WIDTH))).toBe(8)
   expect(first.filter(line => line.includes('Read')).length).toBeGreaterThan(0)
-  await $.tool.call({ tool: 'Read', tool_use_id: 'g1', agentId: 'a0', file_path: '/repo/garden.ts' })
-  expect(await draw($, WIDTH, 'still crew after a call')).toEqual(first)
 })
 
 test('an agent that ends raises one quiet toast, and no status line is ever pinned, since the engine draws one as a yellow warning', async ($, on) => {

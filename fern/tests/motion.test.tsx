@@ -149,6 +149,7 @@ test('an agent is drawn whole in the same frame it starts: no clock time passes 
   const drawn = await ui.drawn()
   if (SHOW) console.log(`agent start to fully drawn: ${clock.now() - startedAt} ms`)
   expect(clock.now() - startedAt).toBe(0)
+  expect(text(drawn)).toContain('Fresh work')
   expect(colorsOf(drawn)).toContain(CREW[0]?.hex)
   await ui.unmount()
 })

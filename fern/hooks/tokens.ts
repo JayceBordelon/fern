@@ -39,8 +39,8 @@ export const CLEARING: Tone = { hex: '#142a20', ansi: 234 }
 // The crew: one color for each friend the big gardener works beside, a friend for each running subagent. Eight
 // colors far apart from each other, from the green family, from the buddy's orange and from the ember, each at
 // least 5.5:1 on the background in true color and in its 256 color. They are the only blue and yellow Fern draws,
-// and only on the friends, their thought bubbles and their leaves' sparkle in the Agents pane. Named for garden
-// flowers of the same color.
+// and only on the friends and their tracks in the Agents pane. Named for garden flowers of the same
+// color.
 export const CHICORY: Tone = { hex: '#56bff5', ansi: 74 }
 export const FOXGLOVE: Tone = { hex: '#f59ad0', ansi: 218 }
 export const BUTTERCUP: Tone = { hex: '#e8d45a', ansi: 185 }
@@ -114,7 +114,7 @@ export function themed(theme: unknown) {
 }
 
 // A share as a braille frond that fills left to right, two dot columns a cell, on a moss rachis: the band's context
-// bar. Any fill shows at least one dot, and only a full share fills the last one.
+// bar and a friend's progress. Any fill shows at least one dot, and only a full share fills the last one.
 export const BAR_FULL = '⠶'
 export const BAR_HALF = '⠖'
 export const BAR_TRACK = '⠒'
