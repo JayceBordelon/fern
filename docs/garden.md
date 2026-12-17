@@ -1,12 +1,14 @@
 # How the garden works
 
-`fern garden` is one process: a daemon and its view. Ingest, reduce, render.
+`fern start` and `fern garden` share one daemon. Both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
+
+`fern garden` follows the daemon's stream. Closing a viewer or ending a session leaves the daemon running. Use `fern daemon stop` to stop it and its workers. To run it in the foreground without a viewer, use `fern daemon`.
 
 1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.
 2. **Reduce.** Every message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.
 3. **Render.** Fern's own drawing core (the same one the Claude Code mod draws its pane with) turns a run into the garden, redrawn on each change and each resize.
 
-Holding port 4318 is the lock. A second `fern garden` finds it taken and becomes a viewer of the first.
+The daemon binds port 4318 first. Only one daemon can hold it, even across different `FERN_HOME` directories.
 
 ## Runs
 
@@ -40,7 +42,7 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 
 - Tables: `runs`, `agents` and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
 - Events older than 30 days are dropped. Runs keep their totals.
-- `fern log export --run <id>` writes a run as JSON lines, and `fern garden --replay <file>` plays one back.
+- `fern log export --run <id>` writes a run as JSON lines, and `fern garden --replay <file>` plays one back without contacting the daemon.
 
 ## Privacy
 
@@ -80,5 +82,5 @@ If managed settings set OTLP variables for Claude Code, it ignores yours.
 ## The Claude Code mod
 
 - It draws the same garden in a pane beside the chat. Toggle it with `/agents-pane`. Beside a garden that `fern start` launched, it waits until you ask for it.
-- Its hooks post subagents starting and stopping, `/clear` and its milestones tool to the garden. With no garden running they post nowhere and nothing happens.
+- Its hooks post subagents starting and stopping, `/clear` and its milestones tool to the garden. The daemon receives them even with no viewer open.
 - It looks for a new release at most once a day with one request for the published `plugin.json`, and says so in a dim line under the prompt. `FERN_UPDATE_CHECK=0` turns that off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.

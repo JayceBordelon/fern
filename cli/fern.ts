@@ -3,6 +3,7 @@
 import { createInterface } from 'node:readline'
 import pkg from '../fern/.claude-plugin/plugin.json'
 import { PROVIDER_HARNESS, loadRoles, ordered, rolesPath, saveRoles } from './config'
+import { runDaemon, stopDaemon } from './daemon'
 import type { Session } from './launch'
 import { login, start } from './launch'
 import { GARDEN_URL } from './paths'
@@ -12,6 +13,7 @@ import { garden } from './tui'
 const USAGE = `fern ${pkg.version}
 
   fern garden [--attach <run>] [--replay <file>]   the garden, here
+  fern daemon [stop]                               run the garden daemon here or stop it
   fern start [profile] [--tmux|--ghostty] [--new|--continue|--resume] [-- harness args]
   fern profiles                                     who each profile is logged in as
   fern profiles add <name> --harness claude|codex [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
@@ -86,7 +88,7 @@ async function logExport(p: Parsed) {
   const run = flag(p, 'run')
   if (p.positional[1] !== 'export' || run === undefined) throw new Error('fern: fern log export --run <run>')
   const res = await fetch(`${GARDEN_URL}/export?run=${encodeURIComponent(run)}`).catch(() => {
-    throw new Error('fern: the log is read through the garden, and no garden is running. Start fern garden first.')
+    throw new Error('fern: the log needs the garden daemon. Run fern daemon first.')
   })
   if (!res.ok) throw new Error(`fern: ${await res.text()}`)
   process.stdout.write(await res.text())
@@ -104,7 +106,7 @@ function mcpShim(p: Parsed) {
     const msg = JSON.parse(line) as { id?: unknown }
     const res = await fetch(`${GARDEN_URL}/mcp`, { method: 'POST', headers, body: line }).catch(() => undefined)
     if (msg.id === undefined) return
-    if (res === undefined) return void process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'fern garden is not running' } })}\n`)
+    if (res === undefined) return void process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'the garden daemon is not running' } })}\n`)
     if (res.status !== 202) process.stdout.write(`${await res.text()}\n`)
   })
 }
@@ -114,6 +116,11 @@ async function main() {
   const [command] = p.positional
   if (command === undefined || p.flags.help === true || command === 'help') return console.log(USAGE)
   if (command === 'garden') return garden({ attach: flag(p, 'attach'), replay: flag(p, 'replay') })
+  if (command === 'daemon') {
+    if (p.positional.length === 1) return runDaemon()
+    if (p.positional.length === 2 && p.positional[1] === 'stop') return stopDaemon()
+    throw new Error('fern: fern daemon [stop]')
+  }
   if (command === 'start') {
     const session: Session | undefined = p.flags.continue ? 'continue' : p.flags.resume ? 'resume' : p.flags.new ? 'new' : undefined
     return start({ profile: p.positional[1], session, tmux: p.flags.tmux === true, ghostty: p.flags.ghostty === true, args: p.rest })

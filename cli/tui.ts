@@ -1,7 +1,6 @@
-// `fern garden`: the daemon and its garden in one terminal, or a viewer of a garden already running, or a replay of
-// an exported run. Redrawn on every frame that changes and on every resize, in any terminal and over SSH.
+// `fern garden` follows the daemon's stream or replays an exported run.
 import { readFileSync } from 'node:fs'
-import { Daemon, codexWindows } from './daemon'
+import { ensureDaemon } from './daemon'
 import { MAIN } from './ingest'
 import { GARDEN_URL } from './paths'
 import { apply, empty, shown } from './reducer'
@@ -90,7 +89,7 @@ function frame(state: State, scene: Scene, colors: Map<string, number>, attach: 
 // Messages from a garden already running, for as long as it runs.
 async function follow(take: (msg: Msg) => void) {
   const res = await fetch(`${GARDEN_URL}/stream?after=0`).catch(() => {
-    throw new Error('fern: port 4318 is taken but no garden answers on 4319. Stop whatever holds 4318 and try again.')
+    throw new Error('fern: could not open the garden stream.')
   })
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
   let buffered = ''
@@ -121,26 +120,14 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   readDisplay(process.env)
   const state = empty()
   const take = (msg: Msg) => void apply(state, msg)
-  let daemon: Daemon | undefined
   let footer: string | null = null
   let failure: Error | undefined
   if (opts.replay !== undefined) {
     footer = `replaying ${opts.replay}`
     void replay(opts.replay, take).then(() => (footer = `replayed ${opts.replay} · q to quit`), error => (failure = error))
   } else {
-    const { windows, note: windowNote } = codexWindows()
-    daemon = new Daemon(windows)
-    try {
-      daemon.listen()
-      daemon.subscribe(take)
-      if (windowNote !== null) footer = windowNote
-    } catch (error) {
-      if ((error as { code?: string }).code !== 'EADDRINUSE') throw error
-      daemon.stop()
-      daemon = undefined
-      footer = 'viewing the garden that is already running'
-      void follow(take).catch(error => (failure = error))
-    }
+    footer = await ensureDaemon()
+    void follow(take).catch(error => (failure = error))
   }
   const out = process.stdout
   const colors = new Map<string, number>()
@@ -156,7 +143,6 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   const quit = (error?: Error) => {
     clearInterval(timer)
     out.write('\x1b[0m\x1b[?25h\x1b[?1049l')
-    daemon?.stop()
     if (error !== undefined) {
       process.stderr.write(`${error.message}\n`)
       process.exit(1)

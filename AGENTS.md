@@ -18,6 +18,8 @@ Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `f
 - Tests: `bun test cli`. Type-check: `bun install`, then `bunx tsc -p cli`. Run it from the checkout with `bun cli/fern.ts <command>`.
 - The drawing core is `fern/hooks/{tokens,garden,crew,pane,badge,words}.ts`. It must never import `claude-code`, since the CLI draws with it outside Claude Code (`cli/tests/repo.test.ts` checks).
 - The flow is ingest (`cli/otlp.ts`, `cli/ingest.ts` and the mapping files in `cli/mappings`), the log (`cli/store.ts`), the reducer (`cli/reducer.ts`), then the view (`cli/view.ts`, `cli/tui.ts`). Every message takes that one path.
+- `fern start` and the live `fern garden` viewer call `ensureDaemon` in `cli/daemon.ts` before connecting. Only `fern daemon` owns the log and binds ports 4318 (the lock) and 4319 (including `/health`). Replay stays offline.
+- A daemon outlives its viewers and sessions. Check both ports before a live test since `FERN_HOME` does not isolate them. Stop the test daemon with `bun cli/fern.ts daemon stop` when done.
 - Test with a throwaway `FERN_HOME`, or the real config dir gets a `roles.json`. tmux keeps its server's environment, so pass `FERN_HOME` inside the command a tmux pane runs.
 - What the harnesses actually send, checked on claude 2.1.352 and codex 0.178.0:
   - Claude Code puts the bare event name in the `event.name` attribute (`api_request`) and `context_window_size` on every `api_request`. Main thread requests carry `query_source` `repl_main_thread` (interactive) or `sdk` (`-p`), subagent ones carry `agent_id`. Side requests (titles and the like) carry neither and are skipped.

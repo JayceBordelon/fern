@@ -1,20 +1,76 @@
-// The garden daemon: OTLP/HTTP in on 127.0.0.1:4318, the MCP server, Claude Code's hooks and the viewers' stream on
-// 127.0.0.1:4319. Every message goes through one path: ingest, the log, then each viewer. Holding port 4318 is the
-// lock: a second garden finds it taken and becomes a viewer instead.
-import { spawnSync } from 'node:child_process'
+// The garden daemon holds 4318 as its lock and serves MCP, hooks and viewers on 4319.
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { join } from 'node:path'
 import pkg from '../fern/.claude-plugin/plugin.json'
+import { self, which } from './harness'
 import { Ingest, allowlist } from './ingest'
 import { handle } from './mcp'
 import { decode } from './otlp'
-import { HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
+import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
 import { Store } from './store'
 import type { Milestone, Msg } from './types'
 import { Workers } from './workers'
-import { which } from './harness'
 
 const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000
 const KEEP = allowlist()
+export const DAEMON_TIMEOUT_MS = 3000
+
+async function spawnDaemon() {
+  const [exe, ...args] = self()
+  const child = spawn(exe!, [...args, 'daemon'], { detached: true, stdio: 'ignore' })
+  await once(child, 'spawn')
+  child.unref()
+}
+
+// Both start and garden wait for the same daemon. Spawn once and only poll for readiness.
+export async function ensureDaemon({
+  timeoutMs = Number(process.env.FERN_DAEMON_TIMEOUT_MS ?? DAEMON_TIMEOUT_MS),
+  url = GARDEN_URL,
+  launch = spawnDaemon,
+} = {}) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('fern: FERN_DAEMON_TIMEOUT_MS must be a positive integer.')
+  const signal = AbortSignal.timeout(timeoutMs)
+  let launched = false
+  while (!signal.aborted) {
+    try {
+      const res = await fetch(`${url}/health`, { signal, redirect: 'error' })
+      if (res.ok) {
+        const health = await res.json() as { fern?: string, note?: string }
+        if (typeof health.fern === 'string') return health.note ?? null
+      }
+    } catch {
+      // The daemon has not answered yet.
+    }
+    if (signal.aborted) break
+    if (!launched) {
+      await launch().catch(error => {
+        throw new Error(`fern: could not start the garden daemon. ${error.message}`)
+      })
+      launched = true
+    }
+    await Bun.sleep(25)
+  }
+  throw new Error(`fern: the garden daemon did not answer on ${url} within ${timeoutMs} ms. Check ports ${OTLP_PORT} and ${MCP_PORT}.`)
+}
+
+export async function stopDaemon() {
+  const res = await fetch(`${GARDEN_URL}/stop`, {
+    method: 'POST',
+    headers: { 'x-fern-stop': '1' },
+    signal: AbortSignal.timeout(DAEMON_TIMEOUT_MS),
+    redirect: 'error',
+  }).catch(() => undefined)
+  if (res?.status !== 204) throw new Error(`fern: could not stop the garden daemon on ${GARDEN_URL}.`)
+}
+
+export function runDaemon() {
+  const { windows, note } = codexWindows()
+  const daemon = new Daemon(windows)
+  daemon.listen(note)
+  process.on('SIGTERM', () => daemon.shutdown())
+  process.on('SIGINT', () => daemon.shutdown())
+}
 
 export type Listener = (msg: Msg) => void
 
@@ -22,7 +78,8 @@ export type Listener = (msg: Msg) => void
 export function codexWindows(): { windows: Record<string, number>; note: string | null } {
   const codex = which('codex')
   if (codex === null) return { windows: {}, note: null }
-  const out = spawnSync(codex, ['debug', 'models'], { encoding: 'utf8', timeout: 20_000 })
+  // Leave time for the daemon to bind both ports even if the catalog stalls.
+  const out = spawnSync(codex, ['debug', 'models'], { encoding: 'utf8', timeout: DAEMON_TIMEOUT_MS / 2 })
   if (out.status !== 0) return { windows: {}, note: 'codex debug models failed, so Codex fill is not shown' }
   const catalog = JSON.parse(out.stdout) as { models?: Array<{ slug?: string; context_window?: number }> }
   const windows: Record<string, number> = {}
@@ -67,12 +124,16 @@ export class Daemon {
     return () => this.listeners.delete(listen)
   }
 
-  // Throws when either port is taken, which means another garden runs.
-  listen() {
+  listen(note: string | null = null) {
     this.servers.push(Bun.serve({ hostname: HOST, port: OTLP_PORT, fetch: req => this.otlp(req) }))
-    this.servers.push(Bun.serve({ hostname: HOST, port: MCP_PORT, idleTimeout: 0, fetch: req => this.http(req) }))
+    this.servers.push(Bun.serve({ hostname: HOST, port: MCP_PORT, idleTimeout: 0, fetch: req => this.http(req, note) }))
     this.store.prune(Date.now())
     this.timer = setInterval(() => this.store.prune(Date.now()), PRUNE_EVERY_MS)
+  }
+
+  shutdown() {
+    this.stop()
+    process.exit(0)
   }
 
   stop() {
@@ -97,7 +158,7 @@ export class Daemon {
     return Response.json({})
   }
 
-  private async http(req: Request) {
+  private async http(req: Request, note: string | null) {
     const url = new URL(req.url)
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
@@ -125,7 +186,12 @@ export class Daemon {
         return new Response((error as Error).message, { status: 404 })
       }
     }
-    if (url.pathname === '/health') return Response.json({ fern: pkg.version })
+    if (url.pathname === '/health') return Response.json({ fern: pkg.version, note })
+    if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
+      // Send the reply before closing the viewer connections.
+      setImmediate(() => this.shutdown())
+      return new Response(null, { status: 204 })
+    }
     return new Response('not found', { status: 404 })
   }
 

@@ -4,8 +4,8 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import type { Profile } from './config'
 import { loadProfiles } from './config'
+import { ensureDaemon } from './daemon'
 import { claudeMcp, claudePermissions, codexConfig, harnessEnv, need, self } from './harness'
-import { GARDEN_URL } from './paths'
 
 export type Session = 'new' | 'continue' | 'resume'
 export type StartOpts = { profile?: string; session?: Session; tmux?: boolean; ghostty?: boolean; args: string[] }
@@ -52,13 +52,6 @@ export function harnessCommand(profile: Profile, run: string, session: Session, 
   return [need('codex'), ...resume, ...codexConfig(run), ...args]
 }
 
-async function gardenUp() {
-  return fetch(`${GARDEN_URL}/health`).then(
-    res => res.ok,
-    () => false,
-  )
-}
-
 // The garden in a Ghostty split to the right, through Ghostty's AppleScript (1.3 and later, macOS only).
 export function ghosttyScript(command: string) {
   const quoted = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
@@ -82,10 +75,12 @@ function ghosttySplit(gardenCommand: string) {
 export async function start(opts: StartOpts) {
   const profile = await pickProfile(opts.profile)
   const session = opts.session ?? (opts.profile === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
+  const run = newRun()
+  const cmd = harnessCommand(profile, run, session, opts.args)
+  if (opts.tmux && Bun.which('tmux') === null) throw new Error('fern: --tmux needs tmux, which is not installed.')
+  await ensureDaemon()
   const garden = shellQuote([...self(), 'garden'])
   if (opts.tmux === true) {
-    need(profile.harness)
-    if (Bun.which('tmux') === null) throw new Error('fern: --tmux needs tmux, which is not installed.')
     const inner = shellQuote([...self(), 'start', profile.name, `--${session}`, '--', ...opts.args])
     if (process.env.TMUX) {
       Bun.spawnSync(['tmux', 'split-window', '-h', '-d', garden])
@@ -101,9 +96,6 @@ export async function start(opts: StartOpts) {
       process.exit(await attach.exited)
     }
   } else if (opts.ghostty === true) ghosttySplit(garden)
-  else if (!(await gardenUp())) console.error('fern: no garden is running, so this session is not drawn. Run fern garden in another pane, or start with --tmux.')
-  const run = newRun()
-  const cmd = harnessCommand(profile, run, session, opts.args)
   const access = profile.harness === 'claude' ? `permissions ${profile.permissions}` : `codex config in ${profile.config_dir ?? 'the default CODEX_HOME'}`
   console.error(`fern: ${profile.name} on ${profile.harness} · ${access} · run ${run}`)
   const child = Bun.spawn(cmd, { env: harnessEnv(profile.harness, profile, run), stdio: ['inherit', 'inherit', 'inherit'] })

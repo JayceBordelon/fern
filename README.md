@@ -33,7 +33,9 @@ fern profiles add work --harness claude
 fern start work --tmux
 ```
 
-The harness on the left, the garden on the right. Without tmux, run `fern garden` in one pane and `fern start` in another.
+With tmux, the harness opens on the left and the garden on the right. Without it, run `fern start work` and open `fern garden` whenever you want to watch.
+
+Both commands start the same background daemon if needed. It stays up until you run `fern daemon stop`.
 
 ## Claude Code
 
