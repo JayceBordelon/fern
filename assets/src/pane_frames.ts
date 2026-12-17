@@ -3,9 +3,9 @@
 //     bun --preload ./engine_shim.ts pane_frames.ts <body columns> <body rows> [seconds]
 //
 // prints {"tick": ms, "frames": [rows of [text, token or null], ...]}, one frame a crew step, or with `seconds` the
-// one frame at that moment. The big gardener tends his fern, then agents start one by one and a friend comes for
-// each, growing its fern in its own color, a milestone at a time or with the time it runs. A crowd fills the beds
-// and the rest are counted in a +n, one friend wilts and sits by its drooping fern, the others finish, stretch,
+// one frame at that moment. The big gardener tends his fern, then agents start one by one and a friend in its own
+// color walks in for each to help him, its track over the scene filling a milestone at a time. A crowd fills the
+// scene to eight and the rest are counted in a +n, one friend wilts and sits quietly, the others finish, stretch,
 // wave and walk off, and the garden opens back out.
 import { paneLines, sceneFor, crewFor } from '../../fern/hooks/register'
 import { CREW_MS, matesOf } from '../../fern/hooks/crew'
@@ -28,7 +28,7 @@ const AGENTS: Agent[] = [
   { type: 'implementer', task: 'Restyle the countdown', start: 2, ends: 26, milestones: ['Read the component', 'Restyle the digits', 'Fix the tick', 'Run the tests', 'Write it up'] },
   { type: 'reviewer', task: 'Review the diff', start: 4, ends: 30 },
   { type: 'explorer', task: 'Map the styles', start: 6, ends: 17, fails: true },
-  // A crowd: the beds fill to eight and the rest wait in a +n.
+  // A crowd: the scene fills to eight and the rest wait in a +n.
   { type: 'researcher', task: 'Find the timer API', start: 9, ends: 22, milestones: ['Search the docs', 'Read the API'] },
   { type: 'tester', task: 'Cover the tick', start: 9.5, ends: 24, milestones: ['Write cases', 'Run them', 'Fix flakes'] },
   { type: 'designer', task: 'Pick the digits font', start: 10, ends: 23 },
@@ -61,7 +61,8 @@ function board(t: number) {
   return { cards, plans }
 }
 
-// The big gardener plays his own behaviors all along, set back on the ground whenever the beds come or go.
+// The big gardener plays his own behaviors all along, set back on the ground whenever the tracks over the scene come
+// or go.
 const random = seeded(7)
 let garden: Garden = GARDEN
 let shots: Shot[] = []

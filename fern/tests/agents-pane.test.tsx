@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, AgentStatus, CommandInfo, On } from 'claude-code'
 import { SPIN_MS } from '../hooks/register'
-import { CREW, CROZIER, DIM, EMBER, FROND, FROND_EMOJI, MOSS, SPROUT, TIP, cellsOf } from '../hooks/tokens'
+import { CREW, CROZIER, EMBER, FROND, FROND_EMOJI, MOSS, SPROUT, TIP, cellsOf } from '../hooks/tokens'
 import { DONE_WORDS, FAILED_WORDS, IDLE_PHRASES } from '../hooks/words'
 
 // The test runtime has a console, which the mod's es2023 lib does not declare.
@@ -205,7 +205,7 @@ function colorsIn(node: unknown): Set<unknown> {
   return new Set([...own, ...(el.children ?? []).flatMap(kid => [...colorsIn(kid)])])
 }
 
-// The friends on screen, by their colors: each friend, its fern and its words are drawn in its own color.
+// The friends on screen, by their colors: each friend and its track are drawn in its own color.
 function friendsIn(node: unknown) {
   const used = colorsIn(node)
   return CREW.filter(tone => used.has(tone.hex)).length
@@ -242,7 +242,7 @@ test('the toggle only ever shows the pane, it never hides it', async ($, on) => 
   expect(world.closed).toBe(0)
 })
 
-test('a running agent is a friend beside the big gardener, in its own color, saying what it is on over its fern', async ($, on) => {
+test('a running agent is a friend helping the big gardener, in its own color, its track saying what it is on over the scene', async ($, on) => {
   truecolor(on)
   const { clock, world } = setup(on)
   await start($)
@@ -274,7 +274,9 @@ test('0, 1, 3, 8 and 12 agents: a friend each up to eight, each its own color, a
     if (n === 0) isEmptyPane(out)
     else {
       expect(out[0]).toBe(header(`${n} unfurling`))
-      expect(out.at(-1)?.trim()).toBe(n > 8 ? `+${n - 8}` : '')
+      // Past eight the rest are counted on the scene's bottom row, under the soil.
+      if (n > 8) expect(out.at(-1)).toContain(` +${n - 8} `)
+      else expect(out.at(-1)).not.toContain('+')
     }
     for (const width of WIDTHS) for (const height of [8, 14, 24, 40]) expect((await draw($, width, `${n} agents ${width}x${height}`, height)).length).toBeLessThanOrEqual(height)
     // These all end before the next crew arrives, and are gone from the pane by then.
@@ -299,7 +301,7 @@ test('a new agent is drawn whole in the very frame it starts, and finished frien
   const ended = await draw($, WIDTH, 'ended')
   expect(ended[0]).toBe(header('1 frond'))
   expect(DONE_WORDS.some(word => ended.join('\n').includes(word))).toBe(true)
-  // A short while later the friend has walked off and the beds are gone, though the header still counts it.
+  // A short while later the friend has walked off and its track is gone, though the header still counts it.
   await clock.advance(MINUTE)
   const after = await draw($, WIDTH, 'after the friend left')
   expect(friendsIn(await tree($, WIDTH))).toBe(0)
@@ -309,7 +311,7 @@ test('a new agent is drawn whole in the very frame it starts, and finished frien
   isEmptyPane(await draw($, WIDTH, 'expired'))
 })
 
-test('a wilted agent\'s friend ends quietly: its word in ember and its fern drooping in dim', async ($, on) => {
+test('a wilted agent\'s friend ends quietly: its word in ember', async ($, on) => {
   truecolor(on)
   const { clock, world } = setup(on)
   await start($)
@@ -323,11 +325,10 @@ test('a wilted agent\'s friend ends quietly: its word in ember and its fern droo
   const wilt = [...FAILED_WORDS].sort((a, b) => b.length - a.length).find(word => out.join('\n').includes(word)) ?? ''
   expect(FAILED_WORDS).toContain(wilt)
   expect(marks(drawn, wilt)[0]?.color).toBe(EMBER.hex)
-  expect(colorsIn(drawn).has(DIM.hex)).toBe(true)
   expect(marks(drawn, '1 wilted').at(-1)?.color).toBe(EMBER.hex)
 })
 
-test('a waiting agent is curled: its friend sits by its fern and the header counts it curled', async ($, on) => {
+test('a waiting agent is curled: its friend keeps tending the fern, calmly, and the header counts it curled', async ($, on) => {
   truecolor(on)
   const { clock, world } = setup(on)
   await start($)
@@ -444,7 +445,7 @@ test('a stored friend color is kept when the module starts over, so a friend nev
   expect(marks(drawn, 'Second')[0]?.color).toBe(CREW[0]?.hex)
 })
 
-test('under reduced motion the pane holds one still frame with every friend at home and every line whole', async ($, on) => {
+test('under reduced motion the pane holds one still frame with every friend at its station and every line whole', async ($, on) => {
   truecolor(on, true)
   const { clock, world } = setup(on)
   await start($)

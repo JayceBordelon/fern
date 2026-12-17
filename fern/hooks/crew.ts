@@ -1,79 +1,77 @@
 // The crew: while subagents run, the big gardener has friends in the garden, one for each, every one in its own
-// color. Each friend grows a small fern in a bed under the big one, its fern filling out as its agent reaches its
-// milestones, and says what it is on in a line over its plot. Now and then it walks over to tend a neighbour's
-// fern or goes round its own, and a friend under the big gardener looks up and waves as it passes. A finished
-// friend stretches and waves, then walks off. A wilted one sits a while by its drooping fern and walks off quietly.
+// color. They walk in from the edges and help him grow his fern on the same ground: watering its roots, misting
+// its fronds, adding soil at its base, propping and tying a stem, unrolling a fiddlehead, and sweeping up the
+// clippings when he prunes it. Over the scene each has its track: milestones reached of all (`3/5`), a segment for
+// each, and the milestone it is on. A finished friend stretches and waves, then walks off. A wilted one sits a while
+// and walks off quietly.
 // Everything here follows from the board and the clock alone, with no engine calls and nothing kept between frames,
 // so a test can draw any moment of it.
-import { CREW, WORDS } from './tokens'
+import { BAR_FULL, BAR_HALF, BAR_TRACK, CREW, DIM, EMBER, MOSS, SPROUT, WORDS, cellsOf, fit } from './tokens'
+import type { Tone } from './tokens'
 import type { Card, Plan } from '../types'
-import { SCENE, sceneSize } from './garden'
-import type { Arms, Gardener, Legs, Size } from './garden'
+import { SCENE, sceneSize, stationsIn } from './garden'
+import type { Arms, Art, Gardener, Legs, Size, Station } from './garden'
 
 // At most this many friends are drawn at once, the rest are counted in a `+n` on the bottom row.
 export const CREW_MAX = CREW.length
-// A crew frame: a walking friend steps one dot, four steps a second, half the big gardener's pace.
+// A crew frame: four a second. A friend walks in and off two dots a frame.
 export const CREW_MS = 250
-const LEAVE_STEP = 2
-// How the day goes: in each slot a friend may make one trip, out and back, holding a while where it went.
-const SLOT_MS = 24_000
-const HOLD_MS = 4000
-const VISIT_CHANCE = 0.24
-const ROUND_CHANCE = 0.18
-// At home it changes what it is doing every few seconds and blinks now and then.
-const FIDGET_MS = 3000
+const WALK_STEP = 2
+// At its station a friend works at one chore after another, a new one every CHORE_MS, blinking now and then. A
+// friend whose agent waits keeps working, at half the pace.
+const CHORE_MS = 7000
 const BLINK_EVERY_MS = 4500
-// Glad a moment when its agent reaches a milestone.
+// When its agent reaches a milestone it hops with a thumbs up a moment, and the new segment sparkles.
 const CHEER_MS = 2500
+const HOPS = [0, 2, 3, 2, 0, 0]
 // The finish: a stretch and a wave (or for a wilt, a quiet sit), a beat, then it walks off the nearer edge.
 const MOMENT_MS = 2500
 const BEAT_MS = 1500
-// With no milestones the fern grows with time, easing toward this share and never reaching full.
-const EASE_MS = 4 * 60_000
-const EASE_TOP = 0.85
-// A line over a plot worth having. Below this the beds take more rows, if the pane has them, for wider plots,
-// so long as the garden keeps this share of the body.
-const LABEL_GOOD = 18
-const MAIN_SHARE = 0.4
-// How close, in dots, the big gardener passes over a friend for it to look up.
-const NEAR = 4
+// The lines over the scene, a cell of gutter either side: a friend's track takes at least ENTRY_MIN cells. Its
+// segments show while its milestone's name keeps LABEL_MIN cells beside them, and the name while it keeps that
+// many beside the count, else the count stands alone. An agent with no milestones has no count: its bar is
+// SHIMMER_CELLS of track with a brighter dot drifting along it a cell every SHIMMER_MS, as nothing says how far it is.
+export const ENTRY_MIN = 16
+export const LABEL_MIN = 6
+// A track a line to itself reads best, so friends share a line only when lines of their own would take more than
+// this share of the body.
+const LEGEND_SHARE = 0.25
+export const SHIMMER_CELLS = 4
+const SHIMMER_MS = 1000
+const GUTTER = 1
+// A milestone just reached: its segment flickers between these while its friend cheers.
+export const SPARKLE = ['⡪', '⢕'] as const
 
-// A friend's size: `mini` beside the big gardener, `tiny` beside the small one. In dots its width and height, its
-// fern's height and its reach either side of the crown. In cells the rows a bed of them takes, its line included,
-// and the least plot one needs.
+// A friend's size: `mini` beside the big gardener, `tiny` beside the small one, and its width in dots.
 export type Build = 'mini' | 'tiny'
-export const BUILDS: Readonly<Record<Build, { w: number; tall: number; fern: number; reach: number; bedRows: number; plot: number }>> = {
-  mini: { w: 10, tall: 12, fern: 11, reach: 7, bedRows: 5, plot: 14 },
-  tiny: { w: 4, tall: 4, fern: 7, reach: 4, bedRows: 4, plot: 8 },
-}
+export const BUILDS: Readonly<Record<Build, { w: number }>> = { mini: { w: 10 }, tiny: { w: 4 } }
 
 export type MateState = 'working' | 'waiting' | 'done' | 'failed'
-// A friend as drawn: its color, where its agent stands, how grown its fern is (0 to 1) and what it says.
-export type Mate = { id: string; color: number; state: MateState; progress: number; label: string; finishedAt?: number; grewAt?: number }
-
-// A plot, in scene dots: its left edge and width, its fern's crown, where its friend stands (left edge, facing the
-// fern) and the spot just left of its fern where a visitor stands. Its line: the row, the first cell, how many
-// cells it may take and the cell it centers on.
-export type Slot = { bed: number; x: number; w: number; fern: number; home: number; spot: number; label: { row: number; from: number; cells: number; center: number } }
-// A bed: its line's row and the dot row of its ground.
-export type Bed = { row: number; ground: number }
-// The whole scene: the big gardener's garden on top (none when there is no room for it), then the beds.
-export type CrewPlan = { build: Build; cells: number; rows: number; main?: Size; beds: Bed[]; slots: Slot[]; more: number }
+// A friend as drawn: its color, where its agent stands, its milestones reached of all (none declared is 0 of 0),
+// what it says, when its agent started and ended, and when it last reached a milestone.
+export type Mate = { id: string; color: number; state: MateState; reached: number; total: number; label: string; startTime: number; finishedAt?: number; grewAt?: number }
+// The chores a friend does for the big fern, and a friend's pose with the chore it is at and its beat in it.
+export type Chore = 'water' | 'mist' | 'soil' | 'tie' | 'unroll' | 'sweep'
+export type Pose = Gardener & { chore?: Chore; beat?: number }
+// How the big fern is doing, which sets the chores: how wilted, whether it is a young shrub, whether it is being
+// pruned now.
+export type Need = { wilt: number; isYoung: boolean; isPruning: boolean }
+// The whole pane body: `legend` rows of words on top, `perRow` friends to a row, then the big gardener's scene
+// (none when there is no room for it) with a station for each friend shown, and how many more there are.
+export type CrewPlan = { build: Build; cells: number; rows: number; legend: number; perRow: number; main?: Size; slots: Station[]; more: number }
 // What garden.ts draws.
-export type Crew = { plan: CrewPlan; mates: readonly Mate[]; poses: ReadonlyArray<Gardener | undefined> }
+export type Crew = { plan: CrewPlan; mates: readonly Mate[]; poses: ReadonlyArray<Pose | undefined> }
 
 // How long a finished friend stays in the scene: its moment, a beat and its walk off the nearer edge, from as far in
 // as a friend can stand.
 export function leaveMs(cells: number) {
-  return MOMENT_MS + BEAT_MS + Math.ceil((cells + BUILDS.mini.w) / LEAVE_STEP) * CREW_MS
+  return MOMENT_MS + BEAT_MS + Math.ceil((cells + BUILDS.mini.w) / WALK_STEP) * CREW_MS
 }
 
-// How grown a friend's fern is: the share of milestones reached, else time easing toward EASE_TOP. Done is full.
-export function progressOf(card: Card, plan: Plan | undefined, now: number) {
-  if (card.outcome === 'done') return 1
-  if (plan !== undefined && plan.names.length > 0) return plan.reached.filter(Boolean).length / plan.names.length
-  const ran = Math.max(0, (card.finishedAt ?? now) - card.startTime)
-  return EASE_TOP * (1 - Math.exp(-ran / EASE_MS))
+// How far a friend has got: milestones reached of all it declared. A finished agent has reached them all.
+export function progressOf(card: Card, plan: Plan | undefined) {
+  const total = plan?.names.length ?? 0
+  return { reached: card.outcome === 'done' ? total : (plan?.reached.filter(Boolean).length ?? 0), total }
 }
 
 // What a friend says: the milestone it is on, else its task. Once it ends, its word for how it ended.
@@ -89,9 +87,9 @@ function stateOf(card: Card): MateState {
   return card.outcome
 }
 
-// When each finished card's friend leaves the scene with its plot: once it has walked off, or, while another
-// finished friend is still on its way out, with that one, so the beds are laid out afresh only once nobody is
-// mid-goodbye.
+// When each finished card's friend leaves the scene with its station and its line: once it has walked off, or,
+// while another finished friend is still on its way out, with that one, so the scene is laid out afresh only once
+// nobody is mid-goodbye.
 export function leavesAt(board: readonly Card[], cells: number) {
   const hold = leaveMs(cells)
   const ends = board.flatMap(card => (card.outcome === 'running' || card.finishedAt === undefined ? [] : [card.finishedAt])).sort((a, b) => b - a)
@@ -131,8 +129,9 @@ export function matesOf(board: readonly Card[], plans: Readonly<Record<string, P
       id: card.id,
       color,
       state: stateOf(card),
-      progress: progressOf(card, plan, now),
+      ...progressOf(card, plan),
       label: labelOf(card, plan),
+      startTime: card.startTime,
       ...(card.finishedAt === undefined ? {} : { finishedAt: card.finishedAt }),
       ...(plan?.grewAt === undefined ? {} : { grewAt: plan.grewAt }),
     }
@@ -147,62 +146,87 @@ export function freeColor(board: readonly Card[], now: number, cells: number) {
   return free === -1 ? undefined : free
 }
 
-// How the beds can hold `shown` friends of a build: a plot each, `perBed` to a bed, the garden on top in the size
-// that matches the build. The fewest beds whose lines are worth reading win, else the widest lines, and either
-// way the garden keeps MAIN_SHARE of the body where it can.
-function arrange(cells: number, rows: number, shown: number, build: Build) {
-  const size = BUILDS[build]
-  const fits: Array<{ perBed: number; beds: number; label: number }> = []
-  for (let perBed = 1; perBed <= shown && perBed * size.plot <= cells; perBed++) {
-    const beds = Math.ceil(shown / perBed)
-    const mainRows = rows - beds * size.bedRows - 1
-    const isBig = cells >= SCENE.bigCells && mainRows >= SCENE.bigRows
-    if (sceneSize(cells, mainRows) === undefined || isBig !== (build === 'mini')) continue
-    fits.push({ perBed, beds, label: Math.floor(cells / perBed) - 1 })
-  }
-  const roomy = fits.filter(one => rows - one.beds * size.bedRows - 1 >= rows * MAIN_SHARE)
-  const pool = roomy.length > 0 ? roomy : fits
-  const good = pool.filter(one => one.label >= LABEL_GOOD).sort((a, b) => a.beds - b.beds)[0]
-  return good ?? pool.sort((a, b) => b.label - a.label)[0]
-}
-
-// The scene for `count` friends in a pane body `cells` by `rows`: as many as fit, up to eight, the mini friends
-// before the tiny ones. Too small for even one, the garden stands alone, and too small for that, nothing but the
-// count. The bottom row is kept for the count.
-export function crewPlan(cells: number, rows: number, count: number): CrewPlan {
+// The plan for `colors.length` friends, in start order, in a pane body `cells` by `rows`: as many as fit, up to
+// eight, with a line of tracks for every `perRow` of them over the scene (as few to a line as LEGEND_SHARE allows)
+// and a station each on its ground, the mini friends before the tiny ones. Too small for even one, the garden stands alone with the count, and too small for
+// that, nothing but the count.
+export function crewPlan(cells: number, rows: number, colors: readonly number[]): CrewPlan {
+  const count = colors.length
+  const fits = Math.max(1, Math.floor((cells - 2 * GUTTER) / ENTRY_MIN))
   for (let shown = Math.min(count, CREW_MAX); shown >= 1; shown--) {
-    for (const build of ['mini', 'tiny'] as const) {
-      const fit = arrange(cells, rows, shown, build)
-      if (fit !== undefined) return planOf(cells, rows, build, shown, fit.perBed, count)
+    const most = Math.max(1, Math.floor(rows * LEGEND_SHARE))
+    const perRow = Math.min(fits, Math.max(1, Math.ceil(shown / most)))
+    const legend = Math.ceil(shown / perRow)
+    const main = sceneSize(cells, rows - legend)
+    if (main === undefined) continue
+    const isBig = main.cells >= SCENE.bigCells && main.rows >= SCENE.bigRows
+    for (const build of isBig ? (['mini', 'tiny'] as const) : (['tiny'] as const)) {
+      const stations = stationsIn(main, build)
+      if (stations.length >= shown) return { build, cells, rows, legend, perRow, main, slots: slotsFor(stations, colors.slice(0, shown)), more: count - shown }
     }
   }
-  return { build: 'tiny', cells, rows, main: sceneSize(cells, rows - 1), beds: [], slots: [], more: count }
+  return { build: 'tiny', cells, rows, legend: 0, perRow: 1, main: sceneSize(cells, rows), slots: [], more: count }
 }
 
-function planOf(cells: number, rows: number, build: Build, shown: number, perBed: number, count: number): CrewPlan {
-  const size = BUILDS[build]
-  const beds = Math.ceil(shown / perBed)
-  const mainRows = rows - beds * size.bedRows - 1
-  const plan: CrewPlan = { build, cells, rows, main: { cells, rows: mainRows }, beds: [], slots: [], more: count - shown }
-  for (let b = 0; b < beds; b++) {
-    const row = mainRows + b * size.bedRows
-    plan.beds.push({ row, ground: (row + size.bedRows - 1) * 4 })
-    const n = Math.min(perBed, shown - b * perBed)
-    for (let i = 0; i < n; i++) {
-      const [c0, c1] = [Math.floor((i * cells) / n), Math.floor(((i + 1) * cells) / n)]
-      const [x, w] = [c0 * 2, (c1 - c0) * 2]
-      // The fern and its friend centered in the plot, the friend on an even dot so it sits square in its cells.
-      const need = 2 * size.reach + 3 + size.w
-      const off = Math.floor((w - need) / 2)
-      const fern = x + off + ((x + off + 2 * size.reach + 2) % 2) + size.reach + 1
-      const home = fern + size.reach + 1
-      const from = Math.max(c0, 1)
-      const to = Math.min(c1, cells) - 1
-      const center = Math.round((fern - size.reach + home + size.w) / 4)
-      plan.slots.push({ bed: b, x, w, fern, home, spot: Math.max(x, fern - size.reach - size.w + 2), label: { row, from, cells: Math.max(0, to - from), center } })
-    }
+// Each friend's station: the one its color names while the scene has it, so it keeps its place as others come and
+// go, else the first one free.
+function slotsFor(stations: readonly Station[], colors: readonly number[]) {
+  const taken = new Set<number>()
+  const own = colors.map(color => {
+    if (color < 0 || color >= stations.length || taken.has(color)) return undefined
+    taken.add(color)
+    return color
+  })
+  return own.map(index => {
+    const at = index ?? stations.findIndex((_, k) => !taken.has(k))
+    taken.add(at)
+    return stations[at]!
+  })
+}
+
+type Run = readonly [string, Tone | undefined]
+
+// A friend's track in `cells` cells at `now`, without its trailing gap: the count of milestones reached, a segment
+// for each, filled in its color, the one just reached sparkling a moment, and the milestone it is on, in its color
+// (a wilted one's word in ember). With no milestones, a drifting shimmer, full once done. Short of room the segments
+// go first, then the name, so `3/5` is the last thing left.
+export function trackOf(mate: Mate, cells: number, now: number, isStill: boolean): Run[] {
+  const tone = CREW[mate.color]
+  const words: Run = [mate.label, mate.state === 'failed' ? EMBER : tone]
+  const named = (lead: Run[]) => {
+    const room = cells - lead.reduce((sum, [text]) => sum + cellsOf(text), 0) - 1
+    return room >= LABEL_MIN ? [...lead, [' ', undefined] as Run, [fit(words[0], room), words[1]] as Run] : undefined
   }
-  return plan
+  if (mate.total === 0) {
+    const isFull = mate.state === 'done'
+    const at = isStill ? 0 : Math.floor(now / SHIMMER_MS) % SHIMMER_CELLS
+    const bar: Run[] = isFull ? [[BAR_FULL.repeat(SHIMMER_CELLS), tone]] : [[BAR_TRACK.repeat(at), MOSS], [BAR_HALF, tone], [BAR_TRACK.repeat(SHIMMER_CELLS - at - 1), MOSS]]
+    return (named(bar) ?? (cells >= SHIMMER_CELLS ? bar : [[fit(words[0], cells), words[1]]])).filter(([text]) => text !== '')
+  }
+  const count: Run = [`${mate.reached}/${mate.total}`, tone]
+  const isCheering = !isStill && mate.grewAt !== undefined && now - mate.grewAt >= 0 && now - mate.grewAt < CHEER_MS && mate.reached > 0
+  const fresh = isCheering ? mate.reached - 1 : -1
+  const segments: Run[] = Array.from({ length: mate.total }, (_, k): Run => (k === fresh ? [SPARKLE[Math.floor(now / CREW_MS) % SPARKLE.length]!, SPROUT] : k < mate.reached ? [BAR_FULL, tone] : [BAR_TRACK, MOSS]))
+  const full = named([count, [' ', undefined], ...segments]) ?? named([count])
+  return (full ?? (cellsOf(count[0]) <= cells ? [count] : [[fit(count[0], cells), DIM]])).filter(([text]) => text !== '')
+}
+
+// The lines over the scene: each friend's track, `perRow` to a line, each kept to its share of the line.
+export function legendOf(plan: CrewPlan, mates: readonly Mate[], now = 0, isStill = true): Art {
+  const share = Math.floor((plan.cells - 2 * GUTTER) / plan.perRow)
+  const shown = mates.slice(0, plan.slots.length)
+  return Array.from({ length: plan.legend }, (_, row) => {
+    const runs: Run[] = [[' '.repeat(GUTTER), undefined]]
+    let used = GUTTER
+    for (const mate of shown.slice(row * plan.perRow, (row + 1) * plan.perRow)) {
+      const track = trackOf(mate, share - 1, now, isStill)
+      const width = track.reduce((sum, [text]) => sum + cellsOf(text), 0)
+      runs.push(...track, [' '.repeat(share - width), undefined])
+      used += share
+    }
+    runs.push([' '.repeat(Math.max(0, plan.cells - used)), undefined])
+    return runs.filter(([text]) => text !== '')
+  })
 }
 
 function hash(a: number, b: number, salt: number) {
@@ -217,109 +241,92 @@ function seedOf(id: string) {
   return n
 }
 
-// One trip in a slot: out from home to a spot, a hold there, and back, starting `start` ms into the slot.
-type Trip = { spot: number; start: number; steps: number }
-
-// The trips each friend makes in slot `k`. A friend may go to tend its right neighbour's fern from its free side,
-// or walk round to the far side of its own. No two friends make for the same spot, so they never stand on each
-// other. Only a friend at work goes anywhere.
-function tripsOf(plan: CrewPlan, mates: readonly Mate[], k: number): Array<Trip | undefined> {
-  const claimed = new Set<number>()
-  return plan.slots.map((slot, i) => {
-    const mate = mates[i]
-    if (mate === undefined || mate.state !== 'working') return undefined
-    const seed = seedOf(mate.id)
-    const roll = hash(seed, k, 1)
-    const next = plan.slots[i + 1]
-    const target = roll < VISIT_CHANCE && next?.bed === slot.bed && !claimed.has(i + 1) ? i + 1 : roll < VISIT_CHANCE + ROUND_CHANCE && !claimed.has(i) ? i : undefined
-    if (target === undefined) return undefined
-    const spot = plan.slots[target]!.spot
-    const steps = Math.abs(slot.home - spot)
-    const span = 2 * steps * CREW_MS + HOLD_MS
-    if (steps === 0 || span > SLOT_MS) return undefined
-    claimed.add(target)
-    const start = Math.floor((hash(seed, k, 2) * (SLOT_MS - span)) / CREW_MS) * CREW_MS
-    return { spot, start, steps }
-  })
-}
-
-// A friend's walk keeps its feet on the ground with no bob, so its sprout never rises into the line over its bed.
+// A friend's walk keeps its feet on the ground with no bob.
 const GAIT: readonly Legs[] = ['stride', 'stand', 'stride', 'stand']
 const SWING: readonly Arms[] = ['swing', 'rest', 'swang', 'rest']
-const STAND: Gardener = { x: 0, facing: -1, legs: 'stand', face: 'open', gx: 0, gy: 0, arms: 'rest', lean: 0 }
+const STAND: Pose = { x: 0, facing: -1, legs: 'stand', face: 'open', gx: 0, gy: 0, arms: 'rest', lean: 0 }
+const CALM: Need = { wilt: 0, isYoung: false, isPruning: false }
 
-function walking(x: number, facing: 1 | -1, step: number): Gardener {
+function walking(x: number, facing: 1 | -1, step: number): Pose {
   return { ...STAND, x, facing, legs: GAIT[step % 4]!, arms: SWING[step % 4]!, lean: step % 2 === 0 ? -1 : 0 }
 }
 
-// Where a working friend is at `now`: at home, out on a trip or holding at its spot, and whether it is walking.
-function whereAt(slot: Slot, trip: Trip | undefined, now: number) {
-  const into = now - Math.floor(now / SLOT_MS) * SLOT_MS
-  const at = { x: slot.home, facing: -1 as 1 | -1, step: -1, isAway: false }
-  if (trip === undefined || into < trip.start) return at
-  const e = into - trip.start
-  const out: 1 | -1 = trip.spot < slot.home ? -1 : 1
-  const walk = trip.steps * CREW_MS
-  if (e < walk) {
-    const step = Math.floor(e / CREW_MS)
-    return { x: slot.home + out * (step + 1), facing: out, step, isAway: true }
-  }
-  if (e < walk + HOLD_MS) return { x: trip.spot, facing: 1 as const, step: -1, isAway: true }
-  if (e < 2 * walk + HOLD_MS) {
-    const step = Math.floor((e - walk - HOLD_MS) / CREW_MS)
-    return { x: trip.spot - out * (step + 1), facing: (out === 1 ? -1 : 1) as 1 | -1, step, isAway: true }
-  }
-  return at
+// The chores for each need, with how often each is picked: after a pruning they replant and tend the shrub, while
+// it wilts they water it and prop it up, while he prunes they sweep up the clippings.
+const CHORES: Readonly<Record<'pruning' | 'wilting' | 'young' | 'growing', ReadonlyArray<readonly [Chore, number]>>> = {
+  pruning: [['sweep', 1]],
+  wilting: [['water', 3], ['tie', 3], ['mist', 1], ['soil', 1]],
+  young: [['soil', 3], ['water', 2], ['unroll', 1], ['mist', 1]],
+  growing: [['water', 2], ['mist', 2], ['unroll', 2], ['soil', 1], ['tie', 1]],
 }
 
-// Every friend's pose at `now`, or none once it has walked off. `mainX` is the middle of the big gardener, for the
-// friends in the first bed to look up at as it passes over them. Under reduced motion each stands at home.
-export function posesOf(plan: CrewPlan, mates: readonly Mate[], now: number, isStill: boolean, mainX?: number): Array<Gardener | undefined> {
-  const size = BUILDS[plan.build]
-  const slotOf = (t: number) => Math.floor(t / SLOT_MS)
-  const tripsAt = new Map<number, Array<Trip | undefined>>()
-  const trips = (k: number) => {
-    if (!tripsAt.has(k)) tripsAt.set(k, tripsOf(plan, mates, k))
-    return tripsAt.get(k)!
-  }
-  return plan.slots.map((slot, i): Gardener | undefined => {
+function choreOf(need: Need, roll: number): Chore {
+  const list = CHORES[need.isPruning ? 'pruning' : need.wilt > 0 ? 'wilting' : need.isYoung ? 'young' : 'growing']
+  let left = roll * list.reduce((sum, [, weight]) => sum + weight, 0)
+  return (list.find(([, weight]) => (left -= weight) < 0) ?? list[0]!)[0]
+}
+
+// A friend at its chore on frame `frame`: tipping a can over the roots, puffing a sprayer at the fronds, kneeling to
+// pat soil in, holding a stem to a stake, kneeling to coax a fiddlehead open, or sweeping.
+function doing(stand: Pose, chore: Chore, frame: number, isBlink: boolean): Pose {
+  const face = isBlink ? 'blink' : 'open'
+  const at = { ...stand, chore, beat: frame }
+  if (chore === 'water') return { ...at, arms: 'pour', tool: 'pour', face, gy: 1 }
+  if (chore === 'mist') return { ...at, arms: frame % 4 < 2 ? 'mist' : 'carry', tool: 'mister', face, gy: -1 }
+  if (chore === 'soil') return { ...at, legs: 'kneel', arms: frame % 2 === 0 ? 'push' : 'lap', face, gy: 1 }
+  if (chore === 'tie') return { ...at, arms: frame % 4 < 2 ? 'push' : 'palm', face, gy: -1 }
+  if (chore === 'unroll') return { ...at, legs: frame % 16 < 8 ? 'kneel' : 'stand', arms: 'push', face: isBlink ? 'blink' : 'happy' }
+  return { ...at, arms: 'push', tool: 'broom', face, gy: 1, lean: frame % 2 === 0 ? -1 : 0 }
+}
+
+// Where a friend walking in from the nearer edge is at `now`, or nothing once it has reached its station. It
+// comes in whole on the frame its agent starts.
+function walkIn(slot: Station, w: number, width: number, start: number, now: number): Pose | undefined {
+  const edge = slot.x + w / 2 < width / 2 ? 0 : width - w
+  const dir: 1 | -1 = slot.x >= edge ? 1 : -1
+  const steps = Math.ceil(Math.abs(slot.x - edge) / WALK_STEP)
+  const step = Math.max(0, Math.floor((now - start) / CREW_MS))
+  if (step >= steps) return undefined
+  return walking(edge + dir * WALK_STEP * step, dir, step)
+}
+
+// Every friend's pose at `now`, or none once it has walked off. `need` is how the big fern is doing, which sets
+// the chores. Under reduced motion each stands still at its station.
+export function posesOf(plan: CrewPlan, mates: readonly Mate[], now: number, isStill: boolean, need: Need = CALM): Array<Pose | undefined> {
+  const w = BUILDS[plan.build].w
+  const width = plan.cells * 2
+  return plan.slots.map((slot, i): Pose | undefined => {
     const mate = mates[i]
     if (mate === undefined) return undefined
     const seed = seedOf(mate.id)
     const frame = Math.floor(now / CREW_MS)
+    const stand: Pose = { ...STAND, x: slot.x, facing: slot.facing }
     const ended = mate.finishedAt
     if (mate.state === 'done' || mate.state === 'failed') {
       const isDone = mate.state === 'done'
-      if (isStill || ended === undefined) return isDone ? { ...STAND, x: slot.home, arms: 'up', face: 'happy' } : { ...STAND, x: slot.home, legs: 'sit', face: 'sleepy', gy: 1 }
-      const from = whereAt(slot, trips(slotOf(ended))[i], ended)
+      if (isStill || ended === undefined) return isDone ? { ...stand, arms: 'up', face: 'happy' } : { ...stand, legs: 'sit', face: 'sleepy', gy: 1 }
+      const from = walkIn(slot, w, width, mate.startTime, ended)?.x ?? slot.x
       const e = now - ended
       if (e < MOMENT_MS) {
-        if (!isDone) return { ...STAND, x: from.x, legs: 'sit', face: 'sleepy', gy: 1 }
-        if (e < MOMENT_MS / 2) return { ...STAND, x: from.x, facing: -1, arms: 'up', lean: 1, face: 'happy' }
-        return { ...STAND, x: from.x, facing: -1, arms: frame % 2 === 0 ? 'wave' : 'wag', face: 'happy' }
+        if (!isDone) return { ...stand, x: from, legs: 'sit', face: 'sleepy', gy: 1 }
+        if (e < MOMENT_MS / 2) return { ...stand, x: from, arms: 'up', lean: 1, face: 'happy' }
+        return { ...stand, x: from, arms: frame % 2 === 0 ? 'wave' : 'wag', face: 'happy' }
       }
-      if (e < MOMENT_MS + BEAT_MS) return { ...STAND, x: from.x, face: isDone ? 'happy' : 'open', gy: isDone ? 0 : 1 }
+      if (e < MOMENT_MS + BEAT_MS) return { ...stand, x: from, face: isDone ? 'happy' : 'open', gy: isDone ? 0 : 1 }
       const step = Math.floor((e - MOMENT_MS - BEAT_MS) / CREW_MS)
-      const away: 1 | -1 = from.x + size.w / 2 < plan.cells ? -1 : 1
-      const x = from.x + away * LEAVE_STEP * (step + 1)
-      if (x + size.w <= 0 || x >= plan.cells * 2) return undefined
+      const away: 1 | -1 = from + w / 2 < width / 2 ? -1 : 1
+      const x = from + away * WALK_STEP * (step + 1)
+      if (x + w <= 0 || x >= width) return undefined
       return { ...walking(x, away, step), face: isDone ? 'happy' : 'open', gy: isDone ? 0 : 1 }
     }
-    if (mate.state === 'waiting') return { ...STAND, x: slot.home, legs: 'sit', face: !isStill && (now + seed) % BLINK_EVERY_MS < CREW_MS ? 'blink' : 'sleepy' }
-    if (isStill) return { ...STAND, x: slot.home }
-    const at = whereAt(slot, trips(slotOf(now))[i], now)
-    if (at.step >= 0) return walking(at.x, at.facing, at.step)
+    const shifted = now + (Math.abs(seed) % CHORE_MS)
+    const chore = choreOf(need, hash(seed, isStill ? 0 : Math.floor(shifted / CHORE_MS), 4))
+    if (isStill) return doing(stand, chore, 0, false)
+    const coming = walkIn(slot, w, width, mate.startTime, now)
+    if (coming !== undefined) return coming
     const isBlink = (now + seed) % BLINK_EVERY_MS < CREW_MS
-    if (at.isAway) return { ...STAND, x: at.x, facing: at.facing, legs: frame % 16 < 8 ? 'kneel' : 'stand', arms: 'push', face: isBlink ? 'blink' : 'happy' }
-    if (mate.grewAt !== undefined && now - mate.grewAt >= 0 && now - mate.grewAt < CHEER_MS) return { ...STAND, x: at.x, arms: frame % 4 < 2 ? 'up' : 'palm', face: 'happy' }
-    if (slot.bed === 0 && mainX !== undefined && Math.abs(mainX - (at.x + size.w / 2)) <= NEAR + size.w / 2) {
-      return { ...STAND, x: at.x, facing: mainX < at.x + size.w / 2 ? -1 : 1, gy: -1, face: 'happy', arms: frame % 2 === 0 ? 'wave' : 'wag' }
-    }
-    const mood = Math.floor(hash(seed, Math.floor(now / FIDGET_MS), 3) * 4)
-    const face = isBlink ? 'blink' : 'open'
-    if (mood === 0) return { ...STAND, x: at.x, arms: 'push', face }
-    if (mood === 1) return { ...STAND, x: at.x, legs: 'kneel', arms: 'push', face, gy: 1 }
-    if (mood === 2) return { ...STAND, x: at.x, arms: 'palm', face: isBlink ? 'blink' : 'happy' }
-    return { ...STAND, x: at.x, face, gx: 1 }
+    const since = mate.grewAt === undefined ? Infinity : now - mate.grewAt
+    if (since >= 0 && since < CHEER_MS) return { ...stand, arms: 'up', face: 'happy', hop: Math.round(HOPS[frame % HOPS.length]! * (w > 4 ? 1 : 0.5)) }
+    return doing(stand, chore, mate.state === 'waiting' ? Math.floor(frame / 2) : frame, isBlink)
   })
 }

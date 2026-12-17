@@ -4,7 +4,7 @@ import type { Tone } from './tokens'
 
 import { ensureDisplay } from './display'
 import { CAPS, idlePhrases, turnEnd, workingWord } from './words'
-import { CLEARING, CROZIER, DIM, ELLIPSIS, EMBER, FROND, MOSS, OPEN, SECONDARY, SEPARATOR, SPROUT, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, display, family, fit, oneLine, paint, spinnerGlyph, stopwatch, themed, toolWord } from './tokens'
+import { BAR_FULL, BAR_HALF, BAR_TRACK, CLEARING, CROZIER, DIM, ELLIPSIS, EMBER, FROND, MOSS, OPEN, SECONDARY, SEPARATOR, SPROUT, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, contextBar, display, family, fit, oneLine, paint, spinnerGlyph, stopwatch, themed, toolWord } from './tokens'
 
 // The mod's own state, as hooks/register.tsx writes it.
 const frame = atom({ plugin: 'fern', key: 'frame' } as const, 0)
@@ -165,9 +165,7 @@ function waitingLine(agents: number, workflows: number) {
 // The context window as a braille frond that fills left to right, two dot columns a cell, on a moss rachis.
 export const BAR_CELLS = 12
 export const BAR_MIN = 6
-export const BAR_FULL = '⠶'
-export const BAR_HALF = '⠖'
-export const BAR_TRACK = '⠒'
+export { BAR_FULL, BAR_HALF, BAR_TRACK, contextBar }
 export const BAR_WARM = 70
 export const BAR_HOT = 90
 // Running agents as one dot each, past this many a dim count.
@@ -179,15 +177,6 @@ export function barTone(percent: number) {
   if (percent > BAR_HOT) return EMBER
   if (percent >= BAR_WARM) return CROZIER
   return FROND
-}
-
-// Any fill shows at least one dot, and only a full window fills the last one.
-export function contextBar(percent: number, cells: number) {
-  const steps = cells * 2
-  const share = Math.min(100, Math.max(0, percent))
-  const dots = share >= 100 ? steps : Math.min(steps - 1, Math.max(share > 0 ? 1 : 0, Math.round((share / 100) * steps)))
-  const fill = BAR_FULL.repeat(Math.floor(dots / 2)) + (dots % 2 === 1 ? BAR_HALF : '')
-  return { fill, track: BAR_TRACK.repeat(cells - cellsOf(fill)) }
 }
 
 export function agentDots(running: number) {

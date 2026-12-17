@@ -127,15 +127,18 @@ function dots(out: string[], from: number) {
   return n
 }
 
-test('a subagent sets milestones: its friend says the one it is on, and its fern grows with each one reached', async ($, on) => {
-  // Held still, so the friend stands at home and only its fern changes from one drawing to the next.
+test('a subagent sets milestones: its friend\'s track counts them and says the one it is on, and the big fern grows with each one reached', async ($, on) => {
+  // Held still, so the friend holds its pose and only its track and the fern change from one drawing to the next.
   on('env.get', (_, e) => ({ value: e.name === 'FERN_REDUCED_MOTION' ? '1' : undefined }))
+  // The context window half full, so the big fern stands tall enough to show its new growth.
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 100_000, window: 200_000, percent: 50 }, rateLimits: [] } }))
   const { clock, world } = setup(on)
   await start($, clock)
   world.list = [agent('a1', { description: 'Draft the issues memo' })]
   await poke($, clock)
-  // Before a plan, the friend says its task.
+  // Before a plan, the friend says its task, with no count.
   expect((await draw($)).join('\n')).toContain('Draft the issues memo')
+  expect((await draw($)).join('\n')).not.toMatch(/\d\/\d/)
 
   const set = await milestones($, { agentId: 'a1', action: 'set', milestones: ['Read record', 'List issues', 'Draft memo', 'Check cites'] })
   expect(String(set.result)).toContain('M1 Read record')
@@ -144,18 +147,19 @@ test('a subagent sets milestones: its friend says the one it is on, and its fern
   expect(out[0]).toMatch(/^ ⢞⡳ fern +1 unfurling$/u)
   const line = out.findIndex(row => row.includes('Read record'))
   expect(line).toBeGreaterThan(1)
+  expect(out[line]).toContain('0/4 ⠒⠒⠒⠒ Read record')
 
   await milestones($, { agentId: 'a1', action: 'done', milestone: 1 })
   await milestones($, { agentId: 'a1', action: 'done', milestone: 'List issues' })
   await clock.advance(10 * CREW_MS)
   const grown = await draw($)
-  expect(grown[line]).toContain('Draft memo')
+  expect(grown[line]).toContain('2/4 ⠶⠶⠒⠒ Draft memo')
   expect(grown.join('\n')).not.toContain('Read record')
   for (const n of [3, 4]) await milestones($, { agentId: 'a1', action: 'done', milestone: n })
   await clock.advance(10 * CREW_MS)
   const full = await draw($)
-  // All reached, it says its task again, its fern now full grown.
-  expect(full[line]).toContain('Draft the issues memo')
+  // All reached, it says its task again, every segment filled, and the big fern has grown with each.
+  expect(full[line]).toContain('4/4 ⠶⠶⠶⠶ Draft the issues memo')
   expect(dots(full, line + 1)).toBeGreaterThan(dots(out, line + 1))
 })
 

@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { BEHAVIORS, FRAME_MS, GARDEN, POD_MS, RIPE, SCENE, act, drawGarden, sceneSize, seeded, trimmable, withPod } from '../hooks/garden'
+import { BEHAVIORS, FRAME_MS, GARDEN, POD_MS, RIPE, SCENE, act, drawGarden, grownTo, sceneSize, seeded, trimmable, withPod } from '../hooks/garden'
 import type { Art, Behavior, Garden, Shot, Size } from '../hooks/garden'
 import { emptyRows, sceneFor } from '../hooks/register'
 import { BUDDY, CREW, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, cellsOf, fit } from '../hooks/tokens'
@@ -79,7 +79,8 @@ test('every behavior is picked, plays out and ends standing with nothing in the 
   for (const size of SIZES.slice(0, 3)) {
     const shots = [1, 4, 6].flatMap(seed => afternoon(size, seed, 90))
     const seen = new Set(shots.map(one => one.garden.last))
-    for (const name of BEHAVIORS.filter(one => one !== 'stargaze' || hasMoon(size))) expect(seen.has(name) ? name : `${name} never played at ${size.cells}x${size.rows}`).toBe(name)
+    // A pruning is never picked: it plays when the context window is compacted or cleared.
+    for (const name of BEHAVIORS.filter(one => one !== 'prune' && (one !== 'stargaze' || hasMoon(size)))) expect(seen.has(name) ? name : `${name} never played at ${size.cells}x${size.rows}`).toBe(name)
     for (const one of shots) expect(one.ms).toBeGreaterThanOrEqual(FRAME_MS)
     expect(FRAME_MS).toBeGreaterThanOrEqual(SECOND / 8)
   }
@@ -579,11 +580,14 @@ function setup(on: On, world: { list: AgentInfo[]; isShown: boolean }, isStill =
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.cwd', () => ({ value: '/work' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  // The context window half full or so, so the fern stands tall enough for a pod.
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 120_000, window: 200_000, percent: CONTEXT }, rateLimits: [] } }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('tool.call', () => ({ result: {} }))
   return { clock, frames }
 }
 
+const CONTEXT = 60
 const PANE = { plugin: 'fern', surface: 'terminal', component: 'Pane', requestId: PANE_ID, viewport: { columns: 180, rows: 45, isFullscreen: true }, props: { title: 'Agents', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 36 }, view: {} } } as const
 
 function colorsOf(node: unknown): string[] {
@@ -644,7 +648,7 @@ test('under reduced motion the garden holds one still, detailed frame that fills
   expect(colorsOf(await ui.drawn())).not.toContain(BUDDY.hex)
   const size = sceneFor(PANE.props.bodyColumns, PANE.props.scroll.bodyRows)
   expect(size).toEqual({ cells: 50, rows: 34 })
-  if (size !== undefined) for (const row of text(drawGarden(GARDEN, size)).slice(0, -1)) expect(first).toContain(row)
+  if (size !== undefined) for (const row of text(drawGarden(grownTo(GARDEN, CONTEXT), size)).slice(0, -1)) expect(first).toContain(row)
   await ui.unmount()
 })
 
@@ -662,7 +666,7 @@ test('left open for minutes, the pane plays the pod and the orange buddy, and an
   world.list = [agent('a1')]
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
   await clock.settle()
-  // The scene shrinks to make room for the friend's bed: the buddy's visit starts over later, the pod back on its
+  // The scene shrinks to make room for the friend's line: the buddy's visit starts over later, the pod back on its
   // frond, and the gardener plays on.
   const drawn = await ui.drawn()
   expect(colorsOf(drawn)).toContain(CREW[0]?.hex)

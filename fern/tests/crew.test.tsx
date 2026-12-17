@@ -1,11 +1,10 @@
 import { expect, test } from 'claude-code/testing'
-import { BUILDS, CREW_MAX, CREW_MS, crewPlan, labelOf, leaveMs, matesOf, posesOf, progressOf } from '../hooks/crew'
-import type { CrewPlan, Mate } from '../hooks/crew'
-import { GARDEN, SPROUT_SIZE, sproutOf } from '../hooks/garden'
-import type { Gardener } from '../hooks/garden'
-import { crewFor, crewRows, paneLines } from '../hooks/register'
+import { BUILDS, CREW_MAX, CREW_MS, ENTRY_MIN, SPARKLE, labelOf, leaveMs, legendOf, matesOf, posesOf, progressOf, trackOf } from '../hooks/crew'
+import type { CrewPlan, Mate, Need, Pose } from '../hooks/crew'
+import { GARDEN, drawCrew, grownTo, needOf, pruneTo } from '../hooks/garden'
+import { crewFor, paneLines } from '../hooks/register'
 import type { Lines } from '../hooks/register'
-import { BACKGROUND, BUDDY, CREW, CROZIER, DIM, EMBER, FROND, SPROUT, TIP, ansiHex, cellsOf, fit, hsv, paint } from '../hooks/tokens'
+import { BACKGROUND, BAR_FULL, BAR_HALF, BAR_TRACK, BUDDY, CREW, CROZIER, EMBER, FROND, MOSS, SPROUT, ansiHex, cellsOf, hsv, paint } from '../hooks/tokens'
 import { IDLE_PHRASES } from '../hooks/words'
 import type { Card, Plan } from '../types'
 
@@ -39,7 +38,7 @@ function colors(lines: Lines) {
   return new Set(lines.flatMap(row => row.flatMap(one => (one.color === undefined ? [] : [one.color]))))
 }
 
-// The friends on screen, by their colors: each friend, its fern and its words are drawn in its own color.
+// The friends on screen, by their colors: each friend and its track are drawn in its own color.
 function friendsIn(lines: Lines) {
   const used = colors(lines)
   return CREW.filter(tone => used.has(paint(tone))).length
@@ -122,301 +121,287 @@ test('no agents is the idle garden alone, its phrase on the bottom row and not a
   expect(IDLE_PHRASES).toContain(text(lines).at(-1)?.replace(/[⠀-⣿]/gu, ' ').trim())
 })
 
-test('1, 3 and 8 agents are a friend each, every one in its own color, under the big gardener, and 12 are eight friends and a +4', () => {
-  for (const n of [1, 3, 8, 12]) {
-    const lines = paneLines(crew(n), {}, 44, T0 + 30 * SECOND, 40, GARDEN, false)
+const READ: Plan = { names: ['Read the code', 'Make the change', 'Run the tests', 'Write it up'], reached: [false, false, false, false] }
+const plansFor = (n: number): Record<string, Plan> => Object.fromEntries(crew(n).map((one, i) => [one.id, { ...READ, reached: READ.reached.map((_, k) => k < i % 5) }]))
+
+// The left edge and width of each friend standing in the scene, in dots.
+function boxes(plan: CrewPlan, poses: ReadonlyArray<Pose | undefined>) {
+  const w = BUILDS[plan.build].w
+  return poses.flatMap(pose => (pose === undefined ? [] : [{ x: pose.x, w, isWalking: pose.legs === 'stride' }]))
+}
+
+test('0, 1, 3, 8 and 12 agents share the big gardener\'s scene: a friend each in its own color on his ground, a track each over it, and 12 are eight and a +4', () => {
+  for (const n of [0, 1, 3, 8, 12]) {
+    const board = crew(n)
+    const lines = paneLines(board, plansFor(n), 44, T0 + MINUTE, 40, GARDEN, false)
     show(`${n} agents`, lines)
     expect(lines.length).toBe(40)
     expect(friendsIn(lines)).toBe(Math.min(n, 8))
+    if (n === 0) continue
     const out = text(lines)
     expect(out[0]).toContain(`${n} unfurling`)
-    // The big gardener's garden is on top, the beds under it.
-    const plan = crewFor(44, 40, matesOf(crew(n), {}, T0, 44))
-    expect(plan.main?.rows).toBeGreaterThanOrEqual(20)
-    expect(plan.build).toBe('mini')
+    const mates = matesOf(board, plansFor(n), T0, 44)
+    const plan = crewFor(44, 40, mates)
+    // No beds: the scene fills every row under the tracks, and there is one ground, the big gardener's.
+    expect(plan.legend + (plan.main?.rows ?? 0)).toBe(38)
     expect(plan.slots.length).toBe(Math.min(n, 8))
-    expect(out.at(-1)?.trim()).toBe(n > 8 ? `+${n - 8}` : '')
-    // Every friend says what it is on.
-    for (const [i] of plan.slots.entries()) expect(out.join('\n')).toContain(fit(TASKS[i]!, plan.slots[i]!.label.cells).replace('…', ''))
-  }
-})
-
-test('a friend says the milestone it is on, else its task, cut to its plot, and once it ends its word for how it ended', () => {
-  const plan: Plan = { names: ['Read the code', 'Make the change', 'Run the tests'], reached: [true, false, false] }
-  expect(labelOf(card(0), plan)).toBe('Make the change')
-  expect(labelOf(card(0), { ...plan, reached: [true, true, true] })).toBe('Restyle the countdown')
-  expect(labelOf(card(0), undefined)).toBe('Restyle the countdown')
-  expect(labelOf(card(0, { description: '', type: 'reviewer' }), undefined)).toBe('reviewer')
-  expect(labelOf(card(0, { outcome: 'done', mood: 'frond and proud' }), plan)).toBe('frond and proud')
-  expect(labelOf(card(0, { outcome: 'failed', mood: 'slug-nibbled' }), plan)).toBe('slug-nibbled')
-  // A long line is cut with an ellipsis to its plot, and every line is drawn whole: nothing past it is clipped.
-  const long = [card(0, { description: 'Deep dive into the Washington appellate record and its every footnote' }), card(1), card(2)]
-  for (const cells of [24, 32, 44, 60]) {
-    const lines = paneLines(long, {}, cells, T0, 40, GARDEN, true)
-    const mates = matesOf(long, {}, T0, cells)
-    const plan = crewFor(cells, 40, mates)
-    for (const [i, slot] of plan.slots.entries()) {
-      const shown = fit(mates[i]!.label, slot.label.cells)
-      expect(cellsOf(shown)).toBeLessThanOrEqual(slot.label.cells)
-      expect(text(lines)[slot.label.row + 2]).toContain(shown)
-      if (i === 0) expect(shown.endsWith('…')).toBe(true)
+    if (n > 8) expect(out.at(-1)).toContain(` +${n - 8} `)
+    else expect(out.at(-1)).not.toContain('+')
+    // Every shown friend's track is on a line of its own color, its milestone or task readable.
+    for (const mate of mates.slice(0, 8)) {
+      const row = out.slice(2, 2 + plan.legend).find(line => line.includes(mate.label.slice(0, 8)))
+      expect(row === undefined ? `no track for ${mate.label}` : mate.label).toBe(mate.label)
     }
   }
 })
 
-// Every friend's plot and line: inside the pane, apart from each other, fern and friend inside the plot.
-function checkPlan(plan: CrewPlan) {
-  const size = BUILDS[plan.build]
-  const fern = SPROUT_SIZE[plan.build]
-  expect(fern.tall).toBe(size.fern)
-  expect(fern.reach).toBe(size.reach)
-  for (const [i, slot] of plan.slots.entries()) {
-    const bed = plan.beds[slot.bed]!
-    expect(slot.x).toBeGreaterThanOrEqual(0)
-    expect(slot.x + slot.w).toBeLessThanOrEqual(plan.cells * 2)
-    expect(slot.fern - size.reach).toBeGreaterThanOrEqual(slot.x)
-    expect(slot.home).toBeGreaterThan(slot.fern + size.reach)
-    expect(slot.home + size.w).toBeLessThanOrEqual(slot.x + slot.w)
-    expect(slot.home % 2).toBe(0)
-    // The line sits over the bed, clear of the friend's head and the fern's tips, inside the pane's gutters.
-    expect(slot.label.row).toBe(bed.row)
-    expect(bed.ground - size.tall).toBeGreaterThanOrEqual((bed.row + 1) * 4)
-    expect(bed.ground - size.fern).toBeGreaterThanOrEqual((bed.row + 1) * 4)
-    expect(slot.label.from).toBeGreaterThanOrEqual(1)
-    expect(slot.label.from + slot.label.cells).toBeLessThanOrEqual(plan.cells - 1)
-    for (const other of plan.slots.slice(i + 1)) {
-      if (other.bed !== slot.bed) continue
-      expect(other.x).toBeGreaterThanOrEqual(slot.x + slot.w)
-      expect(other.label.from).toBeGreaterThanOrEqual(slot.label.from + slot.label.cells)
-    }
-  }
-  for (const [b, bed] of plan.beds.entries()) {
-    expect(bed.row).toBeGreaterThanOrEqual(plan.main?.rows ?? 0)
-    if (b > 0) expect(bed.row).toBeGreaterThan(Math.floor(plan.beds[b - 1]!.ground / 4))
-  }
-  expect(Math.floor((plan.beds.at(-1)?.ground ?? 0) / 4)).toBeLessThan(plan.rows - 1)
-}
-
-test('the scene fits every pane size: every row and cell inside the pane, each plot and its line apart, and +n for friends that do not fit', () => {
+test('friends stand on the big gardener\'s ground a friend apart, never on each other beyond a walk past, and stay in the scene, at every pane size', () => {
   for (const cells of WIDTHS) {
-    for (const height of HEIGHTS) {
-      for (const n of [1, 2, 3, 5, 8, 12]) {
+    for (const rows of HEIGHTS) {
+      for (const n of [1, 3, 8, 12]) {
+        const mates = matesOf(crew(n), {}, T0, cells)
+        const plan = crewFor(cells, rows, mates)
+        if (plan.main === undefined) continue
+        const width = plan.cells * 2
+        for (const t of [0, 4, 30, 90, 300].map(s => T0 + s * SECOND + 20 * SECOND)) {
+          const poses = posesOf(plan, mates, t, false)
+          const all = boxes(plan, poses)
+          for (const one of all) expect(one.x >= 0 && one.x + one.w <= width ? 'inside' : `a friend at ${one.x} in ${cells}x${rows}`).toBe('inside')
+          const standing = all.filter(one => !one.isWalking)
+          for (const [i, a] of standing.entries()) {
+            for (const b of standing.slice(i + 1)) {
+              const overlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+              expect(overlap <= 2 ? 'apart' : `friends overlap ${overlap} dots in ${cells}x${rows}`).toBe('apart')
+            }
+          }
+        }
+      }
+    }
+  }
+})
+
+test('a friend keeps its station while others come and go in a scene of the same size: its color names it', () => {
+  let checked = 0
+  for (const cells of WIDTHS) {
+    for (const rows of HEIGHTS) {
+      for (const n of [2, 3, 5, 8]) {
+        const mates = matesOf(crew(n), {}, T0, cells)
+        const plan = crewFor(cells, rows, mates)
+        const fewer = crewFor(cells, rows, mates.slice(1))
+        if (fewer.build !== plan.build || plan.slots.length !== n || fewer.main?.rows !== plan.main?.rows) continue
+        for (const [i, slot] of fewer.slots.entries()) expect(slot).toEqual(plan.slots[i + 1]!)
+        checked += fewer.slots.length
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(20)
+})
+
+test('the scene fits every pane size: every row whole and inside the pane, every track inside its share, and +n for friends that do not fit', () => {
+  for (const cells of WIDTHS) {
+    for (const rows of HEIGHTS) {
+      for (const n of [1, 3, 8, 12]) {
         const board = crew(n)
-        const mates = matesOf(board, {}, T0, cells)
-        const plan = crewFor(cells, height, mates)
-        checkPlan(plan)
-        expect(plan.slots.length + plan.more).toBe(n)
-        expect(plan.slots.length).toBeLessThanOrEqual(8)
-        if (plan.main !== undefined) {
-          expect(plan.main.rows).toBeGreaterThanOrEqual(7)
-          expect(plan.main.cells).toBe(cells)
-          const isBig = plan.main.cells >= 30 && plan.main.rows >= 20
-          if (plan.slots.length > 0) expect(plan.build).toBe(isBig ? 'mini' : 'tiny')
+        const lines = paneLines(board, plansFor(n), cells, T0 + MINUTE, rows, GARDEN, false)
+        expect(lines.length).toBeLessThanOrEqual(rows)
+        for (const line of lines.slice(2)) expect(line.reduce((sum, one) => sum + cellsOf(one.text), 0) <= cells ? 'fits' : `${cells}x${rows}: ${line.map(one => one.text).join('')}`).toBe('fits')
+        const plan = crewFor(cells, rows, matesOf(board, {}, T0, cells))
+        const shown = plan.slots.length
+        if (plan.main !== undefined && shown > 0) {
+          expect(lines.length).toBe(rows)
+          // The tracks: one share each, at least ENTRY_MIN cells or the line's width, a blank cell after each.
+          const share = Math.floor((cells - 2) / plan.perRow)
+          expect(share >= Math.min(ENTRY_MIN, cells - 2) ? 'room' : `${cells}: ${share}`).toBe('room')
+          const legend = legendOf(plan, matesOf(board, plansFor(n), T0, cells), T0, true)
+          expect(legend.length).toBe(plan.legend)
+          for (const row of legend) expect(row.reduce((sum, [text]) => sum + cellsOf(text), 0)).toBe(cells)
         }
-        for (const at of [0, 7 * SECOND, 31 * SECOND]) {
-          const lines = paneLines(board, {}, cells, T0 + at, height, GARDEN, false)
-          expect(lines.length).toBeLessThanOrEqual(height)
-          for (const row of text(lines)) expect(cellsOf(row)).toBeLessThanOrEqual(cells)
-          expect(friendsIn(lines)).toBe(plan.slots.length)
-          if (plan.more > 0) expect(text(lines).join('\n')).toContain(`+${plan.more}`)
-          if (plan.main !== undefined) expect(lines.length).toBe(height)
-        }
+        if (n > shown) expect(text(lines).join('\n')).toContain(`+${n - shown}`)
       }
     }
   }
-  // A typical docked pane holds all eight at once, a short one fewer, the rest counted.
-  expect(crewPlan(44, 38, 8).slots.length).toBe(8)
-  expect(crewPlan(44, 38, 8).build).toBe('mini')
-  expect(crewPlan(24, 14, 8).build).toBe('tiny')
-  expect(crewPlan(24, 14, 8).more).toBeGreaterThan(0)
 })
 
-function overlap(a: Gardener, b: Gardener, w: number) {
-  return Math.max(0, Math.min(a.x + w, b.x + w) - Math.max(a.x, b.x))
+function mate(over: Partial<Mate> = {}): Mate {
+  return { id: 'a1', color: 2, state: 'working', reached: 0, total: 0, label: 'Read the code', startTime: T0, ...over }
 }
 
-test('friends walk calmly between their ferns, never stand on each other, and stay in the scene', () => {
-  for (const [cells, height] of [[44, 40], [60, 40], [30, 22]] as const) {
-    const board = crew(8)
-    const mates = matesOf(board, {}, T0, cells)
-    const plan = crewFor(cells, height, mates)
-    const w = BUILDS[plan.build].w
-    const trips = new Set<string>()
-    let last: Array<Gardener | undefined> = []
-    for (let t = 0; t < 4 * MINUTE; t += CREW_MS) {
-      const poses = posesOf(plan, mates, T0 + t, false)
-      for (const [i, pose] of poses.entries()) {
-        expect(pose).toBeDefined()
-        if (pose === undefined) continue
-        expect(pose.x).toBeGreaterThanOrEqual(0)
-        expect(pose.x + w).toBeLessThanOrEqual(cells * 2)
-        const slot = plan.slots[i]!
-        if (pose.x !== slot.home) trips.add(`${i}:${pose.x < slot.home ? 'round' : 'visit'}`)
-        // One dot a frame at most.
-        const before = last[i]
-        if (before !== undefined) expect(Math.abs(pose.x - before.x)).toBeLessThanOrEqual(1)
-        for (const other of poses.slice(i + 1)) {
-          if (other === undefined || plan.slots[poses.indexOf(other)]?.bed !== slot.bed) continue
-          expect(overlap(pose, other, w)).toBeLessThanOrEqual(2)
-        }
-      }
-      last = poses
-    }
-    // Nothing but the friends' words is ever drawn on a line's row, whatever the friends are doing.
-    for (let t = 0; t < MINUTE; t += 4 * CREW_MS) {
-      const lines = crewRows(plan, mates, T0 + t, GARDEN, false)
-      for (const [i, slot] of plan.slots.entries()) {
-        const row = lines[slot.label.row] ?? []
-        expect(row.filter(one => one.text.trim() !== '').every(one => /^[^⠀-⣿]+$/u.test(one.text))).toBe(true)
-        expect(text(lines)[slot.label.row]).toContain(fit(mates[i]!.label, slot.label.cells))
-      }
-    }
-    // Over a few minutes they go visiting and walk round their own ferns.
-    expect([...trips].some(one => one.endsWith('visit'))).toBe(true)
-    expect([...trips].some(one => one.endsWith('round'))).toBe(true)
+function plain(runs: ReadonlyArray<readonly [string, unknown]>) {
+  return runs.map(([text]) => text).join('')
+}
+
+test('a friend\'s track counts its milestones, a segment each filled in its color, and names the one it is on, at none, some and all reached', () => {
+  const tone = CREW[2]!
+  const none = trackOf(mate({ total: 5, label: 'Read the code' }), 40, T0, true)
+  expect(plain(none)).toBe(`0/5 ${BAR_TRACK.repeat(5)} Read the code`)
+  const some = trackOf(mate({ reached: 3, total: 5, label: 'Write it up' }), 40, T0, true)
+  expect(plain(some)).toBe(`3/5 ${BAR_FULL.repeat(3)}${BAR_TRACK.repeat(2)} Write it up`)
+  expect(some.filter(([text]) => text === BAR_FULL).every(([, color]) => color === tone)).toBe(true)
+  expect(some.filter(([text]) => text === BAR_TRACK).every(([, color]) => color === MOSS)).toBe(true)
+  expect(some.find(([text]) => text === 'Write it up')?.[1]).toBe(tone)
+  const all = trackOf(mate({ reached: 5, total: 5, state: 'done', label: 'fluffed' }), 40, T0, true)
+  expect(plain(all)).toBe(`5/5 ${BAR_FULL.repeat(5)} fluffed`)
+  // Wilted, the word is ember and the segments stay where it stopped.
+  const wilt = trackOf(mate({ reached: 2, total: 5, state: 'failed', label: 'sunscorched' }), 40, T0, true)
+  expect(plain(wilt)).toBe(`2/5 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(3)} sunscorched`)
+  expect(wilt.at(-1)?.[1]).toBe(EMBER)
+  // From what the board says, a finished agent has reached them all, and one with no plan has none to count.
+  expect(progressOf(card(0, { outcome: 'done' }), { names: ['A', 'B'], reached: [true, false] })).toEqual({ reached: 2, total: 2 })
+  expect(progressOf(card(0), { names: ['A', 'B', 'C'], reached: [true, false, false] })).toEqual({ reached: 1, total: 3 })
+  expect(progressOf(card(0), undefined)).toEqual({ reached: 0, total: 0 })
+})
+
+test('with no milestones the track claims no share: no count, only a shimmer drifting along its bar, full once done', () => {
+  const at = (ms: number) => plain(trackOf(mate(), 40, T0 + ms, false))
+  const seen = new Set([0, 1, 2, 3, 4, 5].map(s => at(s * SECOND)))
+  expect(seen.size).toBeGreaterThan(2)
+  for (const one of seen) {
+    expect(one).not.toMatch(/\d/)
+    expect(one.endsWith(' Read the code')).toBe(true)
+    expect(one.split(BAR_HALF).length - 1).toBe(1)
+    expect(one).not.toContain(BAR_FULL)
+  }
+  // It drifts slowly: the same for a whole second.
+  expect(at(SECOND)).toBe(at(SECOND + 900))
+  expect(plain(trackOf(mate({ state: 'done', label: 'fluffed' }), 40, T0, false))).toBe(`${BAR_FULL.repeat(4)} fluffed`)
+})
+
+test('short of room the segments go first, then the name, so the count stands alone in the smallest pane', () => {
+  const one = mate({ reached: 3, total: 5, label: 'Write it up' })
+  expect(plain(trackOf(one, 14, T0, true))).toBe('3/5 Write it…')
+  expect(plain(trackOf(one, 9, T0, true))).toBe('3/5')
+  expect(plain(trackOf(mate({ label: 'Read the code' }), 9, T0, true))).toBe(`${BAR_HALF}${BAR_TRACK.repeat(3)}`)
+  // The narrowest pane a crew fits in still says where each friend is.
+  for (const n of [1, 3]) {
+    const board = crew(n)
+    const plans = Object.fromEntries(board.map(one => [one.id, { names: ['A', 'B', 'C', 'D', 'E'], reached: [true, true, true, false, false] }]))
+    const lines = text(paneLines(board, plans, WIDTHS[0]!, T0 + MINUTE, 30, GARDEN, true))
+    show(`${n} in the narrowest pane`, paneLines(board, plans, WIDTHS[0]!, T0 + MINUTE, 30, GARDEN, true))
+    const plan = crewFor(WIDTHS[0]!, 30, matesOf(board, plans, T0, WIDTHS[0]!))
+    for (const line of lines.slice(2, 2 + plan.legend)) expect(line).toContain('3/5')
   }
 })
 
-test('a friend under the big gardener looks up and waves as it passes over', () => {
-  const board = crew(3)
-  const mates = matesOf(board, {}, T0, 44)
+test('a milestone reached is a beat: its segment sparkles a moment and its friend hops with a thumbs up, then it settles', () => {
+  const grewAt = T0 + 5 * MINUTE
+  const one = mate({ reached: 2, total: 4, grewAt })
+  const sparkle = trackOf(one, 40, grewAt + CREW_MS, false)
+  expect(sparkle.some(([text, color]) => (SPARKLE as readonly string[]).includes(text) && color === SPROUT)).toBe(true)
+  expect(plain(sparkle).startsWith('2/4 ⠶')).toBe(true)
+  expect(plain(trackOf(one, 40, grewAt + 10 * SECOND, false))).toBe(`2/4 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(2)} Read the code`)
+  const mates = [one]
   const plan = crewFor(44, 40, mates)
-  const slot = plan.slots[0]!
+  const hops = Array.from({ length: 10 }, (_, k) => posesOf(plan, mates, grewAt + k * CREW_MS, false)[0]!)
+  expect(hops.every(pose => pose.arms === 'up' && pose.face === 'happy')).toBe(true)
+  expect(Math.max(...hops.map(pose => pose.hop ?? 0))).toBeGreaterThanOrEqual(2)
+  expect(posesOf(plan, mates, grewAt + 10 * SECOND, false)[0]?.hop ?? 0).toBe(0)
+})
+
+test('a friend walks in whole from the nearer edge, then works at its station without idling, even while its agent waits', () => {
+  const mates = matesOf(crew(3), {}, T0 + 2 * SECOND, 44)
+  const plan = crewFor(44, 40, mates)
   const w = BUILDS[plan.build].w
-  let waved = 0
-  for (let t = 0; t < MINUTE; t += CREW_MS) {
-    const pose = posesOf(plan, mates, T0 + t, false, slot.home + w / 2)[0]!
-    if (pose.x === slot.home && pose.gy === -1 && (pose.arms === 'wave' || pose.arms === 'wag')) waved += 1
+  for (const [i, m] of mates.entries()) {
+    const first = posesOf(plan, mates, m.startTime, false)[i]!
+    expect(first.x === 0 || first.x === 88 - w ? 'at an edge' : `${first.x}`).toBe('at an edge')
+    expect(first.legs).toBe('stride')
+    const later = posesOf(plan, mates, m.startTime + MINUTE, false)[i]!
+    expect(later.x).toBe(plan.slots[i]!.x)
   }
-  expect(waved).toBeGreaterThan(0)
-  for (let t = 0; t < MINUTE; t += CREW_MS) expect(posesOf(plan, mates, T0 + t, false, 2 * 44 - 1)[0]?.gy).not.toBe(-1)
-})
-
-test('each fern grows with its agent: the share of milestones reached, else time easing toward full but never there, full once done', () => {
-  const plan: Plan = { names: ['A', 'B', 'C', 'D'], reached: [true, true, false, false] }
-  expect(progressOf(card(0), plan, T0)).toBe(0.5)
-  expect(progressOf(card(0), { ...plan, reached: [true, true, true, true] }, T0)).toBe(1)
-  let before = -1
-  for (const minutes of [0, 1, 3, 10, 60, 600]) {
-    const share = progressOf(card(0, { startTime: T0 }), undefined, T0 + minutes * MINUTE)
-    expect(share).toBeGreaterThanOrEqual(before)
-    expect(share).toBeLessThan(0.9)
-    before = share
-  }
-  expect(before).toBeGreaterThan(0.8)
-  expect(progressOf(card(0, { outcome: 'done', finishedAt: T0 }), undefined, T0)).toBe(1)
-  // A fern of more dots, standing taller, as it grows, with croziers still curled until it is full.
-  for (const build of ['mini', 'tiny'] as const) {
-    const heights = [0, 0.25, 0.5, 0.75, 1].map(share => Math.min(...sproutOf(build, share).map(p => p.y)))
-    for (let i = 1; i < heights.length; i++) expect(heights[i]!).toBeLessThanOrEqual(heights[i - 1]!)
-    expect(sproutOf(build, 1).length).toBeGreaterThan(sproutOf(build, 0).length)
-    for (const share of [0, 0.5, 1]) {
-      for (const p of sproutOf(build, share)) {
-        expect(p.y).toBeLessThan(0)
-        expect(p.y).toBeGreaterThanOrEqual(-SPROUT_SIZE[build].tall)
-        expect(Math.abs(p.x)).toBeLessThanOrEqual(SPROUT_SIZE[build].reach)
-      }
+  const waiting = mates.map(one => ({ ...one, state: 'waiting' as const }))
+  for (let t = MINUTE; t < 3 * MINUTE; t += 7 * SECOND) {
+    for (const pose of posesOf(plan, mates, T0 + t, false)) expect(pose?.chore === undefined ? 'idle' : 'working').toBe('working')
+    for (const pose of posesOf(plan, waiting, T0 + t, false)) {
+      expect(pose?.chore === undefined ? 'idle' : 'working').toBe('working')
+      expect(pose?.legs).not.toBe('sit')
     }
   }
 })
 
-// A board with one friend still at work and one that has just ended, `ended` ms ago.
-function ending(outcome: 'done' | 'failed', ended: number) {
-  const board = [card(0, { outcome, mood: outcome === 'done' ? 'frond and proud' : 'slug-nibbled', finishedAt: T0 }), card(1)]
-  return { board, now: T0 + ended }
-}
-
-test('a finished friend\'s fern shows complete, it stretches and waves, then after a beat walks off and is gone', () => {
-  const seen = new Set<string>()
-  let left = -1
-  let x: number | undefined
-  for (let t = 0; t < leaveMs(44) + 2 * SECOND; t += CREW_MS) {
-    const { board, now } = ending('done', t)
-    const mates = matesOf(board, {}, now, 44)
-    if (mates.length < 2) {
-      left = t
-      break
-    }
-    expect(mates[0]?.progress).toBe(1)
-    expect(mates[0]?.label).toBe('frond and proud')
-    const pose = posesOf(crewFor(44, 40, mates), mates, now, false)[0]
-    if (pose === undefined) {
-      seen.add('gone')
-      continue
-    }
-    if (pose.arms === 'up') seen.add('stretch')
-    if (pose.arms === 'wave' || pose.arms === 'wag') seen.add('wave')
-    if (pose.legs === 'stride') seen.add('walk')
-    // It walks off two dots a frame, at the big gardener's own pace.
-    if (x !== undefined) expect(Math.abs(pose.x - x)).toBeLessThanOrEqual(2)
-    x = pose.x
-    expect(pose.legs).not.toBe('sit')
-  }
-  expect([...seen].sort()).toEqual(['gone', 'stretch', 'walk', 'wave'])
-  // Its plot goes once it has walked off, and the friend still at work stays.
-  expect(left).toBeGreaterThan(5 * SECOND)
-  expect(matesOf(ending('done', left).board, {}, ending('done', left).now, 44).map(one => one.id)).toEqual(['a1'])
-  // Drawn, the complete fern and the word are in the friend's own color.
-  const { board, now } = ending('done', SECOND)
-  const lines = paneLines(board, {}, 44, now, 40, GARDEN, false)
-  expect(text(lines).join('\n')).toContain('frond and proud')
-  expect(colors(lines).has(paint(CREW[0]!))).toBe(true)
-})
-
-test('a wilted friend sits quietly by its drooping fern, never waves or stretches, then walks off', () => {
-  const seen = new Set<string>()
-  for (let t = 0; t < leaveMs(44); t += CREW_MS) {
-    const { board, now } = ending('failed', t)
-    const mates = matesOf(board, {}, now, 44)
-    const pose = posesOf(crewFor(44, 40, mates), mates, now, false)[0]
-    if (pose === undefined) {
-      seen.add('gone')
-      continue
-    }
-    expect(pose.arms).not.toBe('up')
-    expect(pose.arms).not.toBe('wave')
-    expect(pose.face).not.toBe('happy')
-    if (pose.legs === 'sit') seen.add('sit')
-    if (pose.legs === 'stride') seen.add('walk')
-  }
-  expect([...seen].sort()).toEqual(['gone', 'sit', 'walk'])
-  // The fern droops in dim and the word is in ember, and the friend's own color is gone from its fern and its word.
-  const { board, now } = ending('failed', 4 * SECOND)
-  const mates = matesOf(board, {}, now, 44)
+test('their chores are growing work matched to the fern: tending it as it grows, watering and propping it as it wilts, sweeping clippings at a pruning, replanting after', () => {
+  const mates = matesOf(crew(8), {}, T0, 44)
   const plan = crewFor(44, 40, mates)
-  const lines = crewRows(plan, mates, now, GARDEN, false)
-  const row = lines[plan.slots[0]!.label.row]!
-  expect(row.find(one => one.text.includes('slug-nibbled'))?.color).toBe(paint(EMBER))
-  const fernRows = lines.slice(plan.beds[0]!.row + 1, Math.floor(plan.beds[0]!.ground / 4))
-  const left = fernRows.flatMap(cells => cells.filter(one => one.text.trim() !== ''))
-  expect(left.some(one => one.color === paint(DIM))).toBe(true)
+  const chores = (need: Need) => new Set(Array.from({ length: 40 }, (_, k) => posesOf(plan, mates, T0 + MINUTE + k * 7 * SECOND, false, need)).flat().map(pose => pose?.chore))
+  const growing = chores(needOf(grownTo(GARDEN, 55)))
+  for (const chore of ['water', 'mist', 'unroll', 'soil', 'tie']) expect(growing.has(chore as Pose['chore'])).toBe(true)
+  expect(growing.has('sweep')).toBe(false)
+  const wilting = chores(needOf(grownTo(GARDEN, 90)))
+  for (const chore of ['water', 'tie']) expect(wilting.has(chore as Pose['chore'])).toBe(true)
+  expect(wilting.has('unroll')).toBe(false)
+  expect([...chores(needOf(pruneTo(grownTo(GARDEN, 90), 10)))]).toEqual(['sweep'])
+  const young = chores(needOf(grownTo(GARDEN, 10)))
+  expect(young.has('soil')).toBe(true)
+  expect(young.has('tie')).toBe(false)
 })
 
-test('under reduced motion every friend stands still at home by its fern, and the frame holds from one moment to the next', () => {
-  const plans: Record<string, Plan> = Object.fromEntries(crew(8).map((one, i) => [one.id, { names: ['A', 'B', 'C', 'D'], reached: [0, 1, 2, 3].map(k => k < i % 5) }]))
+test('the fern answers where they work: new growth greens the fronds nearest them, dew beads where they mist, and it perks up while they water', () => {
+  const garden = grownTo(GARDEN, 55)
+  const mates = matesOf(crew(3), {}, T0, 44)
+  const plan = crewFor(44, 40, mates)
+  const idle = plan.slots.map((slot): Pose => ({ x: slot.x, facing: slot.facing, legs: 'stand', face: 'open', gx: 0, gy: 0, arms: 'rest', lean: 0 }))
+  const count = (art: ReturnType<typeof drawCrew>, tone: typeof SPROUT) => art.flat().filter(([, one]) => one === tone).reduce((sum, [run]) => sum + Array.from(run).length, 0)
+  const resting = drawCrew(garden, { plan, mates, poses: idle })
+  const watering = drawCrew(garden, { plan, mates, poses: idle.map(pose => ({ ...pose, arms: 'pour', tool: 'pour', chore: 'water', beat: 0 })) })
+  expect(count(watering, SPROUT)).toBeGreaterThan(count(resting, SPROUT))
+  const misting = drawCrew(garden, { plan, mates, poses: idle.map(pose => ({ ...pose, arms: 'mist', tool: 'mister', chore: 'mist', beat: 1 })) })
+  expect(count(misting, SPROUT)).toBeGreaterThan(count(resting, SPROUT))
+})
+
+test('a finished friend stretches and waves, then after a beat walks off and is gone, and its track fills', () => {
+  const start = T0
+  const end = T0 + 2 * MINUTE
+  const board = [card(0, { startTime: start, outcome: 'done', finishedAt: end, mood: 'fluffed' })]
+  const mates = matesOf(board, { a0: { names: ['A', 'B'], reached: [true, false] } }, end, 44)
+  expect(mates[0]).toMatchObject({ reached: 2, total: 2, label: 'fluffed' })
+  const plan = crewFor(44, 40, mates)
+  const at = (ms: number) => posesOf(plan, mates, end + ms, false)[0]
+  expect(at(0)?.arms).toBe('up')
+  expect(['wave', 'wag']).toContain(at(1500)?.arms)
+  expect(at(3000)?.legs).toBe('stand')
+  expect(at(5000)?.legs).toBe('stride')
+  expect(at(leaveMs(44))).toBeUndefined()
+  expect(matesOf(board, {}, end + leaveMs(44) + SECOND, 44)).toEqual([])
+})
+
+test('a wilted friend sits quietly, never waves or stretches, then walks off, its word in ember', () => {
+  const end = T0 + MINUTE
+  const board = [card(0, { outcome: 'failed', finishedAt: end, mood: 'sunscorched' })]
+  const mates = matesOf(board, {}, end, 44)
+  const plan = crewFor(44, 40, mates)
+  const poses = Array.from({ length: 30 }, (_, k) => posesOf(plan, mates, end + k * CREW_MS, false)[0])
+  expect(poses.slice(0, 8).every(pose => pose?.legs === 'sit')).toBe(true)
+  expect(poses.some(pose => pose?.arms === 'wave' || pose?.arms === 'up' || pose?.face === 'happy')).toBe(false)
+  expect(posesOf(plan, mates, end + 5 * SECOND, false)[0]?.legs).toBe('stride')
+  const legend = legendOf(plan, mates, end, true)
+  expect(legend[0]?.find(([text]) => text === 'sunscorched')?.[1]).toBe(EMBER)
+})
+
+test('under reduced motion every friend holds still at its station, and the frame holds from one moment to the next', () => {
   const board = crew(8)
+  const plans = plansFor(8)
   const mates = matesOf(board, plans, T0, 44)
   const plan = crewFor(44, 40, mates)
   for (const t of [0, 3 * SECOND, MINUTE, 7 * MINUTE]) {
-    const poses = posesOf(plan, mates, T0 + t, true)
-    for (const [i, pose] of poses.entries()) {
-      expect(pose?.x).toBe(plan.slots[i]?.home)
-      expect(pose?.legs).toBe('stand')
-      expect(pose?.arms).toBe('rest')
+    for (const [i, pose] of posesOf(plan, mates, T0 + t, true).entries()) {
+      expect(pose?.x).toBe(plan.slots[i]?.x)
+      expect(pose?.hop ?? 0).toBe(0)
     }
   }
   const first = text(paneLines(board, plans, 44, T0, 40, GARDEN, true))
   expect(text(paneLines(board, plans, 44, T0 + 5 * MINUTE, 40, GARDEN, true))).toEqual(first)
-  // Every friend's line reads in full in the still frame.
-  for (const [i, slot] of plan.slots.entries()) expect(first[slot.label.row + 2]).toContain(fit(mates[i]!.label, slot.label.cells))
-  // In a small pane a still friend is the tip gardener itself, in its own color.
+  // In a small pane a still friend is the tip gardener's size, in its own color, beside the small gardener.
   const small = paneLines(crew(2), {}, 30, T0, 22, GARDEN, true)
   show('two friends in a small pane, still', small)
-  const smallPlan = crewFor(30, 22, matesOf(crew(2), {}, T0, 30))
-  const body = small.slice(2 + (smallPlan.main?.rows ?? 0))
-  const cells = body.flatMap(row => row.flatMap(one => Array.from(one.text).map(char => ({ char, color: one.color }))))
-  expect(text(body).join('\n').split(TIP).length - 1).toBe(2)
-  expect(cells.filter(one => one.char === '⢞').map(one => one.color).sort()).toEqual([paint(CREW[0]!), paint(CREW[1]!)].sort())
+  expect(crewFor(30, 22, matesOf(crew(2), {}, T0, 30)).build).toBe('tiny')
+  expect(friendsIn(small)).toBe(2)
+})
+
+test('a friend says the milestone it is on, else its task, and once it ends its word for how it ended', () => {
+  const plan: Plan = { names: ['Read the code', 'Make the change', 'Run the tests'], reached: [true, false, false] }
+  expect(labelOf(card(0), plan)).toBe('Make the change')
+  expect(labelOf(card(0), undefined)).toBe(TASKS[0])
+  expect(labelOf(card(0, { outcome: 'done', mood: 'fluffed' }), plan)).toBe('fluffed')
+  expect(labelOf(card(0, { outcome: 'failed', mood: 'sunscorched' }), plan)).toBe('sunscorched')
 })
 
 test('a friend keeps its color for its whole run, and a new one takes the first color nobody holds', () => {
@@ -427,11 +412,17 @@ test('a friend keeps its color for its whole run, and a new one takes the first 
   expect(later[0]?.color).toBe(3)
 })
 
-test('friends\' frames: 1, 3 and 8 agents in a 44 column pane', () => {
-  const plans = (n: number): Record<string, Plan> => Object.fromEntries(crew(n).map((one, i) => [one.id, { names: ['Read the code', 'Make the change', 'Run the tests', 'Write it up'], reached: [0, 1, 2, 3].map(k => k < i % 4) }]))
+test('friends\' frames: 1, 3 and 8 friends helping in a 44 column pane, and 3 at different stages', () => {
   for (const n of [1, 3, 8]) {
-    const lines = paneLines(crew(n), plans(n), 44, T0 + 20 * SECOND, 40, GARDEN, true)
-    show(`${n} friends, 44 by 40`, lines)
+    const lines = paneLines(crew(n), plansFor(n), 44, T0 + MINUTE + 9 * SECOND, 30, grownTo(GARDEN, 55), false)
+    show(`${n} friends helping, 44 by 30`, lines)
     expect(friendsIn(lines)).toBe(n)
   }
+  const stages: Record<string, Plan> = { a0: { names: ['Read', 'Change', 'Test', 'Docs', 'Ship'], reached: [true, true, true, false, false] }, a2: { names: ['Search', 'Read'], reached: [false, false] } }
+  const lines = paneLines([...crew(2), card(2, { outcome: 'done', finishedAt: T0 + MINUTE, mood: 'fluffed' })], stages, 44, T0 + MINUTE + SECOND, 30, grownTo(GARDEN, 40), false)
+  show('3 friends at different stages', lines)
+  const out = text(lines).join('\n')
+  expect(out).toContain('3/5')
+  expect(out).toContain('2/2')
+  expect(out).toContain(BAR_HALF)
 })

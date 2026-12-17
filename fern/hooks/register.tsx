@@ -7,9 +7,9 @@ import type { Tone } from './tokens'
 import { noteRoot, registerSurfaces } from './surfaces'
 import { ensureDisplay, readDisplay } from './display'
 import { draw, idlePhrases, restIdle, seedVoice } from './words'
-import { FRAME_MS, GARDEN, act, centerOf, drawCrew, drawGarden, regrounded, sceneSize, seeded } from './garden'
+import { EASE_MS, FRAME_MS, GARDEN, act, drawCrew, drawGarden, easedTo, grownTo, needOf, nurtured, pruneTo, pruned, regrounded, sceneSize, seeded } from './garden'
 import type { Art, Garden, Shot, Size } from './garden'
-import { CREW_MS, crewPlan, freeColor, leavesAt, matesOf, posesOf } from './crew'
+import { CREW_MS, crewPlan, freeColor, leavesAt, legendOf, matesOf, posesOf } from './crew'
 import type { CrewPlan, Mate } from './crew'
 
 // The one timer's period: the braille spinner's step. Ten steps make one full turn a second, the pace terminal
@@ -22,6 +22,10 @@ const SECOND_MS = 1000
 const LINGER_MS = 3 * 60_000
 // A finished friend's color is held as long as it may still be in the widest pane's scene.
 const WIDEST_PANE = 160
+// The big fern's height follows the context window. A reading this many points under the one before is taken for a
+// compaction the engine did not announce, and a second pruning within this long of one is the same compaction.
+const DROP_POINTS = 25
+const PRUNE_QUIET_MS = 30_000
 
 const PANE_ID = 'agents-pane'
 const PANE_TITLE = 'Agents'
@@ -139,10 +143,11 @@ let isStale = false
 let docks: boolean | undefined
 // Tool calls each agent made since its last milestones call.
 const callsSinceReport = new Map<string, number>()
-// The gardener: its scene now, the frames still to play, and its own slow timer. It runs while the pane is shown
-// with motion allowed, with or without a crew around it.
+// The gardener: its scene now, the frames still to play, how long the one showing has left, and its own slow timer.
+// It runs while the pane is shown with motion allowed, with or without a crew around it.
 let garden = GARDEN
 let shots: Shot[] = []
+let shotLeft = 0
 let gardenTimer: Timer | undefined
 let isTending = false
 // Counts wakes and rests, so a frame that was already on its way when the gardener rested never plays.
@@ -156,6 +161,12 @@ let random = seeded(0)
 let crewTimer: Timer | undefined
 let isCrewing = false
 let paneCells = PANE_COLUMNS
+// The context window's fill the big fern grows toward, the last reading, when the fern was last pruned, and the
+// milestones reached since the gardener last planned, each of which the crew's help shows as new growth.
+let target = 0
+let lastReading: number | undefined
+let prunedAt = -Infinity
+let nurtures = 0
 
 // A subagent with no model of its own runs on the main loop's. Any other agent without one is left blank.
 function inheritsModel(info: AgentInfo) {
@@ -290,21 +301,77 @@ function wakeGarden($: $) {
 }
 
 // One garden frame: the next shot of the current behavior, or a new behavior once it ends, then a sleep until the
-// scene next changes. A hidden pane or reduced motion puts the gardener to rest.
+// scene next changes. While the fern is on its way to the context window's fill it also wakes every EASE_MS within
+// a shot to grow or dry it a step. A hidden pane or reduced motion puts the gardener to rest.
 async function tend($: $, run: number) {
   gardenTimer = undefined
   const panes = await $.ui.panes().catch(() => [])
   if (run !== gardenRun) return
   if (display.isStill || !isShownIn(panes) || scene === undefined) return restGarden()
   const key = `${scene.cells}x${scene.rows}`
-  if (shots.length === 0 || key !== plannedFor) {
-    shots = act(garden, scene, random)
-    plannedFor = key
+  if (shotLeft <= 0 || key !== plannedFor) {
+    if (shots.length === 0 || key !== plannedFor) {
+      for (; nurtures > 0; nurtures--) garden = nurtured(garden)
+      shots = act(garden, scene, random)
+      plannedFor = key
+    }
+    const shot = shots.shift() ?? { garden, ms: FRAME_MS }
+    // A shot carries the fern as tall as it was when its behavior was planned. The fern shown grows on from there,
+    // save while a pruning cuts it.
+    garden = shot.garden.prune === undefined ? { ...shot.garden, fern: { ...shot.garden.fern, tall: garden.fern.tall, wilt: garden.fern.wilt } } : shot.garden
+    shotLeft = Math.max(FRAME_MS, shot.ms)
+  } else {
+    garden = easedTo(garden, target)
   }
-  const shot = shots.shift() ?? { garden, ms: FRAME_MS }
-  garden = shot.garden
   void update($, gardenFrame, n => n + 1)
-  gardenTimer = $.clock.after(Math.max(FRAME_MS, shot.ms), () => void tend($, run))
+  const isEasing = garden.prune === undefined && easedTo(garden, target) !== garden
+  const wait = isEasing && shotLeft >= EASE_MS + FRAME_MS ? EASE_MS : shotLeft
+  shotLeft -= wait
+  gardenTimer = $.clock.after(wait, () => void tend($, run))
+}
+
+// A new reading of the context window: the fern grows toward it, and a sharp drop is a compaction to prune for. A
+// pane that is still or out of sight sets the fern straight to it when it next draws, which the reading itself asks.
+function followContext($: $, percent: number | null) {
+  if (percent === null) return
+  const before = lastReading
+  lastReading = percent
+  if (before !== undefined && before - percent >= DROP_POINTS) return void prune($, percent)
+  target = percent
+}
+
+// The context window was compacted or cleared down to `percent`: the gardener prunes the fern to a fresh shrub that
+// tall. Still or out of sight, the shrub is there at once. A second call for the same compaction only sets the fill.
+async function prune($: $, percent: number) {
+  const now = await $.clock.now()
+  target = percent
+  lastReading = percent
+  if (now - prunedAt < PRUNE_QUIET_MS) return
+  prunedAt = now
+  if (display.isStill || !isTending) {
+    garden = pruned(garden, percent)
+    return void update($, gardenFrame, n => n + 1)
+  }
+  garden = pruneTo(garden, percent)
+  shots = []
+  shotLeft = 0
+  restGarden()
+  wakeGarden($)
+}
+
+// A compaction of the main conversation that stood: its fill afterwards from the tokens it left, else none yet.
+async function compacted($: $, tokensAfter: number | undefined) {
+  const window = await $.session.usage().then(usage => usage.context.window, () => undefined)
+  const percent = tokensAfter === undefined || window === undefined || window <= 0 ? 0 : Math.round((100 * tokensAfter) / window)
+  await prune($, percent)
+}
+
+// A milestone reached: the crew's help shows on the big fern as new growth, once the gardener next plans, or at once
+// while he rests.
+function nurture($: $) {
+  if (isTending) return void (nurtures += 1)
+  garden = nurtured(garden)
+  void update($, gardenFrame, n => n + 1)
 }
 
 function isShownIn(panes: ReadonlyArray<{ id: string; isShown: boolean; isPlaced: boolean }>) {
@@ -440,9 +507,10 @@ async function noteSession($: $) {
   if (folder !== null) await update($, place, () => folder)
 }
 
-// Written only when the whole percentage moves, so the band redraws no more than that.
+// Written only when the whole percentage moves, so the band redraws no more than that. The big fern follows it.
 async function noteContext($: $, percent: number | undefined) {
   const value = percent === undefined ? null : Math.round(percent)
+  followContext($, value)
   if (value !== (await read($, context))) await update($, context, () => value)
 }
 
@@ -517,6 +585,7 @@ async function answerMilestones($: $, call: MilestoneCall, agentId: string | und
       return { deny: `"milestone" must be a number from 1 to ${plan.names.length} or one of the names.` }
     }
     const reached = plan.reached.map((flag, i) => flag || i === index)
+    if (plan.reached[index] !== true) nurture($)
     const next = plan.reached[index] === true ? { ...plan, reached } : { ...plan, reached, grewAt: await $.clock.now() }
     await update($, plans, before => ({ ...before, [id]: next }))
     return { result: `${MILESTONE_MARK}${index + 1} reached (${milestoneLine(next)}).` }
@@ -627,18 +696,19 @@ export function emptyRows(cells: number, height: number, garden: Garden = GARDEN
   return alone(caption, cells, height, DIM)
 }
 
-// The scene with a crew in it: where the garden, the beds and each plot go for these friends in this body.
+// The scene with a crew in it: the lines of words on top, the big gardener's garden under them and where each
+// friend works in it, for these friends in this body.
 export function crewFor(cells: number, height: number, mates: readonly Mate[]): CrewPlan {
-  return crewPlan(cells, Math.max(1, height - HEADER_ROWS), mates.length)
+  return crewPlan(cells, Math.max(1, height - HEADER_ROWS), mates.map(one => one.color))
 }
 
-// Agents running: the big gardener's garden on top and a friend for each agent in the beds below it. Too small
-// for any of it, the count of friends stands alone.
+// Agents running: a line of words for the friends, then the big gardener's garden with a friend for each agent
+// helping him grow his fern. Too small for any of it, the count of friends stands alone.
 export function crewRows(plan: CrewPlan, mates: readonly Mate[], now: number, garden: Garden = GARDEN, isStill = display.isStill): Lines {
   const height = plan.rows + HEADER_ROWS
   if (plan.main === undefined) return alone(`+${mates.length}`, plan.cells, height, DIM)
-  const poses = posesOf(plan, mates, now, isStill, centerOf(garden, plan.main))
-  return segments(drawCrew(garden, { plan, mates, poses }))
+  const poses = posesOf(plan, mates, now, isStill, needOf(garden))
+  return segments([...legendOf(plan, mates, now, isStill), ...drawCrew(garden, { plan, mates, poses })])
 }
 
 // The whole pane: the header and its rule, then the garden, with the crew in it while agents run.
@@ -662,6 +732,10 @@ export const register: Register = on => {
     // and clears one an earlier version may have pinned before a reload.
     $.ui.status(undefined)
     await readDisplay($)
+    // The big fern starts as tall as the context window last read, which a reload keeps, else a shrub.
+    target = (await read($, context)) ?? 0
+    lastReading = target
+    garden = grownTo(garden, target)
     void sync($)
     void noteSession($).catch(() => undefined)
     void $.session.usage().then(usage => noteContext($, usage.context.percent)).catch(() => undefined)
@@ -720,9 +794,23 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The engine measures after each main turn, so the band's context figure follows without polling.
+  // The engine measures after each main turn, so the band's context figure and the big fern follow without polling.
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('context')) await noteContext($, e.context.percent).catch(() => undefined)
+    return next(e)
+  })
+
+  // A compaction of the main conversation that stands (/compact or the engine's own) is a pruning. One computed
+  // ahead of time, a subagent's, or one a hook skipped is not.
+  on('session.compact', async ($, e, next) => {
+    const out = await next(e)
+    if (e.agentId === undefined && e.trigger !== 'precompute' && out.skip === undefined) void compacted($, out.tokensAfter).catch(() => undefined)
+    return out
+  })
+
+  // A /clear empties the context window, so it is a pruning down to a shrub too.
+  on('session.end', ($, e, next) => {
+    if (e.reason === 'clear') void prune($, 0).catch(() => undefined)
     return next(e)
   })
 
@@ -770,9 +858,10 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e) => {
     await ensureDisplay($)
     const { Box, Text } = $.ui.resolve(e)
-    const [board, now, planned] = await Promise.all([read($, cards), $.clock.now(), read($, plans), read($, gardenFrame), read($, crewFrame)])
+    const [board, now, planned] = await Promise.all([read($, cards), $.clock.now(), read($, plans), read($, gardenFrame), read($, crewFrame), read($, context)])
     const [cells, height] = [e.props.bodyColumns, e.props.scroll.bodyRows]
     paneCells = cells
+    if (!isTending) garden = grownTo(garden, target)
     const mates = matesOf(board, planned, now, cells)
     noteScene($, mates.length === 0 ? sceneFor(cells, height) : crewFor(cells, height, mates).main)
     wakeGarden($)

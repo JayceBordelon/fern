@@ -12,6 +12,11 @@ export const SPROUT: Tone = { hex: '#b8f2c2', ansi: 157 }
 export const MOSS: Tone = { hex: '#2f6b3f', ansi: 65 }
 // The tan of a fiddlehead's tip. Only the curled tips of the empty pane's fern are drawn in it.
 export const CROZIER: Tone = { hex: '#c8a66b', ansi: 179 }
+// The fern as the context window fills: straw, a dry tan duller and darker than the crozier, for leaflets that
+// crisp, then ash, a grey with a breath of green left in it, for a fern dried right out. Only the big fern, its
+// fallen leaflets and its clippings are drawn in them.
+export const STRAW: Tone = { hex: '#a68b62', ansi: 137 }
+export const ASH: Tone = { hex: '#8b8f88', ansi: 245 }
 
 // The neutrals, from the Kanso Zen terminal palette.
 export const BACKGROUND: Tone = { hex: '#090e13', ansi: 233 }
@@ -34,7 +39,7 @@ export const CLEARING: Tone = { hex: '#142a20', ansi: 234 }
 // The crew: one color for each friend the big gardener works beside, a friend for each running subagent. Eight
 // colors far apart from each other, from the green family, from the buddy's orange and from the ember, each at
 // least 5.5:1 on the background in true color and in its 256 color. They are the only blue and yellow Fern draws,
-// and only on the friends, their ferns and their words in the Agents pane. Named for garden flowers of the same
+// and only on the friends and their tracks in the Agents pane. Named for garden flowers of the same
 // color.
 export const CHICORY: Tone = { hex: '#56bff5', ansi: 74 }
 export const FOXGLOVE: Tone = { hex: '#f59ad0', ansi: 218 }
@@ -75,7 +80,7 @@ export function isBlue(hex: string) {
   return hue >= 180 && hue <= 260 && saturation >= 0.25 && value >= 0.25
 }
 
-export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, buddy: BUDDY, clearing: CLEARING, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER, chicory: CHICORY, foxglove: FOXGLOVE, buttercup: BUTTERCUP, violet: VIOLET, dewdrop: DEWDROP, fuchsia: FUCHSIA, snowdrop: SNOWDROP, cornflower: CORNFLOWER }
+export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, straw: STRAW, ash: ASH, buddy: BUDDY, clearing: CLEARING, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER, chicory: CHICORY, foxglove: FOXGLOVE, buttercup: BUTTERCUP, violet: VIOLET, dewdrop: DEWDROP, fuchsia: FUCHSIA, snowdrop: SNOWDROP, cornflower: CORNFLOWER }
 
 // Tints the theme paints whole surfaces with: a token mixed toward the background, for diffs and message grounds.
 // Only the theme uses them. They are listed here, beside the tokens they come from, so one module holds every color.
@@ -106,6 +111,20 @@ export function paint(tone: Tone) {
 // The person's own pick of a custom theme stands, any other is drawn as Fern.
 export function themed(theme: unknown) {
   return typeof theme === 'string' && theme.startsWith(CUSTOM_PREFIX) ? theme : THEME
+}
+
+// A share as a braille frond that fills left to right, two dot columns a cell, on a moss rachis: the band's context
+// bar and a friend's progress. Any fill shows at least one dot, and only a full share fills the last one.
+export const BAR_FULL = '⠶'
+export const BAR_HALF = '⠖'
+export const BAR_TRACK = '⠒'
+
+export function contextBar(percent: number, cells: number) {
+  const steps = cells * 2
+  const share = Math.min(100, Math.max(0, percent))
+  const dots = share >= 100 ? steps : Math.min(steps - 1, Math.max(share > 0 ? 1 : 0, Math.round((share / 100) * steps)))
+  const fill = BAR_FULL.repeat(Math.floor(dots / 2)) + (dots % 2 === 1 ? BAR_HALF : '')
+  return { fill, track: BAR_TRACK.repeat(cells - cellsOf(fill)) }
 }
 
 // The coil: a braille fiddlehead that winds up from one dot to a full cell and unwinds again, one dot per step.

@@ -159,8 +159,8 @@ test('sample frames: a turn in the transcript, the band, and the Agents pane wit
   // Two friends, each saying what it is on in its own color: the first its milestone, the second its task.
   expect(frames[2]?.join('\n')).toContain('Ease the last ten')
   expect(frames[2]?.join('\n')).toContain('Review the diff')
-  expect(frames[2]?.join('\n')).toMatch(/1{5,}/)
-  expect(frames[2]?.join('\n')).toMatch(/2{5,}/)
+  expect(frames[2]?.join('\n')).toMatch(/1{4,}/)
+  expect(frames[2]?.join('\n')).toMatch(/2{4,}/)
 })
 
 const PANE_PROPS = { title: 'Agents', isFocused: false, bodyColumns: PANE_COLUMNS, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }

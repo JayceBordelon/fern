@@ -175,7 +175,7 @@ for (const theme of ['dark-daltonized', 'dark']) {
 
 // The tokens that carry a hue. The rest are neutrals and grounds, which fall back to a grey. The crew's are checked
 // in crew.test.tsx, and are the only ones whose 256 color may be blue.
-const HUED = ['frond', 'sprout', 'moss', 'crozier', 'buddy', 'ember']
+const HUED = ['frond', 'sprout', 'moss', 'crozier', 'straw', 'buddy', 'ember']
 const CREW_NAMES = new Set(Object.entries(TOKENS).filter(([, tone]) => CREW.includes(tone)).map(([name]) => name))
 
 test('each token\'s 256 color keeps its hue: greens stay green within 20 degrees, neutrals fall to a grey', () => {
@@ -218,6 +218,23 @@ test('the buddy reads as a warm orange on the background, apart from the crozier
   expect(hsv(buddy.hex).hue + 360 - hsv(ember.hex).hue).toBeGreaterThanOrEqual(25)
   expect(contrast(buddy.hex, background.hex)).toBeGreaterThanOrEqual(7)
   expect(buddy.ansi).not.toBe(crozier.ansi)
+})
+
+test('the wilting fern\'s straw and ash read on the background in both color modes, the straw a duller tan than the crozier and the ash a grey between dim and secondary', () => {
+  const { straw, ash, crozier, dim, secondary, background } = TOKENS
+  for (const tone of [straw, ash]) {
+    expect(contrast(tone.hex, background.hex)).toBeGreaterThanOrEqual(5.5)
+    expect(contrast(ansiHex(tone.ansi), background.hex)).toBeGreaterThanOrEqual(5.5)
+  }
+  const [tan, dry] = [hsv(crozier.hex), hsv(straw.hex)]
+  expect(Math.abs(tan.hue - dry.hue)).toBeLessThanOrEqual(10)
+  expect(dry.saturation).toBeLessThan(tan.saturation)
+  expect(tan.value - dry.value).toBeGreaterThanOrEqual(0.1)
+  expect(straw.ansi).not.toBe(crozier.ansi)
+  expect(hsv(ash.hex).saturation).toBeLessThan(0.1)
+  expect(hsv(ash.hex).value).toBeGreaterThan(hsv(dim.hex).value)
+  expect(hsv(ash.hex).value).toBeLessThan(hsv(secondary.hex).value)
+  expect(new Set([ash.ansi, dim.ansi, secondary.ansi]).size).toBe(3)
 })
 
 test('the theme overrides every key of the engine\'s schema, from the tokens and their tints alone, with no blue', () => {
