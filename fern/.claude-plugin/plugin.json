@@ -1,0 +1,7 @@
+{
+  "name": "fern",
+  "version": "0.8.0",
+  "description": "A fern-themed Claude Code where subagents grow braille fronds as they reach milestones.",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
