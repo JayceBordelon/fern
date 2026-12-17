@@ -15,6 +15,22 @@ A fern-themed mod for Claude Code: subagents grow braille fronds as they reach t
 - **Band.** Under the prompt: folder, model, a braille context bar that turns tan then ember as it fills, a dot per running agent, and a coil with a new plant word every five seconds.
 - **Theme.** Claude Code's own interface in the same greens.
 
+## See it move
+
+<p align="center">
+  <img alt="The empty Agents pane as a braille garden: the gardener makes tea, trims and waters the fern, sips the tea, unrolls a fiddlehead and naps" src="assets/demo-empty.svg" width="49%">
+  <img alt="The Agents pane: fronds grow a milestone at a time and open into ferns, then a crowd of agents splits the pane into two lanes, folds and scrolls with a cue" src="assets/demo-pane.svg" width="49%">
+</p>
+
+- **Garden.** Nothing running: the gardener makes tea and sips it, trims, waters, unrolls a fiddlehead and naps.
+- **Agents.** Each frond grows a milestone at a time while the tiny gardener at its tip unrolls the curl, then opens into 🌿. A crowd splits the pane into two lanes, then folds to one row each with a `↓ more` cue.
+
+<p align="center">
+  <img alt="The band under the prompt: the braille context bar fills from green to tan to ember, a dot for each running agent, and a new plant word every five seconds" src="assets/demo-spinner.svg" width="100%">
+</p>
+
+- **Band.** The context bar fills from green to tan to ember, with a dot for each running agent.
+
 ## Install and run
 
 ```sh
@@ -44,7 +60,7 @@ claude plugin test fern
 
 - [DESIGN.md](DESIGN.md): tokens, glyphs, words, motion and layout.
 - [CONTRIBUTING.md](CONTRIBUTING.md): issues, pull requests, adding words.
-- `assets/src`: rebuilds the art, for example `uv run --with fonttools python assets/src/build_demo.py assets`. Needs Geist Mono (set `FERN_FONTS` to its folder if it is not in `~/Library/Fonts`), bun for the garden frames and Chrome for PNG stills.
+- `assets/src`: rebuilds the art, for example `uv run --with fonttools python assets/src/build_demo.py assets`. Needs Geist Mono (set `FERN_FONTS` to its folder if it is not in `~/Library/Fonts`), bun for the garden and pane frames, which the mod itself draws, and Chrome for the PNG stills in `assets/png`.
 
 ## License
 

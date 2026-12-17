@@ -8,6 +8,7 @@ Notes for coding agents working on Fern, a Claude Code mod in `fern/`.
 - Validate: `claude plugin validate fern`.
 - Try it: `claude --plugin-dir fern`.
 - After changing `fern/hooks/tokens.ts` or `fern/hooks/theme.ts`, regenerate the theme with `bun fern/scripts/theme.ts`.
+- README art: `uv run --with fonttools python assets/src/build_demo.py assets`, then `python3 assets/src/still.py <svg> assets/png/<name>.png <seconds>` for the PNG stills. The garden and Agents pane demos are drawn by the mod itself through bun, and `assets/src/engine_shim.ts` stands in for the `claude-code` module there. `assets/src/fern_sim.py` copies the tip gardener's walk frames, so change both together.
 
 ## Design
 

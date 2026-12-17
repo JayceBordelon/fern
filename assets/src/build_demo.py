@@ -8,7 +8,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from brand import *
 from term import width, EMOJI
-from fern_sim import words, garden, pane_lines, stopwatch, band_left, seg_width, SPIN, SEPARATOR, gap
+from fern_sim import words, garden, pane, pane_lines, stopwatch, band_left, seg_width, SPIN, SEPARATOR, gap
 from scene import Grid, Composer, rows_to_items, ground
 
 OUT = sys.argv[1]
@@ -43,51 +43,28 @@ def write(name, w, h, label, comp, chrome, body, border):
     print(name, len(svg) // 1024, "KB")
 
 
-# The hero: the Agents pane through a whole run. The empty fern, then an implementer appears and grows its
-# frond one milestone at a time, an explorer rummages and wilts, the frond opens and the implementer is done.
+# The hero: the Agents pane through a whole run, drawn frame by frame by the mod's own paneFit. The empty pane's
+# garden, then an implementer grows its frond a milestone at a time, the tip gardener walking against the curl and
+# unrolling it, and opens into a fern while an explorer wilts. Then four agents split the pane into two lanes, a
+# crowd folds the trees to one row each with a cue for those out of view, and as they finish it opens back out.
 def hero():
     grid = Grid(15, 20)
-    cells, height = 44, 13
+    cells, height = 44, 16
+    tick, frames = pane(cells, height)
     w, h, x0, y0, chrome, border, title = window(grid, cells, height, "agents pane")
     comp = Composer(grid)
-    names = ["Read the component", "Restyle the digits", "Fix the tick", "Run the tests", "Write it up"]
-    idle = word("idle", "napping in the shade")
-    impl_word, impl_done = word("agent", "sprouting"), word("done", "fern-tastic")
-    expl_word, expl_fail = word("agent", "rummaging"), word("failed", "slug-nibbled")
-    marks = [3.0, 4.4, 5.8, 7.2, 8.6]
-    steps = [(2.0, "read src/styles.css"), (3.6, "grep --color"), (5.0, "read src/theme.ts")]
-
-    def board(t):
-        b = []
-        if t >= 1.2:
-            reached = sum(1 for m in marks if t >= m)
-            done = t >= 10.2
-            b.append({"type": "implementer", "model": "opus", "task": "Restyle the countdown", "start": 1200,
-                      "outcome": "done" if done else "running", "mood": impl_done if done else impl_word,
-                      "finished": 10200 if done else None, "plan": (reached, names),
-                      "grew": round(marks[reached - 1] * 1000) if reached else None})
-        if t >= 2.0:
-            failed = t >= 6.4
-            step = [s for at, s in steps if t >= at][-1]
-            b.append({"type": "explorer", "model": "haiku", "task": "Map the styles", "start": 2000,
-                      "outcome": "failed" if failed else "running", "mood": expl_fail if failed else expl_word,
-                      "finished": 6400 if failed else None, "step": step})
-        return b
-
-    still = [garden(cells, height, 1, 0, idle)[0][1]]
 
     def scene(t):
-        rows = pane_lines(board(t), cells, int(t * 1000), height, idle, still)
-        return title + rows_to_items(grid, x0, y0, rows)
+        return title + rows_to_items(grid, x0, y0, frames[min(len(frames) - 1, int(round(t * 1000 / tick)))])
 
-    body = comp.animate(scene, 14.0)
-    write("demo-pane.svg", w, h, "The fern Agents pane: an implementer grows its frond one milestone at a time and opens into a fern, while an explorer wilts", comp, chrome, body, border)
+    body = comp.animate(scene, round(len(frames) * tick / 1000, 1))
+    write("demo-pane.svg", w, h, "The fern Agents pane: an implementer grows its frond one milestone at a time, its tiny gardener unrolling the curl ahead, and opens into a fern while an explorer wilts, then a crowd of agents splits the pane into two lanes, folds to one row each and scrolls with a cue", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 
-# The band under the prompt: the coil and a new silly word every five seconds, then the turn ends and the band
-# settles on an idle phrase. The prompt spinner draws nothing, since the band carries it. The clock runs at double
-# speed so the loop stays short.
+# The band under the prompt: the coil and a new silly word every five seconds, the context bar filling from frond
+# to crozier to ember and a dot for each running agent, then the turn ends and the band settles on an idle phrase.
+# The prompt spinner draws nothing, since the band carries it. The clock runs at double speed so the loop stays short.
 def spinner():
     grid = Grid(14, 19)
     cols = 80
@@ -99,6 +76,10 @@ def spinner():
     idle = word("idle", "dozing in the moss")
     slot = 2.5
     run_for = slot * len(picks)
+    agents = [0, 1, 2, 3, 2, 1]
+
+    def percent(t):
+        return min(94, 12 + int(t / run_for * 84))
 
     def scene(t):
         rows = [[] for _ in range(6)]
@@ -107,12 +88,12 @@ def spinner():
         clock = stopwatch(t * 2000)
         if busy:
             w_ = picks[int(t // slot)]
-            left = band_left("countdown", MODEL, 34, 1)
+            left = band_left("countdown", MODEL, percent(t), agents[int(t // slot)])
             right = [(SPIN, FROND), (" " + w_.ljust(20) + " " + clock, SEC)]
             right_w = 1 + 1 + 20 + 1 + len(clock)
         else:
             rows[1] = [gap(2), ("╰─", SPROUT), (EMOJI, None), (" ", None), (end_word + SEPARATOR + stopwatch(run_for * 2000), DIM)]
-            left = band_left("countdown", MODEL, 41, 0)
+            left = band_left("countdown", MODEL, percent(run_for), 0)
             right = [(idle.rjust(22), DIM)]
             right_w = 22
         rows[5] = left + [gap(cols - seg_width(left) - right_w)] + right
@@ -129,13 +110,15 @@ def spinner():
     prompt = (f'<rect x="{x0 - 4.5}" y="{f2(box_y + 0.5)}" width="{f2(cols * grid.cw + 8)}" height="{f2(2 * grid.lh - 4)}" '
               f'rx="7" fill="none" stroke="{TINTS["mossDeep"]}"/>')
     body = comp.animate(drawn, run_for + 3.5)
-    write("demo-spinner.svg", w, h, "The fern band under the prompt: a braille context bar, a braille coil and a new silly word every five seconds, then an idle phrase when the turn ends", comp, chrome + prompt, body, border)
+    write("demo-spinner.svg", w, h, "The fern band under the prompt: a braille context bar filling from green to tan to ember, a dot for each running agent, a braille coil and a new silly word every five seconds, then an idle phrase when the turn ends", comp, chrome + prompt, body, border)
     return comp, drawn, (w, h, chrome + prompt, border)
 
 
-# The empty pane: the garden fills it, and the gardener strolls, trims a frond, waters the regrowth and watches a
-# firefly. Played from the mod's own garden module, with each rest cut to REST_CAP seconds so the loop stays short.
+# The empty pane: the garden fills it, and the gardener makes tea, trims a frond, waters the regrowth, sips the
+# tea, unrolls the young fiddlehead and naps. Played from the mod's own garden module, with each rest cut to
+# REST_CAP seconds so the loop stays short.
 REST_CAP = 1.5
+GARDEN_PLAN = ("tea", "trim", "water", "sip", "unroll", "sit")
 
 
 def empty():
@@ -144,7 +127,7 @@ def empty():
     w, h, x0, y0, chrome, border, title = window(grid, cells, height, "agents pane")
     comp = Composer(grid)
     caption = word("idle", "napping in the shade")
-    frames = garden(cells, height, 3, 4, caption)
+    frames = garden(cells, height, 3, 0, caption, GARDEN_PLAN)
     starts, total = [], 0.0
     for ms, _ in frames:
         starts.append(total)
@@ -155,7 +138,7 @@ def empty():
         return title + rows_to_items(grid, x0, y0, pane_lines([], cells, 0, height, caption, [art]))
 
     body = comp.animate(scene, round(total, 1))
-    write("demo-empty.svg", w, h, "The empty fern Agents pane: a braille garden fills it, and a round green gardener with a sprout on its head trims its big fern, waters it and watches a firefly under the moon", comp, chrome, body, border)
+    write("demo-empty.svg", w, h, "The empty fern Agents pane: a braille garden fills it, and a round green gardener with a sprout on its head makes tea, trims its big fern, waters it, sips the tea, unrolls a fiddlehead and naps under the moon", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 

@@ -8,7 +8,7 @@ from brand import FROND, SPROUT, MOSS, CROZIER, TEXT, SEC, DIM, LINE, EMBER, GAR
 from term import EMOJI, width
 
 HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "fern", "hooks")
-TONES = {"frond": FROND, "sprout": SPROUT, "moss": MOSS, "crozier": CROZIER, "text": TEXT, "secondary": SEC, "dim": DIM, None: None}
+TONES = {"frond": FROND, "sprout": SPROUT, "moss": MOSS, "crozier": CROZIER, "text": TEXT, "secondary": SEC, "dim": DIM, "ember": EMBER, "line": LINE, None: None}
 
 
 def _source(name):
@@ -27,11 +27,21 @@ def words():
     return sets
 
 
-def garden(columns, rows, seed, count, caption=""):
-    """The empty pane's garden for a pane body: [(ms, rows of (text, tone) runs)], the still frame first."""
+def garden(columns, rows, seed, count, caption="", plan=()):
+    """The empty pane's garden for a pane body: [(ms, rows of (text, tone) runs)], the still frame first. With a
+    `plan` of behavior names it plays those in order, else `count` picked at random."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "garden_frames.ts")
-    out = subprocess.run(["bun", script, str(columns), str(rows), str(seed), str(count), caption], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["bun", script, str(columns), str(rows), str(seed), str(count), caption, ",".join(plan)], check=True, capture_output=True, text=True).stdout
     return [(f["ms"], [[(t, TONES[tone]) for t, tone in row] for row in f["rows"]]) for f in json.loads(out)["frames"]]
+
+
+def pane(columns, rows):
+    """The Agents pane through a run, drawn by the mod's own paneFit: (tick in ms, [rows of (text, tone) runs])."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = subprocess.run(["bun", "--preload", os.path.join(here, "engine_shim.ts"), os.path.join(here, "pane_frames.ts"), str(columns), str(rows)],
+                         check=True, capture_output=True, text=True, cwd=here).stdout
+    data = json.loads(out)
+    return data["tick"], [[[(t, TONES[tone]) for t, tone in row] for row in frame] for frame in data["frames"]]
 
 
 # The pane, as register.tsx lays it out.
