@@ -57,11 +57,29 @@ function show(title: string, art: Art) {
 
 const isBraille = (char: string) => (char.codePointAt(0) ?? 0) >= 0x2800 && (char.codePointAt(0) ?? 0) <= 0x28ff
 
+// Whether the scene has a moon to gaze at: stargazing falls back to looking around without one.
+function hasMoon(size: Size) {
+  return act(GARDEN, size, seeded(1), 'stargaze').some(one => one.garden.shoot.length > 0)
+}
+
+// Plays the named behaviors one after another from the start, each frame in order.
+function play(size: Size, seed: number, names: readonly Behavior[], from: Garden = GARDEN) {
+  const random = seeded(seed)
+  const shots: Shot[] = []
+  let garden = from
+  for (const name of names) {
+    const next = act(garden, size, random, name)
+    shots.push(...next)
+    garden = next.at(-1)?.garden ?? garden
+  }
+  return { shots, garden }
+}
+
 test('every behavior is picked, plays out and ends standing with nothing in the air, never faster than eight frames a second', () => {
   for (const size of SIZES.slice(0, 3)) {
-    const shots = afternoon(size, 7, 90)
+    const shots = [1, 4, 6].flatMap(seed => afternoon(size, seed, 90))
     const seen = new Set(shots.map(one => one.garden.last))
-    for (const name of BEHAVIORS) expect(seen.has(name) ? name : `${name} never played at ${size.cells}x${size.rows}`).toBe(name)
+    for (const name of BEHAVIORS.filter(one => one !== 'stargaze' || hasMoon(size))) expect(seen.has(name) ? name : `${name} never played at ${size.cells}x${size.rows}`).toBe(name)
     for (const one of shots) expect(one.ms).toBeGreaterThanOrEqual(FRAME_MS)
     expect(FRAME_MS).toBeGreaterThanOrEqual(SECOND / 8)
   }
@@ -74,7 +92,7 @@ test('every behavior is picked, plays out and ends standing with nothing in the 
     garden = next.at(-1)?.garden ?? garden
     expect(garden.me.legs).toBe('stand')
     expect(garden.me.tool).toBeUndefined()
-    expect([garden.drops, garden.rain, garden.splashes, garden.flies, garden.specks].every(one => one.length === 0)).toBe(true)
+    expect([garden.drops, garden.rain, garden.splashes, garden.flies, garden.specks, garden.steam, garden.notes, garden.shoot].every(one => one.length === 0)).toBe(true)
     expect(garden.piece ?? garden.leaf ?? garden.zz).toBeUndefined()
   }
 })
@@ -152,6 +170,173 @@ test('napping, misting, patting, rain, a firefly and a falling leaf each have th
   expect(fly.some(one => one.garden.flies.some(f => f.glow === 2) && one.garden.me.face === 'happy')).toBe(true)
   expect(during(shots, 'leaf').some(one => one.garden.leaf !== undefined)).toBe(true)
   show('nap', drawGarden(nap.find(one => one.garden.zz !== undefined)!.garden, SIZES[0]!))
+})
+
+test('making tea: it carries the pot over, kneels, sets it down, steam curls up, sets a cup beside it and pours, leaving the cup full', () => {
+  for (const size of [SIZES[0]!, SIZES[4]!, SIZES[5]!]) {
+    const { shots, garden } = play(size, 4, ['tea'])
+    const mine = during(shots, 'tea')
+    expect(mine.some(one => one.garden.me.tool === 'pot' && one.garden.me.arms === 'carry' && one.garden.me.legs === 'pass')).toBe(true)
+    expect(mine.some(one => one.garden.me.legs === 'kneel')).toBe(true)
+    // The pot goes down first and steams on its own, then the cup is set beside it, empty.
+    const down = mine.findIndex(one => one.garden.pot !== undefined)
+    const cup = mine.findIndex(one => one.garden.cup !== undefined)
+    expect(down).toBeGreaterThan(0)
+    expect(cup).toBeGreaterThan(down)
+    expect(mine.slice(down, cup).filter(one => one.garden.steam.length > 0).length).toBeGreaterThanOrEqual(8)
+    expect(mine[cup]!.garden.cup?.isFull).toBe(false)
+    // It lifts and tips the pot, a stream runs down into the cup and fills it.
+    const pours = mine.filter(one => one.garden.me.tool === 'tip' && one.garden.drops.length > 0)
+    expect(pours.length).toBeGreaterThan(4)
+    expect(pours.every(one => one.garden.pot === undefined)).toBe(true)
+    const lowest = Math.max(...pours.flatMap(one => one.garden.drops.map(p => p.y)))
+    expect(lowest).toBeLessThan(mine[cup]!.garden.cup!.y)
+    expect(mine.some(one => one.garden.cup?.isFull === true && one.garden.steam.length > 0)).toBe(true)
+    // The set stays on the ground for later, the cup full, and it stands up with empty hands.
+    expect(garden.pot).toEqual(mine[down]!.garden.pot)
+    expect(garden.cup?.isFull).toBe(true)
+    expect(garden.me.legs).toBe('stand')
+    expect(garden.me.tool).toBeUndefined()
+    expect(garden.steam).toEqual([])
+    if (size === SIZES[0]) show('tea', drawGarden(pours[3]!.garden, size))
+  }
+})
+
+test('sipping: it sits by the full cup, lifts it to its lips with its eyes shut happily, steam rising, and sets it down empty', () => {
+  for (const size of [SIZES[0]!, SIZES[4]!, SIZES[5]!]) {
+    const made = play(size, 4, ['tea']).garden
+    const { shots, garden } = play(size, 5, ['sip'], made)
+    const mine = during(shots, 'sip')
+    expect(mine.some(one => one.garden.me.legs === 'sit')).toBe(true)
+    // While it holds the cup, the cup is off the ground.
+    const lips = mine.filter(one => one.garden.me.arms === 'sip')
+    expect(lips.length).toBeGreaterThan(6)
+    expect(lips.every(one => one.garden.cup === undefined && one.garden.me.face === 'sip' && (one.garden.me.tool === 'full' || one.garden.me.tool === 'cup'))).toBe(true)
+    expect(lips.filter(one => one.garden.steam.length > 0).length).toBeGreaterThan(4)
+    // Two or three sips: lips, lap, lips again.
+    const turns = mine.map(one => one.garden.me.arms).filter((one, i, all) => one === 'sip' && all[i - 1] !== 'sip').length
+    expect(turns).toBeGreaterThanOrEqual(2)
+    expect(turns).toBeLessThanOrEqual(3)
+    // The empty cup goes back where it was, and the pot never moved.
+    expect(garden.cup).toEqual({ ...made.cup!, isFull: false })
+    expect(garden.pot).toEqual(made.pot)
+    expect([garden.me.legs, garden.me.tool, garden.steam.length]).toEqual(['stand', undefined, 0])
+    if (size === SIZES[0]) show('sip', drawGarden(lips[2]!.garden, size))
+  }
+  // Without a full cup there is nothing to sip, so it is never picked.
+  const shots = afternoon(SIZES[0]!, 9, 120)
+  shots.forEach((one, i) => {
+    if (one.garden.last === 'sip' && shots[i - 1]?.garden.last !== 'sip') expect(shots[i - 1]?.garden.cup?.isFull).toBe(true)
+  })
+})
+
+test('the tea set stays out between behaviors: tea leads to a sip soon after, and the empty set is cleared away later', () => {
+  for (const size of SIZES.slice(0, 2)) {
+    const shots = afternoon(size, 9, 150)
+    const acts = shots.map(one => one.garden.last).filter((one, i, all) => i === 0 || one !== all[i - 1])
+    const teas = acts.flatMap((one, i) => (one === 'tea' ? [i] : []))
+    expect(teas.length).toBeGreaterThan(1)
+    // Every pot of tea is drunk before the next one is made, usually within a few behaviors.
+    const gaps = teas.slice(0, -1).map(i => acts.indexOf('sip', i) - i)
+    for (let k = 1; k < teas.length; k++) expect(acts.slice(teas[k - 1]!, teas[k]!).includes('sip')).toBe(true)
+    expect(gaps.filter(gap => gap <= 6).length).toBeGreaterThanOrEqual(Math.ceil(gaps.length / 2))
+    // A full cup waits through other behaviors, and an emptied set is gone before the next tea.
+    expect(shots.some(one => one.garden.cup?.isFull === true && one.garden.last !== 'tea' && one.garden.last !== 'sip')).toBe(true)
+    expect(shots.some((one, i) => i > 0 && one.garden.pot === undefined && shots[i - 1]!.garden.pot !== undefined && shots[i - 1]!.garden.last === 'sip' && one.garden.last !== 'sip')).toBe(true)
+  }
+})
+
+test('reading: it sits under the fern, opens a tiny book in its lap, turns pages, smiles once, then closes it and looks up', () => {
+  for (const size of [SIZES[0]!, SIZES[5]!]) {
+    const { shots, garden } = play(size, 6, ['read'])
+    const mine = during(shots, 'read')
+    const lap = mine.filter(one => one.garden.me.legs === 'sit' && one.garden.me.arms === 'lap')
+    expect(lap.some(one => one.garden.me.tool === 'closed')).toBe(true)
+    expect(lap.filter(one => one.garden.me.tool === 'book').length).toBeGreaterThan(5)
+    expect(lap.filter(one => one.garden.me.tool === 'page').length).toBeGreaterThanOrEqual(2)
+    expect(lap.some(one => one.garden.me.tool === 'book' && one.garden.me.gy === 1)).toBe(true)
+    expect(lap.some(one => one.garden.me.face === 'sip')).toBe(true)
+    expect(lap.at(-1)!.garden.me.tool).toBe('closed')
+    expect(mine.some(one => one.garden.me.gy === -1 && one.garden.me.tool === 'closed')).toBe(true)
+    expect([garden.me.legs, garden.me.tool]).toEqual(['stand', undefined])
+    if (size === SIZES[0]) show('read', drawGarden(lap.find(one => one.garden.me.tool === 'page')!.garden, size))
+  }
+})
+
+test('sweeping: fallen leaflets are swept along ahead of the broom into a heap, with puffs of dust, and the heap is gone later', () => {
+  for (const size of [SIZES[0]!, SIZES[4]!]) {
+    const fallen = play(size, 8, ['leaf', 'look', 'leaf']).garden
+    expect(fallen.litter.length).toBeGreaterThanOrEqual(2)
+    const { shots, garden } = play(size, 3, ['sweep'], fallen)
+    const mine = during(shots, 'sweep')
+    const strokes = mine.filter(one => one.garden.me.tool === 'broom' && one.garden.me.arms === 'hold')
+    expect(strokes.length).toBeGreaterThan(5)
+    expect(new Set(strokes.map(one => one.garden.me.hand?.x)).size).toBeGreaterThan(3)
+    expect(strokes.some(one => one.garden.specks.length > 0)).toBe(true)
+    // The leaves only ever move one way, the way it sweeps.
+    const way = strokes[0]!.garden.me.facing
+    for (let i = 1; i < strokes.length; i++) {
+      const [before, after] = [strokes[i - 1]!.garden.litter, strokes[i]!.garden.litter]
+      after.forEach((one, k) => expect((one.x - before[k]!.x) * way).toBeGreaterThanOrEqual(0))
+    }
+    expect(garden.litter).toEqual([])
+    expect(garden.pile).toBeDefined()
+    expect([garden.me.legs, garden.me.tool]).toEqual(['stand', undefined])
+    if (size === SIZES[0]) show('sweep', drawGarden(strokes[4]!.garden, size))
+  }
+  const shots = afternoon(SIZES[0]!, 9, 150)
+  expect(shots.some((one, i) => i > 0 && shots[i - 1]!.garden.pile !== undefined && one.garden.pile === undefined)).toBe(true)
+})
+
+test('humming: it sways with its eyes shut and taps a foot while music notes drift up and away', () => {
+  for (const size of [SIZES[0]!, SIZES[5]!]) {
+    const { shots, garden } = play(size, 2, ['hum'])
+    const mine = during(shots, 'hum')
+    const notes = mine.filter(one => one.garden.notes.length > 0)
+    expect(notes.length).toBeGreaterThan(10)
+    expect(Math.max(...mine.map(one => one.garden.notes.length))).toBeGreaterThanOrEqual(2)
+    expect(new Set(mine.map(one => one.garden.me.lean))).toEqual(new Set([-1, 0, 1]))
+    expect(mine.some(one => one.garden.me.face === 'sip')).toBe(true)
+    expect(mine.some(one => one.garden.me.legs === 'pass')).toBe(true)
+    // A note rises as it drifts: its top row only goes up.
+    const tops = notes.map(one => Math.min(...one.garden.notes.map(p => p.y)))
+    expect(Math.min(...tops)).toBeLessThan(tops[0]!)
+    expect([garden.notes.length, garden.me.lean, garden.me.face]).toEqual([0, 0, 'open'])
+    if (size === SIZES[0]) show('hum', drawGarden(notes[8]!.garden, size))
+  }
+})
+
+test('stargazing: under the moon it sits and gazes up, a shooting star streaks by, its eyes follow, and it points after it', () => {
+  const size = SIZES[0]!
+  expect(hasMoon(size)).toBe(true)
+  const { shots, garden } = play(size, 3, ['stargaze'])
+  const mine = during(shots, 'stargaze')
+  expect(mine.some(one => one.garden.me.legs === 'sit' && one.garden.me.gy === -1 && one.ms >= 2 * SECOND)).toBe(true)
+  const streak = mine.filter(one => one.garden.shoot.length > 0)
+  expect(streak.length).toBeGreaterThan(4)
+  expect(new Set(streak.map(one => one.garden.shoot.at(-1)!.x)).size).toBeGreaterThan(4)
+  expect(streak.every(one => one.garden.shoot.length <= 4)).toBe(true)
+  expect(mine.some(one => one.garden.me.arms === 'palm' && one.garden.me.face === 'happy')).toBe(true)
+  expect([garden.shoot.length, garden.me.legs]).toEqual([0, 'stand'])
+  // Without a moon it is never picked.
+  const moonless = SIZES.find(one => !hasMoon(one))!
+  expect(afternoon(moonless, 4, 60).some(one => one.garden.last === 'stargaze')).toBe(false)
+  show('stargaze', drawGarden(streak[2]!.garden, size))
+})
+
+test('the new behaviors draw every frame to the scene exactly, in both gardeners, in the garden\'s tokens only', () => {
+  for (const size of SIZES) {
+    const tea = play(size, 4, ['tea', 'sip', 'read', 'leaf', 'look', 'leaf', 'sweep', 'hum', 'stargaze'])
+    for (const shot of tea.shots) {
+      const art = drawGarden(shot.garden, size, 'a cup of fern tea')
+      expect(art.length).toBe(size.rows)
+      const lines = art.map(row => row.map(([run]) => run).join(''))
+      expect(lines.filter(line => cellsOf(line) !== size.cells || Array.from(line).length !== size.cells)).toEqual([])
+      expect(lines.flatMap(line => Array.from(line)).filter(char => !isBraille(char) && !/^[ a-z…-]$/.test(char))).toEqual([])
+      expect(art.flatMap(row => row.flatMap(([, tone]) => (tone === undefined || PALETTE.has(tone) ? [] : [tone.hex])))).toEqual([])
+    }
+    expect(tea.shots.every(one => one.ms >= FRAME_MS)).toBe(true)
+  }
 })
 
 test('every frame fills its scene exactly, one cell a glyph, in the garden\'s tokens only, with soil along the bottom', () => {

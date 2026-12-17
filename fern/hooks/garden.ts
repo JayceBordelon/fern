@@ -25,10 +25,23 @@ const HOVER_MS = 420
 const LEAF_MS = 220
 const PAT_MS = 180
 const UNROLL_MS = 260
+const STEAM_MS = 220
+const SIP_MS = [1600, 2400]
+const READ_MS = [2200, 3400]
+const PAGE_MS = 170
+const SWEEP_MS = 150
+const HUM_MS = 230
+const GAZE_MS = [2200, 3600]
 // How often each behavior is picked after a rest. The same one never runs twice in a row.
-const WEIGHTS = { stroll: 3, look: 2, trim: 2, water: 2, mist: 1, unroll: 2, sit: 2, stretch: 1, firefly: 2, pat: 1, rain: 1, leaf: 1 }
+// Sip is picked only while a full cup waits on the ground, and then often, so tea is usually drunk soon after.
+const WEIGHTS = { stroll: 3, look: 2, trim: 2, water: 2, mist: 1, unroll: 3, sit: 2, stretch: 1, firefly: 2, pat: 1, rain: 1, leaf: 1, tea: 2, sip: 8, read: 2, sweep: 2, hum: 2, stargaze: 1 }
 // The chance, at each new behavior, that an outer frond's tip dries out and wants trimming.
 const DRY_CHANCE = 0.3
+// The chances, at each new behavior, that a leaflet or two has dropped by the fern, that a swept pile is gone, and
+// that a finished tea set has been cleared away.
+const LITTER_CHANCE = 0.25
+const PILE_GONE = 0.35
+const TEA_GONE = 0.4
 
 // The scene takes the whole pane body when it is at least this big, and the big gardener from `bigCells` by `bigRows`.
 export const SCENE = { minCells: 16, minRows: 7, bigCells: 30, bigRows: 20 }
@@ -39,9 +52,9 @@ export type Size = { cells: number; rows: number }
 type P = { x: number; y: number }
 
 export type Legs = 'stand' | 'stride' | 'pass' | 'reach' | 'sit' | 'kneel'
-export type Face = 'open' | 'blink' | 'happy' | 'sleepy' | 'asleep'
-export type Arms = 'rest' | 'swing' | 'swang' | 'up' | 'palm' | 'carry' | 'pour' | 'mist' | 'push' | 'hold'
-export type Tool = 'shears' | 'snip' | 'can' | 'pour' | 'mister'
+export type Face = 'open' | 'blink' | 'happy' | 'sleepy' | 'asleep' | 'sip'
+export type Arms = 'rest' | 'swing' | 'swang' | 'up' | 'palm' | 'carry' | 'pour' | 'mist' | 'push' | 'lap' | 'sip' | 'hold'
+export type Tool = 'shears' | 'snip' | 'can' | 'pour' | 'mister' | 'pot' | 'tip' | 'cup' | 'full' | 'book' | 'page' | 'closed' | 'broom'
 export type Gardener = {
   // The body's left edge in dots, or -1 for its spot beside the fern.
   x: number
@@ -77,6 +90,8 @@ export type Fern = {
   seeds: number[]
 }
 export type Fly = P & { glow: number }
+// Something set down on the ground: its art's first column at x, top row at y, drawn the way it faced.
+export type Prop = P & { facing: 1 | -1 }
 export type Piece = { frond: number; from: number; x: number; y: number; turn: number; isDry: boolean }
 export type Garden = {
   me: Gardener
@@ -91,8 +106,17 @@ export type Garden = {
   // A leaflet drifting down.
   leaf?: P & { turn: number }
   specks: P[]
+  // Steam curling up from the teapot or cup, notes drifting up from a hum, and a shooting star's trail.
+  steam: P[]
+  notes: P[]
+  shoot: P[]
   // The nap's rising z, by step.
   zz?: number
+  // Left on the ground between behaviors: the teapot and cup, fallen leaflets, and the pile they were swept into.
+  pot?: Prop
+  cup?: Prop & { isFull: boolean }
+  litter: Array<P & { turn: number }>
+  pile?: P
   last?: Behavior
 }
 export type Shot = { garden: Garden; ms: number }
@@ -108,6 +132,10 @@ export const GARDEN: Garden = {
   splashes: [],
   flies: [],
   specks: [],
+  steam: [],
+  notes: [],
+  shoot: [],
+  litter: [],
 }
 
 // The scene for a pane body `cells` across and `rows` down: all of it, or none when even the smallest does not fit.
@@ -129,8 +157,8 @@ export function seeded(seed: number) {
 
 // Layers, bottom first. A braille cell takes the color of the topmost dot in it. A cell holding anything from
 // `ACTOR` up shows only those dots, so the gardener, its tools and what moves always read in front of the plant.
-const Z = { soil: 1, stone: 2, moon: 3, mound: 4, back: 5, withered: 6, front: 7, young: 8, crozier: 9, dew: 10, seed: 11, piece: 12, dry: 13, body: 14, leaf: 15, tool: 16, water: 17, glow: 18, fly: 19, speck: 20 } as const
-const TONES: ReadonlyArray<Tone | undefined> = [undefined, MOSS, DIM, SECONDARY, MOSS, MOSS, DIM, FROND, SPROUT, CROZIER, SPROUT, SPROUT, FROND, DIM, FROND, SPROUT, SECONDARY, SPROUT, FROND, SPROUT, DIM]
+const Z = { soil: 1, stone: 2, moon: 3, mound: 4, back: 5, withered: 6, front: 7, young: 8, crozier: 9, dew: 10, seed: 11, piece: 12, dry: 13, prop: 14, body: 15, leaf: 16, tool: 17, water: 18, glow: 19, fly: 20, speck: 21, steam: 22, note: 23, shoot: 24 } as const
+const TONES: ReadonlyArray<Tone | undefined> = [undefined, MOSS, DIM, SECONDARY, MOSS, MOSS, DIM, FROND, SPROUT, CROZIER, SPROUT, SPROUT, FROND, DIM, SECONDARY, FROND, SPROUT, SECONDARY, SPROUT, FROND, SPROUT, DIM, DIM, SPROUT, SECONDARY]
 const ACTOR = Z.piece
 // Plant dots this close to the gardener or its tools are cleared, so it never melts into a frond of the same green.
 const HALO = 1
@@ -152,6 +180,9 @@ type Kit = {
   thick: number
   sprout: { art: readonly string[]; x: number }
   tools: Readonly<Record<Tool, ToolArt>>
+  // A heap of swept leaves and a music note, in dots.
+  pile: readonly string[]
+  note: readonly string[]
   // How far the front hand reaches ahead when it holds a tool at something, and up and down from the shoulder.
   reach: number
   up: number
@@ -179,6 +210,9 @@ function tilt(tool: ToolArt, slope: number): ToolArt {
 
 const BIG_CAN: ToolArt = { art: ['...ttt.......', '..t...t......', '.ttttttt...tt', '.t.....t..t..', '.t.....ttt...', '.t.....t.....', '.ttttttt.....'], grip: { x: 4, y: 0 }, hot: { x: 12, y: 2 } }
 const SMALL_CAN: ToolArt = { art: ['.tt....', 't..t...', 'tttt..t', 'tttt.t.', 'ttttt..'], grip: { x: 1, y: 0 }, hot: { x: 6, y: 2 } }
+// The teapot is held by its handle, its spout the working end. The cup by its handle, its rim the working end.
+const BIG_POT: ToolArt = { art: ['.....tt.....', '...tttttt...', 'tt.tttttt..t', 't.tttttttt.t', 't.ttttttttt.', '.ttttttttt..', '...tttttt...'], grip: { x: 0, y: 2 }, hot: { x: 11, y: 2 } }
+const SMALL_POT: ToolArt = { art: ['..tt...', 't.ttt.t', 'tttttt.', '.tttt..'], grip: { x: 0, y: 1 }, hot: { x: 6, y: 1 } }
 
 const BIG: Kit = {
   body: [
@@ -208,6 +242,7 @@ const BIG: Kit = {
     happy: pts(0, 0, 1, 0, -1, 1, 2, 1),
     sleepy: pts(0, 1, 1, 1, 0, 2, 1, 2),
     asleep: pts(-1, 1, 0, 2, 1, 2, 2, 1),
+    sip: pts(0, 0, 1, 0, -1, 1, 2, 1),
   },
   mouth: { x: 10, y: 12 },
   mouths: {
@@ -216,6 +251,7 @@ const BIG: Kit = {
     happy: pts(0, 0, 1, 1, 2, 1, 3, 0),
     sleepy: [],
     asleep: pts(1, 1, 2, 1),
+    sip: [],
   },
   legs: {
     stand: ['......gg....gg......', '......gg....gg......', '......ggg...ggg.....'],
@@ -236,6 +272,8 @@ const BIG: Kit = {
     pour: both(23, -1, -1, 13),
     mist: both(22, 4, -1, 13),
     push: both(22, 12, 20, 10),
+    lap: both(15, 15, 6, 15),
+    sip: both(10, 12, 6, 15),
   },
   thick: 2,
   sprout: { art: ['.ss......ss.', 'ssss....ssss', '.ssss..ssss.', '...ssggss...', '.....gg.....', '.....gg.....'], x: 4 },
@@ -245,7 +283,17 @@ const BIG: Kit = {
     can: BIG_CAN,
     pour: tilt(BIG_CAN, 0.45),
     mister: { art: ['..tttt', '..tt..', '.tttt.', 't.tt..', '.tttt.', '.tttt.', '.tttt.'], grip: { x: 0, y: 3 }, hot: { x: 5, y: 0 } },
+    pot: BIG_POT,
+    tip: tilt(BIG_POT, 0.5),
+    cup: { art: ['..t...t', 'tt.t..t', 't..t..t', '.tt.tt.'], grip: { x: 0, y: 1 }, hot: { x: 5, y: 0 } },
+    full: { art: ['..ttttt', 'tt.tttt', 't..tttt', '.tt.tt.'], grip: { x: 0, y: 1 }, hot: { x: 5, y: 0 } },
+    book: { art: ['ttt...ttt', 'tttt.tttt', 'tttt.tttt', '.ttt.ttt.'], grip: { x: 4, y: 3 }, hot: { x: 4, y: 0 } },
+    page: { art: ['.....t...', '.....tt..', 'tttt.ttt.', '.ttt.ttt.'], grip: { x: 4, y: 3 }, hot: { x: 4, y: 0 } },
+    closed: { art: ['.tttt.', 'tttttt', 'tttttt', 'tttttt'], grip: { x: 3, y: 3 }, hot: { x: 3, y: 0 } },
+    broom: { art: ['t.......', '.t......', '..t.....', '...t....', '....t...', '....tt..', '...tttt.', '..tttttt', '.t.t.t.t'], grip: { x: 1, y: 1 }, hot: { x: 5, y: 8 } },
   },
+  pile: ['...g.g...', '.ggggggg.', 'ggggggggg'],
+  note: ['.tt', '.t.', 'tt.', 'tt.'],
   reach: 21,
   up: 18,
   down: 7,
@@ -258,9 +306,9 @@ const SMALL: Kit = {
   body: ['..gggggg..', '.gggggggg.', 'gggggggggg', 'gggggggggg', 'gggggggggg', '.gggggggg.', '..gggggg..'],
   w: 10,
   eyes: pts(4, 3, 6, 3),
-  faces: { open: pts(0, 0, 0, 1), blink: pts(0, 1), happy: pts(0, 0), sleepy: pts(0, 1), asleep: pts(0, 1) },
+  faces: { open: pts(0, 0, 0, 1), blink: pts(0, 1), happy: pts(0, 0), sleepy: pts(0, 1), asleep: pts(0, 1), sip: pts(0, 0) },
   mouth: { x: 5, y: 5 },
-  mouths: { open: [], blink: [], happy: pts(0, 0), sleepy: [], asleep: [] },
+  mouths: { open: [], blink: [], happy: pts(0, 0), sleepy: [], asleep: [], sip: [] },
   legs: {
     stand: ['..g....g..', '..gg...gg.'],
     stride: ['.g.....g..', '.gg.....gg'],
@@ -280,6 +328,8 @@ const SMALL: Kit = {
     pour: both(11, 1, -1, 5),
     mist: both(11, 1, -1, 5),
     push: both(11, 5, 10, 4),
+    lap: both(7, 6, 3, 6),
+    sip: both(5, 4, 3, 6),
   },
   thick: 1,
   sprout: { art: ['s...s', 'ss.ss', '..g..'], x: 2 },
@@ -289,7 +339,17 @@ const SMALL: Kit = {
     can: SMALL_CAN,
     pour: tilt(SMALL_CAN, 0.5),
     mister: { art: ['.tt', 'tt.', 'tt.'], grip: { x: 0, y: 1 }, hot: { x: 2, y: 0 } },
+    pot: SMALL_POT,
+    tip: tilt(SMALL_POT, 0.5),
+    cup: { art: ['.t.t', 'tttt', '.tt.'], grip: { x: 0, y: 1 }, hot: { x: 2, y: 0 } },
+    full: { art: ['.ttt', 'tttt', '.tt.'], grip: { x: 0, y: 1 }, hot: { x: 2, y: 0 } },
+    book: { art: ['tt.tt', 'tt.tt'], grip: { x: 2, y: 1 }, hot: { x: 2, y: 0 } },
+    page: { art: ['..t..', 'tt.tt'], grip: { x: 2, y: 1 }, hot: { x: 2, y: 0 } },
+    closed: { art: ['ttt', 'ttt'], grip: { x: 1, y: 1 }, hot: { x: 1, y: 0 } },
+    broom: { art: ['t...', '.t..', '..t.', '.ttt'], grip: { x: 0, y: 0 }, hot: { x: 2, y: 3 } },
   },
+  pile: ['.g.g.', 'ggggg'],
+  note: ['.t', '.t', 'tt'],
   reach: 10,
   up: 6,
   down: 3,
@@ -549,6 +609,12 @@ function stamp(grid: Grid, art: readonly string[], left: number, top: number, z:
 
 const grounds = new Map<string, Uint8Array>()
 
+// The moon's middle and size, and how deep the sky is, or nothing when the fern leaves no sky for it.
+function moonOf(L: Layout) {
+  const sky = L.base.y - L.fern - 2
+  return sky >= 10 ? { x: Math.round(L.w * 0.16), y: Math.round(sky / 2), r: L.kit === BIG ? 5 : 3, sky } : undefined
+}
+
 // The ground: a moss line with tufts, a mossy mound under the fern, a stone and pebbles, specks of soil below, and
 // any seedlings the gardener patted in.
 function groundOf(L: Layout, seeds: readonly number[]) {
@@ -586,10 +652,9 @@ function groundOf(L: Layout, seeds: readonly number[]) {
   if (isBig) stamp(grid, ['dd'], Math.round(w * 0.3), ground - 1, { d: Z.stone })
   for (const x of seeds) stamp(grid, isBig ? ['s.s', 'sgs', '.g.'] : ['s.s', '.s.'], x - 1, ground - (isBig ? 3 : 2), { s: Z.seed, g: Z.seed })
   // The sky over the fern: a thin crescent moon and a few faint stars, where there is room for them.
-  const sky = L.base.y - L.fern - 2
-  if (sky >= 10) {
-    const r = isBig ? 5 : 3
-    const moon = { x: Math.round(w * 0.16), y: Math.round(sky / 2) }
+  const moon = moonOf(L)
+  if (moon !== undefined) {
+    const { r, sky } = moon
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {
         const isIn = dx * dx + dy * dy <= r * r
@@ -801,6 +866,13 @@ export function drawGarden(garden: Garden, size: Size, caption = ''): Art {
     for (const line of lines) for (const p of polyline(line)) put(grid, p.x + piece.x, p.y + piece.y, piece.isDry ? Z.dry : Z.piece)
   }
   if (garden.leaf !== undefined) for (const p of LEAFLETS[garden.leaf.turn % LEAFLETS.length]!) put(grid, garden.leaf.x + p.x, garden.leaf.y + p.y, Z.piece)
+  for (const one of garden.litter) for (const p of LEAFLETS[one.turn % LEAFLETS.length]!) put(grid, one.x + p.x, one.y + p.y, Z.piece)
+  if (garden.pile !== undefined) stamp(grid, kit.pile, garden.pile.x - Math.floor(kit.pile[0]!.length / 2), garden.pile.y - kit.pile.length + 1, { g: Z.dry })
+  if (garden.pot !== undefined) propAt(grid, kit.tools.pot.art, garden.pot)
+  if (garden.cup !== undefined) propAt(grid, kit.tools[garden.cup.isFull ? 'full' : 'cup'].art, garden.cup)
+  for (const p of garden.steam) put(grid, p.x, p.y, Z.steam)
+  for (const p of garden.notes) stamp(grid, kit.note, p.x, p.y, { t: Z.note })
+  garden.shoot.forEach((p, i) => put(grid, p.x, p.y, i === garden.shoot.length - 1 ? Z.shoot : Z.steam))
   for (const p of garden.drops) put(grid, p.x, p.y, Z.water)
   for (const p of garden.rain) {
     put(grid, p.x, p.y, Z.water)
@@ -834,6 +906,11 @@ export function drawGarden(garden: Garden, size: Size, caption = ''): Art {
   const art = encode(grid, L, over)
   lastDrawn = { garden, key, art }
   return art
+}
+
+// A prop on the ground, its art drawn the way it faces, as a held tool is.
+function propAt(grid: Grid, art: readonly string[], prop: Prop) {
+  art.forEach((row, y) => Array.from(row).forEach((char, x) => char !== '.' && put(grid, prop.x + prop.facing * x, prop.y + y, Z.prop)))
 }
 
 const BRAILLE = 0x2800
@@ -883,7 +960,7 @@ function between(range: readonly number[], random: () => number) {
 
 const GAIT: readonly Legs[] = ['stride', 'pass', 'stride', 'reach']
 const SWING: readonly Arms[] = ['swing', 'rest', 'swang', 'rest']
-const STILL_EFFECTS = { drops: [], rain: [], splashes: [], flies: [], specks: [], piece: undefined, leaf: undefined, zz: undefined }
+const STILL_EFFECTS = { drops: [], rain: [], splashes: [], flies: [], specks: [], steam: [], notes: [], shoot: [], piece: undefined, leaf: undefined, zz: undefined }
 
 // A behavior being filmed: each change becomes the next shot, shown for `ms`.
 class Reel {
@@ -1268,10 +1345,231 @@ function leaf(r: Reel) {
     r.set({ leaf: p, me: { ...r.g.me, ...r.watch(p) } }, LEAF_MS)
   }
   r.me({ face: 'happy' }, 2000)
-  r.set({ leaf: undefined, me: { ...r.g.me, face: 'open', gx: 0, gy: 0 } })
+  const landed = r.g.leaf ?? from
+  const litter = [...r.g.litter, { x: landed.x, y: surfaceAt(L, landed.x) - 1, turn: 0 }].slice(-5)
+  r.set({ leaf: undefined, litter, me: { ...r.g.me, face: 'open', gx: 0, gy: 0 } })
 }
 
-const BEHAVE: Readonly<Record<Behavior, (r: Reel) => void>> = { stroll, look, trim, water, mist, unroll, sit, stretch, firefly, pat, rain, leaf }
+const widthOf = (art: readonly string[]) => Math.max(...art.map(row => row.length))
+
+// Steam curling up from `from` at step `k`: three short wisps, each rising and swaying, `tall` dots high.
+function steamAt(from: P, k: number, tall: number): P[] {
+  const out: P[] = []
+  for (let i = 0; i < 3; i++) {
+    const age = k - i * Math.ceil(tall / 3)
+    if (age < 0) continue
+    const up = age % tall
+    const x = from.x + Math.round(Math.sin((up + i * 2) * 0.9) * 1.3)
+    out.push({ x, y: from.y - up }, { x: x + (up % 2 === 0 ? 1 : -1), y: from.y - up - 1 })
+  }
+  return out
+}
+
+// The tea set laid out from where the gardener kneels: the pot just past its front foot, the cup beyond the spout.
+function teaSetAt(L: Layout, x: number, facing: 1 | -1) {
+  const kit = L.kit
+  const front = facing === 1 ? x + kit.w : x - 1
+  const pot: Prop = { x: front + facing, y: L.ground - kit.tools.pot.art.length, facing }
+  const cup: Prop = { x: pot.x + facing * (widthOf(kit.tools.pot.art) + 1), y: L.ground - kit.tools.cup.art.length, facing }
+  return { pot, cup }
+}
+
+// Where it kneels for tea: on the open ground at the far left, facing away from the fern, the set by the stone.
+function teaSpotOf(L: Layout) {
+  const kit = L.kit
+  const { min, max } = bounds(L)
+  const room = 3 + widthOf(kit.tools.pot.art) + widthOf(kit.tools.cup.art)
+  const x = Math.max(min, room + 2)
+  return x <= max ? x : undefined
+}
+
+// A spot on a prop where a tool's working end goes, `lift` dots up.
+function workAt(L: Layout, prop: Prop, tool: Tool, lift = 0): P {
+  const art = L.kit.tools[tool]
+  return { x: prop.x + prop.facing * art.hot.x, y: prop.y + art.hot.y - lift }
+}
+
+// Kneels on open ground, sets down a little teapot and watches the steam curl up from its lid, sets a cup beside
+// it, then lifts the pot and pours. The set stays on the ground, the cup full, for a sip later.
+function tea(r: Reel) {
+  const L = r.L
+  const kit = L.kit
+  const x = teaSpotOf(L)
+  if (x === undefined) return look(r)
+  const facing = -1
+  const { pot, cup } = teaSetAt(L, x, facing)
+  const tall = kit === BIG ? 9 : 5
+  const lid = { x: pot.x + facing * Math.floor(widthOf(kit.tools.pot.art) / 2), y: pot.y - 2 }
+  let k = 0
+  const puff = (from: P) => steamAt(from, k++, tall)
+  r.walk(x, 'pot').face(facing).me({ legs: 'kneel', gy: 1 }, 300)
+  r.me({ arms: 'hold', tool: 'pot', hand: workAt(L, pot, 'pot', 3) })
+  r.me({ hand: workAt(L, pot, 'pot') }, 250)
+  r.set({ pot, me: { ...r.g.me, arms: 'rest', tool: undefined, hand: undefined } }, 400)
+  for (let i = 0; i < 12; i++) r.set({ steam: puff(lid), me: { ...r.g.me, face: i > 7 ? 'happy' : 'open' } }, STEAM_MS)
+  r.set({ steam: puff(lid), me: { ...r.g.me, face: 'open', arms: 'hold', tool: 'cup', hand: workAt(L, cup, 'cup', 3) } }, STEAM_MS)
+  r.set({ steam: puff(lid), me: { ...r.g.me, hand: workAt(L, cup, 'cup') } }, STEAM_MS)
+  r.set({ steam: puff(lid), cup: { ...cup, isFull: false }, me: { ...r.g.me, arms: 'rest', tool: undefined, hand: undefined } }, STEAM_MS)
+  // Lifts the pot over the cup and tips it: a thin stream runs into the cup and it fills.
+  r.set({ pot: undefined, steam: [], me: { ...r.g.me, arms: 'hold', tool: 'pot', hand: workAt(L, pot, 'pot') } })
+  r.me({ hand: workAt(L, pot, 'pot', 3) })
+  const rim = workAt(L, cup, 'cup')
+  const spout = { x: rim.x - facing, y: rim.y - (kit === BIG ? 4 : 3) }
+  r.me({ tool: 'tip', hand: { x: spout.x - facing * 2, y: spout.y - 1 } }).me({ hand: spout }, 200)
+  const pours = 10
+  for (let i = 0; i < pours; i++) {
+    const drops: P[] = []
+    for (let y = spout.y + 1 + (i % 2); y < Math.min(rim.y, spout.y + 2 + 2 * i); y += 2) drops.push({ x: spout.x + facing, y })
+    r.set({ drops, cup: { ...cup, isFull: i >= 4 } }, 160)
+  }
+  r.set({ drops: [], me: { ...r.g.me, tool: 'pot', hand: workAt(L, pot, 'pot', 3) } })
+  r.me({ hand: workAt(L, pot, 'pot') }, 200)
+  r.set({ pot, me: { ...r.g.me, arms: 'rest', tool: undefined, hand: undefined } }, 300)
+  for (let i = 0; i < 10; i++) r.set({ steam: puff({ x: rim.x, y: rim.y - 1 }), me: { ...r.g.me, face: 'happy', gy: 1 } }, STEAM_MS)
+  r.set({ steam: [], me: { ...r.g.me, legs: 'stand', face: 'open', gy: 0 } })
+}
+
+// Sits down by the full cup, lifts it, and sips with its eyes shut happily while steam rises off it, two or three
+// times, then sets the empty cup back down on the ground.
+function sip(r: Reel) {
+  const L = r.L
+  const kit = L.kit
+  const cup = r.g.cup
+  if (cup === undefined || !cup.isFull) return look(r)
+  const facing = cup.facing
+  const potX = r.g.pot?.x ?? cup.x - facing * (widthOf(kit.tools.pot.art) + 1)
+  const front = potX - facing
+  const { min, max } = bounds(L)
+  const x = clamp(facing === 1 ? front - kit.w : front + 1, min, max)
+  const tall = kit === BIG ? 7 : 4
+  let k = 0
+  r.walk(x).face(facing).me({ legs: 'sit', gy: 1 }, 600)
+  r.set({ cup: undefined, me: { ...r.g.me, arms: 'hold', tool: 'full', hand: workAt(L, cup, 'full') } }, 300)
+  r.me({ arms: 'lap', hand: undefined, gy: 0 }, 400)
+  const sips = 2 + Math.round(r.random())
+  for (let i = 0; i < sips; i++) {
+    const last = i === sips - 1
+    const lip = Math.round(between(SIP_MS, r.random) / STEAM_MS)
+    for (let j = 0; j < lip; j++) {
+      r.me({ arms: 'sip', face: 'sip', lean: 1, tool: last && j > lip / 2 ? 'cup' : 'full' })
+      // At its lips the steam rises just past its face, not across its eyes.
+      const lips = { x: placeOf(L, r.g.me).sx(kit.w + 1), y: hotOf(L, r.g.me).y - 1 }
+      r.set({ steam: last && j > lip / 2 ? [] : steamAt(lips, k++, tall) }, STEAM_MS - FRAME_MS)
+    }
+    for (let j = 0; j < 4; j++) {
+      r.me({ arms: 'lap', face: last ? 'happy' : 'open', lean: 0 })
+      const rim = hotOf(L, r.g.me)
+      r.set({ steam: last ? [] : steamAt({ x: rim.x, y: rim.y - 1 }, k++, tall) }, STEAM_MS)
+    }
+  }
+  r.me({ face: 'happy', lean: 1 }, HAPPY_MS).me({ lean: 0 })
+  r.set({ steam: [], me: { ...r.g.me, face: 'open', arms: 'hold', tool: 'cup', hand: workAt(L, cup, 'cup', 2) } })
+  r.me({ hand: workAt(L, cup, 'cup') }, 200)
+  r.set({ cup: { ...cup, isFull: false }, me: { ...r.g.me, arms: 'rest', tool: undefined, hand: undefined } }, 400)
+  r.me({ legs: 'stand', gy: 0 })
+}
+
+// Sits under the fern with its back to the mound and reads a tiny book, its eyes down, turning a page now and
+// then, once smiling at a good bit, then closes it and looks up at the fronds.
+function read(r: Reel) {
+  const L = r.L
+  const kit = L.kit
+  const side = sideOf(L, r.g.me)
+  const facing: 1 | -1 = side === 1 ? -1 : 1
+  const edge = L.base.x - side * Math.round(L.mound.w / 2)
+  const { min, max } = bounds(L)
+  const x = clamp(side === 1 ? edge - kit.w + Math.round(kit.w * 0.2) : edge - Math.round(kit.w * 0.2), min, max)
+  r.walk(x).face(facing).me({ legs: 'sit' }, 500)
+  r.me({ arms: 'lap', tool: 'closed', gy: 1 }, 600).me({ tool: 'book' }, 400)
+  const pages = 3 + Math.round(r.random())
+  for (let i = 0; i < pages; i++) {
+    const ms = between(READ_MS, r.random)
+    r.me({ tool: 'book', face: i === 1 ? 'sip' : 'open' }, ms * 0.6)
+    r.me({ face: 'blink' }, BLINK_MS).me({ face: 'open' }, ms * 0.4)
+    if (i < pages - 1) r.me({ tool: 'page' }, PAGE_MS).me({ tool: 'book' }, PAGE_MS)
+  }
+  r.me({ tool: 'closed', gy: 0 }, 500)
+  r.me({ gx: -1, gy: -1 }, 1400)
+  r.me({ arms: 'rest', tool: undefined, gx: 0, gy: 0 }, 300).me({ legs: 'stand' })
+}
+
+// Sweeps the fallen leaflets with a little broom: it walks along behind the bristles, swishing, the leaves
+// skidding ahead with puffs of dust, into a dry heap away from the fern, and the heap stays a while.
+function sweep(r: Reel) {
+  const L = r.L
+  const leaves = r.g.litter
+  if (leaves.length < 2) return look(r)
+  const mean = leaves.reduce((sum, one) => sum + one.x, 0) / leaves.length
+  const facing: 1 | -1 = mean >= L.base.x ? 1 : -1
+  const { min, max } = bounds(L)
+  const offset = stanceFor(L, { x: 0, y: 0 }, 'broom', facing)
+  const lowest = Math.max(2, min - offset)
+  const highest = Math.min(L.w - 4, max - offset)
+  if (highest - lowest < 8) return look(r)
+  const along = leaves.map(one => one.x * facing)
+  const at = (u: number) => clamp(u * facing, lowest, highest)
+  const start = at(Math.min(...along) - 3)
+  const end = at(Math.max(...along) + 4)
+  if ((end - start) * facing < 6) return look(r)
+  const ground = (x: number) => surfaceAt(L, x) - 1
+  let litter = leaves.map(one => ({ ...one }))
+  r.walk(start + offset, 'broom').face(facing)
+  const swish = [0, 2, 3, 1]
+  for (let i = 0, cur = start; (cur - end) * facing <= 0; i++, cur += facing) {
+    const hot = { x: cur + facing * swish[i % 4]!, y: ground(cur) }
+    litter = litter.map(one => ((one.x - hot.x) * facing >= -2 && (one.x - hot.x) * facing <= 1 ? { x: hot.x + facing * 2, y: ground(hot.x + facing * 2), turn: (one.turn + 1) % 2 } : one))
+    const specks = i % 4 === 2 ? [{ x: hot.x - facing, y: hot.y - 1 }, { x: hot.x - facing * 2, y: hot.y - 2 }] : []
+    r.set({ litter, specks, me: { ...r.g.me, x: cur + offset, facing, legs: GAIT[i % 4]!, arms: 'hold', tool: 'broom', hand: hot, lean: i % 2 === 0 ? -1 : 0, gy: 1 } }, SWEEP_MS)
+  }
+  const pile = { x: clamp(end + facing * 3, 3, L.w - 4), y: ground(clamp(end + facing * 3, 3, L.w - 4)) }
+  r.set({ litter: [], specks: [{ x: pile.x - 2, y: pile.y - 3 }, { x: pile.x + 2, y: pile.y - 4 }], pile, me: { ...r.g.me, legs: 'stand', lean: 0 } }, 300)
+  r.set({ specks: [], me: { ...r.g.me, arms: 'carry', hand: undefined, face: 'happy', gy: 0 } }, HAPPY_MS)
+  r.me({ face: 'open', arms: 'rest', tool: undefined })
+}
+
+// Hums a little tune: eyes shut, swaying side to side and tapping a foot, music notes drifting up and away.
+function hum(r: Reel) {
+  const L = r.L
+  const kit = L.kit
+  const steps = 22 + Math.round(8 * r.random())
+  const life = kit === BIG ? 16 : 9
+  let notes: Array<P & { age: number }> = []
+  for (let k = 0; k < steps || notes.length > 0; k++) {
+    const place = placeOf(L, r.g.me)
+    const me = r.g.me
+    if (k < steps && k % 5 === 1) notes.push({ x: place.sx(kit.w - 2) + (me.facing === 1 ? 0 : -widthOf(kit.note)), y: place.top - kit.note.length, age: 0 })
+    notes = notes.map(one => ({ ...one, age: one.age + 1 })).filter(one => one.age < life)
+    const shown = notes.map(one => ({ x: Math.round(one.x + me.facing * one.age * 0.5 + Math.sin(one.age * 0.9) * 1.5), y: Math.round(one.y - one.age * 1.1) })).filter(p => p.y >= 0)
+    const humming = k < steps
+    r.set({ notes: shown, me: { ...me, face: humming ? (k % 12 < 9 ? 'sip' : 'happy') : 'open', lean: humming ? [-1, 0, 1, 0][Math.floor(k / 2) % 4]! : 0, legs: humming && k % 8 < 2 ? 'pass' : 'stand' } }, HUM_MS)
+  }
+  r.set({ notes: [], me: { ...r.g.me, face: 'open', lean: 0, legs: 'stand' } })
+}
+
+// Sits and gazes up at the moon. A shooting star streaks across the sky, its eyes following, and it points after
+// it, smiling, then gazes a while longer.
+function stargaze(r: Reel) {
+  const L = r.L
+  const moon = moonOf(L)
+  if (moon === undefined) return look(r)
+  r.me({ legs: 'sit' }, 600)
+  r.me({ ...r.watch(moon) }, between(GAZE_MS, r.random))
+  r.me({ face: 'blink' }, BLINK_MS).me({ face: 'open' }, 900)
+  const dir = r.random() < 0.5 ? -1 : 1
+  const start = { x: Math.round(L.w * (dir === -1 ? 0.85 : 0.35)), y: 1 + Math.round(moon.sky * 0.1) }
+  const steps = Math.max(6, Math.round((L.w * 0.4) / 2.6))
+  const path = Array.from({ length: steps }, (_, k) => ({ x: Math.round(start.x + dir * k * 2.6), y: Math.round(start.y + k * Math.min(1, (moon.sky * 0.6) / steps)) })).filter(p => p.x >= 0 && p.x < L.w && p.y < moon.sky)
+  for (let k = 0; k < path.length + 3; k++) {
+    const shoot = path.slice(Math.max(0, k - 3), Math.min(path.length, k + 1))
+    const head = shoot.at(-1)
+    r.set({ shoot, me: { ...r.g.me, ...(head === undefined ? {} : r.watch(head)) } })
+  }
+  r.set({ shoot: [], me: { ...r.g.me, face: 'happy', arms: 'palm' } }, HAPPY_MS)
+  r.me({ arms: 'rest', face: 'open', ...r.watch(moon) }, between(GAZE_MS, r.random))
+  r.me({ legs: 'stand', gx: 0, gy: 0 })
+}
+
+const BEHAVE: Readonly<Record<Behavior, (r: Reel) => void>> = { stroll, look, trim, water, mist, unroll, sit, stretch, firefly, pat, rain, leaf, tea, sip, read, sweep, hum, stargaze }
 
 // A quiet stand with one blink in it, and now and then a bob of the head sprout.
 function rest(r: Reel) {
@@ -1290,21 +1588,45 @@ function settle(garden: Garden, L: Layout, random: () => number): Garden {
   const x = garden.me.x < 0 ? home(L) : clamp(garden.me.x, min, max)
   let fern: Fern = { ...garden.fern, perk: 0, sway: 0, seeds: garden.fern.seeds.filter(one => one > 1 && one < L.w - 2) }
   if (fern.dew && random() < 0.4) fern = { ...fern, dew: false }
-  const g: Garden = { ...garden, ...STILL_EFFECTS, me: { ...ME, x, facing: garden.me.facing }, fern }
+  // Things left on the ground come and go between behaviors: leaflets drop by the fern, a swept heap is gone, and
+  // the tea set is cleared once the cup is empty.
+  let props: Partial<Garden> = { litter: garden.litter.filter(one => one.x > 1 && one.x < L.w - 3) }
+  if (garden.pile !== undefined && random() < PILE_GONE) props = { ...props, pile: undefined }
+  if (garden.cup !== undefined && !garden.cup.isFull && random() < TEA_GONE) props = { ...props, pot: undefined, cup: undefined }
+  if ((props.litter?.length ?? 0) < 4 && random() < LITTER_CHANCE) {
+    const fall = Array.from({ length: 1 + Math.round(random()) }, () => {
+      const x = clamp(Math.round(L.base.x + (random() - 0.5) * 1.6 * Math.max(8, L.span)), 3, L.w - 4)
+      return { x, y: surfaceAt(L, x) - 1, turn: 0 }
+    })
+    props = { ...props, litter: [...(props.litter ?? []), ...fall] }
+  }
+  const g: Garden = { ...garden, ...STILL_EFFECTS, ...props, me: { ...ME, x, facing: garden.me.facing }, fern }
   if (fern.dry !== undefined || random() >= DRY_CHANCE) return g
   const dry = pick(cutsOf(L, g), random)
   return dry === undefined ? g : { ...g, fern: { ...fern, dry: [dry.frond, dry.at] } }
 }
 
-// The next behavior and the rest after it, as frames to show in turn. Every list ends standing still.
-export function act(garden: Garden, size: Size, random: () => number): Shot[] {
+// Whether a behavior has what it needs now: something to trim, a curl to unroll, room and no set out for tea, a
+// full cup to sip, leaves to sweep, a moon to gaze at.
+function canDo(name: Behavior, L: Layout, g: Garden) {
+  if (name === 'trim') return cutsOf(L, g).length > 0
+  if (name === 'unroll') return curlSpot(L, g, sideOf(L, g.me)) !== undefined
+  if (name === 'tea') return g.pot === undefined && g.cup === undefined && teaSpotOf(L) !== undefined
+  if (name === 'sip') return g.cup?.isFull === true
+  if (name === 'sweep') return g.litter.length >= 2 && g.pile === undefined
+  if (name === 'stargaze') return moonOf(L) !== undefined
+  return true
+}
+
+// The next behavior and the rest after it, as frames to show in turn. Every list ends standing still. A test can
+// name the behavior to play.
+export function act(garden: Garden, size: Size, random: () => number, only?: Behavior): Shot[] {
   const L = layoutOf(size)
   const g = settle(garden, L, random)
-  const canTrim = cutsOf(L, g).length > 0
-  const names = BEHAVIORS.filter(name => name !== garden.last && (name !== 'trim' || canTrim) && (name !== 'unroll' || curlSpot(L, g, sideOf(L, g.me)) !== undefined))
+  const names = BEHAVIORS.filter(name => name !== garden.last && canDo(name, L, g))
   const weight = (name: Behavior) => WEIGHTS[name] * (name === 'trim' && g.fern.dry !== undefined ? 2 : 1)
   let left = random() * names.reduce((sum, name) => sum + weight(name), 0)
-  const name = names.find(one => (left -= weight(one)) < 0) ?? 'stroll'
+  const name = only ?? names.find(one => (left -= weight(one)) < 0) ?? 'stroll'
   const r = new Reel({ ...g, last: name }, L, random)
   BEHAVE[name](r)
   rest(r)
