@@ -4,7 +4,7 @@ import type { AgentInfo, On } from 'claude-code'
 import { BEHAVIORS, FRAME_MS, GARDEN, POD_MS, RIPE, SCENE, act, drawGarden, sceneSize, seeded, trimmable, withPod } from '../hooks/garden'
 import type { Art, Behavior, Garden, Shot, Size } from '../hooks/garden'
 import { emptyRows, sceneFor } from '../hooks/register'
-import { BUDDY, CROZIER, CURL, DIM, FROND, MOSS, SECONDARY, SPINNER, SPROUT, TIP, UNROLL, cellsOf, fit, tipAt } from '../hooks/tokens'
+import { BUDDY, CREW, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, cellsOf, fit } from '../hooks/tokens'
 
 // The test runtime has a console, which the mod's es2023 lib does not declare.
 declare const console: { log: (text: string) => void }
@@ -540,41 +540,6 @@ test('the buddy is the gardener\'s own sprite, dot for dot, drawn in the buddy t
   }
 })
 
-// The tip gardener's dots, without its bottom row (its feet), so a walking frame compares with the still one.
-function body(glyphs: string) {
-  return Array.from(glyphs).map(char => ((char.codePointAt(0) ?? 0) - 0x2800) & ~0xc0)
-}
-
-test('the tip gardener is two braille cells, walks in place with only its feet moving, and holds still without a step', () => {
-  expect(cellsOf(TIP)).toBe(2)
-  const frames = SPINNER.map((_, step) => tipAt(step))
-  for (const frame of frames) {
-    expect(Array.from(frame.tip).every(isBraille)).toBe(true)
-    expect(cellsOf(frame.tip)).toBe(2)
-    expect(body(frame.tip)).toEqual(body(TIP))
-    expect(frame.curl).toBe(CURL)
-  }
-  // Its feet trade places at least once a few steps, at the coil's own pace.
-  expect(new Set(frames.map(frame => frame.tip)).size).toBeGreaterThanOrEqual(2)
-  expect(tipAt(undefined)).toEqual({ tip: TIP, curl: CURL, isUnrolling: false, isFresh: false })
-})
-
-test('a milestone unrolls the curl ahead one notch a step, then the new segment stays fresh a while and settles', () => {
-  for (const char of UNROLL) {
-    expect(isBraille(char)).toBe(true)
-    expect(cellsOf(char)).toBe(1)
-  }
-  const unrolled = UNROLL.map((_, since) => tipAt(3, since))
-  expect(unrolled.map(one => one.curl)).toEqual(UNROLL)
-  expect(unrolled.every(one => one.isUnrolling && one.isFresh)).toBe(true)
-  const after = tipAt(3, UNROLL.length)
-  expect(after.curl).toBe(CURL)
-  expect(after.isUnrolling).toBe(false)
-  expect(after.isFresh).toBe(true)
-  expect(tipAt(3, 60).isFresh).toBe(false)
-  if (SHOW) console.log([TIP, ...SPINNER.slice(0, 4).map((_, step) => tipAt(step).tip + CURL), ...UNROLL.map(curl => TIP + curl)].join('\n'))
-})
-
 function agent(id: string): AgentInfo {
   return {
     id,
@@ -633,7 +598,7 @@ function flat(node: unknown): string {
   return ((node as { children?: unknown[] }).children ?? []).map(flat).join('')
 }
 
-test('the gardener plays while the empty pane is shown, at eight frames a second at most, and stops the moment an agent starts', async ($, on) => {
+test('the gardener plays while the pane is shown, at eight frames a second at most, and plays on beside his crew when an agent starts', async ($, on) => {
   const world = { list: [] as AgentInfo[], isShown: true }
   const { clock, frames } = setup(on, world)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
@@ -647,10 +612,13 @@ test('the gardener plays while the empty pane is shown, at eight frames a second
   world.list = [agent('a1')]
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
   await clock.settle()
+  const drawn = await ui.drawn()
+  expect(flat(drawn)).toContain('a1')
+  expect(colorsOf(drawn)).toContain(CREW[0]?.hex)
   const count = frames.length
   await clock.advance(MINUTE)
-  expect(frames.length).toBe(count)
-  expect(flat(await ui.drawn())).toContain('implementer')
+  expect(frames.length).toBeGreaterThan(count + 10)
+  for (let i = count + 1; i < frames.length; i++) expect((frames[i] ?? 0) - (frames[i - 1] ?? 0)).toBeGreaterThanOrEqual(FRAME_MS)
   await ui.unmount()
 })
 
@@ -680,7 +648,7 @@ test('under reduced motion the garden holds one still, detailed frame that fills
   await ui.unmount()
 })
 
-test('left open for minutes, the pane plays the pod and the orange buddy, and an agent starting stops it mid-visit', { timeoutMs: 120_000 }, async ($, on) => {
+test('left open for minutes, the pane plays the pod and the orange buddy, and an agent starting mid-visit makes room for its friend and plays on', { timeoutMs: 120_000 }, async ($, on) => {
   const world = { list: [] as AgentInfo[], isShown: true }
   const { clock, frames } = setup(on, world)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
@@ -694,9 +662,12 @@ test('left open for minutes, the pane plays the pod and the orange buddy, and an
   world.list = [agent('a1')]
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
   await clock.settle()
+  // The scene shrinks to make room for the friend's bed: the buddy's visit starts over later, the pod back on its
+  // frond, and the gardener plays on.
+  const drawn = await ui.drawn()
+  expect(colorsOf(drawn)).toContain(CREW[0]?.hex)
   const count = frames.length
   await clock.advance(MINUTE)
-  expect(frames.length).toBe(count)
-  expect(colorsOf(await ui.drawn())).not.toContain(BUDDY.hex)
+  expect(frames.length).toBeGreaterThan(count)
   await ui.unmount()
 })

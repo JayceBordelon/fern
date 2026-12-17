@@ -3,7 +3,7 @@ export type Frame = number
 /** Where one agent's run stands, as the Agents pane draws it. */
 export type Outcome = 'running' | 'done' | 'failed'
 
-/** One subagent as the Agents pane keeps it, finished ones until they expire. */
+/** One subagent as the Agents pane keeps it, finished ones until they expire. Change the `cards` shape tag in both hooks when its fields change. */
 export type Card = {
   id: string
   description: string
@@ -12,15 +12,15 @@ export type Card = {
   /** The family the model id names, in lowercase (`opus`), absent when unknown. */
   model?: string
   startTime: number
-  /** What it did last: a progress summary or its latest tool call, empty before either. */
-  step: string
   outcome: Outcome
   /** True while it runs but waits (pending, or waiting on the person), drawn with a still mark. */
   isWaiting?: boolean
-  /** Its word from Fern's voice: drawn when it starts, drawn again when it ends, kept in between. */
+  /** Its word from Fern's voice for how it ended, drawn once when it ends and kept. */
   mood?: string
   /** When the pane first saw it finished, in ms since the epoch. */
   finishedAt?: number
+  /** Its friend's color in the garden, an index into the crew tokens, kept for its whole run. */
+  color?: number
 }
 
 /** The milestones one agent declared, and which of them it has reached. */
@@ -36,7 +36,7 @@ declare module 'claude-code' {
   interface PluginState {
     fern: {
       frame: Frame
-      paneFrame: Frame
+      crewFrame: Frame
       spin: Frame
       startedAt: number | null
       cards: Shaped<Card[]>

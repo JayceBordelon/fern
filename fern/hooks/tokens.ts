@@ -31,6 +31,22 @@ export const EMBER: Tone = { hex: '#e06c75', ansi: 167 }
 // The 256 color palette has no dark green this deep, so without true color it is the nearest grey.
 export const CLEARING: Tone = { hex: '#142a20', ansi: 234 }
 
+// The crew: one color for each friend the big gardener works beside, a friend for each running subagent. Eight
+// colors far apart from each other, from the green family, from the buddy's orange and from the ember, each at
+// least 5.5:1 on the background in true color and in its 256 color. They are the only blue and yellow Fern draws,
+// and only on the friends, their ferns and their words in the Agents pane. Named for garden flowers of the same
+// color.
+export const CHICORY: Tone = { hex: '#56bff5', ansi: 74 }
+export const FOXGLOVE: Tone = { hex: '#f59ad0', ansi: 218 }
+export const BUTTERCUP: Tone = { hex: '#e8d45a', ansi: 185 }
+export const VIOLET: Tone = { hex: '#a582f5', ansi: 141 }
+export const DEWDROP: Tone = { hex: '#3fd6c0', ansi: 80 }
+export const FUCHSIA: Tone = { hex: '#ea5fd2', ansi: 170 }
+export const SNOWDROP: Tone = { hex: '#ece6d6', ansi: 254 }
+export const CORNFLOWER: Tone = { hex: '#6f9cf7', ansi: 69 }
+// In the order friends take them, so the first few on screen are the furthest apart.
+export const CREW: readonly Tone[] = [CHICORY, FOXGLOVE, BUTTERCUP, VIOLET, DEWDROP, FUCHSIA, SNOWDROP, CORNFLOWER]
+
 // The 256 colors a terminal without true color draws, as hex, for checking that a fallback keeps its hue.
 const CUBE = [0, 95, 135, 175, 215, 255]
 export function ansiHex(index: number) {
@@ -59,7 +75,7 @@ export function isBlue(hex: string) {
   return hue >= 180 && hue <= 260 && saturation >= 0.25 && value >= 0.25
 }
 
-export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, buddy: BUDDY, clearing: CLEARING, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER }
+export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, buddy: BUDDY, clearing: CLEARING, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER, chicory: CHICORY, foxglove: FOXGLOVE, buttercup: BUTTERCUP, violet: VIOLET, dewdrop: DEWDROP, fuchsia: FUCHSIA, snowdrop: SNOWDROP, cornflower: CORNFLOWER }
 
 // Tints the theme paints whole surfaces with: a token mixed toward the background, for diffs and message grounds.
 // Only the theme uses them. They are listed here, beside the tokens they come from, so one module holds every color.
@@ -94,65 +110,18 @@ export function themed(theme: unknown) {
 
 // The coil: a braille fiddlehead that winds up from one dot to a full cell and unwinds again, one dot per step.
 export const SPINNER = ['⠈', '⠘', '⠸', '⢸', '⣸', '⣼', '⣾', '⣿', '⣷', '⣧', '⣇', '⡇', '⠇', '⠃']
-// Braille draws in a 2 by 4 grid of dots: the bit for each dot by its column and row.
-const BRAILLE_BASE = 0x2800
-const DOT_BITS = [
-  [0x01, 0x02, 0x04, 0x40],
-  [0x08, 0x10, 0x20, 0x80],
-]
-
-// A row of braille cells from a set of dots. `dots` holds `x,y` keys, x across the row in dot columns and
-// y down from the top of `row` (each cell row is four dots tall).
-export function braille(dots: ReadonlySet<string>, cells: number, row: number) {
-  let out = ''
-  for (let cell = 0; cell < cells; cell++) {
-    let bits = 0
-    for (let column = 0; column < 2; column++) {
-      for (let dot = 0; dot < 4; dot++) {
-        if (dots.has(`${cell * 2 + column},${row * 4 + dot}`)) bits |= DOT_BITS[column]?.[dot] ?? 0
-      }
-    }
-    out += String.fromCharCode(BRAILLE_BASE + bits)
-  }
-  return out
-}
-
 // The coil held still, for reduced motion: half wound.
 export const STILL_COIL = '⣸'
 // The gardener, small: the empty pane's big gardener shrunk to two braille cells, four dots by four. Its sprout
 // is the two dots on top, its round head the full row under them, its two low close eyes the gap in the row
-// below, and its feet the two dots at the bottom. It stands at a frond bar's growing tip and marks the pane
-// header, Claude's replies, agent calls and a curled agent.
+// below, and its feet the two dots at the bottom. It marks the pane header, Claude's replies, agent calls and a
+// turn waiting on agents, and in a small pane each friend of the crew is drawn just like it.
 export const TIP = '⢞⡳'
-// While its agent runs the tip gardener walks in place against the curled crozier just ahead, pushing it open: its
-// feet trade places every two coil steps, and nothing else of it moves.
-const TIP_WALK = ['⡞⡳', '⡞⡳', '⢞⢳', '⢞⢳']
-// The crozier ahead of it, tightly curled, and the notches it opens through, one a coil step, when a milestone is
-// reached. Then the gardener steps forward onto the new segment and a fresh curl waits ahead again.
-export const CURL = '⠽'
-export const UNROLL = ['⠽', '⠵', '⠔', '⠒']
-// The coil steps the newest segment stays sprout before it settles to frond.
-export const SETTLE_STEPS = 20
-
-// The tip gardener at a coil step, `since` coil steps after its agent last reached a milestone: its pose, the curl
-// ahead, whether it is still unrolling (so the bar keeps its old length a moment) and whether the new segment is
-// still fresh. No step is the still frame: standing, the curl tight, nothing fresh.
-export function tipAt(step: number | undefined, since?: number) {
-  if (step === undefined) return { tip: TIP, curl: CURL, isUnrolling: false, isFresh: false }
-  const at = ((step % TIP_WALK.length) + TIP_WALK.length) % TIP_WALK.length
-  const isNew = since !== undefined && since >= 0
-  const isUnrolling = isNew && since < UNROLL.length
-  return { tip: TIP_WALK[at] ?? TIP, curl: isUnrolling ? (UNROLL[since] ?? CURL) : CURL, isUnrolling, isFresh: isNew && since < SETTLE_STEPS }
-}
-// What is still to grow: the bare rachis ahead of the tip, a line of braille dots on the cell's second dot row,
-// level with the tip and the text beside it.
-export const BARE_STEM = '⠒'
 // A frond fully open: the herb emoji, the one glyph that is two cells wide and brings its own colors. It marks
-// a finished agent, the tip of a finished bar, the end of a turn and a toast. Every place it is drawn reserves
-// two cells, since the terminal and the engine both count it as wide.
+// the end of a turn and a finished agent's toast. Every place it is drawn reserves two cells, since the terminal
+// and the engine both count it as wide.
 export const FROND_EMOJI = '🌿'
 export const OPEN = FROND_EMOJI
-export const FROND_MARK = FROND_EMOJI
 // The glyphs that keep their own colors, so the token colors never reach them.
 export const OWN_COLORS: readonly string[] = [FROND_EMOJI]
 export const WILT_MARK = '✗'

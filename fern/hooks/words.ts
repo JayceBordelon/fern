@@ -43,21 +43,7 @@ export const WORKING: readonly string[] = [
   'prothallus-plotting', 'gametophyting', 'sporophyte-sprinting',
 ]
 
-// What a running agent is up to, on its pane row. Picked when it starts and kept.
-export const AGENT_STATES: readonly string[] = [
-  'unfurling', 'uncoiling', 'sprouting', 'budding', 'leafing out', 'greening', 'growing', 'reaching up', 'rooting',
-  'rhizoming', 'branching', 'spreading', 'twining', 'climbing', 'creeping', 'rambling', 'sunning', 'photosynthing',
-  'sipping dew', 'soaking rain', 'drinking deep', 'stretching', 'fanning out', 'fronding', 'pinnating', 'sporing',
-  'seeding', 'germinating', 'waking up', 'yawning green', 'peeking out', 'nosing up', 'poking soil', 'cracking seed',
-  'pushing through', 'leaning in', 'tilting sunward', 'chasing light', 'basking', 'dappling', 'rustling', 'swaying',
-  'fluttering', 'nodding', 'wobbling', 'bobbing', 'drifting', 'humming', 'murmuring', 'whispering', 'mulling',
-  'musing', 'pondering', 'foraging', 'rummaging', 'digging', 'burrowing', 'tunneling', 'scurrying', 'nibbling',
-  'munching', 'weaving', 'knitting roots', 'tangling', 'coiling', 'curling up', 'spiralling', 'twirling',
-  'sprawling', 'crowding in', 'filling out', 'thickening', 'ripening', 'blooming', 'budding off', 'bolting',
-  'shooting up', 'thriving', 'flourishing', 'lushening', 'mossing', 'dewing', 'misting', 'fogging up',
-]
-
-// A finished agent, on its pane row and in its toast.
+// A finished agent, said by its friend in the garden and in its toast.
 export const DONE_WORDS: readonly string[] = [
   'fully unfurled', 'frond and proud', 'in full leaf', 'photosynthed', 'leafed out', 'in bloom', 'lush', 'verdant',
   'green and done', 'grown up', 'fully fronded', 'sun-kissed', 'well watered', 'deep rooted', 'sturdy stemmed',
@@ -69,7 +55,7 @@ export const DONE_WORDS: readonly string[] = [
   'forest-ready', 'lushed out', 'plump', 'done and dewy', 'glade-glad', 'growth spurted',
 ]
 
-// A failed agent, on its pane row and in its toast.
+// A failed agent, said by its friend in the garden and in its toast.
 export const FAILED_WORDS: readonly string[] = [
   'wilted', 'crispy', 'overwatered', 'underwatered', 'slug-nibbled', 'root bound', 'frostbitten', 'sunscorched',
   'browned', 'droopy', 'leggy', 'bolted', 'mildewed', 'moldy', 'rotted', 'blighted', 'aphid-bitten', 'snail-snacked',
@@ -101,13 +87,12 @@ export const TURN_ENDS: readonly string[] = [
   'stem stood', 'bud burst', 'well grown', 'blossomed',
 ]
 
-// The longest word each set may hold, in cells. The band, the prompt spinner and the pane pad to these, so a new
-// word never moves anything beside it.
-export const CAPS = { working: 20, agent: 15, done: 15, failed: 15, idle: 22, turnEnd: 22 }
+// The longest word each set may hold, in cells. The band and the prompt spinner pad to these, so a new word never
+// moves anything beside it.
+export const CAPS = { working: 20, done: 15, failed: 15, idle: 22, turnEnd: 22 }
 
 export const VOICE = {
   working: WORKING,
-  agent: AGENT_STATES,
   done: DONE_WORDS,
   failed: FAILED_WORDS,
   idle: IDLE_PHRASES,

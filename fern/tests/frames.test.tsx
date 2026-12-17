@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { CROZIER, EMBER, FROND, MOSS, SPROUT } from '../hooks/tokens'
+import { CREW, CROZIER, DIM, EMBER, FROND, MOSS, SPROUT } from '../hooks/tokens'
+import { CREW_MS } from '../hooks/crew'
 import { endText } from '../hooks/register'
 import { IDLE_PHRASES } from '../hooks/words'
 import type { Card } from '../types'
@@ -19,9 +20,9 @@ const COLUMNS = 72
 const PANE_COLUMNS = 44
 const ROOT = '/work/countdown'
 const MILESTONES = 'mcp__fern__milestones'
-// Under each frame line, a mark for each cell drawn in a green or ember token, blank for the neutral greys:
-// `f` frond, `s` sprout, `m` moss, `c` crozier, `e` ember.
-const COLOR_CELLS: Record<string, string> = { [FROND.hex]: 'f', [SPROUT.hex]: 's', [MOSS.hex]: 'm', [CROZIER.hex]: 'c', [EMBER.hex]: 'e' }
+// Under each frame line, a mark for each cell drawn in a green or ember token, a digit for each friend's own color,
+// blank for the neutral greys: `f` frond, `s` sprout, `m` moss, `c` crozier, `e` ember, `d` dim, `1` to `8` the crew.
+const COLOR_CELLS: Record<string, string> = { [FROND.hex]: 'f', [SPROUT.hex]: 's', [MOSS.hex]: 'm', [CROZIER.hex]: 'c', [EMBER.hex]: 'e', [DIM.hex]: 'd', ...Object.fromEntries(CREW.map((tone, i) => [tone.hex, String(i + 1)])) }
 // Any line with these in it would bring back the brutalist look.
 const HEAVY = /[█▀▄░■]/
 
@@ -155,15 +156,18 @@ test('sample frames: a turn in the transcript, the band, and the Agents pane wit
     show(`agents pane (${PANE_COLUMNS} columns)`, pane),
   ]
   for (const frame of frames) for (const line of frame) expect(HEAVY.test(line)).toBe(false)
-  expect(frames[2]?.join('\n')).toContain('implementer')
+  // Two friends, each saying what it is on in its own color: the first its milestone, the second its task.
+  expect(frames[2]?.join('\n')).toContain('Ease the last ten')
+  expect(frames[2]?.join('\n')).toContain('Review the diff')
+  expect(frames[2]?.join('\n')).toMatch(/1{5,}/)
+  expect(frames[2]?.join('\n')).toMatch(/2{5,}/)
 })
 
 const PANE_PROPS = { title: 'Agents', isFocused: false, bodyColumns: PANE_COLUMNS, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }
-const SPIN_STEP_MS = 100
 // A finished agent, for the toast it raises.
-const CARD: Card = { id: 'a1', description: 'Restyle the countdown', type: 'implementer', model: 'opus', startTime: T0, step: '', outcome: 'done' }
+const CARD: Card = { id: 'a1', description: 'Restyle the countdown', type: 'implementer', model: 'opus', startTime: T0, outcome: 'done' }
 
-test('sample frames: an agent appearing at tick 0 and tick 1, then agents with and without milestones, done and failed', async ($, on) => {
+test('sample frames: a friend appearing at one crew frame and the next, then friends with and without milestones, done and failed', async ($, on) => {
   const list: AgentInfo[] = []
   const clock = setup(on, list)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
@@ -176,9 +180,9 @@ test('sample frames: an agent appearing at tick 0 and tick 1, then agents with a
   list.push(agent('a1', { type: 'implementer', description: 'Restyle the countdown', startTime: clock.now() }))
   await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
   await clock.settle()
-  const tick0 = show('an agent appears, tick 0', await paneAt())
-  await clock.advance(SPIN_STEP_MS)
-  const tick1 = show('the same agent, tick 1 (only the spinner moved)', await paneAt())
+  const tick0 = show('a friend appears, crew frame 0', await paneAt())
+  await clock.advance(CREW_MS)
+  const tick1 = show('the same friend, the next crew frame', await paneAt())
   expect(tick0.length).toBe(tick1.length)
 
   list.push(agent('a2', { type: 'reviewer', description: 'Review the diff', startTime: clock.now(), model: 'claude-sonnet-4-5' }))
@@ -193,12 +197,14 @@ test('sample frames: an agent appearing at tick 0 and tick 1, then agents with a
   await $.turn.start({ text: '', turnId: 't3', agentId: 'a2' })
   await clock.settle()
   const board = show(`two running (with and without milestones), one done, one failed (${PANE_COLUMNS} columns)`, await paneAt())
-  await clock.advance(SPIN_STEP_MS)
-  const next = show('the same pane at the next tick (only the coils moved)', await paneAt())
+  await clock.advance(CREW_MS)
+  const next = show('the same pane at the next crew frame', await paneAt())
   expect(next.length).toBe(board.length)
   show('toasts', [[{ text: endText({ ...CARD, outcome: 'done', finishedAt: CARD.startTime + 64 * SECOND }) }], [{ text: endText({ ...CARD, type: 'explorer', outcome: 'failed', finishedAt: CARD.startTime + 12 * SECOND }) }]])
   for (const line of [...tick0, ...board]) expect(HEAVY.test(line)).toBe(false)
-  expect(board.join('\n')).toMatch(/[⡞⢞][⡳⢳][⠽⠵⠔⠒]/u)
-  expect(board.join('\n')).toContain(' 3/5')
+  // The first says the milestone it is on, the done and the wilted their words, the wilted one in ember.
+  expect(board.join('\n')).toContain('Run the tests')
+  expect(board.join('\n')).toContain('Review the diff')
+  expect(board.join('\n')).toMatch(/e{5,}/)
 })
 

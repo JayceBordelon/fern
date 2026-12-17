@@ -1,41 +1,43 @@
-// The Agents pane through a run, as JSON frames for the demos, drawn by the mod's own paneFit.
+// The Agents pane through a run, as JSON frames for the demos, drawn by the mod's own paneLines.
 //
-//     bun --preload ./engine_shim.ts pane_frames.ts <body columns> <body rows>
+//     bun --preload ./engine_shim.ts pane_frames.ts <body columns> <body rows> [seconds]
 //
-// prints {"tick": ms, "frames": [rows of [text, token or null], ...]}, one frame a coil step. Agents start, grow
-// their fronds a milestone at a time and finish, one wilts, then a crowd arrives so the pane splits into two lanes,
-// folds its trees and scrolls with a cue, and as they finish it opens back out.
-import { paneFit, SPIN_MS } from '../../fern/hooks/register'
-import { GARDEN } from '../../fern/hooks/garden'
+// prints {"tick": ms, "frames": [rows of [text, token or null], ...]}, one frame a crew step, or with `seconds` the
+// one frame at that moment. The big gardener tends his fern, then agents start one by one and a friend comes for
+// each, growing its fern in its own color, a milestone at a time or with the time it runs. A crowd fills the beds
+// and the rest are counted in a +n, one friend wilts and sits by its drooping fern, the others finish, stretch,
+// wave and walk off, and the garden opens back out.
+import { paneLines, sceneFor, crewFor } from '../../fern/hooks/register'
+import { CREW_MS, matesOf } from '../../fern/hooks/crew'
+import { GARDEN, act, regrounded, seeded } from '../../fern/hooks/garden'
+import type { Garden, Shot, Size } from '../../fern/hooks/garden'
 import { TOKENS, display } from '../../fern/hooks/tokens'
-import { AGENT_STATES, DONE_WORDS, FAILED_WORDS } from '../../fern/hooks/words'
+import { DONE_WORDS, FAILED_WORDS } from '../../fern/hooks/words'
 import type { Card, Plan } from '../../fern/types'
 
-const [columns = 44, rows = 22] = process.argv.slice(2, 4).map(Number)
+const [columns = 44, rows = 38] = process.argv.slice(2, 4).map(Number)
+const at = process.argv[4] === undefined ? undefined : Number(process.argv[4])
 display.isTrueColor = true
 const names = new Map(Object.entries(TOKENS).map(([name, tone]) => [tone.hex, name]))
 const T0 = 1_800_000_000_000
 const S = 1000
 const word = (set: readonly string[], i: number) => set[i % set.length]!
 
-type Agent = { type: string; model: string; task: string; start: number; marks?: number[]; milestones?: string[]; ends?: number; fails?: boolean; steps?: Array<[number, string]> }
-const crowd = (type: string, model: string, task: string, start: number, ends: number, milestones: string[]): Agent => {
-  const span = (ends - start - 0.6) / milestones.length
-  return { type, model, task, start, ends, milestones, marks: milestones.map((_, i) => start + 0.8 + span * (i + 1) - 0.4) }
-}
-const wave = (types: string[], start: number, gap: number, ends: number, spread: number, first = 0): Agent[] =>
-  types.map((type, i) => crowd(type, ['haiku', 'sonnet', 'opus'][i % 3]!, TASKS[(first + i) % TASKS.length]!, start + i * gap, ends + (i % 4) * spread, MILESTONES[i % MILESTONES.length]!))
-const TASKS = ['Review the diff', 'Find the timer API', 'Cover the tick', 'Pick the digits font', 'Update the README', 'Add a pause button', 'Find dead styles', 'Check contrast', 'Trim the bundle', 'Profile the tick', 'Write the changelog']
-const MILESTONES = [['Read the diff', 'Check the tests', 'Write notes'], ['Search the docs', 'Read the API'], ['Write cases', 'Run them', 'Fix flakes'], ['Try three fonts', 'Choose one']]
+type Agent = { type: string; task: string; start: number; ends: number; fails?: boolean; milestones?: string[] }
 const AGENTS: Agent[] = [
-  { type: 'implementer', model: 'opus', task: 'Restyle the countdown', start: 1.5, ends: 11.2, milestones: ['Read the component', 'Restyle the digits', 'Fix the tick', 'Run the tests', 'Write it up'], marks: [3.2, 4.8, 6.4, 8.0, 9.6] },
-  { type: 'explorer', model: 'haiku', task: 'Map the styles', start: 2.4, ends: 6.8, fails: true, steps: [[2.4, 'read src/styles.css'], [3.6, 'grep --color'], [5.0, 'read src/theme.ts']] },
-  // Four at once: two lanes of trees.
-  ...wave(['reviewer', 'researcher', 'tester', 'designer'], 12.5, 0.3, 27.0, 0.6),
-  // Then a crowd: the trees fold to one row each and the pane scrolls with a cue for the rest.
-  ...wave(['writer', 'implementer', 'explorer', 'linter', 'tester', 'planner', 'debugger', 'profiler', 'researcher', 'reviewer', 'writer'], 18.5, 0.25, 24.5, 0.5, 4),
+  { type: 'implementer', task: 'Restyle the countdown', start: 2, ends: 26, milestones: ['Read the component', 'Restyle the digits', 'Fix the tick', 'Run the tests', 'Write it up'] },
+  { type: 'reviewer', task: 'Review the diff', start: 4, ends: 30 },
+  { type: 'explorer', task: 'Map the styles', start: 6, ends: 17, fails: true },
+  // A crowd: the beds fill to eight and the rest wait in a +n.
+  { type: 'researcher', task: 'Find the timer API', start: 9, ends: 22, milestones: ['Search the docs', 'Read the API'] },
+  { type: 'tester', task: 'Cover the tick', start: 9.5, ends: 24, milestones: ['Write cases', 'Run them', 'Fix flakes'] },
+  { type: 'designer', task: 'Pick the digits font', start: 10, ends: 23 },
+  { type: 'writer', task: 'Update the README', start: 10.5, ends: 25, milestones: ['Draft', 'Trim'] },
+  { type: 'linter', task: 'Find dead styles', start: 11, ends: 21 },
+  { type: 'planner', task: 'Plan the pause button', start: 11.5, ends: 27 },
+  { type: 'profiler', task: 'Profile the tick', start: 12, ends: 28 },
 ]
-const END = 31
+const END = 44
 
 function board(t: number) {
   const cards: Card[] = []
@@ -43,24 +45,59 @@ function board(t: number) {
   AGENTS.forEach((one, i) => {
     if (t < one.start) return
     const id = `a${i}`
-    const ended = one.ends !== undefined && t >= one.ends
+    const ended = t >= one.ends
     const outcome = ended ? (one.fails === true ? 'failed' : 'done') : 'running'
-    const mood = ended ? word(one.fails === true ? FAILED_WORDS : DONE_WORDS, i * 7 + 3) : word(AGENT_STATES, i * 11 + 5)
-    const step = one.steps?.filter(([at]) => t >= at).at(-1)?.[1] ?? ''
-    cards.push({ id, description: one.task, type: one.type, model: one.model, startTime: T0 + one.start * S, step, outcome, mood, ...(ended ? { finishedAt: T0 + one.ends! * S } : {}) })
-    if (one.milestones !== undefined && one.marks !== undefined) {
-      const reached = one.marks.map(at => t >= at)
-      const last = one.marks.filter(at => t >= at).at(-1)
+    const mood = ended ? word(one.fails === true ? FAILED_WORDS : DONE_WORDS, i * 7 + 3) : undefined
+    // The first eight take the eight colors in turn, as the mod gives them. The rest wait for one to come free.
+    cards.push({ id, description: one.task, type: one.type, model: 'opus', startTime: T0 + one.start * S, outcome, ...(mood === undefined ? {} : { mood }), ...(i < 8 ? { color: i } : {}), ...(ended ? { finishedAt: T0 + one.ends * S } : {}) })
+    if (one.milestones !== undefined) {
+      const span = (one.ends - one.start - 1) / one.milestones.length
+      const marks = one.milestones.map((_, k) => one.start + 1 + span * (k + 1))
+      const reached = marks.map(mark => t >= mark)
+      const last = marks.filter(mark => t >= mark).at(-1)
       plans[id] = { names: one.milestones, reached, ...(last === undefined ? {} : { grewAt: T0 + last * S }) }
     }
   })
   return { cards, plans }
 }
 
-const frames: unknown[] = []
-for (let ms = 0; ms < END * S; ms += SPIN_MS) {
-  const { cards, plans } = board(ms / S)
-  const { lines } = paneFit(cards, plans, columns, T0 + ms, Math.floor(ms / SPIN_MS), rows, 0, GARDEN)
-  frames.push(lines.map(row => row.map(({ text, color }) => [text, color === undefined ? null : (names.get(color) ?? null)])))
+// The big gardener plays his own behaviors all along, set back on the ground whenever the beds come or go.
+const random = seeded(7)
+let garden: Garden = GARDEN
+let shots: Shot[] = []
+let size: Size | undefined
+let due = 0
+
+function gardenAt(ms: number, cards: Card[], plans: Record<string, Plan>) {
+  const mates = matesOf(cards, plans, T0 + ms, columns)
+  const next = mates.length === 0 ? sceneFor(columns, rows) : crewFor(columns, rows, mates).main
+  if (next !== undefined && (size === undefined || next.cells !== size.cells || next.rows !== size.rows)) {
+    garden = regrounded(garden, next)
+    shots = []
+    due = ms
+  }
+  size = next
+  while (size !== undefined && ms >= due) {
+    if (shots.length === 0) shots = act(garden, size, random)
+    const shot = shots.shift()!
+    garden = shot.garden
+    // Rests are cut short so the loop stays lively.
+    due += Math.min(shot.ms, 1500)
+  }
+  return garden
 }
-console.log(JSON.stringify({ tick: SPIN_MS, frames }))
+
+function frame(ms: number) {
+  const { cards, plans } = board(ms / S)
+  const lines = paneLines(cards, plans, columns, T0 + ms, rows, gardenAt(ms, cards, plans), false)
+  return lines.map(row => row.map(({ text, color }) => [text, color === undefined ? null : (names.get(color) ?? null)]))
+}
+
+if (at !== undefined) {
+  for (let ms = 0; ms < at * S; ms += CREW_MS) frame(ms)
+  console.log(JSON.stringify({ tick: CREW_MS, frames: [frame(at * S)] }))
+} else {
+  const frames: unknown[] = []
+  for (let ms = 0; ms < END * S; ms += CREW_MS) frames.push(frame(ms))
+  console.log(JSON.stringify({ tick: CREW_MS, frames }))
+}

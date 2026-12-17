@@ -1,9 +1,11 @@
-// The empty pane's garden: a gardener tending a big braille fern in a small world that fills the whole pane.
+// The pane's garden: a gardener tending a big braille fern in a small world that fills the whole pane, and below it
+// the beds where its crew of friends grow their own small ferns while subagents run.
 // Everything here is plain drawing and planning with no engine calls, so register.tsx's timer plays it and a test
 // can step it by hand. The ground, the fern and every sprite are worked out once and kept, so a frame copies the
 // still scene and stamps only what moves on top.
-import { BUDDY, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, fit } from './tokens'
+import { BUDDY, CREW, CROZIER, DIM, EMBER, FROND, MOSS, SECONDARY, SPROUT, fit } from './tokens'
 import type { Tone } from './tokens'
+import type { Build, Crew } from './crew'
 
 // Pacing in ms. While something happens the scene moves at up to eight frames a second. Between behaviors the
 // gardener rests for seconds with nothing moving but a blink, so the pane is still most of the time.
@@ -182,8 +184,10 @@ export function seeded(seed: number) {
 
 // Layers, bottom first. A braille cell takes the color of the topmost dot in it. A cell holding anything from
 // `ACTOR` up shows only those dots, so the gardener, its tools and what moves always read in front of the plant.
-const Z = { soil: 1, stone: 2, moon: 3, mound: 4, back: 5, withered: 6, front: 7, young: 8, crozier: 9, dew: 10, seed: 11, piece: 12, dry: 13, prop: 14, pod: 15, body: 16, buddy: 17, leaf: 18, tool: 19, water: 20, glow: 21, fly: 22, speck: 23, steam: 24, note: 25, shoot: 26 } as const
-const TONES: ReadonlyArray<Tone | undefined> = [undefined, MOSS, DIM, SECONDARY, MOSS, MOSS, DIM, FROND, SPROUT, CROZIER, SPROUT, SPROUT, FROND, DIM, SECONDARY, BUDDY, FROND, BUDDY, SPROUT, SECONDARY, SPROUT, FROND, SPROUT, DIM, DIM, SPROUT, SECONDARY]
+// The crew's ferns and bodies take one layer for each of its colors, `fern` and `friend` the first of each run.
+const Z = { soil: 1, stone: 2, moon: 3, mound: 4, back: 5, withered: 6, front: 7, young: 8, crozier: 9, dew: 10, seed: 11, fern: 12, piece: 20, dry: 21, prop: 22, pod: 23, body: 24, buddy: 25, friend: 26, leaf: 34, tool: 35, water: 36, glow: 37, fly: 38, speck: 39, steam: 40, note: 41, shoot: 42 } as const
+const LAYER_TONES: ReadonlyArray<Tone | undefined> = [undefined, MOSS, DIM, SECONDARY, MOSS, MOSS, DIM, FROND, SPROUT, CROZIER, SPROUT, SPROUT]
+const TONES: ReadonlyArray<Tone | undefined> = [...LAYER_TONES, ...CREW, FROND, DIM, SECONDARY, BUDDY, FROND, BUDDY, ...CREW, SPROUT, SECONDARY, SPROUT, FROND, SPROUT, DIM, DIM, SPROUT, SECONDARY]
 const ACTOR = Z.piece
 // Plant dots this close to the gardener or its tools are cleared, so it never melts into a frond of the same green.
 const HALO = 1
@@ -395,6 +399,52 @@ const SMALL: Kit = {
   zz: { x: 9, y: -2 },
   curl: 8,
 }
+
+// The gardener at its smallest, as the tip gardener `⢞⡳` draws it: a two dot sprout, a row of head, two eyes cut
+// out of the row under it, two feet. A friend in a small pane is drawn with it. Its arms are a dot or two that show
+// only when raised or reaching.
+const TINY: Kit = {
+  body: ['gggg', 'gggg'],
+  w: 4,
+  eyes: pts(1, 1, 2, 1),
+  faces: { open: pts(0, 0), blink: [], happy: pts(0, 0), sleepy: [], asleep: [], sip: [] },
+  mouth: { x: 0, y: 0 },
+  mouths: { open: [], blink: [], happy: [], sleepy: [], asleep: [], sip: [] },
+  legs: { stand: ['.gg.'], stride: ['g.g.'], pass: ['.g.g'], reach: ['.gg.'], sit: [], kneel: ['g..g'] },
+  shoulder: { front: { x: 3, y: 1 }, back: { x: 0, y: 1 } },
+  hands: {
+    rest: both(3, 1, 0, 1),
+    swing: both(3, 1, 0, 1),
+    swang: both(3, 1, 0, 1),
+    up: both(3, -1, 0, -1),
+    palm: both(4, 0, 0, 1),
+    carry: both(3, 1, 0, 1),
+    pour: both(3, 1, 0, 1),
+    mist: both(3, 1, 0, 1),
+    push: both(4, 1, 0, 1),
+    lap: both(3, 1, 0, 1),
+    sip: both(3, 1, 0, 1),
+    wave: both(4, -1, 0, 1),
+    wag: both(4, 0, 0, 1),
+    hug: both(4, 1, -1, 1),
+  },
+  thick: 1,
+  sprout: { art: ['ss'], x: 1 },
+  tools: SMALL.tools,
+  pile: SMALL.pile,
+  note: SMALL.note,
+  heart: SMALL.heart,
+  pod: 1,
+  reach: 4,
+  up: 2,
+  down: 2,
+  eye: { x: 1, y: 1 },
+  zz: { x: 3, y: -1 },
+  curl: 2,
+}
+
+// A friend is the gardener a size down: the small one beside the big gardener, the tiny one beside the small.
+const FRIEND_KITS: Readonly<Record<Build, Kit>> = { mini: SMALL, tiny: TINY }
 
 // The fern, as fronds from one crown: start angle in degrees (-90 is straight up), the total bend along it, its
 // length as a share of the fern's height, its pinnae's size and where it leaves the crown. Back fronds are moss,
@@ -794,10 +844,10 @@ function spriteOf(kit: Kit, me: Gardener, hand: P) {
   return sprite
 }
 
-// Where the gardener stands: its body's top row in the scene, and how its own dots map to the scene's and back.
-function placeOf(L: Layout, me: Gardener) {
-  const kit = L.kit
-  const top = L.ground - kit.legs[me.legs].length - kit.body.length - (me.hop ?? 0)
+// Where a gardener stands: its body's top row in the scene, and how its own dots map to the scene's and back. A
+// friend stands on its own bed's ground in its own size.
+function placeOf(L: Layout, me: Gardener, kit = L.kit, ground = L.ground) {
+  const top = ground - kit.legs[me.legs].length - kit.body.length - (me.hop ?? 0)
   const left = me.x < 0 ? home(L) : me.x
   const sx = (lx: number) => (me.facing === 1 ? left + lx : left + kit.w - 1 - lx)
   const lx = (x: number) => (me.facing === 1 ? x - left : left + kit.w - 1 - x)
@@ -810,8 +860,7 @@ function toolOffset(kit: Kit, tool: Tool | undefined) {
 }
 
 // The front hand in the gardener's own dots: where its arms' pose puts it, or holding the tool's end at `hand`.
-function handOf(L: Layout, me: Gardener) {
-  const kit = L.kit
+function handOf(L: Layout, me: Gardener, kit = L.kit) {
   if (me.arms !== 'hold' || me.hand === undefined) return kit.hands[me.arms === 'hold' ? 'rest' : me.arms].front
   const place = placeOf(L, me)
   const off = toolOffset(kit, me.tool)
@@ -869,14 +918,41 @@ const SPLASH = pts(-1, -1, 1, -1, -2, -2, 2, -2)
 
 let lastDrawn: { garden: Garden; key: string; art: Art } | undefined
 
+// Words laid over cells, by cell index: the nap's z, the caption and the crew's words.
+type Over = Map<number, readonly [string, Tone | undefined]>
+
 // One frame of the scene as rows of braille runs, exactly `size` cells across and down, with `caption` centered
 // on the bottom row under the soil.
 export function drawGarden(garden: Garden, size: Size, caption = ''): Art {
   const L = layoutOf(size)
   const key = `${L.key}|${caption}`
   if (lastDrawn !== undefined && lastDrawn.garden === garden && lastDrawn.key === key) return lastDrawn.art
-  const { w, h, kit } = L
-  const grid: Grid = { w, h, z: stillOf(L, garden.fern).slice() }
+  const grid: Grid = { w: L.w, h: L.h, z: stillOf(L, garden.fern).slice() }
+  const over: Over = new Map()
+  paint(grid, L, garden, over)
+  centered(over, L.cells, L.rows - 1, fit(caption, L.cells - 2), DIM)
+  const art = encode(grid, L.cells, L.rows, over)
+  lastDrawn = { garden, key, art }
+  return art
+}
+
+// `text` centered on a row, a blank cell kept at each side of it.
+function centered(over: Over, cells: number, row: number, text: string, tone: Tone) {
+  const chars = Array.from(text)
+  if (chars.length === 0) return
+  const start = Math.floor((cells - chars.length) / 2)
+  write(over, cells, start - 1, row, ' ', undefined)
+  write(over, cells, start + chars.length, row, ' ', undefined)
+  chars.forEach((char, i) => write(over, cells, start + i, row, char, tone))
+}
+
+function write(over: Over, cells: number, cx: number, cy: number, char: string, tone: Tone | undefined) {
+  if (cx >= 0 && cy >= 0 && cx < cells) over.set(cy * cells + cx, [char, tone])
+}
+
+// The gardener and everything that moves in its scene, drawn over the still scene already in `grid`.
+function paint(grid: Grid, L: Layout, garden: Garden, over: Over) {
+  const kit = L.kit
   const me = garden.me
   const place = placeOf(L, me)
   stampActor(grid, L, me, Z.body)
@@ -909,53 +985,168 @@ export function drawGarden(garden: Garden, size: Size, caption = ''): Art {
     put(grid, fly.x, fly.y, fly.glow === 0 ? Z.glow : Z.fly)
     if (fly.glow === 2) for (const s of pts(-1, 0, 1, 0, 0, -1, 0, 1)) put(grid, fly.x + s.x, fly.y + s.y, Z.fly)
   }
-  // Words laid over cells: the nap's z rising from the head, and the caption on the bottom row.
-  const over = new Map<number, readonly [string, Tone | undefined]>()
-  const write = (cx: number, cy: number, char: string, tone: Tone | undefined) => {
-    if (cx >= 0 && cy >= 0 && cx < L.cells && cy < L.rows) over.set(cy * L.cells + cx, [char, tone])
-  }
+  // The nap's z rising from the head.
   if (garden.zz !== undefined) {
     const at = { x: place.sx(kit.zz.x), y: place.top + kit.zz.y }
     for (let k = 0; k < 3; k++) {
       if (k > garden.zz % 4 || garden.zz % 4 === 3) continue
-      write(Math.floor(at.x / 2) + k * me.facing, Math.floor(at.y / 4) - k, 'z', SPROUT)
+      const [cx, cy] = [Math.floor(at.x / 2) + k * me.facing, Math.floor(at.y / 4) - k]
+      if (cy < L.rows) write(over, L.cells, cx, cy, 'z', SPROUT)
     }
   }
-  const words = Array.from(fit(caption, L.cells - 2))
-  if (words.length > 0) {
-    const start = Math.floor((L.cells - words.length) / 2)
-    write(start - 1, L.rows - 1, ' ', undefined)
-    write(start + words.length, L.rows - 1, ' ', undefined)
-    words.forEach((char, i) => write(start + i, L.rows - 1, char, DIM))
-  }
-  const art = encode(grid, L, over)
-  lastDrawn = { garden, key, art }
-  return art
 }
 
 // A gardener drawn into the scene, its body in `body`'s color. What stands in front of the plant clears it, one
-// dot around, so it keeps its outline.
-function stampActor(grid: Grid, L: Layout, who: Gardener, body: number) {
+// dot around, so it keeps its outline. A friend is drawn in its own kit on its own bed's ground, and the tiny one
+// all in its color, sprout too, as the tip gardener is, since its sprout shares a cell with its head.
+function stampActor(grid: Grid, L: Layout, who: Gardener, body: number, kit = L.kit, ground = L.ground) {
+  const leaf = kit === TINY ? body : Z.leaf
   const { w, h } = grid
-  const place = placeOf(L, who)
-  const sprite = spriteOf(L.kit, who, handOf(L, who))
+  const place = placeOf(L, who, kit, ground)
+  const sprite = spriteOf(kit, who, handOf(L, who, kit))
+  const clear = (x: number, y: number) => {
+    const z = grid.z[y * w + x]!
+    if (z >= Z.mound && z < ACTOR) grid.z[y * w + x] = 0
+  }
   for (const p of sprite.ring) {
     const [x, y] = [place.sx(p.x), place.top + p.y]
-    if (x < 0 || y < 0 || x >= w || y >= h) continue
-    const z = grid.z[y * w + x]!
-    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
+    if (x >= 0 && y >= 0 && x < w && y < h) clear(x, y)
   }
   for (const m of sprite.marks) {
     const [x, y] = [place.sx(m.x), place.top + m.y]
     if (x < 0 || y < 0 || x >= w || y >= h) continue
-    const z = grid.z[y * w + x]!
-    if (z >= Z.mound && z <= Z.seed) grid.z[y * w + x] = 0
-    put(grid, x, y, m.z === Z.body ? body : m.z)
+    clear(x, y)
+    put(grid, x, y, m.z === Z.body ? body : m.z === Z.leaf ? leaf : m.z)
   }
   for (const hole of sprite.holes) {
     const [x, y] = [place.sx(hole.x), place.top + hole.y]
     if (x >= 0 && y >= 0 && x < w && y < h) grid.z[y * w + x] = 0
   }
+}
+
+// The crew's scene: the big gardener's garden on top, then a bed for each row of friends, each friend's fern
+// planted in its plot with its words over it, and the count of friends out of view on the bottom row.
+export function drawCrew(garden: Garden, crew: Crew): Art {
+  const { plan } = crew
+  const grid: Grid = { w: plan.cells * 2, h: plan.rows * 4, z: new Uint8Array(plan.cells * 2 * plan.rows * 4) }
+  const over: Over = new Map()
+  const main = plan.main === undefined ? undefined : layoutOf(plan.main)
+  if (main !== undefined) {
+    grid.z.set(stillOf(main, garden.fern))
+    paint(grid, main, garden, over)
+  }
+  const kit = FRIEND_KITS[plan.build]
+  for (const bed of plan.beds) bedOf(grid, bed.ground, kit === TINY)
+  plan.slots.forEach((slot, i) => {
+    const mate = crew.mates[i]
+    const bed = plan.beds[slot.bed]
+    if (mate === undefined || bed === undefined) return
+    const z = mate.state === 'failed' ? Z.withered : Z.fern + mate.color
+    for (const p of sproutOf(plan.build, mate.progress)) put(grid, slot.fern + p.x, bed.ground + p.y, z)
+  })
+  plan.slots.forEach((slot, i) => {
+    const pose = crew.poses[i]
+    const mate = crew.mates[i]
+    const bed = plan.beds[slot.bed]
+    if (pose === undefined || mate === undefined || bed === undefined || main === undefined) return
+    stampActor(grid, main, pose, Z.friend + mate.color, kit, bed.ground)
+  })
+  plan.slots.forEach((slot, i) => {
+    const mate = crew.mates[i]
+    if (mate === undefined) return
+    const text = Array.from(fit(mate.label, slot.label.cells))
+    const start = Math.min(Math.max(slot.label.from, slot.label.center - Math.floor(text.length / 2)), slot.label.from + slot.label.cells - text.length)
+    text.forEach((char, k) => write(over, plan.cells, start + k, slot.label.row, char, mate.state === 'failed' ? EMBER : CREW[mate.color]))
+  })
+  if (plan.more > 0) centered(over, plan.cells, plan.rows - 1, `+${plan.more}`, DIM)
+  return encode(grid, plan.cells, plan.rows, over)
+}
+
+// A bed's ground: a moss line with a tuft here and there and specks of soil under it, on dot row `ground`.
+function bedOf(grid: Grid, ground: number, isTiny: boolean) {
+  for (let x = 0; x < grid.w; x++) {
+    if (hash(x, ground, 11) > 0.06) put(grid, x, ground, Z.soil)
+    if (hash(x, ground, 12) < 0.12) put(grid, x + (hash(x, ground, 13) < 0.5 ? 0 : 1), ground - 1, Z.soil)
+    for (let y = ground + 1; y < Math.min(grid.h, ground + 4); y++) if (hash(x, y, 14) < (isTiny ? 0.05 : 0.08)) put(grid, x, y, Z.soil)
+  }
+}
+
+// A friend's fern, in dots from its crown on the ground: a clump of young fiddleheads at first, its fronds
+// lengthening and fanning out as its agent gets on, the croziers at their tips unrolling, and at 1 a little fern
+// fully open. Each frond is [angle, share of the height, bend, offset from the crown]. The mini fern's fronds carry
+// pinnae in pairs, the tiny one's are bare.
+const SPROUT_FRONDS: Readonly<Record<Build, ReadonlyArray<readonly [number, number, number, number]>>> = {
+  mini: [
+    [-140, 0.6, -18, -1],
+    [-114, 0.88, -14, 0],
+    [-90, 1, -4, 0],
+    [-66, 0.88, 14, 0],
+    [-40, 0.6, 18, 1],
+  ],
+  tiny: [
+    [-128, 0.8, -20, 0],
+    [-90, 1, 0, 0],
+    [-52, 0.8, 20, 0],
+  ],
+}
+export const SPROUT_SIZE: Readonly<Record<Build, { tall: number; reach: number; curl: number }>> = { mini: { tall: 11, reach: 7, curl: 4 }, tiny: { tall: 7, reach: 4, curl: 2 } }
+const PAIRS = { from: 0.3, to: 0.85, spread: 55, length: 1.4 }
+const sprouts = new Map<string, readonly P[]>()
+
+export function sproutOf(build: Build, progress: number): readonly P[] {
+  const share = Math.round(Math.min(1, Math.max(0, progress)) * 50) / 50
+  const key = `${build}|${share}`
+  const known = sprouts.get(key)
+  if (known !== undefined) return known
+  const size = SPROUT_SIZE[build]
+  const specs = SPROUT_FRONDS[build]
+  const out = new Map<string, P>()
+  const add = (x: number, y: number) => {
+    const p = { x: clamp(Math.round(x), -size.reach, size.reach), y: Math.round(y) }
+    if (p.y < 0 && p.y >= -size.tall) out.set(`${p.x},${p.y}`, p)
+  }
+  specs.forEach(([angle, part, bend, dx], index) => {
+    const full = size.tall * part
+    const length = Math.max(1, Math.round(full * (0.3 + 0.7 * share)))
+    let [x, y, a] = [dx, 0, angle]
+    const line: P[] = [{ x: dx, y: -1 }]
+    for (let i = 1; i <= length; i++) {
+      a += bend / full
+      x += Math.cos(rad(a))
+      y += Math.sin(rad(a))
+      line.push({ x, y })
+    }
+    for (const p of polyline(line)) add(p.x, p.y)
+    if (build === 'mini') {
+      for (let i = 3; i < line.length - 1; i += 2) {
+        if (i / full < PAIRS.from || i / full > PAIRS.to) continue
+        const [from, to, at] = [line[i - 1]!, line[i + 1]!, line[i]!]
+        const tangent = (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI
+        for (const side of [-1, 1]) add(at.x + Math.cos(rad(tangent + side * PAIRS.spread)) * PAIRS.length, at.y + Math.sin(rad(tangent + side * PAIRS.spread)) * PAIRS.length)
+      }
+    }
+    // While it grows, the middle fronds end in a crozier still curled, which unrolls as it nears done.
+    const curl = Math.round(size.curl * (1 - share))
+    if (curl > 0 && Math.abs(index - (specs.length - 1) / 2) <= 1) {
+      const sign = angle >= -90 ? 1 : -1
+      let [cx, cy, c] = [x, y, a]
+      for (let j = 0; j < curl; j++) {
+        c += sign * (60 + (40 * j) / curl)
+        cx += Math.cos(rad(c))
+        cy += Math.sin(rad(c))
+        add(cx, cy)
+      }
+    }
+  })
+  const dots = [...out.values()]
+  remember(sprouts, key, dots, 64)
+  return dots
+}
+
+// For the crew: the middle of the big gardener in scene dots, which a friend under it looks up at.
+export function centerOf(garden: Garden, size: Size) {
+  const L = layoutOf(size)
+  return placeOf(L, garden.me).left + L.kit.w / 2
 }
 
 const SPARK = pts(0, 0, -1, 0, 1, 0, 0, -1, 0, 1)
@@ -1029,17 +1220,17 @@ const BITS = [
   [0x08, 0x10, 0x20, 0x80],
 ]
 
-function encode(grid: Grid, L: Layout, over: ReadonlyMap<number, readonly [string, Tone | undefined]>): Art {
-  const rows: Array<Array<[string, Tone | undefined]>> = []
+function encode(grid: Grid, cells: number, rows: number, over: Over): Art {
+  const out: Array<Array<[string, Tone | undefined]>> = []
   const z = grid.z
-  for (let cy = 0; cy < L.rows; cy++) {
+  for (let cy = 0; cy < rows; cy++) {
     const runs: Array<[string, Tone | undefined]> = []
-    for (let cx = 0; cx < L.cells; cx++) {
-      let cell = over.get(cy * L.cells + cx)
+    for (let cx = 0; cx < cells; cx++) {
+      let cell = over.get(cy * cells + cx)
       if (cell === undefined) {
         let [top, all, front] = [0, 0, 0]
         for (let dot = 0; dot < 4; dot++) {
-          const at = (cy * 4 + dot) * L.w + cx * 2
+          const at = (cy * 4 + dot) * grid.w + cx * 2
           for (let col = 0; col < 2; col++) {
             const one = z[at + col]!
             if (one === 0) continue
@@ -1056,9 +1247,9 @@ function encode(grid: Grid, L: Layout, over: ReadonlyMap<number, readonly [strin
       if (last !== undefined && last[1] === cell[1]) last[0] += cell[0]
       else runs.push([cell[0], cell[1]])
     }
-    rows.push(runs)
+    out.push(runs)
   }
-  return rows
+  return out
 }
 
 const BLANK = [' ', undefined] as const
@@ -1844,18 +2035,42 @@ function rest(r: Reel) {
   r.me({ face: 'open' }, Math.max(FRAME_MS, total - first))
 }
 
+// The garden in a scene of another size: what lies on the ground is set back on it, the gardener in bounds, nothing
+// in the air, and a pod that was falling hangs on its frond again. The scene shrinks to make room for the crew's
+// beds when an agent starts and grows back when the last friend leaves.
+function grounded(garden: Garden, L: Layout): Garden {
+  const { min, max } = bounds(L)
+  const kit = L.kit
+  const floor = (x: number) => surfaceAt(L, x) - 1
+  const pod = garden.pod === undefined ? undefined : { ...garden.pod, wobble: 0, fall: undefined, isSquashed: undefined, open: undefined }
+  return {
+    ...garden,
+    ...STILL_EFFECTS,
+    buddy: undefined,
+    pod,
+    me: { ...ME, x: garden.me.x < 0 ? home(L) : clamp(garden.me.x, min, max), facing: garden.me.facing },
+    litter: garden.litter.filter(one => one.x > 1 && one.x < L.w - 3).map(one => ({ ...one, y: floor(one.x) })),
+    pile: garden.pile === undefined ? undefined : { ...garden.pile, y: floor(garden.pile.x) },
+    pot: garden.pot === undefined ? undefined : { ...garden.pot, y: L.ground - kit.tools.pot.art.length },
+    cup: garden.cup === undefined ? undefined : { ...garden.cup, y: L.ground - kit.tools.cup.art.length },
+  }
+}
+
+export function regrounded(garden: Garden, size: Size) {
+  return grounded(garden, layoutOf(size))
+}
+
 // The gardener at the start of a behavior: standing at its spot, nothing in the air, the fern at ease. Now and
 // then a frond's tip dries, so there is something to trim.
 function settle(garden: Garden, L: Layout, random: () => number): Garden {
-  const { min, max } = bounds(L)
-  const x = garden.me.x < 0 ? home(L) : clamp(garden.me.x, min, max)
+  const base = grounded(garden, L)
   let fern: Fern = { ...garden.fern, perk: 0, sway: 0, seeds: garden.fern.seeds.filter(one => one > 1 && one < L.w - 2) }
   if (fern.dew && random() < 0.4) fern = { ...fern, dew: false }
   // Things left on the ground come and go between behaviors: leaflets drop by the fern, a swept heap is gone, and
   // the tea set is cleared once the cup is empty.
-  let props: Partial<Garden> = { litter: garden.litter.filter(one => one.x > 1 && one.x < L.w - 3) }
-  if (garden.pile !== undefined && random() < PILE_GONE) props = { ...props, pile: undefined }
-  if (garden.cup !== undefined && !garden.cup.isFull && random() < TEA_GONE) props = { ...props, pot: undefined, cup: undefined }
+  let props: Partial<Garden> = { litter: base.litter }
+  if (base.pile !== undefined && random() < PILE_GONE) props = { ...props, pile: undefined }
+  if (base.cup !== undefined && !base.cup.isFull && random() < TEA_GONE) props = { ...props, pot: undefined, cup: undefined }
   if ((props.litter?.length ?? 0) < 4 && random() < LITTER_CHANCE) {
     const fall = Array.from({ length: 1 + Math.round(random()) }, () => {
       const x = clamp(Math.round(L.base.x + (random() - 0.5) * 1.6 * Math.max(8, L.span)), 3, L.w - 4)
@@ -1864,10 +2079,10 @@ function settle(garden: Garden, L: Layout, random: () => number): Garden {
     props = { ...props, litter: [...(props.litter ?? []), ...fall] }
   }
   // A while after the garden first shows a pod may set on a frond, once, and now and then it swells a stage.
-  let pod = garden.pod
+  let pod = base.pod
   if (pod === undefined && garden.isBudded !== true && garden.age >= POD_MS && random() < POD_CHANCE) pod = podOf(L, fern)
   else if (pod !== undefined && pod.stage < RIPE && random() < POD_GROWTH) pod = { ...pod, stage: pod.stage + 1, wobble: 0 }
-  const g: Garden = { ...garden, ...STILL_EFFECTS, ...props, pod, buddy: undefined, me: { ...ME, x, facing: garden.me.facing }, fern }
+  const g: Garden = { ...base, ...props, pod, fern }
   if (fern.dry !== undefined || random() >= DRY_CHANCE) return g
   const dry = pick(cutsOf(L, g), random)
   return dry === undefined ? g : { ...g, fern: { ...fern, dry: [dry.frond, dry.at] } }

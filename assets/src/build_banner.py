@@ -2,22 +2,15 @@ import os, sys; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from brand import *
 from term import Canvas, ADV
 from scene import Grid, Composer, rows_to_items
-from fern_sim import pane_lines
+from fern_sim import pane
 import build_demo as demo
 OUT=sys.argv[1]
 Wd,Ht=1280,400
 
 def card():
-    """The pane as the mod draws it mid-run: a frond three milestones grown, one fern done, one wilted."""
+    """The pane as the mod draws it a few seconds into the hero's run: the big gardener and two friends at work."""
     grid=Grid(14,19); cells=44
-    names=["Read the component","Restyle the digits","Fix the tick","Run the tests","Write it up"]
-    board=[{"type":"implementer","model":"opus","task":"Restyle the countdown","start":0,"outcome":"running",
-            "mood":demo.word("agent","sprouting"),"plan":(3,names)},
-           {"type":"researcher","model":"haiku","task":"","start":0,"finished":92000,"outcome":"done",
-            "mood":demo.word("done","fern-tastic")},
-           {"type":"explorer","model":"opus","task":"","start":0,"finished":95000,"outcome":"failed",
-            "mood":demo.word("failed","slug-nibbled")}]
-    rows=pane_lines(board,cells,41000,20)
+    rows=pane(cells,20,5.5)[1][0]
     w,h,x0,y0,chrome,border,title=demo.window(grid,cells,len(rows),"agents pane")
     comp=Composer(grid)
     body=comp.still(title+rows_to_items(grid,x0,y0,rows))
@@ -45,7 +38,7 @@ def banner(theme):
     s.append(f'<g transform="translate({gx} {gy}) scale({k})">{mark_g(mark)}{g}</g>')
     c.text("a terminal mod for Claude Code",gx+4,gy+64*k+52,24,tag,400)
     x=gx+4; y=gy+64*k+86
-    for i,item in enumerate(["agents pane","braille fronds","silly words"]):
+    for i,item in enumerate(["agents pane","a garden crew","silly words"]):
         if i: x=c.text(" · ",x,y,16,sub)
         x=c.text(item,x,y,16,sub)
     s.append(c.svg())

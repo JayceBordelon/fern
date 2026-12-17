@@ -8,7 +8,8 @@ Notes for coding agents working on Fern, a Claude Code mod in `fern/`.
 - Validate: `claude plugin validate fern`.
 - Try it: `claude --plugin-dir fern`.
 - After changing `fern/hooks/tokens.ts` or `fern/hooks/theme.ts`, regenerate the theme with `bun fern/scripts/theme.ts`.
-- README art: `uv run --with fonttools python assets/src/build_demo.py assets`, then `python3 assets/src/still.py <svg> assets/png/<name>.png <seconds>` for the PNG stills. The garden and Agents pane demos are drawn by the mod itself through bun, and `assets/src/engine_shim.ts` stands in for the `claude-code` module there. `assets/src/fern_sim.py` copies the tip gardener's walk frames, so change both together.
+- README art: `uv run --with fonttools python assets/src/build_demo.py assets`, then `python3 assets/src/still.py <svg> assets/png/<name>.png <seconds>` for the PNG stills. The garden, the Agents pane and its crew are drawn by the mod itself through bun (`assets/src/garden_frames.ts` and `assets/src/pane_frames.ts`), and `assets/src/engine_shim.ts` stands in for the `claude-code` module there. `build_preview.py` and `build_banner.py` draw the preview and the banner the same way. Glyph outlines come from the local Geist Mono, so a build on another machine can change every SVG: commit only the art you meant to change.
+- Type-check: `bunx -p typescript tsc -p fern`. Its types are laid by the engine in `fern/.claude-plugin/types` (ignored by git) once a session loads the mod. A fresh worktree has none, so copy that folder from a checkout a session has loaded.
 
 ## Design
 

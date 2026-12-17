@@ -9,7 +9,7 @@ import { CLEARING, CROZIER, DIM, ELLIPSIS, EMBER, FROND, MOSS, OPEN, SECONDARY, 
 // The mod's own state, as hooks/register.tsx writes it.
 const frame = atom({ plugin: 'fern', key: 'frame' } as const, 0)
 const startedAt = atom({ plugin: 'fern', key: 'startedAt' } as const, null)
-const cards = atom({ plugin: 'fern', key: 'cards' } as const, [], { shape: 'cards-4' })
+const cards = atom({ plugin: 'fern', key: 'cards' } as const, [], { shape: 'cards-5' })
 const mainModel = atom({ plugin: 'fern', key: 'mainModel' } as const, null)
 const context = atom({ plugin: 'fern', key: 'context' } as const, null)
 const place = atom({ plugin: 'fern', key: 'place' } as const, null)

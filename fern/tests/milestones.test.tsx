@@ -1,11 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { PROGRESS_CHECK_AFTER_CALLS, SPIN_MS } from '../hooks/register'
-import { SPINNER, TIP, UNROLL } from '../hooks/tokens'
-
-// The tip gardener walking in place: only its feet change, so any of its poses.
-const TIP_POSES = '[⡞⢞][⡳⢳]'
+import { PROGRESS_CHECK_AFTER_CALLS } from '../hooks/register'
+import { CREW_MS } from '../hooks/crew'
 
 const T0 = 1_800_000_000_000
 const SECOND = 1000
@@ -120,43 +117,46 @@ async function milestones($: $, input: Record<string, unknown>) {
   return { result: out.result, refusal: out.isError === true ? String(out.text) : (out.deny ?? '') }
 }
 
-// Every spinner frame reads as the first, so a row can be compared whatever step it was drawn on.
-// Only the mark at the head of an agent's row is read this way: the frond is braille too, and stays as drawn.
-const still = (line: string) => line.replace(/^ (.)/u, (all, mark: string) => (SPINNER.includes(mark) ? ` ${SPINNER[0]}` : all)).trimEnd()
+// The braille dots drawn in rows from `from` on, a measure of how grown the ferns there are.
+function dots(out: string[], from: number) {
+  let n = 0
+  for (const line of out.slice(from)) for (const char of line) {
+    const code = (char.codePointAt(0) ?? 0) - 0x2800
+    if (code > 0 && code <= 0xff) for (let bits = code; bits > 0; bits >>= 1) n += bits & 1
+  }
+  return n
+}
 
-test('a subagent sets milestones and its frond unfurls straight to each reached share', async ($, on) => {
+test('a subagent sets milestones: its friend says the one it is on, and its fern grows with each one reached', async ($, on) => {
+  // Held still, so the friend stands at home and only its fern changes from one drawing to the next.
+  on('env.get', (_, e) => ({ value: e.name === 'FERN_REDUCED_MOTION' ? '1' : undefined }))
   const { clock, world } = setup(on)
   await start($, clock)
   world.list = [agent('a1', { description: 'Draft the issues memo' })]
   await poke($, clock)
+  // Before a plan, the friend says its task.
+  expect((await draw($)).join('\n')).toContain('Draft the issues memo')
 
   const set = await milestones($, { agentId: 'a1', action: 'set', milestones: ['Read record', 'List issues', 'Draft memo', 'Check cites'] })
   expect(String(set.result)).toContain('M1 Read record')
   await poke($, clock)
-  let out = (await draw($)).map(still)
+  const out = await draw($)
   expect(out[0]).toMatch(/^ ⢞⡳ fern +1 unfurling$/u)
-  expect(out[2]).toMatch(/^ ⠈ {2}general-purpose  opus .*\d\d:\d\d$/)
-  expect(out[3]).toBe(' │  Draft the issues memo')
-  // Two rows of frond: the pinnae that rise, then the stem, frond, the tip walking in place, the curl ahead and
-  // the bare rachis.
-  expect(out[4]).toBe(' │')
-  expect(out[5]).toMatch(new RegExp(`^ │  ⠒${TIP_POSES}⠽⠒{31} 0/4$`, 'u'))
-  expect(out[6]).toBe(' └  Read record')
+  const line = out.findIndex(row => row.includes('Read record'))
+  expect(line).toBeGreaterThan(1)
 
   await milestones($, { agentId: 'a1', action: 'done', milestone: 1 })
   await milestones($, { agentId: 'a1', action: 'done', milestone: 'List issues' })
-  // The curl ahead unrolls a notch over a few coil steps, then the gardener stands on the new share whole.
-  out = (await draw($)).map(still)
-  expect(out[5]).toMatch(new RegExp(`^ │  ⠒[⠀-⣿]{8}${TIP_POSES}[⠽⠵⠔⠒]⠒{23} 2/4$`, 'u'))
-  await clock.advance(UNROLL.length * SPIN_MS)
-  out = (await draw($)).map(still)
-  expect(out[4]).toMatch(/^ │ {3}[⠀-⣿]{16}$/u)
-  expect(out[5]).toMatch(new RegExp(`^ │  ⠒[⠀-⣿]{16}${TIP_POSES}⠽⠒{15} 2/4$`, 'u'))
-  expect(out[6]).toBe(' └  Draft memo')
-  await clock.advance(SPIN_MS)
-  const next = (await draw($)).map(still)
-  expect(next[4]).toEqual(out[4])
-  expect(next[5]?.replace(new RegExp(TIP_POSES, 'u'), TIP)).toEqual(out[5]?.replace(new RegExp(TIP_POSES, 'u'), TIP))
+  await clock.advance(10 * CREW_MS)
+  const grown = await draw($)
+  expect(grown[line]).toContain('Draft memo')
+  expect(grown.join('\n')).not.toContain('Read record')
+  for (const n of [3, 4]) await milestones($, { agentId: 'a1', action: 'done', milestone: n })
+  await clock.advance(10 * CREW_MS)
+  const full = await draw($)
+  // All reached, it says its task again, its fern now full grown.
+  expect(full[line]).toContain('Draft the issues memo')
+  expect(dots(full, line + 1)).toBeGreaterThan(dots(out, line + 1))
 })
 
 test('a bad call is refused with a reason the model can act on', async ($, on) => {
@@ -180,7 +180,7 @@ test('the main conversation sets milestones for an agent named by its descriptio
   const out = await milestones($, { agent: 'rename the mock', action: 'set', milestones: ['Cut code', 'Rename', 'Release'] })
   expect(String(out.result)).toContain('M3 Release')
   await poke($, clock)
-  expect((await draw($))[6]?.trimEnd()).toBe(' └  Cut code')
+  expect((await draw($)).join('\n')).toContain('Cut code')
 })
 
 test('every spawn is asked to declare milestones, once', async ($, on) => {

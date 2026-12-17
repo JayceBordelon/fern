@@ -9,7 +9,7 @@ const T0 = 1_800_000_000_000
 const SECOND = 1000
 const MINUTE = 60 * SECOND
 // The fewest words each set must hold, so a long session rarely sees a word come back.
-const SIZES: Record<VoiceSet, number> = { working: 200, agent: 80, done: 60, failed: 40, idle: 40, turnEnd: 40 }
+const SIZES: Record<VoiceSet, number> = { working: 200, done: 60, failed: 40, idle: 40, turnEnd: 40 }
 // Spinner words must hold this long at least and change this often at most.
 const SLOWEST_MS = 6000
 const FASTEST_MS = 4000

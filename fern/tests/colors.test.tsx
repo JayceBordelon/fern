@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { OWN_COLORS, TINTS, TIP, TOKENS, ansiHex, cellsOf, hsv, isBlue } from '../hooks/tokens'
+import { CREW, OWN_COLORS, TINTS, TIP, TOKENS, ansiHex, cellsOf, hsv, isBlue } from '../hooks/tokens'
 import { THEME_BASE, THEME_KEYS, THEME_OVERRIDES, themeFile } from '../hooks/theme'
 
 const T0 = 1_800_000_000_000
@@ -128,8 +128,14 @@ async function everySurface($: $, on: On, isTrueColor: boolean, theme = 'dark') 
     await drawn($, 'CommandOutput', { command: 'agents-pane', args: '', text: 'Agents pane shown', isErrored: false }),
   ]
   lastWide = trees.flatMap(wide)
+  lastOutsidePane = trees.slice(1).flatMap(colors)
   return trees.flatMap(colors)
 }
+
+// The colors of every surface but the Agents pane, from the last call above.
+let lastOutsidePane: string[] = []
+// The crew's colors, exact and as 256 colors: the only blue Fern draws, and only in the Agents pane.
+const CREW_COLORS = new Set(CREW.flatMap(tone => [tone.hex, `ansi256(${tone.ansi})`]))
 
 let lastWide: Array<{ text: string; color: unknown }> = []
 
@@ -155,21 +161,26 @@ function asHex(color: string) {
 
 for (const theme of ['dark-daltonized', 'dark']) {
   for (const isTrueColor of [true, false]) {
-    test(`under the ${theme} theme ${isTrueColor ? 'in true color' : 'without true color'}, no Fern surface draws blue`, async ($, on) => {
+    test(`under the ${theme} theme ${isTrueColor ? 'in true color' : 'without true color'}, no Fern surface draws blue, save a friend's own color in the Agents pane`, async ($, on) => {
       const used = (await everySurface($, on, isTrueColor, theme)).filter(color => color !== NO_COLOR)
       for (const color of used) {
         expect(color.startsWith('#') || color.startsWith('ansi256(') ? color : `a theme key: ${color}`).toBe(color)
-        expect(isBlue(asHex(color)) ? `blue: ${color}` : color).toBe(color)
+        expect(isBlue(asHex(color)) && !CREW_COLORS.has(color) ? `blue: ${color}` : color).toBe(color)
       }
+      for (const color of lastOutsidePane) expect(CREW_COLORS.has(color) ? `a friend's color outside the pane: ${color}` : color).toBe(color)
+      expect(used.some(color => CREW_COLORS.has(color))).toBe(true)
     })
   }
 }
 
-// The tokens that carry a hue. The rest are neutrals and grounds, which fall back to a grey.
+// The tokens that carry a hue. The rest are neutrals and grounds, which fall back to a grey. The crew's are checked
+// in crew.test.tsx, and are the only ones whose 256 color may be blue.
 const HUED = ['frond', 'sprout', 'moss', 'crozier', 'buddy', 'ember']
+const CREW_NAMES = new Set(Object.entries(TOKENS).filter(([, tone]) => CREW.includes(tone)).map(([name]) => name))
 
 test('each token\'s 256 color keeps its hue: greens stay green within 20 degrees, neutrals fall to a grey', () => {
   for (const [name, tone] of Object.entries(TOKENS)) {
+    if (CREW_NAMES.has(name)) continue
     const exact = hsv(tone.hex)
     const fallback = hsv(ansiHex(tone.ansi))
     expect(isBlue(ansiHex(tone.ansi))).toBe(false)

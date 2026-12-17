@@ -8,7 +8,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from brand import *
 from term import width, EMOJI
-from fern_sim import words, garden, pane, pane_lines, stopwatch, band_left, seg_width, SPIN, SEPARATOR, gap
+from fern_sim import words, garden, pane, empty_pane, stopwatch, band_left, seg_width, SPIN, SEPARATOR, gap
 from scene import Grid, Composer, rows_to_items, ground
 
 OUT = sys.argv[1]
@@ -43,22 +43,24 @@ def write(name, w, h, label, comp, chrome, body, border):
     print(name, len(svg) // 1024, "KB")
 
 
-# The hero: the Agents pane through a whole run, drawn frame by frame by the mod's own paneFit. The empty pane's
-# garden, then an implementer grows its frond a milestone at a time, the tip gardener walking against the curl and
-# unrolling it, and opens into a fern while an explorer wilts. Then four agents split the pane into two lanes, a
-# crowd folds the trees to one row each with a cue for those out of view, and as they finish it opens back out.
+# The hero: the Agents pane through a whole run, drawn frame by frame by the mod's own paneLines. The big gardener
+# tends his fern, then a friend comes for each agent that starts, each in its own color, and grows a small fern of
+# its own in the beds below, saying what it is on. A crowd fills the beds to eight with a +n for the rest, a wilted
+# friend sits quietly by its drooping fern, the others finish, stretch, wave and walk off, and the garden opens out.
+PANE_CELLS, PANE_ROWS = 44, 38
+
+
 def hero():
     grid = Grid(15, 20)
-    cells, height = 44, 16
-    tick, frames = pane(cells, height)
-    w, h, x0, y0, chrome, border, title = window(grid, cells, height, "agents pane")
+    tick, frames = pane(PANE_CELLS, PANE_ROWS)
+    w, h, x0, y0, chrome, border, title = window(grid, PANE_CELLS, PANE_ROWS, "agents pane")
     comp = Composer(grid)
 
     def scene(t):
-        return title + rows_to_items(grid, x0, y0, frames[min(len(frames) - 1, int(round(t * 1000 / tick)))])
+        return title + rows_to_items(grid, x0, y0, frames[min(len(frames) - 1, int(t * 1000 // tick))])
 
     body = comp.animate(scene, round(len(frames) * tick / 1000, 1))
-    write("demo-pane.svg", w, h, "The fern Agents pane: an implementer grows its frond one milestone at a time, its tiny gardener unrolling the curl ahead, and opens into a fern while an explorer wilts, then a crowd of agents splits the pane into two lanes, folds to one row each and scrolls with a cue", comp, chrome, body, border)
+    write("demo-pane.svg", w, h, "The fern Agents pane: the big green gardener tends his fern while a crew of little gardeners, one for each agent and each in its own color, grow small ferns of their own in the beds below as their agents reach milestones, walk over to tend each other's ferns and say what they are on, then stretch, wave and walk off when done, while one that wilts sits quietly by its drooping fern", comp, chrome, body, border)
     return comp, scene, (w, h, chrome, border)
 
 
@@ -136,7 +138,7 @@ def empty():
 
     def scene(t):
         art = frames[max(i for i, at in enumerate(starts) if at <= t + 1e-9)][1]
-        return title + rows_to_items(grid, x0, y0, pane_lines([], cells, 0, height, caption, [art]))
+        return title + rows_to_items(grid, x0, y0, empty_pane(cells, height, caption, art))
 
     body = comp.animate(scene, round(total, 1))
     write("demo-empty.svg", w, h, "The empty fern Agents pane: a braille garden fills it, and a round green gardener with a sprout on its head makes tea, looks up at an orange pod growing on its big fern, then the pod falls and pops open into an orange buddy just like it, they hug, and the buddy waves bye-bye and walks off", comp, chrome, body, border)

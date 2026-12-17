@@ -1,16 +1,15 @@
 # Fern
 
-A fern-themed mod for Claude Code: subagents grow braille fronds as they reach their milestones.
+A fern-themed mod for Claude Code: a braille gardener tends his fern, and a crew of little gardeners, one for each subagent, grow ferns of their own as their agents reach milestones.
 
 <p align="center">
-  <img alt="Claude Code with Fern: your message in a moss clearing, tool calls as braille leaves, and the Agents pane growing braille fronds" src="assets/preview.svg" width="100%">
+  <img alt="Claude Code with Fern: your message in a moss clearing, tool calls as braille leaves, and the Agents pane where a crew of little gardeners grow ferns beside the big one" src="assets/preview.svg" width="100%">
 </p>
 
 ## What it shows
 
-- **Agents pane.** One row per subagent: a braille coil, its type and model, a plant word and a clock. Toggle it with `/agents-pane`. When agents outnumber its rows it splits into two lanes, then folds rows, then shows `↓ 3 more unfurling`: scroll the pane with the mouse wheel to see them.
-- **Fronds.** Each milestone grows the agent's frond: a tiny green gardener `⢞⡳` at its tip pushes the curled fiddlehead ahead, which unrolls a notch as it steps forward. Done opens into 🌿. A failure wilts with an ember `✗`.
-- **Garden.** With no agents the whole pane becomes a braille garden: the gardener tends a big fern under the moon, trimming, watering, misting, unrolling its fiddlehead, making tea and sipping it, reading, sweeping up leaves, humming, napping, stargazing and watching fireflies. Leave it open a while and a little pod grows on a frond, falls and pops open into an orange buddy, who hugs the gardener and waves bye-bye. It rests most of the time and stops the moment an agent starts.
+- **Garden.** The Agents pane is a braille garden: the big gardener tends his fern under the moon, trimming, watering, misting, unrolling its fiddlehead, making tea and sipping it, reading, sweeping up leaves, humming, napping, stargazing and watching fireflies. Leave it open a while and a little pod grows on a frond, falls and pops open into an orange buddy, who hugs the gardener and waves bye-bye. It rests most of the time. Toggle the pane with `/agents-pane`.
+- **Crew.** Each running subagent brings a friend: a little gardener in its own color, one of eight, who grows a small fern of its own in a bed under the big one. The fern fills out a milestone at a time (or with the time it runs), and the friend says the milestone it is on over its plot, tends its neighbours' ferns now and then and waves up at the big gardener as he passes. Done, its fern is full and it stretches, waves and walks off. Wilted, it sits quietly by its drooping fern before it goes. Past eight, a `+n` counts the rest, and a small pane shows fewer, smaller friends.
 - **Transcript.** Your messages sit in a moss clearing. Tool calls hang off a stem as braille leaves.
 - **Band.** Under the prompt: folder, model, a braille context bar that turns tan then ember as it fills, a dot per running agent, and a coil with a new plant word every five seconds.
 - **Theme.** Claude Code's own interface in the same greens.
@@ -19,11 +18,11 @@ A fern-themed mod for Claude Code: subagents grow braille fronds as they reach t
 
 <p align="center">
   <img alt="The empty Agents pane as a braille garden: the gardener makes tea and looks up at an orange pod on the fern, which falls and pops open into an orange buddy, they hug, and the buddy waves bye-bye and walks off" src="assets/demo-empty.svg" width="49%">
-  <img alt="The Agents pane: fronds grow a milestone at a time and open into ferns, then a crowd of agents splits the pane into two lanes, folds and scrolls with a cue" src="assets/demo-pane.svg" width="49%">
+  <img alt="The Agents pane: the big gardener tends his fern while a crew of little gardeners in eight colors grow ferns of their own in the beds below, say what they are on, visit each other and walk off when done, with a +2 for the agents past eight" src="assets/demo-pane.svg" width="49%">
 </p>
 
 - **Garden.** Nothing running: the gardener makes tea and looks up at a pod on the fern. It falls and pops open into an orange buddy, they hug, and the buddy waves bye-bye and walks off.
-- **Agents.** Each frond grows a milestone at a time while the tiny gardener at its tip unrolls the curl, then opens into 🌿. A crowd splits the pane into two lanes, then folds to one row each with a `↓ more` cue.
+- **Crew.** A friend comes for each agent and grows its fern a milestone at a time. A crowd fills the beds to eight with a `+n` for the rest, one friend wilts and sits by its drooping fern, the others finish, stretch, wave and walk off, and the garden opens back out.
 
 <p align="center">
   <img alt="The band under the prompt: the braille context bar fills from green to tan to ember, a dot for each running agent, and a new plant word every five seconds" src="assets/demo-spinner.svg" width="100%">
