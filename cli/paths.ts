@@ -3,21 +3,19 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const env = process.env
-
 export function configDir() {
-  if (env.FERN_HOME) return env.FERN_HOME
-  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, 'fern')
-  if (process.platform === 'win32') return join(env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'fern')
+  if (process.env.FERN_HOME) return process.env.FERN_HOME
+  if (process.env.XDG_CONFIG_HOME) return join(process.env.XDG_CONFIG_HOME, 'fern')
+  if (process.platform === 'win32') return join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'fern')
   if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'fern')
   return join(homedir(), '.config', 'fern')
 }
 
 export function stateDir() {
-  if (env.FERN_HOME) return env.FERN_HOME
-  if (process.platform === 'win32') return join(env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'fern')
+  if (process.env.FERN_HOME) return process.env.FERN_HOME
+  if (process.platform === 'win32') return join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'fern')
   if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'fern')
-  return join(env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'fern')
+  return join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'fern')
 }
 
 export const OTLP_PORT = 4318

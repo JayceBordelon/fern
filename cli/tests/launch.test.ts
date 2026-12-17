@@ -9,10 +9,14 @@ test('a profile passes exactly its own permission choice, and none by default', 
 })
 
 test('the launch environment drops credentials and other accounts, and turns every content flag off', () => {
-  const saved = { ...process.env }
+  const names = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CONFIG_DIR', 'OTEL_LOG_USER_PROMPTS']
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]))
   Object.assign(process.env, { ANTHROPIC_API_KEY: 'x', ANTHROPIC_AUTH_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPIC_PROFILE: 'x', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CONFIG_DIR: 'elsewhere', OTEL_LOG_USER_PROMPTS: '1' })
   const env = harnessEnv('claude', { name: 'p', harness: 'claude', config_dir: 'dir', label: 'lab', permissions: 'default' }, 'r1')
-  process.env = saved
+  for (const name of names) {
+    if (saved[name] === undefined) delete process.env[name]
+    else process.env[name] = saved[name]
+  }
   for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'CLAUDE_CODE_USE_BEDROCK']) expect(env[name]).toBeUndefined()
   expect(env.CLAUDE_CONFIG_DIR).toBe('dir')
   expect(env.OTEL_RESOURCE_ATTRIBUTES).toBe('fern.run=r1,fern.profile=lab')
