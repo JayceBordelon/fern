@@ -26,7 +26,7 @@ The session is one file, `session.json`, in Fern's config dir (beside `roles.jso
 
 - A session that has not expired passes without any network request, so a signed-in Fern works offline.
 - An expired session is refreshed with `grant_type=refresh_token`. Offline, the saved session is kept as it is. If Supabase refuses the refresh, Fern signs you in again.
-- `fern logout` deletes the file. The next `fern start` signs you in again.
+- `fern logout` deletes the file. `fern login`, or the next `fern start`, signs you in again.
 
 Fern never reads or writes Claude, Codex or Google credentials, the Keychain or `.claude.json`.
 

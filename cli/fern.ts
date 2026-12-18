@@ -2,7 +2,7 @@
 // fern: the garden for any agent harness and its worker roles.
 import { createInterface } from 'node:readline'
 import pkg from '../fern/.claude-plugin/plugin.json'
-import { logout } from './account'
+import { login, logout } from './account'
 import type { Harness } from './config'
 import { HARNESSES, loadRoles, rolesPath, saveRoles } from './config'
 import { runDaemon, stopDaemon } from './daemon'
@@ -16,6 +16,7 @@ const USAGE = `fern ${pkg.version}
   fern garden [--attach <run>] [--replay <file>]   the garden, here
   fern daemon [stop]                               run the garden daemon here or stop it
   fern start [claude|codex] [--no-garden] [--new|--continue|--resume] [-- harness args]
+  fern login                                        sign in to Fern on this machine
   fern logout                                       sign out of Fern on this machine
   fern roles [list|edit|add <name> --purpose <p> [--preamble <text>]]
   fern log export --run <run>
@@ -130,6 +131,7 @@ async function main() {
     if (harness !== undefined && !HARNESSES.includes(harness as Harness)) throw new Error(`fern: harness must be one of ${HARNESSES.join(', ')}`)
     return start({ harness: harness as Harness | undefined, session, noGarden: p.flags['no-garden'] === true, args: p.rest })
   }
+  if (command === 'login') return login()
   if (command === 'logout') return logout()
   if (command === 'roles') return roles(p)
   if (command === 'log') return logExport(p)

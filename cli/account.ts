@@ -70,7 +70,7 @@ export function logout() {
   const path = sessionPath()
   if (!existsSync(path)) return console.log('Not signed in.')
   rmSync(path)
-  console.log('Signed out. Run fern start to sign in again.')
+  console.log('Signed out. Run fern login to sign in again.')
 }
 
 type TokenReply = { access_token: string; refresh_token: string; expires_at: number; user: { id: string; email?: string } }
@@ -155,9 +155,9 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
   open(url)
   console.log('Waiting for the browser...')
   const text = await wait.text().catch(() => {
-    throw new Error('fern: no sign-in arrived within 5 minutes. Run fern start to try again.')
+    throw new Error('fern: no sign-in arrived within 5 minutes. Run fern login to try again.')
   })
-  if (text.trim() === '') throw new Error('fern: the garden daemon stopped during sign-in. Run fern start to try again.')
+  if (text.trim() === '') throw new Error('fern: the garden daemon stopped during sign-in. Run fern login to try again.')
   const arrival = JSON.parse(text.trim()) as Arrival
   if ('error' in arrival) throw new Error(`fern: Google sign-in did not finish: ${arrival.error}`)
   const session = await exchange(arrival.code, verifier, sb)
@@ -167,7 +167,7 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
 }
 
 export const NOTICE = `Fern can do two things with your account. Each is free, each stays off unless you say yes, and you can
-change either one later: run fern logout, then fern start, and Fern asks again.
+change either one later: run fern logout, then fern login, and Fern asks again.
 
   Memory sync. The lessons and preferences Fern learns about how you work are kept in your account, so
   every machine you sign in on has them.
@@ -210,6 +210,12 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
   }
   if (session.consent?.notice_version !== NOTICE_VERSION) session = await chooseConsent(session, opts)
   return { session, fresh }
+}
+
+export async function login() {
+  const { session, fresh } = await signedIn()
+  if (fresh) await harnessLogins()
+  else console.log(`Signed in as ${session.email}.`)
 }
 
 export const INSTALL = {

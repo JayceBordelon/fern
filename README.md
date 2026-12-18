@@ -32,7 +32,7 @@ Needs [bun](https://bun.sh). Or build one file with `bun run build` and put `dis
 fern start
 ```
 
-The first `fern start` signs you in to Fern with Google in your browser, then asks two separate questions: whether to sync your memories and whether to share usage traces (counts, models, tools and outcomes, never prompts, code or files). Both are free and optional. `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
+The first `fern start` signs you in to Fern with Google in your browser, then asks two separate questions: whether to sync your memories and whether to share usage traces (counts, models, tools and outcomes, never prompts, code or files). Both are free and optional. `fern login` signs you in without launching anything, `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
 
 In tmux, or in Ghostty on macOS, you get the chat on the left and the garden on the right. The chat keeps the keyboard. The gardener has mittens.
 
