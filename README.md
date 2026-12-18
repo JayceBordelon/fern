@@ -13,7 +13,7 @@ A braille gardener tends a fern that grows with your agent's context window. Eve
 
 ## What it is
 
-- `fern garden`: the garden in any terminal, for Claude Code, Codex, or both at once.
+- `fern garden`: the garden in any terminal, for Claude Code, Codex, Antigravity, or all at once.
 - `fern start`: launches a harness on the account you pick, wired to the garden.
 - Worker tools let either driver hand work to Claude, GPT or Gemini. Fern chooses the model and effort for each task unless you name a model.
 - The Claude Code mod: the same garden in a pane beside the chat, plus a greener Claude Code.
@@ -60,6 +60,14 @@ Update it later with `claude plugin update fern@fern`.
 fern profiles add gpt --harness codex
 fern start gpt
 ```
+
+## Antigravity
+
+```sh
+fern agy
+```
+
+The first run adds a profile named `agy`. `fern profiles add <name> --harness agy` and `fern start <name>` work too. agy reads MCP servers only from its own user-level config, so Fern registers `garden` there with `agy mcp add` each time it starts agy.
 
 ## Read more
 

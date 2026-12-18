@@ -6,7 +6,8 @@ import { harnessLogins, signedIn } from './account'
 import type { Profile } from './config'
 import { loadProfiles } from './config'
 import { ensureDaemon } from './daemon'
-import { claudeMcp, claudePermissions, codexConfig, harnessEnv, need, self } from './harness'
+import { agyMcp, claudeMcp, claudePermissions, codexConfig, harnessEnv, need, self } from './harness'
+import { addProfile } from './profiles'
 
 export type Session = 'new' | 'continue' | 'resume'
 export type StartOpts = {
@@ -34,7 +35,7 @@ async function ask(question: string, choices: readonly string[]) {
 
 async function pickProfile(name: string | undefined): Promise<Profile> {
   const profiles = loadProfiles()
-  if (profiles.length === 0) throw new Error('fern: no profiles yet. Add one with: fern profiles add <name> --harness claude|codex')
+  if (profiles.length === 0) throw new Error('fern: no profiles yet. Add one with: fern profiles add <name> --harness claude|codex|agy')
   if (name !== undefined) {
     const found = profiles.find(p => p.name === name)
     if (found === undefined) throw new Error(`fern: no profile named ${name}. See fern profiles.`)
@@ -49,8 +50,24 @@ export function harnessCommand(profile: Profile, run: string, session: Session, 
     const resume = session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []
     return [need('claude'), ...claudePermissions(profile.permissions), '--mcp-config', claudeMcp(run), ...resume, ...args]
   }
+  if (profile.harness === 'agy') {
+    // An embedded server keeps MCP servers in this session's environment. Agent View is agy's own conversation picker.
+    const resume = session === 'continue' ? ['--continue'] : session === 'resume' ? ['agentview'] : []
+    return [need('agy'), '--no-server', ...resume, ...args]
+  }
   const resume = session === 'continue' ? ['resume', '--last'] : session === 'resume' ? ['resume'] : []
   return [need('codex'), ...resume, ...codexConfig(run), ...args]
+}
+
+function registerAgyMcp() {
+  const out = Bun.spawnSync(agyMcp(), { stdout: 'ignore', stderr: 'pipe' })
+  if (out.exitCode !== 0) throw new Error(`fern: agy mcp add garden failed: ${out.stderr.toString().trim()}`)
+}
+
+const ACCESS = {
+  claude: (p: Profile) => `permissions ${p.permissions}`,
+  codex: (p: Profile) => `codex config in ${p.config_dir ?? 'the default CODEX_HOME'}`,
+  agy: () => "agy's own settings",
 }
 
 // Only split when the daemon confirms that no viewer is connected.
@@ -90,24 +107,32 @@ export async function start(opts: StartOpts) {
   const session = opts.session ?? (opts.profile === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
   const run = newRun()
   const cmd = harnessCommand(profile, run, session, opts.args)
+  if (profile.harness === 'agy') registerAgyMcp()
   const { viewers } = await ensureDaemon()
   const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
   if (action === 'hint') console.error('Open the garden beside this: fern garden')
   else {
     if (action !== 'skip') splitGarden(action)
-    const access = profile.harness === 'claude' ? `permissions ${profile.permissions}` : `codex config in ${profile.config_dir ?? 'the default CODEX_HOME'}`
-    console.error(`fern: ${profile.name} on ${profile.harness} · ${access} · run ${run}`)
+    console.error(`fern: ${profile.name} on ${profile.harness} · ${ACCESS[profile.harness](profile)} · run ${run}`)
   }
   const child = Bun.spawn(cmd, { env: harnessEnv(profile.harness, profile, run), stdio: ['inherit', 'inherit', 'inherit'] })
   process.on('SIGINT', () => {})
   process.exit(await child.exited)
 }
 
+// The Antigravity profile is the one named agy. Its first use adds it like fern profiles add would.
+export async function agy(opts: Omit<StartOpts, 'profile'>) {
+  const found = loadProfiles().find(p => p.name === 'agy')
+  if (found !== undefined && found.harness !== 'agy') throw new Error(`fern: the profile named agy runs ${found.harness}. Remove or rename it, or start agy with fern start <profile>.`)
+  if (found === undefined) addProfile('agy', { harness: 'agy' })
+  return start({ ...opts, profile: 'agy' })
+}
+
 export async function login(name: string | undefined) {
   if (name === undefined) throw new Error('fern: name the profile to log in: fern login <profile>')
   const profile = await pickProfile(name)
   if (profile.config_dir !== null && !existsSync(profile.config_dir)) mkdirSync(profile.config_dir, { recursive: true })
-  const cmd = profile.harness === 'claude' ? [need('claude'), 'auth', 'login'] : [need('codex'), 'login']
+  const cmd = profile.harness === 'claude' ? [need('claude'), 'auth', 'login'] : [need(profile.harness), 'login']
   const child = Bun.spawn(cmd, { env: harnessEnv(profile.harness, profile, 'login'), stdio: ['inherit', 'inherit', 'inherit'] })
   process.exit(await child.exited)
 }

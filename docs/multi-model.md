@@ -1,16 +1,16 @@
 # Many models, one garden
 
-Claude Code and Codex can both drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge with its family mark, role, exact model, effort and profile.
+Claude Code, Codex and Antigravity can each drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge with its family mark, role, exact model, effort and profile.
 
 ## Drivers and workers
 
-- **The driver** is the session you talk to, started with `fern start`. It plans, splits the work and reads what comes back.
+- **The driver** is the session you talk to, started with `fern start` (or `fern agy`). It plans, splits the work and reads what comes back.
 - **A worker** is a separate Codex, Claude Code or Antigravity run the driver starts through the garden's MCP tools. It does one task and reports back.
 - Keep the driver for judgment and the workers for well-scoped tasks. A worker sees only the prompt it was given, so give it everything it needs.
 
 ## The tools
 
-The garden serves these over MCP (as `garden` in the harnesses Fern launches):
+The garden serves these over MCP (as `garden` in the harnesses Fern launches). Claude Code gets it over HTTP and Codex through Fern's stdio shim, each with the run on its command line. agy reads MCP servers only from its user-level `mcp_config.json`, so `fern start` runs `agy mcp add garden -- fern mcp` before each launch. That one entry serves every session: the shim takes its run from `FERN_RUN`, which agy passes to the servers it starts, and Fern launches agy with `--no-server` so a shared server cannot start them in another environment. A plain `agy` session sees the entry too, and the server fails to start there since no run is set. Remove it with `agy mcp remove garden`.
 
 | Tool | What it does |
 | --- | --- |
@@ -29,7 +29,7 @@ Give the driver a task. It can call `worker_start` directly.
 { "task": "review", "size": "small", "prompt": "Review the parser change for off-by-one errors." }
 ```
 
-Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `model` when the user names one. Use the exact id from [the catalog](../cli/models.json), such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. The same sign-in, quota and quality checks apply to an override. A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`. An interactive Claude Code driver with the Fern mod is told each time a turn finishes, so it needs no polling ([worker results](garden.md#worker-results)).
+Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `model` when the user names one. Use the exact id from [the catalog](../cli/models.json), such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. The same sign-in, quota and quality checks apply to an override. A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`. An interactive Claude Code driver with the Fern mod is told each time a turn finishes, so it needs no polling ([worker results](garden.md#worker-results)). Codex and Antigravity drivers have no way to receive that message, so they ask `worker_status`.
 
 ## Access
 

@@ -6,7 +6,7 @@ import { logout } from './account'
 import { loadRoles, rolesPath, saveRoles } from './config'
 import { runDaemon, stopDaemon } from './daemon'
 import type { Session } from './launch'
-import { login, start } from './launch'
+import { agy, login, start } from './launch'
 import { GARDEN_URL } from './paths'
 import { addProfile, listProfiles, removeProfile } from './profiles'
 import { garden } from './tui'
@@ -16,15 +16,16 @@ const USAGE = `fern ${pkg.version}
   fern garden [--attach <run>] [--replay <file>]   the garden, here
   fern daemon [stop]                               run the garden daemon here or stop it
   fern start [profile] [--no-garden] [--new|--continue|--resume] [-- harness args]
+  fern agy [--no-garden] [--new|--continue|--resume] [-- agy args]
   fern profiles                                     who each profile is logged in as
-  fern profiles add <name> --harness claude|codex [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
+  fern profiles add <name> --harness claude|codex|agy [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
   fern profiles remove <name>
   fern login <profile>
   fern logout                                       sign out of Fern on this machine
   fern roles [list|edit|add <name> --purpose <p> [--preamble <text>]]
   fern log export --run <run>
   fern workers --run <run>                         stream worker results for the Claude Code mod
-  fern mcp --run <run> [--agent <id>]               the garden's MCP tools over stdio, for Codex`
+  fern mcp [--run <run>] [--agent <id>]            the garden's MCP tools over stdio, for Codex and agy`
 
 type Parsed = { positional: string[]; flags: Record<string, string | true>; rest: string[] }
 
@@ -101,11 +102,13 @@ async function workers(p: Parsed) {
   throw new Error('fern: the garden closed the worker stream.')
 }
 
-// Codex starts MCP servers over stdio: each line in is posted to the garden, each answer written back.
+// Codex and agy start MCP servers over stdio: each line in is posted to the garden, each answer written back. Codex
+// names the run in its arguments. agy has one entry for every session, so the run comes from the environment Fern
+// launched it with.
 function mcpShim(p: Parsed) {
-  const run = flag(p, 'run')
-  if (run === undefined) throw new Error('fern: fern mcp --run <run>')
-  const agent = flag(p, 'agent')
+  const run = flag(p, 'run') ?? process.env.FERN_RUN
+  if (run === undefined) throw new Error('fern: fern mcp needs --run <run> or FERN_RUN. Launch the harness with fern start.')
+  const agent = flag(p, 'agent') ?? process.env.FERN_AGENT
   const headers = { 'content-type': 'application/json', 'x-fern-run': run, ...(agent === undefined ? {} : { 'x-fern-agent': agent }) }
   const lines = createInterface({ input: process.stdin })
   lines.on('line', async line => {
@@ -128,9 +131,14 @@ async function main() {
     if (p.positional.length === 2 && p.positional[1] === 'stop') return stopDaemon()
     throw new Error('fern: fern daemon [stop]')
   }
-  if (command === 'start') {
+  if (command === 'start' || command === 'agy') {
     const session: Session | undefined = p.flags.continue ? 'continue' : p.flags.resume ? 'resume' : p.flags.new ? 'new' : undefined
-    return start({ profile: p.positional[1], session, noGarden: p.flags['no-garden'] === true, args: p.rest })
+    const opts = { session, noGarden: p.flags['no-garden'] === true, args: p.rest }
+    if (command === 'agy') {
+      if (p.positional.length > 1) throw new Error('fern: fern agy takes no profile. Use fern start <profile> for another one.')
+      return agy(opts)
+    }
+    return start({ profile: p.positional[1], ...opts })
   }
   if (command === 'profiles') {
     const [, action, name] = p.positional

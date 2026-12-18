@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import seed from './roles.default.json'
 import { configDir } from './paths'
 
-export const HARNESSES = ['claude', 'codex'] as const
+export const HARNESSES = ['claude', 'codex', 'agy'] as const
 export type Harness = (typeof HARNESSES)[number]
 // Claude Code's own permission modes, `default` passing none, and the flag that skips every check.
 export const PERMISSIONS = ['default', 'acceptEdits', 'auto', 'manual', 'dontAsk', 'plan', 'bypassPermissions', 'dangerously-skip-permissions'] as const
@@ -43,6 +43,7 @@ export function checkProfiles(value: unknown, path = 'profiles.json'): Profile[]
     seen.add(p.name)
     if (!HARNESSES.includes(p.harness as Harness)) fail(path, `${at}.harness must be one of ${HARNESSES.join(', ')}`)
     if (p.config_dir !== null && typeof p.config_dir !== 'string') fail(path, `${at}.config_dir must be a path or null`)
+    if (p.harness === 'agy' && typeof p.config_dir === 'string') fail(path, `${at}.config_dir must be null: agy has no setting for its config dir`)
     const permissions = p.permissions ?? 'default'
     if (!PERMISSIONS.includes(permissions)) fail(path, `${at}.permissions must be one of ${PERMISSIONS.join(', ')}`)
     return { name: p.name, harness: p.harness as Harness, config_dir: p.config_dir ?? null, label: typeof p.label === 'string' ? p.label : p.name, permissions }

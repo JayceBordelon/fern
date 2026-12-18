@@ -9,11 +9,11 @@ const CREDENTIAL_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CO
 const CONTENT_OFF = { OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_ASSISTANT_RESPONSES: '0', OTEL_LOG_TOOL_DETAILS: '0', OTEL_LOG_TOOL_CONTENT: '0', OTEL_LOG_RAW_API_BODIES: '0' }
 
 // The harness's own executable on PATH, or null when it is not installed.
-export function which(harness: Harness | 'agy') {
+export function which(harness: Harness) {
   return Bun.which(harness)
 }
 
-export function need(harness: Harness | 'agy') {
+export function need(harness: Harness) {
   const path = which(harness)
   if (path === null) throw new Error(`fern: ${harness} is not installed (not found on PATH)`)
   return path
@@ -33,7 +33,7 @@ export function accountEnv(profile: Profile | null) {
   return env
 }
 
-export function harnessEnv(harness: Harness | 'agy', profile: Profile | null, run: string, agent?: string): NodeJS.ProcessEnv {
+export function harnessEnv(harness: Harness, profile: Profile | null, run: string, agent?: string): NodeJS.ProcessEnv {
   const env = accountEnv(profile)
   const resource = [`fern.run=${run}`, ...(profile === null ? [] : [`fern.profile=${profile.label}`])].join(',')
   Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: resource })
@@ -73,6 +73,12 @@ export function codexConfig(run: string, agent?: string): string[] {
     '-c', `mcp_servers.garden.args=${JSON.stringify(args)}`,
     '-c', 'mcp_servers.garden.default_tools_approval_mode="approve"',
   ]
+}
+
+// Antigravity reads MCP servers only from its user-level mcp_config.json, so `agy mcp add` registers the stdio shim
+// there once for every session. The shim takes its run and agent from FERN_RUN and FERN_AGENT, which agy passes on.
+export function agyMcp(): string[] {
+  return [need('agy'), 'mcp', 'add', 'garden', '--', ...self(), 'mcp']
 }
 
 export function claudePermissions(permissions: Profile['permissions']): string[] {

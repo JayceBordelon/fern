@@ -51,7 +51,7 @@ An interactive Claude Code driver launched with `fern start` and the Fern mod ca
 
 The mod runs `fern workers --run <id>` to keep one request open to `GET /workers`. The daemon matches its `X-Fern-Run` header to the one on `worker_start`. This stream carries live results only. It never counts as a garden viewer. The garden keeps replies out of the log and exports. Claude Code can retain the delivered message in its own conversation history.
 
-If the stream closes or Claude Code refuses a message, the mod reports it in the transcript. Use `worker_status` to look up a result, including from Codex or a driver without the mod. After updating Fern, restart an older daemon with `fern daemon stop` and `fern start` once its workers have finished.
+If the stream closes or Claude Code refuses a message, the mod reports it in the transcript. Use `worker_status` to look up a result, including from Codex, Antigravity or a driver without the mod. agy runs no mod and takes no message from outside its session while it waits, so an Antigravity driver checks `worker_status` the way Codex does. After updating Fern, restart an older daemon with `fern daemon stop` and `fern start` once its workers have finished.
 
 ## What each harness sends
 

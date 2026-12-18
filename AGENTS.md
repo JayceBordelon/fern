@@ -38,6 +38,11 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
   - Codex honors `OTEL_RESOURCE_ATTRIBUTES`, so `fern.run` reaches the garden from both.
   - Codex asks approval for MCP tools even under `approval_policy = never` and then refuses, so Fern sets `mcp_servers.garden.default_tools_approval_mode = "approve"` (values: `auto`, `prompt`, `writes`, `approve`).
   - `codex exec resume` takes neither `-s` nor `-C`: the sandbox goes in as `-c sandbox_mode=...` and the workspace is the process's own cwd.
+- agy as a driver, checked on agy 1.6.0:
+  - It reads MCP servers only from its user-level `~/.gemini/config/mcp_config.json`, which `agy mcp add` writes. `--settings` has no MCP key. The file follows `$HOME`, so a live test can add and list servers under a scratch `HOME` without touching the real one (sign-in does not follow it).
+  - stdio MCP servers inherit the session's environment, so the one `garden` entry reads its run from `FERN_RUN`. `--no-server` keeps them in the session's process.
+  - `--resume` is an alias for `--conversation <id>`. The conversation picker is `agy agentview`.
+  - It has no config dir setting, so agy profiles cannot be isolated.
 - Never read credential files, the Keychain or `.claude.json`. Check sign-in only through `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status` (exit codes).
 - `worker_start` takes `task` and `prompt`, plus optional `size` (small, medium or large). Set `model` only for an explicit user override. Roles supply prompts. Ignore legacy candidate lists.
 - Keep the decision in `cli/router.ts`. Use only availability from `Usage.available`, token cost and task fit from `cli/models.json`. Keep its version date and source URLs current. Enforce the same floor on overrides, keep Argon off and never retry a different route.

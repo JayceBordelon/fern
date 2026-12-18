@@ -26,6 +26,11 @@ export function codexIdentity(text: string): Identity {
   return { status: line.toLowerCase(), ...NONE }
 }
 
+// `agy login --status` says only through its exit code. Its output is never read.
+export function agyIdentity(code: number): Identity {
+  return { status: code === 0 ? 'logged in' : 'not logged in', ...NONE }
+}
+
 export function identity(profile: Profile): Identity {
   const exe = which(profile.harness)
   if (exe === null) return { status: `${profile.harness} not installed`, ...NONE }
@@ -36,6 +41,7 @@ export function identity(profile: Profile): Identity {
     if (text.trim() === '') return { status: `claude auth status failed: ${out.stderr.toString().trim().split('\n')[0] ?? ''}`, ...NONE }
     return claudeIdentity(text)
   }
+  if (profile.harness === 'agy') return agyIdentity(Bun.spawnSync([exe, 'login', '--status'], { env, stdout: 'ignore', stderr: 'ignore' }).exitCode)
   const out = Bun.spawnSync([exe, 'login', 'status'], { env, stdout: 'pipe', stderr: 'pipe' })
   return codexIdentity(`${out.stderr.toString()}\n${out.stdout.toString()}`)
 }
@@ -45,7 +51,7 @@ export function listProfiles() {
   if (profiles.length === 0) {
     const found = HARNESSES.filter(h => which(h) !== null)
     console.log('No profiles yet.')
-    console.log(found.length === 0 ? 'Neither claude nor codex is installed, so there is nothing to add yet.' : `Add one: fern profiles add <name> --harness ${found.join('|')}`)
+    console.log(found.length === 0 ? 'None of claude, codex or agy is installed, so there is nothing to add yet.' : `Add one: fern profiles add <name> --harness ${found.join('|')}`)
     return
   }
   const rows = profiles.map(p => {
@@ -62,7 +68,8 @@ export function addProfile(name: string, opts: { harness?: string; dir?: string;
   if (profiles.some(p => p.name === name)) throw new Error(`fern: a profile named ${name} already exists`)
   if (!HARNESSES.includes(opts.harness as Harness)) throw new Error(`fern: --harness must be one of ${HARNESSES.join(', ')}`)
   if (opts.permissions !== undefined && !PERMISSIONS.includes(opts.permissions as Permissions)) throw new Error(`fern: --permissions must be one of ${PERMISSIONS.join(', ')}`)
-  if (opts.permissions !== undefined && opts.harness !== 'claude') throw new Error('fern: --permissions is for Claude profiles. Codex profiles use the config in their own CODEX_HOME.')
+  if (opts.permissions !== undefined && opts.harness !== 'claude') throw new Error('fern: --permissions is for Claude profiles. Codex and agy profiles use their own config.')
+  if (opts.harness === 'agy' && (opts.isolated === true || opts.dir !== undefined)) throw new Error('fern: agy has no setting for its config dir, so an agy profile always uses its default login.')
   const dir = opts.isolated === true ? join(configDir(), 'profiles', name) : (opts.dir ?? null)
   if (dir !== null && !existsSync(dir)) mkdirSync(dir, { recursive: true })
   const profile: Profile = { name, harness: opts.harness as Harness, config_dir: dir, label: opts.label ?? name, permissions: (opts.permissions as Permissions | undefined) ?? 'default' }

@@ -19,7 +19,8 @@ A profile is an account for one harness.
   "profiles": [
     { "name": "work", "harness": "claude", "config_dir": null, "label": "work", "permissions": "default" },
     { "name": "side", "harness": "claude", "config_dir": "/path/to/a/folder", "label": "side", "permissions": "acceptEdits" },
-    { "name": "gpt", "harness": "codex", "config_dir": null, "label": "gpt", "permissions": "default" }
+    { "name": "gpt", "harness": "codex", "config_dir": null, "label": "gpt", "permissions": "default" },
+    { "name": "agy", "harness": "agy", "config_dir": null, "label": "agy", "permissions": "default" }
   ]
 }
 ```
@@ -28,12 +29,14 @@ A profile is an account for one harness.
 - `label`: shown on badges.
 - `permissions` (Claude only): `default` passes nothing, any Claude Code permission mode (`acceptEdits`, `auto`, `manual`, `dontAsk`, `plan`, `bypassPermissions`) is passed as `--permission-mode`, and `dangerously-skip-permissions` passes that flag. Fern never picks one for you. New profiles start at `default`.
 - Codex profiles use the config in their own `CODEX_HOME`.
+- agy profiles always use agy's own login and settings. agy has no setting for its config dir, so `config_dir` must be `null` and `--isolated` and `--dir` are refused. `agy login --status` reports only signed in or not, so `fern profiles` shows no email, org or plan for them.
 
 Commands:
 
 ```sh
 fern profiles                                   # who each one is logged in as
 fern profiles add side --harness claude --isolated
+fern agy                                        # starts the profile named agy, adding it first
 fern login side                                 # runs the CLI's own login
 fern profiles remove side
 ```

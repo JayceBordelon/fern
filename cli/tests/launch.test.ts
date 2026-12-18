@@ -1,6 +1,21 @@
-import { expect, test } from 'bun:test'
-import { claudeMcp, claudePermissions, codexConfig, harnessEnv } from '../harness'
-import { GHOSTTY_SCRIPT, gardenAction } from '../launch'
+import { expect, spyOn, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { saveProfiles } from '../config'
+import { agyMcp, claudeMcp, claudePermissions, codexConfig, harnessEnv, self } from '../harness'
+import { GHOSTTY_SCRIPT, agy, gardenAction, harnessCommand } from '../launch'
+
+const AGY = { name: 'agy', harness: 'agy', config_dir: null, label: 'agy', permissions: 'default' } as const
+
+function withAgy<T>(body: () => T): T {
+  const which = spyOn(Bun, 'which').mockImplementation(name => `/bin/${name}`)
+  try {
+    return body()
+  } finally {
+    which.mockRestore()
+  }
+}
 
 test('a profile passes exactly its own permission choice, and none by default', () => {
   expect(claudePermissions('default')).toEqual([])
@@ -30,6 +45,39 @@ test('Claude gets the garden over HTTP with its run in a header, Codex through t
   expect(codex).toContain('otel.log_user_prompt=false')
   expect(codex).toContain('http://127.0.0.1:4318/v1/logs')
   expect(codex).toContain('"mcp","--run","r1"')
+})
+
+test('agy runs on an embedded server so its MCP servers keep the session environment, and resumes through Agent View', () => {
+  withAgy(() => {
+    expect(harnessCommand(AGY, 'r1', 'new', [])).toEqual(['/bin/agy', '--no-server'])
+    expect(harnessCommand(AGY, 'r1', 'continue', ['--model', 'gemini-4-neon-high'])).toEqual(['/bin/agy', '--no-server', '--continue', '--model', 'gemini-4-neon-high'])
+    expect(harnessCommand(AGY, 'r1', 'resume', [])).toEqual(['/bin/agy', '--no-server', 'agentview'])
+  })
+})
+
+test('agy registers the stdio shim under the name garden, with no run in it', () => {
+  withAgy(() => expect(agyMcp()).toEqual(['/bin/agy', 'mcp', 'add', 'garden', '--', ...self(), 'mcp']))
+})
+
+test('fern agy refuses a profile named agy that runs another harness', async () => {
+  const was = process.env.FERN_HOME
+  process.env.FERN_HOME = mkdtempSync(join(tmpdir(), 'fern-agy-'))
+  try {
+    saveProfiles([{ ...AGY, harness: 'claude' }])
+    await expect(agy({ args: [] })).rejects.toThrow('the profile named agy runs claude')
+  } finally {
+    rmSync(process.env.FERN_HOME, { recursive: true, force: true })
+    if (was === undefined) delete process.env.FERN_HOME
+    else process.env.FERN_HOME = was
+  }
+})
+
+test('the shim fails loudly with neither --run nor FERN_RUN', () => {
+  const env = { ...process.env }
+  delete env.FERN_RUN
+  const out = Bun.spawnSync([process.execPath, join(import.meta.dir, '..', 'fern.ts'), 'mcp'], { env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+  expect(out.exitCode).toBe(1)
+  expect(out.stderr.toString()).toContain('fern mcp needs --run <run> or FERN_RUN')
 })
 
 test('tmux owns its panes even inside Ghostty', () => {
