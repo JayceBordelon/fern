@@ -12,7 +12,7 @@ function event(over: Partial<Event>): Msg {
   return { event: { run_id: 'r', agent_id: MAIN, session_id: 's', harness: 'codex', kind: 'usage', ts_ms: 0, recv_ms: 0, dkey: Math.random().toString(), tool: null, ok: null, dur_ms: null, tok_in: null, tok_out: null, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: null, native_ref: null, ...over } }
 }
 
-const driverAgent: Agent = { run_id: 'r', agent_id: MAIN, parent_id: null, role: null, family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: 0 }
+const driverAgent: Agent = { run_id: 'r', agent_id: MAIN, parent_id: null, role: null, title: null, family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: 0 }
 const driver: Msg = { agent: driverAgent }
 
 test('a replay of an exported run: the driver filled, was compacted, and its crew came and went', () => {
@@ -56,14 +56,21 @@ test('Claude Code prunes only on its compaction event or a clear, never on a dro
   expect(shown(state)).toMatchObject({ prunes: 1, fill_pm: 0 })
 })
 
-test('a milestone fills its friend\'s track, and a worker that failed wilts', () => {
+test('a milestone fills its friend\'s track, can refine the title, and a worker that failed wilts', () => {
   const state = empty()
   apply(state, driver)
-  apply(state, { agent: { ...driverAgent, agent_id: 'w1', parent_id: MAIN, role: 'implementer' } })
+  apply(state, { agent: { ...driverAgent, agent_id: 'w1', parent_id: MAIN, role: 'implementer', title: 'CLI picker and fern pref' } })
   apply(state, event({ agent_id: 'w1', kind: 'agent_start', ts_ms: 10 }))
   apply(state, { milestone: { run_id: 'r', agent_id: 'w1', done: 2, total: 4, label: 'Run the tests' } })
-  const { plans } = board(shown(state)!, new Map(), 20)
-  expect(plans.w1).toEqual({ names: ['', '', 'Run the tests', ''], reached: [true, true, false, false] })
+  const first = board(shown(state)!, new Map(), 20)
+  expect(first.plans.w1).toEqual({ names: ['', '', 'Run the tests', ''], reached: [true, true, false, false] })
+  expect(first.cards[0]!.badge).toMatchObject({ title: 'CLI picker and fern pref', role: 'implementer' })
+  expect(first.cards[0]!.description).toBe('CLI picker and fern pref')
+  apply(state, { milestone: { run_id: 'r', agent_id: 'w1', done: 3, total: 4, label: 'Polish copy', title: 'CLI picker defaults' } })
+  expect(shown(state)!.members.get('w1')!.title).toBe('CLI picker defaults')
+  expect(board(shown(state)!, new Map(), 25).cards[0]!.badge!.title).toBe('CLI picker defaults')
+  apply(state, { agent: { ...driverAgent, agent_id: 'w1', parent_id: MAIN, role: null, title: null } })
+  expect(shown(state)!.members.get('w1')!.title).toBe('CLI picker defaults')
   apply(state, event({ agent_id: 'w1', kind: 'agent_end', ok: 0, ts_ms: 30 }))
   expect(shown(state)!.members.get('w1')!.status).toBe('failed')
 })

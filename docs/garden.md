@@ -25,7 +25,7 @@ The daemon binds port 4318 first. Only one daemon can hold it, even across diffe
 
 ## Worker routing
 
-The driver gives `worker_start` a `task` and a `prompt`. Choose `small`, `medium` (the default) or `large` for `size`. An optional `role` changes the worker's prompt. The response names one harness, model and effort and gives a short reason. A user can pin a catalog id with `model`. [Worker examples](multi-model.md) cover overrides and follow-ups.
+The driver gives `worker_start` a `task`, a short plain-language `title` (at most about 40 characters) and a `prompt`. Choose `small`, `medium` (the default) or `large` for `size`. An optional `role` changes the worker's prompt. The response names one harness, model and effort and gives a short reason, and `worker_status` returns the worker's `title`. A user can pin a catalog id with `model`. [Worker examples](multi-model.md) cover overrides and follow-ups.
 
 | Task | Default role | Effort for small / medium / large |
 | --- | --- | --- |
@@ -59,9 +59,13 @@ If the stream closes or Claude Code refuses a message, the mod reports it in the
 | --- | --- | --- |
 | Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) |
 | Pruning | `compaction`, and `/clear` through the mod's hook | none sent, so a fill drop over 40% counts as one |
-| Subagents | the mod's `SubagentStart` and `SubagentStop` hooks | not shown yet |
+| Subagents | the mod's `PreToolUse` (`Agent`/`Task` description), `SubagentStart` and `SubagentStop` hooks | not shown yet |
 | Model and effort | `model`, `effort` | `model`, `reasoning_effort` |
 | Workers | started by the garden itself | started by the garden itself |
+
+Claude Code OTLP does not emit a subagent start event or tool descriptions (`OTEL_LOG_TOOL_DETAILS=0`). Instead, the mod's `PreToolUse` hook on `Agent` and `Task` reads only `tool_input.description` and `subagent_type` to pair each subagent's task title with `SubagentStart`. When no description is available, the garden falls back to `agent_type`.
+
+Claude Code and Codex workers receive a required milestone instruction asking them to plan 3 to 7 milestones up front, call `milestones` with `done: 0` and the first label before starting, and report each milestone the moment it is reached. Both the garden `milestones` tool and the mod's `mcp__fern__milestones` tool accept an optional `title` argument so an agent can refine its title as it learns. Antigravity workers skip the milestone instruction until wired to the garden MCP server.
 
 When a harness does not send something, the garden shows nothing for it and says so on its bottom line. It never guesses.
 
@@ -96,7 +100,7 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 
 `FERN_HOME` overrides it and must be on a local disk.
 
-- Tables: `runs`, `agents` and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
+- Tables: `runs`, `agents` (including each member's `title`) and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
 - Events older than 30 days are dropped. Runs keep their totals.
 - `fern garden --replay <file>` plays a saved JSON lines recording back without contacting the daemon.
 
@@ -104,7 +108,7 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 
 - Every listener binds `127.0.0.1`.
 - Any local client can read `/usage` and `/status`. They return only usage percentages, run ids, harnesses, models and statuses, with no account identity or prompt content. The daemon keeps usage figures out of the log.
-- The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
+- The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name. The `PreToolUse` hook on `Agent` and `Task` reads only `tool_input.description` and `subagent_type`, never `prompt`.
 - `fern` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
 - Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
@@ -141,5 +145,5 @@ If managed settings set OTLP variables for Claude Code, it ignores yours.
 ## The Claude Code mod
 
 - It draws the same garden in a pane beside the chat. Toggle it with `/agents-pane`. Beside a garden that `fern` launched, it waits until you ask for it.
-- Its hooks post subagents starting and stopping, `/clear` and its milestones tool to the garden. The daemon receives them even with no viewer open.
+- Its hooks post `Agent`/`Task` titles (`PreToolUse`), subagents starting and stopping, `/clear` and its milestones tool to the garden. The daemon receives them even with no viewer open.
 - It looks for a new release at most once a day with one request for the published `plugin.json`, and says so in a dim line under the prompt. `FERN_UPDATE_CHECK=0` turns that off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.

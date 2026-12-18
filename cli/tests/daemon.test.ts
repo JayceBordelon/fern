@@ -77,7 +77,7 @@ wait
     const startRes = await fetch(`${url}/mcp`, {
       method: 'POST',
       headers: { 'x-fern-run': 'r1', 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'worker_start', arguments: { task: 'quick', prompt: 'hold' } } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'worker_start', arguments: { task: 'quick', title: 'Hold process', prompt: 'hold' } } }),
     })
     expect(startRes.ok).toBe(true)
 

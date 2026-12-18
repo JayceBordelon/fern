@@ -31,6 +31,8 @@ export type Badge = {
   model?: string
   effort?: string
   role?: string
+  /** Short plain-language name for the work, leading the badge in place of role. */
+  title?: string
   /** A worker given full access, drawn plainly so nobody misses it. */
   full?: boolean
 }
@@ -42,6 +44,8 @@ export type Plan = {
   reached: boolean[]
   /** When a milestone was last newly reached, in ms since the epoch, so the tip can unroll the curl ahead. */
   grewAt?: number
+  /** Optional task title refined through the milestones tool. */
+  title?: string
 }
 
 /** A newer release this session heard of, and whether the band still shows it. `latest` is null when the first prompt came before any check. */

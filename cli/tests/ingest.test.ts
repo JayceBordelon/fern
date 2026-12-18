@@ -90,28 +90,51 @@ test('hooks: clear, a subagent starting and stopping, and the plugin milestones 
   const kinds = (msgs: Msg[]) => events(msgs).map(e => `${e.kind}:${e.agent_id}`)
   expect(kinds(ingest.hook({ session_id: 's1', hook_event_name: 'SessionStart', source: 'clear', transcript_path: '/tmp/x' }, 'r1', NOW))).toEqual([`clear:${MAIN}`])
   const start = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore' }, 'r1', NOW)
-  expect(agents(start).at(-1)).toMatchObject({ agent_id: 'a1', role: 'Explore', parent_id: MAIN })
+  expect(agents(start).at(-1)).toMatchObject({ agent_id: 'a1', role: 'Explore', title: null, parent_id: MAIN })
   expect(kinds(start)).toEqual(['agent_start:a1'])
-  ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'set', milestones: ['Read', 'Fix', 'Test'] } }, 'r1', NOW)
+  ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'set', title: 'Audit auth flow', milestones: ['Read', 'Fix', 'Test'] } }, 'r1', NOW)
   const done = ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'done', milestone: 1 } }, 'r1', NOW)
   expect(done).toContainEqual({ milestone: { run_id: 'r1', agent_id: 'a1', done: 1, total: 3, label: 'Fix' } })
+  const renamed = ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'done', milestone: 2, title: 'Fix token refresh' } }, 'r1', NOW)
+  expect(agents(renamed)).toEqual([expect.objectContaining({ agent_id: 'a1', title: 'Fix token refresh' })])
+  expect(renamed).toContainEqual({ milestone: { run_id: 'r1', agent_id: 'a1', done: 2, total: 3, label: 'Test', title: 'Fix token refresh' } })
   expect(kinds(ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStop', agent_id: 'a1', last_assistant_message: 'never kept' }, 'r1', NOW))).toEqual(['agent_end:a1'])
   expect(() => ingest.hook({ hook_event_name: 'SubagentStop' }, null, NOW)).toThrow()
 })
 
-test('a worker session is the worker, not the driver', () => {
+test('PreToolUse on Agent or Task pairs tool_input.description with SubagentStart without keeping prompts', () => {
+  const ingest = new Ingest()
+  expect(ingest.hook({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'Search auth middleware', subagent_type: 'Explore', prompt: 'secret prompt' } }, 'r1', NOW)).toEqual([])
+  expect(ingest.hook({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'Task', tool_input: { description: 'Review retry loop', prompt: 'never kept' } }, 'r1', NOW + 10)).toEqual([])
+  const first = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore' }, 'r1', NOW + 20)
+  expect(agents(first).at(-1)).toMatchObject({ agent_id: 'a1', role: 'Explore', title: 'Search auth middleware' })
+  expect(JSON.stringify(first)).not.toContain('secret prompt')
+  const second = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a2', agent_type: 'general-purpose' }, 'r1', NOW + 30)
+  expect(agents(second).at(-1)).toMatchObject({ agent_id: 'a2', role: 'general-purpose', title: 'Review retry loop' })
+  // A direct description on SubagentStart wins, and expired pending entries are ignored.
+  ingest.hook({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'Stale call', subagent_type: 'Explore' } }, 'r1', NOW)
+  const expired = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a3', agent_type: 'Explore' }, 'r1', NOW + 60_000)
+  expect(agents(expired).at(-1)).toMatchObject({ agent_id: 'a3', role: 'Explore', title: null })
+  const direct = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a4', agent_type: 'Explore', description: 'Direct title' }, 'r1', NOW + 60_010)
+  expect(agents(direct).at(-1)).toMatchObject({ agent_id: 'a4', role: 'Explore', title: 'Direct title' })
+})
+
+test('a worker session is the worker, not the driver, and keeps its title through telemetry', () => {
   const ingest = new Ingest({ 'gpt-6-luna': 272_000 })
-  ingest.workerStart({ run_id: 'r2', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: NOW }, 'codex', NOW)
+  ingest.workerStart({ run_id: 'r2', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', title: 'Review parser bounds', family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: NOW }, 'codex', NOW)
   ingest.workerSession('r2', 'w1', 'c9')
   const rec = decode(logsProto(CODEX, [{ 'event.name': 'codex.sse_event', 'event.kind': 'response.completed', 'conversation.id': 'c9', model: 'gpt-6-luna', input_token_count: 100 }]), 'x', '', 'logs', KEEP)[0]!
   const out = ingest.record(rec, NOW)
   expect(events(out)[0]!.agent_id).toBe('w1')
   expect(agents(out)).toEqual([])
+  const retitled = ingest.retitle('r2', 'w1', 'Fix parser bounds')
+  expect(agents(retitled)).toEqual([expect.objectContaining({ agent_id: 'w1', title: 'Fix parser bounds' })])
+  expect(ingest.retitle('r2', 'w1', 'Fix parser bounds')).toEqual([])
 })
 
 test('a worker heard from before its driver leaves the run for the driver\'s telemetry to name', () => {
   const ingest = new Ingest()
-  const first = ingest.workerStart({ run_id: 'r1', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: NOW }, 'codex', NOW)
+  const first = ingest.workerStart({ run_id: 'r1', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', title: 'Review diff', family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: NOW }, 'codex', NOW)
   expect(first[0]).toEqual({ run: { run_id: 'r1', harness: 'unknown', label: null, started_ms: NOW } })
   const rec = decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!
   expect(ingest.record(rec, NOW + 1)[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', label: null, started_ms: NOW } })

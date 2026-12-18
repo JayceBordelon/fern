@@ -60,6 +60,7 @@ const TOOL_DESCRIPTION = [
   'Report progress as milestones so the person can watch a progress bar fill.',
   `Call it with action "${SET}" and "milestones", the short names of M1 to Mn in order, before starting work.`,
   `Call it with action "${DONE}" and "milestone", a number from 1 or a name, each time one is reached.`,
+  'Pass optional "title" to set or refine the short task title shown in the garden.',
   `A "${SET}" call starts the plan over. From the main conversation, name the subagent with "agent" (its id or its description).`,
 ].join(' ')
 const TOOL_SCHEMA = {
@@ -68,6 +69,7 @@ const TOOL_SCHEMA = {
     action: { type: 'string', enum: [SET, DONE] },
     milestones: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_MILESTONES },
     milestone: { type: ['integer', 'string'], description: 'A milestone number from 1, or its name' },
+    title: { type: 'string', description: 'Optional short plain-language task title to set or refine' },
     agent: { type: 'string', description: 'The subagent to report for, from the main conversation only' },
   },
   required: ['action'],
@@ -140,7 +142,7 @@ let syncing: Promise<void> | undefined
 let isStale = false
 // Learned from what the terminal draws: whether a pane opened unasked docks as a sidebar.
 let docks: boolean | undefined
-// Launched by `fern start`, whose garden draws this session beside it: the pane then opens only when asked and
+// Launched by `fern`, whose garden draws this session beside it: the pane then opens only when asked and
 // closes when the person closes it.
 let isGardenBeside = false
 // Tool calls each agent made since its last milestones call.
@@ -477,7 +479,7 @@ function sync($: $) {
 }
 
 function nameOf(card: Card) {
-  const kind = card.type !== '' ? card.type : card.description !== '' ? card.description : card.id
+  const kind = card.description !== '' ? card.description : card.type !== '' ? card.type : card.id
   return [kind, card.model ?? ''].filter(one => one !== '').join(SEPARATOR)
 }
 
@@ -546,6 +548,7 @@ type MilestoneCall = {
   action?: unknown
   milestones?: unknown
   milestone?: unknown
+  title?: unknown
   agent?: unknown
 }
 
@@ -582,10 +585,13 @@ async function answerMilestones($: $, call: MilestoneCall, agentId: string | und
   if (id === undefined) {
     return { deny: 'Name the subagent with "agent" (its id or its description). Milestones belong to a subagent.' }
   }
+  const title = typeof call.title === 'string' ? oneLine(call.title) : ''
   if (call.action === SET) {
     const declared = names(call.milestones)
     if (declared.length === 0) return { deny: `Give "milestones", 1 to ${MAX_MILESTONES} short names in order.` }
-    const plan: Plan = { names: declared, reached: declared.map(() => false) }
+    const prior = (await read($, plans))[id]?.title
+    const kept = title !== '' ? title : prior
+    const plan: Plan = { names: declared, reached: declared.map(() => false), ...(kept === undefined ? {} : { title: kept }) }
     await update($, plans, before => ({ ...before, [id]: plan }))
     void sync($)
     return { result: `Milestones set: ${declared.map((name, i) => `${MILESTONE_MARK}${i + 1} ${name}`).join(', ')}. Mark each with action "${DONE}" as it is reached.` }
@@ -599,7 +605,12 @@ async function answerMilestones($: $, call: MilestoneCall, agentId: string | und
     }
     const reached = plan.reached.map((flag, i) => flag || i === index)
     if (plan.reached[index] !== true) nurture($)
-    const next = plan.reached[index] === true ? { ...plan, reached } : { ...plan, reached, grewAt: await $.clock.now() }
+    const next: Plan = {
+      ...plan,
+      reached,
+      ...(plan.reached[index] === true ? {} : { grewAt: await $.clock.now() }),
+      ...(title === '' ? {} : { title }),
+    }
     await update($, plans, before => ({ ...before, [id]: next }))
     return { result: `${MILESTONE_MARK}${index + 1} reached (${milestoneLine(next)}).` }
   }

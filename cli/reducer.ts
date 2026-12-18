@@ -44,13 +44,21 @@ export function apply(state: State, msg: Msg): State {
     const a = msg.agent
     const r = runOf(state, a.run_id, a.first_ms)
     const was = r.members.get(a.agent_id)
-    r.members.set(a.agent_id, was === undefined ? { ...a, status: a.agent_id === MAIN ? 'running' : 'idle', started_ms: null, ended_ms: null, milestone: null } : { ...was, ...a })
+    r.members.set(
+      a.agent_id,
+      was === undefined
+        ? { ...a, title: a.title ?? null, status: a.agent_id === MAIN ? 'running' : 'idle', started_ms: null, ended_ms: null, milestone: null }
+        : { ...was, ...a, role: a.role ?? was.role, title: a.title ?? was.title, model: a.model ?? was.model, effort: a.effort ?? was.effort },
+    )
     return state
   }
   if ('milestone' in msg) {
     const m = msg.milestone
     const member = state.runs.get(m.run_id)?.members.get(m.agent_id)
-    if (member !== undefined) member.milestone = m
+    if (member !== undefined) {
+      member.milestone = m
+      if (m.title !== undefined && m.title !== '') member.title = m.title
+    }
     return state
   }
   const e = msg.event

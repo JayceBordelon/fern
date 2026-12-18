@@ -433,8 +433,8 @@ test('the model a subagent inherits from the main loop is named in its toast', a
   await poke($, clock)
   world.list = world.list.map(one => ({ ...one, status: 'completed' as const }))
   await poke($, clock)
-  expect(world.toasts.some(toast => toast.startsWith(`${FROND_EMOJI} implementer · sonnet unfurled in`))).toBe(true)
-  expect(world.toasts.some(toast => toast.startsWith(`${FROND_EMOJI} teammate unfurled in`))).toBe(true)
+  expect(world.toasts.some(toast => toast.startsWith(`${FROND_EMOJI} Inherits · sonnet unfurled in`))).toBe(true)
+  expect(world.toasts.some(toast => toast.startsWith(`${FROND_EMOJI} Pane of its own unfurled in`))).toBe(true)
 })
 
 test('a stored friend color is kept when the module starts over, so a friend never changes color mid-run', async ($, on) => {
@@ -478,9 +478,9 @@ test('an agent that ends raises one quiet toast, and no status line is ever pinn
   world.list = world.list.map(one => ({ ...one, status: one.id === 'a1' ? ('completed' as const) : ('failed' as const) }))
   await poke($, clock)
   const [done, wilt] = world.toasts
-  const doneParts = done?.match(new RegExp(`^${FROND_EMOJI} implementer · opus unfurled in 01:04 · (.+)$`))
+  const doneParts = done?.match(new RegExp(`^${FROND_EMOJI} Work · opus unfurled in 01:04 · (.+)$`))
   expect(DONE_WORDS).toContain(doneParts?.[1])
-  const wiltParts = wilt?.match(/^✗ explorer · opus wilted after 01:04 · (.+)$/)
+  const wiltParts = wilt?.match(/^✗ Look · opus wilted after 01:04 · (.+)$/)
   expect(FAILED_WORDS).toContain(wiltParts?.[1])
   expect(world.toasts.length).toBe(2)
   await poke($, clock)
