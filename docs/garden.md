@@ -1,6 +1,8 @@
 # How the garden works
 
-`fern start` and `fern garden` share one daemon. Both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
+`fern start` and `fern garden` share one daemon. Before its first session on a machine, `fern start` signs you in to Fern with Google through this daemon's `/auth/callback`. [Your Fern account](account.md) covers sign-in, where the session lives and the two consent choices.
+
+`fern start` and `fern garden` both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
 
 The daemon reports the number of connected viewers in `/health`. When that count is zero, `fern start` keeps the chat active on the left and opens `fern garden` on the right in these terminals.
 
@@ -104,9 +106,10 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 - Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The daemon keeps these figures out of the log and exports.
 - The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
 - `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
+- Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
-- The hosted store in [`server/`](../server/README.md) takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. The CLI uploads nothing yet.
+- The hosted store in [`server/`](../server/README.md) takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern start` records the user's two choices after sign-in ([Your Fern account](account.md)). The CLI uploads nothing yet.
 
 Those native logs are the harnesses' own. To keep less of them:
 

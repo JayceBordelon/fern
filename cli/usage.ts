@@ -14,7 +14,7 @@ const WINDOWS = [
   { label: 'wk', minutes: 10080, window: 'weekly' },
 ]
 
-const STATUS = {
+export const STATUS = {
   claude: ['auth', 'status', '--json'],
   codex: ['login', 'status'],
   agy: ['login', '--status'],

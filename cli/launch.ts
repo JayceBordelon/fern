@@ -1,7 +1,8 @@
-// `fern start` and `fern login`: a harness on a profile's account, its telemetry and the garden's MCP server wired
-// in, and optionally the garden beside it in tmux or a Ghostty split.
+// `fern start` and `fern login`: Fern's own sign-in first, then a harness on a profile's account, its telemetry
+// and the garden's MCP server wired in, and optionally the garden beside it in tmux or a Ghostty split.
 import { existsSync, mkdirSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
+import { harnessLogins, signedIn } from './account'
 import type { Profile } from './config'
 import { loadProfiles } from './config'
 import { ensureDaemon } from './daemon'
@@ -83,6 +84,8 @@ function splitGarden(terminal: 'tmux' | 'ghostty') {
 }
 
 export async function start(opts: StartOpts) {
+  const { fresh } = await signedIn()
+  if (fresh) await harnessLogins()
   const profile = await pickProfile(opts.profile)
   const session = opts.session ?? (opts.profile === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
   const run = newRun()

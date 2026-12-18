@@ -1,9 +1,10 @@
-// The garden daemon holds 4318 as its lock and serves MCP, hooks and viewers on 4319.
+// The garden daemon holds 4318 as its lock and serves MCP, hooks, viewers and the sign-in callback on 4319.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../fern/.claude-plugin/plugin.json'
+import { Callbacks } from './callback'
 import { self, which } from './harness'
 import { Ingest, allowlist } from './ingest'
 import { handle } from './mcp'
@@ -100,6 +101,7 @@ export class Daemon {
   readonly store: Store
   readonly ingest: Ingest
   readonly workers: Workers
+  readonly callbacks = new Callbacks()
   private listeners = new Set<Listener>()
   private drivers = new Map<string, ReadableStreamDefaultController<string>>()
   private milestones = new Map<string, Milestone>()
@@ -217,6 +219,8 @@ export class Daemon {
       const ok = this.usage.noteClaude(await req.json().catch(() => null))
       return new Response(null, { status: ok ? 204 : 400 })
     }
+    if (url.pathname === '/auth/wait' && req.method === 'GET') return this.callbacks.wait(url.searchParams.get('state') ?? '')
+    if (url.pathname === '/auth/callback' && req.method === 'GET') return this.callbacks.arrive(url)
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
       // Send the reply before closing the viewer connections.

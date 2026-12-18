@@ -2,6 +2,7 @@
 // fern: the garden for any agent harness, its account profiles and its worker roles.
 import { createInterface } from 'node:readline'
 import pkg from '../fern/.claude-plugin/plugin.json'
+import { logout } from './account'
 import { loadRoles, rolesPath, saveRoles } from './config'
 import { runDaemon, stopDaemon } from './daemon'
 import type { Session } from './launch'
@@ -19,6 +20,7 @@ const USAGE = `fern ${pkg.version}
   fern profiles add <name> --harness claude|codex [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
   fern profiles remove <name>
   fern login <profile>
+  fern logout                                       sign out of Fern on this machine
   fern roles [list|edit|add <name> --purpose <p> [--preamble <text>]]
   fern log export --run <run>
   fern workers --run <run>                         stream worker results for the Claude Code mod
@@ -138,6 +140,7 @@ async function main() {
     throw new Error('fern: fern profiles [add|remove] <name>')
   }
   if (command === 'login') return login(p.positional[1])
+  if (command === 'logout') return logout()
   if (command === 'roles') return roles(p)
   if (command === 'log') return logExport(p)
   if (command === 'workers') return workers(p)

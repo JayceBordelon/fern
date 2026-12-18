@@ -33,6 +33,8 @@ fern profiles add work --harness claude
 fern start work
 ```
 
+The first `fern start` signs you in to Fern with Google in your browser, then asks two separate questions: whether to sync your memories and whether to share usage traces (counts, models, tools and outcomes, never prompts, code or files). Both are free and optional. `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
+
 In tmux, or in Ghostty on macOS, you get the chat on the left and the garden on the right. The chat keeps the keyboard. The gardener has mittens.
 
 Elsewhere, run `fern garden` in another pane. Fern skips the split if a garden is already open or you pass `--no-garden`. The shared daemon stays up until you run `fern daemon stop`.
@@ -64,6 +66,7 @@ fern start gpt
 - [docs/multi-model.md](docs/multi-model.md): drivers, workers, automatic routing, milestones.
 - [docs/config.md](docs/config.md): profiles, roles and where they live.
 - [docs/garden.md](docs/garden.md): how the garden works, what it keeps and what it never reads.
+- [docs/account.md](docs/account.md): signing in, where the session lives and your two data choices.
 - [DESIGN.md](DESIGN.md): every color, glyph and wiggle.
 - [CONTRIBUTING.md](CONTRIBUTING.md): come plant something.
 
