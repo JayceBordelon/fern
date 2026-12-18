@@ -119,6 +119,7 @@ export class Daemon {
         if (owner === null) this.drivers.get(run)?.enqueue(`${JSON.stringify(result)}\n`)
       },
     }, usage)
+    usage.onReadings = readings => this.take(this.ingest.quota(readings, Date.now()))
   }
 
   // Ingest, the log, then every viewer: the one path every message takes.

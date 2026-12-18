@@ -6,6 +6,7 @@ import type { Quotas, QuotaWindow } from '../fern/types'
 import type { Profile } from './config'
 import { accountEnv } from './harness'
 import type { Availability } from './router'
+import type { Reading } from './types'
 
 const CHECK_MS = 5 * 60_000
 const TIMEOUT_MS = 20_000
@@ -20,29 +21,44 @@ const STATUS = {
   agy: ['login', '--status'],
 }
 
-type Bucket = { id: string; window: string; remaining_fraction: number }
-type CodexWindow = { usedPercent: number; windowDurationMins?: number | null }
+type Bucket = { id: string; window: string; remaining_fraction: number; reset_time?: string }
+type CodexWindow = { usedPercent: number; windowDurationMins?: number | null; resetsAt?: number | null }
 type Limits = { limitId?: string | null; primary?: CodexWindow | null; secondary?: CodexWindow | null }
 type Message = { id?: number; method?: string; result?: { rateLimits: Limits }; params?: { rateLimits: Limits }; error?: { code: number } }
 type Server = Bun.Subprocess<'pipe', 'pipe', 'ignore'>
 
-function codexWindows(limits: Limits, before: QuotaWindow[] = []) {
+function codexReadings(limits: Limits): Reading[] {
   return WINDOWS.flatMap(({ label, minutes }) => {
     const one = [limits.primary, limits.secondary].find(w => w?.windowDurationMins === minutes)
-    if (!one) return before.filter(w => w.label === label)
+    if (!one) return []
     if (!Number.isFinite(one.usedPercent)) throw new Error('invalid Codex usage')
-    return [{ label, percent: Math.round(one.usedPercent) }]
+    return [{ harness: 'codex', pool: 'codex', label, percent: Math.round(one.usedPercent), reset_ms: one.resetsAt ? one.resetsAt * 1000 : null }]
   })
+}
+
+function codexWindows(readings: Reading[], before: QuotaWindow[] = []) {
+  return WINDOWS.flatMap(({ label }) => {
+    const one = readings.find(r => r.label === label)
+    return one ? [{ label, percent: one.percent }] : before.filter(w => w.label === label)
+  })
+}
+
+function percentUsed(b: Bucket) {
+  if (!Number.isFinite(b.remaining_fraction) || b.remaining_fraction < 0 || b.remaining_fraction > 1) throw new Error('invalid Antigravity usage')
+  return Math.round((1 - b.remaining_fraction) * 100)
 }
 
 function antigravityWindows(buckets: Bucket[]) {
   return WINDOWS.flatMap(({ label, window }) => {
-    const used = buckets.filter(b => b.window === window).map(b => {
-      if (!Number.isFinite(b.remaining_fraction) || b.remaining_fraction < 0 || b.remaining_fraction > 1) throw new Error('invalid Antigravity usage')
-      return Math.round((1 - b.remaining_fraction) * 100)
-    })
+    const used = buckets.filter(b => b.window === window).map(percentUsed)
     return used.length ? [{ label, percent: Math.max(...used) }] : []
   })
+}
+
+function antigravityReadings(buckets: Bucket[]): Reading[] {
+  return WINDOWS.flatMap(({ label, window }) => buckets.filter(b => b.window === window).map(b => ({
+    harness: 'agy' as const, pool: b.id.split('-')[0]!, label, percent: percentUsed(b), reset_ms: b.reset_time ? Date.parse(b.reset_time) : null,
+  })))
 }
 
 function command(name: string) {
@@ -52,6 +68,8 @@ function command(name: string) {
 
 export class Usage {
   readonly current: Quotas = {}
+  // Every reading as it arrives, for the log. The daemon sets it.
+  onReadings: (readings: Reading[]) => void = () => {}
   private claudeExpiry?: ReturnType<typeof setTimeout>
   private pools: Availability = {}
   private timer?: ReturnType<typeof setInterval>
@@ -67,9 +85,11 @@ export class Usage {
 
   noteClaude(windows: unknown) {
     if (!Array.isArray(windows) || windows.length > 2 || !windows.every(w =>
-      WINDOWS.some(one => one.label === w?.label) && Number.isInteger(w.percent) && w.percent >= 0 && w.percent <= 100
+      WINDOWS.some(one => one.label === w?.label) && Number.isInteger(w.percent) && w.percent >= 0 && w.percent <= 100 &&
+      (w.resetsAt == null || (typeof w.resetsAt === 'string' && !Number.isNaN(Date.parse(w.resetsAt))))
     )) return false
     this.current.claude = windows.map(({ label, percent }) => ({ label, percent }))
+    this.onReadings(windows.map(({ label, percent, resetsAt }) => ({ harness: 'claude-code', pool: 'claude', label, percent, reset_ms: resetsAt ? Date.parse(resetsAt) : null })))
     clearTimeout(this.claudeExpiry)
     this.claudeExpiry = setTimeout(() => { delete this.current.claude }, CHECK_MS)
     return true
@@ -151,12 +171,14 @@ export class Usage {
     if (code !== 0) throw new Error('agy usage failed')
     const { groups } = JSON.parse(text).command.data as { groups: { buckets: Bucket[] }[] }
     const buckets = groups.flatMap(group => group.buckets)
+    const readings = antigravityReadings(buckets)
     this.current.antigravity = antigravityWindows(buckets)
     this.pools = {}
     for (const key of ['gemini', '3p'] as const) {
       const group = buckets.filter(b => b.id?.startsWith(key + '-'))
       if (group.length) this.pools[key] = antigravityWindows(group)
     }
+    this.onReadings(readings)
   }
 
   private async codex() {
@@ -204,7 +226,11 @@ export class Usage {
         const msg = JSON.parse(line) as Message
         if (msg.method === 'account/rateLimits/updated') {
           const limits = msg.params!.rateLimits
-          if (!limits.limitId || limits.limitId === 'codex') this.current.codex = codexWindows(limits, this.current.codex)
+          if (!limits.limitId || limits.limitId === 'codex') {
+            const readings = codexReadings(limits)
+            this.current.codex = codexWindows(readings, this.current.codex)
+            this.onReadings(readings)
+          }
           continue
         }
         if (!this.deadline || msg.id !== this.request) continue
@@ -218,7 +244,9 @@ export class Usage {
           this.send(server, { method: 'initialized' })
           this.readLimits(server)
         } else {
-          this.current.codex = codexWindows(msg.result!.rateLimits)
+          const readings = codexReadings(msg.result!.rateLimits)
+          this.current.codex = codexWindows(readings)
+          this.onReadings(readings)
         }
         if (msg.id !== 1) {
           this.reading?.resolve()

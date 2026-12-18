@@ -9,7 +9,7 @@ import { board, note } from '../view'
 const fixture = () => readFileSync(join(import.meta.dir, 'fixtures', 'run.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Msg)
 
 function event(over: Partial<Event>): Msg {
-  return { event: { run_id: 'r', agent_id: MAIN, session_id: 's', harness: 'codex', kind: 'usage', ts_ms: 0, recv_ms: 0, dkey: Math.random().toString(), tool: null, ok: null, dur_ms: null, tok_in: null, tok_out: null, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: null, native_ref: null, ...over } }
+  return { event: { run_id: 'r', agent_id: MAIN, session_id: 's', harness: 'codex', kind: 'usage', ts_ms: 0, recv_ms: 0, dkey: Math.random().toString(), tool: null, ok: null, dur_ms: null, tok_in: null, tok_out: null, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: null, native_ref: null, quota_pool: null, quota_window: null, quota_pct: null, quota_reset_ms: null, ...over } }
 }
 
 const driverAgent: Agent = { run_id: 'r', agent_id: MAIN, parent_id: null, role: null, family: 'openai', model: 'gpt-6-luna', effort: 'low', profile: null, access: null, first_ms: 0 }
@@ -73,4 +73,11 @@ test('with no window reported the footer says so plainly', () => {
   apply(state, driver)
   expect(note(shown(state))).toContain('has not reported a context window for gpt-6-luna')
   expect(note(undefined)).toContain('fern start')
+})
+
+test('a plan usage reading draws no run', () => {
+  const state = empty()
+  apply(state, event({ run_id: '', agent_id: '', kind: 'measurement', seq: 4, quota_pool: 'codex', quota_window: 'wk', quota_pct: 13 }))
+  expect(state.runs.size).toBe(0)
+  expect(state.seq).toBe(4)
 })

@@ -55,6 +55,8 @@ export function apply(state: State, msg: Msg): State {
   }
   const e = msg.event
   if (e.seq !== undefined) state.seq = Math.max(state.seq, e.seq)
+  // Plan usage readings belong to an account, not a run.
+  if (e.kind === 'measurement') return state
   const r = runOf(state, e.run_id, e.ts_ms)
   r.last_ms = Math.max(r.last_ms, e.recv_ms)
   const member = r.members.get(e.agent_id)

@@ -1,10 +1,11 @@
 // Turns OTLP records, Claude Code hook posts and worker news into Fern's messages: runs, agents, events and
 // milestones. Each harness is described by a mapping file in ./mappings, so a new harness is data, not code.
 import { createHash } from 'node:crypto'
+import antigravity from './mappings/antigravity.json'
 import claudeCode from './mappings/claude-code.json'
 import codex from './mappings/codex.json'
 import type { Attrs, Record_, Value } from './otlp'
-import type { Agent, Event, Family, Kind, Msg, Run } from './types'
+import type { Agent, Event, Family, Kind, Msg, Reading, Run, Source } from './types'
 
 type Spec = {
   kind: Kind
@@ -16,25 +17,26 @@ type Spec = {
   dur?: string
   tool?: string
   ok?: string
+  ok_is?: string
   ref?: string
   effort?: string
 }
 
 export type Mapping = {
-  harness: string
+  harness: Source
   family: Family
   service_prefix: string
   event: string
-  time: string
+  time?: string
   session: string
   agent?: string
   model: string
-  effort: string
+  effort?: string
   prune_on_drop?: boolean
   events: Record<string, Spec>
 }
 
-export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Mapping]
+export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Mapping, antigravity as Mapping]
 export const MAIN = 'main'
 const RESOURCE_KEYS = ['service.name', 'fern.run', 'fern.profile']
 const MILESTONES_TOOL = 'mcp__fern__milestones'
@@ -79,7 +81,7 @@ function hash(parts: unknown[]) {
 }
 
 function blank(e: Pick<Event, 'run_id' | 'agent_id' | 'session_id' | 'harness' | 'kind' | 'ts_ms' | 'recv_ms' | 'dkey'>): Event {
-  return { tool: null, ok: null, dur_ms: null, tok_in: null, tok_out: null, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: null, native_ref: null, ...e }
+  return { tool: null, ok: null, dur_ms: null, tok_in: null, tok_out: null, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: null, native_ref: null, quota_pool: null, quota_window: null, quota_pct: null, quota_reset_ms: null, ...e }
 }
 
 type Plan = { names: string[]; reached: boolean[] }
@@ -92,6 +94,7 @@ export class Ingest {
   private agents = new Map<string, Agent>()
   private lastWindow = new Map<string, number>()
   private plans = new Map<string, Plan>()
+  private readings = new Map<string, Reading>()
   // Worker turns can start and end within one millisecond, so their keys count instead of trusting the clock.
   private workerEvents = 0
 
@@ -101,7 +104,7 @@ export class Ingest {
 
   // A run is named by whoever is heard from first. Its driver's telemetry, once it comes, names its harness and
   // profile.
-  private run(out: Msg[], run_id: string, harness: string | null, profile: string | null, now: number) {
+  private run(out: Msg[], run_id: string, harness: Source | null, profile: string | null, now: number) {
     const was = this.runs.get(run_id)
     const run: Run = was === undefined ? { run_id, harness: harness ?? 'unknown', profile, label: null, started_ms: now } : { ...was, harness: harness ?? was.harness, profile: profile ?? was.profile }
     if (was !== undefined && was.harness === run.harness && was.profile === run.profile) return
@@ -138,9 +141,10 @@ export class Ingest {
     if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
     if (agent_id === MAIN) this.run(out, run_id, m.harness, str(rec.resource['fern.profile']), recv)
     const model = str(rec.attrs[m.model])
-    const effort = str(rec.attrs[spec.effort ?? m.effort])
+    const effort = str(rec.attrs[spec.effort ?? m.effort ?? ''])
     this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, family: m.family, model, effort, profile: null, access: null, first_ms: recv })
-    const time = Date.parse(String(rec.attrs[m.time] ?? ''))
+    const stamp = rec.attrs[m.time ?? ''] ?? null
+    const time = Date.parse(String(stamp ?? ''))
     const event = blank({
       run_id,
       agent_id,
@@ -149,7 +153,7 @@ export class Ingest {
       kind: spec.kind,
       ts_ms: Number.isNaN(time) ? recv : time,
       recv_ms: recv,
-      dkey: hash([m.harness, session, name, rec.attrs[m.time] ?? null, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort()]),
+      dkey: hash([m.harness, session, name, stamp, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort()]),
     })
     const tokens = spec.tokens ?? {}
     event.tok_in = num(rec.attrs[tokens.in ?? ''])
@@ -159,7 +163,8 @@ export class Ingest {
     event.tok_reason = num(rec.attrs[tokens.reason ?? ''])
     event.dur_ms = num(rec.attrs[spec.dur ?? ''])
     event.tool = str(rec.attrs[spec.tool ?? ''])
-    event.ok = flag(rec.attrs[spec.ok ?? ''])
+    const ok = rec.attrs[spec.ok ?? '']
+    event.ok = spec.ok_is === undefined ? flag(ok) : ok === undefined ? null : ok === spec.ok_is ? 1 : 0
     event.native_ref = session
     const reported = num(rec.attrs[spec.window ?? ''])
     if (reported !== null) this.lastWindow.set(session, reported)
@@ -217,7 +222,7 @@ export class Ingest {
   }
 
   // A worker Fern started: its agent row now, its native session once the harness names it, its end when it exits.
-  workerStart(agent: Agent, harness: string, now: number): Msg[] {
+  workerStart(agent: Agent, harness: Source, now: number): Msg[] {
     const out: Msg[] = []
     this.run(out, agent.run_id, null, null, now)
     this.agent(out, agent)
@@ -229,7 +234,21 @@ export class Ingest {
     this.sessions.set(session, { run: run_id, agent: agent_id })
   }
 
-  workerEnd(run_id: string, agent_id: string, harness: string, ok: boolean, now: number): Msg[] {
+  workerEnd(run_id: string, agent_id: string, harness: Source, ok: boolean, now: number): Msg[] {
     return [{ event: { ...blank({ run_id, agent_id, session_id: '', harness, kind: 'agent_end', ts_ms: now, recv_ms: now, dkey: hash(['worker-end', run_id, agent_id, now, this.workerEvents++]) }), ok: ok ? 1 : 0 } }]
+  }
+
+  // Plan usage belongs to an account, not a run. A reading is logged only when its percent or reset changes.
+  quota(readings: readonly Reading[], now: number): Msg[] {
+    const out: Msg[] = []
+    for (const r of readings) {
+      const key = `${r.harness}/${r.pool}/${r.label}`
+      const was = this.readings.get(key)
+      if (was?.percent === r.percent && was.reset_ms === r.reset_ms) continue
+      this.readings.set(key, r)
+      const event = blank({ run_id: '', agent_id: '', session_id: '', harness: r.harness, kind: 'measurement', ts_ms: now, recv_ms: now, dkey: hash(['quota', key, r.percent, r.reset_ms, now]) })
+      out.push({ event: { ...event, quota_pool: r.pool, quota_window: r.label, quota_pct: r.percent, quota_reset_ms: r.reset_ms } })
+    }
+    return out
   }
 }

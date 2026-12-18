@@ -108,6 +108,34 @@ test('Antigravity starts sandboxed and resumes the same conversation without rer
   expect(args()).toContain('--conversation\nchat\n-p\nContinue.')
 })
 
+test('an Antigravity turn that ends with no reply fails and names what headless mode denied', async () => {
+  // What agy 1.6.0 printed when the sandbox denied a shell command: success, exit 0 and an empty response.
+  fake('agy', { event: 'init', conversation_id: 'chat' }, { event: 'result', result: { conversation_id: 'chat', status: 'SUCCESS', response: '', duration_seconds: 5.7, num_turns: 1, denied_actions: [{ action: 'command', display_name: 'Bash' }] } })
+  const pick = await call('worker_start', { task: 'explore', prompt: 'List the files.' })
+  expect(pick.harness).toBe('agy')
+  expect(await finished(pick.worker)).toMatchObject({ status: 'failed', reply: null, error: 'agy denied Bash in headless mode and returned no reply' })
+  fake('agy', { event: 'result', result: { conversation_id: 'chat', status: 'SUCCESS', response: 'part', finished_reason: 'print_timeout' } })
+  await call('worker_send', { worker: pick.worker, message: 'Continue.' })
+  expect(await finished(pick.worker)).toMatchObject({ status: 'failed', reply: 'part', error: 'agy turn ended early (print_timeout)' })
+})
+
+test('an Antigravity worker sends its telemetry to the garden', async () => {
+  writeFileSync(join(home, 'agy'), `#!/bin/sh
+env | grep ANTIGRAVITY_OTEL | sort > "$FERN_HOME/env"
+printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
+`, { mode: 0o755 })
+  const pick = await call('worker_start', { task: 'explore', prompt: 'Look.' })
+  expect(pick.harness).toBe('agy')
+  expect(await finished(pick.worker)).toMatchObject({ status: 'idle', reply: 'ok' })
+  expect(readFileSync(join(home, 'env'), 'utf8').trim().split('\n')).toEqual([
+    'ANTIGRAVITY_OTEL_ENABLED=true',
+    'ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318',
+    'ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
+    'ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp',
+    'ANTIGRAVITY_OTEL_TRACES_EXPORTER=none',
+  ])
+})
+
 test('the daemon returns an MCP error without spawning when every CLI is missing', async () => {
   const daemon = new Daemon({}, ':memory:', new Usage(() => null))
   try {

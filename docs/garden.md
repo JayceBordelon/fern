@@ -11,7 +11,7 @@ Elsewhere, Fern prints `Open the garden beside this: fern garden`. Fern skips bo
 
 `fern garden` follows the daemon's stream. Closing a viewer or ending a session leaves the daemon running. Use `fern daemon stop` to stop it and its workers. To run it in the foreground without a viewer, use `fern daemon`.
 
-1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.
+1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness (Claude Code, Codex and Antigravity) is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools, the workers and the plan usage checks add the rest on `127.0.0.1:4319`.
 2. **Reduce.** Every message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.
 3. **Render.** Fern's own drawing core (the same one the Claude Code mod draws its pane with) turns a run into the garden, redrawn on each change and each resize.
 
@@ -53,13 +53,17 @@ If the stream closes or Claude Code refuses a message, the mod reports it in the
 
 ## What each harness sends
 
-| Signal | Claude Code | Codex |
-| --- | --- | --- |
-| Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) |
-| Pruning | `compaction`, and `/clear` through the mod's hook | none sent, so a fill drop over 40% counts as one |
-| Subagents | the mod's `SubagentStart` and `SubagentStop` hooks | not shown yet |
-| Model and effort | `model`, `effort` | `model`, `reasoning_effort` |
-| Workers | started by the garden itself | started by the garden itself |
+| Signal | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) | none, it sends no context window |
+| Tokens | `api_request` | `sse_event` | `antigravity.gen_ai.usage`, thinking tokens as reasoning |
+| Tools | `tool_result` | `tool_result` | `antigravity.tool.execution`, failed unless its step status is `DONE` |
+| Pruning | `compaction`, and `/clear` through the mod's hook | none sent, so a fill drop over 40% counts as one | none sent |
+| Subagents | the mod's `SubagentStart` and `SubagentStop` hooks | not shown yet | not shown yet |
+| Model and effort | `model`, `effort` | `model`, `reasoning_effort` | `gen_ai.response.model`, effort from the worker's route |
+| Workers | started by the garden itself | started by the garden itself | started by the garden itself |
+
+Fern turns on Antigravity's own OTLP export for its workers with `ANTIGRAVITY_OTEL_ENABLED`, logs only, and `OTEL_RESOURCE_ATTRIBUTES` carries `fern.run` as it does for the other two. Every event in the log names its harness as `claude-code`, `codex` or `agy`.
 
 When a harness does not send something, the garden shows nothing for it and says so on its bottom line. It never guesses.
 
@@ -82,6 +86,8 @@ The router reads the same in-memory usage service. Antigravity keeps separate po
 
 Usage failures go to standard error. When Fern starts the daemon in the background it saves standard error in `daemon.log` beside `fern.db`.
 
+Each reading also goes into the log as a `measurement` event with its harness, its pool (`claude`, `codex`, `gemini` or `3p`), its window, the percentage used and the reset time when the provider gives one. A reading is written only when its percentage or reset changes, so a quiet five minute check adds no row. These events belong to no run, and the garden does not draw them.
+
 ## The log
 
 One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read through `GET /stream?after=<seq>`.
@@ -95,15 +101,16 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 `FERN_HOME` overrides it and must be on a local disk.
 
 - Tables: `runs`, `agents` and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
+- The schema version is `PRAGMA user_version`, now 2. Opening an older log adds the plan usage columns in place and keeps every row. A log from a newer Fern is refused.
 - Events older than 30 days are dropped. Runs keep their totals.
 - `fern log export --run <id>` writes a run as JSON lines, and `fern garden --replay <file>` plays one back without contacting the daemon.
 
 ## Privacy
 
 - Every listener binds `127.0.0.1`.
-- Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The daemon keeps these figures out of the log and exports.
+- Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The log keeps the same figures with their reset times, and exports leave them out since they belong to no run.
 - The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
-- `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
+- `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`. Antigravity has no such switch, and the decoder drops its tool arguments and messages like any attribute no mapping reads.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
 

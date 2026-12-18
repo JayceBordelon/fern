@@ -7,7 +7,7 @@ import type { Route, Size, Task } from './router'
 import type { Usage } from './usage'
 import { claudeMcp, codexConfig, harnessEnv, need } from './harness'
 import { MAIN } from './ingest'
-import type { Agent, Family } from './types'
+import type { Agent, Family, Source } from './types'
 
 export type WorkerStatus = 'working' | 'idle' | 'failed' | 'stopped'
 type Finish = { worker: string; status: Exclude<WorkerStatus, 'working'>; reply: string | null; error: string | null }
@@ -31,9 +31,9 @@ type Worker = {
 export type StartArgs = { task: Task; size?: Size; role?: string; model?: string; profile?: string; prompt?: string; full_access?: boolean; cwd?: string }
 
 export type Sink = {
-  started(agent: Agent, harness: string): void
+  started(agent: Agent, harness: Source): void
   session(run: string, agent: string, native: string): void
-  ended(run: string, owner: string | null, harness: string, result: Finish): void
+  ended(run: string, owner: string | null, harness: Source, result: Finish): void
 }
 
 const MILESTONE_NOTE = (id: string) =>
@@ -44,7 +44,7 @@ const ROLE: Record<Task, string> = {
   review: 'reviewer', long_horizon: 'long-horizon', quick: 'quick-lookup',
 }
 
-function source(harness: Route['harness']) {
+function source(harness: Route['harness']): Source {
   return harness === 'claude' ? 'claude-code' : harness
 }
 
@@ -174,7 +174,10 @@ export class Workers {
       type?: string; subtype?: string; thread_id?: string; session_id?: string; is_error?: boolean
       item?: { type?: string; text?: string }; error?: { message?: string }; message?: string
       event?: string; conversation_id?: string
-      result?: string | { conversation_id?: string; status?: string; response?: string; error?: string }
+      result?: string | {
+        conversation_id?: string; status?: string; response?: string; error?: string; finished_reason?: string
+        denied_actions?: { action?: string; display_name?: string }[]
+      }
     }
     try {
       m = JSON.parse(line)
@@ -186,9 +189,13 @@ export class Workers {
     if (harness === 'claude' && m.type === 'system' && m.subtype === 'init') native = m.session_id
     if (harness === 'agy' && m.event === 'init') native = m.conversation_id
     if (harness === 'agy' && m.event === 'result' && m.result && typeof m.result === 'object') {
-      native = m.result.conversation_id
-      if (m.result.status === 'SUCCESS') w.reply = m.result.response ?? null
-      else w.error = m.result.error ?? 'agy turn failed'
+      const r = m.result
+      native = r.conversation_id
+      w.reply = r.response || null
+      const denied = (r.denied_actions ?? []).map(one => one.display_name ?? one.action).join(', ')
+      if (r.status !== 'SUCCESS') w.error = r.error || 'agy turn failed'
+      else if (r.finished_reason) w.error = `agy turn ended early (${r.finished_reason})`
+      else if (w.reply === null) w.error = denied ? `agy denied ${denied} in headless mode and returned no reply` : 'agy returned no result'
     }
     if (native !== undefined && native !== w.native) {
       w.native = native

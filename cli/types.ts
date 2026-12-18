@@ -1,5 +1,7 @@
 export type Family = 'anthropic' | 'openai' | 'neutral'
-export type Kind = 'session' | 'usage' | 'compaction' | 'clear' | 'tool' | 'agent_start' | 'agent_end'
+export type Kind = 'session' | 'usage' | 'compaction' | 'clear' | 'tool' | 'agent_start' | 'agent_end' | 'measurement'
+// The harness every event comes from, spelled the same on every path.
+export type Source = 'claude-code' | 'codex' | 'agy'
 
 export type Run = { run_id: string; harness: string; profile: string | null; label: string | null; started_ms: number }
 
@@ -21,7 +23,7 @@ export type Event = {
   run_id: string
   agent_id: string
   session_id: string
-  harness: string
+  harness: Source
   kind: Kind
   ts_ms: number
   recv_ms: number
@@ -36,7 +38,14 @@ export type Event = {
   tok_reason: number | null
   fill_pm: number | null
   native_ref: string | null
+  quota_pool: string | null
+  quota_window: string | null
+  quota_pct: number | null
+  quota_reset_ms: number | null
 }
+
+// One plan window as a provider reported it: the share used, a whole percentage, and when it resets.
+export type Reading = { harness: Source; pool: string; label: string; percent: number; reset_ms: number | null }
 
 export type Milestone = { run_id: string; agent_id: string; done: number; total: number; label: string }
 

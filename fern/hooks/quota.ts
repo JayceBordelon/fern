@@ -17,8 +17,13 @@ const quotas = atom({ plugin: 'fern', key: 'quotas' } as const, {})
 
 let timer: Timer | undefined
 
+// What the garden logs: each window with when it resets, if the session says.
+export function claudeReport(limits: readonly SessionRateLimit[]) {
+  return WINDOWS.flatMap(label => limits.filter(one => CLAUDE_KINDS[one.kind] === label).map(one => ({ label, percent: Math.round(one.percentUsed), resetsAt: one.resetsAt ?? null })))
+}
+
 export function claudeWindows(limits: readonly SessionRateLimit[]): QuotaWindow[] {
-  return WINDOWS.flatMap(label => limits.filter(one => CLAUDE_KINDS[one.kind] === label).map(one => ({ label, percent: Math.round(one.percentUsed) })))
+  return claudeReport(limits).map(({ label, percent }) => ({ label, percent }))
 }
 
 export function noteClaude($: $, limits: readonly SessionRateLimit[]) {
@@ -27,7 +32,7 @@ export function noteClaude($: $, limits: readonly SessionRateLimit[]) {
   void $.env.get('FERN_SHARE_USAGE').then(enabled => {
     if (enabled !== '1' || !claude.length) return
     return $.http.fetch(USAGE_URL, {
-      method: 'POST', headers: { 'X-Fern-Claude': '1' }, body: JSON.stringify(claude),
+      method: 'POST', headers: { 'X-Fern-Claude': '1' }, body: JSON.stringify(claudeReport(limits)),
       redirect: 'manual', timeoutMs: 2000,
     })
   }).catch(() => undefined)

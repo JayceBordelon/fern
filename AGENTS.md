@@ -27,12 +27,14 @@ Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `f
 - Test the Ghostty script as text. Running it splits the focused terminal in the front window.
 - A daemon outlives its viewers and sessions. Check both ports before a live test since `FERN_HOME` does not isolate them. Stop the test daemon with `bun cli/fern.ts daemon stop` when done.
 - Test with a throwaway `FERN_HOME`, or the real config dir gets a `roles.json`. tmux keeps its server's environment, so pass `FERN_HOME` inside the command a tmux pane runs.
-- What the harnesses actually send, checked on claude 2.1.352 and codex 0.178.0:
+- What the harnesses actually send, checked on claude 2.1.352, codex 0.178.0 and agy 1.6.0:
   - Claude Code puts the bare event name in the `event.name` attribute (`api_request`) and `context_window_size` on every `api_request`. Main thread requests carry `query_source` `repl_main_thread` (interactive) or `sdk` (`-p`), subagent ones carry `agent_id`. Side requests (titles and the like) carry neither and are skipped.
   - Codex puts its event name in `event.name` too (`codex.sse_event`), sends many token counts as strings, and sends no context window: the garden reads `codex debug models` once at start.
   - Codex honors `OTEL_RESOURCE_ATTRIBUTES`, so `fern.run` reaches the garden from both.
   - Codex asks approval for MCP tools even under `approval_policy = never` and then refuses, so Fern sets `mcp_servers.garden.default_tools_approval_mode = "approve"` (values: `auto`, `prompt`, `writes`, `approve`).
   - `codex exec resume` takes neither `-s` nor `-C`: the sandbox goes in as `-c sandbox_mode=...` and the workspace is the process's own cwd.
+  - Antigravity exports OTLP only under `ANTIGRAVITY_OTEL_*` variables (`ENABLED`, `LOGS_EXPORTER`, `TRACES_EXPORTER`, `EXPORTER_OTLP_ENDPOINT`, `EXPORTER_OTLP_PROTOCOL`), with `service.name` `antigravity`, and honors `OTEL_RESOURCE_ATTRIBUTES`. Its spans repeat its log events, so Fern sends logs only. Events carry `event.name` (`antigravity.step.completed`, `antigravity.gen_ai.usage`, `antigravity.tool.execution`, `antigravity.execution.completed`, `antigravity.hook`), the session in `gen_ai.conversation.id` and no timestamp attribute. Token counts are strings.
+  - Headless `agy -p` in `--sandbox --mode accept-edits` denies any command that needs a prompt, then ends the turn with `status` `SUCCESS`, an empty `response`, `denied_actions` and exit code 0. `cli/workers.ts` reports that as a failure.
 - Never read credential files, the Keychain or `.claude.json`. Check sign-in only through `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status` (exit codes).
 - `worker_start` takes `task` and `prompt`, plus optional `size` (small, medium or large). Set `model` only for an explicit user override. Roles supply prompts. Ignore legacy candidate lists.
 - Keep the decision in `cli/router.ts`. Use only availability from `Usage.available`, token cost and task fit from `cli/models.json`. Keep its version date and source URLs current. Enforce the same floor on overrides, keep Argon off and never retry a different route.
@@ -41,7 +43,8 @@ Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `f
   - Claude: the session's own `rateLimits` (`$.session.usage()` at start, then `session.measure`), `five_hour` and `seven_day`. Empty off a subscription, so no row then. For the default account Fern sets `FERN_SHARE_USAGE=1` and the mod posts only those windows to `/usage`. They expire after five minutes.
   - The daemon (`cli/usage.ts`) checks Codex and Antigravity logins at startup and every five minutes. Use only the exit codes. Status output can name the account.
   - When `codex login status` exits 0, the daemon keeps one `codex app-server` open over stdio. It reads `account/rateLimits/read` after initialization and on each login check, since other sessions run their own turns. Merge sparse `account/rateLimits/updated` windows by `windowDurationMins` (300 and 10080).
-  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry `window` (`5h`, `weekly`) and `remaining_fraction`, the share left. Each window shows its most used group. Routing keeps `gemini` and `3p` separate.
+  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry `id` (`gemini-5h`, `3p-weekly`), `window` (`5h`, `weekly`), `remaining_fraction`, the share left, and `reset_time`. Each window shows its most used group. Routing keeps `gemini` and `3p` separate.
+  - Codex windows carry `resetsAt` in Unix seconds, Claude's `resetsAt` is an ISO string. Every reading is logged as a `measurement` event with no run, only when it changes (`Ingest.quota`).
   - The interactive mod reads `GET /usage` at session start and every minute without blocking. When the garden is down, only Claude can have a row.
 
 ## Design

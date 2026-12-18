@@ -1,22 +1,26 @@
 // The one Fern log: a SQLite file the garden daemon alone writes and reads. Metadata only: ids, names, models,
-// token counts, durations and outcomes. Events older than 30 days are dropped, runs keep their totals.
+// token counts, durations, outcomes and plan usage. Events older than 30 days are dropped, runs keep their totals.
 import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Agent, Event, Msg, Run } from './types'
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const VERSION = 2
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, profile TEXT, label TEXT, started_ms INTEGER, ended_ms INTEGER, tok_in INTEGER DEFAULT 0, tok_out INTEGER DEFAULT 0, n_events INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, profile TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
-CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, dur_ms INTEGER, tok_in INTEGER, tok_out INTEGER, tok_cache_r INTEGER, tok_cache_w INTEGER, tok_reason INTEGER, fill_pm INTEGER, native_ref TEXT);
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, dur_ms INTEGER, tok_in INTEGER, tok_out INTEGER, tok_cache_r INTEGER, tok_cache_w INTEGER, tok_reason INTEGER, fill_pm INTEGER, native_ref TEXT, quota_pool TEXT, quota_window TEXT, quota_pct INTEGER, quota_reset_ms INTEGER);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE INDEX IF NOT EXISTS events_agent ON events (agent_id, seq);
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
 `
 
-const EVENT_COLUMNS = ['run_id', 'agent_id', 'session_id', 'harness', 'kind', 'ts_ms', 'recv_ms', 'dkey', 'tool', 'ok', 'dur_ms', 'tok_in', 'tok_out', 'tok_cache_r', 'tok_cache_w', 'tok_reason', 'fill_pm', 'native_ref'] as const
+const EVENT_COLUMNS = ['run_id', 'agent_id', 'session_id', 'harness', 'kind', 'ts_ms', 'recv_ms', 'dkey', 'tool', 'ok', 'dur_ms', 'tok_in', 'tok_out', 'tok_cache_r', 'tok_cache_w', 'tok_reason', 'fill_pm', 'native_ref', 'quota_pool', 'quota_window', 'quota_pct', 'quota_reset_ms'] as const
+
+// Version 2 adds plan usage readings. Columns are only ever added, so an older log keeps every row.
+const ADDED = [['quota_pool', 'TEXT'], ['quota_window', 'TEXT'], ['quota_pct', 'INTEGER'], ['quota_reset_ms', 'INTEGER']] as const
 
 export class Store {
   private db: Database
@@ -28,7 +32,18 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
     this.db.exec(SCHEMA)
-    this.db.exec('PRAGMA user_version = 1')
+    this.migrate()
+  }
+
+  private migrate() {
+    const { user_version } = this.db.query('PRAGMA user_version').get() as { user_version: number }
+    if (user_version > VERSION) throw new Error(`fern: the log is version ${user_version}, newer than this Fern (${VERSION}). Update Fern.`)
+    if (user_version === VERSION) return
+    this.db.transaction(() => {
+      const have = new Set((this.db.query('PRAGMA table_info(events)').all() as { name: string }[]).map(one => one.name))
+      for (const [name, type] of ADDED) if (!have.has(name)) this.db.exec(`ALTER TABLE events ADD COLUMN ${name} ${type}`)
+      this.db.exec(`PRAGMA user_version = ${VERSION}`)
+    })()
   }
 
   // One transaction for one batch. Returns the messages that are new, events numbered with their seq.

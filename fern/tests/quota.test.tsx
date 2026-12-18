@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { On, SessionRateLimit } from 'claude-code'
-import { POLL_MS, USAGE_URL, claudeWindows } from '../hooks/quota'
+import { POLL_MS, USAGE_URL, claudeReport, claudeWindows } from '../hooks/quota'
 import { QUOTA_BAR_CELLS, contextBar, quotaRows } from '../hooks/surfaces'
 import { CROZIER, DIM, FROND, MOSS, SECONDARY, cellsOf } from '../hooks/tokens'
 
@@ -152,12 +152,16 @@ test('a headless session never asks the garden', async ($, on) => {
   expect(requests).toEqual([])
 })
 
-test('a default Claude worker shares only its plan windows with the router', async ($, on) => {
+test('a default Claude worker shares only its plan windows and their resets with the garden', async ($, on) => {
   const { clock, requests, env, reports } = setup(on, CLAUDE_LIMITS, {}, {})
   env.FERN_SHARE_USAGE = '1'
   await start($, clock, false)
   await $.session.measure({ context: { window: 200_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 100 }], changed: ['rateLimits'] })
   await clock.settle()
   expect(requests).toEqual([USAGE_URL, USAGE_URL])
-  expect(reports).toEqual([claudeWindows(CLAUDE_LIMITS), [{ label: '5h', percent: 100 }]])
+  expect(claudeReport(CLAUDE_LIMITS)).toEqual([
+    { label: '5h', percent: 23, resetsAt: null },
+    { label: 'wk', percent: 41, resetsAt: '2026-12-21T20:00:00Z' },
+  ])
+  expect(reports).toEqual([claudeReport(CLAUDE_LIMITS), [{ label: '5h', percent: 100, resetsAt: null }]])
 })

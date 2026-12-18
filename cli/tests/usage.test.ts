@@ -152,3 +152,34 @@ test('Claude reports only plan windows and a report cannot establish login', asy
     await daemon.stop()
   }
 })
+
+test('each harness logs its readings with their resets, and an unchanged check adds no row', async () => {
+  const daemon = new Daemon({}, ':memory:', usage)
+  const quotas = () => daemon.store.eventsAfter(0).filter(e => e.kind === 'measurement').map(e => [e.harness, e.quota_pool, e.quota_window, e.quota_pct, e.quota_reset_ms])
+  try {
+    await usage.refresh()
+    await until(() => quotas().length === 5)
+    expect(quotas().sort()).toEqual([
+      ['agy', '3p', '5h', 0, null],
+      ['agy', '3p', 'wk', 0, null],
+      ['agy', 'gemini', '5h', 1, Date.parse('2026-12-19T01:16:24Z')],
+      ['agy', 'gemini', 'wk', 1, Date.parse('2026-12-25T20:16:24Z')],
+      ['codex', 'codex', 'wk', 13, 1_798_143_791_000],
+    ])
+    await usage.refresh()
+    await usage.available(null)
+    expect(calls().filter(line => line === 'account/rateLimits/read')).toHaveLength(2)
+    expect(quotas()).toHaveLength(5)
+    const post = (body: unknown) => daemon.http(new Request(GARDEN_URL + '/usage', { method: 'POST', headers: { 'X-Fern-Claude': '1' }, body: JSON.stringify(body) }))
+    expect((await post([{ label: 'wk', percent: 41, resetsAt: 'soon' }])).status).toBe(400)
+    expect((await post([{ label: '5h', percent: 23, resetsAt: null }, { label: 'wk', percent: 41, resetsAt: '2026-12-21T20:00:00Z' }])).status).toBe(204)
+    expect((await post([{ label: '5h', percent: 23, resetsAt: null }, { label: 'wk', percent: 41, resetsAt: '2026-12-21T20:00:00Z' }])).status).toBe(204)
+    expect(quotas().filter(row => row[0] === 'claude-code')).toEqual([
+      ['claude-code', 'claude', '5h', 23, null],
+      ['claude-code', 'claude', 'wk', 41, Date.parse('2026-12-21T20:00:00Z')],
+    ])
+    expect(usage.current.claude).toEqual([{ label: '5h', percent: 23 }, { label: 'wk', percent: 41 }])
+  } finally {
+    await daemon.stop()
+  }
+})

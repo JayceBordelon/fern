@@ -1,0 +1,17 @@
+{
+  "harness": "agy",
+  "family": "neutral",
+  "service_prefix": "antigravity",
+  "event": "event.name",
+  "session": "gen_ai.conversation.id",
+  "model": "gen_ai.response.model",
+  "events": {
+    "antigravity.step.completed": { "kind": "session", "when": { "antigravity.step.type": ["CORTEX_STEP_TYPE_USER_INPUT"] }, "ref": "antigravity.execution_id" },
+    "antigravity.gen_ai.usage": {
+      "kind": "usage",
+      "tokens": { "in": "gen_ai.usage.input_tokens", "out": "gen_ai.usage.output_tokens", "cache_r": "gen_ai.usage.cache_read.input_tokens", "cache_w": "gen_ai.usage.cache_creation.input_tokens", "reason": "antigravity.usage.thinking_output_tokens" },
+      "ref": "gen_ai.response.id"
+    },
+    "antigravity.tool.execution": { "kind": "tool", "tool": "gen_ai.tool.name", "ok": "antigravity.step.status", "ok_is": "CORTEX_STEP_STATUS_DONE", "dur": "antigravity.duration_ms", "ref": "gen_ai.tool.call.id" }
+  }
+}
