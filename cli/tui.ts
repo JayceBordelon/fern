@@ -15,7 +15,7 @@ import { DIM, display, fit, paint } from '../fern/hooks/tokens'
 
 const TRUECOLOR_PROGRAMS = ['ghostty', 'iterm.app', 'wezterm', 'vscode', 'kitty', 'alacritty', 'warpterminal']
 
-function readDisplay(env: NodeJS.ProcessEnv) {
+export function readDisplay(env: NodeJS.ProcessEnv) {
   const lower = (v: string | undefined) => v?.toLowerCase() ?? ''
   const forced = lower(env.FERN_TRUECOLOR)
   display.isTrueColor =

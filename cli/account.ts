@@ -9,6 +9,7 @@ import type { Arrival } from './callback'
 import { ensureDaemon } from './daemon'
 import { loginEnv } from './harness'
 import { GARDEN_URL, configDir } from './paths'
+import { accent, bold, dim, off, ok, spin, warn } from './style'
 import { STATUS } from './usage'
 
 // The publishable key is public by design. Row level security and the API's own checks guard the data.
@@ -122,7 +123,7 @@ export type Ask = (question: string) => Promise<boolean>
 export const askYesNo: Ask = async question => {
   if (!process.stdin.isTTY) throw new Error('fern: Fern needs an answer from an interactive terminal. Run fern login in one.')
   const rl = createInterface({ input: process.stdin, output: process.stdout })
-  const answer = (await rl.question(`${question} [y/N] `)).trim().toLowerCase()
+  const answer = (await rl.question(`  ${accent('›')} ${bold(question)} ${dim('(y/N)')} `)).trim().toLowerCase()
   rl.close()
   if (answer === 'y' || answer === 'yes') return true
   if (answer === '' || answer === 'n' || answer === 'no') return false
@@ -149,45 +150,67 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
   if (wait.status === 404) throw new Error('fern: the running garden daemon is older than this Fern and cannot take a sign-in. Run fern daemon stop once its workers finish, then fern start.')
   if (!wait.ok) throw new Error(`fern: the garden daemon refused the sign-in (${wait.status}): ${await wait.text()}`)
   const url = authorizeUrl(challenge, state, garden, sb)
-  console.log('\nSign in to Fern with your Google account.')
-  console.log('Your browser is opening. If it does not, open this link:\n')
-  console.log(`  ${url}\n`)
+  console.log(`\n  ${bold(accent('fern'))} ${dim('sign in')}\n`)
+  console.log('  Sign in with your Google account. Your browser is opening.')
+  console.log(`  If it does not, open this link:\n  ${dim(url)}\n`)
   open(url)
-  console.log('Waiting for the browser...')
-  const text = await wait.text().catch(() => {
-    throw new Error('fern: no sign-in arrived within 5 minutes. Run fern login to try again.')
-  })
-  if (text.trim() === '') throw new Error('fern: the garden daemon stopped during sign-in. Run fern login to try again.')
-  const arrival = JSON.parse(text.trim()) as Arrival
-  if ('error' in arrival) throw new Error(`fern: Google sign-in did not finish: ${arrival.error}`)
-  const session = await exchange(arrival.code, verifier, sb)
-  saveSession(session)
-  console.log(`Signed in as ${session.email}.`)
-  return session
+  return spin(
+    'Waiting for Google sign-in…',
+    async () => {
+      const text = await wait.text().catch(() => {
+        throw new Error('fern: no sign-in arrived within 5 minutes. Run fern login to try again.')
+      })
+      if (text.trim() === '') throw new Error('fern: the garden daemon stopped during sign-in. Run fern login to try again.')
+      const arrival = JSON.parse(text.trim()) as Arrival
+      if ('error' in arrival) throw new Error(`fern: Google sign-in did not finish: ${arrival.error}`)
+      const session = await exchange(arrival.code, verifier, sb)
+      saveSession(session)
+      return session
+    },
+    signedInLine,
+  )
 }
 
-export const NOTICE = `Fern can do two things with your account. Each is free, each stays off unless you say yes, and you can
-change either one later: run fern logout, then fern login, and Fern asks again.
+const signedInLine = (session: AuthSession) => `${ok()} Signed in as ${bold(session.email)}`
 
-  Memory sync. The lessons and preferences Fern learns about how you work are kept in your account, so
-  every machine you sign in on has them.
+export const CHOICES = [
+  {
+    purpose: 'memory',
+    name: 'Memory sync',
+    ask: 'Turn on memory sync?',
+    about: ['Keeps what Fern learns about how you work in your account,', 'so every machine you sign in on has it.'],
+  },
+  {
+    purpose: 'traces',
+    name: 'Trace sharing',
+    ask: 'Turn on trace sharing?',
+    about: [
+      'Shares usage counts for research on how coding agents work:',
+      'harness, model and effort, tools called, token counts, durations',
+      'and outcomes. Never your prompts, replies, code, files or paths.',
+    ],
+  },
+] as const
 
-  Trace sharing. Usage counts from your sessions are shared for research on how coding agents work: which
-  harness, model and effort ran, which tools were called, token counts, durations and outcomes. Never your
-  prompts, replies, code, files or paths.
+export function consentNotice() {
+  const options = CHOICES.map(({ name, about }) => [`  ${bold(name)}`, ...about.map(line => `    ${dim(line)}`)].join('\n'))
+  return `  Two choices, both free and off unless you say yes.\n  Say no to both and Fern works just the same.\n\n${options.join('\n')}\n`
+}
 
-You can say no to both and use Fern just the same.
-`
+export function consentSummary(consent: Record<Purpose, boolean>) {
+  const one = ({ purpose, name }: (typeof CHOICES)[number]) => `${consent[purpose] ? ok() : off()} ${name} ${consent[purpose] ? 'on' : 'off'}`
+  return `  ${CHOICES.map(one).join('   ')}\n  ${dim('Change either later: run fern logout, then fern login.')}\n`
+}
 
 async function chooseConsent(session: AuthSession, { sb = SUPABASE, ask = askYesNo }: GateOpts) {
-  console.log(`\n${NOTICE}`)
-  const memory = await ask('Turn on memory sync?')
-  const traces = await ask('Turn on trace sharing?')
+  console.log(`\n${consentNotice()}`)
+  const memory = await ask(CHOICES[0].ask)
+  const traces = await ask(CHOICES[1].ask)
   await recordConsent(session, 'memory', memory, sb)
   await recordConsent(session, 'traces', traces, sb)
   const next = { ...session, consent: { notice_version: NOTICE_VERSION, memory, traces } }
   saveSession(next)
-  console.log(`Memory sync ${memory ? 'on' : 'off'}, trace sharing ${traces ? 'on' : 'off'}.\n`)
+  console.log(`\n${consentSummary(next.consent)}`)
   return next
 }
 
@@ -214,8 +237,8 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
 
 export async function login() {
   const { session, fresh } = await signedIn()
-  if (fresh) await harnessLogins()
-  else console.log(`Signed in as ${session.email}.`)
+  if (!fresh) console.log(`\n  ${signedInLine(session)}`)
+  await harnessLogins()
 }
 
 export const INSTALL = {
@@ -224,27 +247,58 @@ export const INSTALL = {
   agy: 'brew install --cask antigravity-cli',
 } as const
 const LOGIN = { claude: ['auth', 'login'], codex: ['login'], agy: ['login'] } as const
+type Harness = keyof typeof INSTALL
+const NAME_WIDTH = Math.max(...Object.keys(INSTALL).map(name => name.length))
 
-// Each harness's own status command, by exit code, on the default account. Claude also says loggedIn in JSON.
-export function harnessSignedIn(name: keyof typeof INSTALL, exe: string) {
-  const out = Bun.spawnSync([exe, ...STATUS[name]], { env: loginEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
-  if (out.exitCode !== 0) return false
-  return name !== 'claude' || (JSON.parse(out.stdout.toString()) as { loggedIn?: boolean }).loggedIn === true
+export type Account = { who: string; plan?: string }
+
+// "max_20x" reads "Max 20x".
+export function planLabel(tier: string) {
+  const words = tier.replaceAll('_', ' ')
+  return words[0]!.toUpperCase() + words.slice(1)
+}
+
+// What each status command prints (Codex on stderr). Codex names only the kind of login, not the account.
+export function parseAccount(name: Harness, out: string): Account | null {
+  if (name === 'claude') {
+    const status = JSON.parse(out) as { loggedIn?: boolean; email?: string; planTier?: string; subscriptionType?: string }
+    if (status.loggedIn !== true) return null
+    const tier = status.planTier ?? status.subscriptionType
+    return { who: status.email ?? 'signed in', ...(tier ? { plan: planLabel(tier) } : {}) }
+  }
+  if (name === 'agy') return { who: /Signed in as (\S+)/.exec(out)?.[1] ?? 'signed in' }
+  const kind = /Logged in using (.+)/.exec(out)?.[1]
+  return { who: kind ? `via ${kind}` : 'signed in' }
+}
+
+export function harnessRow(name: Harness, state: Account | 'out' | 'missing') {
+  const label = name.padEnd(NAME_WIDTH)
+  if (state === 'missing') return `  ${dim('–')} ${dim(label)}  ${dim(`not installed · ${INSTALL[name]}`)}`
+  if (state === 'out') return `  ${warn()} ${bold(label)}  not signed in`
+  return `  ${ok()} ${bold(label)}  ${state.who}${state.plan ? dim(` · ${state.plan}`) : ''}`
+}
+
+// Each harness's own status command, on the default account.
+async function accountOf(name: Harness, exe: string) {
+  const proc = Bun.spawn([exe, ...STATUS[name]], { env: loginEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+  const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  return code === 0 ? parseAccount(name, out + err) : null
 }
 
 export async function harnessLogins(ask: Ask = askYesNo) {
-  for (const name of Object.keys(INSTALL) as Array<keyof typeof INSTALL>) {
-    const exe = Bun.which(name)
-    if (exe === null) {
-      console.log(`${name} is not installed. To use it, install it with: ${INSTALL[name]}`)
-      continue
-    }
-    if (harnessSignedIn(name, exe)) {
-      console.log(`${name} is signed in.`)
-      continue
-    }
-    if (!(await ask(`${name} is not signed in. Sign in now?`))) continue
+  const found = await Promise.all(
+    (Object.keys(INSTALL) as Harness[]).map(async name => {
+      const exe = Bun.which(name)
+      return { name, exe, state: exe === null ? ('missing' as const) : ((await accountOf(name, exe)) ?? ('out' as const)) }
+    }),
+  )
+  console.log(`\n  ${bold('Harnesses')}`)
+  for (const { name, exe, state } of found) {
+    console.log(harnessRow(name, state))
+    if (exe === null || state !== 'out' || !(await ask(`Sign in to ${name}?`))) continue
     const code = await Bun.spawn([exe, ...LOGIN[name]], { env: loginEnv(), stdio: ['inherit', 'inherit', 'inherit'] }).exited
     if (code !== 0) throw new Error(`fern: ${name} login exited with ${code}.`)
+    console.log(harnessRow(name, (await accountOf(name, exe)) ?? 'out'))
   }
+  console.log()
 }

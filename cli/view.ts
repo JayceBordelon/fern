@@ -66,7 +66,7 @@ export function note(run: RunState | undefined) {
 const HEX = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i
 const ANSI256 = /^ansi256\((\d+)\)$/
 
-function sgr(color: string | undefined) {
+export function sgr(color: string | undefined) {
   if (color === undefined) return '\x1b[39m'
   const hex = HEX.exec(color)
   if (hex !== null) return `\x1b[38;2;${parseInt(hex[1]!, 16)};${parseInt(hex[2]!, 16)};${parseInt(hex[3]!, 16)}m`

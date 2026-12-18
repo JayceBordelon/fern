@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AuthSession, Supabase } from '../account'
-import { NOTICE_VERSION, authorizeUrl, challengeFor, exchange, loadSession, pkcePair, recordConsent, refresh, saveSession, sessionPath, signedIn } from '../account'
+import { INSTALL, NOTICE_VERSION, authorizeUrl, challengeFor, consentNotice, consentSummary, exchange, harnessRow, loadSession, parseAccount, pkcePair, planLabel, recordConsent, refresh, saveSession, sessionPath, signedIn } from '../account'
 import { Callbacks } from '../callback'
 import { HOST } from '../paths'
 
@@ -194,4 +194,29 @@ test('a first launch without a network fails loudly', async () => {
   const { server, sb, garden } = stub()
   server.stop(true)
   await expect(signedIn({ sb, garden, open: () => {}, ask: async () => false })).rejects.toThrow('The first launch needs a network connection')
+})
+
+test('a plan tier reads as a plan name', () => {
+  expect(planLabel('max_20x')).toBe('Max 20x')
+  expect(planLabel('pro')).toBe('Pro')
+})
+
+test('each harness status reads as an account', () => {
+  const claude = JSON.stringify({ loggedIn: true, email: 'gardener@example.com', subscriptionType: 'max', planTier: 'max_20x' })
+  expect(parseAccount('claude', claude)).toEqual({ who: 'gardener@example.com', plan: 'Max 20x' })
+  expect(parseAccount('claude', JSON.stringify({ loggedIn: true, email: 'gardener@example.com', subscriptionType: 'pro' }))).toEqual({ who: 'gardener@example.com', plan: 'Pro' })
+  expect(parseAccount('claude', JSON.stringify({ loggedIn: false }))).toBeNull()
+  expect(parseAccount('codex', 'Logged in using ChatGPT\n')).toEqual({ who: 'via ChatGPT' })
+  expect(parseAccount('agy', 'Signed in as gardener@example.com (Google OAuth).\n')).toEqual({ who: 'gardener@example.com' })
+})
+
+test('the harness rows line up and say what to do', () => {
+  expect(harnessRow('claude', { who: 'gardener@example.com', plan: 'Max 20x' })).toBe('  ✓ claude  gardener@example.com · Max 20x')
+  expect(harnessRow('codex', 'out')).toBe('  ! codex   not signed in')
+  expect(harnessRow('agy', 'missing')).toBe(`  – agy     not installed · ${INSTALL.agy}`)
+})
+
+test('the consent screen keeps the privacy promise and the summary says what is on', () => {
+  expect(consentNotice()).toContain('Never your prompts, replies, code, files or paths.')
+  expect(consentSummary({ memory: true, traces: false })).toContain('✓ Memory sync on   ○ Trace sharing off')
 })

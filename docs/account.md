@@ -6,7 +6,7 @@ The first `fern start` on a machine signs you in to Fern with Google before any 
 
 1. Fern checks that it can reach its sign-in server. The first launch needs a network connection and stops with a clear message without one.
 2. It makes a fresh PKCE pair (S256) and a random state, and registers the state with the garden daemon at `GET /auth/wait`.
-3. Your browser opens Supabase's Google sign-in. Fern prints the link too.
+3. Your browser opens Supabase's Google sign-in. Fern prints the link too, dim on its own line so it can be copied, and shows a spinner (on a terminal) until you finish.
 4. Google and Supabase send the browser back to `http://127.0.0.1:4319/auth/callback` with a code and the state. The daemon hands the code only to the `fern start` waiting on that state and shows a short page saying you can return to the terminal. A callback with any other state is refused.
 5. `fern start` exchanges the code and its verifier at `/auth/v1/token?grant_type=pkce`. The verifier never leaves that process.
 
@@ -34,14 +34,14 @@ Fern never reads or writes Claude, Codex or Google credentials, the Keychain or 
 
 After you sign in, Fern explains two separate choices and asks about each. Both are free and both stay off unless you say yes. You can say no to both and use Fern just the same.
 
-- **Memory sync.** The lessons and preferences Fern learns about how you work are kept in your account, so every machine you sign in on has them.
-- **Trace sharing.** Usage counts from your sessions are shared for research on how coding agents work: which harness, model and effort ran, which tools were called, token counts, durations and outcomes. Never your prompts, replies, code, files or paths.
+- **Memory sync.** Keeps what Fern learns about how you work in your account, so every machine you sign in on has it.
+- **Trace sharing.** Shares usage counts for research on how coding agents work: harness, model and effort, tools called, token counts, durations and outcomes. Never your prompts, replies, code, files or paths.
 
 A yes is recorded with `PUT /v1/consents/{memory|traces}` under the notice version (now 1). A no is recorded with `DELETE` on the same route, which revokes an earlier yes. To change your mind, run `fern logout`, then `fern start`, and answer again. When the notice changes, Fern asks again under the new version. The hosted API and what it accepts are described in [server/README.md](../server/README.md). The CLI records your choices but uploads nothing yet.
 
 ## Harness logins
 
-Right after the first sign-in, Fern checks each harness on its default account with its own status command: `claude auth status --json`, `codex login status` and `agy login --status`. For one that is signed out, Fern offers to run its own login (`claude auth login`, `codex login`, `agy login`). Fern does not install harnesses. For one that is missing it prints how to install it:
+`fern login` and the first sign-in list each harness on its default account, checked in parallel with its own status command: `claude auth status --json`, `codex login status` and `agy login --status`. Each row shows the account it is signed in as: Claude's email and plan (`max_20x` reads `Max 20x`), Antigravity's email, and for Codex only the kind of login (`via ChatGPT`), since that is all `codex login status` says. For one that is signed out, Fern offers to run its own login (`claude auth login`, `codex login`, `agy login`). Fern does not install harnesses. For one that is missing it prints how to install it:
 
 | Harness | Install |
 | --- | --- |
