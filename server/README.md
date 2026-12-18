@@ -2,7 +2,7 @@
 
 The hosted store for Fern: a Supabase project with one Postgres schema, `fern`, and one Edge Function, `api`. People sign in with Google. Once they turn a purpose on, the API takes their traces (sessions and events) and syncs their memories (lessons and preferences).
 
-- `supabase/migrations` holds the schema: tables, row level security, the `fern_research` role and the ingest functions.
+- `supabase/migrations` holds the schema: tables, row level security and the ingest functions.
 - `supabase/functions/api` is the API. `validate.ts` lists every field it accepts.
 - `supabase/tests` holds the pgTAP tests and `supabase/functions/tests` the API tests.
 
@@ -73,14 +73,9 @@ In the Supabase dashboard, under Authentication:
 1. Sign In / Providers: check that Google is on after `config push`, and turn Email off so Google is the only way in.
 2. URL Configuration: add `http://127.0.0.1:4319/auth/callback`, where the garden daemon takes Fern's desktop sign-in. `config.toml` lists it too, so `config push` keeps it.
 
-## Research access
+## Access
 
-`fern_research` reads `fern.sessions` and `fern.events` across users and nothing else: no identities, consents or memories. Grant it to a login role:
-
-```sql
-create role <name> login password '<password>';
-grant fern_research to <name>;
-```
+Every row belongs to one user and only that user reads it. No role reads traces, memories or evaluations across users.
 
 ## Partitions
 

@@ -1,5 +1,5 @@
 begin;
-select plan(29);
+select plan(27);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-00000000000a', 'a@example.com'),
@@ -60,17 +60,12 @@ select is((select count(*)::int from fern.sessions) + (select count(*)::int from
 select fern.grant_consent('traces', 1);
 select throws_ok($$select fern.ingest(gen_random_uuid(), '[]', (select events from fixture))$$, '23503', null, 'events attach only to the caller''s own sessions');
 
--- anon has nothing, research reads traces and nothing else.
+-- anon has nothing, and no role reads traces across users.
 reset role;
 set local role anon;
 select throws_ok($$select * from fern.sessions$$, '42501', null, 'anon cannot reach the schema');
 reset role;
-grant fern_research to postgres;
-do $$ begin execute format('grant usage on schema %I to fern_research', (select extnamespace::regnamespace from pg_extension where extname = 'pgtap')); end $$;
-set local role fern_research;
-select is((select count(*)::int from fern.sessions where user_id = '00000000-0000-4000-8000-00000000000a') + (select count(*)::int from fern.events where user_id = '00000000-0000-4000-8000-00000000000a'), 2, 'research reads sessions and events');
-select throws_ok($$select * from auth.users$$, '42501', null, 'research cannot read identities');
-select throws_ok($$select * from fern.memories$$, '42501', null, 'research cannot read memories');
+select is((select count(*)::int from pg_roles where rolname = 'fern_research'), 0, 'no research role exists');
 
 -- Deleting the account removes every row.
 reset role;
