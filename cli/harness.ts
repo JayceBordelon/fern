@@ -9,11 +9,11 @@ const CREDENTIAL_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CO
 const CONTENT_OFF = { OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_ASSISTANT_RESPONSES: '0', OTEL_LOG_TOOL_DETAILS: '0', OTEL_LOG_TOOL_CONTENT: '0', OTEL_LOG_RAW_API_BODIES: '0' }
 
 // The harness's own executable on PATH, or null when it is not installed.
-export function which(harness: Harness) {
+export function which(harness: Harness | 'agy') {
   return Bun.which(harness)
 }
 
-export function need(harness: Harness) {
+export function need(harness: Harness | 'agy') {
   const path = which(harness)
   if (path === null) throw new Error(`fern: ${harness} is not installed (not found on PATH)`)
   return path
@@ -24,16 +24,22 @@ export function self(): string[] {
   return Bun.main.includes('$bunfs') || Bun.main.includes('~BUN') ? [process.execPath] : [process.execPath, Bun.main]
 }
 
-export function harnessEnv(harness: Harness, profile: Profile | null, run: string, agent?: string): NodeJS.ProcessEnv {
+export function accountEnv(profile: Profile | null) {
   const env: NodeJS.ProcessEnv = { ...process.env }
   for (const name of Object.keys(env)) if (CREDENTIAL_VARS.includes(name) || name.startsWith('CLAUDE_CODE_USE_')) delete env[name]
   delete env.CLAUDE_CONFIG_DIR
   delete env.CODEX_HOME
-  if (profile?.config_dir) env[harness === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'] = profile.config_dir
+  if (profile?.config_dir) env[profile.harness === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'] = profile.config_dir
+  return env
+}
+
+export function harnessEnv(harness: Harness | 'agy', profile: Profile | null, run: string, agent?: string): NodeJS.ProcessEnv {
+  const env = accountEnv(profile)
   const resource = [`fern.run=${run}`, ...(profile === null ? [] : [`fern.profile=${profile.label}`])].join(',')
   Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: resource })
   if (agent !== undefined) env.FERN_AGENT = agent
   if (harness === 'claude') {
+    env.FERN_SHARE_USAGE = profile?.config_dir ? '0' : '1'
     Object.assign(env, CONTENT_OFF, {
       CLAUDE_CODE_ENABLE_TELEMETRY: '1',
       OTEL_LOGS_EXPORTER: 'otlp',

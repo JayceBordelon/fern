@@ -1,11 +1,9 @@
 // The garden's MCP tools, served over streamable HTTP at /mcp: milestones, roles_list and the worker tools. A
 // request names its run in the X-Fern-Run header (and a worker its own id in X-Fern-Agent), which Fern sets when it
 // launches a harness.
-import { loadRoles, ordered } from './config'
+import { loadRoles } from './config'
+import { SIZES, TASKS } from './router'
 import type { StartArgs, Workers } from './workers'
-
-export const ASK_FIRST =
-  'Before you give a worker its task, ask the user which model to use: offer the role\'s candidates from roles_list as a pick list, the recommended one first (in Claude Code with the AskUserQuestion tool, elsewhere with the harness\'s own way of asking).'
 
 const TOOLS = [
   {
@@ -16,23 +14,25 @@ const TOOLS = [
   },
   {
     name: 'roles_list',
-    description: `List the worker roles the user configured, each with its purpose and candidate models, recommended first. ${ASK_FIRST}`,
+    description: 'List optional worker roles and their purposes.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'worker_start',
-    description: `Start a worker on a task and return its id at once. It runs in the background: poll worker_status. ${ASK_FIRST} Without model this returns an error listing the choices to offer. Workers write only in their workspace unless full_access is true, which the garden marks plainly: set it only when the user asked for it for this task.`,
+    description: 'Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. Poll worker_status. Set full_access only when the user asked for it for this task.',
     inputSchema: {
       type: 'object',
       properties: {
-        role: { type: 'string' },
-        model: { type: 'string', description: 'The model the user picked from the role\'s candidates' },
+        task: { type: 'string', enum: TASKS, description: 'The kind of work' },
+        size: { type: 'string', enum: SIZES, description: 'Expected scope of work, medium by default' },
+        role: { type: 'string', description: 'Optional prompt from roles_list' },
+        model: { type: 'string', description: 'Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus.' },
         profile: { type: 'string', description: 'A Fern profile, when the user picked one' },
         prompt: { type: 'string', description: 'The task' },
         full_access: { type: 'boolean', description: 'Only when the user asked for full access for this task' },
         cwd: { type: 'string', description: 'The workspace, default the garden\'s working directory' },
       },
-      required: ['role', 'prompt'],
+      required: ['task', 'prompt'],
     },
   },
   { name: 'worker_status', description: 'A worker\'s status (working, idle, failed or stopped), its last reply once idle, and its error once failed.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
@@ -46,8 +46,8 @@ type Rpc = { jsonrpc: '2.0'; id?: string | number; method: string; params?: { na
 
 const text = (value: unknown, isError = false) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }], ...(isError ? { isError: true } : {}) })
 
-function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, workers: Workers, milestones: Milestones) {
-  if (name === 'roles_list') return { roles: loadRoles().map(role => ({ name: role.name, purpose: role.purpose, candidates: ordered(role).map((c, i) => ({ ...c, recommended: i === 0 })) })), ask_first: ASK_FIRST }
+async function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, workers: Workers, milestones: Milestones) {
+  if (name === 'roles_list') return { roles: loadRoles().map(({ name, purpose }) => ({ name, purpose })) }
   if (run === null) throw new Error('No run: this harness was not launched by fern start, so the garden does not know which run you are. Launch it with fern start.')
   if (name === 'milestones') {
     const who = typeof args.agent === 'string' && args.agent !== '' ? args.agent : agent
@@ -58,7 +58,7 @@ function call(name: string, args: Record<string, unknown>, run: string | null, a
     milestones(run, who, done, total, String(args.label ?? ''))
     return `${who}: ${done}/${total}`
   }
-  if (name === 'worker_start') return { worker: workers.start(run, args as StartArgs), status: 'working' }
+  if (name === 'worker_start') return workers.start(run, args as StartArgs)
   const id = String(args.worker ?? '')
   if (name === 'worker_status') return workers.status(id)
   if (name === 'worker_send') {
@@ -73,7 +73,7 @@ function call(name: string, args: Record<string, unknown>, run: string | null, a
 }
 
 // One JSON-RPC message in, its answer out, or null for a notification.
-export function handle(msg: Rpc, run: string | null, agent: string | null, workers: Workers, milestones: Milestones, version: string) {
+export async function handle(msg: Rpc, run: string | null, agent: string | null, workers: Workers, milestones: Milestones, version: string) {
   if (msg.id === undefined) return null
   const reply = (result: unknown) => ({ jsonrpc: '2.0', id: msg.id, result })
   if (msg.method === 'initialize') return reply({ protocolVersion: msg.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fern-garden', version } })
@@ -81,7 +81,7 @@ export function handle(msg: Rpc, run: string | null, agent: string | null, worke
   if (msg.method === 'tools/list') return reply({ tools: TOOLS })
   if (msg.method === 'tools/call') {
     try {
-      return reply(text(call(msg.params?.name ?? '', msg.params?.arguments ?? {}, run, agent, workers, milestones)))
+      return reply(text(await call(msg.params?.name ?? '', msg.params?.arguments ?? {}, run, agent, workers, milestones)))
     } catch (error) {
       return reply(text((error as Error).message, true))
     }

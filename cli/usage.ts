@@ -3,6 +3,9 @@
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import type { Quotas, QuotaWindow } from '../fern/types'
+import type { Profile } from './config'
+import { accountEnv } from './harness'
+import type { Availability } from './router'
 
 const CHECK_MS = 5 * 60_000
 const TIMEOUT_MS = 20_000
@@ -11,7 +14,13 @@ const WINDOWS = [
   { label: 'wk', minutes: 10080, window: 'weekly' },
 ]
 
-type Bucket = { window: string; remaining_fraction: number }
+const STATUS = {
+  claude: ['auth', 'status', '--json'],
+  codex: ['login', 'status'],
+  agy: ['login', '--status'],
+}
+
+type Bucket = { id: string; window: string; remaining_fraction: number }
 type CodexWindow = { usedPercent: number; windowDurationMins?: number | null }
 type Limits = { limitId?: string | null; primary?: CodexWindow | null; secondary?: CodexWindow | null }
 type Message = { id?: number; method?: string; result?: { rateLimits: Limits }; params?: { rateLimits: Limits }; error?: { code: number } }
@@ -26,9 +35,7 @@ function codexWindows(limits: Limits, before: QuotaWindow[] = []) {
   })
 }
 
-function antigravityWindows(text: string) {
-  const { groups } = JSON.parse(text).command.data as { groups: { buckets: Bucket[] }[] }
-  const buckets = groups.flatMap(group => group.buckets)
+function antigravityWindows(buckets: Bucket[]) {
   return WINDOWS.flatMap(({ label, window }) => {
     const used = buckets.filter(b => b.window === window).map(b => {
       if (!Number.isFinite(b.remaining_fraction) || b.remaining_fraction < 0 || b.remaining_fraction > 1) throw new Error('invalid Antigravity usage')
@@ -44,16 +51,50 @@ function command(name: string) {
 }
 
 export class Usage {
-  readonly current: Pick<Quotas, 'codex' | 'antigravity'> = {}
+  readonly current: Quotas = {}
+  private claudeExpiry?: ReturnType<typeof setTimeout>
+  private pools: Availability = {}
   private timer?: ReturnType<typeof setInterval>
   private pending?: Promise<void>
   private readonly stopSignal = new AbortController()
   private server?: Server
+  private reading?: ReturnType<typeof Promise.withResolvers<void>>
   private closing?: Promise<number>
   private request = 0
   private deadline?: ReturnType<typeof setTimeout>
 
   constructor(private readonly find = command) {}
+
+  noteClaude(windows: unknown) {
+    if (!Array.isArray(windows) || windows.length > 2 || !windows.every(w =>
+      WINDOWS.some(one => one.label === w?.label) && Number.isInteger(w.percent) && w.percent >= 0 && w.percent <= 100
+    )) return false
+    this.current.claude = windows.map(({ label, percent }) => ({ label, percent }))
+    clearTimeout(this.claudeExpiry)
+    this.claudeExpiry = setTimeout(() => { delete this.current.claude }, CHECK_MS)
+    return true
+  }
+
+  // Check the login in the same environment as the worker. A named account can only
+  // use its own harness, and an isolated config has no share in the default quotas.
+  async available(profile: Profile | null): Promise<Availability> {
+    const check = (name: keyof typeof STATUS) => {
+      if (profile && profile.harness !== name) return null
+      return this.loggedIn(name, profile).catch(() => null)
+    }
+    const [claude, codex, agy] = await Promise.all([check('claude'), check('codex'), check('agy'), this.pending])
+    if (codex && !profile?.config_dir) await this.reading?.promise
+    if (this.stopSignal.signal.aborted) return {}
+    const plans = profile?.config_dir ? {} : this.current
+    const available: Availability = {}
+    if (claude) available.claude = plans.claude ?? []
+    if (codex) available.codex = plans.codex ?? []
+    if (agy) {
+      available.gemini = this.pools.gemini ?? plans.antigravity ?? []
+      available['3p'] = this.pools['3p'] ?? plans.antigravity ?? []
+    }
+    return available
+  }
 
   start() {
     void this.refresh()
@@ -69,42 +110,57 @@ export class Usage {
       this.antigravity().catch(() => {
         if (!this.stopSignal.signal.aborted) console.error('fern: Antigravity usage check failed')
         delete this.current.antigravity
+        this.pools = {}
       }),
     ]).then(() => { this.pending = undefined })
   }
 
   async stop() {
     clearInterval(this.timer)
+    clearTimeout(this.claudeExpiry)
+    delete this.current.claude
     this.stopSignal.abort()
     await this.pending
     await this.closeServer()
     delete this.current.antigravity
   }
 
-  private async loggedIn(name: string, ...args: string[]) {
+  private async loggedIn(name: keyof typeof STATUS, profile: Profile | null = null) {
     const cmd = this.find(name)
     if (!cmd) return null
-    const proc = Bun.spawn([...cmd, ...args], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal })
-    const code = await proc.exited
+    const proc = Bun.spawn([...cmd, ...STATUS[name]], {
+      env: accountEnv(profile), stdin: 'ignore', stdout: name === 'claude' ? 'pipe' : 'ignore',
+      stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal,
+    })
+    const [code, json] = await Promise.all([proc.exited, proc.stdout && new Response(proc.stdout).text()])
     if (this.stopSignal.signal.aborted) return null
     if (code !== 0 && code !== 1) console.error(`fern: ${name} login check failed (${proc.signalCode ?? code})`)
+    if (name === 'claude' && code === 0 && JSON.parse(json!).loggedIn !== true) return null
     return code === 0 ? cmd : null
   }
 
   private async antigravity() {
-    const agy = await this.loggedIn('agy', 'login', '--status')
+    const agy = await this.loggedIn('agy')
     if (!agy) {
       delete this.current.antigravity
+      this.pools = {}
       return
     }
     const proc = Bun.spawn([...agy, 'usage', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal })
     const [code, text] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
     if (code !== 0) throw new Error('agy usage failed')
-    this.current.antigravity = antigravityWindows(text)
+    const { groups } = JSON.parse(text).command.data as { groups: { buckets: Bucket[] }[] }
+    const buckets = groups.flatMap(group => group.buckets)
+    this.current.antigravity = antigravityWindows(buckets)
+    this.pools = {}
+    for (const key of ['gemini', '3p'] as const) {
+      const group = buckets.filter(b => b.id?.startsWith(key + '-'))
+      if (group.length) this.pools[key] = antigravityWindows(group)
+    }
   }
 
   private async codex() {
-    const codex = await this.loggedIn('codex', 'login', 'status')
+    const codex = await this.loggedIn('codex')
     if (!codex) return this.closeServer()
     if (this.server) {
       if (!this.deadline) this.readLimits(this.server)
@@ -113,8 +169,9 @@ export class Usage {
 
     await this.closing
     if (this.stopSignal.signal.aborted) return
-    const server = Bun.spawn([...codex, 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
+    const server = Bun.spawn([...codex, 'app-server'], { env: accountEnv(null), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
     this.server = server
+    this.reading = Promise.withResolvers()
     this.request = 1
     void server.exited.then(code => {
       if (server !== this.server) return
@@ -135,6 +192,7 @@ export class Usage {
   }
 
   private readLimits(server: Server) {
+    this.reading ??= Promise.withResolvers()
     this.send(server, { id: ++this.request, method: 'account/rateLimits/read', params: { excludeResetCreditDetails: true } })
   }
 
@@ -162,6 +220,10 @@ export class Usage {
         } else {
           this.current.codex = codexWindows(msg.result!.rateLimits)
         }
+        if (msg.id !== 1) {
+          this.reading?.resolve()
+          this.reading = undefined
+        }
       }
     } catch {
       if (server !== this.server) return
@@ -172,6 +234,8 @@ export class Usage {
 
   private async closeServer() {
     const server = this.server
+    this.reading?.resolve()
+    this.reading = undefined
     this.server = undefined
     clearTimeout(this.deadline)
     delete this.current.codex

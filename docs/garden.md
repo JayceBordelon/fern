@@ -21,6 +21,28 @@ The daemon binds port 4318 first. Only one daemon can hold it, even across diffe
 
 `fern start` gives each session a run id and sends it as the OTLP resource attribute `fern.run`. Everything in a run shares one garden: the driver, its subagents and its workers. A session started without Fern is a run of its own.
 
+## Worker routing
+
+The driver gives `worker_start` a `task` and a `prompt`. Choose `small`, `medium` (the default) or `large` for `size`. An optional `role` changes the worker's prompt. The response names one harness, model and effort and gives a short reason. A user can pin a catalog id with `model`. [Worker examples](multi-model.md) cover overrides and follow-ups.
+
+| Task | Default role | Effort for small / medium / large |
+| --- | --- | --- |
+| `explore` | explorer | low / medium / high |
+| `research` | researcher | medium / high / xhigh |
+| `implement` | implementer | medium / high / xhigh |
+| `implement_hard` | implementer-hard | high / xhigh / max |
+| `review` | reviewer | medium / high / xhigh |
+| `long_horizon` | long-horizon | high / xhigh / max |
+| `quick` | quick-lookup | low / low / medium |
+
+[The router](../cli/router.ts) makes one pass over [the dated catalog](../cli/models.json). Its three inputs are availability, benchmark-derived task fit and cost.
+
+1. Fern checks the CLI logins and the most used quota window in each pool. One exhausted window rules out that pool. A signed-in account with no reported windows remains eligible with `quota unknown` and no cost penalty. A named profile limits the check to its own CLI. Isolated profiles have no shared quota reading.
+2. Fit runs from 1 to 5. Fern requires 4 (strong), or 5 (preferred) for hard implementation and long runs. Haiku and Luna can take only small or medium quick tasks. Argon is unavailable. An override has to pass the same checks.
+3. Fern uses the highest supported effort up to the table entry. It estimates API cost for 8K, 64K or 300K input tokens by size, applying long rates above the catalog threshold. Output including reasoning is budgeted at 1K, 2K, 4K, 8K or 16K tokens from low through max. These estimates compare quota use. They do not predict a bill or a plan's exact token allowance.
+
+The lowest estimated cost divided by task fit and the fraction of quota left wins. Exact ties keep catalog order. With no eligible route the call fails before starting a worker. A failed launch or turn is reported to the driver without trying another model.
+
 ## What each harness sends
 
 | Signal | Claude Code | Codex |
@@ -46,7 +68,9 @@ The Claude Code footer gets Claude's plan usage from the session. For the other 
 }
 ```
 
-Each figure is the percentage used over five hours (`5h`) or a week (`wk`). The daemon checks both logins at startup and every five minutes. For Codex it keeps one app server open, merges rolling updates and reads a fresh snapshot at each check because turns in other sessions can change usage. For Antigravity it runs `agy usage --json` at each check and shows the most used group in each window.
+Each figure is the percentage used over five hours (`5h`) or a week (`wk`). The daemon checks Codex and Antigravity logins at startup and every five minutes. For Codex it keeps one app server open, merges rolling updates and reads a fresh snapshot at each check because turns in other sessions can change usage. For Antigravity it runs `agy usage --json` at each check and shows the most used group in each window.
+
+The router reads the same in-memory usage service. Antigravity keeps separate pools for Gemini and hosted Claude (`3p`). The footer shows the most used group. When launched by Fern on the default Claude account, the mod also posts its five-hour and weekly percentages to `/usage` at startup and on changes. The daemon discards them after five minutes without an update. A Claude session still draws its own figures.
 
 Usage failures go to standard error. When Fern starts the daemon in the background it saves standard error in `daemon.log` beside `fern.db`.
 
@@ -72,7 +96,7 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 - Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The daemon keeps these figures out of the log and exports.
 - The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
 - `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
-- Identity comes only from `claude auth status --json` and `codex login status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
+- Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
 
 Those native logs are the harnesses' own. To keep less of them:

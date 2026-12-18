@@ -22,7 +22,16 @@ export function claudeWindows(limits: readonly SessionRateLimit[]): QuotaWindow[
 }
 
 export function noteClaude($: $, limits: readonly SessionRateLimit[]) {
-  return update($, quotas, (before): Quotas => ({ ...before, claude: claudeWindows(limits) }))
+  const claude = claudeWindows(limits)
+  // Only a default account launched by Fern can report the daemon's Claude windows.
+  void $.env.get('FERN_SHARE_USAGE').then(enabled => {
+    if (enabled !== '1' || !claude.length) return
+    return $.http.fetch(USAGE_URL, {
+      method: 'POST', headers: { 'X-Fern-Claude': '1' }, body: JSON.stringify(claude),
+      redirect: 'manual', timeoutMs: 2000,
+    })
+  }).catch(() => undefined)
+  return update($, quotas, (before): Quotas => ({ ...before, claude }))
 }
 
 function windows(value: unknown): QuotaWindow[] | undefined {

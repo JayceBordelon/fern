@@ -2,7 +2,7 @@
 // fern: the garden for any agent harness, its account profiles and its worker roles.
 import { createInterface } from 'node:readline'
 import pkg from '../fern/.claude-plugin/plugin.json'
-import { PROVIDER_HARNESS, loadRoles, ordered, rolesPath, saveRoles } from './config'
+import { loadRoles, rolesPath, saveRoles } from './config'
 import { runDaemon, stopDaemon } from './daemon'
 import type { Session } from './launch'
 import { login, start } from './launch'
@@ -19,7 +19,7 @@ const USAGE = `fern ${pkg.version}
   fern profiles add <name> --harness claude|codex [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
   fern profiles remove <name>
   fern login <profile>
-  fern roles [list|edit|add <name> --purpose <p> --provider anthropic|openai --model <m> --effort <e> --when <w>]
+  fern roles [list|edit|add <name> --purpose <p> [--preamble <text>]]
   fern log export --run <run>
   fern mcp --run <run> [--agent <id>]               the garden's MCP tools over stdio, for Codex`
 
@@ -53,11 +53,7 @@ const flag = (p: Parsed, name: string) => (typeof p.flags[name] === 'string' ? (
 async function roles(p: Parsed) {
   const [, action = 'list', name] = p.positional
   if (action === 'list') {
-    for (const role of loadRoles()) {
-      console.log(`${role.name}: ${role.purpose}`)
-      ordered(role).forEach((c, i) => console.log(`  ${i === 0 ? '*' : ' '} ${c.model} · ${c.effort}${c.profile ? ` · ${c.profile}` : ''} (${c.provider}${c.cost ? `, ${c.cost}` : ''}) ${c.when}`))
-    }
-    console.log(`\n* recommended. Edit ${rolesPath()} or run fern roles edit.`)
+    for (const role of loadRoles()) console.log(`${role.name}: ${role.purpose}`)
     return
   }
   if (action === 'edit') {
@@ -72,13 +68,10 @@ async function roles(p: Parsed) {
     if (name === undefined) throw new Error('fern: name the role: fern roles add <name> ...')
     const all = loadRoles()
     if (all.some(r => r.name === name)) throw new Error(`fern: a role named ${name} already exists. Edit it with fern roles edit.`)
-    const need = (key: string) => flag(p, key) ?? (() => { throw new Error(`fern: --${key} is required`) })()
-    const provider = need('provider')
-    if (PROVIDER_HARNESS[provider] === undefined) throw new Error(`fern: --provider must be one of ${Object.keys(PROVIDER_HARNESS).join(', ')}`)
-    const purpose = need('purpose')
-    saveRoles([...all, { name, purpose, preamble: flag(p, 'preamble') ?? `You are a ${name}. ${purpose}`, candidates: [{ provider, model: need('model'), effort: need('effort'), when: need('when'), default: true }] }])
-    loadRoles()
-    console.log(`Added ${name}. Add more candidate models with fern roles edit.`)
+    const purpose = flag(p, 'purpose')
+    if (!purpose) throw new Error('fern: --purpose is required')
+    saveRoles([...all, { name, purpose, preamble: flag(p, 'preamble') ?? `You are a ${name}. ${purpose}` }])
+    console.log(`Added ${name}.`)
     return
   }
   throw new Error(`fern: roles takes list, edit or add, not ${action}`)

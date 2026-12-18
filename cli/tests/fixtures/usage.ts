@@ -40,6 +40,10 @@ const record = (line: string) => appendFileSync(`${dir}/calls`, line + '\n')
 const mode = () => readFileSync(`${dir}/mode`, 'utf8')
 const cmd = args.join(' ')
 record(cmd)
+if (cmd === 'claude auth status --json') {
+  console.log(JSON.stringify({ loggedIn: mode() !== 'out', email: 'unused@example.com' }))
+  process.exit(0)
+}
 if (cmd === 'codex login status' || cmd === 'agy login --status') process.exit(mode() === 'out' ? 1 : 0)
 if (cmd === 'agy usage --json') {
   if (mode() === 'busy') await Bun.sleep(60_000)

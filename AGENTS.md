@@ -30,12 +30,15 @@ Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `f
   - Codex honors `OTEL_RESOURCE_ATTRIBUTES`, so `fern.run` reaches the garden from both.
   - Codex asks approval for MCP tools even under `approval_policy = never` and then refuses, so Fern sets `mcp_servers.garden.default_tools_approval_mode = "approve"` (values: `auto`, `prompt`, `writes`, `approve`).
   - `codex exec resume` takes neither `-s` nor `-C`: the sandbox goes in as `-c sandbox_mode=...` and the workspace is the process's own cwd.
-- Never read credential files, the Keychain or `.claude.json`. Identity is `claude auth status --json` and `codex login status` only.
+- Never read credential files, the Keychain or `.claude.json`. Check sign-in only through `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status` (exit codes).
+- `worker_start` takes `task` and `prompt`, plus optional `size` (small, medium or large). Set `model` only for an explicit user override. Roles supply prompts. Ignore legacy candidate lists.
+- Keep the decision in `cli/router.ts`. Use only availability from `Usage.available`, token cost and task fit from `cli/models.json`. Keep its version date and source URLs current. Enforce the same floor on overrides, keep Argon off and never retry a different route.
+- `cli/workers.ts` passes effort explicitly and resumes the chosen session on follow-ups. Antigravity uses `agy --output-format stream-json` and `--conversation`. The worker tests use fixture executables.
 - Plan usage at the right of the footer (`fern/hooks/quota.ts`), checked on claude 2.1.352, codex 0.178.0 and agy 1.6.0:
-  - Claude: the session's own `rateLimits` (`$.session.usage()` at start, then `session.measure`), `five_hour` and `seven_day`. Empty off a subscription, so no row then.
-  - The daemon (`cli/usage.ts`) checks both logins at startup and every five minutes. Use only the exit codes. Status output can name the account.
+  - Claude: the session's own `rateLimits` (`$.session.usage()` at start, then `session.measure`), `five_hour` and `seven_day`. Empty off a subscription, so no row then. For the default account Fern sets `FERN_SHARE_USAGE=1` and the mod posts only those windows to `/usage`. They expire after five minutes.
+  - The daemon (`cli/usage.ts`) checks Codex and Antigravity logins at startup and every five minutes. Use only the exit codes. Status output can name the account.
   - When `codex login status` exits 0, the daemon keeps one `codex app-server` open over stdio. It reads `account/rateLimits/read` after initialization and on each login check, since other sessions run their own turns. Merge sparse `account/rateLimits/updated` windows by `windowDurationMins` (300 and 10080).
-  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry `window` (`5h`, `weekly`) and `remaining_fraction`, the share left. Each window shows its most used group.
+  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry `window` (`5h`, `weekly`) and `remaining_fraction`, the share left. Each window shows its most used group. Routing keeps `gemini` and `3p` separate.
   - The interactive mod reads `GET /usage` at session start and every minute without blocking. When the garden is down, only Claude can have a row.
 
 ## Design

@@ -113,7 +113,7 @@ export class Daemon {
       started: (agent, harness) => this.take(this.ingest.workerStart(agent, harness, Date.now())),
       session: (run, agent, native) => this.ingest.workerSession(run, agent, native),
       ended: (run, agent, harness, ok) => this.take(this.ingest.workerEnd(run, agent, harness, ok, Date.now())),
-    })
+    }, usage)
   }
 
   // Ingest, the log, then every viewer: the one path every message takes.
@@ -177,7 +177,7 @@ export class Daemon {
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
       const body = await req.json()
-      const answer = handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, (r, agent, done, total, label) => {
+      const answer = await handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, (r, agent, done, total, label) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
         this.take([{ milestone: { run_id: r, agent_id: agent, done, total, label } }])
       }, pkg.version)
@@ -201,6 +201,10 @@ export class Daemon {
       }
     }
     if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
+    if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
+      const ok = this.usage.noteClaude(await req.json().catch(() => null))
+      return new Response(null, { status: ok ? 204 : 400 })
+    }
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
       // Send the reply before closing the viewer connections.

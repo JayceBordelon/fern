@@ -1,6 +1,4 @@
-// The two files a person edits, in Fern's config dir: profiles.json (which account each harness runs on, and how
-// much a Claude profile may do unasked) and roles.json (what each kind of worker is for and which models may do
-// it). Neither holds a secret. roles.json is seeded from roles.default.json the first time it is read.
+// Profiles choose accounts. Roles supply worker prompts. Neither holds a secret.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import seed from './roles.default.json'
@@ -13,10 +11,7 @@ export const PERMISSIONS = ['default', 'acceptEdits', 'auto', 'manual', 'dontAsk
 export type Permissions = (typeof PERMISSIONS)[number]
 
 export type Profile = { name: string; harness: Harness; config_dir: string | null; label: string; permissions: Permissions }
-export type Candidate = { provider: string; model: string; effort: string; profile?: string; cost?: string; when: string; default?: boolean }
-export type Role = { name: string; purpose: string; preamble: string; candidates: Candidate[] }
-
-export const PROVIDER_HARNESS: Readonly<Record<string, Harness>> = { anthropic: 'claude', openai: 'codex' }
+export type Role = { name: string; purpose: string; preamble: string }
 
 const file = (name: string) => join(configDir(), name)
 
@@ -64,15 +59,7 @@ export function checkRoles(value: unknown, path = 'roles.json'): Role[] {
     if (seen.has(r.name)) fail(path, `two roles are named ${r.name}`)
     seen.add(r.name)
     for (const key of ['purpose', 'preamble'] as const) if (typeof r[key] !== 'string') fail(path, `${at}.${key} must be a string`)
-    if (!Array.isArray(r.candidates) || r.candidates.length === 0) fail(path, `${at}.candidates needs at least one model`)
-    const candidates = r.candidates.map((c: Partial<Candidate>, k) => {
-      const ct = `${at}.candidates[${k}]`
-      for (const key of ['provider', 'model', 'effort', 'when'] as const) if (typeof c[key] !== 'string' || c[key] === '') fail(path, `${ct}.${key} is missing`)
-      if (PROVIDER_HARNESS[c.provider!] === undefined) fail(path, `${ct}.provider must be one of ${Object.keys(PROVIDER_HARNESS).join(', ')}`)
-      return c as Candidate
-    })
-    if (candidates.filter(c => c.default === true).length > 1) fail(path, `${at} marks more than one candidate as default`)
-    return { name: r.name, purpose: r.purpose!, preamble: r.preamble!, candidates }
+    return r as Role
   })
 }
 
@@ -97,9 +84,4 @@ export function loadRoles(): Role[] {
 
 export function saveRoles(roles: Role[]) {
   write(rolesPath(), { roles })
-}
-
-// The candidates in the order a driver offers them: the default first.
-export function ordered(role: Role) {
-  return [...role.candidates].sort((a, b) => Number(b.default === true) - Number(a.default === true))
 }

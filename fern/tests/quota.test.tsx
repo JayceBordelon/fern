@@ -37,7 +37,8 @@ function rows(node: unknown): string[] {
 
 function setup(on: On, limits: SessionRateLimit[], ...answers: unknown[]) {
   const clock = mock.clock(on, { now: T0 })
-  on('env.get', (_, e) => ({ value: e.name === 'COLORTERM' ? 'truecolor' : undefined }))
+  const env: Record<string, string> = { COLORTERM: 'truecolor' }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
   on('agent.list', () => ({ value: [] }) as never)
   on('command.list', () => ({ value: [] }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -53,13 +54,15 @@ function setup(on: On, limits: SessionRateLimit[], ...answers: unknown[]) {
   on('session.usage', () => ({ value: { startedAt: T0, context: { window: 200_000 }, rateLimits: limits } }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   const requests: string[] = []
+  const reports: unknown[] = []
   on('http.fetch', (_, e) => {
     requests.push(e.url)
+    if (e.init?.method === 'POST') reports.push(JSON.parse(String(e.init.body)))
     const answer = answers.shift()
     if (answer === undefined) throw new Error('garden offline')
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(answer) } }
   })
-  return { clock, requests }
+  return { clock, requests, env, reports }
 }
 
 async function start($: $, clock: MockClock, isInteractive = true) {
@@ -147,4 +150,14 @@ test('a headless session never asks the garden', async ($, on) => {
   const { clock, requests } = setup(on, [], PLANS)
   await start($, clock, false)
   expect(requests).toEqual([])
+})
+
+test('a default Claude worker shares only its plan windows with the router', async ($, on) => {
+  const { clock, requests, env, reports } = setup(on, CLAUDE_LIMITS, {}, {})
+  env.FERN_SHARE_USAGE = '1'
+  await start($, clock, false)
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 100 }], changed: ['rateLimits'] })
+  await clock.settle()
+  expect(requests).toEqual([USAGE_URL, USAGE_URL])
+  expect(reports).toEqual([claudeWindows(CLAUDE_LIMITS), [{ label: '5h', percent: 100 }]])
 })
