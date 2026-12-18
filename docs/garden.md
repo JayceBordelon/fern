@@ -37,7 +37,7 @@ The driver gives `worker_start` a `task`, a short plain-language `title` (at mos
 | `long_horizon` | long-horizon | high / xhigh / max |
 | `quick` | quick-lookup | low / low / medium |
 
-[The router](../cli/router.ts) makes one pass over [the dated catalog](../cli/models.json). Its three inputs are availability, benchmark-derived task fit and cost.
+[The router](../cli/router.ts) makes one pass over the dated catalog in `cli/models.json`. Its three inputs are availability, benchmark-derived task fit and cost.
 
 1. Fern checks the CLI logins and the most used quota window in each pool. One exhausted window rules out that pool. A signed-in account with no reported windows remains eligible with `quota unknown` and no cost penalty.
 2. Fit runs from 1 to 5. Fern requires 4 (strong), or 5 (preferred) for hard implementation and long runs. Haiku and Luna can take only small or medium quick tasks. Argon is unavailable. An override has to pass the same checks.
@@ -113,7 +113,7 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 - Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
-- The hosted store in [`server/`](../server/README.md) takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern` records the user's two choices after sign-in ([Your Fern account](account.md)). The CLI uploads nothing yet.
+- The hosted store in `server/` takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern` records the user's two choices after sign-in, as [Your Fern account](account.md) describes.
 
 Those native logs are the harnesses' own. To keep less of them:
 

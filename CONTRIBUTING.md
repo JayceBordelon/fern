@@ -6,7 +6,7 @@ Everyone is welcome, people and coding agents alike.
 
 - Fork the repo and change anything.
 - Open issues for bugs, ideas or questions.
-- Open pull requests. Small and focused is easiest to read.
+- Open pull requests. Small and focused is easiest to read. Maintainer releases are different: each one lands as a single squashed pull request to `main` with the version bumped.
 - Check out and test anyone's pull request:
 
 ```sh

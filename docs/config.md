@@ -39,4 +39,6 @@ A role gives a worker a purpose and a prompt. Fern seeds this file from `cli/rol
 }
 ```
 
-The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists. [Routing](garden.md#worker-routing) uses the task and size independently of the role.
+The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists.
+
+Routing uses the task and size independently of the role, as [worker routing](garden.md#worker-routing) explains.

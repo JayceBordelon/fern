@@ -29,7 +29,11 @@ Give the driver a task. It can call `worker_start` directly.
 { "task": "review", "title": "Review parser bounds", "size": "small", "prompt": "Review the parser change for off-by-one errors." }
 ```
 
-Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `model` when the user names one. Use the exact id from [the catalog](../cli/models.json), such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. The same sign-in, quota and quality checks apply to an override. A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`. An interactive Claude Code driver with the Fern mod is told each time a turn finishes, so it needs no polling ([worker results](garden.md#worker-results)).
+Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `model` when the user names one. Use the exact id from the catalog in `cli/models.json`, such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. The same sign-in, quota and quality checks apply to an override.
+
+A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`.
+
+An interactive Claude Code driver with the Fern mod is told each time a turn finishes, so it needs no polling, as [worker results](garden.md#worker-results) explains.
 
 ## Access
 

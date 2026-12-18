@@ -69,10 +69,13 @@ The repo is its own plugin marketplace: `.claude-plugin/marketplace.json` at the
 - Keep `version` out of `marketplace.json`. When both set one, the plugin's wins and validation flags the mismatch.
 - Fern's update notice reads the same `plugin.json` from the default branch, so bumping and merging is the whole release. No tag is needed.
 - Before pushing a release, run `claude plugin validate . --strict` from the repo root, which checks the marketplace and the plugin together.
+- A release ships as one pull request to `main`, squash merged. Work from parallel branches or agents is integrated on one release branch first, never sent as a stack.
+- A release that changes `server/` deploys it after the merge: `supabase db push` and `supabase functions deploy api`. Never run `supabase config push` without the Google client id and secret, or it clears them.
 
 ## Commits and pull requests
 
 - One topic per commit. Subject in the form `fern: what changed`, short and plain.
 - No em dashes or semicolons in prose, comments or commit messages.
 - Keep diffs small. Match the style of the file you touch.
+- Never more than one link in a paragraph of markdown.
 - See [CONTRIBUTING.md](CONTRIBUTING.md). There is no promise of review or merge.
