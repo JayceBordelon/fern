@@ -18,7 +18,7 @@ export { CHOICES }
 // The publishable key is public by design. Row level security and the API's own checks guard the data.
 export type Supabase = { url: string; key: string }
 export const SUPABASE: Supabase = { url: 'https://wslkrrkrytprygitaksv.supabase.co', key: 'sb_publishable_J2JvEhSMklJlMFRN8euUZA_L9DWzOuv' }
-export const NOTICE_VERSION = 1
+export const NOTICE_VERSION = 2
 export const PURPOSES = ['memory', 'traces'] as const
 export type Purpose = (typeof PURPOSES)[number]
 
