@@ -1,4 +1,4 @@
-// The daemon's half of sign-in. `fern start` waits on /auth/wait with a random state, and the browser lands on
+// The daemon's half of sign-in. `fern` waits on /auth/wait with a random state, and the browser lands on
 // /auth/callback with that state and a code. The daemon holds the code until the person submits their consent
 // choices to POST /auth/consent, then hands { code, consent } to the waiting CLI in one arrival. The verifier
 // never leaves the waiting CLI.

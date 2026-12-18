@@ -26,7 +26,7 @@ export async function watchWorkers($: EngineInterface) {
   const run = await $.env.get('FERN_RUN')
   if (!run || (await $.env.get('FERN_AGENT'))) return
   const cli = await $.env.get('FERN_CLI')
-  if (!cli) throw new Error('Update the Fern CLI and launch with fern start.')
+  if (!cli) throw new Error('Update the Fern CLI and launch with fern.')
   const feed = lines($, [...JSON.parse(cli), 'workers', '--run', run])
   if ((await feed.next()).value !== '') throw new Error('Expected a worker stream.')
   void listen($, feed).catch(error => $.ui.log(`fern: worker notifications stopped. ${error}`))

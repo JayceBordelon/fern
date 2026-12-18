@@ -70,16 +70,8 @@ export class Store {
     return this.db.query('SELECT run_id, agent_id, parent_id, role, family, model, effort, access, first_ms FROM agents').all() as Agent[]
   }
 
-  eventsAfter(seq: number, run?: string): Event[] {
-    if (run === undefined) return this.db.query('SELECT * FROM events WHERE seq > ? ORDER BY seq').all(seq) as Event[]
-    return this.db.query('SELECT * FROM events WHERE seq > ? AND run_id = ? ORDER BY seq').all(seq, run) as Event[]
-  }
-
-  // Everything one run left, oldest first, as the messages that made it: what `fern log export` writes.
-  export(run: string): Msg[] {
-    const runs = this.runs().filter(one => one.run_id === run)
-    if (runs.length === 0) throw new Error(`no run ${run} in the log`)
-    return [...runs.map(one => ({ run: one })), ...this.agents().filter(one => one.run_id === run).map(one => ({ agent: one })), ...this.eventsAfter(0, run).map(one => ({ event: one }))]
+  eventsAfter(seq: number): Event[] {
+    return this.db.query('SELECT * FROM events WHERE seq > ? ORDER BY seq').all(seq) as Event[]
   }
 
   prune(now: number) {

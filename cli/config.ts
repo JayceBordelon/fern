@@ -1,27 +1,16 @@
-// Roles supply worker prompts and hold no secret.
+// Roles supply worker prompts and preferences save the default driver. Neither holds a secret.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import seed from './roles.default.json'
 import { configDir } from './paths'
 
-export const HARNESSES = ['claude', 'codex'] as const
+export const HARNESSES = ['claude', 'codex', 'agy'] as const
 export type Harness = (typeof HARNESSES)[number]
 export type Role = { name: string; purpose: string; preamble: string }
+export type Pref = { harness: Harness; model: string }
 
 const file = (name: string) => join(configDir(), name)
-
-function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch (error) {
-    throw new Error(`fern: ${path} is not valid JSON: ${(error as Error).message}`)
-  }
-}
-
-function write(path: string, value: unknown) {
-  mkdirSync(configDir(), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`)
-}
 
 function fail(path: string, what: string): never {
   throw new Error(`fern: ${path}: ${what}`)
@@ -41,16 +30,41 @@ export function checkRoles(value: unknown, path = 'roles.json'): Role[] {
   })
 }
 
-export function rolesPath() {
-  return file('roles.json')
-}
+export const rolesPath = () => file('roles.json')
+export const prefPath = () => file('preferences.json')
 
 export function loadRoles(): Role[] {
   const path = rolesPath()
-  if (!existsSync(path)) write(path, seed)
-  return checkRoles(readJson(path), path)
+  if (!existsSync(path)) {
+    mkdirSync(configDir(), { recursive: true })
+    writeFileSync(path, `${JSON.stringify(seed, null, 2)}\n`)
+  }
+  try {
+    return checkRoles(JSON.parse(readFileSync(path, 'utf8')), path)
+  } catch (error) {
+    if ((error as Error).message.startsWith('fern:')) throw error
+    throw new Error(`fern: ${path} is not valid JSON: ${(error as Error).message}`)
+  }
 }
 
-export function saveRoles(roles: Role[]) {
-  write(rolesPath(), { roles })
+export async function loadPref(): Promise<Pref | null> {
+  const path = prefPath()
+  const f = Bun.file(path)
+  if (!(await f.exists())) return null
+  let p: Partial<Pref>
+  try {
+    p = await f.json()
+  } catch (error) {
+    throw new Error(`fern: ${path} is not valid JSON: ${(error as Error).message}`)
+  }
+  if (typeof p?.harness !== 'string' || !HARNESSES.includes(p.harness as Harness)) fail(path, `harness must be one of ${HARNESSES.join(', ')}`)
+  if (typeof p?.model !== 'string' || p.model.trim() === '') fail(path, 'model is missing')
+  return { harness: p.harness as Harness, model: p.model }
 }
+
+export async function savePref(pref: Pref) {
+  await mkdir(configDir(), { recursive: true })
+  await Bun.write(prefPath(), `${JSON.stringify(pref, null, 2)}\n`)
+}
+
+export const clearPref = () => rm(prefPath(), { force: true })

@@ -9,11 +9,11 @@ const CREDENTIAL_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CO
 const CONTENT_OFF = { OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_ASSISTANT_RESPONSES: '0', OTEL_LOG_TOOL_DETAILS: '0', OTEL_LOG_TOOL_CONTENT: '0', OTEL_LOG_RAW_API_BODIES: '0' }
 
 // The harness's own executable on PATH, or null when it is not installed.
-export function which(harness: Harness | 'agy') {
+export function which(harness: Harness) {
   return Bun.which(harness)
 }
 
-export function need(harness: Harness | 'agy') {
+export function need(harness: Harness) {
   const path = which(harness)
   if (path === null) throw new Error(`fern: ${harness} is not installed (not found on PATH)`)
   return path
@@ -30,7 +30,7 @@ export function loginEnv() {
   return env
 }
 
-export function harnessEnv(harness: Harness | 'agy', run: string, agent?: string): NodeJS.ProcessEnv {
+export function harnessEnv(harness: Harness, run: string, agent?: string): NodeJS.ProcessEnv {
   const env = loginEnv()
   Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: `fern.run=${run}` })
   if (agent !== undefined) env.FERN_AGENT = agent

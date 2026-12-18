@@ -90,6 +90,7 @@ export class Ingest {
   private sessions = new Map<string, { run: string; agent: string }>()
   private runs = new Map<string, Run>()
   private agents = new Map<string, Agent>()
+  private lastMs = new Map<string, number>()
   private lastWindow = new Map<string, number>()
   private plans = new Map<string, Plan>()
   // Worker turns can start and end within one millisecond, so their keys count instead of trusting the clock.
@@ -101,11 +102,21 @@ export class Ingest {
 
   // A run is named by whoever is heard from first. Its driver's telemetry, once it comes, names its harness.
   private run(out: Msg[], run_id: string, harness: string | null, now: number) {
+    this.lastMs.set(run_id, now)
     const was = this.runs.get(run_id)
     const run: Run = was === undefined ? { run_id, harness: harness ?? 'unknown', label: null, started_ms: now } : { ...was, harness: harness ?? was.harness }
     if (was !== undefined && was.harness === run.harness) return
     this.runs.set(run_id, run)
     out.push({ run })
+  }
+
+  liveRuns() {
+    return [...this.runs.values()].map(r => ({
+      run_id: r.run_id,
+      harness: r.harness,
+      model: this.agents.get(`${r.run_id}/${MAIN}`)?.model ?? null,
+      last_ms: this.lastMs.get(r.run_id) ?? r.started_ms,
+    }))
   }
 
   private agent(out: Msg[], next: Agent) {
@@ -136,6 +147,7 @@ export class Ingest {
     const agent_id = sub ?? known?.agent ?? MAIN
     if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
     if (agent_id === MAIN) this.run(out, run_id, m.harness, recv)
+    else this.lastMs.set(run_id, recv)
     const model = str(rec.attrs[m.model])
     const effort = str(rec.attrs[spec.effort ?? m.effort])
     this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, family: m.family, model, effort, access: null, first_ms: recv })
@@ -229,6 +241,7 @@ export class Ingest {
   }
 
   workerEnd(run_id: string, agent_id: string, harness: string, ok: boolean, now: number): Msg[] {
+    this.lastMs.set(run_id, now)
     return [{ event: { ...blank({ run_id, agent_id, session_id: '', harness, kind: 'agent_end', ts_ms: now, recv_ms: now, dkey: hash(['worker-end', run_id, agent_id, now, this.workerEvents++]) }), ok: ok ? 1 : 0 } }]
   }
 }

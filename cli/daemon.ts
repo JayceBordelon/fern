@@ -11,13 +11,22 @@ import { handle } from './mcp'
 import { decode } from './otlp'
 import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
 import { Store } from './store'
+import { off, ok } from './style'
 import type { Milestone, Msg } from './types'
 import { Usage } from './usage'
-import { Workers } from './workers'
+import { Workers, groupAlive, killTree } from './workers'
+import type { WorkerStatus } from './workers'
 
 const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000
 const KEEP = allowlist()
 export const DAEMON_TIMEOUT_MS = 3000
+
+export type DaemonStatus = {
+  runs: Array<{ run: string; harness: string; model: string | null; status: 'active' | 'idle' }>
+  workers: Array<{ id: string; run: string; role: string; harness: string; model: string; status: WorkerStatus; pid: number | null }>
+}
+
+export type StopResult = { running: boolean; workers: number; viewers: number }
 
 async function spawnDaemon() {
   const [exe, ...args] = self()
@@ -33,7 +42,7 @@ async function spawnDaemon() {
   }
 }
 
-// Both start and garden wait for the same daemon. Spawn once and only poll for readiness.
+// Both launch and garden wait for the same daemon. Spawn once and only poll for readiness.
 export async function ensureDaemon({
   timeoutMs = Number(process.env.FERN_DAEMON_TIMEOUT_MS ?? DAEMON_TIMEOUT_MS),
   url = GARDEN_URL,
@@ -46,7 +55,7 @@ export async function ensureDaemon({
     try {
       const res = await fetch(`${url}/health`, { signal, redirect: 'error' })
       if (res.ok) {
-        const health = await res.json() as { fern?: string, note?: string | null, viewers?: number }
+        const health = await res.json() as { fern?: string; note?: string | null; viewers?: number }
         if (typeof health.fern === 'string') return health
       }
     } catch {
@@ -64,14 +73,48 @@ export async function ensureDaemon({
   throw new Error(`fern: the garden daemon did not answer on ${url} within ${timeoutMs} ms. Check ports ${OTLP_PORT} and ${MCP_PORT}.`)
 }
 
-export async function stopDaemon() {
-  const res = await fetch(`${GARDEN_URL}/stop`, {
+export async function stopDaemon({ url = GARDEN_URL, timeoutMs = 5000 } = {}): Promise<StopResult> {
+  const health = await fetch(`${url}/health`, { signal: AbortSignal.timeout(1000), redirect: 'error' })
+    .then(r => (r.ok ? r.json() as Promise<{ fern?: string; viewers?: number }> : null))
+    .catch(() => null)
+  if (typeof health?.fern !== 'string') return { running: false, workers: 0, viewers: 0 }
+
+  const status = await fetch(`${url}/status`, { signal: AbortSignal.timeout(1000), redirect: 'error' })
+    .then(r => (r.ok ? r.json() as Promise<DaemonStatus> : null))
+    .catch(() => null)
+  const pids = (status?.workers ?? []).map(w => w.pid).filter((pid): pid is number => typeof pid === 'number')
+  const workers = (status?.workers ?? []).filter(w => w.status === 'working' || (w.pid !== null && groupAlive(w.pid))).length
+  const viewers = health.viewers ?? 0
+
+  const res = await fetch(`${url}/stop`, {
     method: 'POST',
     headers: { 'x-fern-stop': '1' },
     signal: AbortSignal.timeout(DAEMON_TIMEOUT_MS),
     redirect: 'error',
   }).catch(() => undefined)
-  if (res?.status !== 204) throw new Error(`fern: could not stop the garden daemon on ${GARDEN_URL}.`)
+  if (res?.status !== 204) throw new Error(`fern: could not stop the garden daemon on ${url}.`)
+
+  const deadline = Date.now() + timeoutMs
+  let listening = true
+  while (Date.now() < deadline) {
+    if (!(await fetch(`${url}/health`, { signal: AbortSignal.timeout(300), redirect: 'error' }).then(() => true, () => false))) { listening = false; break }
+    await Bun.sleep(50)
+  }
+  if (listening) throw new Error(`fern: daemon on ${url} is still listening after ${timeoutMs} ms.`)
+
+  const stray: number[] = []
+  for (const pid of pids) if (groupAlive(pid) && !(await killTree(pid))) stray.push(pid)
+  if (stray.length > 0) throw new Error(`fern: worker processes did not exit (pid ${stray.join(', ')}).`)
+  return { running: true, workers, viewers }
+}
+
+export function formatStop(result: StopResult) {
+  if (!result.running) return `  ${off()} Nothing running.`
+  const parts = ['daemon']
+  if (result.workers > 0) parts.push(`${result.workers} ${result.workers === 1 ? 'worker' : 'workers'}`)
+  if (result.viewers > 0) parts.push(`${result.viewers} ${result.viewers === 1 ? 'viewer' : 'viewers'}`)
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+  return `  ${ok()} Stopped ${list}.`
 }
 
 export function runDaemon() {
@@ -103,13 +146,19 @@ export class Daemon {
   readonly workers: Workers
   readonly callbacks = new Callbacks()
   private listeners = new Set<Listener>()
+  private viewers = new Set<ReadableStreamDefaultController<string>>()
   private drivers = new Map<string, ReadableStreamDefaultController<string>>()
   private milestones = new Map<string, Milestone>()
   private servers: Array<ReturnType<typeof Bun.serve>> = []
   private timer: ReturnType<typeof setInterval> | undefined
   private stopping = false
 
-  constructor(windows: Record<string, number>, dbPath = join(stateDir(), 'fern.db'), readonly usage = new Usage()) {
+  constructor(
+    windows: Record<string, number>,
+    dbPath = join(stateDir(), 'fern.db'),
+    readonly usage = new Usage(),
+    private onExit: () => void = () => process.exit(0),
+  ) {
     this.store = new Store(dbPath)
     this.ingest = new Ingest(windows)
     this.workers = new Workers({
@@ -141,27 +190,47 @@ export class Daemon {
     return () => this.listeners.delete(listen)
   }
 
-  listen(note: string | null = null) {
-    this.servers.push(Bun.serve({ hostname: HOST, port: OTLP_PORT, fetch: req => this.otlp(req) }))
-    this.servers.push(Bun.serve({ hostname: HOST, port: MCP_PORT, idleTimeout: 0, fetch: req => this.http(req, note) }))
+  status(): DaemonStatus {
+    const workers = this.workers.list()
+    const working = new Set(workers.filter(w => w.status === 'working').map(w => w.run))
+    const cutoff = Date.now() - 5 * 60_000
+    const runs: DaemonStatus['runs'] = this.ingest.liveRuns().map(r => ({
+      run: r.run_id,
+      harness: r.harness,
+      model: r.model,
+      status: this.drivers.has(r.run_id) || working.has(r.run_id) || r.last_ms >= cutoff ? 'active' : 'idle',
+    }))
+    for (const run of this.drivers.keys()) {
+      if (!runs.some(r => r.run === run)) runs.push({ run, harness: 'claude-code', model: null, status: 'active' })
+    }
+    return { runs, workers }
+  }
+
+  listen(note: string | null = null, ports = { otlp: OTLP_PORT, mcp: MCP_PORT }) {
+    this.servers.push(Bun.serve({ hostname: HOST, port: ports.otlp, fetch: req => this.otlp(req) }))
+    this.servers.push(Bun.serve({ hostname: HOST, port: ports.mcp, idleTimeout: 0, fetch: req => this.http(req, note) }))
     this.usage.start()
     this.store.prune(Date.now())
     this.timer = setInterval(() => this.store.prune(Date.now()), PRUNE_EVERY_MS)
+    return this.servers
   }
 
   async shutdown() {
     if (this.stopping) return
     this.stopping = true
     await this.stop()
-    process.exit(0)
+    this.onExit()
   }
 
   async stop() {
     clearInterval(this.timer)
-    await this.usage.stop()
-    this.workers.stopAll()
-    for (const driver of this.drivers.values()) driver.close()
+    await Promise.all([this.workers.stopAll(), this.usage.stop()])
+    for (const viewer of this.viewers) { try { viewer.close() } catch {} }
+    this.viewers.clear()
+    this.listeners.clear()
+    for (const driver of this.drivers.values()) { try { driver.close() } catch {} }
     this.drivers.clear()
+    await Promise.race([Promise.all(this.servers.map(server => server.stop())), Bun.sleep(200)])
     for (const server of this.servers) server.stop(true)
     this.store.close()
   }
@@ -207,13 +276,6 @@ export class Daemon {
       if (this.drivers.has(run)) return new Response('this run already has a listener', { status: 409 })
       return this.results(run)
     }
-    if (url.pathname === '/export') {
-      try {
-        return new Response(this.store.export(url.searchParams.get('run') ?? '').map(msg => JSON.stringify(msg)).join('\n') + '\n')
-      } catch (error) {
-        return new Response((error as Error).message, { status: 404 })
-      }
-    }
     if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
       const ok = this.usage.noteClaude(await req.json().catch(() => null))
@@ -222,6 +284,7 @@ export class Daemon {
     if (url.pathname === '/auth/wait' && req.method === 'GET') return this.callbacks.wait(url.searchParams.get('state') ?? '')
     if (url.pathname === '/auth/callback' && req.method === 'GET') return this.callbacks.arrive(url)
     if (url.pathname === '/auth/consent' && req.method === 'POST') return this.callbacks.consent(req)
+    if (url.pathname === '/status' && req.method === 'GET') return Response.json(this.status(), { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
       // Send the reply before closing the viewer connections.
@@ -248,11 +311,16 @@ export class Daemon {
   // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.
   private stream(after: number) {
     let stop = () => false
+    let ctrl: ReadableStreamDefaultController<string> | undefined
     const body = new ReadableStream<string>({
       start: controller => {
+        ctrl = controller
+        this.viewers.add(controller)
+        controller.enqueue('\n')
         stop = this.subscribe(msg => controller.enqueue(`${JSON.stringify(msg)}\n`), after)
       },
       cancel: () => {
+        if (ctrl) this.viewers.delete(ctrl)
         stop()
       },
     })

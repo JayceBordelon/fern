@@ -30,7 +30,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  workers.stopAll()
+  await workers.stopAll()
   await daemon.stop()
   restore()
   if (before === undefined) delete process.env.FERN_HOME
@@ -187,8 +187,9 @@ test('each finish goes only to its run, including a failure and a second turn', 
   expect(await b()).toMatchObject({ worker: failed.worker, status: 'failed', error: 'task failed' })
   await drive('a', 'worker_send', { worker, message: 'again' })
   expect(await a()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
-  expect(JSON.stringify(daemon.store.export('a'))).not.toContain('"second"')
-  expect(JSON.stringify(daemon.store.export('b'))).not.toContain('task failed')
+  const logged = JSON.stringify([daemon.store.runs(), daemon.store.agents(), daemon.store.eventsAfter(0)])
+  expect(logged).not.toContain('"second"')
+  expect(logged).not.toContain('task failed')
 })
 
 test('a routed Antigravity worker notifies once per turn, including after worker_send', async () => {

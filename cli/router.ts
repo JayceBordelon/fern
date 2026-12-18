@@ -5,7 +5,7 @@ import type { Harness } from './config'
 import catalog from './models.json'
 
 export type Availability = Partial<Record<'claude' | 'codex' | 'gemini' | '3p', QuotaWindow[]>>
-export type Route = { harness: Harness | 'agy'; model: string; effort: string; reason: string }
+export type Route = { harness: Harness; model: string; effort: string; reason: string }
 
 export const TASKS = ['explore', 'research', 'implement', 'implement_hard', 'review', 'long_horizon', 'quick'] as const
 export const SIZES = ['small', 'medium', 'large'] as const

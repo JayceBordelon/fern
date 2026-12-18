@@ -72,5 +72,5 @@ test('with no window reported the footer says so plainly', () => {
   const state = empty()
   apply(state, driver)
   expect(note(shown(state))).toContain('has not reported a context window for gpt-6-luna')
-  expect(note(undefined)).toContain('fern start')
+  expect(note(undefined)).toContain('start one with fern')
 })

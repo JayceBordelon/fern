@@ -11,8 +11,7 @@ test('a retried request is stored once, numbered by the log\'s own sequence', ()
   expect(first.flatMap(m => ('event' in m ? [m.event.seq] : []))).toEqual([1, 2])
   expect(store.write([event('a')])).toEqual([])
   expect(store.eventsAfter(1).map(e => e.dkey)).toEqual(['b'])
-  expect(store.export('r').length).toBe(3)
-  expect(() => store.export('nope')).toThrow('no run nope')
+  expect(store.runs().length).toBe(1)
 })
 
 test('events past thirty days are dropped, the run stays', () => {

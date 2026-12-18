@@ -47,7 +47,7 @@ const text = (value: unknown, isError = false) => ({ content: [{ type: 'text', t
 
 async function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, workers: Workers, milestones: Milestones) {
   if (name === 'roles_list') return { roles: loadRoles().map(({ name, purpose }) => ({ name, purpose })) }
-  if (run === null) throw new Error('No run: this harness was not launched by fern start, so the garden does not know which run you are. Launch it with fern start.')
+  if (run === null) throw new Error('No run: this harness was not launched by fern, so the garden does not know which run you are. Launch it with fern.')
   if (name === 'milestones') {
     const who = typeof args.agent === 'string' && args.agent !== '' ? args.agent : agent
     if (who === null) throw new Error('Name the agent: a worker id or a subagent id.')
@@ -61,11 +61,11 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
   const id = String(args.worker ?? '')
   if (name === 'worker_status') return workers.status(run, id)
   if (name === 'worker_send') {
-    workers.send(run, id, String(args.message ?? ''))
+    await workers.send(run, id, String(args.message ?? ''))
     return { worker: id, status: 'working' }
   }
   if (name === 'worker_stop') {
-    workers.stop(run, id)
+    await workers.stop(run, id)
     return { worker: id, status: 'stopped' }
   }
   throw new Error(`No tool named ${name}.`)
