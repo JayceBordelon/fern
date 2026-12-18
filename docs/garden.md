@@ -1,6 +1,8 @@
 # How the garden works
 
-`fern start` and `fern garden` share one daemon. Both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
+`fern start` and `fern garden` share one daemon. Before its first session on a machine, `fern start` signs you in to Fern with Google through this daemon's `/auth/callback`. [Your Fern account](account.md) covers sign-in, where the session lives and the two consent choices.
+
+`fern start` and `fern garden` both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
 
 The daemon reports the number of connected viewers in `/health`. When that count is zero, `fern start` keeps the chat active on the left and opens `fern garden` on the right in these terminals.
 
@@ -21,6 +23,36 @@ The daemon binds port 4318 first. Only one daemon can hold it, even across diffe
 
 `fern start` gives each session a run id and sends it as the OTLP resource attribute `fern.run`. Everything in a run shares one garden: the driver, its subagents and its workers. A session started without Fern is a run of its own.
 
+## Worker routing
+
+The driver gives `worker_start` a `task` and a `prompt`. Choose `small`, `medium` (the default) or `large` for `size`. An optional `role` changes the worker's prompt. The response names one harness, model and effort and gives a short reason. A user can pin a catalog id with `model`. [Worker examples](multi-model.md) cover overrides and follow-ups.
+
+| Task | Default role | Effort for small / medium / large |
+| --- | --- | --- |
+| `explore` | explorer | low / medium / high |
+| `research` | researcher | medium / high / xhigh |
+| `implement` | implementer | medium / high / xhigh |
+| `implement_hard` | implementer-hard | high / xhigh / max |
+| `review` | reviewer | medium / high / xhigh |
+| `long_horizon` | long-horizon | high / xhigh / max |
+| `quick` | quick-lookup | low / low / medium |
+
+[The router](../cli/router.ts) makes one pass over [the dated catalog](../cli/models.json). Its three inputs are availability, benchmark-derived task fit and cost.
+
+1. Fern checks the CLI logins and the most used quota window in each pool. One exhausted window rules out that pool. A signed-in account with no reported windows remains eligible with `quota unknown` and no cost penalty.
+2. Fit runs from 1 to 5. Fern requires 4 (strong), or 5 (preferred) for hard implementation and long runs. Haiku and Luna can take only small or medium quick tasks. Argon is unavailable. An override has to pass the same checks.
+3. Fern uses the highest supported effort up to the table entry. It estimates API cost for 8K, 64K or 300K input tokens by size, applying long rates above the catalog threshold. Output including reasoning is budgeted at 1K, 2K, 4K, 8K or 16K tokens from low through max. These estimates compare quota use. They do not predict a bill or a plan's exact token allowance.
+
+The lowest estimated cost divided by task fit and the fraction of quota left wins. Exact ties keep catalog order. With no eligible route, or a CLI that cannot launch, `worker_start` returns an error and no worker starts. A turn that fails is reported to the driver like any other finish, without trying another model.
+
+## Worker results
+
+An interactive Claude Code driver launched with `fern start` and the Fern mod can hand off work with `worker_start` and go idle. Each time a worker finishes, whichever harness the router chose (Claude Code, Codex or Antigravity), Fern sends its id, status (`idle`, `failed` or `stopped`) and any final reply or error to that driver's conversation. The message wakes an idle driver or joins its running turn after the current tool calls. A follow-up with `worker_send` gets its own notification. No polling script is needed.
+
+The mod runs `fern workers --run <id>` to keep one request open to `GET /workers`. The daemon matches its `X-Fern-Run` header to the one on `worker_start`. This stream carries live results only. It never counts as a garden viewer. The garden keeps replies out of the log and exports. Claude Code can retain the delivered message in its own conversation history.
+
+If the stream closes or Claude Code refuses a message, the mod reports it in the transcript. Use `worker_status` to look up a result, including from Codex or a driver without the mod. After updating Fern, restart an older daemon with `fern daemon stop` and `fern start` once its workers have finished.
+
 ## What each harness sends
 
 | Signal | Claude Code | Codex |
@@ -34,6 +66,23 @@ The daemon binds port 4318 first. Only one daemon can hold it, even across diffe
 When a harness does not send something, the garden shows nothing for it and says so on its bottom line. It never guesses.
 
 Gemini CLI and Cline send OTel too and could get mapping files later. Cursor CLI cannot reach localhost, and opencode, Amp and Aider send no usable OTel.
+
+## Plan usage
+
+The Claude Code footer gets Claude's plan usage from the session. For the other rows it reads `GET http://127.0.0.1:4319/usage` at startup and once a minute. The daemon answers from memory. An unavailable provider is absent, and with the garden stopped both rows disappear.
+
+```json
+{
+  "codex": [{ "label": "wk", "percent": 13 }],
+  "antigravity": [{ "label": "5h", "percent": 1 }, { "label": "wk", "percent": 1 }]
+}
+```
+
+Each figure is the percentage used over five hours (`5h`) or a week (`wk`). The daemon checks Codex and Antigravity logins at startup and every five minutes. For Codex it keeps one app server open, merges rolling updates and reads a fresh snapshot at each check because turns in other sessions can change usage. For Antigravity it runs `agy usage --json` at each check and shows the most used group in each window.
+
+The router reads the same in-memory usage service. Antigravity keeps separate pools for Gemini and hosted Claude (`3p`). The footer shows the most used group. When launched by Fern on the default Claude account, the mod also posts its five-hour and weekly percentages to `/usage` at startup and on changes. The daemon discards them after five minutes without an update. A Claude session still draws its own figures.
+
+Usage failures go to standard error. When Fern starts the daemon in the background it saves standard error in `daemon.log` beside `fern.db`.
 
 ## The log
 
@@ -54,10 +103,13 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 ## Privacy
 
 - Every listener binds `127.0.0.1`.
+- Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The daemon keeps these figures out of the log and exports.
 - The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
 - `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
-- Identity comes only from `claude auth status --json` and `codex login status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
+- Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
+- Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
+- The hosted store in [`server/`](../server/README.md) takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern start` records the user's two choices after sign-in ([Your Fern account](account.md)). The CLI uploads nothing yet.
 
 Those native logs are the harnesses' own. To keep less of them:
 

@@ -9,12 +9,11 @@ import type { Badge, Card, Plan } from '../fern/types'
 // Finished friends stay counted in the header this long, as in the Agents pane.
 const LINGER_MS = 3 * 60_000
 
-export function badgeOf(m: Member, profile: string | null): Badge {
+export function badgeOf(m: Member): Badge {
   return {
     family: m.family,
     ...(m.model === null ? {} : { model: m.model }),
     ...(m.effort === null ? {} : { effort: m.effort }),
-    ...((m.profile ?? profile) === null ? {} : { profile: (m.profile ?? profile)! }),
     ...(m.role === null || m.agent_id === MAIN ? {} : { role: m.role }),
     ...(m.access === 'full' ? { full: true } : {}),
   }
@@ -45,7 +44,7 @@ export function board(run: RunState, colors: Map<string, number>, now: number): 
       outcome,
       ...(m.ended_ms === null || outcome === 'running' ? {} : { finishedAt: m.ended_ms }),
       ...(color === undefined ? {} : { color }),
-      badge: badgeOf(m, null),
+      badge: badgeOf(m),
     })
     if (m.milestone !== null && m.milestone.total > 0) {
       const { done, total, label } = m.milestone
@@ -67,7 +66,7 @@ export function note(run: RunState | undefined) {
 const HEX = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i
 const ANSI256 = /^ansi256\((\d+)\)$/
 
-function sgr(color: string | undefined) {
+export function sgr(color: string | undefined) {
   if (color === undefined) return '\x1b[39m'
   const hex = HEX.exec(color)
   if (hex !== null) return `\x1b[38;2;${parseInt(hex[1]!, 16)};${parseInt(hex[2]!, 16)};${parseInt(hex[3]!, 16)}m`

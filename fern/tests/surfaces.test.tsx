@@ -367,9 +367,22 @@ test('the context bar fills a braille frond on a moss rachis, frond green, crozi
   expect(barTone(100)).toBe(EMBER)
 })
 
+test('the band measures the context against the window the session really has, not the model\'s larger limit the engine\'s percent is of', async ($, on) => {
+  const { clock } = setup(on)
+  const usage = { tokens: 200_000, window: 1_000_000, percent: 20, breakdown: { rawMaxTokens: 400_000 } as never }
+  on('session.usage', () => ({ value: { startedAt: T0, context: usage, rateLimits: [] } }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  await start($, clock)
+  const bar = (percent: number) => Object.values(contextBar(percent, BAR_CELLS)).join('')
+  expect((lines(await draw($, 'PromptHint', HINT, HINT_COLUMNS))[0] ?? '').startsWith(`countdown · Opus 5.5 · ${bar(50)} 50% `)).toBe(true)
+  await $.session.measure({ context: { ...usage, tokens: 360_000, percent: 36 }, rateLimits: [], changed: ['context'] })
+  await clock.settle()
+  expect((lines(await draw($, 'PromptHint', HINT, HINT_COLUMNS))[0] ?? '').startsWith(`countdown · Opus 5.5 · ${bar(90)} 90% `)).toBe(true)
+})
+
 test('the band draws the context window as a bar beside the model, and follows each measurement', async ($, on) => {
   const { clock } = setup(on)
-  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 68_000, window: 200_000, percent: 34 }, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 68_000, window: 200_000, percent: 34, breakdown: { rawMaxTokens: 200_000 } as never }, rateLimits: [] } }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   await start($, clock)
   const bar = (percent: number) => Object.values(contextBar(percent, BAR_CELLS)).join('')

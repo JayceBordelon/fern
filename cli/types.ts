@@ -1,7 +1,7 @@
 export type Family = 'anthropic' | 'openai' | 'neutral'
 export type Kind = 'session' | 'usage' | 'compaction' | 'clear' | 'tool' | 'agent_start' | 'agent_end'
 
-export type Run = { run_id: string; harness: string; profile: string | null; label: string | null; started_ms: number }
+export type Run = { run_id: string; harness: string; label: string | null; started_ms: number }
 
 export type Agent = {
   run_id: string
@@ -11,7 +11,6 @@ export type Agent = {
   family: Family
   model: string | null
   effort: string | null
-  profile: string | null
   access: 'full' | null
   first_ms: number
 }

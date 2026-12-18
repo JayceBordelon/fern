@@ -1,8 +1,11 @@
-// The garden daemon holds 4318 as its lock and serves MCP, hooks and viewers on 4319.
+// The garden daemon holds 4318 as its lock and serves MCP, hooks, viewers and the sign-in callback on 4319.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../fern/.claude-plugin/plugin.json'
+import { renewSession } from './account'
+import { Callbacks } from './callback'
 import { self, which } from './harness'
 import { Ingest, allowlist } from './ingest'
 import { handle } from './mcp'
@@ -10,6 +13,7 @@ import { decode } from './otlp'
 import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
 import { Store } from './store'
 import type { Milestone, Msg } from './types'
+import { Usage } from './usage'
 import { Workers } from './workers'
 
 const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000
@@ -18,9 +22,16 @@ export const DAEMON_TIMEOUT_MS = 3000
 
 async function spawnDaemon() {
   const [exe, ...args] = self()
-  const child = spawn(exe!, [...args, 'daemon'], { detached: true, stdio: 'ignore' })
-  await once(child, 'spawn')
-  child.unref()
+  const dir = stateDir()
+  mkdirSync(dir, { recursive: true })
+  const log = openSync(join(dir, 'daemon.log'), 'a', 0o600)
+  try {
+    const child = spawn(exe!, [...args, 'daemon'], { detached: true, stdio: ['ignore', 'ignore', log] })
+    await once(child, 'spawn')
+    child.unref()
+  } finally {
+    closeSync(log)
+  }
 }
 
 // Both start and garden wait for the same daemon. Spawn once and only poll for readiness.
@@ -68,6 +79,9 @@ export function runDaemon() {
   const { windows, note } = codexWindows()
   const daemon = new Daemon(windows)
   daemon.listen(note)
+  const renew = () => renewSession(10 * 60).catch((error: Error) => console.error(error.message))
+  void renew()
+  setInterval(renew, 5 * 60 * 1000).unref()
   process.on('SIGTERM', () => daemon.shutdown())
   process.on('SIGINT', () => daemon.shutdown())
 }
@@ -91,19 +105,26 @@ export class Daemon {
   readonly store: Store
   readonly ingest: Ingest
   readonly workers: Workers
+  readonly callbacks = new Callbacks()
   private listeners = new Set<Listener>()
+  private drivers = new Map<string, ReadableStreamDefaultController<string>>()
   private milestones = new Map<string, Milestone>()
   private servers: Array<ReturnType<typeof Bun.serve>> = []
   private timer: ReturnType<typeof setInterval> | undefined
+  private stopping = false
 
-  constructor(windows: Record<string, number>, dbPath = join(stateDir(), 'fern.db')) {
+  constructor(windows: Record<string, number>, dbPath = join(stateDir(), 'fern.db'), readonly usage = new Usage()) {
     this.store = new Store(dbPath)
     this.ingest = new Ingest(windows)
     this.workers = new Workers({
       started: (agent, harness) => this.take(this.ingest.workerStart(agent, harness, Date.now())),
       session: (run, agent, native) => this.ingest.workerSession(run, agent, native),
-      ended: (run, agent, harness, ok) => this.take(this.ingest.workerEnd(run, agent, harness, ok, Date.now())),
-    })
+      ended: (run, owner, harness, result) => {
+        this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now()))
+        // A nested worker belongs to the worker that launched it, never to the driver.
+        if (owner === null) this.drivers.get(run)?.enqueue(`${JSON.stringify(result)}\n`)
+      },
+    }, usage)
   }
 
   // Ingest, the log, then every viewer: the one path every message takes.
@@ -127,18 +148,24 @@ export class Daemon {
   listen(note: string | null = null) {
     this.servers.push(Bun.serve({ hostname: HOST, port: OTLP_PORT, fetch: req => this.otlp(req) }))
     this.servers.push(Bun.serve({ hostname: HOST, port: MCP_PORT, idleTimeout: 0, fetch: req => this.http(req, note) }))
+    this.usage.start()
     this.store.prune(Date.now())
     this.timer = setInterval(() => this.store.prune(Date.now()), PRUNE_EVERY_MS)
   }
 
-  shutdown() {
-    this.stop()
+  async shutdown() {
+    if (this.stopping) return
+    this.stopping = true
+    await this.stop()
     process.exit(0)
   }
 
-  stop() {
+  async stop() {
     clearInterval(this.timer)
+    await this.usage.stop()
     this.workers.stopAll()
+    for (const driver of this.drivers.values()) driver.close()
+    this.drivers.clear()
     for (const server of this.servers) server.stop(true)
     this.store.close()
   }
@@ -158,12 +185,12 @@ export class Daemon {
     return Response.json({})
   }
 
-  private async http(req: Request, note: string | null) {
+  async http(req: Request, note: string | null = null) {
     const url = new URL(req.url)
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
       const body = await req.json()
-      const answer = handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, (r, agent, done, total, label) => {
+      const answer = await handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, (r, agent, done, total, label) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
         this.take([{ milestone: { run_id: r, agent_id: agent, done, total, label } }])
       }, pkg.version)
@@ -179,6 +206,11 @@ export class Daemon {
       return Response.json({})
     }
     if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0))
+    if (url.pathname === '/workers' && req.method === 'GET') {
+      if (!run || req.headers.has('x-fern-agent')) return new Response('a driver run is required', { status: 400 })
+      if (this.drivers.has(run)) return new Response('this run already has a listener', { status: 409 })
+      return this.results(run)
+    }
     if (url.pathname === '/export') {
       try {
         return new Response(this.store.export(url.searchParams.get('run') ?? '').map(msg => JSON.stringify(msg)).join('\n') + '\n')
@@ -186,6 +218,14 @@ export class Daemon {
         return new Response((error as Error).message, { status: 404 })
       }
     }
+    if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
+    if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
+      const ok = this.usage.noteClaude(await req.json().catch(() => null))
+      return new Response(null, { status: ok ? 204 : 400 })
+    }
+    if (url.pathname === '/auth/wait' && req.method === 'GET') return this.callbacks.wait(url.searchParams.get('state') ?? '')
+    if (url.pathname === '/auth/callback' && req.method === 'GET') return this.callbacks.arrive(url)
+    if (url.pathname === '/auth/consent' && req.method === 'POST') return this.callbacks.consent(req)
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
       // Send the reply before closing the viewer connections.
@@ -193,6 +233,20 @@ export class Daemon {
       return new Response(null, { status: 204 })
     }
     return new Response('not found', { status: 404 })
+  }
+
+  // Live only. Replies never enter the log, exports or the viewer stream.
+  private results(run: string) {
+    const body = new ReadableStream<string>({
+      start: controller => {
+        this.drivers.set(run, controller)
+        controller.enqueue('\n')
+      },
+      cancel: () => {
+        this.drivers.delete(run)
+      },
+    })
+    return new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } })
   }
 
   // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.

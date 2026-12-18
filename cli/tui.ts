@@ -15,7 +15,7 @@ import { DIM, display, fit, paint } from '../fern/hooks/tokens'
 
 const TRUECOLOR_PROGRAMS = ['ghostty', 'iterm.app', 'wezterm', 'vscode', 'kitty', 'alacritty', 'warpterminal']
 
-function readDisplay(env: NodeJS.ProcessEnv) {
+export function readDisplay(env: NodeJS.ProcessEnv) {
   const lower = (v: string | undefined) => v?.toLowerCase() ?? ''
   const forced = lower(env.FERN_TRUECOLOR)
   display.isTrueColor =
@@ -81,12 +81,12 @@ function frame(state: State, scene: Scene, colors: Map<string, number>, attach: 
   const percent = run?.fill_pm == null ? 0 : run.fill_pm / 10
   scene.step(now, size, run?.run.run_id, run?.prunes ?? 0, (run?.pruned_to ?? 0) / 10, percent)
   const main = run?.members.get(MAIN)
-  const lines = paneLines(cards, plans, cells, now, height, scene.garden, display.isStill, main === undefined ? undefined : badgeOf(main, run!.run.profile))
+  const lines = paneLines(cards, plans, cells, now, height, scene.garden, display.isStill, main === undefined ? undefined : badgeOf(main))
   const said = footer ?? note(run)
   return ansi([...lines.slice(0, height), ...Array.from({ length: height - lines.length }, () => []), [{ text: fit(` ${said}`, cells), color: paint(DIM) }]], cells, rows)
 }
 
-// Messages from a garden already running, for as long as it runs.
+// Messages from a garden already running, until its daemon stops, either cleanly or with the socket cut.
 async function follow(take: (msg: Msg) => void) {
   const res = await fetch(`${GARDEN_URL}/stream?after=0`).catch(() => {
     throw new Error('fern: could not open the garden stream.')
@@ -94,12 +94,23 @@ async function follow(take: (msg: Msg) => void) {
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
   let buffered = ''
   for (;;) {
-    const { value, done } = await reader.read()
-    if (done) throw new Error('fern: the garden this viewer followed has stopped.')
-    buffered += value
+    const read = await reader.read().catch(() => ({ done: true as const, value: undefined }))
+    if (read.done) return
+    buffered += read.value
     const lines = buffered.split('\n')
     buffered = lines.pop() ?? ''
     for (const line of lines) if (line !== '') take(JSON.parse(line))
+  }
+}
+
+// A daemon restarted after an update replaces the one this viewer followed, so the viewer starts over on the
+// daemon that answers next. One that cannot be started ends the viewer with ensureDaemon's error.
+async function followDaemons(state: { current: ReturnType<typeof empty> }) {
+  for (;;) {
+    state.current = empty()
+    const fresh = state.current
+    await follow(msg => void apply(fresh, msg))
+    await ensureDaemon()
   }
 }
 
@@ -118,8 +129,8 @@ async function replay(path: string, take: (msg: Msg) => void) {
 
 export async function garden(opts: { attach?: string; replay?: string }) {
   readDisplay(process.env)
-  const state = empty()
-  const take = (msg: Msg) => void apply(state, msg)
+  const state = { current: empty() }
+  const take = (msg: Msg) => void apply(state.current, msg)
   let footer: string | null = null
   let failure: Error | undefined
   if (opts.replay !== undefined) {
@@ -127,7 +138,7 @@ export async function garden(opts: { attach?: string; replay?: string }) {
     void replay(opts.replay, take).then(() => (footer = `replayed ${opts.replay} · q to quit`), error => (failure = error))
   } else {
     footer = (await ensureDaemon()).note ?? null
-    void follow(take).catch(error => (failure = error))
+    void followDaemons(state).catch(error => (failure = error))
   }
   const out = process.stdout
   const colors = new Map<string, number>()
@@ -135,7 +146,7 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   let drawn = ''
   const draw = () => {
     if (failure !== undefined) return quit(failure)
-    const screen = frame(state, scene, colors, opts.attach, out.columns ?? 80, out.rows ?? 24, Date.now(), footer)
+    const screen = frame(state.current, scene, colors, opts.attach, out.columns ?? 80, out.rows ?? 24, Date.now(), footer)
     if (screen === drawn) return
     drawn = screen
     out.write(`\x1b[H${screen}`)

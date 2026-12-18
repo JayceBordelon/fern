@@ -1,6 +1,6 @@
 {
   "name": "fern-garden",
-  "version": "1.1.1",
+  "version": "1.3.0",
   "description": "A braille garden for any coding agent harness: a big gardener for the driver, a friend for every worker.",
   "license": "MIT",
   "repository": "github:JayceBordelon/fern",

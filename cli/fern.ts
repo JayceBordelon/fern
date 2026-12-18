@@ -1,31 +1,31 @@
 #!/usr/bin/env bun
-// fern: the garden for any agent harness, its account profiles and its worker roles.
+// fern: the garden for any agent harness and its worker roles.
 import { createInterface } from 'node:readline'
 import pkg from '../fern/.claude-plugin/plugin.json'
-import { PROVIDER_HARNESS, loadRoles, ordered, rolesPath, saveRoles } from './config'
+import { login, logout } from './account'
+import type { Harness } from './config'
+import { HARNESSES, loadRoles, rolesPath, saveRoles } from './config'
 import { runDaemon, stopDaemon } from './daemon'
 import type { Session } from './launch'
-import { login, start } from './launch'
+import { start } from './launch'
 import { GARDEN_URL } from './paths'
-import { addProfile, listProfiles, removeProfile } from './profiles'
 import { garden } from './tui'
 
 const USAGE = `fern ${pkg.version}
 
   fern garden [--attach <run>] [--replay <file>]   the garden, here
   fern daemon [stop]                               run the garden daemon here or stop it
-  fern start [profile] [--no-garden] [--new|--continue|--resume] [-- harness args]
-  fern profiles                                     who each profile is logged in as
-  fern profiles add <name> --harness claude|codex [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
-  fern profiles remove <name>
-  fern login <profile>
-  fern roles [list|edit|add <name> --purpose <p> --provider anthropic|openai --model <m> --effort <e> --when <w>]
+  fern start [claude|codex] [--no-garden] [--new|--continue|--resume] [-- harness args]
+  fern login                                        sign in to Fern on this machine
+  fern logout                                       sign out of Fern on this machine
+  fern roles [list|edit|add <name> --purpose <p> [--preamble <text>]]
   fern log export --run <run>
+  fern workers --run <run>                         stream worker results for the Claude Code mod
   fern mcp --run <run> [--agent <id>]               the garden's MCP tools over stdio, for Codex`
 
 type Parsed = { positional: string[]; flags: Record<string, string | true>; rest: string[] }
 
-const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'isolated', 'help'])
+const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'help'])
 
 function parse(argv: readonly string[]): Parsed {
   const out: Parsed = { positional: [], flags: {}, rest: [] }
@@ -53,11 +53,7 @@ const flag = (p: Parsed, name: string) => (typeof p.flags[name] === 'string' ? (
 async function roles(p: Parsed) {
   const [, action = 'list', name] = p.positional
   if (action === 'list') {
-    for (const role of loadRoles()) {
-      console.log(`${role.name}: ${role.purpose}`)
-      ordered(role).forEach((c, i) => console.log(`  ${i === 0 ? '*' : ' '} ${c.model} · ${c.effort}${c.profile ? ` · ${c.profile}` : ''} (${c.provider}${c.cost ? `, ${c.cost}` : ''}) ${c.when}`))
-    }
-    console.log(`\n* recommended. Edit ${rolesPath()} or run fern roles edit.`)
+    for (const role of loadRoles()) console.log(`${role.name}: ${role.purpose}`)
     return
   }
   if (action === 'edit') {
@@ -72,13 +68,10 @@ async function roles(p: Parsed) {
     if (name === undefined) throw new Error('fern: name the role: fern roles add <name> ...')
     const all = loadRoles()
     if (all.some(r => r.name === name)) throw new Error(`fern: a role named ${name} already exists. Edit it with fern roles edit.`)
-    const need = (key: string) => flag(p, key) ?? (() => { throw new Error(`fern: --${key} is required`) })()
-    const provider = need('provider')
-    if (PROVIDER_HARNESS[provider] === undefined) throw new Error(`fern: --provider must be one of ${Object.keys(PROVIDER_HARNESS).join(', ')}`)
-    const purpose = need('purpose')
-    saveRoles([...all, { name, purpose, preamble: flag(p, 'preamble') ?? `You are a ${name}. ${purpose}`, candidates: [{ provider, model: need('model'), effort: need('effort'), when: need('when'), default: true }] }])
-    loadRoles()
-    console.log(`Added ${name}. Add more candidate models with fern roles edit.`)
+    const purpose = flag(p, 'purpose')
+    if (!purpose) throw new Error('fern: --purpose is required')
+    saveRoles([...all, { name, purpose, preamble: flag(p, 'preamble') ?? `You are a ${name}. ${purpose}` }])
+    console.log(`Added ${name}.`)
     return
   }
   throw new Error(`fern: roles takes list, edit or add, not ${action}`)
@@ -92,6 +85,17 @@ async function logExport(p: Parsed) {
   })
   if (!res.ok) throw new Error(`fern: ${await res.text()}`)
   process.stdout.write(await res.text())
+}
+
+// The engine limits HTTP streams to ten minutes. Keep one request open for the life of the mod instead.
+async function workers(p: Parsed) {
+  const run = flag(p, 'run')
+  if (!run) throw new Error('fern: fern workers --run <run>')
+  const init = { headers: { 'x-fern-run': run }, redirect: 'error', timeout: false } as const
+  const res = await fetch(`${GARDEN_URL}/workers`, init)
+  if (!res.ok) throw new Error(`fern: worker stream failed (${res.status}): ${await res.text()}`)
+  for await (const chunk of res.body!) process.stdout.write(chunk)
+  throw new Error('fern: the garden closed the worker stream.')
 }
 
 // Codex starts MCP servers over stdio: each line in is posted to the garden, each answer written back.
@@ -123,18 +127,15 @@ async function main() {
   }
   if (command === 'start') {
     const session: Session | undefined = p.flags.continue ? 'continue' : p.flags.resume ? 'resume' : p.flags.new ? 'new' : undefined
-    return start({ profile: p.positional[1], session, noGarden: p.flags['no-garden'] === true, args: p.rest })
+    const harness = p.positional[1]
+    if (harness !== undefined && !HARNESSES.includes(harness as Harness)) throw new Error(`fern: harness must be one of ${HARNESSES.join(', ')}`)
+    return start({ harness: harness as Harness | undefined, session, noGarden: p.flags['no-garden'] === true, args: p.rest })
   }
-  if (command === 'profiles') {
-    const [, action, name] = p.positional
-    if (action === undefined) return listProfiles()
-    if (action === 'add' && name !== undefined) return addProfile(name, { harness: flag(p, 'harness'), dir: flag(p, 'dir'), isolated: p.flags.isolated === true, label: flag(p, 'label'), permissions: flag(p, 'permissions') })
-    if (action === 'remove' && name !== undefined) return removeProfile(name)
-    throw new Error('fern: fern profiles [add|remove] <name>')
-  }
-  if (command === 'login') return login(p.positional[1])
+  if (command === 'login') return login()
+  if (command === 'logout') return logout()
   if (command === 'roles') return roles(p)
   if (command === 'log') return logExport(p)
+  if (command === 'workers') return workers(p)
   if (command === 'mcp') return mcpShim(p)
   throw new Error(`fern: no command ${command}. Run fern help.`)
 }

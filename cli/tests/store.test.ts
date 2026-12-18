@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { Store } from '../store'
 import type { Msg } from '../types'
 
-const run: Msg = { run: { run_id: 'r', harness: 'codex', profile: null, label: null, started_ms: 1 } }
+const run: Msg = { run: { run_id: 'r', harness: 'codex', label: null, started_ms: 1 } }
 const event = (dkey: string, ts = Date.now()): Msg => ({ event: { run_id: 'r', agent_id: 'main', session_id: 's', harness: 'codex', kind: 'usage', ts_ms: ts, recv_ms: ts, dkey, tool: null, ok: null, dur_ms: null, tok_in: 10, tok_out: 5, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: 100, native_ref: 's' } })
 
 test('a retried request is stored once, numbered by the log\'s own sequence', () => {

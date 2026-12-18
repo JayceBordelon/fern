@@ -5,7 +5,7 @@ import type { Msg } from '../types'
 import { logsJson, logsProto } from './otlp'
 
 const KEEP = allowlist()
-const CLAUDE = { 'service.name': 'claude-code', 'fern.run': 'r1', 'fern.profile': 'work' }
+const CLAUDE = { 'service.name': 'claude-code', 'fern.run': 'r1' }
 const CODEX = { 'service.name': 'codex_exec', 'fern.run': 'r2' }
 const NOW = 1_800_000_000_000
 
@@ -49,7 +49,7 @@ test('Claude Code: a main request is the driver, its fill from input and cache o
   const ingest = new Ingest()
   const [rec] = decode(logsProto(CLAUDE, [apiRequest()]), 'application/x-protobuf', '', 'logs', KEEP)
   const out = ingest.record(rec!, NOW)
-  expect(out[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', profile: 'work', label: null, started_ms: NOW } })
+  expect(out[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', label: null, started_ms: NOW } })
   expect(agents(out)[0]).toMatchObject({ agent_id: MAIN, parent_id: null, family: 'anthropic', model: 'claude-opus-5-5', effort: 'high' })
   const [e] = events(out)
   expect(e).toMatchObject({ kind: 'usage', tok_in: 10, tok_out: 20, tok_cache_r: 49_990, fill_pm: 250, ts_ms: Date.parse('2027-01-15T08:00:00.000Z') })
@@ -101,7 +101,7 @@ test('hooks: clear, a subagent starting and stopping, and the plugin milestones 
 
 test('a worker session is the worker, not the driver', () => {
   const ingest = new Ingest({ 'gpt-6-luna': 272_000 })
-  ingest.workerStart({ run_id: 'r2', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', profile: null, access: null, first_ms: NOW }, 'codex', NOW)
+  ingest.workerStart({ run_id: 'r2', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: NOW }, 'codex', NOW)
   ingest.workerSession('r2', 'w1', 'c9')
   const rec = decode(logsProto(CODEX, [{ 'event.name': 'codex.sse_event', 'event.kind': 'response.completed', 'conversation.id': 'c9', model: 'gpt-6-luna', input_token_count: 100 }]), 'x', '', 'logs', KEEP)[0]!
   const out = ingest.record(rec, NOW)
@@ -111,8 +111,8 @@ test('a worker session is the worker, not the driver', () => {
 
 test('a worker heard from before its driver leaves the run for the driver\'s telemetry to name', () => {
   const ingest = new Ingest()
-  const first = ingest.workerStart({ run_id: 'r1', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', profile: null, access: null, first_ms: NOW }, 'codex', NOW)
-  expect(first[0]).toEqual({ run: { run_id: 'r1', harness: 'unknown', profile: null, label: null, started_ms: NOW } })
+  const first = ingest.workerStart({ run_id: 'r1', agent_id: 'w1', parent_id: MAIN, role: 'reviewer', family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: NOW }, 'codex', NOW)
+  expect(first[0]).toEqual({ run: { run_id: 'r1', harness: 'unknown', label: null, started_ms: NOW } })
   const rec = decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!
-  expect(ingest.record(rec, NOW + 1)[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', profile: 'work', label: null, started_ms: NOW } })
+  expect(ingest.record(rec, NOW + 1)[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', label: null, started_ms: NOW } })
 })

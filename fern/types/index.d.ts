@@ -30,7 +30,6 @@ export type Badge = {
   family: 'anthropic' | 'openai' | 'neutral'
   model?: string
   effort?: string
-  profile?: string
   role?: string
   /** A worker given full access, drawn plainly so nobody misses it. */
   full?: boolean
@@ -51,6 +50,15 @@ export type UpdateNotice = {
   isShown: boolean
 }
 
+/** A subscription whose plan usage the footer shows. */
+export type Provider = 'claude' | 'codex' | 'antigravity'
+
+/** How much of one plan window is used, a whole percentage, by its label (`5h`, `wk`). */
+export type QuotaWindow = { label: string; percent: number }
+
+/** Each signed in subscription's windows. A provider that is absent is not shown. */
+export type Quotas = Partial<Record<Provider, QuotaWindow[]>>
+
 declare module 'claude-code' {
   interface PluginState {
     fern: {
@@ -65,6 +73,7 @@ declare module 'claude-code' {
       place: string | null
       gardenFrame: Frame
       update: UpdateNotice | null
+      quotas: Quotas
     }
   }
 }

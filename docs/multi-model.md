@@ -1,13 +1,12 @@
 # Many models, one garden
 
-Any harness Fern launches can drive workers of either family: Claude driving Claudes and GPT models, Codex driving Claudes, GPT driving GPT. The driver is the big gardener. Each worker is a friend in the garden with a badge: its family mark, its role, the exact model, its effort and the profile it runs on.
+Claude Code and Codex can both drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge with its family mark, role, exact model and effort.
 
 ## Drivers and workers
 
 - **The driver** is the session you talk to, started with `fern start`. It plans, splits the work and reads what comes back.
-- **A worker** is a separate Codex or Claude run the driver starts through the garden's MCP tools. It does one task and reports back.
+- **A worker** is a separate Codex, Claude Code or Antigravity run the driver starts through the garden's MCP tools. It does one task and reports back.
 - Keep the driver for judgment and the workers for well-scoped tasks. A worker sees only the prompt it was given, so give it everything it needs.
-- Use the other family for review. A reviewer from a different family than the implementer catches different mistakes.
 
 ## The tools
 
@@ -15,38 +14,39 @@ The garden serves these over MCP (as `garden` in the harnesses Fern launches):
 
 | Tool | What it does |
 | --- | --- |
-| `roles_list` | The roles you configured, each with its candidate models, the recommended one first. |
-| `worker_start` | Starts a worker: `{role, model, profile?, prompt, full_access?, cwd?}`. Returns its id at once. |
+| `roles_list` | Optional roles and their purposes. |
+| `worker_start` | Takes `{task, prompt, size?, role?, model?, full_access?, cwd?}`. Returns `worker`, `status`, `harness`, `model`, `effort` and `reason`. |
 | `worker_status` | `working`, `idle`, `failed` or `stopped`, its last reply once idle, its error once failed. |
 | `worker_send` | A follow-up to an idle worker in the same session. |
 | `worker_stop` | Stops a working worker. |
 | `milestones` | `{agent?, done, total, label}`: progress a track can show. |
 
-## Always ask which model
+## Choosing a worker
 
-This is the standard: **before a driver hands out work, it asks you which model to use.**
+Give the driver a task. It can call `worker_start` directly.
 
-- The driver calls `roles_list`, then offers that role's candidates as a pick list, recommended first.
-- In Claude Code it asks with its AskUserQuestion tool. In other harnesses, with whatever that harness uses to ask.
-- `worker_start` without a model does not guess. It returns an error that lists the choices to offer.
-- Effort comes from the candidate and is always passed explicitly, since some models default low.
+```json
+{ "task": "review", "size": "small", "prompt": "Review the parser change for off-by-one errors." }
+```
+
+Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `model` when the user names one. Use the exact id from [the catalog](../cli/models.json), such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. The same sign-in, quota and quality checks apply to an override. A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`. An interactive Claude Code driver with the Fern mod is told each time a turn finishes, so it needs no polling ([worker results](garden.md#worker-results)).
 
 ## Access
 
-- Workers write in their workspace and nowhere else: Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered.
+- Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--sandbox --mode auto`, so its shell commands run inside the sandbox instead of being refused.
 - `full_access: true` lifts that for one task. Only set it when you asked for it. The garden marks those workers with `! full` in red so nobody misses it.
-- The driver runs with whatever its profile says (see [config.md](config.md)).
+- The driver runs on your own harness login, with whatever flags you passed after `--` to `fern start`.
 
 ## Milestones
 
-- Workers Fern starts are told to report milestones and are known by their own id, so they can leave out `agent`.
+- Claude Code and Codex workers receive the garden MCP tools and can leave out `agent`. Antigravity workers report start and finish through Fern. The driver can send milestones for them by id.
 - Report the plan first (`done: 0`, `total`, the first milestone as `label`), then again each time one is reached. Never save them for the end.
 - In Claude Code, subagents use the mod's own `mcp__fern__milestones` tool, and the mod's hooks pass their progress to the garden.
 
 ## Privacy
 
 - The garden listens on 127.0.0.1 only and keeps metadata: ids, model names, token counts, durations, outcomes.
-- Fern launches every harness with prompt, response and tool content logging off, and drops any attribute it does not need before it is stored.
+- Fern disables content logging for Claude Code and Codex telemetry and keeps Antigravity replies out of the log.
 - A worker's last reply is held in memory for its driver and never written down.
 - Accounts are read only through each CLI's own status command. Fern never opens a credential file.
 

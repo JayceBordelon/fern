@@ -1,0 +1,222 @@
+{
+  "version": "2026-12-18",
+  "routes": [
+    {
+      "id": "claude-fable-5-2", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 8, "output": 40},
+      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 5, "long_horizon": 5, "quick": 2}
+    },
+    {
+      "id": "claude-opus-5-5", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 4, "output": 20},
+      "fit": {"explore": 4, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 3}
+    },
+    {
+      "id": "claude-sonnet-5-5", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 2, "output": 10},
+      "fit": {"explore": 5, "research": 4, "implement": 5, "implement_hard": 4, "review": 4, "long_horizon": 5, "quick": 4}
+    },
+    {
+      "id": "claude-haiku-5-5", "harness": "claude", "quota": "claude", "lightOnly": true,
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 0.1, "output": 0.5},
+      "long": {"above": 100000, "input": 0.5, "output": 2.5},
+      "fit": {"explore": 3, "research": 2, "implement": 2, "implement_hard": 1, "review": 2, "long_horizon": 1, "quick": 4}
+    },
+    {
+      "id": "claude-fable-5-1", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 10, "output": 50},
+      "fit": {"explore": 4, "research": 4, "implement": 4, "implement_hard": 4, "review": 3, "long_horizon": 4, "quick": 3}
+    },
+    {
+      "id": "claude-opus-5", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 5, "output": 25},
+      "fit": {"explore": 3, "research": 4, "implement": 4, "implement_hard": 3, "review": 3, "long_horizon": 4, "quick": 3}
+    },
+    {
+      "id": "claude-sonnet-5", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 2, "output": 10},
+      "fit": {"explore": 3, "research": 2, "implement": 2, "implement_hard": 2, "review": 2, "long_horizon": 2, "quick": 4}
+    },
+    {
+      "id": "gpt-6.3-astra", "harness": "codex", "quota": "codex",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 8, "output": 40},
+      "long": {"above": 272000, "input": 16, "output": 60},
+      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 5}
+    },
+    {
+      "id": "gpt-6.2-astra", "harness": "codex", "quota": "codex",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 8, "output": 40},
+      "long": {"above": 272000, "input": 16, "output": 60},
+      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 5, "long_horizon": 4, "quick": 4}
+    },
+    {
+      "id": "gpt-6.2-sol", "harness": "codex", "quota": "codex",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 2, "output": 10},
+      "long": {"above": 272000, "input": 4, "output": 15},
+      "fit": {"explore": 4, "research": 4, "implement": 5, "implement_hard": 4, "review": 4, "long_horizon": 4, "quick": 5}
+    },
+    {
+      "id": "gpt-6-luna", "harness": "codex", "quota": "codex", "lightOnly": true,
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 0.1, "output": 0.5},
+      "long": {"above": 272000, "input": 0.2, "output": 0.75},
+      "fit": {"explore": 2, "research": 2, "implement": 2, "implement_hard": 1, "review": 1, "long_horizon": 1, "quick": 5}
+    },
+    {
+      "id": "gemini-4-neon", "harness": "agy", "quota": "gemini",
+      "efforts": ["low", "medium", "high", "xhigh"],
+      "usdPerMillion": {"input": 3, "output": 15},
+      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 5, "long_horizon": 4, "quick": 2}
+    },
+    {
+      "id": "gemini-4-carbon", "harness": "agy", "quota": "gemini",
+      "efforts": ["low", "medium", "high"],
+      "usdPerMillion": {"input": 4, "output": 20},
+      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 3}
+    },
+    {
+      "id": "gemini-4-hydrogen", "harness": "agy", "quota": "gemini",
+      "efforts": ["low", "medium", "high", "xhigh"],
+      "usdPerMillion": {"input": 1.5, "output": 7.5},
+      "fit": {"explore": 4, "research": 4, "implement": 4, "implement_hard": 3, "review": 4, "long_horizon": 4, "quick": 4}
+    },
+    {
+      "id": "gemini-helium", "harness": "agy", "quota": "gemini",
+      "efforts": ["low", "medium", "high", "xhigh"],
+      "usdPerMillion": {"input": 1.5, "output": 7.5},
+      "fit": {"explore": 5, "research": 4, "implement": 4, "implement_hard": 4, "review": 4, "long_horizon": 4, "quick": 5}
+    },
+    {
+      "id": "gemini-4-argon", "harness": "agy", "quota": "gemini", "available": false,
+      "efforts": ["low", "medium", "high"],
+      "usdPerMillion": {"input": 4, "output": 20},
+      "fit": {"explore": 4, "research": 4, "implement": 4, "implement_hard": 4, "review": 3, "long_horizon": 4, "quick": 3}
+    },
+    {
+      "id": "agy:claude-opus-5-5", "harness": "agy", "quota": "3p",
+      "efforts": ["low", "medium", "high", "max"],
+      "usdPerMillion": {"input": 4, "output": 20},
+      "fit": {"explore": 4, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 3}
+    },
+    {
+      "id": "agy:claude-sonnet-5-5", "harness": "agy", "quota": "3p",
+      "efforts": ["low", "medium", "high", "max"],
+      "usdPerMillion": {"input": 2, "output": 10},
+      "fit": {"explore": 5, "research": 4, "implement": 5, "implement_hard": 4, "review": 4, "long_horizon": 5, "quick": 4}
+    }
+  ],
+  "sources": {
+    "prices": [
+      "https://aistudio.google.com/docs/models/gemini-4-argon",
+      "https://aistudio.google.com/docs/models/gemini-4-carbon",
+      "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+      "https://aistudio.google.com/docs/models/gemini-4-neon",
+      "https://aistudio.google.com/docs/pricing",
+      "https://cloud.google.com/model-garden/pricing",
+      "https://developers.openai.com/api/docs/guides/prompt-caching/",
+      "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "https://developers.openai.com/api/docs/pricing",
+      "https://developers.openai.com/api/docs/pricing?context-length=long&latest-pricing-expanded=true",
+      "https://developers.openai.com/api/docs/pricing?context-length=short&latest-pricing-expanded=true",
+      "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
+      "https://platform.claude.com/docs/en/about-claude/pricing"
+    ],
+    "harnesses": [
+      "https://antigravity.google/docs/business/models/",
+      "https://antigravity.google/docs/cli/commands/effort/",
+      "https://antigravity.google/docs/cli/commands/usage/",
+      "https://antigravity.google/docs/models/",
+      "https://antigravity.google/docs/plans/",
+      "https://code.claude.com/docs/en/model-config",
+      "https://developers.openai.com/codex/models/",
+      "https://github.com/JayceBordelon/fern/blob/f46e64a238196843acbdca0a2ec430c28d20e9f4/cli/workers.ts#L119-L122",
+      "https://github.com/dorukardahan/headless-relay/blob/main/references/cli-reference.md",
+      "https://github.com/google-antigravity/antigravity-cli/issues/2280",
+      "https://help.openai.com/en/articles/20001275-agentic-tools-in-chatgpt",
+      "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+      "https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan",
+      "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan"
+    ],
+    "capability": [
+      "https://artificialanalysis.ai/evaluations/terminal-bench-science",
+      "https://artificialanalysis.ai/models/claude-fable-5-1",
+      "https://artificialanalysis.ai/models/claude-fable-5-2",
+      "https://artificialanalysis.ai/models/claude-haiku-5-5",
+      "https://artificialanalysis.ai/models/claude-opus-5",
+      "https://artificialanalysis.ai/models/claude-opus-5-5",
+      "https://artificialanalysis.ai/models/claude-sonnet-5",
+      "https://artificialanalysis.ai/models/claude-sonnet-5-5",
+      "https://artificialanalysis.ai/models/gemini-4-argon",
+      "https://artificialanalysis.ai/models/gemini-4-carbon",
+      "https://artificialanalysis.ai/models/gemini-4-hydrogen",
+      "https://artificialanalysis.ai/models/gemini-4-neon",
+      "https://artificialanalysis.ai/models/gemini-helium",
+      "https://artificialanalysis.ai/models/gpt-6-2-astra",
+      "https://artificialanalysis.ai/models/gpt-6-2-sol",
+      "https://artificialanalysis.ai/models/gpt-6-3-astra",
+      "https://artificialanalysis.ai/models/gpt-6-luna",
+      "https://deepmind.google/models/model-cards/gemini-4-argon/",
+      "https://deepmind.google/models/model-cards/gemini-4-carbon/",
+      "https://deepmind.google/models/model-cards/gemini-4-hydrogen/",
+      "https://deepmind.google/models/model-cards/gemini-4-neon/",
+      "https://deepmind.google/models/model-cards/gemini-helium/",
+      "https://deploymentsafety.openai.com/gpt-6-2-astra-sol",
+      "https://deploymentsafety.openai.com/gpt-6-3-astra",
+      "https://epoch.ai/benchmarks",
+      "https://epoch.ai/models/claude-fable-5-1",
+      "https://epoch.ai/models/claude-fable-5-2",
+      "https://epoch.ai/models/claude-haiku-5-5",
+      "https://epoch.ai/models/claude-opus-5",
+      "https://epoch.ai/models/claude-opus-5-5",
+      "https://epoch.ai/models/claude-sonnet-5",
+      "https://epoch.ai/models/claude-sonnet-5-5",
+      "https://epoch.ai/models/gemini-4-argon",
+      "https://epoch.ai/models/gemini-4-carbon",
+      "https://epoch.ai/models/gemini-4-hydrogen",
+      "https://epoch.ai/models/gemini-4-neon",
+      "https://epoch.ai/models/gpt-6-2-astra",
+      "https://epoch.ai/models/gpt-6-2-sol",
+      "https://epoch.ai/models/gpt-6-3-astra",
+      "https://epoch.ai/models/gpt-6-luna",
+      "https://openai.com/index/introducing-gpt-6-3-astra/",
+      "https://openai.com/index/introducing-gpt-6-sol-and-luna/",
+      "https://swesweep.com/results/",
+      "https://vandatateam.com/ai-model-benchmarks/gpt-6-2-astra",
+      "https://www.anthropic.com/claude-fable-and-mythos-5-2",
+      "https://www.anthropic.com/claude-haiku-5-5",
+      "https://www.anthropic.com/claude-opus-5-5",
+      "https://www.anthropic.com/claude-sonnet-5-5",
+      "https://www.benchleader.com/benchmarks/aa_automationbench",
+      "https://www.benchleader.com/benchmarks/aa_hle_diamond",
+      "https://www.benchleader.com/benchmarks/aa_lcr",
+      "https://www.benchleader.com/benchmarks/aa_mlcr",
+      "https://www.benchleader.com/compare/claude-fable-5-1-vs-claude-fable-5-2",
+      "https://www.benchleader.com/compare/claude-opus-5-vs-claude-sonnet-5",
+      "https://www.benchleader.com/models/claude-fable-5-1",
+      "https://www.benchleader.com/models/claude-haiku-5-5",
+      "https://www.benchleader.com/models/claude-sonnet-5",
+      "https://www.benchleader.com/models/gemini-4-argon",
+      "https://www.benchleader.com/models/gemini-4-carbon",
+      "https://www.benchleader.com/models/gpt-6-luna",
+      "https://www.perplexity.ai/changelog/multiplayer-teammates-gpt-6-3-astra-and-security-teammates",
+      "https://www.tbench.ai/?version=4.1",
+      "https://www.tbench.ai/news/terminal-bench-science-0-1",
+      "https://www.vals.ai/benchmarks/legal_research",
+      "https://www.vals.ai/benchmarks/terminal-bench-4-1",
+      "https://www.vals.ai/benchmarks/terminal-bench-science"
+    ]
+  }
+}
