@@ -56,7 +56,7 @@ type Worker = {
 export type StartArgs = { task: Task; title?: string; size?: Size; role?: string; model?: string; prompt?: string; full_access?: boolean; cwd?: string }
 
 export type Sink = {
-  started(agent: Agent, harness: string): void
+  started(agent: Agent, harness: string): void | Promise<void>
   session(run: string, agent: string, native: string): void
   ended(run: string, owner: string | null, harness: string, result: Finish): void
 }
@@ -196,7 +196,7 @@ export class Workers {
     w.reply = null
     w.error = null
     const family: Family = model.startsWith('claude-') ? 'anthropic' : harness === 'codex' ? 'openai' : 'neutral'
-    this.sink.started({
+    await this.sink.started({
       run_id: w.run, agent_id: w.id, parent_id: MAIN, role: w.role, title: w.title, family, model, effort,
       access: w.full ? 'full' : null, first_ms: Date.now(),
     }, source(harness))

@@ -254,9 +254,25 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
   return { session, fresh }
 }
 
-export async function login() {
-  const { session, fresh } = await signedIn()
+export async function pullAccountMemories(garden = GARDEN_URL, cwd = process.cwd()) {
+  try {
+    await ensureDaemon({ url: garden })
+    await fetch(`${garden}/sync/pull`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    })
+  } catch {
+    // Offline or an older daemon should not stop sign-in.
+  }
+}
+
+export async function login(opts: GateOpts = {}) {
+  const { session, fresh } = await signedIn(opts)
   if (!fresh) console.log(`\n  ${signedInLine(session)}`)
+  if (session.consent?.memory) await pullAccountMemories(opts.garden ?? GARDEN_URL)
   await harnessLogins()
 }
 

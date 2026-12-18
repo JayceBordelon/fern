@@ -128,7 +128,7 @@ test('the daemon returns an MCP error without spawning when every CLI is missing
     const { result } = await response.json() as { result: { isError: boolean; content: { text: string }[] } }
     expect(result.isError).toBe(true)
     expect(result.content[0]!.text).toContain('No available route')
-    expect(daemon.store.agents()).toEqual([])
+    expect(await daemon.store.agents()).toEqual([])
   } finally {
     await daemon.stop()
   }
@@ -179,7 +179,7 @@ async function listen(run: string) {
   return async () => JSON.parse(await read())
 }
 
-const ends = () => daemon.store.eventsAfter(0).filter(e => e.kind === 'agent_end')
+const ends = async () => (await daemon.store.eventsAfter(0)).filter(e => e.kind === 'agent_end')
 
 test('each finish goes only to its run, including a failure and a second turn', async () => {
   scripted()
@@ -195,7 +195,7 @@ test('each finish goes only to its run, including a failure and a second turn', 
   expect(await b()).toMatchObject({ worker: failed.worker, status: 'failed', error: 'task failed' })
   await drive('a', 'worker_send', { worker, message: 'again' })
   expect(await a()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
-  const logged = JSON.stringify([daemon.store.runs(), daemon.store.agents(), daemon.store.eventsAfter(0)])
+  const logged = JSON.stringify([await daemon.store.runs(), await daemon.store.agents(), await daemon.store.eventsAfter(0)])
   expect(logged).not.toContain('"second"')
   expect(logged).not.toContain('task failed')
 })
@@ -208,7 +208,7 @@ test('a routed Antigravity worker notifies once per turn, including after worker
   expect(await next()).toEqual({ worker: pick.worker, status: 'idle', reply: 'first', error: null })
   await drive('a', 'worker_send', { worker: pick.worker, message: 'again' })
   expect(await next()).toEqual({ worker: pick.worker, status: 'idle', reply: 'second', error: null })
-  expect(ends()).toHaveLength(2)
+  expect(await ends()).toHaveLength(2)
 })
 
 test('a stop reports once and the killed process cannot finish a new turn', async () => {
@@ -222,7 +222,7 @@ test('a stop reports once and the killed process cannot finish a new turn', asyn
   await expect(drive('a', 'worker_stop', { worker })).rejects.toThrow('already stopped')
   await drive('a', 'worker_send', { worker, message: 'resume' })
   expect(await next()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
-  expect(ends()).toHaveLength(3)
+  expect(await ends()).toHaveLength(3)
 })
 
 test('only one driver can listen, disconnect releases it and nested results stay out', async () => {
@@ -257,7 +257,7 @@ test('milestones tool updates the worker title in store, status and live viewer 
     const { result } = await res.json() as { result: { isError?: boolean; content: [{ text: string }] } }
     expect(result.isError).toBeUndefined()
     expect(result.content[0].text).toBe(`${worker}: 1/3`)
-    expect(daemon.store.agents().find(one => one.agent_id === worker)?.title).toBe('Refined task title')
+    expect((await daemon.store.agents()).find(one => one.agent_id === worker)?.title).toBe('Refined task title')
     expect(await drive('a', 'worker_status', { worker })).toMatchObject({ worker, title: 'Refined task title' })
     expect(seen).toContainEqual({ milestone: { run_id: 'a', agent_id: worker, done: 1, total: 3, label: 'Run checks', title: 'Refined task title' } })
   } finally {
