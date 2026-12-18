@@ -362,9 +362,7 @@ async function prune($: $, percent: number) {
 
 // A compaction of the main conversation that stood: its fill afterwards from the tokens it left, else none yet.
 async function compacted($: $, tokensAfter: number | undefined) {
-  const window = await $.session.usage().then(usage => usage.context.window, () => undefined)
-  const percent = tokensAfter === undefined || window === undefined || window <= 0 ? 0 : Math.round((100 * tokensAfter) / window)
-  await prune($, percent)
+  await prune($, fillOf(tokensAfter, await sessionWindow($).catch(() => undefined)) ?? 0)
 }
 
 // A milestone reached: the crew's help shows on the big fern as new growth, once the gardener next plans, or at once
@@ -508,9 +506,22 @@ async function noteSession($: $) {
   if (folder !== null) await update($, place, () => folder)
 }
 
+// The window the session really fills: the one it compacts at, which can be smaller than the model's limit that
+// `context.window` and `context.percent` measure against.
+async function sessionWindow($: $) {
+  const usage = await $.session.usage({ breakdown: 'summary' })
+  return usage.context.breakdown?.rawMaxTokens
+}
+
+// A whole percentage of `window` that `tokens` fill, none until both are known.
+function fillOf(tokens: number | undefined, window: number | undefined) {
+  if (tokens === undefined || window === undefined || window <= 0) return undefined
+  return Math.min(100, Math.round((100 * tokens) / window))
+}
+
 // Written only when the whole percentage moves, so the band redraws no more than that. The big fern follows it.
-async function noteContext($: $, percent: number | undefined) {
-  const value = percent === undefined ? null : Math.round(percent)
+async function noteContext($: $, tokens: number | undefined) {
+  const value = fillOf(tokens, await sessionWindow($)) ?? null
   followContext($, value)
   if (value !== (await read($, context))) await update($, context, () => value)
 }
@@ -634,7 +645,7 @@ export const register: Register = on => {
     void noteSession($).catch(() => undefined)
     void $.session
       .usage()
-      .then(usage => Promise.all([noteContext($, usage.context.percent), noteClaude($, usage.rateLimits)]))
+      .then(usage => Promise.all([noteContext($, usage.context.tokens), noteClaude($, usage.rateLimits)]))
       .catch(() => undefined)
     void registerToggle($)
     void closeStrays($).catch(() => undefined)
@@ -698,7 +709,7 @@ export const register: Register = on => {
   // The engine measures after each main turn, so the band's context figure, the big fern and Claude's plan usage
   // follow without polling.
   on('session.measure', async ($, e, next) => {
-    if (e.changed.includes('context')) await noteContext($, e.context.percent).catch(() => undefined)
+    if (e.changed.includes('context')) await noteContext($, e.context.tokens).catch(() => undefined)
     if (e.changed.includes('rateLimits')) await noteClaude($, e.rateLimits).catch(() => undefined)
     return next(e)
   })

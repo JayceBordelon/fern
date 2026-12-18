@@ -60,7 +60,7 @@ function setup(on: On, list: AgentInfo[], isTrueColor: boolean, theme = 'dark', 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('tool.call', () => ({ result: {} }))
-  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 160_000, window: 200_000, percent: 80 }, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 160_000, window: 1_000_000, percent: 16, breakdown: { rawMaxTokens: 200_000 } as never }, rateLimits: [] } }))
   return clock
 }
 

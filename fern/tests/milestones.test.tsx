@@ -131,7 +131,7 @@ test('a subagent sets milestones: its friend\'s track counts them and says the o
   // Held still, so the friend holds its pose and only its track and the fern change from one drawing to the next.
   on('env.get', (_, e) => ({ value: e.name === 'FERN_REDUCED_MOTION' ? '1' : undefined }))
   // The context window half full, so the big fern stands tall enough to show its new growth.
-  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 100_000, window: 200_000, percent: 50 }, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 100_000, window: 1_000_000, percent: 10, breakdown: { rawMaxTokens: 200_000 } as never }, rateLimits: [] } }))
   const { clock, world } = setup(on)
   await start($, clock)
   world.list = [agent('a1', { description: 'Draft the issues memo' })]

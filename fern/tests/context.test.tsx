@@ -15,6 +15,7 @@ const T0 = 1_800_000_000_000
 const SECOND = 1000
 const MINUTE = 60 * SECOND
 const WINDOW = 200_000
+const MODEL_LIMIT = 1_000_000
 const PANE_ID = 'agents-pane'
 const SIZES: Size[] = [
   { cells: 50, rows: 34 },
@@ -233,7 +234,8 @@ function setup(on: On, world: { percent: number }, isStill = false) {
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.cwd', () => ({ value: '/work' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: (WINDOW * world.percent) / 100, window: WINDOW, percent: world.percent }, rateLimits: [] } }))
+  // The model's limit is five times the window the session compacts at, which is what the fern is measured against.
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: (WINDOW * world.percent) / 100, window: MODEL_LIMIT, percent: (world.percent * WINDOW) / MODEL_LIMIT, breakdown: { rawMaxTokens: WINDOW } as never }, rateLimits: [] } }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   on('session.compact', () => ({ messages: SUMMARY, tokensAfter: (WINDOW * world.percent) / 100 }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))

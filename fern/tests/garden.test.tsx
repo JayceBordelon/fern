@@ -581,7 +581,7 @@ function setup(on: On, world: { list: AgentInfo[]; isShown: boolean }, isStill =
   on('session.cwd', () => ({ value: '/work' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // The context window half full or so, so the fern stands tall enough for a pod.
-  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 120_000, window: 200_000, percent: CONTEXT }, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 120_000, window: 1_000_000, percent: 12, breakdown: { rawMaxTokens: 200_000 } as never }, rateLimits: [] } }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('tool.call', () => ({ result: {} }))
   return { clock, frames }
