@@ -1,0 +1,14 @@
+project_id = "fern"
+
+[db]
+major_version = 17
+
+[auth.external.google]
+enabled = true
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
+
+[functions.api]
+verify_jwt = true
+import_map = "./functions/api/deno.json"
+entrypoint = "./functions/api/index.ts"
