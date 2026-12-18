@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AuthSession, Supabase } from '../account'
-import { INSTALL, NOTICE_VERSION, authorizeUrl, challengeFor, consentSummary, exchange, harnessRow, loadSession, parseAccount, pkcePair, planLabel, recordConsent, refresh, saveSession, sessionPath, signedIn } from '../account'
+import { INSTALL, NOTICE_VERSION, authorizeUrl, challengeFor, consentSummary, exchange, harnessRow, loadSession, parseAccount, pkcePair, planLabel, recordConsent, refresh, renewSession, saveSession, sessionPath, signedIn } from '../account'
 import { Callbacks } from '../callback'
 import { consentPage, donePage, errorPage, htmlResponse } from '../pages'
 import { HOST } from '../paths'
@@ -360,4 +360,23 @@ test('the harness rows line up and say what to do', () => {
 
 test('the consent summary says what is on', () => {
   expect(consentSummary({ memory: true, traces: false })).toContain('✓ Personalization on   ○ Routing optimization off')
+})
+
+test('concurrent renewals refresh once and keep the file private', async () => {
+  const { server, sb, seen } = stub()
+  saveSession(SESSION)
+  const [a, b] = await Promise.all([renewSession(60, Date.now, sb), renewSession(60, Date.now, sb)])
+  expect(seen.filter(one => one.path === '/auth/v1/token')).toHaveLength(1)
+  expect(a?.refresh_token).toBe('rt2')
+  expect(b?.refresh_token).toBe('rt2')
+  expect(statSync(sessionPath()).mode & 0o777).toBe(0o600)
+  server.stop(true)
+})
+
+test('a refused refresh ends the sign-in', async () => {
+  const { server, sb } = stub(seen => (seen.path === '/auth/v1/token' ? new Response('invalid', { status: 400 }) : undefined))
+  saveSession(SESSION)
+  expect(await renewSession(60, Date.now, sb)).toBeNull()
+  expect(loadSession()).toBeNull()
+  server.stop(true)
 })

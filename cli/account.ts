@@ -2,7 +2,7 @@
 // consent choices. Fern never reads a harness's or Google's credentials. It only asks each harness CLI whether it
 // is signed in.
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import type { Arrival } from './callback'
@@ -66,8 +66,42 @@ export function loadSession(): AuthSession | null {
 export function saveSession(session: AuthSession) {
   mkdirSync(configDir(), { recursive: true })
   const path = sessionPath()
-  writeFileSync(path, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 })
-  chmodSync(path, 0o600)
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 })
+  renameSync(`${path}.tmp`, path)
+}
+
+// Supabase rotates the refresh token on every use and revokes the whole session when a spent one comes back, so
+// only one process may refresh at a time. Whoever holds the lock rereads the file first, in case another just did.
+async function withSessionLock<T>(work: () => Promise<T>): Promise<T> {
+  const lock = `${sessionPath()}.lock`
+  mkdirSync(configDir(), { recursive: true })
+  for (let waited = 0; ; waited += 100) {
+    try {
+      mkdirSync(lock)
+      break
+    } catch {
+      if (Date.now() - statSync(lock, { throwIfNoEntry: false })!.mtimeMs > 30_000) rmdirSync(lock)
+      else if (waited > 15_000) throw new Error(`fern: another Fern process is holding ${lock}.`)
+      await Bun.sleep(100)
+    }
+  }
+  try {
+    return await work()
+  } finally {
+    rmdirSync(lock)
+  }
+}
+
+// Refreshes the saved session when it expires within `within` seconds. Null means the sign-in has ended.
+export function renewSession(within = EARLY_S, now = Date.now, sb = SUPABASE): Promise<AuthSession | null> {
+  return withSessionLock(async () => {
+    const session = loadSession()
+    if (session === null || session.expires_at - within > now() / 1000) return session
+    const renewed = await refresh(session, sb)
+    if (renewed === null) rmSync(sessionPath())
+    else if (renewed !== session) saveSession(renewed)
+    return renewed
+  })
 }
 
 export function logout() {
@@ -202,10 +236,8 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
     session = null
   }
   if (session !== null && session.expires_at - EARLY_S <= now() / 1000) {
-    const renewed = await refresh(session, opts.sb)
-    if (renewed === null) console.log('Your Fern sign-in has ended.')
-    else if (renewed !== session) saveSession(renewed)
-    session = renewed
+    session = await renewSession(EARLY_S, now, opts.sb)
+    if (session === null) console.log('Your Fern sign-in has ended.')
   }
   if (session === null) {
     if (!process.stdin.isTTY && opts.open === undefined) {
