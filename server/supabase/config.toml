@@ -3,6 +3,10 @@ project_id = "fern"
 [db]
 major_version = 17
 
+[auth]
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://127.0.0.1:4319/auth/callback"]
+
 [auth.external.google]
 enabled = true
 client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"

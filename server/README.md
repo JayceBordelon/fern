@@ -71,7 +71,7 @@ In the Google Cloud console:
 In the Supabase dashboard, under Authentication:
 
 1. Sign In / Providers: check that Google is on after `config push`, and turn Email off so Google is the only way in.
-2. URL Configuration: add the redirect URL of Fern's desktop sign-in once the client has one.
+2. URL Configuration: add `http://127.0.0.1:4319/auth/callback`, where the garden daemon takes Fern's desktop sign-in. `config.toml` lists it too, so `config push` keeps it.
 
 ## Research access
 
