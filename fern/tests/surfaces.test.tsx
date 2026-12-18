@@ -226,19 +226,21 @@ test('the word carries the call\'s state: a still frond word with a dim ellipsis
   expect(marks(cut, 'bash      ')[0]?.color).toBe(DIM_HEX)
 })
 
-test('an Agent call grows from the small gardener, names its type and model, then its task in its own case, and coils while it runs', async ($, on) => {
+test('an Agent call grows from the small gardener, leads with its task title, keeps type and model dim, and coils while it runs', async ($, on) => {
   const { clock } = setup(on)
   await start($, clock)
   const tip = `${PAD}${BRANCH}${CLAUDE_MARK} `
   const drawn = await draw($, 'ToolUse', { ...CALL, tool: 'Agent', input: { subagent_type: 'implementer', model: 'opus', description: 'Minimal restyle', prompt: 'x' } })
   // The gardener is two cells wide, so the label gives up one and the argument starts in the usual column.
-  expect(lines(drawn)).toEqual([`${tip}agent    implementer · opus  Minimal restyle`])
+  expect(lines(drawn)).toEqual([`${tip}agent    Minimal restyle  implementer · opus`])
   expect(cellsOf(`${tip}agent    `)).toBe(cellsOf(`${PAD}${BRANCH}${LEAFLETS[0]} ${'read'.padEnd(LABEL_CELLS)}`))
   expect(marks(drawn, `${CLAUDE_MARK} `)[0]?.color).toBe(FROND_HEX)
   const plain = await draw($, 'ToolUse', { ...CALL, tool: 'Agent', input: { description: 'Look around', prompt: 'x' } })
-  expect(lines(plain)).toEqual([`${tip}agent    general-purpose  Look around`])
+  expect(lines(plain)).toEqual([`${tip}agent    Look around  general-purpose`])
   const running = await draw($, 'ToolUse', { ...CALL, tool: 'Agent', input: { description: 'Look around', prompt: 'x' }, isRunning: true })
-  expect(still(lines(running))).toEqual([`${tip}agent    general-purpose  Look around ${SPINNER[0]}`])
+  expect(still(lines(running))).toEqual([`${tip}agent    Look around  general-purpose ${SPINNER[0]}`])
+  const worker = await draw($, 'ToolUse', { ...CALL, tool: 'mcp__garden__worker_start', input: { task: 'implement', title: 'CLI picker and fern pref', prompt: 'Long worker prompt' } })
+  expect(leafed(lines(worker))).toEqual([`${ROW}worker_s… CLI picker and fern pref`])
 })
 
 test('the expanded view gets the engine\'s own tool row', async ($, on) => {

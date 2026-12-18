@@ -5,7 +5,7 @@ import { route } from './router'
 import type { Route, Size, Task } from './router'
 import type { Usage } from './usage'
 import { claudeMcp, codexConfig, harnessEnv, need } from './harness'
-import { MAIN } from './ingest'
+import { MAIN, cleanTitle } from './ingest'
 import type { Agent, Family } from './types'
 
 export type WorkerStatus = 'working' | 'idle' | 'failed' | 'stopped'
@@ -16,6 +16,7 @@ type Worker = {
   run: string
   owner: string | null
   role: string
+  title: string
   route: Route
   full: boolean
   cwd: string
@@ -26,7 +27,7 @@ type Worker = {
   proc: ReturnType<typeof Bun.spawn> | null
 }
 
-export type StartArgs = { task: Task; size?: Size; role?: string; model?: string; prompt?: string; full_access?: boolean; cwd?: string }
+export type StartArgs = { task: Task; title?: string; size?: Size; role?: string; model?: string; prompt?: string; full_access?: boolean; cwd?: string }
 
 export type Sink = {
   started(agent: Agent, harness: string): void
@@ -34,8 +35,18 @@ export type Sink = {
   ended(run: string, owner: string | null, harness: string, result: Finish): void
 }
 
+// Harnesses wired to the garden MCP server. Flip agy to true once it receives the garden MCP config.
+const HAS_GARDEN_MCP: Readonly<Record<Route['harness'], boolean>> = { claude: true, codex: true, agy: false }
+
 const MILESTONE_NOTE = (id: string) =>
-  `\n\nProgress: before you start, call the garden MCP tool "milestones" with agent "${id}", done 0, the total number of milestones you plan (3 to 7) and the first one's name as label. Call it again each time you reach one, with done counted up and the next one's name.`
+  [
+    '',
+    '',
+    'Progress milestones (required):',
+    `1. Before starting work, plan 3 to 7 short milestones covering this task and call the garden MCP tool "milestones" with agent "${id}", done 0, total set to your milestone count, and label set to the first milestone.`,
+    `2. Report each milestone the moment you reach it by calling "milestones" with agent "${id}", done incremented, total, and label set to the next milestone (or the last one when done equals total). Never save reports for the end.`,
+    '3. Pass an optional "title" argument (short plain-language task name, under 40 chars) if you want to refine the task title as you learn more.',
+  ].join('\n')
 
 const ROLE: Record<Task, string> = {
   explore: 'explorer', research: 'researcher', implement: 'implementer', implement_hard: 'implementer-hard',
@@ -54,17 +65,19 @@ export class Workers {
 
   async start(run: string, args: StartArgs, owner: string | null) {
     if (typeof args.prompt !== 'string' || args.prompt.trim() === '') throw new Error('Give the worker its task as prompt.')
+    const title = cleanTitle(args.title)
+    if (title === null) throw new Error('Give the worker a short plain-language title.')
     const role = loadRoles().find(one => one.name === (args.role ?? ROLE[args.task]))
     if (args.role !== undefined && !role) throw new Error(`Unknown role "${args.role}". Call roles_list to see them.`)
     const choice = route(args.task, args.size ?? 'medium', await this.usage.available(), args.model)
     const id = `w${this.next++}`
     const worker: Worker = {
-      id, run, owner, role: role?.name ?? args.task, route: choice,
+      id, run, owner, role: role?.name ?? args.task, title, route: choice,
       full: args.full_access === true, cwd: args.cwd ?? process.cwd(),
       native: null, status: 'working', reply: null, error: null, proc: null,
     }
     const prompt = role ? `${role.preamble}\n\n${args.prompt}` : args.prompt
-    this.spawn(worker, choice.harness === 'agy' ? prompt : prompt + MILESTONE_NOTE(id))
+    this.spawn(worker, HAS_GARDEN_MCP[choice.harness] ? prompt + MILESTONE_NOTE(id) : prompt)
     this.all.set(id, worker)
     return { worker: id, status: 'working', ...choice }
   }
@@ -78,7 +91,12 @@ export class Workers {
 
   status(run: string, id: string) {
     const w = this.get(run, id)
-    return { worker: id, status: w.status, role: w.role, ...w.route, access: w.full ? 'full' : 'workspace', session: w.native, reply: w.reply, error: w.error }
+    return { worker: id, title: w.title, status: w.status, role: w.role, ...w.route, access: w.full ? 'full' : 'workspace', session: w.native, reply: w.reply, error: w.error }
+  }
+
+  retitle(run: string, id: string, title: string) {
+    const w = this.all.get(id)
+    if (w?.run === run) w.title = title
   }
 
   stop(run: string, id: string) {
@@ -131,7 +149,7 @@ export class Workers {
     w.error = null
     const family: Family = model.startsWith('claude-') ? 'anthropic' : harness === 'codex' ? 'openai' : 'neutral'
     this.sink.started({
-      run_id: w.run, agent_id: w.id, parent_id: MAIN, role: w.role, family, model, effort,
+      run_id: w.run, agent_id: w.id, parent_id: MAIN, role: w.role, title: w.title, family, model, effort,
       access: w.full ? 'full' : null, first_ms: Date.now(),
     }, source(harness))
     void this.turn(w, proc, harness)

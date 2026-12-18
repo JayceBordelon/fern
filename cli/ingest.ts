@@ -38,6 +38,15 @@ export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Map
 export const MAIN = 'main'
 const RESOURCE_KEYS = ['service.name', 'fern.run']
 const MILESTONES_TOOL = 'mcp__fern__milestones'
+const AGENT_TOOLS = new Set(['Agent', 'Task'])
+const DEFAULT_SUBAGENT = 'general-purpose'
+const PENDING_TTL_MS = 30_000
+
+export function cleanTitle(value: unknown) {
+  if (typeof value !== 'string') return null
+  const text = value.replace(/\s+/g, ' ').trim()
+  return text === '' ? null : text
+}
 
 // The only attribute names the decoder keeps: those a mapping reads, and the resource keys above.
 export function allowlist(mappings: readonly Mapping[] = MAPPINGS) {
@@ -92,6 +101,7 @@ export class Ingest {
   private agents = new Map<string, Agent>()
   private lastWindow = new Map<string, number>()
   private plans = new Map<string, Plan>()
+  private pending = new Map<string, Array<{ type: string; title: string; at: number }>>()
   // Worker turns can start and end within one millisecond, so their keys count instead of trusting the clock.
   private workerEvents = 0
 
@@ -111,10 +121,22 @@ export class Ingest {
   private agent(out: Msg[], next: Agent) {
     const key = `${next.run_id}/${next.agent_id}`
     const was = this.agents.get(key)
-    const merged: Agent = was === undefined ? next : { ...was, model: next.model ?? was.model, effort: next.effort ?? was.effort, role: next.role ?? was.role }
+    const merged: Agent = was === undefined
+      ? next
+      : { ...was, model: next.model ?? was.model, effort: next.effort ?? was.effort, role: next.role ?? was.role, title: next.title ?? was.title }
     if (was !== undefined && JSON.stringify(was) === JSON.stringify(merged)) return
     this.agents.set(key, merged)
     out.push({ agent: merged })
+  }
+
+  retitle(run_id: string, agent_id: string, title: string): Msg[] {
+    const clean = cleanTitle(title)
+    const key = `${run_id}/${agent_id}`
+    const was = this.agents.get(key)
+    if (clean === null || was === undefined || was.title === clean) return []
+    const next: Agent = { ...was, title: clean }
+    this.agents.set(key, next)
+    return [{ agent: next }]
   }
 
   hasAgent(run_id: string, agent_id: string) {
@@ -138,7 +160,7 @@ export class Ingest {
     if (agent_id === MAIN) this.run(out, run_id, m.harness, recv)
     const model = str(rec.attrs[m.model])
     const effort = str(rec.attrs[spec.effort ?? m.effort])
-    this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, family: m.family, model, effort, access: null, first_ms: recv })
+    this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, title: null, family: m.family, model, effort, access: null, first_ms: recv })
     const time = Date.parse(String(rec.attrs[m.time] ?? ''))
     const event = blank({
       run_id,
@@ -172,29 +194,61 @@ export class Ingest {
   }
 
   // A Claude Code hook post. Only these fields are read: session_id, hook_event_name, source, agent_id,
-  // agent_type, tool_name and the milestones tool's own input.
+  // agent_type, description, tool_name, the Agent/Task tool's description and subagent_type, and the milestones
+  // tool's own input.
   hook(body: Record<string, unknown>, runHeader: string | null, recv: number): Msg[] {
     const out: Msg[] = []
     const session = typeof body.session_id === 'string' ? body.session_id : null
     const name = body.hook_event_name
     if (session === null || typeof name !== 'string') throw new Error('hook post without session_id or hook_event_name')
+    if (name === 'PreToolUse') {
+      if (typeof body.tool_name === 'string' && AGENT_TOOLS.has(body.tool_name)) this.notePending(session, body.tool_input, recv)
+      return out
+    }
     const run_id = this.sessions.get(session)?.run ?? (runHeader || session)
     if (!this.sessions.has(session)) this.sessions.set(session, { run: run_id, agent: MAIN })
     const sub = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
     const event = (kind: Kind, agent_id: string, ok: number | null = null) =>
       out.push({ event: { ...blank({ run_id, agent_id, session_id: session, harness: 'claude-code', kind, ts_ms: recv, recv_ms: recv, dkey: hash([session, name, agent_id, recv]) }), ok } })
     this.run(out, run_id, 'claude-code', recv)
-    this.agent(out, { run_id, agent_id: MAIN, parent_id: null, role: null, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
+    this.agent(out, { run_id, agent_id: MAIN, parent_id: null, role: null, title: null, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
     if (name === 'SessionStart' && body.source === 'clear') event('clear', MAIN)
     else if (name === 'SubagentStart' && sub !== null) {
-      this.agent(out, { run_id, agent_id: sub, parent_id: MAIN, role: typeof body.agent_type === 'string' ? body.agent_type : null, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
+      const role = typeof body.agent_type === 'string' && body.agent_type !== '' ? body.agent_type : null
+      const title = cleanTitle(body.description) ?? this.takePending(session, role, recv)
+      this.agent(out, { run_id, agent_id: sub, parent_id: MAIN, role, title, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
       event('agent_start', sub)
     } else if (name === 'SubagentStop' && sub !== null) event('agent_end', sub, 1)
     else if (name === 'PostToolUse' && body.tool_name === MILESTONES_TOOL && sub !== null) {
+      const title = cleanTitle((body.tool_input as { title?: unknown } | undefined)?.title)
+      if (title !== null) out.push(...this.retitle(run_id, sub, title))
       const milestone = this.plan(run_id, sub, body.tool_input)
-      if (milestone !== undefined) out.push({ milestone })
+      if (milestone !== undefined) out.push({ milestone: title === null ? milestone : { ...milestone, title } })
     }
     return out
+  }
+
+  private notePending(session: string, input: unknown, now: number) {
+    const call = (typeof input === 'object' && input !== null ? input : {}) as { description?: unknown; subagent_type?: unknown }
+    const title = cleanTitle(call.description)
+    if (title === null) return
+    const type = typeof call.subagent_type === 'string' && call.subagent_type.trim() !== '' ? call.subagent_type.trim() : DEFAULT_SUBAGENT
+    const live = (this.pending.get(session) ?? []).filter(one => now - one.at <= PENDING_TTL_MS)
+    live.push({ type, title, at: now })
+    this.pending.set(session, live)
+  }
+
+  private takePending(session: string, role: string | null, now: number) {
+    const list = this.pending.get(session)
+    if (list === undefined) return null
+    const live = list.filter(one => now - one.at <= PENDING_TTL_MS)
+    const want = role ?? DEFAULT_SUBAGENT
+    let index = live.findIndex(one => one.type === want)
+    if (index === -1 && role === null && live.length > 0) index = 0
+    const match = index === -1 ? undefined : live.splice(index, 1)[0]
+    if (live.length === 0) this.pending.delete(session)
+    else this.pending.set(session, live)
+    return match?.title ?? null
   }
 
   // The plugin's milestones tool, replayed: set names the plan, done marks one.

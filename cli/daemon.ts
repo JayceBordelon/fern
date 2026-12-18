@@ -186,9 +186,10 @@ export class Daemon {
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
       const body = await req.json()
-      const answer = await handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, (r, agent, done, total, label) => {
+      const answer = await handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, (r, agent, done, total, label, title) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
-        this.take([{ milestone: { run_id: r, agent_id: agent, done, total, label } }])
+        const updates = title === undefined ? [] : (this.workers.retitle(r, agent, title), this.ingest.retitle(r, agent, title))
+        this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label, ...(title === undefined ? {} : { title }) } }])
       }, pkg.version)
       return answer === null ? new Response(null, { status: 202 }) : Response.json(answer)
     }
