@@ -279,7 +279,7 @@ export function harnessRow(name: Harness, state: Account | 'out' | 'missing') {
 }
 
 // Each harness's own status command, on the default account.
-async function accountOf(name: Harness, exe: string) {
+export async function accountOf(name: Harness, exe: string) {
   const proc = Bun.spawn([exe, ...STATUS[name]], { env: loginEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
   const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()])
   return code === 0 ? parseAccount(name, out + err) : null

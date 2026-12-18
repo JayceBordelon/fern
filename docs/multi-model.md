@@ -4,7 +4,7 @@ Claude Code and Codex can both drive Claude, GPT and Gemini workers. The driver 
 
 ## Drivers and workers
 
-- **The driver** is the session you talk to, started with `fern start`. It plans, splits the work and reads what comes back.
+- **The driver** is the session you talk to, started with `fern`. It plans, splits the work and reads what comes back.
 - **A worker** is a separate Codex, Claude Code or Antigravity run the driver starts through the garden's MCP tools. It does one task and reports back.
 - Keep the driver for judgment and the workers for well-scoped tasks. A worker sees only the prompt it was given, so give it everything it needs.
 
@@ -35,7 +35,7 @@ Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `m
 
 - Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--sandbox --mode auto`, so its shell commands run inside the sandbox instead of being refused.
 - `full_access: true` lifts that for one task. Only set it when you asked for it. The garden marks those workers with `! full` in red so nobody misses it.
-- The driver runs on your own harness login, with whatever flags you passed after `--` to `fern start`.
+- The driver runs on your own harness login, with whatever flags you passed after `--` to `fern`.
 
 ## Milestones
 

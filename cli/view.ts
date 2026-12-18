@@ -56,7 +56,7 @@ export function board(run: RunState, colors: Map<string, number>, now: number): 
 
 // What the footer says about the signals this run does not send.
 export function note(run: RunState | undefined) {
-  if (run === undefined) return 'waiting for a session · start one with fern start'
+  if (run === undefined) return 'waiting for a session · start one with fern'
   const main = run.members.get(MAIN)
   if (main === undefined) return `${run.run.run_id} · waiting for its driver`
   if (run.fill_pm === null) return `${run.run.harness} has not reported a context window for ${main.model ?? 'this model'} yet, so the fern stays a shrub`

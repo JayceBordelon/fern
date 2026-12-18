@@ -1,6 +1,9 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
+import { EventEmitter } from 'node:events'
 import { claudeMcp, codexConfig, harnessEnv } from '../harness'
-import { ghosttyScript, gardenAction } from '../launch'
+import { DRIVERS, gardenAction, ghosttyScript, harnessCommand, modelName, modelsFor, waitForGarden } from '../launch'
+import { HOST } from '../paths'
+import { select } from '../style'
 
 test('the launch environment drops credentials, keeps the config dir and turns every content flag off', () => {
   const names = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CONFIG_DIR', 'OTEL_LOG_USER_PROMPTS']
@@ -24,6 +27,57 @@ test('Claude gets the garden over HTTP with its run in a header, Codex through t
   expect(codex).toContain('otel.log_user_prompt=false')
   expect(codex).toContain('http://127.0.0.1:4318/v1/logs')
   expect(codex).toContain('"mcp","--run","r1"')
+})
+
+test('friendly names and recommended model order follow the catalog', () => {
+  expect(modelName('claude-opus-5-5')).toBe('Opus 5.5')
+  expect(modelName('claude-fable-5-2')).toBe('Fable 5.2')
+  expect(modelName('claude-opus-5')).toBe('Opus 5')
+  expect(modelName('gpt-6.3-astra')).toBe('Astra 6.3')
+  expect(modelName('gpt-6.2-sol')).toBe('Sol 6.2')
+  expect(modelName('gpt-6-luna')).toBe('Luna 6')
+  expect(modelName('gemini-4-neon')).toBe('Neon')
+  expect(modelName('gemini-4-carbon')).toBe('Carbon')
+  expect(modelName('gemini-helium')).toBe('Helium')
+  expect(modelName('agy:claude-opus-5-5')).toBe('Opus 5.5')
+  expect(modelName('custom-id')).toBe('custom-id')
+
+  const claude = modelsFor('claude')
+  expect(claude.slice(0, 2).map(m => [m.id, m.name, m.recommended])).toEqual([
+    ['claude-opus-5-5', 'Opus 5.5', true],
+    ['claude-fable-5-2', 'Fable 5.2', true],
+  ])
+  expect(claude.slice(2).every(m => !m.recommended)).toBe(true)
+
+  const codex = modelsFor('codex')
+  expect(codex.slice(0, 2).map(m => [m.id, m.name, m.recommended])).toEqual([
+    ['gpt-6.3-astra', 'Astra 6.3', true],
+    ['gpt-6.2-sol', 'Sol 6.2', true],
+  ])
+
+  const agy = modelsFor('agy')
+  expect(agy.slice(0, 2).map(m => [m.id, m.name, m.recommended])).toEqual([
+    ['gemini-4-neon', 'Neon', true],
+    ['gemini-4-carbon', 'Carbon', true],
+  ])
+  expect(agy.some(m => m.id === 'gemini-4-argon')).toBe(false)
+})
+
+test('harnessCommand passes the chosen model and flags for each driver', () => {
+  const which = spyOn(Bun, 'which').mockImplementation(name => `/opt/bin/${name}`)
+  try {
+    expect(harnessCommand('claude', 'r1', 'new', 'claude-opus-5-5', ['--verbose']).slice(0, 4)).toEqual([
+      '/opt/bin/claude', '--model', 'claude-opus-5-5', '--mcp-config',
+    ])
+    expect(harnessCommand('claude', 'r1', 'continue', 'claude-fable-5-2', ['--foo']).slice(-2)).toEqual(['--continue', '--foo'])
+    expect(harnessCommand('codex', 'r1', 'new', 'gpt-6.3-astra', ['--bar']).slice(0, 3)).toEqual(['/opt/bin/codex', '-m', 'gpt-6.3-astra'])
+    expect(harnessCommand('codex', 'r1', 'continue', 'gpt-6.2-sol', []).slice(0, 5)).toEqual(['/opt/bin/codex', 'resume', '--last', '-m', 'gpt-6.2-sol'])
+    expect(harnessCommand('codex', 'r1', 'resume', 'gpt-6.2-sol', []).slice(0, 4)).toEqual(['/opt/bin/codex', 'resume', '-m', 'gpt-6.2-sol'])
+    expect(() => harnessCommand('agy', 'r1', 'new', 'gemini-4-neon', [])).toThrow('coming soon')
+    expect(DRIVERS.find(d => d.id === 'agy')?.command).toBeUndefined()
+  } finally {
+    which.mockRestore()
+  }
 })
 
 test('tmux owns its panes even inside Ghostty', () => {
@@ -51,4 +105,64 @@ test('Ghostty opens the garden to the right and returns focus to the chat', () =
   expect(script).toContain('set chatTerminal to focused terminal of selected tab of front window')
   expect(script).toContain(`set command of cfg to "'/opt/bun' '/opt/me/it'\\\\''s here/fern.ts' 'garden'"`)
   expect(script).toContain('split chatTerminal direction right with configuration cfg\n  focus chatTerminal')
+})
+
+test('waitForGarden resolves once a viewer connects and fails loudly naming the cause on timeout', async () => {
+  let viewers = 0
+  const server = Bun.serve({
+    hostname: HOST,
+    port: 0,
+    fetch: () => Response.json({ fern: '1.3.0', viewers }),
+  })
+  try {
+    setTimeout(() => { viewers = 1 }, 60)
+    await waitForGarden('tmux', { url: server.url.origin, timeoutMs: 1000 })
+    viewers = 0
+    await expect(waitForGarden('ghostty', { url: server.url.origin, timeoutMs: 120 })).rejects.toThrow('Ghostty may need Automation permission')
+    await expect(waitForGarden('tmux', { url: server.url.origin, timeoutMs: 120 })).rejects.toThrow('tmux pane')
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('the raw-mode selector navigates with arrows and j/k, skips disabled rows and restores the terminal', async () => {
+  class FakeTTY extends EventEmitter {
+    isTTY = true
+    raw: boolean[] = []
+    paused = false
+    setRawMode(on: boolean) { this.raw.push(on) }
+    resume() { this.paused = false }
+    pause() { this.paused = true }
+  }
+  const choices = [
+    { value: 'claude', label: 'Claude Code' },
+    { value: 'codex', label: 'Codex' },
+    { value: 'agy', label: 'Antigravity', hint: 'coming soon', disabled: true },
+  ]
+
+  const input = new FakeTTY()
+  let out = ''
+  const pending = select('Harness', choices, { input, output: { write: t => { out += t } } })
+  input.emit('data', Buffer.from('\x1b[B')) // claude -> codex
+  input.emit('data', Buffer.from('j'))      // codex -> skips agy -> wraps to claude
+  input.emit('data', Buffer.from('\x1b[A')) // claude -> skips agy -> wraps to codex
+  input.emit('data', Buffer.from('\r'))     // enter
+  expect(await pending).toBe('codex')
+  expect(input.raw).toEqual([true, false])
+  expect(input.paused).toBe(true)
+  expect(out).toContain('\x1b[?25l')
+  expect(out).toContain('\x1b[?25h')
+  expect(out).toContain('coming soon')
+
+  // Esc and Ctrl-C cancel cleanly restoring the terminal.
+  for (const key of ['\x1b', '\x03']) {
+    const cancelInput = new FakeTTY()
+    let cancelOut = ''
+    const cancelled = select('Harness', choices, { input: cancelInput, output: { write: t => { cancelOut += t } } })
+    cancelInput.emit('data', Buffer.from(key))
+    expect(await cancelled).toBeNull()
+    expect(cancelInput.raw).toEqual([true, false])
+    expect(cancelInput.paused).toBe(true)
+    expect(cancelOut).toContain('\x1b[?25h')
+  }
 })
