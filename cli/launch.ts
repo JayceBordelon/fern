@@ -62,19 +62,23 @@ export function gardenAction(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, 
   return 'hint'
 }
 
-export const GHOSTTY_SCRIPT = `tell application "Ghostty"
+// Ghostty runs the command in a fresh login shell whose PATH may not reach fern, so pass absolute paths.
+export function ghosttyScript(command: readonly string[]) {
+  const shell = command.map(arg => `'${arg.replaceAll("'", `'\\''`)}'`).join(' ')
+  return `tell application "Ghostty"
   set chatTerminal to focused terminal of selected tab of front window
   set cfg to new surface configuration
-  set command of cfg to "fern garden"
+  set command of cfg to ${JSON.stringify(shell)}
   split chatTerminal direction right with configuration cfg
   focus chatTerminal
 end tell`
+}
 
 function splitGarden(terminal: 'tmux' | 'ghostty') {
   const pane = process.env.TMUX_PANE
   const command = terminal === 'tmux'
     ? ['tmux', 'split-window', '-h', '-d', ...(pane ? ['-t', pane] : []), ...self(), 'garden']
-    : ['osascript', '-e', GHOSTTY_SCRIPT]
+    : ['osascript', '-e', ghosttyScript([...self(), 'garden'])]
   try {
     const out = Bun.spawnSync(command, { stdout: 'ignore', stderr: 'pipe' })
     if (out.exitCode !== 0) throw new Error(out.stderr.toString().trim())

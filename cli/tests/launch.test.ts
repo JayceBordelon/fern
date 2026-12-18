@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { claudeMcp, claudePermissions, codexConfig, harnessEnv } from '../harness'
-import { GHOSTTY_SCRIPT, gardenAction } from '../launch'
+import { ghosttyScript, gardenAction } from '../launch'
 
 test('a profile passes exactly its own permission choice, and none by default', () => {
   expect(claudePermissions('default')).toEqual([])
@@ -53,7 +53,8 @@ test('a connected viewer, an older daemon or --no-garden skips both the split an
 })
 
 test('Ghostty opens the garden to the right and returns focus to the chat', () => {
-  expect(GHOSTTY_SCRIPT).toContain('set chatTerminal to focused terminal of selected tab of front window')
-  expect(GHOSTTY_SCRIPT).toContain('set command of cfg to "fern garden"')
-  expect(GHOSTTY_SCRIPT).toContain('split chatTerminal direction right with configuration cfg\n  focus chatTerminal')
+  const script = ghosttyScript(['/opt/bun', "/Users/me/it's here/fern.ts", 'garden'])
+  expect(script).toContain('set chatTerminal to focused terminal of selected tab of front window')
+  expect(script).toContain(`set command of cfg to "'/opt/bun' '/Users/me/it'\\\\''s here/fern.ts' 'garden'"`)
+  expect(script).toContain('split chatTerminal direction right with configuration cfg\n  focus chatTerminal')
 })
