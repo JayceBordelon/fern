@@ -8,10 +8,10 @@ All colors live in `fern/hooks/tokens.ts`. Nothing else spells a color, and `fer
 
 | Token | Hex | 256 | Use |
 | --- | --- | --- | --- |
-| frond | `#7BD88F` | 114 | The primary: coil, the big gardener and the small one `⢞⡳`, front fronds, context bar, agent dots, tool labels, the Claude name, transcript leaves. |
+| frond | `#7BD88F` | 114 | The primary: coil, the big gardener and the small one `⢞⡳`, front fronds, context and plan bars, agent dots, tool labels, the Claude name, transcript leaves. |
 | sprout | `#B8F2C2` | 157 | Just finished: frond count, turn end line, the `you` label and gutter, the sparkle of a milestone just reached. New growth, every gardener's head sprout (the tiny friends' aside), water, dew and fireflies in the garden. |
-| moss | `#2F6B3F` | 65 | Still to grow: the context bar's track and the empty segments of a friend's track. The garden's ground, the mound and back fronds. |
-| crozier | `#C8A66B` | 179 | Only the big fern's curled fiddleheads and a context bar nearing full. Never text, a mark or a count. |
+| moss | `#2F6B3F` | 65 | Still to grow: the context and plan bars' track and the empty segments of a friend's track. The garden's ground, the mound and back fronds. |
+| crozier | `#C8A66B` | 179 | Only the big fern's curled fiddleheads and a context or plan bar nearing full. Never text, a mark or a count. |
 | straw | `#A68B62` | 137 | Only the big fern crisping as the context window fills, and its leaflets that fall then. A duller, darker tan than crozier, 6:1 on the background. Never text, a mark or a count. |
 | ash | `#8B8F88` | 245 | Only the big fern dried out near a full context window, and its clippings at a pruning. A grey with a breath of green, between dim and secondary, 5.9:1 on the background (its 256 grey 5.6:1). Never text, a mark or a count. |
 | buddy | `#F2924C` | 208 | Only the garden's pod and the orange buddy that pops out of it. A warm orange, 8.3:1 on the background, hue 25 (crozier is a duller 38, ember a red 355). Never text, a mark or a count. |
@@ -21,7 +21,7 @@ All colors live in `fern/hooks/tokens.ts`. Nothing else spells a color, and `fer
 | secondary | `#A4A7A4` | 248 | Arguments, tasks, counts, the gardener's tools, the moon. |
 | dim | `#6F7472` | 243 | Models, clocks, state words, hints, the `+n` of friends out of view. Stones, stars, dried tips and the swept heap in the garden. |
 | line | `#1F262D` | 235 | The rule under the pane header. |
-| ember | `#E06C75` | 167 | Failures only: `✗`, wilted words (a wilted friend's among them), a failed tool row, a context bar nearly out. The one warning: a worker's `! full` access mark in the standalone garden. |
+| ember | `#E06C75` | 167 | Failures only: `✗`, wilted words (a wilted friend's among them), a failed tool row, a context or plan bar nearly out. The one warning: a worker's `! full` access mark in the standalone garden. |
 
 #### The crew
 
@@ -94,7 +94,7 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | `▎ you` | you | Sprout gutter on every line, `you` bold sprout, the block on clearing. |
 | `⢞⡳ claude` | claude | The gardener and `claude` bold frond, model name dim (`Opus 5.5`), no clearing. |
 | `─` | rule | Under the pane header only. Line. |
-| `⠶⠖⠒` | context bar | Fill `⠶` (a half `⠖`) on a moss rachis `⠒`, two steps a cell. |
+| `⠶⠖⠒` | context bar | Fill `⠶` (a half `⠖`) on a moss rachis `⠒`, two steps a cell. A plan bar is the same in 4 cells. |
 | `⠸ ✓ ✗ •` | track mark | Opens each friend's track, one cell and a gap. The coil in the friend's color while its agent works, held at `⣸` while it waits, `✓` in its color once done, `✗` dim once wilted, `•` in its color for a working or waiting agent under reduced motion. |
 | `3/5 ⠶⠶⠶⠒⠒` | friend's track | Milestones reached of all, then a segment a milestone, `⠶` reached in the friend's color, `⠒` to come in moss. With no milestones no count, only four moss `⠒` with one `⠖` in the friend's color drifting along them a cell a second. |
 | `⡪ ⢕` | sparkle | A segment just reached, flickering in sprout while its friend cheers. |
@@ -245,11 +245,12 @@ All in `fern/hooks/words.ts`. Caps are in terminal cells. `fern/tests/words.test
 - A narrow band drops the agent dots first, then shrinks the bar to 6 cells, then drops its figure, then the bar, then cuts the folder and model with `…`.
 - The prompt spinner draws nothing itself. Only an engine message in the word's place (compacting, say) is drawn, dim and alone.
 - The mode labels at the right of the footer are hidden. The permission mode label stays: the engine draws it whenever the hint line is hooked, and no hook reaches it.
+- Plan usage takes their place, under the band at the right: a row for each subscription signed in (`claude`, `codex`, `antigravity`, in that order), its name in secondary, then a column for each window, `5h` and `wk`, each its dim label, a 4 cell plan bar in the context bar's tones and its dim figure (`claude  5h ⠶⠒⠒⠒  23%  wk ⠶⠶⠒⠒  41%`). A window a plan does not report leaves its column blank, a plan with none has no row.
 
 ## Do and don't
 
 - Do let the garden carry information: the big fern's height is the context window and its gray how near full, a pruning is a compaction, a friend's track is its agent's progress.
-- Do keep crozier on the big fern's curled tips and a filling context bar, straw and ash on the big fern wilting, ember on failures and a context bar nearly out, frond for alive and the big gardener, sprout for just finished, and each crew color on its own friend alone.
+- Do keep crozier on the big fern's curled tips and a filling context or plan bar, straw and ash on the big fern wilting, ember on failures and a context or plan bar nearly out, frond for alive and the big gardener, sprout for just finished, and each crew color on its own friend alone.
 - Do keep the clearing and sprout gutter for the person's turns only.
 - Do keep plain words in the pane header.
 - Don't add a second accent or any color outside the tokens. The crew's colors stay in the Agents pane.

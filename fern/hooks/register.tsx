@@ -10,6 +10,7 @@ import { EASE_MS, FRAME_MS, GARDEN, act, easedTo, grownTo, nurtured, pruneTo, pr
 import type { Shot, Size } from './garden'
 import { CREW_MS, freeColor, leavesAt, matesOf } from './crew'
 import { checkForUpdate, dismissUpdate } from './update'
+import { noteClaude, watchQuotas } from './quota'
 import { crewFor, paneLines, sceneFor } from './pane'
 
 export { crewFor, crewRows, emptyRows, paneLines, sceneFor } from './pane'
@@ -631,11 +632,15 @@ export const register: Register = on => {
     garden = grownTo(garden, target)
     void sync($)
     void noteSession($).catch(() => undefined)
-    void $.session.usage().then(usage => noteContext($, usage.context.percent)).catch(() => undefined)
+    void $.session
+      .usage()
+      .then(usage => Promise.all([noteContext($, usage.context.percent), noteClaude($, usage.rateLimits)]))
+      .catch(() => undefined)
     void registerToggle($)
     void closeStrays($).catch(() => undefined)
     void keepOpen($).catch(() => undefined)
     if (e.isInteractive) void checkForUpdate($).catch(() => undefined)
+    if (e.isInteractive) watchQuotas($)
     await registerMilestones($)
     return next(e)
   })
@@ -690,9 +695,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The engine measures after each main turn, so the band's context figure and the big fern follow without polling.
+  // The engine measures after each main turn, so the band's context figure, the big fern and Claude's plan usage
+  // follow without polling.
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('context')) await noteContext($, e.context.percent).catch(() => undefined)
+    if (e.changed.includes('rateLimits')) await noteClaude($, e.rateLimits).catch(() => undefined)
     return next(e)
   })
 

@@ -30,6 +30,11 @@ Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `f
   - Codex asks approval for MCP tools even under `approval_policy = never` and then refuses, so Fern sets `mcp_servers.garden.default_tools_approval_mode = "approve"` (values: `auto`, `prompt`, `writes`, `approve`).
   - `codex exec resume` takes neither `-s` nor `-C`: the sandbox goes in as `-c sandbox_mode=...` and the workspace is the process's own cwd.
 - Never read credential files, the Keychain or `.claude.json`. Identity is `claude auth status --json` and `codex login status` only.
+- Plan usage at the right of the footer (`fern/hooks/quota.ts`), checked on claude 2.1.352, codex 0.178.0 and agy 1.6.0:
+  - Claude: the session's own `rateLimits` (`$.session.usage()` at start, then `session.measure`), `five_hour` and `seven_day`. Empty off a subscription, so no row then.
+  - Codex: `codex login status` exits 0, then `account/rateLimits/read` on `codex app-server` over stdio. The server stops at the end of stdin before it answers, so the requests go in behind `(cat && sleep 20) |`. Windows are named by `windowDurationMins` (300 and 10080).
+  - Antigravity: `agy login --status` exits 0, then `agy usage --json`. Its `command.data.groups[].buckets[]` carry `window` (`5h`, `weekly`) and `remaining_fraction`, a share left, not used. Each window shows its most used group. Its stdout names the account, so read only the exit code of the status check.
+  - Codex and Antigravity are asked at session start and every 5 minutes, never awaited.
 
 ## Design
 
