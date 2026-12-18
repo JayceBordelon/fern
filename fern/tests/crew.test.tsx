@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { BUILDS, CREW_MAX, CREW_MS, ENTRY_MIN, SPARKLE, labelOf, leaveMs, legendOf, markOf, matesOf, posesOf, progressOf, trackOf } from '../hooks/crew'
+import { BUILDS, CREW_MAX, CREW_MS, ENTRY_MIN, SPARKLE, labelOf, leaveMs, legendOf, markOf, matesOf, posesOf, progressOf, titleOf, trackOf } from '../hooks/crew'
 import type { CrewPlan, Mate, Need, Pose } from '../hooks/crew'
 import { GARDEN, drawCrew, grownTo, needOf, pruneTo } from '../hooks/garden'
 import { crewFor, paneLines } from '../hooks/register'
@@ -405,12 +405,20 @@ test('under reduced motion every friend holds still at its station, and the fram
   expect(friendsIn(small)).toBe(2)
 })
 
-test('a friend says the milestone it is on, else its task, and once it ends its word for how it ended', () => {
+test('a friend leads with its task title, says the milestone it is on, and once it ends its word for how it ended', () => {
   const plan: Plan = { names: ['Read the code', 'Make the change', 'Run the tests'], reached: [true, false, false] }
+  expect(titleOf(card(0), plan)).toBe(TASKS[0])
+  expect(titleOf(card(0), { ...plan, title: 'Refined task' })).toBe('Refined task')
   expect(labelOf(card(0), plan)).toBe('Make the change')
-  expect(labelOf(card(0), undefined)).toBe(TASKS[0])
+  expect(labelOf(card(0), undefined)).toBe('')
   expect(labelOf(card(0, { outcome: 'done', mood: 'fluffed' }), plan)).toBe('fluffed')
   expect(labelOf(card(0, { outcome: 'failed', mood: 'sunscorched' }), plan)).toBe('sunscorched')
+  const titled = mate({ title: 'CLI picker and fern pref', reached: 2, total: 5, label: 'Write CLI tests', model: 'opus' })
+  expect(plain(trackOf(titled, 65, T0, true))).toBe(`${STILL_DOT} CLI picker and fern pref · 2/5 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(3)} Write CLI tests · opus`)
+  expect(plain(trackOf(titled, 41, T0, true))).toBe(`${STILL_DOT} CLI picker and fern pref · 2/5 Write C…`)
+  expect(plain(trackOf(titled, 34, T0, true))).toBe(`${STILL_DOT} CLI picker and fern pref · 2/5`)
+  expect(plain(trackOf(titled, 24, T0, true))).toBe(`${STILL_DOT} CLI picker and… · 2/5`)
+  expect(plain(trackOf(titled, 8, T0, true))).toBe(`${STILL_DOT} 2/5`)
 })
 
 test('a friend keeps its color for its whole run, and a new one takes the first color nobody holds', () => {
@@ -507,12 +515,15 @@ test('the mark goes before the count is ever cut, and every track fits its share
       }
     }
   }
-  // In the narrowest pane each friend shows its mark and its count side by side.
+  // In the narrowest pane each friend keeps its mark, truncated title and count side by side.
   for (const n of [1, 3]) {
     const board = crew(n)
     const plans = Object.fromEntries(board.map(one => [one.id, { names: ['A', 'B', 'C', 'D', 'E'], reached: [true, true, true, false, false] }]))
     const lines = text(paneLines(board, plans, WIDTHS[0]!, T0 + MINUTE, 30, GARDEN, true))
     const plan = crewFor(WIDTHS[0]!, 30, matesOf(board, plans, T0, WIDTHS[0]!))
-    for (const line of lines.slice(2, 2 + plan.legend)) expect(line).toContain(`${STILL_DOT} 3/5`)
+    for (const line of lines.slice(2, 2 + plan.legend)) {
+      expect(line).toContain(STILL_DOT)
+      expect(line).toContain('3/5')
+    }
   }
 })

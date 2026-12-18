@@ -1,6 +1,6 @@
 # Your Fern account
 
-The first `fern start` on a machine signs you in to Fern with Google in your browser, lets you set two optional data choices there, and checks that Claude Code, Codex and Antigravity are signed in. Later launches skip all of this.
+The first `fern` on a machine signs you in to Fern with Google in your browser, lets you set two optional data choices there, and checks that Claude Code, Codex and Antigravity are signed in. Later launches skip all of this.
 
 ## Signing in
 
@@ -9,9 +9,9 @@ The first `fern start` on a machine signs you in to Fern with Google in your bro
 3. Your browser opens Supabase's Google sign-in. Fern prints the link too, dim on its own line so it can be copied, and shows a spinner (on a terminal) until you finish.
 4. Google and Supabase send the browser back to `http://127.0.0.1:4319/auth/callback` with a code and the state. A callback with any other state is refused. For a matching state, the daemon holds the code and serves a local page with the live garden and your two optional data choices.
 5. When you click Continue, the page posts the state and both choices to `POST /auth/consent` on the same local daemon. Only then does the daemon hand the code and choices to the waiting CLI and switch the page to its signed-in state.
-6. `fern start` exchanges the code and its verifier at `/auth/v1/token?grant_type=pkce`, records both choices and prints a summary. The verifier never leaves that process.
+6. `fern` exchanges the code and its verifier at `/auth/v1/token?grant_type=pkce`, records both choices and prints a summary. The verifier never leaves that process.
 
-If no sign-in arrives within five minutes, `fern start` stops and you run it again. A garden daemon from an older Fern has no callback route, so Fern asks you to restart it with `fern daemon stop` first.
+If no sign-in arrives within five minutes, `fern` stops and you run it again. A garden daemon from an older Fern has no callback route, so Fern asks you to stop it with `fern stop` first.
 
 ## The session
 
@@ -27,7 +27,8 @@ The session is one file, `session.json`, in Fern's config dir (beside `roles.jso
 
 - A session that has not expired passes without any network request, so a signed-in Fern works offline.
 - An expired session is refreshed with `grant_type=refresh_token`. Offline, the saved session is kept as it is. If Supabase refuses the refresh, Fern signs you in again.
-- `fern logout` deletes the file. `fern login`, or the next `fern start`, signs you in again.
+- `fern logout` deletes the file. `fern login`, or the next `fern`, signs you in again.
+- `fern pref` and `fern status` show your signed-in email and both consent choices.
 
 Fern never reads or writes Claude, Codex or Google credentials, the Keychain or `.claude.json`.
 
@@ -42,7 +43,7 @@ On is recorded with `PUT /v1/consents/{memory|traces}` under the notice version 
 
 ## Harness logins
 
-`fern login` and the first sign-in list each harness on its default account, checked in parallel with its own status command: `claude auth status --json`, `codex login status` and `agy login --status`. Each row shows the account it is signed in as: Claude's email and plan (`max_20x` reads `Max 20x`), Antigravity's email, and for Codex only the kind of login (`via ChatGPT`), since that is all `codex login status` says. For one that is signed out, Fern offers to run its own login (`claude auth login`, `codex login`, `agy login`). Fern does not install harnesses. For one that is missing it prints how to install it:
+`fern login`, `fern status` and the first sign-in list each harness on its default account, checked in parallel with its own status command: `claude auth status --json`, `codex login status` and `agy login --status`. Each row shows the account it is signed in as: Claude's email and plan (`max_20x` reads `Max 20x`), Antigravity's email, and for Codex only the kind of login (`via ChatGPT`), since that is all `codex login status` says. During `fern login` and the first sign-in, Fern offers to run a signed-out harness's own login (`claude auth login`, `codex login`, `agy login`). Fern does not install harnesses. For one that is missing it prints how to install it:
 
 | Harness | Install |
 | --- | --- |

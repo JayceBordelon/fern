@@ -156,8 +156,8 @@ test('sample frames: a turn in the transcript, the band, and the Agents pane wit
     show(`agents pane (${PANE_COLUMNS} columns)`, pane),
   ]
   for (const frame of frames) for (const line of frame) expect(HEAVY.test(line)).toBe(false)
-  // Two friends, each saying what it is on in its own color: the first its milestone, the second its task.
-  expect(frames[2]?.join('\n')).toContain('Ease the last ten')
+  // Two friends, each leading with its task title in its own color, then progress and current milestone.
+  expect(frames[2]?.join('\n')).toContain('Restyle the countdown · 2/4 Ease the l…')
   expect(frames[2]?.join('\n')).toContain('Review the diff')
   expect(frames[2]?.join('\n')).toMatch(/1{4,}/)
   expect(frames[2]?.join('\n')).toMatch(/2{4,}/)
@@ -202,8 +202,8 @@ test('sample frames: a friend appearing at one crew frame and the next, then fri
   expect(next.length).toBe(board.length)
   show('toasts', [[{ text: endText({ ...CARD, outcome: 'done', finishedAt: CARD.startTime + 64 * SECOND }) }], [{ text: endText({ ...CARD, type: 'explorer', outcome: 'failed', finishedAt: CARD.startTime + 12 * SECOND }) }]])
   for (const line of [...tick0, ...board]) expect(HEAVY.test(line)).toBe(false)
-  // The first says the milestone it is on, the done and the wilted their words, the wilted one in ember.
-  expect(board.join('\n')).toContain('Run the tests')
+  // The first leads with its title and progress, the done and the wilted keep their titles and words, the wilted one in ember.
+  expect(board.join('\n')).toContain('Restyle the countdown · 3/5 Run the te…')
   expect(board.join('\n')).toContain('Review the diff')
   expect(board.join('\n')).toMatch(/e{5,}/)
 })

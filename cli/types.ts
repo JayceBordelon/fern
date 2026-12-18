@@ -8,6 +8,7 @@ export type Agent = {
   agent_id: string
   parent_id: string | null
   role: string | null
+  title: string | null
   family: Family
   model: string | null
   effort: string | null
@@ -37,6 +38,6 @@ export type Event = {
   native_ref: string | null
 }
 
-export type Milestone = { run_id: string; agent_id: string; done: number; total: number; label: string }
+export type Milestone = { run_id: string; agent_id: string; done: number; total: number; label: string; title?: string }
 
 export type Msg = { run: Run } | { agent: Agent } | { event: Event } | { milestone: Milestone }

@@ -1,0 +1,141 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { NOTICE_VERSION, saveSession } from '../account'
+import { savePref } from '../config'
+import { help, parse } from '../fern'
+import { formatPref, formatStatus } from '../status'
+
+const CLI = join(import.meta.dir, '..', 'fern.ts')
+let home: string
+const wasHome = process.env.FERN_HOME
+const wasColor = process.env.NO_COLOR
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'fern-cli-'))
+  process.env.FERN_HOME = home
+  process.env.NO_COLOR = '1'
+})
+
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true })
+  if (wasHome === undefined) delete process.env.FERN_HOME
+  else process.env.FERN_HOME = wasHome
+  if (wasColor === undefined) delete process.env.NO_COLOR
+  else process.env.NO_COLOR = wasColor
+})
+
+function run(args: string[]) {
+  return Bun.spawnSync([process.execPath, CLI, ...args], {
+    env: { ...process.env, FERN_HOME: home, NO_COLOR: '1' },
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+}
+
+test('help shows only the public commands and launch flags, aligned', () => {
+  const out = help()
+  expect(out).toContain('  fern          start your default, or pick a harness and model')
+  expect(out).toContain('  fern pref     see and change your default')
+  expect(out).toContain('  fern status   what is running and who you are signed in as')
+  expect(out).toContain('  fern stop     bring everything down')
+  expect(out).toContain('  fern login    sign in')
+  expect(out).toContain('  fern logout   sign out')
+  expect(out).toContain('flags: --new, --continue, --resume, --no-garden, -- <harness args>')
+  for (const hidden of ['fern garden', 'fern daemon', 'fern workers', 'fern mcp', 'fern start', 'fern roles', 'fern log ']) {
+    expect(out).not.toContain(hidden)
+  }
+})
+
+test('parse handles launch flags, -h and pass-through args after --', () => {
+  expect(parse(['-h']).flags.help).toBe(true)
+  expect(parse(['--new', '--no-garden', '--', '--dangerously-skip-permissions'])).toEqual({
+    positional: [],
+    flags: { new: true, 'no-garden': true },
+    rest: ['--dangerously-skip-permissions'],
+  })
+})
+
+test('removed commands fail and non-TTY launch without a default explains what to do', async () => {
+  for (const bad of [['start'], ['codex'], ['claude'], ['roles'], ['log', 'export', '--run', 'r1']]) {
+    const out = run(bad)
+    expect(out.exitCode).toBe(1)
+    expect(out.stderr.toString()).toContain(`no command ${bad[0]}`)
+  }
+
+  saveSession({
+    access_token: 'at',
+    refresh_token: 'rt',
+    expires_at: 2_000_000_000,
+    user_id: 'u1',
+    email: 'gardener@example.com',
+    consent: { notice_version: NOTICE_VERSION, memory: true, traces: false },
+  })
+  const launch = run([])
+  expect(launch.exitCode).toBe(1)
+  expect(launch.stderr.toString()).toContain('Run fern in a terminal or fern pref')
+
+  await savePref({ harness: 'claude', model: 'claude-opus-5-5' })
+  const prefOut = run(['pref'])
+  expect(prefOut.exitCode).toBe(0)
+  expect(prefOut.stdout.toString()).toContain('Claude Code')
+  expect(prefOut.stdout.toString()).toContain('Opus 5.5')
+  expect(prefOut.stdout.toString()).toContain('claude-opus-5-5')
+  expect(prefOut.stdout.toString()).toContain('gardener@example.com')
+})
+
+test('formatPref and formatStatus render aligned views including version mismatch and quota', () => {
+  const session = {
+    access_token: 'at',
+    refresh_token: 'rt',
+    expires_at: 2_000_000_000,
+    user_id: 'u1',
+    email: 'gardener@example.com',
+    consent: { notice_version: NOTICE_VERSION, memory: true, traces: false },
+  }
+  const prefText = formatPref({ harness: 'codex', model: 'gpt-6.3-astra' }, session)
+  expect(prefText).toContain('Codex')
+  expect(prefText).toContain('Astra 6.3  gpt-6.3-astra')
+  expect(prefText).toContain('gardener@example.com')
+  expect(prefText).toContain('✓ Personalization on   ○ Routing optimization off')
+
+  const statusText = formatStatus({
+    version: '1.3.0',
+    session,
+    pref: { harness: 'claude', model: 'claude-opus-5-5' },
+    health: { fern: '1.2.0', viewers: 2 },
+    daemon: {
+      runs: [{ run: 'r1', harness: 'claude-code', model: 'claude-opus-5-5', status: 'active' }],
+      workers: [{ id: 'w1', run: 'r1', role: 'reviewer', harness: 'codex', model: 'gpt-6.3-astra', status: 'working', pid: 99 }],
+    },
+    usage: { claude: [{ label: '5h', percent: 12 }], codex: [{ label: 'wk', percent: 94 }] },
+    harnesses: [
+      { name: 'claude', state: { who: 'gardener@example.com', plan: 'Max 20x' } },
+      { name: 'codex', state: 'out' },
+      { name: 'agy', state: 'missing' },
+    ],
+  })
+  expect(statusText).toContain('! running  v1.2.0 (CLI is v1.3.0)  run fern stop')
+  expect(statusText).toContain('viewers  2')
+  expect(statusText).toContain('r1  claude-code · Opus 5.5  active')
+  expect(statusText).toContain('w1  codex · Astra 6.3  working')
+  expect(statusText).toContain('claude  5h 12%')
+  expect(statusText).toContain('codex   wk 94%')
+  expect(statusText).toContain('✓ claude  gardener@example.com · Max 20x')
+  expect(statusText).toContain('! codex   not signed in')
+
+  const stoppedText = formatStatus({
+    version: '1.3.0',
+    session: null,
+    pref: null,
+    health: null,
+    daemon: null,
+    usage: null,
+    harnesses: [],
+  })
+  expect(stoppedText).toContain('○ Not signed in')
+  expect(stoppedText).toContain('○ Not set')
+  expect(stoppedText).toContain('○ stopped')
+})

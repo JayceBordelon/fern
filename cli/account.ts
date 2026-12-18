@@ -59,7 +59,7 @@ export function loadSession(): AuthSession | null {
     if (!Number.isFinite(s.expires_at)) throw new Error('expires_at is missing')
     return s
   } catch (error) {
-    throw new Error(`fern: ${path} is not a valid session (${(error as Error).message}). Run fern logout, then fern start.`)
+    throw new Error(`fern: ${path} is not a valid session (${(error as Error).message}). Run fern logout, then fern login.`)
   }
 }
 
@@ -184,7 +184,7 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
   const { verifier, challenge } = pkcePair()
   const state = newState()
   const wait = await fetch(`${garden}/auth/wait?state=${state}`, { redirect: 'error', signal: AbortSignal.timeout(SIGN_IN_MS) })
-  if (wait.status === 404) throw new Error('fern: the running garden daemon is older than this Fern and cannot take a sign-in. Run fern daemon stop once its workers finish, then fern start.')
+  if (wait.status === 404) throw new Error('fern: the running garden daemon is older than this Fern and cannot take a sign-in. Run fern stop once its workers finish, then fern login.')
   if (!wait.ok) throw new Error(`fern: the garden daemon refused the sign-in (${wait.status}): ${await wait.text()}`)
   const url = authorizeUrl(challenge, state, garden, sb)
   console.log(`\n  ${bold(accent('fern'))} ${dim('sign in')}\n`)
@@ -201,7 +201,7 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
       const arrival = JSON.parse(text.trim()) as Arrival
       if ('error' in arrival) throw new Error(`fern: Google sign-in did not finish: ${arrival.error}`)
       if (typeof arrival.consent?.memory !== 'boolean' || typeof arrival.consent?.traces !== 'boolean') {
-        throw new Error('fern: the running garden daemon is older than this Fern and cannot record your choices. Run fern daemon stop once its workers finish, then fern login.')
+        throw new Error('fern: the running garden daemon is older than this Fern and cannot record your choices. Run fern stop once its workers finish, then fern login.')
       }
       const exchanged = await exchange(arrival.code, verifier, sb)
       await recordConsent(exchanged, 'memory', arrival.consent.memory, sb)
@@ -298,7 +298,7 @@ export function harnessRow(name: Harness, state: Account | 'out' | 'missing') {
 }
 
 // Each harness's own status command, on the default account.
-async function accountOf(name: Harness, exe: string) {
+export async function accountOf(name: Harness, exe: string) {
   const proc = Bun.spawn([exe, ...STATUS[name]], { env: loginEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
   const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()])
   return code === 0 ? parseAccount(name, out + err) : null

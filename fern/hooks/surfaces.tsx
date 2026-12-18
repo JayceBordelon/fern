@@ -65,7 +65,7 @@ export const RUNNING_MARK = ' …'
 // Who typed a row: these are the person's own words, every other origin keeps the engine's row.
 const PERSON = ['composer', 'bridge', 'sdk']
 // The argument a call is best known by, first match wins.
-const ARG_FIELDS = ['command', 'file_path', 'notebook_path', 'path', 'pattern', 'query', 'url', 'skill', 'prompt', 'description', 'action']
+const ARG_FIELDS = ['command', 'file_path', 'notebook_path', 'path', 'pattern', 'query', 'url', 'skill', 'title', 'prompt', 'description', 'action']
 const NEWLINE = /\r?\n/
 
 // The session's folder, read at start: file arguments are drawn relative to it.
@@ -391,8 +391,14 @@ export function registerSurfaces(on: On) {
       const board = await read($, cards)
       const card = board.find(one => one.description === description && one.type === type)
       const model = family(typeof call.model === 'string' ? call.model : undefined) ?? card?.model
-      arg = [type, model].filter((one): one is string => one !== undefined && one !== '').join(SEPARATOR)
-      note = description === '' ? '' : PAIR + description
+      const meta = [type, model].filter((one): one is string => one !== undefined && one !== '').join(SEPARATOR)
+      if (description !== '') {
+        arg = description
+        note = meta === '' ? '' : PAIR + meta
+      } else {
+        arg = meta
+        note = ''
+      }
     }
     const isAgent = e.props.tool === AGENT_TOOL
     const isGrowing = isAgent && e.props.isRunning && !e.props.isErrored && !e.props.isInterrupted

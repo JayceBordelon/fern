@@ -9,7 +9,7 @@ const RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, label TEXT, started_ms INTEGER, ended_ms INTEGER, tok_in INTEGER DEFAULT 0, tok_out INTEGER DEFAULT 0, n_events INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
+CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, dur_ms INTEGER, tok_in INTEGER, tok_out INTEGER, tok_cache_r INTEGER, tok_cache_w INTEGER, tok_reason INTEGER, fill_pm INTEGER, native_ref TEXT);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE INDEX IF NOT EXISTS events_agent ON events (agent_id, seq);
@@ -28,7 +28,9 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
     this.db.exec(SCHEMA)
-    this.db.exec('PRAGMA user_version = 1')
+    const cols = this.db.query('PRAGMA table_info(agents)').all() as Array<{ name: string }>
+    if (!cols.some(c => c.name === 'title')) this.db.exec('ALTER TABLE agents ADD COLUMN title TEXT')
+    this.db.exec('PRAGMA user_version = 2')
   }
 
   // One transaction for one batch. Returns the messages that are new, events numbered with their seq.
@@ -36,7 +38,7 @@ export class Store {
     const insertEvent = this.db.prepare(`INSERT OR IGNORE INTO events (${EVENT_COLUMNS.join(', ')}) VALUES (${EVENT_COLUMNS.map(() => '?').join(', ')}) RETURNING seq`)
     const upsertRun = this.db.prepare('INSERT INTO runs (run_id, harness, label, started_ms) VALUES (?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness')
     const upsertAgent = this.db.prepare(
-      'INSERT INTO agents (run_id, agent_id, parent_id, role, family, model, effort, access, first_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = excluded.role, model = excluded.model, effort = excluded.effort',
+      'INSERT INTO agents (run_id, agent_id, parent_id, role, title, family, model, effort, access, first_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort)',
     )
     const tally = this.db.prepare('UPDATE runs SET n_events = n_events + 1, tok_in = tok_in + ?, tok_out = tok_out + ?, ended_ms = ? WHERE run_id = ?')
     const fresh: Msg[] = []
@@ -48,7 +50,7 @@ export class Store {
           fresh.push(msg)
         } else if ('agent' in msg) {
           const a = msg.agent
-          upsertAgent.run(a.run_id, a.agent_id, a.parent_id, a.role, a.family, a.model, a.effort, a.access, a.first_ms)
+          upsertAgent.run(a.run_id, a.agent_id, a.parent_id, a.role, a.title ?? null, a.family, a.model, a.effort, a.access, a.first_ms)
           fresh.push(msg)
         } else if ('event' in msg) {
           const e = msg.event
@@ -67,19 +69,11 @@ export class Store {
   }
 
   agents(): Agent[] {
-    return this.db.query('SELECT run_id, agent_id, parent_id, role, family, model, effort, access, first_ms FROM agents').all() as Agent[]
+    return this.db.query('SELECT run_id, agent_id, parent_id, role, title, family, model, effort, access, first_ms FROM agents').all() as Agent[]
   }
 
-  eventsAfter(seq: number, run?: string): Event[] {
-    if (run === undefined) return this.db.query('SELECT * FROM events WHERE seq > ? ORDER BY seq').all(seq) as Event[]
-    return this.db.query('SELECT * FROM events WHERE seq > ? AND run_id = ? ORDER BY seq').all(seq, run) as Event[]
-  }
-
-  // Everything one run left, oldest first, as the messages that made it: what `fern log export` writes.
-  export(run: string): Msg[] {
-    const runs = this.runs().filter(one => one.run_id === run)
-    if (runs.length === 0) throw new Error(`no run ${run} in the log`)
-    return [...runs.map(one => ({ run: one })), ...this.agents().filter(one => one.run_id === run).map(one => ({ agent: one })), ...this.eventsAfter(0, run).map(one => ({ event: one }))]
+  eventsAfter(seq: number): Event[] {
+    return this.db.query('SELECT * FROM events WHERE seq > ? ORDER BY seq').all(seq) as Event[]
   }
 
   prune(now: number) {

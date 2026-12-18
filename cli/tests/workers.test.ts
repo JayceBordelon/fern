@@ -30,7 +30,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  workers.stopAll()
+  await workers.stopAll()
   await daemon.stop()
   restore()
   if (before === undefined) delete process.env.FERN_HOME
@@ -66,41 +66,49 @@ test('worker_start publishes task types and roles_list drops old candidate lists
   const reply = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, null, null, workers, () => {}, '1') as { result: { tools: { name: string; inputSchema: object }[] } }
   const tools = reply.result.tools
   expect(tools.map(t => t.name)).toEqual(['milestones', 'roles_list', 'worker_start', 'worker_status', 'worker_send', 'worker_stop'])
-  expect(tools.find(t => t.name === 'worker_start')!.inputSchema).toMatchObject({ required: ['task', 'prompt'], properties: { task: { enum: TASKS } } })
-  expect(await call('worker_start', { prompt: 'hi' })).toContain('task type')
-  expect(await call('worker_start', { task: 'quick', size: 'tiny', prompt: 'hi' })).toContain('size')
+  expect(tools.find(t => t.name === 'worker_start')!.inputSchema).toMatchObject({ required: ['task', 'title', 'prompt'], properties: { task: { enum: TASKS }, title: { type: 'string' } } })
+  expect(tools.find(t => t.name === 'milestones')!.inputSchema).toMatchObject({ required: ['done', 'total', 'label'], properties: { title: { type: 'string' } } })
+  expect(await call('worker_start', { task: 'quick', prompt: 'hi' })).toContain('title')
+  expect(await call('worker_start', { title: 'Quick lookup', prompt: 'hi' })).toContain('task type')
+  expect(await call('worker_start', { task: 'quick', title: 'Quick lookup', size: 'tiny', prompt: 'hi' })).toContain('size')
   available = {}
-  expect(await call('worker_start', { task: 'quick', prompt: 'hi' })).toContain('No available route')
+  expect(await call('worker_start', { task: 'quick', title: 'Quick lookup', prompt: 'hi' })).toContain('No available route')
 })
 
-test('automatic Codex choice reports the model and passes its effort to the worker', async () => {
+test('automatic Codex choice reports the model, stores title and requires milestones', async () => {
   fake('codex', { type: 'thread.started', thread_id: 'thread' }, { type: 'item.completed', item: { type: 'agent_message', text: 'answer' } })
-  const pick = await call('worker_start', { task: 'quick', prompt: 'Look it up.' })
+  const pick = await call('worker_start', { task: 'quick', title: 'CLI picker and fern pref', prompt: 'Look it up.' })
   expect(pick).toMatchObject({ worker: 'w1', status: 'working', harness: 'codex', model: 'gpt-6-luna', effort: 'low' })
   expect(pick.reason).toContain('fit 5/5')
-  expect(await finished(pick.worker)).toMatchObject({ role: 'quick-lookup', status: 'idle', reply: 'answer', session: 'thread' })
+  expect(await finished(pick.worker)).toMatchObject({ title: 'CLI picker and fern pref', role: 'quick-lookup', status: 'idle', reply: 'answer', session: 'thread' })
   expect(args()).toContain('gpt-6-luna\n-c\nmodel_reasoning_effort="low"')
   expect(args()).toContain('Answer briefly.\n\nLook it up.')
+  expect(args()).toContain('Progress milestones (required):')
+  expect(args()).toContain('plan 3 to 7 short milestones')
+  expect(args()).toContain('done 0')
+  expect(args()).toContain('the moment you reach it')
 })
 
 test('explicit Claude override keeps the custom role prompt and rejects ineligible models', async () => {
   fake('claude', { type: 'system', subtype: 'init', session_id: 'session' }, { type: 'result', result: 'done' })
   writeFileSync(join(home, 'roles.json'), JSON.stringify({ roles: [{ name: 'custom', purpose: 'p', preamble: 'Custom prompt.', candidates: [] }] }))
-  const request = { role: 'custom', task: 'implement_hard', prompt: 'Change it.' }
+  const request = { role: 'custom', task: 'implement_hard', title: 'Refine worker titles', prompt: 'Change it.' }
   expect(await call('worker_start', { ...request, model: 'claude-haiku-5-5' })).toContain('No available route')
   const pick = await call('worker_start', { ...request, model: 'claude-opus-5-5' })
   expect(pick.reason).toContain('User override')
-  expect(await finished(pick.worker)).toMatchObject({ harness: 'claude', status: 'idle', session: 'session' })
+  expect(await finished(pick.worker)).toMatchObject({ title: 'Refine worker titles', harness: 'claude', status: 'idle', session: 'session' })
   expect(args()).toContain('--model\nclaude-opus-5-5\n--effort\nxhigh')
   expect(args()).toContain('--\nCustom prompt.\n\nChange it.')
+  expect(args()).toContain('Progress milestones (required):')
 })
 
-test('Antigravity starts sandboxed and resumes the same conversation without rerouting', async () => {
+test('Antigravity starts sandboxed without milestone prompt note and resumes the same conversation without rerouting', async () => {
   fake('agy', { event: 'init', conversation_id: 'chat' }, { event: 'result', result: { status: 'SUCCESS', response: 'done' } })
-  const pick = await call('worker_start', { task: 'implement_hard', size: 'large', prompt: 'Change it.' })
+  const pick = await call('worker_start', { task: 'implement_hard', size: 'large', title: 'Refactor daemon stream', prompt: 'Change it.' })
   expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-neon', effort: 'xhigh' })
-  expect(await finished(pick.worker)).toMatchObject({ status: 'idle', reply: 'done', session: 'chat' })
+  expect(await finished(pick.worker)).toMatchObject({ title: 'Refactor daemon stream', status: 'idle', reply: 'done', session: 'chat' })
   expect(args()).toContain('--model\ngemini-4-neon\n--effort\nxhigh\n--sandbox')
+  expect(args()).not.toContain('Progress milestones (required):')
   available = {}
   fake('agy', { event: 'result', result: { status: 'ERROR', error: 'turn failed' } })
   await call('worker_send', { worker: pick.worker, message: 'Continue.' })
@@ -114,7 +122,7 @@ test('the daemon returns an MCP error without spawning when every CLI is missing
     const response = await daemon.http(new Request(GARDEN_URL + '/mcp', {
       method: 'POST', headers: { 'X-Fern-Run': 'r1' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-        name: 'worker_start', arguments: { task: 'review', prompt: 'Review it.' },
+        name: 'worker_start', arguments: { task: 'review', title: 'Review parser bounds', prompt: 'Review it.' },
       } }),
     }))
     const { result } = await response.json() as { result: { isError: boolean; content: { text: string }[] } }
@@ -161,7 +169,7 @@ async function drive(run: string, name: string, args: object, agent?: string) {
   return JSON.parse(result.content[0].text)
 }
 
-const task = { task: 'quick', prompt: 'work' }
+const task = { task: 'quick', title: 'Quick check', prompt: 'work' }
 
 async function listen(run: string) {
   const res = await stream(run)
@@ -187,14 +195,15 @@ test('each finish goes only to its run, including a failure and a second turn', 
   expect(await b()).toMatchObject({ worker: failed.worker, status: 'failed', error: 'task failed' })
   await drive('a', 'worker_send', { worker, message: 'again' })
   expect(await a()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
-  expect(JSON.stringify(daemon.store.export('a'))).not.toContain('"second"')
-  expect(JSON.stringify(daemon.store.export('b'))).not.toContain('task failed')
+  const logged = JSON.stringify([daemon.store.runs(), daemon.store.agents(), daemon.store.eventsAfter(0)])
+  expect(logged).not.toContain('"second"')
+  expect(logged).not.toContain('task failed')
 })
 
 test('a routed Antigravity worker notifies once per turn, including after worker_send', async () => {
   scripted()
   const next = await listen('a')
-  const pick = await drive('a', 'worker_start', { task: 'implement_hard', size: 'large', prompt: 'work' })
+  const pick = await drive('a', 'worker_start', { task: 'implement_hard', size: 'large', title: 'Long task', prompt: 'work' })
   expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-neon' })
   expect(await next()).toEqual({ worker: pick.worker, status: 'idle', reply: 'first', error: null })
   await drive('a', 'worker_send', { worker: pick.worker, message: 'again' })
@@ -228,4 +237,30 @@ test('only one driver can listen, disconnect releases it and nested results stay
   await drive('a', 'worker_stop', { worker: child.worker })
   const own = await drive('a', 'worker_start', task)
   expect(await next()).toMatchObject({ worker: own.worker, status: 'idle' })
+})
+
+test('milestones tool updates the worker title in store, status and live viewer stream', async () => {
+  scripted()
+  const seen: unknown[] = []
+  const stop = daemon.subscribe(msg => seen.push(msg))
+  try {
+    const next = await listen('a')
+    const { worker } = await drive('a', 'worker_start', { task: 'quick', title: 'Initial task', prompt: 'work' })
+    expect(await next()).toMatchObject({ worker, status: 'idle' })
+    const res = await daemon.http(new Request(GARDEN_URL + '/mcp', {
+      method: 'POST',
+      headers: { 'x-fern-run': 'a', 'x-fern-agent': worker },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
+        name: 'milestones', arguments: { done: 1, total: 3, label: 'Run checks', title: 'Refined task title' },
+      } }),
+    }))
+    const { result } = await res.json() as { result: { isError?: boolean; content: [{ text: string }] } }
+    expect(result.isError).toBeUndefined()
+    expect(result.content[0].text).toBe(`${worker}: 1/3`)
+    expect(daemon.store.agents().find(one => one.agent_id === worker)?.title).toBe('Refined task title')
+    expect(await drive('a', 'worker_status', { worker })).toMatchObject({ worker, title: 'Refined task title' })
+    expect(seen).toContainEqual({ milestone: { run_id: 'a', agent_id: worker, done: 1, total: 3, label: 'Run checks', title: 'Refined task title' } })
+  } finally {
+    stop()
+  }
 })

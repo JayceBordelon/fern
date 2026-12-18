@@ -15,6 +15,7 @@ export function badgeOf(m: Member): Badge {
     ...(m.model === null ? {} : { model: m.model }),
     ...(m.effort === null ? {} : { effort: m.effort }),
     ...(m.role === null || m.agent_id === MAIN ? {} : { role: m.role }),
+    ...(m.title === null || m.agent_id === MAIN ? {} : { title: m.title }),
     ...(m.access === 'full' ? { full: true } : {}),
   }
 }
@@ -38,7 +39,7 @@ export function board(run: RunState, colors: Map<string, number>, now: number): 
     const outcome = m.status === 'running' ? 'running' : m.status === 'failed' ? 'failed' : 'done'
     cards.push({
       id: m.agent_id,
-      description: m.role ?? m.agent_id,
+      description: m.title ?? m.role ?? m.agent_id,
       type: m.role ?? '',
       startTime: m.started_ms!,
       outcome,
@@ -56,7 +57,7 @@ export function board(run: RunState, colors: Map<string, number>, now: number): 
 
 // What the footer says about the signals this run does not send.
 export function note(run: RunState | undefined) {
-  if (run === undefined) return 'waiting for a session · start one with fern start'
+  if (run === undefined) return 'waiting for a session · start one with fern'
   const main = run.members.get(MAIN)
   if (main === undefined) return `${run.run.run_id} · waiting for its driver`
   if (run.fill_pm === null) return `${run.run.harness} has not reported a context window for ${main.model ?? 'this model'} yet, so the fern stays a shrub`

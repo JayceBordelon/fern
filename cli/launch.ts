@@ -1,46 +1,71 @@
-// `fern start`: Fern's own sign-in first, then a harness on the user's own login, its telemetry
-// and the garden's MCP server wired in, and optionally the garden beside it in tmux or a Ghostty split.
-import { createInterface } from 'node:readline/promises'
+// `fern`: sign-in first, default or picked harness and model, telemetry and MCP wired in, and a confirmed
+// garden pane beside it in tmux or Ghostty.
 import { harnessLogins, signedIn } from './account'
-import type { Harness } from './config'
+import { loadPref, savePref } from './config'
+import type { Harness, Pref } from './config'
 import { ensureDaemon } from './daemon'
 import { claudeMcp, codexConfig, harnessEnv, need, self } from './harness'
+import catalog from './models.json'
+import { GARDEN_URL } from './paths'
+import { select } from './style'
 
 export type Session = 'new' | 'continue' | 'resume'
-export type StartOpts = {
-  harness?: Harness
-  session?: Session
-  noGarden?: boolean
-  args: string[]
+export type StartOpts = { session?: Session; noGarden?: boolean; args: string[] }
+export type Driver = {
+  id: Harness; name: string; recommended: readonly string[]
+  command?: (run: string, session: Session, model: string, args: readonly string[]) => string[]
 }
 
-export function newRun() {
-  return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+export const DRIVERS: readonly Driver[] = [
+  {
+    id: 'claude', name: 'Claude Code', recommended: ['claude-opus-5-5', 'claude-fable-5-2'],
+    command: (run, session, model, args) => [need('claude'), '--model', model, '--mcp-config', claudeMcp(run), ...(session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []), ...args],
+  },
+  {
+    id: 'codex', name: 'Codex', recommended: ['gpt-6.3-astra', 'gpt-6.2-sol'],
+    command: (run, session, model, args) => [need('codex'), ...(session === 'continue' ? ['resume', '--last'] : session === 'resume' ? ['resume'] : []), '-m', model, ...codexConfig(run), ...args],
+  },
+  { id: 'agy', name: 'Antigravity', recommended: ['gemini-4-neon', 'gemini-4-carbon'] },
+]
+
+export const GARDEN_TIMEOUT_MS = 5000
+const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1)
+export const driverName = (harness: Harness) => DRIVERS.find(d => d.id === harness)?.name ?? harness
+export const newRun = () => `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+
+export function modelName(id: string): string {
+  const bare = id.replace(/^agy:/, '')
+  const claude = /^claude-([a-z]+)-(.+)$/.exec(bare)
+  if (claude) return `${cap(claude[1]!)} ${claude[2]!.replaceAll('-', '.')}`
+  const gpt = /^gpt-([\d.]+)-([a-z]+)$/.exec(bare)
+  if (gpt) return `${cap(gpt[2]!)} ${gpt[1]}`
+  const gemini = /^gemini-(?:\d+-)?([a-z]+)$/.exec(bare)
+  return gemini ? cap(gemini[1]!) : bare
 }
 
-async function ask(question: string, choices: readonly string[]) {
-  if (!process.stdin.isTTY) throw new Error(`fern: ${question.toLowerCase()} Name it on the command line.`)
-  console.log(question)
-  choices.forEach((choice, i) => console.log(`  ${i + 1}. ${choice}`))
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  const answer = await rl.question('> ')
-  rl.close()
-  const n = Number(answer.trim())
-  if (!Number.isInteger(n) || n < 1 || n > choices.length) throw new Error(`fern: pick a number from 1 to ${choices.length}.`)
-  return n - 1
+export function modelsFor(harness: Harness) {
+  const rec = DRIVERS.find(d => d.id === harness)?.recommended ?? []
+  const rank = (id: string) => { const i = rec.indexOf(id); return i === -1 ? rec.length : i }
+  return catalog.routes
+    .filter(r => r.harness === harness && r.available !== false)
+    .map(r => ({ id: r.id, name: modelName(r.id), recommended: rec.includes(r.id) }))
+    .sort((a, b) => rank(a.id) - rank(b.id))
 }
 
-export function harnessCommand(harness: Harness, run: string, session: Session, args: readonly string[]) {
-  if (harness === 'claude') {
-    const resume = session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []
-    return [need('claude'), '--mcp-config', claudeMcp(run), ...resume, ...args]
-  }
-  const resume = session === 'continue' ? ['resume', '--last'] : session === 'resume' ? ['resume'] : []
-  return [need('codex'), ...resume, ...codexConfig(run), ...args]
+export async function pickDefault(): Promise<Pref | null> {
+  const harness = await select<Harness>('Harness', DRIVERS.map(d => ({ value: d.id, label: d.name, ...(d.command ? {} : { hint: 'coming soon', disabled: true }) })))
+  if (harness === null) return null
+  const model = await select<string>('Model', modelsFor(harness).map(m => ({ value: m.id, label: m.name, hint: m.recommended ? `${m.id} · recommended` : m.id })))
+  return model === null ? null : { harness, model }
 }
 
-// Only split when the daemon confirms that no viewer is connected.
-// Inside tmux, the pane belongs to tmux even when Ghostty hosts it.
+export function harnessCommand(harness: Harness, run: string, session: Session, model: string, args: readonly string[]) {
+  const driver = DRIVERS.find(d => d.id === harness)
+  if (!driver?.command) throw new Error(`fern: ${driver?.name ?? harness} is coming soon as a driver. Run fern pref to choose another default.`)
+  return driver.command(run, session, model, args)
+}
+
+// Only split when the daemon confirms that no viewer is connected. Inside tmux, the pane belongs to tmux.
 export function gardenAction(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, viewers: number | undefined, noGarden = false) {
   if (noGarden || viewers !== 0) return 'skip'
   if (env.TMUX) return 'tmux'
@@ -65,29 +90,65 @@ function splitGarden(terminal: 'tmux' | 'ghostty') {
   const command = terminal === 'tmux'
     ? ['tmux', 'split-window', '-h', '-d', ...(pane ? ['-t', pane] : []), ...self(), 'garden']
     : ['osascript', '-e', ghosttyScript([...self(), 'garden'])]
-  try {
-    const out = Bun.spawnSync(command, { stdout: 'ignore', stderr: 'pipe' })
-    if (out.exitCode !== 0) throw new Error(out.stderr.toString().trim())
-  } catch (error) {
-    console.error(`fern: could not open the garden in ${terminal}. ${(error as Error).message}`)
+  const out = Bun.spawnSync(command, { stdout: 'ignore', stderr: 'pipe' })
+  if (out.exitCode !== 0) throw new Error(`fern: could not open the garden in ${terminal}: ${out.stderr.toString().trim() || `exit ${out.exitCode}`}`)
+}
+
+export async function waitForGarden(terminal: 'tmux' | 'ghostty', { url = GARDEN_URL, timeoutMs = GARDEN_TIMEOUT_MS } = {}) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const viewers = await fetch(`${url}/health`, { signal: AbortSignal.timeout(500), redirect: 'error' })
+      .then(r => (r.ok ? r.json() as Promise<{ viewers?: number }> : null))
+      .then(h => h?.viewers ?? 0)
+      .catch(() => 0)
+    if (viewers >= 1) return
+    await Bun.sleep(50)
   }
+  const cause = terminal === 'ghostty'
+    ? 'Ghostty may need Automation permission or its new shell may not have reached fern'
+    : 'the new tmux pane may have exited before fern garden connected'
+  throw new Error(`fern: garden did not connect within ${timeoutMs} ms (${cause}). Pass --no-garden to launch without it.`)
 }
 
 export async function start(opts: StartOpts) {
   const { fresh } = await signedIn()
   if (fresh) await harnessLogins()
-  const harness = opts.harness ?? 'claude'
-  const session = opts.session ?? (opts.harness === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
+  let pref = await loadPref()
+  if (pref === null) {
+    if (!process.stdin.isTTY) throw new Error('fern: no default set. Run fern in a terminal or fern pref.')
+    console.log()
+    pref = await pickDefault()
+    if (pref === null) return
+    const save = await select('Save as your default?', [
+      { value: false, label: 'No', hint: 'this session only' },
+      { value: true, label: 'Yes', hint: 'skip the picker next time' },
+    ])
+    if (save === null) return
+    if (save) await savePref(pref)
+  }
+  let session = opts.session
+  if (session === undefined) {
+    if (!process.stdin.isTTY) session = 'new'
+    else {
+      const picked = await select<Session>('Session', [
+        { value: 'new', label: 'a new one' },
+        { value: 'continue', label: 'continue the last one' },
+        { value: 'resume', label: 'pick a recent one' },
+      ])
+      if (picked === null) return
+      session = picked
+    }
+  }
   const run = newRun()
-  const cmd = harnessCommand(harness, run, session, opts.args)
+  const cmd = harnessCommand(pref.harness, run, session, pref.model, opts.args)
   const { viewers } = await ensureDaemon()
   const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
   if (action === 'hint') console.error('Open the garden beside this: fern garden')
   else {
-    if (action !== 'skip') splitGarden(action)
-    console.error(`fern: ${harness} · run ${run}`)
+    if (action !== 'skip') { splitGarden(action); await waitForGarden(action) }
+    console.error(`fern: ${driverName(pref.harness)} · ${modelName(pref.model)} · run ${run}`)
   }
-  const child = Bun.spawn(cmd, { env: harnessEnv(harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
+  const child = Bun.spawn(cmd, { env: harnessEnv(pref.harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
   process.on('SIGINT', () => {})
   process.exit(await child.exited)
 }

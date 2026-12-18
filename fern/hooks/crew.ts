@@ -6,7 +6,7 @@
 // and walks off quietly.
 // Everything here follows from the board and the clock alone, with no engine calls and nothing kept between frames,
 // so a test can draw any moment of it.
-import { BAR_FULL, BAR_HALF, BAR_TRACK, CREW, DIM, DONE_MARK, EMBER, MOSS, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, WORDS, cellsOf, fit } from './tokens'
+import { BAR_FULL, BAR_HALF, BAR_TRACK, CREW, DIM, DONE_MARK, EMBER, MOSS, SECONDARY, SEPARATOR, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, WORDS, cellsOf, fit } from './tokens'
 import type { Tone } from './tokens'
 import type { Badge, Card, Plan } from '../types'
 import { badgeRuns } from './badge'
@@ -34,6 +34,7 @@ const BEAT_MS = 1500
 // SHIMMER_CELLS of track with a brighter dot drifting along it a cell every SHIMMER_MS, as nothing says how far it is.
 export const ENTRY_MIN = 16
 export const LABEL_MIN = 6
+const TITLE_MIN = 4
 // A track a line to itself reads best, so friends share a line only when lines of their own would take more than
 // this share of the body.
 const LEGEND_SHARE = 0.25
@@ -49,8 +50,9 @@ export const BUILDS: Readonly<Record<Build, { w: number }>> = { mini: { w: 10 },
 
 export type MateState = 'working' | 'waiting' | 'done' | 'failed'
 // A friend as drawn: its color, where its agent stands, its milestones reached of all (none declared is 0 of 0),
-// what it says, when its agent started and ended, and when it last reached a milestone.
-export type Mate = { id: string; color: number; state: MateState; reached: number; total: number; label: string; startTime: number; finishedAt?: number; grewAt?: number; badge?: Badge }
+// its task title, the milestone or mood it is on, when its agent started and ended, and when it last reached a
+// milestone.
+export type Mate = { id: string; color: number; state: MateState; reached: number; total: number; title?: string; label: string; model?: string; startTime: number; finishedAt?: number; grewAt?: number; badge?: Badge }
 // The chores a friend does for the big fern, and a friend's pose with the chore it is at and its beat in it.
 export type Chore = 'water' | 'mist' | 'soil' | 'tie' | 'unroll' | 'sweep'
 export type Pose = Gardener & { chore?: Chore; beat?: number }
@@ -76,12 +78,19 @@ export function progressOf(card: Card, plan: Plan | undefined) {
   return { reached: card.outcome === 'done' ? total : (plan?.reached.filter(Boolean).length ?? 0), total }
 }
 
-// What a friend says: the milestone it is on, else its task. Once it ends, its word for how it ended.
+// What a friend is working on: a title refined by milestones, its badge title, its task description, else its type or id.
+export function titleOf(card: Card, plan: Plan | undefined) {
+  if (plan?.title !== undefined && plan.title !== '') return plan.title
+  if (card.badge?.title !== undefined && card.badge.title !== '') return card.badge.title
+  return card.description !== '' ? card.description : card.type !== '' ? card.type : card.id
+}
+
+// What a friend is currently on: the next unreached milestone, or its word for how it ended once finished.
 export function labelOf(card: Card, plan: Plan | undefined) {
   if (card.outcome === 'done') return card.mood ?? WORDS.done
   if (card.outcome === 'failed') return card.mood ?? WORDS.failed
-  const next = plan === undefined ? undefined : plan.names[plan.reached.indexOf(false)]
-  return next ?? (card.description !== '' ? card.description : card.type !== '' ? card.type : card.id)
+  if (plan === undefined) return ''
+  return plan.names[plan.reached.indexOf(false)] ?? ''
 }
 
 function stateOf(card: Card): MateState {
@@ -127,16 +136,20 @@ export function matesOf(board: readonly Card[], plans: Readonly<Record<string, P
       taken.add(color)
     }
     const plan = plans[card.id]
+    const title = titleOf(card, plan)
+    const badge = card.badge === undefined ? undefined : plan?.title ? { ...card.badge, title: plan.title } : card.badge
     return {
       id: card.id,
       color,
       state: stateOf(card),
       ...progressOf(card, plan),
+      title,
       label: labelOf(card, plan),
+      ...(badge === undefined && card.model !== undefined && card.model !== '' ? { model: card.model } : {}),
       startTime: card.startTime,
       ...(card.finishedAt === undefined ? {} : { finishedAt: card.finishedAt }),
       ...(plan?.grewAt === undefined ? {} : { grewAt: plan.grewAt }),
-      ...(card.badge === undefined ? {} : { badge: card.badge }),
+      ...(badge === undefined ? {} : { badge }),
     }
   })
 }
@@ -204,36 +217,100 @@ function cellsIn(runs: readonly Run[]) {
   return runs.reduce((sum, [text]) => sum + cellsOf(text), 0)
 }
 
-// A friend's track in `cells` cells at `now`, without its trailing gap: its mark, the count of milestones reached,
-// a segment for each, filled in its color, the one just reached sparkling a moment, and the milestone it is on, in
-// its color (a wilted one's word in ember). With no milestones, a drifting shimmer, full once done. Short of room
-// the segments go first, then the name, then the mark, so `3/5` is the last thing left.
+// A friend's track in `cells` cells at `now`, without its trailing gap. Unbadged tracks lead with the task title,
+// then progress (`2/5`), segments, milestone label and dim model. Short of room the model and segments drop first,
+// then the milestone label is cut, then dropped, then the title is cut, keeping the count last. Badged tracks sit
+// under a badge that already leads with the title, so they draw progress and milestone label alone.
 export function trackOf(mate: Mate, cells: number, now: number, isStill: boolean, isMarked = true): Run[] {
-  const tone = CREW[mate.color]
-  const words: Run = [mate.label, mate.state === 'failed' ? EMBER : tone]
+  if (cells < 1) return []
+  const tone = CREW[mate.color]!
   const lead: Run[] = isMarked ? [markOf(mate, now, isStill), [' ', undefined]] : [['  ', undefined]]
-  const named = (start: Run[]) => {
-    const room = cells - cellsIn(start) - 1
-    return room >= LABEL_MIN ? [...start, [' ', undefined] as Run, [fit(words[0], room), words[1]] as Run] : undefined
-  }
   const whole = (runs: Run[]) => (cellsIn(runs) <= cells ? runs : undefined)
   const shown = (runs: Run[]) => runs.filter(([text]) => text !== '')
+  const title = isMarked && mate.title !== undefined && mate.title !== '' ? mate.title : undefined
+  const hasLabel = mate.label !== ''
+  const labelTone = mate.state === 'failed' ? EMBER : mate.state === 'done' ? tone : title !== undefined ? SECONDARY : tone
+  const model: Run[] = isMarked && mate.model !== undefined && mate.model !== '' ? [[SEPARATOR + mate.model, DIM]] : []
+
   if (mate.total === 0) {
     const isFull = mate.state === 'done'
     const at = isStill ? 0 : Math.floor(now / SHIMMER_MS) % SHIMMER_CELLS
     const bar: Run[] = isFull ? [[BAR_FULL.repeat(SHIMMER_CELLS), tone]] : [[BAR_TRACK.repeat(at), MOSS], [BAR_HALF, tone], [BAR_TRACK.repeat(SHIMMER_CELLS - at - 1), MOSS]]
-    return shown(named([...lead, ...bar]) ?? whole([...lead, ...bar]) ?? whole(bar) ?? [[fit(words[0], cells), words[1]]])
+    if (title !== undefined) {
+      const head: Run = [title, tone]
+      if (hasLabel) {
+        const words: Run = [mate.label, labelTone]
+        const full = whole([...lead, head, [' ', undefined], ...bar, [' ', undefined], words, ...model])
+          ?? whole([...lead, head, [' ', undefined], ...bar, [' ', undefined], words])
+          ?? whole([...lead, head, [SEPARATOR, DIM], words])
+        if (full !== undefined) return shown(full)
+        const labelRoom = cells - cellsIn([...lead, head, [SEPARATOR, DIM]])
+        if (labelRoom >= LABEL_MIN) return shown([...lead, head, [SEPARATOR, DIM], [fit(mate.label, labelRoom), labelTone]])
+        const titleRoom = cells - cellsIn([...lead, [SEPARATOR, DIM], words])
+        if (titleRoom >= TITLE_MIN) return shown([...lead, [fit(title, titleRoom), tone], [SEPARATOR, DIM], words])
+        const barRoom = cells - cellsIn([...lead, ...bar]) - 1
+        if (barRoom >= LABEL_MIN) return shown([...lead, ...bar, [' ', undefined], [fit(mate.label, barRoom), labelTone]])
+        return shown(whole([...lead, ...bar]) ?? whole(bar) ?? [[fit(mate.label, cells), labelTone]])
+      }
+      const full = whole([...lead, head, [' ', undefined], ...bar, ...model]) ?? whole([...lead, head, [' ', undefined], ...bar])
+      if (full !== undefined) return shown(full)
+      const room = cells - cellsIn([...lead, [' ', undefined], ...bar])
+      if (room >= TITLE_MIN) return shown([...lead, [fit(title, room), tone], [' ', undefined], ...bar])
+      const plainRoom = cells - cellsIn(lead)
+      if (plainRoom >= TITLE_MIN) return shown([...lead, [fit(title, plainRoom), tone]])
+      return shown(whole([...lead, ...bar]) ?? whole(bar) ?? [[fit(title, cells), tone]])
+    }
+    const named = (start: Run[]) => {
+      if (!hasLabel) return undefined
+      const room = cells - cellsIn(start) - 1
+      return room >= LABEL_MIN ? [...start, [' ', undefined] as Run, [fit(mate.label, room), labelTone] as Run] : undefined
+    }
+    return shown(named([...lead, ...bar]) ?? whole([...lead, ...bar]) ?? whole(bar) ?? (hasLabel ? [[fit(mate.label, cells), labelTone]] : [[fit(BAR_HALF, cells), tone]]))
   }
+
   const count: Run = [`${mate.reached}/${mate.total}`, tone]
   const isCheering = !isStill && mate.grewAt !== undefined && now - mate.grewAt >= 0 && now - mate.grewAt < CHEER_MS && mate.reached > 0
   const fresh = isCheering ? mate.reached - 1 : -1
   const segments: Run[] = Array.from({ length: mate.total }, (_, k): Run => (k === fresh ? [SPARKLE[Math.floor(now / CREW_MS) % SPARKLE.length]!, SPROUT] : k < mate.reached ? [BAR_FULL, tone] : [BAR_TRACK, MOSS]))
-  return shown(named([...lead, count, [' ', undefined], ...segments]) ?? named([...lead, count]) ?? whole([...lead, count]) ?? whole([count]) ?? [[fit(count[0], cells), DIM]])
+
+  if (title !== undefined) {
+    const head: Run = [title, tone]
+    const sep: Run = [SEPARATOR, DIM]
+    const labelRun: Run[] = hasLabel ? [[' ', undefined], [mate.label, labelTone]] : []
+    const full = whole([...lead, head, sep, count, [' ', undefined], ...segments, ...labelRun, ...model])
+      ?? whole([...lead, head, sep, count, [' ', undefined], ...segments, ...labelRun])
+      ?? (hasLabel ? whole([...lead, head, sep, count, ...labelRun]) : undefined)
+    if (full !== undefined) return shown(full)
+    if (hasLabel) {
+      const labelRoom = cells - cellsIn([...lead, head, sep, count]) - 1
+      if (labelRoom >= LABEL_MIN) return shown([...lead, head, sep, count, [' ', undefined], [fit(mate.label, labelRoom), labelTone]])
+    }
+    const withoutLabel = whole([...lead, head, sep, count, [' ', undefined], ...segments]) ?? whole([...lead, head, sep, count])
+    if (withoutLabel !== undefined) return shown(withoutLabel)
+    const titleRoom = cells - cellsIn([...lead, sep, count])
+    if (titleRoom >= TITLE_MIN) return shown([...lead, [fit(title, titleRoom), tone], sep, count])
+    return shown(whole([...lead, count]) ?? whole([count]) ?? [[fit(count[0], cells), DIM]])
+  }
+
+  const named = (start: Run[]) => {
+    if (!hasLabel) return undefined
+    const room = cells - cellsIn(start) - 1
+    return room >= LABEL_MIN ? [...start, [' ', undefined] as Run, [fit(mate.label, room), labelTone] as Run] : undefined
+  }
+  return shown(
+    named([...lead, count, [' ', undefined], ...segments])
+      ?? named([...lead, count])
+      ?? whole([...lead, count, [' ', undefined], ...segments])
+      ?? whole([...lead, count])
+      ?? whole([count])
+      ?? [[fit(count[0], cells), DIM]],
+  )
 }
 
 // A badge line over a friend's track: its mark, then its badge.
 function badgeOf(mate: Mate, cells: number, now: number, isStill: boolean): Run[] {
   const lead: Run[] = [markOf(mate, now, isStill), [' ', undefined]]
+  if (cells <= 2) return [[fit(lead[0]![0], cells), lead[0]![1]]]
   return [...lead, ...badgeRuns(mate.badge ?? { family: 'neutral' }, CREW[mate.color]!, cells - 2)]
 }
 

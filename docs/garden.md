@@ -1,17 +1,17 @@
 # How the garden works
 
-`fern start` and `fern garden` share one daemon. Before its first session on a machine, `fern start` signs you in to Fern with Google through this daemon's `/auth/callback`. [Your Fern account](account.md) covers sign-in, where the session lives and the two consent choices.
+`fern` and `fern garden` share one daemon. Before its first session on a machine, `fern` signs you in with Google through this daemon's `/auth/callback`. [Your Fern account](account.md) covers sign-in, where the session lives and the two consent choices.
 
-`fern start` and `fern garden` both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
+`fern` and `fern garden` both check `GET /health` on `127.0.0.1:4319`. If Fern does not answer, they launch `fern daemon` once in the background and wait up to 3000 ms for it to answer. Set `FERN_DAEMON_TIMEOUT_MS` to change the limit.
 
-The daemon reports the number of connected viewers in `/health`. When that count is zero, `fern start` keeps the chat active on the left and opens `fern garden` on the right in these terminals.
+The daemon reports the number of connected viewers in `/health`. When that count is zero, `fern` keeps the chat active on the left, opens `fern garden` on the right and polls `/health` until a viewer connects (up to 5000 ms) before starting the harness.
 
 - Inside tmux, Fern splits the current pane with `split-window -h -d`. This applies even inside Ghostty.
 - In Ghostty on macOS, Fern uses AppleScript to split the focused terminal and return focus to it.
 
 Elsewhere, Fern prints `Open the garden beside this: fern garden`. Fern skips both the split and the hint if a viewer is connected, an older daemon omits the count, or you pass `--no-garden`. The daemon still collects telemetry.
 
-`fern garden` follows the daemon's stream. Closing a viewer or ending a session leaves the daemon running. Use `fern daemon stop` to stop it and its workers. To run it in the foreground without a viewer, use `fern daemon`.
+`fern garden` follows the daemon's stream and exits cleanly when the daemon stops. Closing a viewer or ending a session leaves the daemon running. Run `fern status` to inspect the daemon, live runs, workers, quota and logins (`GET /status` serves runs and workers). Run `fern stop` to stop every worker and its child process tree, close garden viewers, stop the daemon and verify port 4319 is free.
 
 1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.
 2. **Reduce.** Every message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.
@@ -21,11 +21,11 @@ The daemon binds port 4318 first. Only one daemon can hold it, even across diffe
 
 ## Runs
 
-`fern start` gives each session a run id and sends it as the OTLP resource attribute `fern.run`. Everything in a run shares one garden: the driver, its subagents and its workers. A session started without Fern is a run of its own.
+`fern` gives each session a run id and sends it as the OTLP resource attribute `fern.run`. Everything in a run shares one garden: the driver, its subagents and its workers. A session started without Fern is a run of its own.
 
 ## Worker routing
 
-The driver gives `worker_start` a `task` and a `prompt`. Choose `small`, `medium` (the default) or `large` for `size`. An optional `role` changes the worker's prompt. The response names one harness, model and effort and gives a short reason. A user can pin a catalog id with `model`. [Worker examples](multi-model.md) cover overrides and follow-ups.
+The driver gives `worker_start` a `task`, a short plain-language `title` (at most about 40 characters) and a `prompt`. Choose `small`, `medium` (the default) or `large` for `size`. An optional `role` changes the worker's prompt. The response names one harness, model and effort and gives a short reason, and `worker_status` returns the worker's `title`. A user can pin a catalog id with `model`. [Worker examples](multi-model.md) cover overrides and follow-ups.
 
 | Task | Default role | Effort for small / medium / large |
 | --- | --- | --- |
@@ -47,11 +47,11 @@ The lowest estimated cost divided by task fit and the fraction of quota left win
 
 ## Worker results
 
-An interactive Claude Code driver launched with `fern start` and the Fern mod can hand off work with `worker_start` and go idle. Each time a worker finishes, whichever harness the router chose (Claude Code, Codex or Antigravity), Fern sends its id, status (`idle`, `failed` or `stopped`) and any final reply or error to that driver's conversation. The message wakes an idle driver or joins its running turn after the current tool calls. A follow-up with `worker_send` gets its own notification. No polling script is needed.
+An interactive Claude Code driver launched with `fern` and the Fern mod can hand off work with `worker_start` and go idle. Each time a worker finishes, whichever harness the router chose (Claude Code, Codex or Antigravity), Fern sends its id, status (`idle`, `failed` or `stopped`) and any final reply or error to that driver's conversation. The message wakes an idle driver or joins its running turn after the current tool calls. A follow-up with `worker_send` gets its own notification. No polling script is needed.
 
-The mod runs `fern workers --run <id>` to keep one request open to `GET /workers`. The daemon matches its `X-Fern-Run` header to the one on `worker_start`. This stream carries live results only. It never counts as a garden viewer. The garden keeps replies out of the log and exports. Claude Code can retain the delivered message in its own conversation history.
+The mod runs `fern workers --run <id>` to keep one request open to `GET /workers`. The daemon matches its `X-Fern-Run` header to the one on `worker_start`. This stream carries live results only. It never counts as a garden viewer. The garden keeps replies out of the log. Claude Code can retain the delivered message in its own conversation history.
 
-If the stream closes or Claude Code refuses a message, the mod reports it in the transcript. Use `worker_status` to look up a result, including from Codex or a driver without the mod. After updating Fern, restart an older daemon with `fern daemon stop` and `fern start` once its workers have finished.
+If the stream closes or Claude Code refuses a message, the mod reports it in the transcript. Use `worker_status` to look up a result, including from Codex or a driver without the mod. After updating Fern, stop an older daemon with `fern stop` once its workers have finished, then run `fern`.
 
 ## What each harness sends
 
@@ -59,9 +59,13 @@ If the stream closes or Claude Code refuses a message, the mod reports it in the
 | --- | --- | --- |
 | Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) |
 | Pruning | `compaction`, and `/clear` through the mod's hook | none sent, so a fill drop over 40% counts as one |
-| Subagents | the mod's `SubagentStart` and `SubagentStop` hooks | not shown yet |
+| Subagents | the mod's `PreToolUse` (`Agent`/`Task` description), `SubagentStart` and `SubagentStop` hooks | not shown yet |
 | Model and effort | `model`, `effort` | `model`, `reasoning_effort` |
 | Workers | started by the garden itself | started by the garden itself |
+
+Claude Code OTLP does not emit a subagent start event or tool descriptions (`OTEL_LOG_TOOL_DETAILS=0`). Instead, the mod's `PreToolUse` hook on `Agent` and `Task` reads only `tool_input.description` and `subagent_type` to pair each subagent's task title with `SubagentStart`. When no description is available, the garden falls back to `agent_type`.
+
+Claude Code and Codex workers receive a required milestone instruction asking them to plan 3 to 7 milestones up front, call `milestones` with `done: 0` and the first label before starting, and report each milestone the moment it is reached. Both the garden `milestones` tool and the mod's `mcp__fern__milestones` tool accept an optional `title` argument so an agent can refine its title as it learns. Antigravity workers skip the milestone instruction until wired to the garden MCP server.
 
 When a harness does not send something, the garden shows nothing for it and says so on its bottom line. It never guesses.
 
@@ -96,20 +100,20 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 
 `FERN_HOME` overrides it and must be on a local disk.
 
-- Tables: `runs`, `agents` and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
+- Tables: `runs`, `agents` (including each member's `title`) and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
 - Events older than 30 days are dropped. Runs keep their totals.
-- `fern log export --run <id>` writes a run as JSON lines, and `fern garden --replay <file>` plays one back without contacting the daemon.
+- `fern garden --replay <file>` plays a saved JSON lines recording back without contacting the daemon.
 
 ## Privacy
 
 - Every listener binds `127.0.0.1`.
-- Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The daemon keeps these figures out of the log and exports.
-- The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
-- `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
+- Any local client can read `/usage` and `/status`. They return only usage percentages, run ids, harnesses, models and statuses, with no account identity or prompt content. The daemon keeps usage figures out of the log.
+- The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name. The `PreToolUse` hook on `Agent` and `Task` reads only `tool_input.description` and `subagent_type`, never `prompt`.
+- `fern` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
 - Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
-- The hosted store in [`server/`](../server/README.md) takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern start` records the user's two choices after sign-in ([Your Fern account](account.md)). The CLI uploads nothing yet.
+- The hosted store in [`server/`](../server/README.md) takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern` records the user's two choices after sign-in ([Your Fern account](account.md)). The CLI uploads nothing yet.
 
 Those native logs are the harnesses' own. To keep less of them:
 
@@ -120,7 +124,7 @@ Those native logs are the harnesses' own. To keep less of them:
 
 ## Setting a harness up by hand
 
-`fern start` does all of this. Without it, the garden can still watch a session, though worker tools need a run and so need `fern start`.
+`fern` does all of this. Without it, the garden can still watch a session, though worker tools need a run and so need `fern`.
 
 Claude Code:
 
@@ -140,6 +144,6 @@ If managed settings set OTLP variables for Claude Code, it ignores yours.
 
 ## The Claude Code mod
 
-- It draws the same garden in a pane beside the chat. Toggle it with `/agents-pane`. Beside a garden that `fern start` launched, it waits until you ask for it.
-- Its hooks post subagents starting and stopping, `/clear` and its milestones tool to the garden. The daemon receives them even with no viewer open.
+- It draws the same garden in a pane beside the chat. Toggle it with `/agents-pane`. Beside a garden that `fern` launched, it waits until you ask for it.
+- Its hooks post `Agent`/`Task` titles (`PreToolUse`), subagents starting and stopping, `/clear` and its milestones tool to the garden. The daemon receives them even with no viewer open.
 - It looks for a new release at most once a day with one request for the published `plugin.json`, and says so in a dim line under the prompt. `FERN_UPDATE_CHECK=0` turns that off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
