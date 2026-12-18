@@ -33,7 +33,7 @@ Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `m
 
 ## Access
 
-- Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--sandbox --mode accept-edits`.
+- Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--sandbox --mode auto`, so its shell commands run inside the sandbox instead of being refused.
 - `full_access: true` lifts that for one task. Only set it when you asked for it. The garden marks those workers with `! full` in red so nobody misses it.
 - The driver runs with whatever its profile says (see [config.md](config.md)).
 

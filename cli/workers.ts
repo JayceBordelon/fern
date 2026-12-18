@@ -118,7 +118,7 @@ export class Workers {
       return [exe, 'exec', ...(resume === null ? [] : ['resume']), '--json', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`, ...access, ...codexConfig(w.run, w.id), ...(resume === null ? [] : [resume]), prompt]
     }
     if (harness === 'agy') {
-      const access = w.full ? ['--dangerously-skip-permissions'] : ['--sandbox', '--mode', 'accept-edits']
+      const access = w.full ? ['--dangerously-skip-permissions'] : ['--sandbox', '--mode', 'auto']
       return [exe, '--output-format', 'stream-json', '--model', model, '--effort', effort, ...access, ...(resume === null ? [] : ['--conversation', resume]), '-p', prompt]
     }
     const access = w.full ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits', '--permission-prompts', 'none']
