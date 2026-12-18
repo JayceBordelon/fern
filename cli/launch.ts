@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline/promises'
 import { harnessLogins, signedIn } from './account'
 import type { Profile } from './config'
 import { loadProfiles } from './config'
-import { ensureDaemon } from './daemon'
+import { ensureDaemon, staleDaemon } from './daemon'
 import { claudeMcp, claudePermissions, codexConfig, harnessEnv, need, self } from './harness'
 
 export type Session = 'new' | 'continue' | 'resume'
@@ -90,7 +90,9 @@ export async function start(opts: StartOpts) {
   const session = opts.session ?? (opts.profile === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
   const run = newRun()
   const cmd = harnessCommand(profile, run, session, opts.args)
-  const { viewers } = await ensureDaemon()
+  const { viewers, fern } = await ensureDaemon()
+  const stale = staleDaemon(fern)
+  if (stale !== null) console.error(stale)
   const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
   if (action === 'hint') console.error('Open the garden beside this: fern garden')
   else {

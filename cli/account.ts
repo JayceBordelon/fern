@@ -130,7 +130,7 @@ export const askYesNo: Ask = async question => {
 }
 
 export function openBrowser(url: string) {
-  const cmd = process.platform === 'darwin' ? ['open', url] : process.platform === 'win32' ? ['cmd', '/c', 'start', '', url] : ['xdg-open', url]
+  const cmd = process.platform === 'darwin' ? ['open', url] : process.platform === 'win32' ? ['rundll32', 'url.dll,FileProtocolHandler', url] : ['xdg-open', url]
   const out = Bun.spawnSync(cmd, { stdout: 'ignore', stderr: 'pipe' })
   if (out.exitCode !== 0) throw new Error(`fern: could not open your browser to sign in: ${out.stderr.toString().trim()}`)
 }

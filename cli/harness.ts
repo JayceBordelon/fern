@@ -16,6 +16,7 @@ export function which(harness: Harness | 'agy') {
 export function need(harness: Harness | 'agy') {
   const path = which(harness)
   if (path === null) throw new Error(`fern: ${harness} is not installed (not found on PATH)`)
+  if (/\.(cmd|bat)$/i.test(path)) throw new Error(`fern: ${path} is a cmd.exe shim. Fern launches ${harness} with JSON and multi-line prompts that cmd.exe cannot carry, so install its native ${harness}.exe.`)
   return path
 }
 

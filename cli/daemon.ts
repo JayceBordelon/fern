@@ -1,5 +1,5 @@
 // The garden daemon holds 4318 as its lock and serves MCP, hooks, viewers and the sign-in callback on 4319.
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
@@ -25,7 +25,7 @@ async function spawnDaemon() {
   mkdirSync(dir, { recursive: true })
   const log = openSync(join(dir, 'daemon.log'), 'a', 0o600)
   try {
-    const child = spawn(exe!, [...args, 'daemon'], { detached: true, stdio: ['ignore', 'ignore', log] })
+    const child = spawn(exe!, [...args, 'daemon'], { detached: true, windowsHide: true, stdio: ['ignore', 'ignore', log] })
     await once(child, 'spawn')
     child.unref()
   } finally {
@@ -46,7 +46,7 @@ export async function ensureDaemon({
     try {
       const res = await fetch(`${url}/health`, { signal, redirect: 'error' })
       if (res.ok) {
-        const health = await res.json() as { fern?: string, note?: string | null, viewers?: number }
+        const health = await res.json() as { fern: string, note?: string | null, viewers?: number }
         if (typeof health.fern === 'string') return health
       }
     } catch {
@@ -62,6 +62,10 @@ export async function ensureDaemon({
     await Bun.sleep(25)
   }
   throw new Error(`fern: the garden daemon did not answer on ${url} within ${timeoutMs} ms. Check ports ${OTLP_PORT} and ${MCP_PORT}.`)
+}
+
+export function staleDaemon(running: string, cli = pkg.version) {
+  return running === cli ? null : `fern: the garden daemon runs fern ${running} and this is fern ${cli}. Restart it with fern daemon stop once its workers finish.`
 }
 
 export async function stopDaemon() {
@@ -89,9 +93,9 @@ export function codexWindows(): { windows: Record<string, number>; note: string 
   const codex = which('codex')
   if (codex === null) return { windows: {}, note: null }
   // Leave time for the daemon to bind both ports even if the catalog stalls.
-  const out = spawnSync(codex, ['debug', 'models'], { encoding: 'utf8', timeout: DAEMON_TIMEOUT_MS / 2 })
-  if (out.status !== 0) return { windows: {}, note: 'codex debug models failed, so Codex fill is not shown' }
-  const catalog = JSON.parse(out.stdout) as { models?: Array<{ slug?: string; context_window?: number }> }
+  const out = Bun.spawnSync([codex, 'debug', 'models'], { stderr: 'ignore', timeout: DAEMON_TIMEOUT_MS / 2 })
+  if (out.exitCode !== 0) return { windows: {}, note: 'codex debug models failed, so Codex fill is not shown' }
+  const catalog = JSON.parse(out.stdout.toString()) as { models?: Array<{ slug?: string; context_window?: number }> }
   const windows: Record<string, number> = {}
   for (const m of catalog.models ?? []) if (m.slug !== undefined && typeof m.context_window === 'number') windows[m.slug] = m.context_window
   return { windows, note: null }
