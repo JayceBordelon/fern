@@ -34,12 +34,12 @@ Fern never reads or writes Claude, Codex or Google credentials, the Keychain or 
 
 ## Your two choices
 
-On the sign-in page, Fern shows two separate switches, both free and off by default. Leave both off and Fern works just the same.
+On the sign-in page, Fern shows two separate switches, both free and off by default. With them on, Fern learns what you like and which models get your work right, so it makes fewer mistakes and spends less over time. Leave both off and Fern works just the same.
 
-- **Memory sync.** Keeps what Fern learns about how you work in your account, so every machine you sign in on has it.
-- **Trace sharing.** Shares usage counts (harness, model and effort, tools called, token counts, durations and outcomes) for agent research. Never prompts, replies, code, files or paths.
+- **Personalization.** Saves your preferences, like how you want code written and which tools you reach for, to your account. Every session on every machine starts out knowing them.
+- **Routing optimization.** Saves how each task went: what kind of task it was, the model and effort, the cost, and whether it got done. Fern uses this to send each kind of task to the model that does it well for the least money. Never prompts, replies, code, files or paths.
 
-On is recorded with `PUT /v1/consents/{memory|traces}` under the notice version (now 1). Off is recorded with `DELETE` on the same route, which revokes an earlier yes. To change your mind, run `fern logout`, then `fern login`. When the notice changes, Fern asks you to sign in again in your browser to review the updated choices. The hosted API and what it accepts are described in [server/README.md](../server/README.md). The CLI records your choices but uploads nothing yet.
+On is recorded with `PUT /v1/consents/{memory|traces}` under the notice version (now 2). Off is recorded with `DELETE` on the same route, which revokes an earlier yes. To change your mind, run `fern logout`, then `fern login`. When the notice changes, Fern asks you to sign in again in your browser to review the updated choices. The hosted API and what it accepts are described in [server/README.md](../server/README.md). The CLI records your choices but uploads nothing yet.
 
 ## Harness logins
 

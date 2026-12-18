@@ -99,7 +99,7 @@ test('formatPref and formatStatus render aligned views including version mismatc
   expect(prefText).toContain('Codex')
   expect(prefText).toContain('Astra 6.3  gpt-6.3-astra')
   expect(prefText).toContain('gardener@example.com')
-  expect(prefText).toContain('✓ Memory sync on   ○ Trace sharing off')
+  expect(prefText).toContain('✓ Personalization on   ○ Routing optimization off')
 
   const statusText = formatStatus({
     version: '1.3.0',

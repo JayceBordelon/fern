@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../fern/.claude-plugin/plugin.json'
+import { renewSession } from './account'
 import { Callbacks } from './callback'
 import { self, which } from './harness'
 import { Ingest, allowlist } from './ingest'
@@ -121,6 +122,9 @@ export function runDaemon() {
   const { windows, note } = codexWindows()
   const daemon = new Daemon(windows)
   daemon.listen(note)
+  const renew = () => renewSession(10 * 60).catch((error: Error) => console.error(error.message))
+  void renew()
+  setInterval(renew, 5 * 60 * 1000).unref()
   process.on('SIGTERM', () => daemon.shutdown())
   process.on('SIGINT', () => daemon.shutdown())
 }

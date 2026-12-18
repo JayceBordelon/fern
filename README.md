@@ -34,7 +34,7 @@ Needs [bun](https://bun.sh). Or build one file with `bun run build` and put `dis
 fern
 ```
 
-The first `fern` signs you in to Fern with Google and lets you set two optional switches in your browser: memory sync and trace sharing (usage counts, models, tools and outcomes, never prompts, replies, code, files or paths). Both are free and off by default. Then it lets you pick a harness, a model and whether to save them as your default. `fern login` signs you in without launching anything, `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
+The first `fern` signs you in with Google and lets you set two optional switches in your browser: personalization (your preferences) and routing optimization (how each task went and what it cost, so Fern can route the next one better, never prompts, replies, code, files or paths). Both are free and off by default. Then it lets you pick a harness, a model and whether to save them as your default. `fern login` signs you in without launching anything, `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
 
 In tmux, or in Ghostty on macOS, Fern opens the garden on the right and confirms it connected before starting the session. The chat keeps the keyboard. The gardener has mittens.
 
