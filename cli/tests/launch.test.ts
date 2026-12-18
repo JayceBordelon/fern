@@ -39,6 +39,20 @@ test('the launch environment drops credentials and other accounts, and turns eve
   for (const flag of ['OTEL_LOG_USER_PROMPTS', 'OTEL_LOG_ASSISTANT_RESPONSES', 'OTEL_LOG_TOOL_DETAILS', 'OTEL_LOG_TOOL_CONTENT', 'OTEL_LOG_RAW_API_BODIES']) expect(env[flag]).toBe('0')
 })
 
+test('agy sends its logs to the garden with the run as a resource attribute, and no traces', () => {
+  const env = harnessEnv('agy', AGY, 'r1')
+  expect(env).toMatchObject({
+    FERN_RUN: 'r1',
+    OTEL_RESOURCE_ATTRIBUTES: 'fern.run=r1,fern.profile=agy',
+    ANTIGRAVITY_OTEL_ENABLED: 'true',
+    ANTIGRAVITY_OTEL_LOGS_EXPORTER: 'otlp',
+    ANTIGRAVITY_OTEL_TRACES_EXPORTER: 'none',
+    ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+    ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+  })
+  expect(env.FERN_AGENT).toBeUndefined()
+})
+
 test('Claude gets the garden over HTTP with its run in a header, Codex through the stdio shim with prompts off', () => {
   expect(JSON.parse(claudeMcp('r1', 'w2'))).toEqual({ mcpServers: { garden: { type: 'http', url: 'http://127.0.0.1:4319/mcp', headers: { 'X-Fern-Run': 'r1', 'X-Fern-Agent': 'w2' } } } })
   const codex = codexConfig('r1').join(' ')

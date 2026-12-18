@@ -55,17 +55,18 @@ If the stream closes or Claude Code refuses a message, the mod reports it in the
 
 ## What each harness sends
 
-| Signal | Claude Code | Codex |
-| --- | --- | --- |
-| Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) |
-| Pruning | `compaction`, and `/clear` through the mod's hook | none sent, so a fill drop over 40% counts as one |
-| Subagents | the mod's `SubagentStart` and `SubagentStop` hooks | not shown yet |
-| Model and effort | `model`, `effort` | `model`, `reasoning_effort` |
-| Workers | started by the garden itself | started by the garden itself |
+| Signal | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) | none: `antigravity.gen_ai.usage` sends tokens but no window, and agy shows its window only inside an interactive session (`/context`, a custom `statusLine`) |
+| Pruning | `compaction`, and `/clear` through the mod's hook | none sent, so a fill drop over 40% counts as one | none sent |
+| Tools | `tool_result` | `codex.tool_result` | `antigravity.tool.execution` |
+| Subagents | the mod's `SubagentStart` and `SubagentStop` hooks | not shown yet | not shown yet |
+| Model and effort | `model`, `effort` | `model`, `reasoning_effort` | `gen_ai.response.model`, no effort |
+| Workers | started by the garden itself | started by the garden itself | started by the garden itself |
 
 When a harness does not send something, the garden shows nothing for it and says so on its bottom line. It never guesses.
 
-Gemini CLI and Cline send OTel too and could get mapping files later. Cursor CLI cannot reach localhost, and opencode, Amp and Aider send no usable OTel.
+An Antigravity run's fern stays a shrub and its bottom line says no window was reported. Gemini CLI and Cline send OTel too and could get mapping files later. Cursor CLI cannot reach localhost, and opencode, Amp and Aider send no usable OTel.
 
 ## Plan usage
 
@@ -105,7 +106,7 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 - Every listener binds `127.0.0.1`.
 - Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The daemon keeps these figures out of the log and exports.
 - The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
-- `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
+- `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`. agy 1.6.0 documents no such switch, and its logs carried no prompt or reply text.
 - Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
@@ -134,6 +135,12 @@ Codex, in `config.toml`:
 [otel]
 exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/logs", protocol = "binary" } }
 log_user_prompt = false
+```
+
+Antigravity:
+
+```sh
+export ANTIGRAVITY_OTEL_ENABLED=true ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp ANTIGRAVITY_OTEL_TRACES_EXPORTER=none ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
 If managed settings set OTLP variables for Claude Code, it ignores yours.

@@ -7,6 +7,22 @@ import { logsJson, logsProto } from './otlp'
 const KEEP = allowlist()
 const CLAUDE = { 'service.name': 'claude-code', 'fern.run': 'r1', 'fern.profile': 'work' }
 const CODEX = { 'service.name': 'codex_exec', 'fern.run': 'r2' }
+const AGY = { 'service.name': 'antigravity', 'service.version': '1.6.0', 'fern.run': 'r3' }
+// As agy 1.6.0 sent it, with the ids shortened.
+const agyUsage = (over: Record<string, string | number> = {}) => ({
+  'event.name': 'antigravity.gen_ai.usage',
+  'gen_ai.operation.name': 'chat',
+  'gen_ai.conversation.id': 'g1',
+  'gen_ai.request.model': 'MODEL_PLACEHOLDER_M438',
+  'gen_ai.response.model': 'gemini-4-carbon',
+  'gen_ai.response.id': 'resp1',
+  'gen_ai.usage.input_tokens': 2209,
+  'gen_ai.usage.output_tokens': 55,
+  'gen_ai.usage.cache_read.input_tokens': 8038,
+  'gen_ai.usage.cache_creation.input_tokens': 0,
+  'antigravity.usage.thinking_output_tokens': 0,
+  ...over,
+})
 const NOW = 1_800_000_000_000
 
 const apiRequest = (over: Record<string, string | number> = {}) => ({
@@ -115,4 +131,21 @@ test('a worker heard from before its driver leaves the run for the driver\'s tel
   expect(first[0]).toEqual({ run: { run_id: 'r1', harness: 'unknown', profile: null, label: null, started_ms: NOW } })
   const rec = decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!
   expect(ingest.record(rec, NOW + 1)[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', profile: 'work', label: null, started_ms: NOW } })
+})
+
+test('Antigravity: usage names the driver and its tokens, and with no window sent there is no fill', () => {
+  const ingest = new Ingest()
+  const rec = decode(logsProto(AGY, [agyUsage()]), 'x', '', 'logs', KEEP)[0]!
+  const out = ingest.record(rec, NOW)
+  expect(out[0]).toEqual({ run: { run_id: 'r3', harness: 'antigravity', profile: null, label: null, started_ms: NOW } })
+  expect(agents(out)[0]).toMatchObject({ agent_id: MAIN, family: 'neutral', model: 'gemini-4-carbon', effort: null })
+  expect(events(out)[0]).toMatchObject({ harness: 'antigravity', kind: 'usage', ts_ms: NOW, tok_in: 2209, tok_out: 55, tok_cache_r: 8038, tok_cache_w: 0, tok_reason: 0, fill_pm: null })
+})
+
+test('Antigravity: two answers with the same counts stay two events, and a tool call is a tool', () => {
+  const ingest = new Ingest()
+  const [a, b] = decode(logsProto(AGY, [agyUsage(), agyUsage({ 'gen_ai.response.id': 'resp2' })]), 'x', '', 'logs', KEEP)
+  expect(events(ingest.record(a!, NOW))[0]!.dkey).not.toBe(events(ingest.record(b!, NOW))[0]!.dkey)
+  const tool = decode(logsProto(AGY, [{ 'event.name': 'antigravity.tool.execution', 'gen_ai.conversation.id': 'g1', 'gen_ai.tool.name': 'read_file', 'gen_ai.tool.call.id': 'call_1', 'antigravity.duration_ms': 3, 'antigravity.step.status': 'CORTEX_STEP_STATUS_DONE' }]), 'x', '', 'logs', KEEP)[0]!
+  expect(events(ingest.record(tool, NOW))[0]).toMatchObject({ kind: 'tool', tool: 'read_file', dur_ms: 3, ok: null })
 })

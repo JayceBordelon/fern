@@ -38,6 +38,7 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
   - Codex honors `OTEL_RESOURCE_ATTRIBUTES`, so `fern.run` reaches the garden from both.
   - Codex asks approval for MCP tools even under `approval_policy = never` and then refuses, so Fern sets `mcp_servers.garden.default_tools_approval_mode = "approve"` (values: `auto`, `prompt`, `writes`, `approve`).
   - `codex exec resume` takes neither `-s` nor `-C`: the sandbox goes in as `-c sandbox_mode=...` and the workspace is the process's own cwd.
+  - agy 1.6.0 exports OTel only with `ANTIGRAVITY_OTEL_ENABLED=true` and its own `ANTIGRAVITY_OTEL_*` exporter variables, and honors `OTEL_RESOURCE_ATTRIBUTES`. Its `antigravity.gen_ai.usage` logs carry `gen_ai.usage.input_tokens` without the cached part (`gen_ai.usage.cache_read.input_tokens`), and neither a context window nor a timestamp, so usage dedups on `gen_ai.response.id` and shows no fill.
 - agy as a driver, checked on agy 1.6.0:
   - It reads MCP servers only from its user-level `~/.gemini/config/mcp_config.json`, which `agy mcp add` writes. `--settings` has no MCP key. The file follows `$HOME`, so a live test can add and list servers under a scratch `HOME` without touching the real one (sign-in does not follow it).
   - stdio MCP servers inherit the session's environment, so the one `garden` entry reads its run from `FERN_RUN`. `--no-server` keeps them in the session's process.

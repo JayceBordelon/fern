@@ -52,6 +52,16 @@ export function harnessEnv(harness: Harness, profile: Profile | null, run: strin
       OTEL_LOGS_EXPORT_INTERVAL: '2000',
     })
   }
+  // agy reads OTEL_RESOURCE_ATTRIBUTES too. On agy 1.6.0 its logs carried ids, token counts and tool names, no text.
+  if (harness === 'agy') {
+    Object.assign(env, {
+      ANTIGRAVITY_OTEL_ENABLED: 'true',
+      ANTIGRAVITY_OTEL_LOGS_EXPORTER: 'otlp',
+      ANTIGRAVITY_OTEL_TRACES_EXPORTER: 'none',
+      ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+      ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT: OTLP,
+    })
+  }
   return env
 }
 

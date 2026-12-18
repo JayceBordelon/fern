@@ -46,7 +46,7 @@ Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `m
 ## Privacy
 
 - The garden listens on 127.0.0.1 only and keeps metadata: ids, model names, token counts, durations, outcomes.
-- Fern disables content logging for Claude Code and Codex telemetry and keeps Antigravity replies out of the log.
+- Fern disables content logging for Claude Code and Codex telemetry and keeps Antigravity replies out of the log. agy 1.6.0 documents no content switch for its telemetry, and it sent no content.
 - A worker's last reply is held in memory for its driver and never written down.
 - Accounts are read only through each CLI's own status command. Fern never opens a credential file.
 
