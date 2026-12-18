@@ -29,8 +29,7 @@ Needs [bun](https://bun.sh). Or build one file with `bun run build` and put `dis
 ## Quick start
 
 ```sh
-fern profiles add work --harness claude
-fern start work
+fern start
 ```
 
 The first `fern start` signs you in to Fern with Google in your browser, then asks two separate questions: whether to sync your memories and whether to share usage traces (counts, models, tools and outcomes, never prompts, code or files). Both are free and optional. `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
@@ -42,8 +41,7 @@ Elsewhere, run `fern garden` in another pane. Fern skips the split if a garden i
 ## Claude Code
 
 ```sh
-fern profiles add work --harness claude
-fern start work
+fern start claude
 ```
 
 For subagents, clears and milestones in the garden, add the mod too. At the Claude Code prompt:
@@ -57,14 +55,15 @@ Update it later with `claude plugin update fern@fern`.
 ## Codex
 
 ```sh
-fern profiles add gpt --harness codex
-fern start gpt
+fern start codex
 ```
+
+Both run on the login you already have. Flags after `--` go to the harness, such as `fern start claude -- --dangerously-skip-permissions`.
 
 ## Read more
 
 - [docs/multi-model.md](docs/multi-model.md): drivers, workers, automatic routing, milestones.
-- [docs/config.md](docs/config.md): profiles, roles and where they live.
+- [docs/config.md](docs/config.md): worker roles and where they live.
 - [docs/garden.md](docs/garden.md): how the garden works, what it keeps and what it never reads.
 - [docs/account.md](docs/account.md): signing in, where the session lives and your two data choices.
 - [DESIGN.md](DESIGN.md): every color, glyph and wiggle.

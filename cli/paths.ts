@@ -1,4 +1,4 @@
-// Where Fern keeps its files, from the person's home: the config dir holds profiles and roles, the state dir holds
+// Where Fern keeps its files, from the person's home: the config dir holds roles, the state dir holds
 // the log. FERN_HOME puts both in one folder.
 import { homedir } from 'node:os'
 import { join } from 'node:path'

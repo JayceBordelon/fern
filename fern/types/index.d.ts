@@ -30,7 +30,6 @@ export type Badge = {
   family: 'anthropic' | 'openai' | 'neutral'
   model?: string
   effort?: string
-  profile?: string
   role?: string
   /** A worker given full access, drawn plainly so nobody misses it. */
   full?: boolean

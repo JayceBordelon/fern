@@ -1,10 +1,10 @@
-// How Fern launches a harness: on the profile's account, sending telemetry to the garden with every content flag
+// How Fern launches a harness: on the user's own login, sending telemetry to the garden with every content flag
 // off, and with the garden's MCP server attached.
-import type { Harness, Profile } from './config'
+import type { Harness } from './config'
 import { GARDEN_URL, HOST, OTLP_PORT } from './paths'
 
 const OTLP = `http://${HOST}:${OTLP_PORT}`
-// Credentials from the environment would override the profile's own login.
+// Credentials from the environment would override the harness's own login.
 const CREDENTIAL_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE']
 const CONTENT_OFF = { OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_ASSISTANT_RESPONSES: '0', OTEL_LOG_TOOL_DETAILS: '0', OTEL_LOG_TOOL_CONTENT: '0', OTEL_LOG_RAW_API_BODIES: '0' }
 
@@ -24,23 +24,19 @@ export function self(): string[] {
   return Bun.main.includes('$bunfs') || Bun.main.includes('~BUN') ? [process.execPath] : [process.execPath, Bun.main]
 }
 
-export function accountEnv(profile: Profile | null) {
+export function loginEnv() {
   const env: NodeJS.ProcessEnv = { ...process.env }
   for (const name of Object.keys(env)) if (CREDENTIAL_VARS.includes(name) || name.startsWith('CLAUDE_CODE_USE_')) delete env[name]
-  delete env.CLAUDE_CONFIG_DIR
-  delete env.CODEX_HOME
-  if (profile?.config_dir) env[profile.harness === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'] = profile.config_dir
   return env
 }
 
-export function harnessEnv(harness: Harness | 'agy', profile: Profile | null, run: string, agent?: string): NodeJS.ProcessEnv {
-  const env = accountEnv(profile)
-  const resource = [`fern.run=${run}`, ...(profile === null ? [] : [`fern.profile=${profile.label}`])].join(',')
-  Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: resource })
+export function harnessEnv(harness: Harness | 'agy', run: string, agent?: string): NodeJS.ProcessEnv {
+  const env = loginEnv()
+  Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: `fern.run=${run}` })
   if (agent !== undefined) env.FERN_AGENT = agent
   else delete env.FERN_AGENT
   if (harness === 'claude') {
-    env.FERN_SHARE_USAGE = profile?.config_dir ? '0' : '1'
+    env.FERN_SHARE_USAGE = '1'
     if (agent === undefined) env.FERN_CLI = JSON.stringify(self())
     Object.assign(env, CONTENT_OFF, {
       CLAUDE_CODE_ENABLE_TELEMETRY: '1',
@@ -73,10 +69,4 @@ export function codexConfig(run: string, agent?: string): string[] {
     '-c', `mcp_servers.garden.args=${JSON.stringify(args)}`,
     '-c', 'mcp_servers.garden.default_tools_approval_mode="approve"',
   ]
-}
-
-export function claudePermissions(permissions: Profile['permissions']): string[] {
-  if (permissions === 'default') return []
-  if (permissions === 'dangerously-skip-permissions') return ['--dangerously-skip-permissions']
-  return ['--permission-mode', permissions]
 }

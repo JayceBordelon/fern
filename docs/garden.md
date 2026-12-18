@@ -39,7 +39,7 @@ The driver gives `worker_start` a `task` and a `prompt`. Choose `small`, `medium
 
 [The router](../cli/router.ts) makes one pass over [the dated catalog](../cli/models.json). Its three inputs are availability, benchmark-derived task fit and cost.
 
-1. Fern checks the CLI logins and the most used quota window in each pool. One exhausted window rules out that pool. A signed-in account with no reported windows remains eligible with `quota unknown` and no cost penalty. A named profile limits the check to its own CLI. Isolated profiles have no shared quota reading.
+1. Fern checks the CLI logins and the most used quota window in each pool. One exhausted window rules out that pool. A signed-in account with no reported windows remains eligible with `quota unknown` and no cost penalty.
 2. Fit runs from 1 to 5. Fern requires 4 (strong), or 5 (preferred) for hard implementation and long runs. Haiku and Luna can take only small or medium quick tasks. Argon is unavailable. An override has to pass the same checks.
 3. Fern uses the highest supported effort up to the table entry. It estimates API cost for 8K, 64K or 300K input tokens by size, applying long rates above the catalog threshold. Output including reasoning is budgeted at 1K, 2K, 4K, 8K or 16K tokens from low through max. These estimates compare quota use. They do not predict a bill or a plan's exact token allowance.
 

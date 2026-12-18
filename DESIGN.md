@@ -168,8 +168,8 @@ While subagents run the big gardener has a crew (`fern/hooks/crew.ts` plans it, 
    ⠒⠒⠖⠒ Explore
 ```
 
-- **Header.** After `⢞⡳ fern`, two cells, then the driver's badge: its family mark in frond, its model, effort and profile in dim. Cut before the counts on the right are.
-- **Badges.** A badged friend's track takes two rows: the badge first (its mark, its family mark and role in its color, then model, effort and profile in dim, `·` between), then its track under it, indented two cells to line up under the badge. Short of room the profile goes first, then the effort, then the role, then the model is cut with `…`. The full access mark always stays. A model the harness never named reads `model not reported`.
+- **Header.** After `⢞⡳ fern`, two cells, then the driver's badge: its family mark in frond, its model and effort in dim. Cut before the counts on the right are.
+- **Badges.** A badged friend's track takes two rows: the badge first (its mark, its family mark and role in its color, then model and effort in dim, `·` between), then its track under it, indented two cells to line up under the badge. Short of room the effort goes first, then the role, then the model is cut with `…`. The full access mark always stays. A model the harness never named reads `model not reported`.
 - **Rows.** With two rows a track, friends share a line only when their badges and tracks would take more than a quarter of the body.
 - **Bottom line.** One dim row under the scene: which run is shown and how full, or plainly what the harness does not report (`codex has not reported a context window for …`), or what the garden waits for.
 - **Models.** Badges carry the exact model id (`gpt-6.3-astra`, `claude-opus-5-5`), never a family name, since two families may share a garden.

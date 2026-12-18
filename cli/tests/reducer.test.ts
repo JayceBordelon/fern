@@ -12,7 +12,7 @@ function event(over: Partial<Event>): Msg {
   return { event: { run_id: 'r', agent_id: MAIN, session_id: 's', harness: 'codex', kind: 'usage', ts_ms: 0, recv_ms: 0, dkey: Math.random().toString(), tool: null, ok: null, dur_ms: null, tok_in: null, tok_out: null, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: null, native_ref: null, ...over } }
 }
 
-const driverAgent: Agent = { run_id: 'r', agent_id: MAIN, parent_id: null, role: null, family: 'openai', model: 'gpt-6-luna', effort: 'low', profile: null, access: null, first_ms: 0 }
+const driverAgent: Agent = { run_id: 'r', agent_id: MAIN, parent_id: null, role: null, family: 'openai', model: 'gpt-6-luna', effort: 'low', access: null, first_ms: 0 }
 const driver: Msg = { agent: driverAgent }
 
 test('a replay of an exported run: the driver filled, was compacted, and its crew came and went', () => {
@@ -32,7 +32,7 @@ test('the crew on the board carries badges, the driver does not ride along', () 
   for (const msg of fixture()) apply(state, msg)
   const { cards } = board(shown(state)!, new Map(), 1_800_000_015_000)
   expect(cards.map(c => c.id)).toEqual(['a1', 'w1'])
-  expect(cards[1]!.badge).toEqual({ family: 'openai', model: 'gpt-6.3-astra', effort: 'xhigh', profile: 'work', role: 'reviewer' })
+  expect(cards[1]!.badge).toEqual({ family: 'openai', model: 'gpt-6.3-astra', effort: 'xhigh', role: 'reviewer' })
   expect(new Set(cards.map(c => c.color)).size).toBe(2)
 })
 

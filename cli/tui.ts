@@ -81,7 +81,7 @@ function frame(state: State, scene: Scene, colors: Map<string, number>, attach: 
   const percent = run?.fill_pm == null ? 0 : run.fill_pm / 10
   scene.step(now, size, run?.run.run_id, run?.prunes ?? 0, (run?.pruned_to ?? 0) / 10, percent)
   const main = run?.members.get(MAIN)
-  const lines = paneLines(cards, plans, cells, now, height, scene.garden, display.isStill, main === undefined ? undefined : badgeOf(main, run!.run.profile))
+  const lines = paneLines(cards, plans, cells, now, height, scene.garden, display.isStill, main === undefined ? undefined : badgeOf(main))
   const said = footer ?? note(run)
   return ansi([...lines.slice(0, height), ...Array.from({ length: height - lines.length }, () => []), [{ text: fit(` ${said}`, cells), color: paint(DIM) }]], cells, rows)
 }

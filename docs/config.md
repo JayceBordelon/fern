@@ -1,6 +1,6 @@
-# Profiles and roles
+# Roles
 
-Two files you can edit, both in Fern's config dir. Neither holds a secret.
+Worker roles live in one file you can edit, in Fern's config dir. It holds no secret.
 
 | OS | Config dir |
 | --- | --- |
@@ -10,39 +10,9 @@ Two files you can edit, both in Fern's config dir. Neither holds a secret.
 
 `FERN_HOME` puts the config and the log in one folder of your choosing.
 
-## profiles.json
-
-A profile is an account for one harness.
-
-```json
-{
-  "profiles": [
-    { "name": "work", "harness": "claude", "config_dir": null, "label": "work", "permissions": "default" },
-    { "name": "side", "harness": "claude", "config_dir": "/path/to/a/folder", "label": "side", "permissions": "acceptEdits" },
-    { "name": "gpt", "harness": "codex", "config_dir": null, "label": "gpt", "permissions": "default" }
-  ]
-}
-```
-
-- `config_dir`: `null` is the CLI's own default. A folder isolates the login (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
-- `label`: shown on badges.
-- `permissions` (Claude only): `default` passes nothing, any Claude Code permission mode (`acceptEdits`, `auto`, `manual`, `dontAsk`, `plan`, `bypassPermissions`) is passed as `--permission-mode`, and `dangerously-skip-permissions` passes that flag. Fern never picks one for you. New profiles start at `default`.
-- Codex profiles use the config in their own `CODEX_HOME`.
-
-Commands:
-
-```sh
-fern profiles                                   # who each one is logged in as
-fern profiles add side --harness claude --isolated
-fern login side                                 # runs the CLI's own login
-fern profiles remove side
-```
-
-`fern start` clears `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_PROFILE` and every `CLAUDE_CODE_USE_*` so the profile's own login is the one used. A Claude console sign-in under `~/.config/anthropic` is shared by every profile.
-
 ## roles.json
 
-A role gives a worker a purpose and a prompt. Fern seeds this file from `cli/roles.default.json` on first use. You can edit, add or remove roles. Existing files still work. Fern ignores old `candidates` entries, including their default models and profiles.
+A role gives a worker a purpose and a prompt. Fern seeds this file from `cli/roles.default.json` on first use. You can edit, add or remove roles. Existing files still work. Fern ignores old `candidates` entries, including their default models.
 
 ```json
 {
@@ -56,7 +26,7 @@ A role gives a worker a purpose and a prompt. Fern seeds this file from `cli/rol
 }
 ```
 
-The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists. Set `profile` on the call to run under a particular account. [Routing](garden.md#worker-routing) uses the task and size independently of the role.
+The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists. [Routing](garden.md#worker-routing) uses the task and size independently of the role.
 
 ```sh
 fern roles

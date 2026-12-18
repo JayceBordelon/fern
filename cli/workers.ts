@@ -1,7 +1,6 @@
 // One process per turn. Follow-ups resume the chosen harness, model and effort.
 // The last reply stays in memory for the driver.
-import type { Profile } from './config'
-import { loadProfiles, loadRoles } from './config'
+import { loadRoles } from './config'
 import { route } from './router'
 import type { Route, Size, Task } from './router'
 import type { Usage } from './usage'
@@ -18,7 +17,6 @@ type Worker = {
   owner: string | null
   role: string
   route: Route
-  profile: Profile | null
   full: boolean
   cwd: string
   native: string | null
@@ -28,7 +26,7 @@ type Worker = {
   proc: ReturnType<typeof Bun.spawn> | null
 }
 
-export type StartArgs = { task: Task; size?: Size; role?: string; model?: string; profile?: string; prompt?: string; full_access?: boolean; cwd?: string }
+export type StartArgs = { task: Task; size?: Size; role?: string; model?: string; prompt?: string; full_access?: boolean; cwd?: string }
 
 export type Sink = {
   started(agent: Agent, harness: string): void
@@ -58,12 +56,10 @@ export class Workers {
     if (typeof args.prompt !== 'string' || args.prompt.trim() === '') throw new Error('Give the worker its task as prompt.')
     const role = loadRoles().find(one => one.name === (args.role ?? ROLE[args.task]))
     if (args.role !== undefined && !role) throw new Error(`Unknown role "${args.role}". Call roles_list to see them.`)
-    const profile = args.profile === undefined ? null : loadProfiles().find(one => one.name === args.profile)
-    if (profile === undefined) throw new Error(`No profile named "${args.profile}". See fern profiles.`)
-    const choice = route(args.task, args.size ?? 'medium', await this.usage.available(profile), args.model)
+    const choice = route(args.task, args.size ?? 'medium', await this.usage.available(), args.model)
     const id = `w${this.next++}`
     const worker: Worker = {
-      id, run, owner, role: role?.name ?? args.task, route: choice, profile,
+      id, run, owner, role: role?.name ?? args.task, route: choice,
       full: args.full_access === true, cwd: args.cwd ?? process.cwd(),
       native: null, status: 'working', reply: null, error: null, proc: null,
     }
@@ -82,7 +78,7 @@ export class Workers {
 
   status(run: string, id: string) {
     const w = this.get(run, id)
-    return { worker: id, status: w.status, role: w.role, ...w.route, profile: w.profile?.name ?? null, access: w.full ? 'full' : 'workspace', session: w.native, reply: w.reply, error: w.error }
+    return { worker: id, status: w.status, role: w.role, ...w.route, access: w.full ? 'full' : 'workspace', session: w.native, reply: w.reply, error: w.error }
   }
 
   stop(run: string, id: string) {
@@ -128,7 +124,7 @@ export class Workers {
   // A launch that cannot start throws to the caller. Once it runs, the turn finishes exactly once.
   private spawn(w: Worker, prompt: string) {
     const { harness, model, effort } = w.route
-    const proc = Bun.spawn(this.command(w, prompt), { cwd: w.cwd, env: harnessEnv(harness, w.profile, w.run, w.id), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+    const proc = Bun.spawn(this.command(w, prompt), { cwd: w.cwd, env: harnessEnv(harness, w.run, w.id), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
     w.proc = proc
     w.status = 'working'
     w.reply = null
@@ -136,7 +132,7 @@ export class Workers {
     const family: Family = model.startsWith('claude-') ? 'anthropic' : harness === 'codex' ? 'openai' : 'neutral'
     this.sink.started({
       run_id: w.run, agent_id: w.id, parent_id: MAIN, role: w.role, family, model, effort,
-      profile: w.profile?.label ?? null, access: w.full ? 'full' : null, first_ms: Date.now(),
+      access: w.full ? 'full' : null, first_ms: Date.now(),
     }, source(harness))
     void this.turn(w, proc, harness)
   }

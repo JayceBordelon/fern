@@ -1,6 +1,6 @@
 # Many models, one garden
 
-Claude Code and Codex can both drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge with its family mark, role, exact model, effort and profile.
+Claude Code and Codex can both drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge with its family mark, role, exact model and effort.
 
 ## Drivers and workers
 
@@ -15,7 +15,7 @@ The garden serves these over MCP (as `garden` in the harnesses Fern launches):
 | Tool | What it does |
 | --- | --- |
 | `roles_list` | Optional roles and their purposes. |
-| `worker_start` | Takes `{task, prompt, size?, role?, model?, profile?, full_access?, cwd?}`. Returns `worker`, `status`, `harness`, `model`, `effort` and `reason`. |
+| `worker_start` | Takes `{task, prompt, size?, role?, model?, full_access?, cwd?}`. Returns `worker`, `status`, `harness`, `model`, `effort` and `reason`. |
 | `worker_status` | `working`, `idle`, `failed` or `stopped`, its last reply once idle, its error once failed. |
 | `worker_send` | A follow-up to an idle worker in the same session. |
 | `worker_stop` | Stops a working worker. |
@@ -35,7 +35,7 @@ Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `m
 
 - Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--sandbox --mode auto`, so its shell commands run inside the sandbox instead of being refused.
 - `full_access: true` lifts that for one task. Only set it when you asked for it. The garden marks those workers with `! full` in red so nobody misses it.
-- The driver runs with whatever its profile says (see [config.md](config.md)).
+- The driver runs on your own harness login, with whatever flags you passed after `--` to `fern start`.
 
 ## Milestones
 

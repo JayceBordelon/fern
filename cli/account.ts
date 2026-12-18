@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import type { Arrival } from './callback'
 import { ensureDaemon } from './daemon'
-import { accountEnv } from './harness'
+import { loginEnv } from './harness'
 import { GARDEN_URL, configDir } from './paths'
 import { STATUS } from './usage'
 
@@ -221,7 +221,7 @@ const LOGIN = { claude: ['auth', 'login'], codex: ['login'], agy: ['login'] } as
 
 // Each harness's own status command, by exit code, on the default account. Claude also says loggedIn in JSON.
 export function harnessSignedIn(name: keyof typeof INSTALL, exe: string) {
-  const out = Bun.spawnSync([exe, ...STATUS[name]], { env: accountEnv(null), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
+  const out = Bun.spawnSync([exe, ...STATUS[name]], { env: loginEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
   if (out.exitCode !== 0) return false
   return name !== 'claude' || (JSON.parse(out.stdout.toString()) as { loggedIn?: boolean }).loggedIn === true
 }
@@ -238,7 +238,7 @@ export async function harnessLogins(ask: Ask = askYesNo) {
       continue
     }
     if (!(await ask(`${name} is not signed in. Sign in now?`))) continue
-    const code = await Bun.spawn([exe, ...LOGIN[name]], { env: accountEnv(null), stdio: ['inherit', 'inherit', 'inherit'] }).exited
+    const code = await Bun.spawn([exe, ...LOGIN[name]], { env: loginEnv(), stdio: ['inherit', 'inherit', 'inherit'] }).exited
     if (code !== 0) throw new Error(`fern: ${name} login exited with ${code}.`)
   }
 }

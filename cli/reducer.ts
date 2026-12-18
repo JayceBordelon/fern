@@ -28,7 +28,7 @@ export function empty(): State {
 function runOf(state: State, run_id: string, now: number): RunState {
   let r = state.runs.get(run_id)
   if (r === undefined) {
-    r = { run: { run_id, harness: 'unknown', profile: null, label: null, started_ms: now }, members: new Map(), fill_pm: null, prunes: 0, pruned_to: 0, last_ms: now }
+    r = { run: { run_id, harness: 'unknown', label: null, started_ms: now }, members: new Map(), fill_pm: null, prunes: 0, pruned_to: 0, last_ms: now }
     state.runs.set(run_id, r)
   }
   return r

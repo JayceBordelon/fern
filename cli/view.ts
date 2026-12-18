@@ -9,12 +9,11 @@ import type { Badge, Card, Plan } from '../fern/types'
 // Finished friends stay counted in the header this long, as in the Agents pane.
 const LINGER_MS = 3 * 60_000
 
-export function badgeOf(m: Member, profile: string | null): Badge {
+export function badgeOf(m: Member): Badge {
   return {
     family: m.family,
     ...(m.model === null ? {} : { model: m.model }),
     ...(m.effort === null ? {} : { effort: m.effort }),
-    ...((m.profile ?? profile) === null ? {} : { profile: (m.profile ?? profile)! }),
     ...(m.role === null || m.agent_id === MAIN ? {} : { role: m.role }),
     ...(m.access === 'full' ? { full: true } : {}),
   }
@@ -45,7 +44,7 @@ export function board(run: RunState, colors: Map<string, number>, now: number): 
       outcome,
       ...(m.ended_ms === null || outcome === 'running' ? {} : { finishedAt: m.ended_ms }),
       ...(color === undefined ? {} : { color }),
-      badge: badgeOf(m, null),
+      badge: badgeOf(m),
     })
     if (m.milestone !== null && m.milestone.total > 0) {
       const { done, total, label } = m.milestone

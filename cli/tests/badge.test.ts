@@ -5,13 +5,13 @@ import { CHICORY, DIM, EMBER, cellsOf } from '../../fern/hooks/tokens'
 import type { Badge, Card } from '../../fern/types'
 
 const text = (runs: ReadonlyArray<readonly [string, unknown]>) => runs.map(([t]) => t).join('')
-const BADGE: Badge = { family: 'openai', model: 'gpt-6.3-astra', effort: 'xhigh', profile: 'work', role: 'reviewer' }
+const BADGE: Badge = { family: 'openai', model: 'gpt-6.3-astra', effort: 'xhigh', role: 'reviewer' }
 
-test('a badge reads mark, role, model, effort and profile when there is room', () => {
-  expect(text(badgeRuns(BADGE, CHICORY, 60))).toBe(`${FAMILY_MARKS.openai} reviewer gpt-6.3-astra · xhigh · work`)
+test('a badge reads mark, role, model and effort when there is room', () => {
+  expect(text(badgeRuns(BADGE, CHICORY, 60))).toBe(`${FAMILY_MARKS.openai} reviewer gpt-6.3-astra · xhigh`)
 })
 
-test('short of room the profile goes first, then the effort, then the role, and the model is cut last', () => {
+test('short of room the effort goes first, then the role, and the model is cut last', () => {
   const at = (cells: number) => text(badgeRuns(BADGE, CHICORY, cells))
   expect(at(36)).toBe(`${FAMILY_MARKS.openai} reviewer gpt-6.3-astra · xhigh`)
   expect(at(28)).toBe(`${FAMILY_MARKS.openai} reviewer gpt-6.3-astra`)
@@ -40,7 +40,7 @@ test('badged friends take two rows a track and every row stays inside the pane, 
   const cards: Card[] = Array.from({ length: 10 }, (_, i) => ({ id: `w${i}`, description: 'Task', type: 'implementer', startTime: now - 9000 + i, outcome: 'running', color: i % 8, badge: { ...BADGE, family: i % 2 === 0 ? 'openai' : 'anthropic' } }))
   for (const cells of [24, 32, 44, 60, 100]) {
     for (const height of [8, 16, 30, 50]) {
-      const lines = paneLines(cards, {}, cells, now, height, undefined, true, { family: 'anthropic', model: 'claude-opus-5-5', profile: 'work' })
+      const lines = paneLines(cards, {}, cells, now, height, undefined, true, { family: 'anthropic', model: 'claude-opus-5-5' })
       for (const line of lines) expect(line.reduce((sum, seg) => sum + cellsOf(seg.text), 0)).toBeLessThanOrEqual(cells)
     }
   }

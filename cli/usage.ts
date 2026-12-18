@@ -3,8 +3,7 @@
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import type { Quotas, QuotaWindow } from '../fern/types'
-import type { Profile } from './config'
-import { accountEnv } from './harness'
+import { loginEnv } from './harness'
 import type { Availability } from './router'
 
 const CHECK_MS = 5 * 60_000
@@ -75,23 +74,18 @@ export class Usage {
     return true
   }
 
-  // Check the login in the same environment as the worker. A named account can only
-  // use its own harness, and an isolated config has no share in the default quotas.
-  async available(profile: Profile | null): Promise<Availability> {
-    const check = (name: keyof typeof STATUS) => {
-      if (profile && profile.harness !== name) return null
-      return this.loggedIn(name, profile).catch(() => null)
-    }
+  // Check the login in the same environment as the worker.
+  async available(): Promise<Availability> {
+    const check = (name: keyof typeof STATUS) => this.loggedIn(name).catch(() => null)
     const [claude, codex, agy] = await Promise.all([check('claude'), check('codex'), check('agy'), this.pending])
-    if (codex && !profile?.config_dir) await this.reading?.promise
+    if (codex) await this.reading?.promise
     if (this.stopSignal.signal.aborted) return {}
-    const plans = profile?.config_dir ? {} : this.current
     const available: Availability = {}
-    if (claude) available.claude = plans.claude ?? []
-    if (codex) available.codex = plans.codex ?? []
+    if (claude) available.claude = this.current.claude ?? []
+    if (codex) available.codex = this.current.codex ?? []
     if (agy) {
-      available.gemini = this.pools.gemini ?? plans.antigravity ?? []
-      available['3p'] = this.pools['3p'] ?? plans.antigravity ?? []
+      available.gemini = this.pools.gemini ?? this.current.antigravity ?? []
+      available['3p'] = this.pools['3p'] ?? this.current.antigravity ?? []
     }
     return available
   }
@@ -125,11 +119,11 @@ export class Usage {
     delete this.current.antigravity
   }
 
-  private async loggedIn(name: keyof typeof STATUS, profile: Profile | null = null) {
+  private async loggedIn(name: keyof typeof STATUS) {
     const cmd = this.find(name)
     if (!cmd) return null
     const proc = Bun.spawn([...cmd, ...STATUS[name]], {
-      env: accountEnv(profile), stdin: 'ignore', stdout: name === 'claude' ? 'pipe' : 'ignore',
+      env: loginEnv(), stdin: 'ignore', stdout: name === 'claude' ? 'pipe' : 'ignore',
       stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal,
     })
     const [code, json] = await Promise.all([proc.exited, proc.stdout && new Response(proc.stdout).text()])
@@ -169,7 +163,7 @@ export class Usage {
 
     await this.closing
     if (this.stopSignal.signal.aborted) return
-    const server = Bun.spawn([...codex, 'app-server'], { env: accountEnv(null), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
+    const server = Bun.spawn([...codex, 'app-server'], { env: loginEnv(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
     this.server = server
     this.reading = Promise.withResolvers()
     this.request = 1

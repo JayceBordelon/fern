@@ -8,8 +8,8 @@ import type { Agent, Event, Msg, Run } from './types'
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, profile TEXT, label TEXT, started_ms INTEGER, ended_ms INTEGER, tok_in INTEGER DEFAULT 0, tok_out INTEGER DEFAULT 0, n_events INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, profile TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
+CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, label TEXT, started_ms INTEGER, ended_ms INTEGER, tok_in INTEGER DEFAULT 0, tok_out INTEGER DEFAULT 0, n_events INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, dur_ms INTEGER, tok_in INTEGER, tok_out INTEGER, tok_cache_r INTEGER, tok_cache_w INTEGER, tok_reason INTEGER, fill_pm INTEGER, native_ref TEXT);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE INDEX IF NOT EXISTS events_agent ON events (agent_id, seq);
@@ -34,9 +34,9 @@ export class Store {
   // One transaction for one batch. Returns the messages that are new, events numbered with their seq.
   write(msgs: readonly Msg[]): Msg[] {
     const insertEvent = this.db.prepare(`INSERT OR IGNORE INTO events (${EVENT_COLUMNS.join(', ')}) VALUES (${EVENT_COLUMNS.map(() => '?').join(', ')}) RETURNING seq`)
-    const upsertRun = this.db.prepare('INSERT INTO runs (run_id, harness, profile, label, started_ms) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness, profile = excluded.profile')
+    const upsertRun = this.db.prepare('INSERT INTO runs (run_id, harness, label, started_ms) VALUES (?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness')
     const upsertAgent = this.db.prepare(
-      'INSERT INTO agents (run_id, agent_id, parent_id, role, family, model, effort, profile, access, first_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = excluded.role, model = excluded.model, effort = excluded.effort',
+      'INSERT INTO agents (run_id, agent_id, parent_id, role, family, model, effort, access, first_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = excluded.role, model = excluded.model, effort = excluded.effort',
     )
     const tally = this.db.prepare('UPDATE runs SET n_events = n_events + 1, tok_in = tok_in + ?, tok_out = tok_out + ?, ended_ms = ? WHERE run_id = ?')
     const fresh: Msg[] = []
@@ -44,11 +44,11 @@ export class Store {
       for (const msg of msgs) {
         if ('run' in msg) {
           const r = msg.run
-          upsertRun.run(r.run_id, r.harness, r.profile, r.label, r.started_ms)
+          upsertRun.run(r.run_id, r.harness, r.label, r.started_ms)
           fresh.push(msg)
         } else if ('agent' in msg) {
           const a = msg.agent
-          upsertAgent.run(a.run_id, a.agent_id, a.parent_id, a.role, a.family, a.model, a.effort, a.profile, a.access, a.first_ms)
+          upsertAgent.run(a.run_id, a.agent_id, a.parent_id, a.role, a.family, a.model, a.effort, a.access, a.first_ms)
           fresh.push(msg)
         } else if ('event' in msg) {
           const e = msg.event
@@ -63,11 +63,11 @@ export class Store {
   }
 
   runs(): Run[] {
-    return this.db.query('SELECT run_id, harness, profile, label, started_ms FROM runs ORDER BY started_ms').all() as Run[]
+    return this.db.query('SELECT run_id, harness, label, started_ms FROM runs ORDER BY started_ms').all() as Run[]
   }
 
   agents(): Agent[] {
-    return this.db.query('SELECT run_id, agent_id, parent_id, role, family, model, effort, profile, access, first_ms FROM agents').all() as Agent[]
+    return this.db.query('SELECT run_id, agent_id, parent_id, role, family, model, effort, access, first_ms FROM agents').all() as Agent[]
   }
 
   eventsAfter(seq: number, run?: string): Event[] {

@@ -122,18 +122,17 @@ test('GET /usage reads only the current percentages and never starts a provider'
 
 test('routing checks logins, waits for limits and keeps the two Antigravity pools separate', async () => {
   usage.start()
-  expect(await usage.available(null)).toEqual({
+  expect(await usage.available()).toEqual({
     claude: [], codex, gemini: antigravity, '3p': [{ label: '5h', percent: 0 }, { label: 'wk', percent: 0 }],
   })
   expect(calls()).toContain('claude auth status --json')
   mode('update')
   await usage.refresh()
-  const available = await usage.available(null)
+  const available = await usage.available()
   expect(available.gemini).toEqual(antigravity)
   expect(available['3p']?.[1]?.percent).toBe(75)
-  expect(await usage.available({ name: 'side', harness: 'codex', config_dir: dir, label: 'side', permissions: 'default' })).toEqual({ codex: [] })
   mode('out')
-  expect(await usage.available(null)).toEqual({})
+  expect(await usage.available()).toEqual({})
 })
 
 test('Claude reports only plan windows and a report cannot establish login', async () => {
@@ -145,9 +144,9 @@ test('Claude reports only plan windows and a report cannot establish login', asy
     expect((await post([{ label: 'other', percent: 40 }])).status).toBe(400)
     expect((await post([{ label: '5h', percent: 100, email: 'unused@example.com' }])).status).toBe(204)
     expect(usage.current).toEqual({ claude: [{ label: '5h', percent: 100 }] })
-    expect((await usage.available(null)).claude).toEqual([{ label: '5h', percent: 100 }])
+    expect((await usage.available()).claude).toEqual([{ label: '5h', percent: 100 }])
     mode('out')
-    expect((await usage.available(null)).claude).toBeUndefined()
+    expect((await usage.available()).claude).toBeUndefined()
   } finally {
     await daemon.stop()
   }

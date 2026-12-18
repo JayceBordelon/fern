@@ -36,7 +36,7 @@ export type Mapping = {
 
 export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Mapping]
 export const MAIN = 'main'
-const RESOURCE_KEYS = ['service.name', 'fern.run', 'fern.profile']
+const RESOURCE_KEYS = ['service.name', 'fern.run']
 const MILESTONES_TOOL = 'mcp__fern__milestones'
 
 // The only attribute names the decoder keeps: those a mapping reads, and the resource keys above.
@@ -99,12 +99,11 @@ export class Ingest {
     this.windows = windows
   }
 
-  // A run is named by whoever is heard from first. Its driver's telemetry, once it comes, names its harness and
-  // profile.
-  private run(out: Msg[], run_id: string, harness: string | null, profile: string | null, now: number) {
+  // A run is named by whoever is heard from first. Its driver's telemetry, once it comes, names its harness.
+  private run(out: Msg[], run_id: string, harness: string | null, now: number) {
     const was = this.runs.get(run_id)
-    const run: Run = was === undefined ? { run_id, harness: harness ?? 'unknown', profile, label: null, started_ms: now } : { ...was, harness: harness ?? was.harness, profile: profile ?? was.profile }
-    if (was !== undefined && was.harness === run.harness && was.profile === run.profile) return
+    const run: Run = was === undefined ? { run_id, harness: harness ?? 'unknown', label: null, started_ms: now } : { ...was, harness: harness ?? was.harness }
+    if (was !== undefined && was.harness === run.harness) return
     this.runs.set(run_id, run)
     out.push({ run })
   }
@@ -136,10 +135,10 @@ export class Ingest {
     const run_id = known?.run ?? str(rec.resource['fern.run']) ?? session
     const agent_id = sub ?? known?.agent ?? MAIN
     if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
-    if (agent_id === MAIN) this.run(out, run_id, m.harness, str(rec.resource['fern.profile']), recv)
+    if (agent_id === MAIN) this.run(out, run_id, m.harness, recv)
     const model = str(rec.attrs[m.model])
     const effort = str(rec.attrs[spec.effort ?? m.effort])
-    this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, family: m.family, model, effort, profile: null, access: null, first_ms: recv })
+    this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, family: m.family, model, effort, access: null, first_ms: recv })
     const time = Date.parse(String(rec.attrs[m.time] ?? ''))
     const event = blank({
       run_id,
@@ -184,11 +183,11 @@ export class Ingest {
     const sub = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
     const event = (kind: Kind, agent_id: string, ok: number | null = null) =>
       out.push({ event: { ...blank({ run_id, agent_id, session_id: session, harness: 'claude-code', kind, ts_ms: recv, recv_ms: recv, dkey: hash([session, name, agent_id, recv]) }), ok } })
-    this.run(out, run_id, 'claude-code', null, recv)
-    this.agent(out, { run_id, agent_id: MAIN, parent_id: null, role: null, family: 'anthropic', model: null, effort: null, profile: null, access: null, first_ms: recv })
+    this.run(out, run_id, 'claude-code', recv)
+    this.agent(out, { run_id, agent_id: MAIN, parent_id: null, role: null, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
     if (name === 'SessionStart' && body.source === 'clear') event('clear', MAIN)
     else if (name === 'SubagentStart' && sub !== null) {
-      this.agent(out, { run_id, agent_id: sub, parent_id: MAIN, role: typeof body.agent_type === 'string' ? body.agent_type : null, family: 'anthropic', model: null, effort: null, profile: null, access: null, first_ms: recv })
+      this.agent(out, { run_id, agent_id: sub, parent_id: MAIN, role: typeof body.agent_type === 'string' ? body.agent_type : null, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
       event('agent_start', sub)
     } else if (name === 'SubagentStop' && sub !== null) event('agent_end', sub, 1)
     else if (name === 'PostToolUse' && body.tool_name === MILESTONES_TOOL && sub !== null) {
@@ -219,7 +218,7 @@ export class Ingest {
   // A worker Fern started: its agent row now, its native session once the harness names it, its end when it exits.
   workerStart(agent: Agent, harness: string, now: number): Msg[] {
     const out: Msg[] = []
-    this.run(out, agent.run_id, null, null, now)
+    this.run(out, agent.run_id, null, now)
     this.agent(out, agent)
     out.push({ event: blank({ run_id: agent.run_id, agent_id: agent.agent_id, session_id: '', harness, kind: 'agent_start', ts_ms: now, recv_ms: now, dkey: hash(['worker', agent.run_id, agent.agent_id, now, this.workerEvents++]) }) })
     return out

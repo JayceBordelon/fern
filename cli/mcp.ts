@@ -27,7 +27,6 @@ const TOOLS = [
         size: { type: 'string', enum: SIZES, description: 'Expected scope of work, medium by default' },
         role: { type: 'string', description: 'Optional prompt from roles_list' },
         model: { type: 'string', description: 'Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus.' },
-        profile: { type: 'string', description: 'A Fern profile, when the user picked one' },
         prompt: { type: 'string', description: 'The task' },
         full_access: { type: 'boolean', description: 'Only when the user asked for full access for this task' },
         cwd: { type: 'string', description: 'The workspace, default the garden\'s working directory' },

@@ -1,16 +1,14 @@
-// `fern start` and `fern login`: Fern's own sign-in first, then a harness on a profile's account, its telemetry
+// `fern start`: Fern's own sign-in first, then a harness on the user's own login, its telemetry
 // and the garden's MCP server wired in, and optionally the garden beside it in tmux or a Ghostty split.
-import { existsSync, mkdirSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import { harnessLogins, signedIn } from './account'
-import type { Profile } from './config'
-import { loadProfiles } from './config'
+import type { Harness } from './config'
 import { ensureDaemon } from './daemon'
-import { claudeMcp, claudePermissions, codexConfig, harnessEnv, need, self } from './harness'
+import { claudeMcp, codexConfig, harnessEnv, need, self } from './harness'
 
 export type Session = 'new' | 'continue' | 'resume'
 export type StartOpts = {
-  profile?: string
+  harness?: Harness
   session?: Session
   noGarden?: boolean
   args: string[]
@@ -32,22 +30,10 @@ async function ask(question: string, choices: readonly string[]) {
   return n - 1
 }
 
-async function pickProfile(name: string | undefined): Promise<Profile> {
-  const profiles = loadProfiles()
-  if (profiles.length === 0) throw new Error('fern: no profiles yet. Add one with: fern profiles add <name> --harness claude|codex')
-  if (name !== undefined) {
-    const found = profiles.find(p => p.name === name)
-    if (found === undefined) throw new Error(`fern: no profile named ${name}. See fern profiles.`)
-    return found
-  }
-  if (profiles.length === 1) return profiles[0]!
-  return profiles[await ask('Which profile?', profiles.map(p => `${p.name} (${p.harness}, ${p.label})`))]!
-}
-
-export function harnessCommand(profile: Profile, run: string, session: Session, args: readonly string[]) {
-  if (profile.harness === 'claude') {
+export function harnessCommand(harness: Harness, run: string, session: Session, args: readonly string[]) {
+  if (harness === 'claude') {
     const resume = session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []
-    return [need('claude'), ...claudePermissions(profile.permissions), '--mcp-config', claudeMcp(run), ...resume, ...args]
+    return [need('claude'), '--mcp-config', claudeMcp(run), ...resume, ...args]
   }
   const resume = session === 'continue' ? ['resume', '--last'] : session === 'resume' ? ['resume'] : []
   return [need('codex'), ...resume, ...codexConfig(run), ...args]
@@ -90,28 +76,18 @@ function splitGarden(terminal: 'tmux' | 'ghostty') {
 export async function start(opts: StartOpts) {
   const { fresh } = await signedIn()
   if (fresh) await harnessLogins()
-  const profile = await pickProfile(opts.profile)
-  const session = opts.session ?? (opts.profile === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
+  const harness = opts.harness ?? 'claude'
+  const session = opts.session ?? (opts.harness === undefined && process.stdin.isTTY ? (['new', 'continue', 'resume'] as const)[await ask('Which session?', ['a new one', 'continue the last one', 'pick a recent one'])]! : 'new')
   const run = newRun()
-  const cmd = harnessCommand(profile, run, session, opts.args)
+  const cmd = harnessCommand(harness, run, session, opts.args)
   const { viewers } = await ensureDaemon()
   const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
   if (action === 'hint') console.error('Open the garden beside this: fern garden')
   else {
     if (action !== 'skip') splitGarden(action)
-    const access = profile.harness === 'claude' ? `permissions ${profile.permissions}` : `codex config in ${profile.config_dir ?? 'the default CODEX_HOME'}`
-    console.error(`fern: ${profile.name} on ${profile.harness} · ${access} · run ${run}`)
+    console.error(`fern: ${harness} · run ${run}`)
   }
-  const child = Bun.spawn(cmd, { env: harnessEnv(profile.harness, profile, run), stdio: ['inherit', 'inherit', 'inherit'] })
+  const child = Bun.spawn(cmd, { env: harnessEnv(harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
   process.on('SIGINT', () => {})
-  process.exit(await child.exited)
-}
-
-export async function login(name: string | undefined) {
-  if (name === undefined) throw new Error('fern: name the profile to log in: fern login <profile>')
-  const profile = await pickProfile(name)
-  if (profile.config_dir !== null && !existsSync(profile.config_dir)) mkdirSync(profile.config_dir, { recursive: true })
-  const cmd = profile.harness === 'claude' ? [need('claude'), 'auth', 'login'] : [need('codex'), 'login']
-  const child = Bun.spawn(cmd, { env: harnessEnv(profile.harness, profile, 'login'), stdio: ['inherit', 'inherit', 'inherit'] })
   process.exit(await child.exited)
 }

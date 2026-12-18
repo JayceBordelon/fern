@@ -14,7 +14,7 @@ If no sign-in arrives within five minutes, `fern start` stops and you run it aga
 
 ## The session
 
-The session is one file, `session.json`, in Fern's config dir (beside `profiles.json`), readable by you alone (mode 0600). It holds the access token, refresh token, expiry, your user id, your email and your consent choices.
+The session is one file, `session.json`, in Fern's config dir (beside `roles.json`), readable by you alone (mode 0600). It holds the access token, refresh token, expiry, your user id, your email and your consent choices.
 
 | OS | Path |
 | --- | --- |
@@ -48,5 +48,3 @@ Right after the first sign-in, Fern checks each harness on its default account w
 | Claude Code | `npm install -g @anthropic-ai/claude-code` |
 | Codex | `npm install -g @openai/codex` |
 | Antigravity | `brew install --cask antigravity-cli` |
-
-Profiles with their own config dir still sign in with `fern login <profile>`.

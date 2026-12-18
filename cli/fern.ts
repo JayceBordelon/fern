@@ -1,25 +1,21 @@
 #!/usr/bin/env bun
-// fern: the garden for any agent harness, its account profiles and its worker roles.
+// fern: the garden for any agent harness and its worker roles.
 import { createInterface } from 'node:readline'
 import pkg from '../fern/.claude-plugin/plugin.json'
 import { logout } from './account'
-import { loadRoles, rolesPath, saveRoles } from './config'
+import type { Harness } from './config'
+import { HARNESSES, loadRoles, rolesPath, saveRoles } from './config'
 import { runDaemon, stopDaemon } from './daemon'
 import type { Session } from './launch'
-import { login, start } from './launch'
+import { start } from './launch'
 import { GARDEN_URL } from './paths'
-import { addProfile, listProfiles, removeProfile } from './profiles'
 import { garden } from './tui'
 
 const USAGE = `fern ${pkg.version}
 
   fern garden [--attach <run>] [--replay <file>]   the garden, here
   fern daemon [stop]                               run the garden daemon here or stop it
-  fern start [profile] [--no-garden] [--new|--continue|--resume] [-- harness args]
-  fern profiles                                     who each profile is logged in as
-  fern profiles add <name> --harness claude|codex [--isolated|--dir <path>] [--label <l>] [--permissions <mode>]
-  fern profiles remove <name>
-  fern login <profile>
+  fern start [claude|codex] [--no-garden] [--new|--continue|--resume] [-- harness args]
   fern logout                                       sign out of Fern on this machine
   fern roles [list|edit|add <name> --purpose <p> [--preamble <text>]]
   fern log export --run <run>
@@ -28,7 +24,7 @@ const USAGE = `fern ${pkg.version}
 
 type Parsed = { positional: string[]; flags: Record<string, string | true>; rest: string[] }
 
-const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'isolated', 'help'])
+const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'help'])
 
 function parse(argv: readonly string[]): Parsed {
   const out: Parsed = { positional: [], flags: {}, rest: [] }
@@ -130,16 +126,10 @@ async function main() {
   }
   if (command === 'start') {
     const session: Session | undefined = p.flags.continue ? 'continue' : p.flags.resume ? 'resume' : p.flags.new ? 'new' : undefined
-    return start({ profile: p.positional[1], session, noGarden: p.flags['no-garden'] === true, args: p.rest })
+    const harness = p.positional[1]
+    if (harness !== undefined && !HARNESSES.includes(harness as Harness)) throw new Error(`fern: harness must be one of ${HARNESSES.join(', ')}`)
+    return start({ harness: harness as Harness | undefined, session, noGarden: p.flags['no-garden'] === true, args: p.rest })
   }
-  if (command === 'profiles') {
-    const [, action, name] = p.positional
-    if (action === undefined) return listProfiles()
-    if (action === 'add' && name !== undefined) return addProfile(name, { harness: flag(p, 'harness'), dir: flag(p, 'dir'), isolated: p.flags.isolated === true, label: flag(p, 'label'), permissions: flag(p, 'permissions') })
-    if (action === 'remove' && name !== undefined) return removeProfile(name)
-    throw new Error('fern: fern profiles [add|remove] <name>')
-  }
-  if (command === 'login') return login(p.positional[1])
   if (command === 'logout') return logout()
   if (command === 'roles') return roles(p)
   if (command === 'log') return logExport(p)
