@@ -11,6 +11,7 @@ import type { Shot, Size } from './garden'
 import { CREW_MS, freeColor, leavesAt, matesOf } from './crew'
 import { checkForUpdate, dismissUpdate } from './update'
 import { noteClaude, watchQuotas } from './quota'
+import { watchWorkers } from './workers'
 import { crewFor, paneLines, sceneFor } from './pane'
 
 export { crewFor, crewRows, emptyRows, paneLines, sceneFor } from './pane'
@@ -650,8 +651,11 @@ export const register: Register = on => {
     void registerToggle($)
     void closeStrays($).catch(() => undefined)
     void keepOpen($).catch(() => undefined)
-    if (e.isInteractive) void checkForUpdate($).catch(() => undefined)
-    if (e.isInteractive) watchQuotas($)
+    if (e.isInteractive) {
+      void checkForUpdate($).catch(() => undefined)
+      watchQuotas($)
+      await watchWorkers($).catch(error => $.ui.log(`fern: could not start worker notifications. ${error}`))
+    }
     await registerMilestones($)
     return next(e)
   })

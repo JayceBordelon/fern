@@ -19,7 +19,7 @@ const TOOLS = [
   },
   {
     name: 'worker_start',
-    description: 'Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. Poll worker_status. Set full_access only when the user asked for it for this task.',
+    description: 'Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. The interactive Claude Code driver with the Fern mod gets the result automatically. Set full_access only when the user asked for it for this task.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -36,7 +36,7 @@ const TOOLS = [
     },
   },
   { name: 'worker_status', description: 'A worker\'s status (working, idle, failed or stopped), its last reply once idle, and its error once failed.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
-  { name: 'worker_send', description: 'Send an idle worker a follow-up message in the same session. Poll worker_status for its reply.', inputSchema: { type: 'object', properties: { worker: { type: 'string' }, message: { type: 'string' } }, required: ['worker', 'message'] } },
+  { name: 'worker_send', description: 'Send an idle worker a follow-up message in the same session. The Fern mod reports each new result automatically.', inputSchema: { type: 'object', properties: { worker: { type: 'string' }, message: { type: 'string' } }, required: ['worker', 'message'] } },
   { name: 'worker_stop', description: 'Stop a working worker.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
 ]
 
@@ -58,15 +58,15 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
     milestones(run, who, done, total, String(args.label ?? ''))
     return `${who}: ${done}/${total}`
   }
-  if (name === 'worker_start') return workers.start(run, args as StartArgs)
+  if (name === 'worker_start') return workers.start(run, args as StartArgs, agent)
   const id = String(args.worker ?? '')
-  if (name === 'worker_status') return workers.status(id)
+  if (name === 'worker_status') return workers.status(run, id)
   if (name === 'worker_send') {
-    workers.send(id, String(args.message ?? ''))
+    workers.send(run, id, String(args.message ?? ''))
     return { worker: id, status: 'working' }
   }
   if (name === 'worker_stop') {
-    workers.stop(id)
+    workers.stop(run, id)
     return { worker: id, status: 'stopped' }
   }
   throw new Error(`No tool named ${name}.`)

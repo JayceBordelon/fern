@@ -21,6 +21,7 @@ const USAGE = `fern ${pkg.version}
   fern login <profile>
   fern roles [list|edit|add <name> --purpose <p> [--preamble <text>]]
   fern log export --run <run>
+  fern workers --run <run>                         stream worker results for the Claude Code mod
   fern mcp --run <run> [--agent <id>]               the garden's MCP tools over stdio, for Codex`
 
 type Parsed = { positional: string[]; flags: Record<string, string | true>; rest: string[] }
@@ -87,6 +88,17 @@ async function logExport(p: Parsed) {
   process.stdout.write(await res.text())
 }
 
+// The engine limits HTTP streams to ten minutes. Keep one request open for the life of the mod instead.
+async function workers(p: Parsed) {
+  const run = flag(p, 'run')
+  if (!run) throw new Error('fern: fern workers --run <run>')
+  const init = { headers: { 'x-fern-run': run }, redirect: 'error', timeout: false } as const
+  const res = await fetch(`${GARDEN_URL}/workers`, init)
+  if (!res.ok) throw new Error(`fern: worker stream failed (${res.status}): ${await res.text()}`)
+  for await (const chunk of res.body!) process.stdout.write(chunk)
+  throw new Error('fern: the garden closed the worker stream.')
+}
+
 // Codex starts MCP servers over stdio: each line in is posted to the garden, each answer written back.
 function mcpShim(p: Parsed) {
   const run = flag(p, 'run')
@@ -128,6 +140,7 @@ async function main() {
   if (command === 'login') return login(p.positional[1])
   if (command === 'roles') return roles(p)
   if (command === 'log') return logExport(p)
+  if (command === 'workers') return workers(p)
   if (command === 'mcp') return mcpShim(p)
   throw new Error(`fern: no command ${command}. Run fern help.`)
 }

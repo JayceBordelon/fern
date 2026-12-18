@@ -19,7 +19,7 @@ export function need(harness: Harness | 'agy') {
   return path
 }
 
-// The command that runs this same Fern again, for the MCP shim a harness starts.
+// The command that runs this same Fern again, from a checkout or a compiled executable.
 export function self(): string[] {
   return Bun.main.includes('$bunfs') || Bun.main.includes('~BUN') ? [process.execPath] : [process.execPath, Bun.main]
 }
@@ -38,8 +38,10 @@ export function harnessEnv(harness: Harness | 'agy', profile: Profile | null, ru
   const resource = [`fern.run=${run}`, ...(profile === null ? [] : [`fern.profile=${profile.label}`])].join(',')
   Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: resource })
   if (agent !== undefined) env.FERN_AGENT = agent
+  else delete env.FERN_AGENT
   if (harness === 'claude') {
     env.FERN_SHARE_USAGE = profile?.config_dir ? '0' : '1'
+    if (agent === undefined) env.FERN_CLI = JSON.stringify(self())
     Object.assign(env, CONTENT_OFF, {
       CLAUDE_CODE_ENABLE_TELEMETRY: '1',
       OTEL_LOGS_EXPORTER: 'otlp',

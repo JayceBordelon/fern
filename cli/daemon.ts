@@ -101,6 +101,7 @@ export class Daemon {
   readonly ingest: Ingest
   readonly workers: Workers
   private listeners = new Set<Listener>()
+  private drivers = new Map<string, ReadableStreamDefaultController<string>>()
   private milestones = new Map<string, Milestone>()
   private servers: Array<ReturnType<typeof Bun.serve>> = []
   private timer: ReturnType<typeof setInterval> | undefined
@@ -112,7 +113,11 @@ export class Daemon {
     this.workers = new Workers({
       started: (agent, harness) => this.take(this.ingest.workerStart(agent, harness, Date.now())),
       session: (run, agent, native) => this.ingest.workerSession(run, agent, native),
-      ended: (run, agent, harness, ok) => this.take(this.ingest.workerEnd(run, agent, harness, ok, Date.now())),
+      ended: (run, owner, harness, result) => {
+        this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now()))
+        // A nested worker belongs to the worker that launched it, never to the driver.
+        if (owner === null) this.drivers.get(run)?.enqueue(`${JSON.stringify(result)}\n`)
+      },
     }, usage)
   }
 
@@ -153,6 +158,8 @@ export class Daemon {
     clearInterval(this.timer)
     await this.usage.stop()
     this.workers.stopAll()
+    for (const driver of this.drivers.values()) driver.close()
+    this.drivers.clear()
     for (const server of this.servers) server.stop(true)
     this.store.close()
   }
@@ -193,6 +200,11 @@ export class Daemon {
       return Response.json({})
     }
     if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0))
+    if (url.pathname === '/workers' && req.method === 'GET') {
+      if (!run || req.headers.has('x-fern-agent')) return new Response('a driver run is required', { status: 400 })
+      if (this.drivers.has(run)) return new Response('this run already has a listener', { status: 409 })
+      return this.results(run)
+    }
     if (url.pathname === '/export') {
       try {
         return new Response(this.store.export(url.searchParams.get('run') ?? '').map(msg => JSON.stringify(msg)).join('\n') + '\n')
@@ -212,6 +224,20 @@ export class Daemon {
       return new Response(null, { status: 204 })
     }
     return new Response('not found', { status: 404 })
+  }
+
+  // Live only. Replies never enter the log, exports or the viewer stream.
+  private results(run: string) {
+    const body = new ReadableStream<string>({
+      start: controller => {
+        this.drivers.set(run, controller)
+        controller.enqueue('\n')
+      },
+      cancel: () => {
+        this.drivers.delete(run)
+      },
+    })
+    return new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } })
   }
 
   // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.

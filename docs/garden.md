@@ -41,7 +41,15 @@ The driver gives `worker_start` a `task` and a `prompt`. Choose `small`, `medium
 2. Fit runs from 1 to 5. Fern requires 4 (strong), or 5 (preferred) for hard implementation and long runs. Haiku and Luna can take only small or medium quick tasks. Argon is unavailable. An override has to pass the same checks.
 3. Fern uses the highest supported effort up to the table entry. It estimates API cost for 8K, 64K or 300K input tokens by size, applying long rates above the catalog threshold. Output including reasoning is budgeted at 1K, 2K, 4K, 8K or 16K tokens from low through max. These estimates compare quota use. They do not predict a bill or a plan's exact token allowance.
 
-The lowest estimated cost divided by task fit and the fraction of quota left wins. Exact ties keep catalog order. With no eligible route the call fails before starting a worker. A failed launch or turn is reported to the driver without trying another model.
+The lowest estimated cost divided by task fit and the fraction of quota left wins. Exact ties keep catalog order. With no eligible route, or a CLI that cannot launch, `worker_start` returns an error and no worker starts. A turn that fails is reported to the driver like any other finish, without trying another model.
+
+## Worker results
+
+An interactive Claude Code driver launched with `fern start` and the Fern mod can hand off work with `worker_start` and go idle. Each time a worker finishes, whichever harness the router chose (Claude Code, Codex or Antigravity), Fern sends its id, status (`idle`, `failed` or `stopped`) and any final reply or error to that driver's conversation. The message wakes an idle driver or joins its running turn after the current tool calls. A follow-up with `worker_send` gets its own notification. No polling script is needed.
+
+The mod runs `fern workers --run <id>` to keep one request open to `GET /workers`. The daemon matches its `X-Fern-Run` header to the one on `worker_start`. This stream carries live results only. It never counts as a garden viewer. The garden keeps replies out of the log and exports. Claude Code can retain the delivered message in its own conversation history.
+
+If the stream closes or Claude Code refuses a message, the mod reports it in the transcript. Use `worker_status` to look up a result, including from Codex or a driver without the mod. After updating Fern, restart an older daemon with `fern daemon stop` and `fern start` once its workers have finished.
 
 ## What each harness sends
 

@@ -92,6 +92,8 @@ export class Ingest {
   private agents = new Map<string, Agent>()
   private lastWindow = new Map<string, number>()
   private plans = new Map<string, Plan>()
+  // Worker turns can start and end within one millisecond, so their keys count instead of trusting the clock.
+  private workerEvents = 0
 
   constructor(windows: Record<string, number> = {}) {
     this.windows = windows
@@ -219,7 +221,7 @@ export class Ingest {
     const out: Msg[] = []
     this.run(out, agent.run_id, null, null, now)
     this.agent(out, agent)
-    out.push({ event: blank({ run_id: agent.run_id, agent_id: agent.agent_id, session_id: '', harness, kind: 'agent_start', ts_ms: now, recv_ms: now, dkey: hash(['worker', agent.run_id, agent.agent_id, now]) }) })
+    out.push({ event: blank({ run_id: agent.run_id, agent_id: agent.agent_id, session_id: '', harness, kind: 'agent_start', ts_ms: now, recv_ms: now, dkey: hash(['worker', agent.run_id, agent.agent_id, now, this.workerEvents++]) }) })
     return out
   }
 
@@ -228,6 +230,6 @@ export class Ingest {
   }
 
   workerEnd(run_id: string, agent_id: string, harness: string, ok: boolean, now: number): Msg[] {
-    return [{ event: { ...blank({ run_id, agent_id, session_id: '', harness, kind: 'agent_end', ts_ms: now, recv_ms: now, dkey: hash(['worker-end', run_id, agent_id, now]) }), ok: ok ? 1 : 0 } }]
+    return [{ event: { ...blank({ run_id, agent_id, session_id: '', harness, kind: 'agent_end', ts_ms: now, recv_ms: now, dkey: hash(['worker-end', run_id, agent_id, now, this.workerEvents++]) }), ok: ok ? 1 : 0 } }]
   }
 }

@@ -10,10 +10,12 @@ import { MAIN } from './ingest'
 import type { Agent, Family } from './types'
 
 export type WorkerStatus = 'working' | 'idle' | 'failed' | 'stopped'
+type Finish = { worker: string; status: Exclude<WorkerStatus, 'working'>; reply: string | null; error: string | null }
 
 type Worker = {
   id: string
   run: string
+  owner: string | null
   role: string
   route: Route
   profile: Profile | null
@@ -31,7 +33,7 @@ export type StartArgs = { task: Task; size?: Size; role?: string; model?: string
 export type Sink = {
   started(agent: Agent, harness: string): void
   session(run: string, agent: string, native: string): void
-  ended(run: string, agent: string, harness: string, ok: boolean): void
+  ended(run: string, owner: string | null, harness: string, result: Finish): void
 }
 
 const MILESTONE_NOTE = (id: string) =>
@@ -52,7 +54,7 @@ export class Workers {
 
   constructor(private sink: Sink, private usage: Pick<Usage, 'available'>, private executable = need) {}
 
-  async start(run: string, args: StartArgs) {
+  async start(run: string, args: StartArgs, owner: string | null) {
     if (typeof args.prompt !== 'string' || args.prompt.trim() === '') throw new Error('Give the worker its task as prompt.')
     const role = loadRoles().find(one => one.name === (args.role ?? ROLE[args.task]))
     if (args.role !== undefined && !role) throw new Error(`Unknown role "${args.role}". Call roles_list to see them.`)
@@ -61,7 +63,7 @@ export class Workers {
     const choice = route(args.task, args.size ?? 'medium', await this.usage.available(profile), args.model)
     const id = `w${this.next++}`
     const worker: Worker = {
-      id, run, role: role?.name ?? args.task, route: choice, profile,
+      id, run, owner, role: role?.name ?? args.task, route: choice, profile,
       full: args.full_access === true, cwd: args.cwd ?? process.cwd(),
       native: null, status: 'working', reply: null, error: null, proc: null,
     }
@@ -71,50 +73,62 @@ export class Workers {
     return { worker: id, status: 'working', ...choice }
   }
 
-  send(id: string, message: string) {
-    const worker = this.get(id)
-    if (worker.status === 'working') throw new Error(`${id} is still working. Poll worker_status until it is idle.`)
+  send(run: string, id: string, message: string) {
+    const worker = this.get(run, id)
+    if (worker.status === 'working') throw new Error(`${id} is still working. Wait for it to finish.`)
     if (worker.native === null) throw new Error(`${id} never started a session, so there is nothing to resume.`)
     this.spawn(worker, message)
   }
 
-  status(id: string) {
-    const w = this.get(id)
+  status(run: string, id: string) {
+    const w = this.get(run, id)
     return { worker: id, status: w.status, role: w.role, ...w.route, profile: w.profile?.name ?? null, access: w.full ? 'full' : 'workspace', session: w.native, reply: w.reply, error: w.error }
   }
 
-  stop(id: string) {
-    const w = this.get(id)
+  stop(run: string, id: string) {
+    const w = this.get(run, id)
+    if (w.status !== 'working') throw new Error(`${id} is already ${w.status}.`)
     w.proc?.kill()
-    w.status = 'stopped'
+    this.finish(w, 'stopped')
   }
 
   stopAll() {
-    for (const w of this.all.values()) if (w.status === 'working') this.stop(w.id)
+    for (const w of this.all.values()) if (w.status === 'working') this.stop(w.run, w.id)
   }
 
-  private get(id: string) {
+  private get(run: string, id: string) {
     const w = this.all.get(id)
-    if (w === undefined) throw new Error(`No worker "${id}".`)
+    if (w?.run !== run) throw new Error(`No worker "${id}" in this run.`)
     return w
   }
 
-  private spawn(w: Worker, prompt: string) {
+  // Detach the process before reporting. Its last output or exit after a stop belongs to the old turn.
+  private finish(w: Worker, status: Finish['status']) {
+    w.proc = null
+    w.status = status
+    this.sink.ended(w.run, w.owner, source(w.route.harness), { worker: w.id, status, reply: w.reply, error: w.error })
+  }
+
+  private command(w: Worker, prompt: string) {
     const { harness, model, effort } = w.route
     const exe = this.executable(harness)
     const resume = w.native
-    let cmd: string[]
     if (harness === 'codex') {
       const access = w.full ? ['--dangerously-bypass-approvals-and-sandbox'] : resume === null ? ['-s', 'workspace-write'] : ['-c', 'sandbox_mode="workspace-write"']
-      cmd = [exe, 'exec', ...(resume === null ? [] : ['resume']), '--json', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`, ...access, ...codexConfig(w.run, w.id), ...(resume === null ? [] : [resume]), prompt]
-    } else if (harness === 'agy') {
-      const access = w.full ? ['--dangerously-skip-permissions'] : ['--sandbox', '--mode', 'accept-edits']
-      cmd = [exe, '--output-format', 'stream-json', '--model', model, '--effort', effort, ...access, ...(resume === null ? [] : ['--conversation', resume]), '-p', prompt]
-    } else {
-      const access = w.full ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits', '--permission-prompts', 'none']
-      cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort, ...access, '--mcp-config', claudeMcp(w.run, w.id), ...(resume === null ? [] : ['--resume', resume]), '--', prompt]
+      return [exe, 'exec', ...(resume === null ? [] : ['resume']), '--json', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`, ...access, ...codexConfig(w.run, w.id), ...(resume === null ? [] : [resume]), prompt]
     }
-    const proc = Bun.spawn(cmd, { cwd: w.cwd, env: harnessEnv(harness, w.profile, w.run, w.id), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+    if (harness === 'agy') {
+      const access = w.full ? ['--dangerously-skip-permissions'] : ['--sandbox', '--mode', 'accept-edits']
+      return [exe, '--output-format', 'stream-json', '--model', model, '--effort', effort, ...access, ...(resume === null ? [] : ['--conversation', resume]), '-p', prompt]
+    }
+    const access = w.full ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits', '--permission-prompts', 'none']
+    return [exe, '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort, ...access, '--mcp-config', claudeMcp(w.run, w.id), ...(resume === null ? [] : ['--resume', resume]), '--', prompt]
+  }
+
+  // A launch that cannot start throws to the caller. Once it runs, the turn finishes exactly once.
+  private spawn(w: Worker, prompt: string) {
+    const { harness, model, effort } = w.route
+    const proc = Bun.spawn(this.command(w, prompt), { cwd: w.cwd, env: harnessEnv(harness, w.profile, w.run, w.id), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
     w.proc = proc
     w.status = 'working'
     w.reply = null
@@ -124,27 +138,34 @@ export class Workers {
       run_id: w.run, agent_id: w.id, parent_id: MAIN, role: w.role, family, model, effort,
       profile: w.profile?.label ?? null, access: w.full ? 'full' : null, first_ms: Date.now(),
     }, source(harness))
-    void this.read(w, proc, harness)
+    void this.turn(w, proc, harness)
+  }
+
+  private async turn(w: Worker, proc: ReturnType<typeof Bun.spawn>, harness: Route['harness']) {
+    try {
+      const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr as ReadableStream).text(), this.read(w, proc, harness)])
+      if (w.proc !== proc) return
+      if (harness === 'agy' && code === 0 && w.reply === null) w.error ??= 'agy returned no result'
+      if (code !== 0) w.error ??= stderr.trim().split('\n').at(-1) || `exited with code ${code}`
+    } catch (error) {
+      if (w.proc !== proc) return
+      proc.kill()
+      w.error = (error as Error).message
+    }
+    this.finish(w, w.error === null ? 'idle' : 'failed')
   }
 
   private async read(w: Worker, proc: ReturnType<typeof Bun.spawn>, harness: Route['harness']) {
     const decoder = new TextDecoder()
     let buffered = ''
     for await (const chunk of proc.stdout as ReadableStream<Uint8Array>) {
+      if (w.proc !== proc) return
       buffered += decoder.decode(chunk, { stream: true })
       const lines = buffered.split('\n')
       buffered = lines.pop() ?? ''
       for (const line of lines) this.line(w, line, harness)
     }
-    if (buffered) this.line(w, buffered, harness)
-    const code = await proc.exited
-    const stderr = (await new Response(proc.stderr as ReadableStream).text()).trim().split('\n').filter(Boolean).at(-1) ?? ''
-    if (w.status === 'stopped') return this.sink.ended(w.run, w.id, source(harness), false)
-    if (harness === 'agy' && code === 0 && w.reply === null) w.error ??= 'agy returned no result'
-    const ok = code === 0 && w.error === null
-    w.status = ok ? 'idle' : 'failed'
-    if (!ok) w.error = w.error ?? (stderr || `exited with code ${code}`)
-    this.sink.ended(w.run, w.id, source(harness), ok)
+    if (w.proc === proc) this.line(w, buffered + decoder.decode(), harness)
   }
 
   private line(w: Worker, line: string, harness: Route['harness']) {

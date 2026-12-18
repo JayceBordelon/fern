@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,17 +13,26 @@ import { Workers } from '../workers'
 const before = process.env.FERN_HOME
 let home: string
 let workers: Workers
+let daemon: Daemon
 let available: Availability
+let restore: () => void
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'fern-workers-'))
   process.env.FERN_HOME = home
   available = { claude: [], codex: [], gemini: [] }
   workers = new Workers({ started() {}, session() {}, ended() {} }, { available: async () => available }, name => join(home, name))
+  const which = spyOn(Bun, 'which').mockImplementation(name => join(home, name))
+  restore = () => which.mockRestore()
+  const usage = new Usage(() => null)
+  usage.available = async () => available
+  daemon = new Daemon({}, ':memory:', usage)
 })
 
-afterEach(() => {
+afterEach(async () => {
   workers.stopAll()
+  await daemon.stop()
+  restore()
   if (before === undefined) delete process.env.FERN_HOME
   else process.env.FERN_HOME = before
   rmSync(home, { recursive: true, force: true })
@@ -45,8 +54,8 @@ async function call(name: string, args = {}) {
 
 async function finished(id: string) {
   const end = Date.now() + 2000
-  while (workers.status(id).status === 'working' && Date.now() < end) await Bun.sleep(5)
-  return workers.status(id)
+  while (workers.status('r1', id).status === 'working' && Date.now() < end) await Bun.sleep(5)
+  return workers.status('r1', id)
 }
 
 const args = () => readFileSync(join(home, 'args'), 'utf8')
@@ -115,4 +124,108 @@ test('the daemon returns an MCP error without spawning when every CLI is missing
   } finally {
     await daemon.stop()
   }
+})
+
+function script(name: string, body: string) {
+  writeFileSync(join(home, name), `#!${process.execPath}\n${body}`, { mode: 0o755 })
+}
+
+function scripted() {
+  script('codex', `
+    console.log(JSON.stringify({ type: 'thread.started', thread_id: 't1' }))
+    if (process.argv.at(-1) === 'wait') await Bun.sleep(60000)
+    const text = process.argv.includes('resume') ? 'second' : 'first'
+    process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }))
+  `)
+  script('claude', `
+    console.log(JSON.stringify({ type: 'result', is_error: true, result: 'task failed' }))
+  `)
+  script('agy', `
+    const response = process.argv.includes('--conversation') ? 'second' : 'first'
+    console.log(JSON.stringify({ event: 'init', conversation_id: 'chat' }))
+    console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'chat', status: 'SUCCESS', response } }))
+  `)
+}
+
+function stream(run: string, agent?: string) {
+  const headers = { 'x-fern-run': run, ...(agent ? { 'x-fern-agent': agent } : {}) }
+  return daemon.http(new Request(GARDEN_URL + '/workers', { headers }))
+}
+
+async function drive(run: string, name: string, args: object, agent?: string) {
+  const headers = { 'x-fern-run': run, ...(agent ? { 'x-fern-agent': agent } : {}) }
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+  const res = await daemon.http(new Request(GARDEN_URL + '/mcp', { method: 'POST', headers, body }))
+  const { result } = await res.json() as { result: { isError?: boolean; content: [{ text: string }] } }
+  if (result.isError) throw new Error(result.content[0].text)
+  return JSON.parse(result.content[0].text)
+}
+
+const task = { task: 'quick', prompt: 'work' }
+
+async function listen(run: string) {
+  const res = await stream(run)
+  const reader = res.body!.getReader()
+  const read = async () => (await reader.read()).value!.toString()
+  expect(await read()).toBe('\n')
+  return async () => JSON.parse(await read())
+}
+
+const ends = () => daemon.store.eventsAfter(0).filter(e => e.kind === 'agent_end')
+
+test('each finish goes only to its run, including a failure and a second turn', async () => {
+  scripted()
+  const a = await listen('a')
+  const b = await listen('b')
+  expect(await (await daemon.http(new Request(GARDEN_URL + '/health'))).json()).toMatchObject({ viewers: 0 })
+  const { worker } = await drive('a', 'worker_start', task)
+  expect(await a()).toEqual({ worker, status: 'idle', reply: 'first', error: null })
+  for (const tool of ['worker_status', 'worker_send', 'worker_stop']) {
+    await expect(drive('b', tool, { worker, message: 'wrong run' })).rejects.toThrow('in this run')
+  }
+  const failed = await drive('b', 'worker_start', { ...task, model: 'claude-haiku-5-5' })
+  expect(await b()).toMatchObject({ worker: failed.worker, status: 'failed', error: 'task failed' })
+  await drive('a', 'worker_send', { worker, message: 'again' })
+  expect(await a()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
+  expect(JSON.stringify(daemon.store.export('a'))).not.toContain('"second"')
+  expect(JSON.stringify(daemon.store.export('b'))).not.toContain('task failed')
+})
+
+test('a routed Antigravity worker notifies once per turn, including after worker_send', async () => {
+  scripted()
+  const next = await listen('a')
+  const pick = await drive('a', 'worker_start', { task: 'implement_hard', size: 'large', prompt: 'work' })
+  expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-neon' })
+  expect(await next()).toEqual({ worker: pick.worker, status: 'idle', reply: 'first', error: null })
+  await drive('a', 'worker_send', { worker: pick.worker, message: 'again' })
+  expect(await next()).toEqual({ worker: pick.worker, status: 'idle', reply: 'second', error: null })
+  expect(ends()).toHaveLength(2)
+})
+
+test('a stop reports once and the killed process cannot finish a new turn', async () => {
+  scripted()
+  const next = await listen('a')
+  const { worker } = await drive('a', 'worker_start', task)
+  expect(await next()).toMatchObject({ worker, status: 'idle' })
+  await drive('a', 'worker_send', { worker, message: 'wait' })
+  await drive('a', 'worker_stop', { worker })
+  expect(await next()).toEqual({ worker, status: 'stopped', reply: null, error: null })
+  await expect(drive('a', 'worker_stop', { worker })).rejects.toThrow('already stopped')
+  await drive('a', 'worker_send', { worker, message: 'resume' })
+  expect(await next()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
+  expect(ends()).toHaveLength(3)
+})
+
+test('only one driver can listen, disconnect releases it and nested results stay out', async () => {
+  scripted()
+  expect((await stream('')).status).toBe(400)
+  expect((await stream('a', 'w1')).status).toBe(400)
+  const first = await stream('a')
+  expect((await stream('a')).status).toBe(409)
+  await first.body!.cancel()
+  const next = await listen('a')
+  const child = await drive('a', 'worker_start', task, 'w1')
+  await drive('a', 'worker_stop', { worker: child.worker })
+  const own = await drive('a', 'worker_start', task)
+  expect(await next()).toMatchObject({ worker: own.worker, status: 'idle' })
 })
