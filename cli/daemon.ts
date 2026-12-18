@@ -221,6 +221,7 @@ export class Daemon {
     }
     if (url.pathname === '/auth/wait' && req.method === 'GET') return this.callbacks.wait(url.searchParams.get('state') ?? '')
     if (url.pathname === '/auth/callback' && req.method === 'GET') return this.callbacks.arrive(url)
+    if (url.pathname === '/auth/consent' && req.method === 'POST') return this.callbacks.consent(req)
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
       // Send the reply before closing the viewer connections.

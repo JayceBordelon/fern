@@ -3,23 +3,28 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AuthSession, Supabase } from '../account'
-import { INSTALL, NOTICE_VERSION, authorizeUrl, challengeFor, consentNotice, consentSummary, exchange, harnessRow, loadSession, parseAccount, pkcePair, planLabel, recordConsent, refresh, saveSession, sessionPath, signedIn } from '../account'
+import { INSTALL, NOTICE_VERSION, authorizeUrl, challengeFor, consentSummary, exchange, harnessRow, loadSession, parseAccount, pkcePair, planLabel, recordConsent, refresh, saveSession, sessionPath, signedIn } from '../account'
 import { Callbacks } from '../callback'
+import { consentPage, donePage, errorPage, htmlResponse } from '../pages'
 import { HOST } from '../paths'
 
 let home: string
-const was = process.env.FERN_HOME
+const wasHome = process.env.FERN_HOME
+const wasNoColor = process.env.NO_COLOR
 const quiet = spyOn(console, 'log').mockImplementation(() => {})
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'fern-account-'))
   process.env.FERN_HOME = home
+  process.env.NO_COLOR = '1'
 })
 
 afterEach(() => {
   rmSync(home, { recursive: true, force: true })
-  if (was === undefined) delete process.env.FERN_HOME
-  else process.env.FERN_HOME = was
+  if (wasHome === undefined) delete process.env.FERN_HOME
+  else process.env.FERN_HOME = wasHome
+  if (wasNoColor === undefined) delete process.env.NO_COLOR
+  else process.env.NO_COLOR = wasNoColor
   quiet.mockClear()
 })
 
@@ -37,6 +42,7 @@ function stub(answer: (seen: Seen) => Response | undefined = () => undefined) {
       if (url.pathname === '/health') return Response.json({ fern: 'test', viewers: 0 })
       if (url.pathname === '/auth/wait') return callbacks.wait(url.searchParams.get('state') ?? '')
       if (url.pathname === '/auth/callback') return callbacks.arrive(url)
+      if (url.pathname === '/auth/consent' && req.method === 'POST') return callbacks.consent(req)
       const text = await req.text()
       const one = { method: req.method, path: url.pathname, query: url.search, headers: req.headers, body: text === '' ? null : JSON.parse(text) }
       seen.push(one)
@@ -53,6 +59,27 @@ function stub(answer: (seen: Seen) => Response | undefined = () => undefined) {
 }
 
 const SESSION: AuthSession = { access_token: 'at1', refresh_token: 'rt1', expires_at: 1_000, user_id: 'u1', email: 'gardener@example.com' }
+
+const consentReq = (body: unknown, contentType = 'application/json') =>
+  new Request('http://127.0.0.1/auth/consent', {
+    method: 'POST',
+    headers: { 'content-type': contentType },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+
+function completeBrowser(url: string, choices: { memory: boolean; traces: boolean }) {
+  const back = new URL(new URL(url).searchParams.get('redirect_to')!)
+  const state = back.searchParams.get('state')!
+  back.searchParams.set('code', 'code1')
+  void (async () => {
+    await fetch(back)
+    await fetch(`${back.origin}/auth/consent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ state, ...choices }),
+    })
+  })()
+}
 
 test('the PKCE challenge is the S256 of the verifier, and every pair is new', () => {
   expect(challengeFor('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM')
@@ -74,20 +101,112 @@ test('the authorize URL asks Supabase for Google with the challenge and a loopba
   })
 })
 
-test('a callback with another state is refused and the waiting sign-in keeps waiting', async () => {
+test('a callback withholds the code until consent is posted, and refuses bad states', async () => {
   const callbacks = new Callbacks()
   const state = 'a'.repeat(43)
   const waiting = callbacks.wait(state)
   expect(waiting.status).toBe(200)
   expect(callbacks.wait(state).status).toBe(409)
   expect(callbacks.wait('short').status).toBe(400)
+
   const wrong = callbacks.arrive(new URL(`http://x/auth/callback?state=${'b'.repeat(43)}&code=stolen`))
   expect(wrong.status).toBe(400)
   expect(await wrong.text()).toContain('does not match')
-  const right = callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&code=good`))
-  expect(right.status).toBe(200)
-  expect(JSON.parse((await waiting.text()).trim())).toEqual({ code: 'good' })
+
+  // Consent before the callback has delivered a code is rejected.
+  expect((await callbacks.consent(consentReq({ state, memory: false, traces: false }))).status).toBe(400)
+
+  const page = callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&code=secretcode`))
+  expect(page.status).toBe(200)
+  expect(page.headers.get('cache-control')).toBe('no-store')
+  const html = await page.text()
+  expect(html).not.toContain('secretcode')
+  expect(html).toContain(state)
+
+  // The waiting CLI must not receive the code before consent is submitted.
+  const settled = waiting.text()
+  expect(await Promise.race([settled.then(() => 'done'), Bun.sleep(25).then(() => 'pending')])).toBe('pending')
+
+  const submitted = await callbacks.consent(consentReq({ state, memory: true, traces: false }))
+  expect(submitted.status).toBe(200)
+  expect(submitted.headers.get('cache-control')).toBe('no-store')
+  expect(JSON.parse((await settled).trim())).toEqual({ code: 'secretcode', consent: { memory: true, traces: false } })
+
+  // A completed state cannot be reused.
+  expect((await callbacks.consent(consentReq({ state, memory: false, traces: false }))).status).toBe(400)
   expect(callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&code=again`)).status).toBe(400)
+})
+
+test('consent POST rejects bad content types, malformed JSON, extra fields and non-booleans', async () => {
+  const callbacks = new Callbacks()
+  const state = 'c'.repeat(43)
+  const waiting = callbacks.wait(state)
+  expect(callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&code=good`)).status).toBe(200)
+
+  const bad: Request[] = [
+    consentReq({ state, memory: false, traces: false }, 'text/plain'),
+    consentReq({ state, memory: false, traces: false }, 'application/x-www-form-urlencoded'),
+    consentReq('{not json'),
+    consentReq('[]'),
+    consentReq('null'),
+    consentReq({ state, memory: 'true', traces: false }),
+    consentReq({ state, memory: 1, traces: 0 }),
+    consentReq({ state, memory: false }),
+    consentReq({ state, memory: false, traces: false, extra: true }),
+    consentReq({ state: 'short', memory: false, traces: false }),
+    consentReq({ state: 'd'.repeat(43), memory: false, traces: false }),
+    consentReq(' '.repeat(1200)),
+  ]
+  for (const req of bad) expect((await callbacks.consent(req)).status).toBe(400)
+
+  // Rejections leave the waiting sign-in intact for a valid submission.
+  expect((await callbacks.consent(consentReq({ state, memory: false, traces: true }))).status).toBe(200)
+  expect(JSON.parse((await waiting.text()).trim())).toEqual({ code: 'good', consent: { memory: false, traces: true } })
+})
+
+test('a Google error callback stops the waiting CLI and serves the error page', async () => {
+  const callbacks = new Callbacks()
+  const state = 'e'.repeat(43)
+  const waiting = callbacks.wait(state)
+  const res = callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&error=access_denied`))
+  expect(res.status).toBe(400)
+  expect(await res.text()).toContain('access_denied')
+  expect(JSON.parse((await waiting.text()).trim())).toEqual({ error: 'access_denied' })
+})
+
+test('sign-in pages embed live garden frames, keep the privacy promise and make no external requests', () => {
+  const consent = consentPage('f'.repeat(43), { seed: 7 })
+  const done = donePage({ memory: true, traces: false })
+  const err = errorPage('Bad <script>', 'Try & retry')
+
+  for (const html of [consent, done, err]) {
+    expect(html).not.toMatch(/https?:\/\//i)
+    expect(html).not.toMatch(/<link\b/i)
+    expect(html).toContain('<svg ')
+    const match = /<script id="scene" type="application\/json">([\s\S]*?)<\/script>/.exec(html)
+    expect(match).not.toBeNull()
+    const scene = JSON.parse(match![1]!) as { p: string[]; r: unknown[][]; m: Array<[number, number[]]>; d?: Array<[number, number[]]> }
+    expect(scene.p.length).toBeGreaterThan(2)
+    expect(scene.r.length).toBeGreaterThan(10)
+    expect(scene.m.length).toBeGreaterThan(5)
+    expect(scene.m[0]![1].length).toBe(20)
+  }
+
+  const scene = JSON.parse(/<script id="scene" type="application\/json">([\s\S]*?)<\/script>/.exec(consent)![1]!) as { d?: unknown[] }
+  expect(scene.d?.length).toBeGreaterThan(5)
+  expect(consent).toContain('Never prompts, replies, code, files or paths.')
+  expect(consent).toContain('name="memory"')
+  expect(consent).toContain('name="traces"')
+  expect(consent).not.toMatch(/name="(memory|traces)"[^>]*\bchecked\b/)
+  expect(done).toContain("You're signed in.")
+  expect(done).toContain('Return to your terminal.')
+  expect(err).toContain('Bad &#60;script&#62;')
+  expect(err).toContain('Try &#38; retry')
+  expect(err).not.toContain('Bad <script>')
+
+  const res = htmlResponse(consent)
+  expect(res.headers.get('cache-control')).toBe('no-store')
+  expect(res.headers.get('content-security-policy')).toContain("default-src 'none'")
 })
 
 test('the code is exchanged with its verifier', async () => {
@@ -152,7 +271,7 @@ test('a valid saved session with consent passes the gate without a request', asy
   saveSession({ ...SESSION, expires_at: 2_000_000_000, consent: { notice_version: NOTICE_VERSION, memory: false, traces: false } })
   try {
     const opened: string[] = []
-    const { fresh, session } = await signedIn({ sb, garden, open: url => opened.push(url), ask: async () => { throw new Error('asked') } })
+    const { fresh, session } = await signedIn({ sb, garden, open: url => opened.push(url) })
     expect(fresh).toBe(false)
     expect(session.access_token).toBe('at1')
     expect(seen).toEqual([])
@@ -162,19 +281,13 @@ test('a valid saved session with consent passes the gate without a request', asy
   }
 })
 
-test('the first launch signs in through the browser, then records both choices', async () => {
+test('the first launch signs in through the browser, submits consent and records both choices', async () => {
   const { server, sb, seen, garden } = stub()
   try {
-    const answers = [true, false]
     const { fresh, session } = await signedIn({
       sb,
       garden,
-      open: url => {
-        const back = new URL(new URL(url).searchParams.get('redirect_to')!)
-        back.searchParams.set('code', 'code1')
-        void fetch(back)
-      },
-      ask: async () => answers.shift()!,
+      open: url => completeBrowser(url, { memory: true, traces: false }),
     })
     expect(fresh).toBe(true)
     expect(session).toMatchObject({ access_token: 'at2', consent: { notice_version: NOTICE_VERSION, memory: true, traces: false } })
@@ -190,10 +303,39 @@ test('the first launch signs in through the browser, then records both choices',
   }
 })
 
+test('a saved session with a stale notice version signs in again through the browser', async () => {
+  const { server, sb, seen, garden } = stub()
+  saveSession({ ...SESSION, expires_at: 2_000_000_000, consent: { notice_version: NOTICE_VERSION - 1, memory: true, traces: true } })
+  try {
+    const opened: string[] = []
+    const { fresh, session } = await signedIn({
+      sb,
+      garden,
+      open: url => {
+        opened.push(url)
+        completeBrowser(url, { memory: false, traces: false })
+      },
+    })
+    expect(opened.length).toBe(1)
+    expect(fresh).toBe(true)
+    expect(session.consent).toEqual({ notice_version: NOTICE_VERSION, memory: false, traces: false })
+    expect(seen.map(one => `${one.method} ${one.path}`)).toEqual([
+      'GET /auth/v1/settings',
+      'POST /auth/v1/token',
+      'DELETE /functions/v1/api/v1/consents/memory',
+      'DELETE /functions/v1/api/v1/consents/traces',
+    ])
+    const logged = quiet.mock.calls.map(args => args.join(' ')).join('\n')
+    expect(logged).toContain('Sign in again in your browser')
+  } finally {
+    server.stop(true)
+  }
+})
+
 test('a first launch without a network fails loudly', async () => {
   const { server, sb, garden } = stub()
   server.stop(true)
-  await expect(signedIn({ sb, garden, open: () => {}, ask: async () => false })).rejects.toThrow('The first launch needs a network connection')
+  await expect(signedIn({ sb, garden, open: () => {} })).rejects.toThrow('The first launch needs a network connection')
 })
 
 test('a plan tier reads as a plan name', () => {
@@ -216,7 +358,6 @@ test('the harness rows line up and say what to do', () => {
   expect(harnessRow('agy', 'missing')).toBe(`  – agy     not installed · ${INSTALL.agy}`)
 })
 
-test('the consent screen keeps the privacy promise and the summary says what is on', () => {
-  expect(consentNotice()).toContain('Never your prompts, replies, code, files or paths.')
+test('the consent summary says what is on', () => {
   expect(consentSummary({ memory: true, traces: false })).toContain('✓ Memory sync on   ○ Trace sharing off')
 })

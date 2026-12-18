@@ -1,14 +1,15 @@
 # Your Fern account
 
-The first `fern start` on a machine signs you in to Fern with Google before any harness runs. It asks two questions about your data and checks that Claude Code, Codex and Antigravity are signed in. Later launches skip all of this.
+The first `fern start` on a machine signs you in to Fern with Google in your browser, lets you set two optional data choices there, and checks that Claude Code, Codex and Antigravity are signed in. Later launches skip all of this.
 
 ## Signing in
 
 1. Fern checks that it can reach its sign-in server. The first launch needs a network connection and stops with a clear message without one.
 2. It makes a fresh PKCE pair (S256) and a random state, and registers the state with the garden daemon at `GET /auth/wait`.
 3. Your browser opens Supabase's Google sign-in. Fern prints the link too, dim on its own line so it can be copied, and shows a spinner (on a terminal) until you finish.
-4. Google and Supabase send the browser back to `http://127.0.0.1:4319/auth/callback` with a code and the state. The daemon hands the code only to the `fern start` waiting on that state and shows a short page saying you can return to the terminal. A callback with any other state is refused.
-5. `fern start` exchanges the code and its verifier at `/auth/v1/token?grant_type=pkce`. The verifier never leaves that process.
+4. Google and Supabase send the browser back to `http://127.0.0.1:4319/auth/callback` with a code and the state. A callback with any other state is refused. For a matching state, the daemon holds the code and serves a local page with the live garden and your two optional data choices.
+5. When you click Continue, the page posts the state and both choices to `POST /auth/consent` on the same local daemon. Only then does the daemon hand the code and choices to the waiting CLI and switch the page to its signed-in state.
+6. `fern start` exchanges the code and its verifier at `/auth/v1/token?grant_type=pkce`, records both choices and prints a summary. The verifier never leaves that process.
 
 If no sign-in arrives within five minutes, `fern start` stops and you run it again. A garden daemon from an older Fern has no callback route, so Fern asks you to restart it with `fern daemon stop` first.
 
@@ -32,12 +33,12 @@ Fern never reads or writes Claude, Codex or Google credentials, the Keychain or 
 
 ## Your two choices
 
-After you sign in, Fern explains two separate choices and asks about each. Both are free and both stay off unless you say yes. You can say no to both and use Fern just the same.
+On the sign-in page, Fern shows two separate switches, both free and off by default. Leave both off and Fern works just the same.
 
 - **Memory sync.** Keeps what Fern learns about how you work in your account, so every machine you sign in on has it.
-- **Trace sharing.** Shares usage counts for research on how coding agents work: harness, model and effort, tools called, token counts, durations and outcomes. Never your prompts, replies, code, files or paths.
+- **Trace sharing.** Shares usage counts (harness, model and effort, tools called, token counts, durations and outcomes) for agent research. Never prompts, replies, code, files or paths.
 
-A yes is recorded with `PUT /v1/consents/{memory|traces}` under the notice version (now 1). A no is recorded with `DELETE` on the same route, which revokes an earlier yes. To change your mind, run `fern logout`, then `fern start`, and answer again. When the notice changes, Fern asks again under the new version. The hosted API and what it accepts are described in [server/README.md](../server/README.md). The CLI records your choices but uploads nothing yet.
+On is recorded with `PUT /v1/consents/{memory|traces}` under the notice version (now 1). Off is recorded with `DELETE` on the same route, which revokes an earlier yes. To change your mind, run `fern logout`, then `fern login`. When the notice changes, Fern asks you to sign in again in your browser to review the updated choices. The hosted API and what it accepts are described in [server/README.md](../server/README.md). The CLI records your choices but uploads nothing yet.
 
 ## Harness logins
 

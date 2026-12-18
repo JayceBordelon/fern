@@ -8,9 +8,12 @@ import { createInterface } from 'node:readline/promises'
 import type { Arrival } from './callback'
 import { ensureDaemon } from './daemon'
 import { loginEnv } from './harness'
+import { CHOICES } from './pages'
 import { GARDEN_URL, configDir } from './paths'
 import { accent, bold, dim, off, ok, spin, warn } from './style'
 import { STATUS } from './usage'
+
+export { CHOICES }
 
 // The publishable key is public by design. Row level security and the API's own checks guard the data.
 export type Supabase = { url: string; key: string }
@@ -136,7 +139,7 @@ export function openBrowser(url: string) {
   if (out.exitCode !== 0) throw new Error(`fern: could not open your browser to sign in: ${out.stderr.toString().trim()}`)
 }
 
-export type GateOpts = { sb?: Supabase; garden?: string; open?: (url: string) => void; ask?: Ask; now?: () => number }
+export type GateOpts = { sb?: Supabase; garden?: string; open?: (url: string) => void; now?: () => number }
 
 async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }: GateOpts): Promise<AuthSession> {
   const reach = await fetch(`${sb.url}/auth/v1/settings`, { headers: { apikey: sb.key }, signal: AbortSignal.timeout(10_000) }).catch((error: Error) => {
@@ -154,8 +157,8 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
   console.log('  Sign in with your Google account. Your browser is opening.')
   console.log(`  If it does not, open this link:\n  ${dim(url)}\n`)
   open(url)
-  return spin(
-    'Waiting for Google sign-in…',
+  const session = await spin(
+    'Waiting for sign-in in your browser…',
     async () => {
       const text = await wait.text().catch(() => {
         throw new Error('fern: no sign-in arrived within 5 minutes. Run fern login to try again.')
@@ -163,63 +166,41 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
       if (text.trim() === '') throw new Error('fern: the garden daemon stopped during sign-in. Run fern login to try again.')
       const arrival = JSON.parse(text.trim()) as Arrival
       if ('error' in arrival) throw new Error(`fern: Google sign-in did not finish: ${arrival.error}`)
-      const session = await exchange(arrival.code, verifier, sb)
-      saveSession(session)
-      return session
+      if (typeof arrival.consent?.memory !== 'boolean' || typeof arrival.consent?.traces !== 'boolean') {
+        throw new Error('fern: the running garden daemon is older than this Fern and cannot record your choices. Run fern daemon stop once its workers finish, then fern login.')
+      }
+      const exchanged = await exchange(arrival.code, verifier, sb)
+      await recordConsent(exchanged, 'memory', arrival.consent.memory, sb)
+      await recordConsent(exchanged, 'traces', arrival.consent.traces, sb)
+      const next: AuthSession = { ...exchanged, consent: { notice_version: NOTICE_VERSION, memory: arrival.consent.memory, traces: arrival.consent.traces } }
+      saveSession(next)
+      return next
     },
     signedInLine,
   )
+  console.log(consentSummary(session.consent!))
+  return session
 }
 
 const signedInLine = (session: AuthSession) => `${ok()} Signed in as ${bold(session.email)}`
-
-export const CHOICES = [
-  {
-    purpose: 'memory',
-    name: 'Memory sync',
-    ask: 'Turn on memory sync?',
-    about: ['Keeps what Fern learns about how you work in your account,', 'so every machine you sign in on has it.'],
-  },
-  {
-    purpose: 'traces',
-    name: 'Trace sharing',
-    ask: 'Turn on trace sharing?',
-    about: [
-      'Shares usage counts for research on how coding agents work:',
-      'harness, model and effort, tools called, token counts, durations',
-      'and outcomes. Never your prompts, replies, code, files or paths.',
-    ],
-  },
-] as const
-
-export function consentNotice() {
-  const options = CHOICES.map(({ name, about }) => [`  ${bold(name)}`, ...about.map(line => `    ${dim(line)}`)].join('\n'))
-  return `  Two choices, both free and off unless you say yes.\n  Say no to both and Fern works just the same.\n\n${options.join('\n')}\n`
-}
 
 export function consentSummary(consent: Record<Purpose, boolean>) {
   const one = ({ purpose, name }: (typeof CHOICES)[number]) => `${consent[purpose] ? ok() : off()} ${name} ${consent[purpose] ? 'on' : 'off'}`
   return `  ${CHOICES.map(one).join('   ')}\n  ${dim('Change either later: run fern logout, then fern login.')}\n`
 }
 
-async function chooseConsent(session: AuthSession, { sb = SUPABASE, ask = askYesNo }: GateOpts) {
-  console.log(`\n${consentNotice()}`)
-  const memory = await ask(CHOICES[0].ask)
-  const traces = await ask(CHOICES[1].ask)
-  await recordConsent(session, 'memory', memory, sb)
-  await recordConsent(session, 'traces', traces, sb)
-  const next = { ...session, consent: { notice_version: NOTICE_VERSION, memory, traces } }
-  saveSession(next)
-  console.log(`\n${consentSummary(next.consent)}`)
-  return next
-}
-
 // The gate before any harness runs. A valid saved session passes without touching the network. An expired one
-// is refreshed, and offline it is kept as it is. `fresh` is true when this call signed in.
+// is refreshed, and offline it is kept as it is. A stale notice version signs in again through the browser.
+// `fresh` is true when this call signed in.
 export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSession; fresh: boolean }> {
   const now = opts.now ?? Date.now
   let session = loadSession()
   let fresh = false
+  let staleNotice = false
+  if (session !== null && session.consent?.notice_version !== NOTICE_VERSION) {
+    staleNotice = true
+    session = null
+  }
   if (session !== null && session.expires_at - EARLY_S <= now() / 1000) {
     const renewed = await refresh(session, opts.sb)
     if (renewed === null) console.log('Your Fern sign-in has ended.')
@@ -227,11 +208,17 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
     session = renewed
   }
   if (session === null) {
-    if (!process.stdin.isTTY && opts.ask === undefined) throw new Error('fern: sign in first. Run fern login in an interactive terminal.')
+    if (!process.stdin.isTTY && opts.open === undefined) {
+      throw new Error(
+        staleNotice
+          ? 'fern: Fern has updated its data choices. Run fern login in an interactive terminal to review them in your browser.'
+          : 'fern: sign in first. Run fern login in an interactive terminal.',
+      )
+    }
+    if (staleNotice) console.log('Fern has updated its data choices. Sign in again in your browser to review them.')
     session = await signIn(opts)
     fresh = true
   }
-  if (session.consent?.notice_version !== NOTICE_VERSION) session = await chooseConsent(session, opts)
   return { session, fresh }
 }
 
