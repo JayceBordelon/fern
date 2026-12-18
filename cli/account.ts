@@ -120,7 +120,7 @@ export async function recordConsent(session: AuthSession, purpose: Purpose, on: 
 export type Ask = (question: string) => Promise<boolean>
 
 export const askYesNo: Ask = async question => {
-  if (!process.stdin.isTTY) throw new Error('fern: Fern needs an answer from an interactive terminal. Run fern start in one.')
+  if (!process.stdin.isTTY) throw new Error('fern: Fern needs an answer from an interactive terminal. Run fern login in one.')
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   const answer = (await rl.question(`${question} [y/N] `)).trim().toLowerCase()
   rl.close()
@@ -204,7 +204,7 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
     session = renewed
   }
   if (session === null) {
-    if (!process.stdin.isTTY && opts.ask === undefined) throw new Error('fern: sign in first. Run fern start in an interactive terminal.')
+    if (!process.stdin.isTTY && opts.ask === undefined) throw new Error('fern: sign in first. Run fern login in an interactive terminal.')
     session = await signIn(opts)
     fresh = true
   }

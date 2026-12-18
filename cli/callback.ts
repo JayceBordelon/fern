@@ -43,7 +43,7 @@ export class Callbacks {
 
   arrive(url: URL) {
     const done = this.waiting.get(url.searchParams.get('state') ?? '')
-    if (done === undefined) return page(400, 'This sign-in does not match a waiting Fern', 'Nothing was signed in. Run fern start in your terminal to try again.')
+    if (done === undefined) return page(400, 'This sign-in does not match a waiting Fern', 'Nothing was signed in. Run fern login in your terminal to try again.')
     const code = url.searchParams.get('code')
     if (code) {
       done({ code })
