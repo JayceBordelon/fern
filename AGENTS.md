@@ -2,6 +2,8 @@
 
 Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `fern` CLI with its standalone garden in `cli/`.
 
+The hosted store is a Supabase project in `server/`. Its local tests and deploy steps are in [server/README.md](server/README.md). Never run a command there that touches a real project unless asked.
+
 ## Run
 
 - Tests: `claude plugin test fern` from the repo root. All must pass.
