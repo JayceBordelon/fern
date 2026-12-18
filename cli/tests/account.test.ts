@@ -359,5 +359,5 @@ test('the harness rows line up and say what to do', () => {
 })
 
 test('the consent summary says what is on', () => {
-  expect(consentSummary({ memory: true, traces: false })).toContain('✓ Memories on   ○ Routing evaluations off')
+  expect(consentSummary({ memory: true, traces: false })).toContain('✓ Personalization on   ○ Routing optimization off')
 })

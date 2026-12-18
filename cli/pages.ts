@@ -9,13 +9,15 @@ export type Choices = { memory: boolean; traces: boolean }
 export const CHOICES = [
   {
     purpose: 'memory',
-    name: 'Memories',
-    about: 'Saves your preferences, like how you want code written and which tools you reach for, to your account. Every session on every machine starts out knowing them.',
+    name: 'Personalization',
+    about: 'Fern remembers how you like to work.',
+    details: 'Saves your preferences, like how you want code written and which tools you reach for, to your account. Every session on every machine starts out knowing them.',
   },
   {
     purpose: 'traces',
-    name: 'Routing evaluations',
-    about: 'Saves how each task went: what kind of task it was, the model and effort, the cost, and whether it got done. Fern uses this to send each kind of task to the model that does it well for the least money. Never prompts, replies, code, files or paths.',
+    name: 'Routing optimization',
+    about: 'Fern learns which models do your work best for less.',
+    details: 'Saves how each task went: what kind of task it was, the model and effort, the cost, and whether it got done. Fern uses this to send each kind of task to the model that does it well for the least money. Never prompts, replies, code, files or paths.',
   },
 ] as const
 
@@ -195,6 +197,11 @@ h1{margin:0;font-size:17px;font-weight:600;line-height:1.3;color:${TEXT.hex};let
 .card-copy{display:flex;flex-direction:column;gap:4px;min-width:0}
 .card-title{font-size:13.5px;font-weight:600;color:${TEXT.hex}}
 .card-desc{font-size:12.5px;line-height:1.5;color:${SECONDARY.hex}}
+.info-wrap{position:relative;display:inline-block;margin-left:8px;vertical-align:1px}
+.info{appearance:none;width:16px;height:16px;padding:0;border:1px solid ${DIM.hex};border-radius:50%;background:none;color:${SECONDARY.hex};font:600 10px/14px ui-monospace,monospace;cursor:help}
+.info:hover,.info:focus-visible{border-color:${FROND.hex};color:${FROND.hex};outline:none}
+.tip{position:absolute;left:-8px;bottom:calc(100% + 8px);z-index:2;width:min(320px,80vw);padding:10px 12px;border-radius:6px;background:${TEXT.hex};color:${BACKGROUND.hex};font-size:12px;font-weight:400;line-height:1.5;opacity:0;visibility:hidden;transform:translateY(3px);transition:opacity 120ms ease,transform 120ms ease,visibility 120ms}
+.info:hover+.tip,.info:focus-visible+.tip{opacity:1;visibility:visible;transform:none}
 .switch{flex:0 0 auto;position:relative;width:38px;height:22px;margin-top:2px;border-radius:999px;background:${LINE.hex};border:1px solid ${DIM.hex};transition:background-color 140ms ease,border-color 140ms ease}
 .knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:${SECONDARY.hex};transition:transform 140ms ease,background-color 140ms ease}
 .choice input:checked+.card .switch{background:${FROND.hex};border-color:${FROND.hex}}
@@ -352,10 +359,10 @@ ${opts.body}
 
 export function consentPage(state: string, opts: { seed?: number } = {}) {
   const cards = CHOICES.map(
-    ({ purpose, name, about }) => `<label class="choice">
-<input class="sr-only" type="checkbox" role="switch" name="${purpose}" aria-describedby="${purpose}-desc">
+    ({ purpose, name, about, details }) => `<label class="choice">
+<input class="sr-only" type="checkbox" role="switch" name="${purpose}" aria-describedby="${purpose}-desc ${purpose}-tip">
 <span class="card">
-<span class="card-copy"><span class="card-title">${escapeHtml(name)}</span><span class="card-desc" id="${purpose}-desc">${escapeHtml(about)}</span></span>
+<span class="card-copy"><span class="card-title">${escapeHtml(name)}<span class="info-wrap"><button type="button" class="info" aria-label="What ${escapeHtml(name)} saves">?</button><span class="tip" role="tooltip" id="${purpose}-tip">${escapeHtml(details)}</span></span></span><span class="card-desc" id="${purpose}-desc">${escapeHtml(about)}</span></span>
 <span class="switch" aria-hidden="true"><span class="knob"></span></span>
 </span>
 </label>`,
