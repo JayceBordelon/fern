@@ -2,7 +2,7 @@
 // Renders the real braille garden from fern/hooks/garden.ts with colors from fern/hooks/tokens.ts.
 import { FRAME_MS, GARDEN, act, drawGarden, regrounded, sceneSize, seeded } from '../fern/hooks/garden'
 import type { Arms, Behavior, Garden, Legs, Shot, Size } from '../fern/hooks/garden'
-import { BACKGROUND, CLEARING, CROZIER, DIM, DONE_MARK, EMBER, FROND, LINE, MOSS, SECONDARY, SPROUT, TEXT, TINTS, TIP, TOKENS, WILT_MARK } from '../fern/hooks/tokens'
+import { BACKGROUND, CROZIER, DIM, DONE_MARK, EMBER, FROND, LINE, SECONDARY, SPROUT, TEXT, TOKENS, WILT_MARK } from '../fern/hooks/tokens'
 
 export type Choices = { memory: boolean; traces: boolean }
 
@@ -175,29 +175,23 @@ body{margin:0;min-height:100svh;background:${BACKGROUND.hex};color:${TEXT.hex};f
 .badge{font-size:12px;color:${DIM.hex};letter-spacing:0.02em}
 .badge.ok{color:${FROND.hex}}
 .badge.err{color:${EMBER.hex}}
-.pane{width:100%;min-width:0;border:1px solid ${LINE.hex};border-radius:10px;background:${BACKGROUND.hex};overflow:hidden}
-.pane-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid ${LINE.hex};font-size:12.5px;line-height:1}
-.pane-brand{display:inline-flex;align-items:center;gap:8px;color:${TEXT.hex};font-weight:600}
-.pane-tip{color:${FROND.hex};font-weight:400}
-.pane-state{color:${DIM.hex}}
-.pane-state.ok{color:${SPROUT.hex}}
-.pane-state.err{color:${EMBER.hex}}
-.stage{display:flex;justify-content:center;padding:14px 12px 12px;overflow:hidden}
-.garden{margin:0;font-family:inherit;font-size:clamp(6px,1.9vw,13px);line-height:1.08;letter-spacing:0;font-variant-ligatures:none;white-space:pre;min-height:calc(20 * 1.08em);user-select:none}
-.garden div{height:1.08em}
+.pane{width:100%;min-width:0}
+.stage{display:flex;justify-content:center;padding:4px 0 8px;overflow:hidden;-webkit-mask-image:radial-gradient(ellipse 75% 85% at 50% 50%,#000 60%,transparent 100%);mask-image:radial-gradient(ellipse 75% 85% at 50% 50%,#000 60%,transparent 100%)}
+.garden{margin:0;font-family:inherit;font-size:clamp(6px,1.9vw,13px);line-height:1.32;letter-spacing:0;font-variant-ligatures:none;white-space:pre;min-height:calc(20 * 1.32em);user-select:none}
+.garden div{height:1.32em}
 .panel{display:flex;flex-direction:column;gap:16px}
 .panel[hidden]{display:none}
 .panel:focus{outline:none}
 .intro{display:flex;flex-direction:column;gap:5px}
 h1{margin:0;font-size:17px;font-weight:600;line-height:1.3;color:${TEXT.hex};letter-spacing:-0.01em}
 .lead{margin:0;font-size:13px;color:${SECONDARY.hex}}
-.choices{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;border:0}
+.choices{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;border:0}
 .choice{position:relative;display:block;cursor:pointer}
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);border:0;white-space:nowrap}
-.card{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:15px 16px;border:1px solid ${LINE.hex};border-radius:9px;background:${TINTS.mossDeepest};transition:border-color 140ms ease,background-color 140ms ease}
-.choice:hover .card{border-color:${MOSS.hex}}
-.choice input:focus-visible+.card{outline:2px solid ${FROND.hex};outline-offset:2px}
-.choice input:checked+.card{border-color:${MOSS.hex};background:${CLEARING.hex}}
+.card{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:10px 2px}
+.card-title{transition:color 140ms ease}
+.choice:hover .card-title,.choice input:checked+.card .card-title{color:${FROND.hex}}
+.choice input:focus-visible+.card{outline:2px solid ${FROND.hex};outline-offset:2px;border-radius:4px}
 .card-copy{display:flex;flex-direction:column;gap:4px;min-width:0}
 .card-title{font-size:13.5px;font-weight:600;color:${TEXT.hex}}
 .card-desc{font-size:12.5px;line-height:1.5;color:${SECONDARY.hex}}
@@ -206,29 +200,28 @@ h1{margin:0;font-size:17px;font-weight:600;line-height:1.3;color:${TEXT.hex};let
 .choice input:checked+.card .switch{background:${FROND.hex};border-color:${FROND.hex}}
 .choice input:checked+.card .knob{transform:translateX(16px);background:${BACKGROUND.hex}}
 .actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 16px;margin-top:2px}
-.btn{appearance:none;border:0;border-radius:7px;padding:10px 20px;font:600 13.5px/1.2 inherit;color:${BACKGROUND.hex};background:${FROND.hex};cursor:pointer;transition:background-color 120ms ease,transform 80ms ease,opacity 120ms ease}
+.btn{appearance:none;border:0;border-radius:7px;padding:10px 20px;font-family:inherit;font-size:13px;font-weight:600;line-height:1.2;color:${BACKGROUND.hex};background:${FROND.hex};cursor:pointer;transition:background-color 120ms ease,transform 80ms ease,opacity 120ms ease}
 .btn:hover:not(:disabled){background:${SPROUT.hex}}
 .btn:active:not(:disabled){transform:translateY(1px)}
 .btn:focus-visible{outline:2px solid ${SPROUT.hex};outline-offset:3px}
 .btn:disabled{opacity:0.6;cursor:progress}
 .note{margin:0;font-size:12px;color:${DIM.hex}}
-.note code,.hint code{color:${SECONDARY.hex};background:${TINTS.mossDeepest};border:1px solid ${LINE.hex};border-radius:4px;padding:1px 6px;font-family:inherit;font-size:11.5px}
+.note code,.hint code{color:${FROND.hex};font-family:inherit;font-size:inherit}
 .msg-err{margin:0;font-size:12.5px;color:${EMBER.hex}}
-.result{border:1px solid ${LINE.hex};border-radius:9px;background:${TINTS.mossDeepest};padding:18px;display:flex;flex-direction:column;gap:12px}
+.result{display:flex;flex-direction:column;gap:10px}
 .result:focus{outline:none}
 .result:focus-visible{outline:2px solid ${FROND.hex};outline-offset:2px}
-.result.is-err{background:${TINTS.emberDeepest};border-color:${TINTS.emberDeep}}
 .result-head{display:flex;align-items:baseline;gap:10px}
 .mark-ok{color:${FROND.hex};font-size:16px;line-height:1.3;font-weight:700}
 .mark-err{color:${EMBER.hex};font-size:16px;line-height:1.3;font-weight:700}
-.summary{display:flex;flex-wrap:wrap;gap:8px 18px;padding-top:12px;border-top:1px solid ${LINE.hex};font-size:12.5px;color:${SECONDARY.hex}}
+.summary{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:${SECONDARY.hex}}
 .summary-item{display:inline-flex;align-items:center;gap:6px}
 .summary-item.on{color:${TEXT.hex}}
 .summary-item .dot{color:${DIM.hex}}
 .summary-item.on .dot{color:${FROND.hex}}
 .hint{margin:0;font-size:12px;color:${DIM.hex}}
-@media (prefers-reduced-motion:reduce){.shell{animation:none}.card,.switch,.knob,.btn{transition:none}}
-@media (max-width:480px){body{padding:20px 12px 28px;align-items:flex-start}.card{padding:13px 14px;gap:12px}.btn{width:100%}}`
+@media (prefers-reduced-motion:reduce){.shell{animation:none}.card-title,.switch,.knob,.btn{transition:none}}
+@media (max-width:480px){body{padding:20px 12px 28px;align-items:flex-start}.card{gap:12px}.btn{width:100%}}`
 
 const SCRIPT = `(function(){
 var data=JSON.parse(document.getElementById('scene').textContent)
@@ -301,9 +294,6 @@ setSum('sum-traces','${CHOICES[1].name}',traces)
 var top=document.getElementById('top-status')
 top.textContent='signed in'
 top.className='badge ok'
-var ps=document.getElementById('pane-state')
-ps.textContent='frond'
-ps.className='pane-state ok'
 garden.setAttribute('aria-label','Animated braille garden where a happy green gardener jumps and waves')
 if(data.d)play(data.d)
 done.focus()
@@ -333,14 +323,11 @@ function documentShell(opts: {
   title: string
   topLabel: string
   topClass?: 'ok' | 'err'
-  paneState: string
-  paneClass?: 'ok' | 'err'
   gardenLabel: string
   body: string
   scene: SceneData
 }) {
   const topCls = opts.topClass ? `badge ${opts.topClass}` : 'badge'
-  const paneCls = opts.paneClass ? `pane-state ${opts.paneClass}` : 'pane-state'
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -353,7 +340,6 @@ function documentShell(opts: {
 <main class="shell">
 <header class="top">${WORDMARK}<span id="top-status" class="${topCls}">${escapeHtml(opts.topLabel)}</span></header>
 <section class="pane" aria-label="Fern garden">
-<div class="pane-head"><span class="pane-brand"><span class="pane-tip" aria-hidden="true">${TIP}</span>fern</span><span id="pane-state" class="${paneCls}">${escapeHtml(opts.paneState)}</span></div>
 <div class="stage"><pre id="garden" class="garden" role="img" aria-label="${escapeHtml(opts.gardenLabel)}"></pre></div>
 </section>
 ${opts.body}
@@ -392,7 +378,6 @@ ${doneSection({ memory: false, traces: false }, true)}`
   return documentShell({
     title: 'Sign in to Fern',
     topLabel: 'sign in',
-    paneState: 'unfurling',
     gardenLabel: 'Animated braille garden where a little green gardener tends a fern',
     body,
     scene: packScene(consentShots(opts.seed ?? randomSeed()), doneShots()),
@@ -404,8 +389,6 @@ export function donePage(choices: Choices = { memory: false, traces: false }) {
     title: 'Signed in to Fern',
     topLabel: 'signed in',
     topClass: 'ok',
-    paneState: 'frond',
-    paneClass: 'ok',
     gardenLabel: 'Animated braille garden where a happy green gardener jumps and waves',
     body: doneSection(choices, false),
     scene: packScene(doneShots()),
@@ -424,8 +407,6 @@ export function errorPage(title: string, body: string) {
     title: 'Fern sign-in',
     topLabel: 'sign-in error',
     topClass: 'err',
-    paneState: 'wilted',
-    paneClass: 'err',
     gardenLabel: 'Animated braille garden where a green gardener looks worried beside a fern',
     body: content,
     scene: packScene(errorShots()),
