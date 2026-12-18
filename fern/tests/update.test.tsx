@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { CHECKED_KEY, CHECK_EVERY_MS, LATEST_URL, TIMEOUT_MS, UPDATE_COMMAND, compareVersions, isDue, isNewer, noticeText, parseVersion, readChecked, versionOf } from '../hooks/update'
+import { USAGE_URL } from '../hooks/quota'
 import { idleRight } from '../hooks/surfaces'
 import { DIM, cellsOf } from '../hooks/tokens'
 import { CAPS, IDLE_PHRASES } from '../hooks/words'
@@ -46,6 +47,7 @@ function setup(on: On, remote: Remote, options: { env?: Record<string, string>; 
   const fetched: Fetched[] = []
   let release: (() => void) | undefined
   on('http.fetch', async (_, e) => {
+    if (e.url === USAGE_URL) return { value: { status: 200, ok: true, headers: {}, text: '{}' } }
     fetched.push({ url: e.url, init: e.init })
     if (remote === 'throws') throw new Error('offline')
     if (remote === 'hangs') await new Promise<void>(resolve => (release = resolve))

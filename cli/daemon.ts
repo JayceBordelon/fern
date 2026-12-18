@@ -1,6 +1,7 @@
 // The garden daemon holds 4318 as its lock and serves MCP, hooks and viewers on 4319.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../fern/.claude-plugin/plugin.json'
 import { self, which } from './harness'
@@ -10,6 +11,7 @@ import { decode } from './otlp'
 import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
 import { Store } from './store'
 import type { Milestone, Msg } from './types'
+import { Usage } from './usage'
 import { Workers } from './workers'
 
 const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000
@@ -18,9 +20,16 @@ export const DAEMON_TIMEOUT_MS = 3000
 
 async function spawnDaemon() {
   const [exe, ...args] = self()
-  const child = spawn(exe!, [...args, 'daemon'], { detached: true, stdio: 'ignore' })
-  await once(child, 'spawn')
-  child.unref()
+  const dir = stateDir()
+  mkdirSync(dir, { recursive: true })
+  const log = openSync(join(dir, 'daemon.log'), 'a', 0o600)
+  try {
+    const child = spawn(exe!, [...args, 'daemon'], { detached: true, stdio: ['ignore', 'ignore', log] })
+    await once(child, 'spawn')
+    child.unref()
+  } finally {
+    closeSync(log)
+  }
 }
 
 // Both start and garden wait for the same daemon. Spawn once and only poll for readiness.
@@ -95,8 +104,9 @@ export class Daemon {
   private milestones = new Map<string, Milestone>()
   private servers: Array<ReturnType<typeof Bun.serve>> = []
   private timer: ReturnType<typeof setInterval> | undefined
+  private stopping = false
 
-  constructor(windows: Record<string, number>, dbPath = join(stateDir(), 'fern.db')) {
+  constructor(windows: Record<string, number>, dbPath = join(stateDir(), 'fern.db'), readonly usage = new Usage()) {
     this.store = new Store(dbPath)
     this.ingest = new Ingest(windows)
     this.workers = new Workers({
@@ -127,17 +137,21 @@ export class Daemon {
   listen(note: string | null = null) {
     this.servers.push(Bun.serve({ hostname: HOST, port: OTLP_PORT, fetch: req => this.otlp(req) }))
     this.servers.push(Bun.serve({ hostname: HOST, port: MCP_PORT, idleTimeout: 0, fetch: req => this.http(req, note) }))
+    this.usage.start()
     this.store.prune(Date.now())
     this.timer = setInterval(() => this.store.prune(Date.now()), PRUNE_EVERY_MS)
   }
 
-  shutdown() {
-    this.stop()
+  async shutdown() {
+    if (this.stopping) return
+    this.stopping = true
+    await this.stop()
     process.exit(0)
   }
 
-  stop() {
+  async stop() {
     clearInterval(this.timer)
+    await this.usage.stop()
     this.workers.stopAll()
     for (const server of this.servers) server.stop(true)
     this.store.close()
@@ -158,7 +172,7 @@ export class Daemon {
     return Response.json({})
   }
 
-  private async http(req: Request, note: string | null) {
+  async http(req: Request, note: string | null = null) {
     const url = new URL(req.url)
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
@@ -186,6 +200,7 @@ export class Daemon {
         return new Response((error as Error).message, { status: 404 })
       }
     }
+    if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
       // Send the reply before closing the viewer connections.

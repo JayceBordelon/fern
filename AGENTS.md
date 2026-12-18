@@ -32,9 +32,10 @@ Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `f
 - Never read credential files, the Keychain or `.claude.json`. Identity is `claude auth status --json` and `codex login status` only.
 - Plan usage at the right of the footer (`fern/hooks/quota.ts`), checked on claude 2.1.352, codex 0.178.0 and agy 1.6.0:
   - Claude: the session's own `rateLimits` (`$.session.usage()` at start, then `session.measure`), `five_hour` and `seven_day`. Empty off a subscription, so no row then.
-  - Codex: `codex login status` exits 0, then `account/rateLimits/read` on `codex app-server` over stdio. The server stops at the end of stdin before it answers, so the requests go in behind `(cat && sleep 20) |`. Windows are named by `windowDurationMins` (300 and 10080).
-  - Antigravity: `agy login --status` exits 0, then `agy usage --json`. Its `command.data.groups[].buckets[]` carry `window` (`5h`, `weekly`) and `remaining_fraction`, a share left, not used. Each window shows its most used group. Its stdout names the account, so read only the exit code of the status check.
-  - Codex and Antigravity are asked at session start and every 5 minutes, never awaited.
+  - The daemon (`cli/usage.ts`) checks both logins at startup and every five minutes. Use only the exit codes. Status output can name the account.
+  - When `codex login status` exits 0, the daemon keeps one `codex app-server` open over stdio. It reads `account/rateLimits/read` after initialization and on each login check, since other sessions run their own turns. Merge sparse `account/rateLimits/updated` windows by `windowDurationMins` (300 and 10080).
+  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry `window` (`5h`, `weekly`) and `remaining_fraction`, the share left. Each window shows its most used group.
+  - The interactive mod reads `GET /usage` at session start and every minute without blocking. When the garden is down, only Claude can have a row.
 
 ## Design
 

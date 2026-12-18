@@ -35,6 +35,21 @@ When a harness does not send something, the garden shows nothing for it and says
 
 Gemini CLI and Cline send OTel too and could get mapping files later. Cursor CLI cannot reach localhost, and opencode, Amp and Aider send no usable OTel.
 
+## Plan usage
+
+The Claude Code footer gets Claude's plan usage from the session. For the other rows it reads `GET http://127.0.0.1:4319/usage` at startup and once a minute. The daemon answers from memory. An unavailable provider is absent, and with the garden stopped both rows disappear.
+
+```json
+{
+  "codex": [{ "label": "wk", "percent": 13 }],
+  "antigravity": [{ "label": "5h", "percent": 1 }, { "label": "wk", "percent": 1 }]
+}
+```
+
+Each figure is the percentage used over five hours (`5h`) or a week (`wk`). The daemon checks both logins at startup and every five minutes. For Codex it keeps one app server open, merges rolling updates and reads a fresh snapshot at each check because turns in other sessions can change usage. For Antigravity it runs `agy usage --json` at each check and shows the most used group in each window.
+
+Usage failures go to standard error. When Fern starts the daemon in the background it saves standard error in `daemon.log` beside `fern.db`.
+
 ## The log
 
 One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read through `GET /stream?after=<seq>`.
@@ -54,6 +69,7 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 ## Privacy
 
 - Every listener binds `127.0.0.1`.
+- Any local client can read `/usage`. It returns only usage percentages by provider and window, with no account identity. The daemon keeps these figures out of the log and exports.
 - The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name.
 - `fern start` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
 - Identity comes only from `claude auth status --json` and `codex login status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.

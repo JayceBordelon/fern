@@ -1,0 +1,191 @@
+// One app server for the daemon's lifetime while logged in. Its rolling updates are sparse and
+// it runs no turns itself, so refresh the snapshot when checking both logins.
+import { createInterface } from 'node:readline'
+import { Readable } from 'node:stream'
+import type { Quotas, QuotaWindow } from '../fern/types'
+
+const CHECK_MS = 5 * 60_000
+const TIMEOUT_MS = 20_000
+const WINDOWS = [
+  { label: '5h', minutes: 300, window: '5h' },
+  { label: 'wk', minutes: 10080, window: 'weekly' },
+]
+
+type Bucket = { window: string; remaining_fraction: number }
+type CodexWindow = { usedPercent: number; windowDurationMins?: number | null }
+type Limits = { limitId?: string | null; primary?: CodexWindow | null; secondary?: CodexWindow | null }
+type Message = { id?: number; method?: string; result?: { rateLimits: Limits }; params?: { rateLimits: Limits }; error?: { code: number } }
+type Server = Bun.Subprocess<'pipe', 'pipe', 'ignore'>
+
+function codexWindows(limits: Limits, before: QuotaWindow[] = []) {
+  return WINDOWS.flatMap(({ label, minutes }) => {
+    const one = [limits.primary, limits.secondary].find(w => w?.windowDurationMins === minutes)
+    if (!one) return before.filter(w => w.label === label)
+    if (!Number.isFinite(one.usedPercent)) throw new Error('invalid Codex usage')
+    return [{ label, percent: Math.round(one.usedPercent) }]
+  })
+}
+
+function antigravityWindows(text: string) {
+  const { groups } = JSON.parse(text).command.data as { groups: { buckets: Bucket[] }[] }
+  const buckets = groups.flatMap(group => group.buckets)
+  return WINDOWS.flatMap(({ label, window }) => {
+    const used = buckets.filter(b => b.window === window).map(b => {
+      if (!Number.isFinite(b.remaining_fraction) || b.remaining_fraction < 0 || b.remaining_fraction > 1) throw new Error('invalid Antigravity usage')
+      return Math.round((1 - b.remaining_fraction) * 100)
+    })
+    return used.length ? [{ label, percent: Math.max(...used) }] : []
+  })
+}
+
+function command(name: string) {
+  const path = Bun.which(name)
+  return path === null ? null : [path]
+}
+
+export class Usage {
+  readonly current: Pick<Quotas, 'codex' | 'antigravity'> = {}
+  private timer?: ReturnType<typeof setInterval>
+  private pending?: Promise<void>
+  private readonly stopSignal = new AbortController()
+  private server?: Server
+  private closing?: Promise<number>
+  private request = 0
+  private deadline?: ReturnType<typeof setTimeout>
+
+  constructor(private readonly find = command) {}
+
+  start() {
+    void this.refresh()
+    this.timer = setInterval(() => void this.refresh(), CHECK_MS)
+  }
+
+  refresh() {
+    return this.pending ??= Promise.all([
+      this.codex().catch(() => {
+        if (!this.stopSignal.signal.aborted) console.error('fern: Codex usage check failed')
+        return this.closeServer()
+      }),
+      this.antigravity().catch(() => {
+        if (!this.stopSignal.signal.aborted) console.error('fern: Antigravity usage check failed')
+        delete this.current.antigravity
+      }),
+    ]).then(() => { this.pending = undefined })
+  }
+
+  async stop() {
+    clearInterval(this.timer)
+    this.stopSignal.abort()
+    await this.pending
+    await this.closeServer()
+    delete this.current.antigravity
+  }
+
+  private async loggedIn(name: string, ...args: string[]) {
+    const cmd = this.find(name)
+    if (!cmd) return null
+    const proc = Bun.spawn([...cmd, ...args], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal })
+    const code = await proc.exited
+    if (this.stopSignal.signal.aborted) return null
+    if (code !== 0 && code !== 1) console.error(`fern: ${name} login check failed (${proc.signalCode ?? code})`)
+    return code === 0 ? cmd : null
+  }
+
+  private async antigravity() {
+    const agy = await this.loggedIn('agy', 'login', '--status')
+    if (!agy) {
+      delete this.current.antigravity
+      return
+    }
+    const proc = Bun.spawn([...agy, 'usage', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal })
+    const [code, text] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+    if (code !== 0) throw new Error('agy usage failed')
+    this.current.antigravity = antigravityWindows(text)
+  }
+
+  private async codex() {
+    const codex = await this.loggedIn('codex', 'login', 'status')
+    if (!codex) return this.closeServer()
+    if (this.server) {
+      if (!this.deadline) this.readLimits(this.server)
+      return
+    }
+
+    await this.closing
+    if (this.stopSignal.signal.aborted) return
+    const server = Bun.spawn([...codex, 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
+    this.server = server
+    this.request = 1
+    void server.exited.then(code => {
+      if (server !== this.server) return
+      console.error(`fern: codex app-server exited (${server.signalCode ?? code})`)
+      return this.closeServer()
+    })
+    void this.listen(server)
+    this.send(server, { id: 1, method: 'initialize', params: { clientInfo: { name: 'fern', title: null, version: '1' }, capabilities: null } })
+  }
+
+  private send(server: Server, message: { method: string; id?: number; params?: object }) {
+    server.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+    if (message.id === undefined) return
+    this.deadline = setTimeout(() => {
+      console.error(`fern: codex app-server ${message.method} timed out`)
+      void this.closeServer()
+    }, TIMEOUT_MS)
+  }
+
+  private readLimits(server: Server) {
+    this.send(server, { id: ++this.request, method: 'account/rateLimits/read', params: { excludeResetCreditDetails: true } })
+  }
+
+  private async listen(server: Server) {
+    try {
+      const lines = createInterface({ input: Readable.from(server.stdout) })
+      for await (const line of lines) {
+        if (server !== this.server) return
+        const msg = JSON.parse(line) as Message
+        if (msg.method === 'account/rateLimits/updated') {
+          const limits = msg.params!.rateLimits
+          if (!limits.limitId || limits.limitId === 'codex') this.current.codex = codexWindows(limits, this.current.codex)
+          continue
+        }
+        if (!this.deadline || msg.id !== this.request) continue
+        clearTimeout(this.deadline)
+        this.deadline = undefined
+        if (msg.error) {
+          console.error(`fern: codex app-server request ${msg.id} failed (${msg.error.code})`)
+          delete this.current.codex
+          if (msg.id === 1) return this.closeServer()
+        } else if (msg.id === 1) {
+          this.send(server, { method: 'initialized' })
+          this.readLimits(server)
+        } else {
+          this.current.codex = codexWindows(msg.result!.rateLimits)
+        }
+      }
+    } catch {
+      if (server !== this.server) return
+      console.error('fern: codex app-server protocol failed')
+      await this.closeServer()
+    }
+  }
+
+  private async closeServer() {
+    const server = this.server
+    this.server = undefined
+    clearTimeout(this.deadline)
+    delete this.current.codex
+    this.deadline = undefined
+    if (!server) return this.closing
+    if (server.exitCode !== null || server.signalCode !== null) return
+    this.closing = server.exited
+    const kill = setTimeout(() => server.kill(), 2000)
+    try {
+      await server.stdin.end()
+    } catch {
+      console.error('fern: could not close codex app-server stdin')
+    }
+    await server.exited
+    clearTimeout(kill)
+  }
+}
