@@ -1,18 +1,18 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { On, SessionRateLimit } from 'claude-code'
-import { POLL_MS, USAGE_URL, claudeWindows } from '../hooks/quota'
-import { QUOTA_BAR_CELLS, contextBar, quotaRows } from '../hooks/surfaces'
-import { CROZIER, DIM, FROND, MOSS, SECONDARY, cellsOf } from '../hooks/tokens'
+import { POLL_MS, quotaRows, report } from '../hooks/plans'
+import { USAGE_URL, claudeWindows } from '../hooks/quota'
 
 const T0 = 1_800_000_000_000
 const ROOT = '/work/countdown'
 const COLUMNS = 120
 
-const PLANS = {
-  codex: [{ label: 'wk', percent: 13 }],
-  antigravity: [{ label: '5h', percent: 1 }, { label: 'wk', percent: 1 }],
-}
+const PLANS = report([
+  { plan: 'Claude Max 20x', window: '5h', used: 88, resets_at: null },
+  { plan: 'ChatGPT', window: 'week', used: 13, resets_at: null },
+  { plan: 'Antigravity', window: '5h', used: 1, resets_at: null },
+])
 
 const CLAUDE_LIMITS: SessionRateLimit[] = [
   { kind: 'seven_day', percentUsed: 41.4, resetsAt: '2026-12-21T20:00:00Z' },
@@ -70,8 +70,8 @@ async function start($: $, clock: MockClock, isInteractive = true) {
   await clock.settle()
 }
 
-async function corner($: $) {
-  const ui = await $.ui.mount({ plugin: 'fern', surface: 'terminal', component: 'SessionMode', requestId: 'r1', viewport: { columns: COLUMNS, rows: 45, isFullscreen: true }, props: { modes: ['focus'] } } as unknown as Parameters<$['ui']['mount']>[0])
+async function corner($: $, columns = COLUMNS) {
+  const ui = await $.ui.mount({ plugin: 'fern', surface: 'terminal', component: 'SessionMode', requestId: 'r1', viewport: { columns, rows: 45, isFullscreen: true }, props: { modes: ['focus'] } } as unknown as Parameters<$['ui']['mount']>[0])
   const drawn = await ui.drawn()
   // Plan usage stands in the engine's mode labels, so hiding them is meant.
   expect(await ui.keepsBeneath()).toBe(false)
@@ -79,69 +79,50 @@ async function corner($: $) {
   return drawn
 }
 
-const bar = (percent: number) => Object.values(contextBar(percent, QUOTA_BAR_CELLS)).join('')
-
-test('claude reads its five hour and weekly windows from the session, in that order, and leaves a spend limit out', () => {
+test('Claude sends its windows and reset times in order, leaving a spend limit out', () => {
   expect(claudeWindows(CLAUDE_LIMITS)).toEqual([
-    { label: '5h', percent: 23 },
-    { label: 'wk', percent: 41 },
+    { plan: 'Claude', window: '5h', used: 23, resets_at: null },
+    { plan: 'Claude', window: 'week', used: 41, resets_at: '2026-12-21T20:00:00Z' },
   ])
   expect(claudeWindows([])).toEqual([])
 })
 
-test('a row per plan in a fixed order, its windows in columns that line up, a blank where a plan reports none', () => {
-  const drawn = quotaRows({ antigravity: [{ label: '5h', percent: 1 }, { label: 'wk', percent: 1 }], codex: [{ label: 'wk', percent: 13 }], claude: [{ label: '5h', percent: 23 }, { label: 'wk', percent: 77 }] })
-  const text = drawn.map(runs => runs.map(run => run.text).join(''))
-  expect(text).toEqual([
-    `claude       5h ${bar(23)}  23%  wk ${bar(77)}  77%`,
-    `codex                      wk ${bar(13)}  13%`,
-    `antigravity  5h ${bar(1)}   1%  wk ${bar(1)}   1%`,
-  ])
-  for (const row of text) expect(cellsOf(row)).toBe(cellsOf(text[0] ?? ''))
-  const claude = drawn[0] ?? []
-  expect(claude[0]?.tone).toBe(SECONDARY)
-  expect(claude.find(run => run.text === contextBar(23, QUOTA_BAR_CELLS).fill)?.tone).toBe(FROND)
-  expect(claude.find(run => run.text === contextBar(77, QUOTA_BAR_CELLS).fill)?.tone).toBe(CROZIER)
-  expect(claude.find(run => run.text === contextBar(23, QUOTA_BAR_CELLS).track)?.tone).toBe(MOSS)
-  expect(claude.find(run => run.text === '  23%')?.tone).toBe(DIM)
-  expect(quotaRows({})).toEqual([])
-  expect(quotaRows({ codex: [] })).toEqual([])
-})
-
-test('the footer reads the garden once a minute and Claude from the session', async ($, on) => {
-  const { clock, requests } = setup(on, CLAUDE_LIMITS, PLANS, { ...PLANS, claude: [], codex: [{ label: 'wk', percent: 21 }] })
+test('the footer takes Claude usage from the session and polls the garden each minute', async ($, on) => {
+  const changed = report([{ plan: 'ChatGPT', window: 'week', used: 21, resets_at: null }])
+  const { clock, requests } = setup(on, CLAUDE_LIMITS, PLANS, changed)
   await start($, clock)
-  expect(rows(await corner($))).toEqual([
-    `claude       5h ${bar(23)}  23%  wk ${bar(41)}  41%`,
-    `codex                      wk ${bar(13)}  13%`,
-    `antigravity  5h ${bar(1)}   1%  wk ${bar(1)}   1%`,
+  expect(rows(await corner($, 28))).toEqual([
+    'Plan              5h  Week',
+    'Claude Max 20x   23%   41%',
+    'ChatGPT          n/a   13%',
+    'Antigravity       1%   n/a',
   ])
-  expect(requests).toEqual(['http://127.0.0.1:4319/usage'])
-  await $.session.measure({ context: { window: 200_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 95 }], changed: ['rateLimits'] })
+  expect(requests).toEqual([USAGE_URL])
+  const rateLimits = [{ kind: 'five_hour', percentUsed: 95 }]
+  await $.session.measure({ context: { window: 200_000 }, rateLimits, changed: ['rateLimits'] })
   await clock.advance(POLL_MS)
   await clock.settle()
   expect(requests).toEqual([USAGE_URL, USAGE_URL])
-  expect(rows(await corner($)).map(row => row.trimEnd())).toEqual([
-    `claude       5h ${bar(95)}  95%`,
-    `codex                      wk ${bar(21)}  21%`,
-    `antigravity  5h ${bar(1)}   1%  wk ${bar(1)}   1%`,
-  ])
+  const expected = quotaRows({ rows: [...claudeWindows(rateLimits), ...changed.rows] }, COLUMNS - 2, T0 + POLL_MS)
+  expect(rows(await corner($))).toEqual(expected.map(line => line.map(run => run.text).join('')))
 })
 
-test('when the garden goes away only Claude stays, and the next read can bring a row back', async ($, on) => {
-  const { clock } = setup(on, CLAUDE_LIMITS, PLANS, undefined, { codex: PLANS.codex, antigravity: [null] })
+test('incompatible garden data asks for an update, offline keeps Claude and polling recovers', async ($, on) => {
+  const { clock } = setup(on, CLAUDE_LIMITS, { codex: [] }, undefined, PLANS)
   await start($, clock)
-  expect(rows(await corner($)).length).toBe(3)
+  expect(rows(await corner($))[0]).toBe('update Fern')
   await clock.advance(POLL_MS)
   await clock.settle()
-  expect(rows(await corner($))).toEqual([`claude  5h ${bar(23)}  23%  wk ${bar(41)}  41%`])
+  const local = rows(await corner($))
+  expect(local.length).toBe(2)
+  expect(local[1]?.startsWith('Claude ')).toBe(true)
   await clock.advance(POLL_MS)
   await clock.settle()
-  expect(rows(await corner($)).length).toBe(2)
+  expect(rows(await corner($)).length).toBe(4)
 })
 
 test('no subscriptions means no rows', async ($, on) => {
-  const { clock } = setup(on, [], {})
+  const { clock } = setup(on, [], report([]))
   await start($, clock)
   expect(rows(await corner($))).toEqual([])
 })
@@ -159,5 +140,5 @@ test('a default Claude worker shares only its plan windows with the router', asy
   await $.session.measure({ context: { window: 200_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 100 }], changed: ['rateLimits'] })
   await clock.settle()
   expect(requests).toEqual([USAGE_URL, USAGE_URL])
-  expect(reports).toEqual([claudeWindows(CLAUDE_LIMITS), [{ label: '5h', percent: 100 }]])
+  expect(reports).toEqual([report(claudeWindows(CLAUDE_LIMITS)), report([{ plan: 'Claude', window: '5h', used: 100, resets_at: null }])])
 })

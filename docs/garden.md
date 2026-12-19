@@ -14,7 +14,7 @@ Elsewhere, Fern prints `Open the garden beside this: fern garden`. Fern skips bo
 `fern garden` follows the daemon's stream and exits cleanly when the daemon stops. Closing a viewer or ending a session leaves the daemon running. Run `fern status` to inspect the daemon, live runs, workers, quota and logins (`GET /status` serves runs and workers). Run `fern stop` to stop every worker and its child process tree, close garden viewers, stop the daemon and verify port 4319 is free.
 
 1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.
-2. **Reduce.** Every message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.
+2. **Reduce.** Every run message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.
 3. **Render.** Fern's own drawing core (the same one the Claude Code mod draws its pane with) turns a run into the garden, redrawn on each change and each resize.
 
 The daemon binds port 4318 first. Only one daemon can hold it, even across different `FERN_HOME` directories.
@@ -73,18 +73,25 @@ Gemini CLI and Cline send OTel too and could get mapping files later. Cursor CLI
 
 ## Plan usage
 
-The Claude Code footer gets Claude's plan usage from the session. For the other rows it reads `GET http://127.0.0.1:4319/usage` at startup and once a minute. The daemon answers from memory. An unavailable provider is absent, and with the garden stopped both rows disappear.
+The garden's **Plans** section, the Claude Code footer and **Quota** in `fern status` show how much of each plan you have used in five hours and a week. A dim `n/a` means the provider did not report a value. **Resets** shows the next reset across both windows, as time left under a day or a local weekday. Narrow tables drop resets, then bars, then shorten names. The viewer hides the section if it would crowd out the scene.
+
+The viewer and footer read `GET /usage` at startup and once a minute. The daemon answers from memory. The viewer also requests `/stream?after=0&usage=1` for immediate changes. These snapshots stay out of the log, exports and offline replays. If the response is incompatible, `update Fern` means the CLI, daemon and plugin need matching versions.
 
 ```json
 {
-  "codex": [{ "label": "wk", "percent": 13 }],
-  "antigravity": [{ "label": "5h", "percent": 1 }, { "label": "wk", "percent": 1 }]
+  "version": 1,
+  "rows": [
+    { "plan": "Claude Max 20x", "window": "5h", "used": 42, "resets_at": "2026-12-19T01:16:24Z" },
+    { "plan": "ChatGPT", "window": "week", "used": 17, "resets_at": null }
+  ]
 }
 ```
 
-Each figure is the percentage used over five hours (`5h`) or a week (`wk`). The daemon checks Codex and Antigravity logins at startup and every five minutes. For Codex it keeps one app server open, merges rolling updates and reads a fresh snapshot at each check because turns in other sessions can change usage. For Antigravity it runs `agy usage --json` at each check and shows the most used group in each window.
+The daemon checks logins at startup and every five minutes. The router uses the same windows.
 
-The router reads the same in-memory usage service. Antigravity keeps separate pools for Gemini and hosted Claude (`3p`). The footer shows the most used group. When launched by Fern on the default Claude account, the mod also posts its five-hour and weekly percentages to `/usage` at startup and on changes. The daemon discards them after five minutes without an update. A Claude session still draws its own figures.
+- Claude Code reads the session's own limits even when the garden is offline. On the default account launched by Fern, the mod posts its windows at startup and on changes. The daemon gets the plan name from `claude auth status --json` and expires the readings after five minutes.
+- ChatGPT usage comes from one Codex app server. Fern reads a snapshot at each login check and merges updates by window duration. Some plans report only a weekly limit.
+- Antigravity reports the fraction left through `agy usage --json`. Fern converts it to percent used and keeps Gemini (`Antigravity`) separate from hosted Claude and GPT models (`Antigravity Claude/GPT`, shortened to `AG 3p`).
 
 Usage failures go to standard error. When Fern starts the daemon in the background it saves standard error in `daemon.log` beside `fern.db`.
 

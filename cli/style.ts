@@ -13,7 +13,7 @@ function colored() {
   return !NO_COLOR && (process.stdout.isTTY || (FORCE_COLOR !== undefined && FORCE_COLOR !== '0'))
 }
 
-function tinted(tone: Tone) {
+export function tinted(tone: Tone) {
   return (text: string) => {
     if (!colored()) return text
     if (!display.isRead) readDisplay(process.env)

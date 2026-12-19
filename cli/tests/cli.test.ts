@@ -111,7 +111,10 @@ test('formatPref and formatStatus render aligned views including version mismatc
       runs: [{ run: 'r1', harness: 'claude-code', model: 'claude-opus-5-5', status: 'active' }],
       workers: [{ id: 'w1', run: 'r1', role: 'reviewer', harness: 'codex', model: 'gpt-6.3-astra', status: 'working', pid: 99 }],
     },
-    usage: { claude: [{ label: '5h', percent: 12 }], codex: [{ label: 'wk', percent: 94 }] },
+    usage: { version: 1, rows: [
+      { plan: 'Claude Max 20x', window: '5h', used: 12, resets_at: null },
+      { plan: 'ChatGPT', window: 'week', used: 94, resets_at: null },
+    ] },
     sync: {
       consent: { memory: true, traces: false },
       blocked: { memory: false, traces: false },
@@ -130,8 +133,8 @@ test('formatPref and formatStatus render aligned views including version mismatc
   expect(statusText).toContain('viewers  2')
   expect(statusText).toContain('r1  claude-code · Opus 5.5  active')
   expect(statusText).toContain('w1  codex · Astra 6.3  working')
-  expect(statusText).toContain('claude  5h 12%')
-  expect(statusText).toContain('codex   wk 94%')
+  expect(statusText).toContain('Claude Max 20x  ⠖⠒⠒  12%       n/a  n/a')
+  expect(statusText).toContain('ChatGPT              n/a  ⠶⠶⠖  94%  n/a')
   expect(statusText).toContain('Sync')
   expect(statusText).toContain('uploaded 2m ago')
   expect(statusText).toContain('waiting  3')

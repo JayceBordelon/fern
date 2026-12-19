@@ -41,7 +41,7 @@ export function route(task: Task, size: Size, available: Availability, model?: s
     const fit = entry.fit[task]
     const windows = available[entry.quota as keyof Availability]
     if (fit < floor || !windows) continue
-    const left = 100 - Math.max(0, ...windows.map(w => w.percent))
+    const left = 100 - Math.max(0, ...windows.map(w => w.used))
     if (left <= 0) continue
 
     const effort = LEVELS.findLast(e => OUTPUT[e] <= OUTPUT[target] && entry.efforts.includes(e))!

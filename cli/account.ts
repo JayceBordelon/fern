@@ -11,7 +11,6 @@ import { loginEnv } from './harness'
 import { CHOICES } from './pages'
 import { GARDEN_URL, configDir } from './paths'
 import { accent, bold, dim, off, ok, spin, warn } from './style'
-import { STATUS } from './usage'
 
 export { CHOICES }
 
@@ -281,6 +280,12 @@ export const INSTALL = {
   codex: 'npm install -g @openai/codex',
   agy: 'brew install --cask antigravity-cli',
 } as const
+export const STATUS = {
+  claude: ['auth', 'status', '--json'],
+  codex: ['login', 'status'],
+  agy: ['login', '--status'],
+}
+
 const LOGIN = { claude: ['auth', 'login'], codex: ['login'], agy: ['login'] } as const
 type Harness = keyof typeof INSTALL
 const NAME_WIDTH = Math.max(...Object.keys(INSTALL).map(name => name.length))

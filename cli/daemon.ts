@@ -155,7 +155,7 @@ export class Daemon {
   readonly syncer: Syncer
   readonly callbacks = new Callbacks()
   private listeners = new Set<Listener>()
-  private viewers = new Set<ReadableStreamDefaultController<string>>()
+  private viewers = new Map<ReadableStreamDefaultController<string>, boolean>()
   private drivers = new Map<string, ReadableStreamDefaultController<string>>()
   private milestones = new Map<string, Milestone>()
   private pending = new Set<Promise<void>>()
@@ -170,6 +170,10 @@ export class Daemon {
     private onExit: () => void = () => process.exit(0),
     syncOpts: SyncOpts = {},
   ) {
+    usage.onChange = () => {
+      const line = JSON.stringify({ usage: usage.current }) + '\n'
+      for (const [viewer, plans] of this.viewers) if (plans) viewer.enqueue(line)
+    }
     this.store = new Store(dbPath)
     this.syncer = new Syncer(this.store, syncOpts)
     this.ingest = new Ingest(windows)
@@ -280,7 +284,7 @@ export class Daemon {
     await Promise.all([this.workers.stopAll(), this.usage.stop()])
     await Promise.allSettled([...this.pending])
     await this.syncer.stop()
-    for (const viewer of this.viewers) { try { viewer.close() } catch {} }
+    for (const viewer of this.viewers.keys()) { try { viewer.close() } catch {} }
     this.viewers.clear()
     this.listeners.clear()
     for (const driver of this.drivers.values()) { try { driver.close() } catch {} }
@@ -329,7 +333,7 @@ export class Daemon {
       }
       return Response.json({})
     }
-    if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0))
+    if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0), url.searchParams.has('usage'))
     if (url.pathname === '/workers' && req.method === 'GET') {
       if (!run || req.headers.has('x-fern-agent')) return new Response('a driver run is required', { status: 400 })
       if (this.drivers.has(run)) return new Response('this run already has a listener', { status: 409 })
@@ -380,13 +384,13 @@ export class Daemon {
   }
 
   // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.
-  private stream(after: number) {
+  private stream(after: number, plans: boolean) {
     let stop = () => false
     let ctrl: ReadableStreamDefaultController<string> | undefined
     const body = new ReadableStream<string>({
       start: controller => {
         ctrl = controller
-        this.viewers.add(controller)
+        this.viewers.set(controller, plans)
         controller.enqueue('\n')
         stop = this.subscribe(msg => {
           try { controller.enqueue(`${JSON.stringify(msg)}\n`) } catch {}

@@ -1,10 +1,10 @@
 import { atom, read } from 'claude-code'
 import type { On, OpEventResult, SettingsSource } from 'claude-code'
 import type { Tone } from './tokens'
-import type { Quotas } from '../types'
 
 import { ensureDisplay } from './display'
-import { PROVIDERS, WINDOWS } from './quota'
+import { quotaRows } from './plans'
+import { footerQuotas } from './quota'
 import { updateLine } from './update'
 import { CAPS, idlePhrases, turnEnd, workingWord } from './words'
 import { BAR_FULL, BAR_HALF, BAR_TRACK, CLEARING, CROZIER, DIM, ELLIPSIS, EMBER, FROND, MOSS, OPEN, SECONDARY, SEPARATOR, SPROUT, STILL_COIL, TEXT, TIP, WILT_MARK, WORDS, cellsOf, contextBar, display, family, fit, oneLine, paint, spinnerGlyph, stopwatch, themed, toolWord } from './tokens'
@@ -17,7 +17,6 @@ const mainModel = atom({ plugin: 'fern', key: 'mainModel' } as const, null)
 const context = atom({ plugin: 'fern', key: 'context' } as const, null)
 const place = atom({ plugin: 'fern', key: 'place' } as const, null)
 const spin = atom({ plugin: 'fern', key: 'spin' } as const, 0)
-const quotas = atom({ plugin: 'fern', key: 'quotas' } as const, {})
 
 // The transcript's own rows, redrawn as a fiddlehead: a small mark and a lowercase name over each speaker, the
 // body indented under it, tool calls hanging off a stem as alternating leaflets, and the turn closing on an open
@@ -229,26 +228,6 @@ export function bandParts(facts: BandFacts, right: string, width: number) {
   return { left, fill: ' '.repeat(width - runsCells(left) - cellsOf(right)), right }
 }
 
-// Plan usage, a row per signed in subscription at the right of the footer: the name, then each window's label, a
-// small bar in the context bar's tones and its figure. A window a plan does not report leaves its column blank.
-export const QUOTA_BAR_CELLS = 4
-const FIGURE_CELLS = 4
-
-export function quotaRows(plans: Quotas): Run[][] {
-  const shown = PROVIDERS.filter(name => (plans[name] ?? []).length > 0)
-  const nameCells = Math.max(0, ...shown.map(cellsOf))
-  return shown.map(name => [
-    { text: name.padEnd(nameCells), tone: SECONDARY },
-    ...WINDOWS.flatMap(label => {
-      const window = plans[name]?.find(one => one.label === label)
-      const slot = `${PAIR}${label} `
-      if (window === undefined) return [{ text: ' '.repeat(cellsOf(slot) + QUOTA_BAR_CELLS + 1 + FIGURE_CELLS), tone: DIM }]
-      const { fill, track } = contextBar(window.percent, QUOTA_BAR_CELLS)
-      return [{ text: slot, tone: DIM }, { text: fill, tone: barTone(window.percent) }, { text: track, tone: MOSS }, { text: ` ${`${window.percent}%`.padStart(FIGURE_CELLS)}`, tone: DIM }]
-    }),
-  ])
-}
-
 // The engine draws the permission mode's label, then a dot, ahead of the band, and the hint line opens with that label.
 const MODE_LABEL = /^(.*\bon)\b/
 const HINT_MARGIN = 4
@@ -314,7 +293,7 @@ export function registerSurfaces(on: On) {
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
-        {quotaRows(await read($, quotas)).map(runs => (
+        {quotaRows(await footerQuotas($), rowWidth(e.viewport?.columns), await $.clock.now()).map(runs => (
           <Text wrap="truncate-end">
             {runs.map(run => (
               <Text color={paint(run.tone)}>{run.text}</Text>

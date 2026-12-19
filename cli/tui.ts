@@ -6,11 +6,14 @@ import { GARDEN_URL } from './paths'
 import { apply, empty, shown } from './reducer'
 import type { State } from './reducer'
 import type { Msg } from './types'
-import { ansi, badgeOf, board, note } from './view'
+import { ansi, badgeOf, board, note, planLines } from './view'
 import { matesOf } from '../fern/hooks/crew'
 import { EASE_MS, FRAME_MS, GARDEN, act, easedTo, grownTo, pruneTo, regrounded, seeded } from '../fern/hooks/garden'
 import type { Garden, Shot, Size } from '../fern/hooks/garden'
 import { crewFor, paneLines, sceneFor } from '../fern/hooks/pane'
+import type { Lines } from '../fern/hooks/pane'
+import { POLL_MS, readQuotas } from '../fern/hooks/plans'
+import type { Quotas } from '../fern/types'
 import { DIM, display, fit, paint } from '../fern/hooks/tokens'
 
 const TRUECOLOR_PROGRAMS = ['ghostty', 'iterm.app', 'wezterm', 'vscode', 'kitty', 'alacritty', 'warpterminal']
@@ -72,10 +75,10 @@ class Scene {
   }
 }
 
-function frame(state: State, scene: Scene, colors: Map<string, number>, attach: string | undefined, cells: number, rows: number, now: number, footer: string | null) {
+function frame(state: State, scene: Scene, colors: Map<string, number>, attach: string | undefined, cells: number, rows: number, now: number, footer: string | null, section: Lines) {
   const run = shown(state, attach)
   const { cards, plans } = run === undefined ? { cards: [], plans: {} } : board(run, colors, now)
-  const height = Math.max(1, rows - 1)
+  const height = Math.max(1, rows - 1 - section.length)
   const mates = matesOf(cards, plans, now, cells)
   const size = mates.length === 0 ? sceneFor(cells, height) : crewFor(cells, height, mates).main
   const percent = run?.fill_pm == null ? 0 : run.fill_pm / 10
@@ -83,12 +86,12 @@ function frame(state: State, scene: Scene, colors: Map<string, number>, attach: 
   const main = run?.members.get(MAIN)
   const lines = paneLines(cards, plans, cells, now, height, scene.garden, display.isStill, main === undefined ? undefined : badgeOf(main))
   const said = footer ?? note(run)
-  return ansi([...lines.slice(0, height), ...Array.from({ length: height - lines.length }, () => []), [{ text: fit(` ${said}`, cells), color: paint(DIM) }]], cells, rows)
+  return ansi([...lines.slice(0, height), ...Array.from({ length: height - lines.length }, () => []), ...section, [{ text: fit(` ${said}`, cells), color: paint(DIM) }]], cells, rows)
 }
 
 // Messages from a garden already running, until its daemon stops.
-async function follow(take: (msg: Msg) => void) {
-  const res = await fetch(`${GARDEN_URL}/stream?after=0`).catch(() => {
+async function follow(take: (msg: Msg) => void, update: (usage: Quotas) => void) {
+  const res = await fetch(`${GARDEN_URL}/stream?after=0&usage=1`).catch(() => {
     throw new Error('fern: could not open the garden stream.')
   })
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
@@ -99,7 +102,12 @@ async function follow(take: (msg: Msg) => void) {
     buffered += read.value
     const lines = buffered.split('\n')
     buffered = lines.pop() ?? ''
-    for (const line of lines) if (line !== '') take(JSON.parse(line))
+    for (const line of lines) {
+      if (!line) continue
+      const msg = JSON.parse(line) as Msg | { usage: unknown }
+      if ('usage' in msg) update(readQuotas(msg.usage))
+      else take(msg)
+    }
   }
 }
 
@@ -124,16 +132,30 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   const out = process.stdout
   const colors = new Map<string, number>()
   const scene = new Scene()
+  let usage: Quotas = { rows: [] }
+  let section: Lines = []
+  const update = (next: Quotas) => {
+    usage = next
+    section = planLines(usage, out.columns ?? 80, (out.rows ?? 24) - 1, Date.now())
+  }
+  const poll = async () => {
+    const before = usage
+    const data = await fetch(`${GARDEN_URL}/usage`, { signal: AbortSignal.timeout(2000), redirect: 'error' })
+      .then(r => r.ok ? r.json().catch(() => null) : null, () => undefined)
+    if (before === usage) update(data === undefined ? { rows: [] } : readQuotas(data))
+  }
   let drawn = ''
   const draw = () => {
-    const screen = frame(state, scene, colors, opts.attach, out.columns ?? 80, out.rows ?? 24, Date.now(), footer)
+    const screen = frame(state, scene, colors, opts.attach, out.columns ?? 80, out.rows ?? 24, Date.now(), footer, section)
     if (screen === drawn) return
     drawn = screen
     out.write(`\x1b[H${screen}`)
   }
   let timer: ReturnType<typeof setInterval> | undefined
+  let refresh: ReturnType<typeof setInterval> | undefined
   const quit = (error?: Error) => {
     clearInterval(timer)
+    clearInterval(refresh)
     if (process.stdin.isTTY) process.stdin.setRawMode(false)
     out.write('\x1b[0m\x1b[?25h\x1b[?1049l')
     if (error !== undefined) {
@@ -145,10 +167,13 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   if (opts.replay !== undefined) {
     void replay(opts.replay, take).then(() => (footer = `replayed ${opts.replay} · q to quit`), error => quit(error))
   } else {
-    void follow(take).then(() => quit(), error => quit(error))
+    void poll()
+    refresh = setInterval(poll, POLL_MS)
+    void follow(take, update).then(() => quit(), error => quit(error))
   }
   out.write('\x1b[?1049h\x1b[?25l\x1b[2J')
   out.on('resize', () => {
+    update(usage)
     drawn = ''
     out.write('\x1b[2J')
     draw()
