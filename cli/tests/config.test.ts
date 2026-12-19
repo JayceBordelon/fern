@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import seed from '../roles.default.json'
-import { checkRoles, clearPref, loadPref, loadRoles, prefPath, rolesPath, savePref } from '../config'
+import { PREF_VERSION, clearPref, loadPref, loadPrefSync, loadRoles, prefPath, savePref } from '../config'
 
 let home: string
 const was = process.env.FERN_HOME
@@ -19,36 +19,42 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true })
 })
 
-test('a first read seeds roles.json from the shipped defaults, which pass their own schema', () => {
-  expect(existsSync(rolesPath())).toBe(false)
+test('roles ship inside Fern without creating a user roles.json file', () => {
   const roles = loadRoles()
-  expect(existsSync(rolesPath())).toBe(true)
+  expect(existsSync(join(home, 'roles.json'))).toBe(false)
   expect(roles.map(r => r.name)).toEqual(seed.roles.map(r => r.name))
   for (const name of ['researcher', 'explorer', 'implementer', 'reviewer']) expect(roles.some(r => r.name === name)).toBe(true)
   for (const role of roles) expect(role).not.toHaveProperty('candidates')
+  roles[0]!.name = 'mutated'
+  expect(loadRoles()[0]!.name).toBe(seed.roles[0]!.name)
 })
 
-test('a person\'s own roles are kept as they wrote them, renamed and added ones too', () => {
-  writeFileSync(rolesPath(), JSON.stringify({ roles: [{ name: 'data analyst', purpose: 'Reads the numbers.', preamble: 'You analyse data.', candidates: [{ provider: 'openai', model: 'gpt-6-luna', effort: 'low', when: 'Quick looks.' }] }] }))
-  expect(loadRoles().map(r => r.name)).toEqual(['data analyst'])
-})
-
-test('the roles schema names what is wrong', () => {
-  expect(() => checkRoles({})).toThrow('expected {"roles": [...]}')
-  expect(() => checkRoles({ roles: [{ name: 'x', purpose: 'p' }] })).toThrow('preamble must be a string')
-  const role = { name: 'x', purpose: 'p', preamble: 'q' }
-  expect(() => checkRoles({ roles: [role, role] })).toThrow('two roles are named x')
-})
-
-test('preferences save async, load back, validate and clear cleanly', async () => {
+test('v2 preferences save async, load back, validate and clear cleanly', async () => {
   expect(await loadPref()).toBeNull()
-  await savePref({ harness: 'claude', model: 'claude-opus-5-5' })
+  expect(loadPrefSync()).toBeNull()
+  const full = { version: PREF_VERSION, harness: 'claude' as const, model: 'claude-opus-5-5', share_failures: true }
+  await savePref(full)
   expect(existsSync(prefPath())).toBe(true)
-  expect(await loadPref()).toEqual({ harness: 'claude', model: 'claude-opus-5-5' })
-  writeFileSync(prefPath(), JSON.stringify({ harness: 'other', model: 'x' }))
+  expect(await loadPref()).toEqual(full)
+  expect(loadPrefSync()).toEqual(full)
+
+  const minimal = { version: PREF_VERSION, harness: null, model: null, share_failures: false }
+  await savePref(minimal)
+  expect(await loadPref()).toEqual(minimal)
+
+  writeFileSync(prefPath(), JSON.stringify({ version: 1, harness: 'claude', model: 'x', share_failures: false }))
+  await expect(loadPref()).rejects.toThrow('version must be 2')
+  writeFileSync(prefPath(), JSON.stringify({ version: 2, harness: 'other', model: 'x', share_failures: false }))
   await expect(loadPref()).rejects.toThrow('harness must be one of')
-  writeFileSync(prefPath(), JSON.stringify({ harness: 'codex', model: '' }))
+  writeFileSync(prefPath(), JSON.stringify({ version: 2, harness: 'codex', model: '', share_failures: false }))
   await expect(loadPref()).rejects.toThrow('model is missing')
+  writeFileSync(prefPath(), JSON.stringify({ version: 2, harness: 'codex', model: null, share_failures: false }))
+  await expect(loadPref()).rejects.toThrow('harness and model must both be set or both be null')
+  writeFileSync(prefPath(), JSON.stringify({ version: 2, harness: null, model: null, share_failures: 'yes' }))
+  await expect(loadPref()).rejects.toThrow('share_failures must be a boolean')
+  writeFileSync(prefPath(), JSON.stringify({ version: 2, harness: null, model: null, share_failures: false, extra: 1 }))
+  await expect(loadPref()).rejects.toThrow('unknown field extra')
+
   await clearPref()
   expect(await loadPref()).toBeNull()
 })

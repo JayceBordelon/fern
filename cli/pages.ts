@@ -4,20 +4,14 @@ import { FRAME_MS, GARDEN, act, drawGarden, regrounded, sceneSize, seeded } from
 import type { Arms, Behavior, Garden, Legs, Shot, Size } from './draw/garden'
 import { BACKGROUND, CROZIER, DIM, DONE_MARK, EMBER, FROND, LINE, SECONDARY, SPROUT, TEXT, TOKENS, WILT_MARK } from './draw/tokens'
 
-export type Choices = { memory: boolean; traces: boolean }
+export type Choices = { share_failures: boolean }
 
 export const CHOICES = [
   {
-    purpose: 'memory',
-    name: 'Personalization',
-    about: 'Fern remembers how you like to work.',
-    details: 'Saves your preferences, like how you want code written and which tools you reach for, to your account. Every session on every machine starts out knowing them.',
-  },
-  {
-    purpose: 'traces',
-    name: 'Routing optimization',
-    about: 'Fern learns which models do your work best for less.',
-    details: 'Saves the task type, harness, model, effort, cost and result. For failed tasks, Fern also saves the reason and step sequence, including tool names, outcomes, error codes, token counts and timing. It never saves task content, prompts, replies, code, files, paths, tool arguments or output. Fern analyzes results from all users together, without identities, to find which models fail at which tasks.',
+    purpose: 'share_failures',
+    name: 'Share failures',
+    about: 'Fern saves worker failures so it routes around weak models.',
+    details: 'When a worker fails, gets a follow-up correction, is retried or is reported, Fern saves the task prompt, the correction, recent tool steps, model, effort and blame, plus either your repository URL and commit hashes or a compressed copy of the output (up to 64 KB). Failures stay in your account for 180 days and are off by default.',
   },
 ] as const
 
@@ -285,19 +279,18 @@ el.lastChild.textContent=name+(on?' on':' off')
 form.addEventListener('submit',async function(e){
 e.preventDefault()
 var btn=document.getElementById('submit'),err=document.getElementById('err')
-var memory=form.elements.memory.checked,traces=form.elements.traces.checked
+var share=form.elements.share_failures.checked
 btn.disabled=true
 btn.textContent='Saving…'
 err.hidden=true
 try{
-var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,memory:memory,traces:traces})})
+var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,share_failures:share})})
 var body=await res.json().catch(function(){return {}})
 if(!res.ok)throw new Error(body.error||'Could not finish sign-in. Run fern login in your terminal to try again.')
 document.getElementById('step-consent').hidden=true
 var done=document.getElementById('step-done')
 done.hidden=false
-setSum('sum-memory','${CHOICES[0].name}',memory)
-setSum('sum-traces','${CHOICES[1].name}',traces)
+setSum('sum-share_failures','${CHOICES[0].name}',share)
 var top=document.getElementById('top-status')
 top.textContent='signed in'
 top.className='badge ok'
@@ -320,9 +313,9 @@ function doneSection(choices: Choices, hidden: boolean) {
 <div class="result">
 <div class="result-head"><span class="mark-ok" aria-hidden="true">${DONE_MARK}</span><h1>You're signed in.</h1></div>
 <p class="lead">Return to your terminal. You can close this tab.</p>
-<div class="summary">${summaryItem('sum-memory', CHOICES[0].name, choices.memory)}${summaryItem('sum-traces', CHOICES[1].name, choices.traces)}</div>
+<div class="summary">${summaryItem('sum-share_failures', CHOICES[0].name, choices.share_failures)}</div>
 </div>
-<p class="hint">Change either later with <code>fern logout</code>, then <code>fern login</code>.</p>
+<p class="hint">Change this later with <code>fern logout</code>, then <code>fern login</code>.</p>
 </section>`
 }
 
@@ -369,19 +362,19 @@ export function consentPage(state: string, opts: { seed?: number } = {}) {
   ).join('\n')
   const body = `<section id="step-consent" class="panel">
 <div class="intro">
-<h1>Let Fern learn how you work</h1>
-<p class="lead">With these on, Fern grows with you. It learns what you like and which models get your work right, so it makes fewer mistakes and spends less over time. Both are free and off by default. Leave both off and Fern works just the same.</p>
+<h1>Let Fern learn from failures</h1>
+<p class="lead">With this on, Fern saves worker failures to your account so it skips models that stumbled on the same kind of task. Failures include the task prompt, the correction and either repo commits or a compressed copy of the output. It is free and off by default. Leave it off and Fern works just the same.</p>
 </div>
 <form id="consent-form" data-state="${escapeHtml(state)}" class="panel">
-<fieldset class="choices"><legend class="sr-only">Optional data choices</legend>${cards}</fieldset>
+<fieldset class="choices"><legend class="sr-only">Optional data choice</legend>${cards}</fieldset>
 <div class="actions">
 <button type="submit" class="btn" id="submit">Continue</button>
-<p class="note">Change either later with <code>fern logout</code>, then <code>fern login</code>.</p>
+<p class="note">Change this later with <code>fern logout</code>, then <code>fern login</code>.</p>
 </div>
 <p id="err" class="msg-err" role="alert" hidden></p>
 </form>
 </section>
-${doneSection({ memory: false, traces: false }, true)}`
+${doneSection({ share_failures: false }, true)}`
   return documentShell({
     title: 'Sign in to Fern',
     topLabel: 'sign in',
@@ -394,7 +387,7 @@ ${doneSection({ memory: false, traces: false }, true)}`
 let doneScene: SceneData | undefined
 let errorScene: SceneData | undefined
 
-export function donePage(choices: Choices = { memory: false, traces: false }) {
+export function donePage(choices: Choices = { share_failures: false }) {
   return documentShell({
     title: 'Signed in to Fern',
     topLabel: 'signed in',

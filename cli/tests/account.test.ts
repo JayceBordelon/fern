@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AuthSession, Supabase } from '../account'
-import { INSTALL, NOTICE_VERSION, authorizeUrl, challengeFor, consentSummary, exchange, harnessRow, loadSession, parseAccount, pkcePair, planLabel, recordConsent, refresh, renewSession, saveSession, sessionPath, signedIn } from '../account'
+import { INSTALL, NOTICE_VERSION, authorizeUrl, challengeFor, consentSummary, exchange, getRemotePref, harnessRow, loadSession, parseAccount, pkcePair, planLabel, putRemotePref, refresh, renewSession, saveSession, sessionPath, signedIn } from '../account'
 import { Callbacks } from '../callback'
+import { PREF_VERSION, loadPref, savePref } from '../config'
 import { consentPage, donePage, errorPage, htmlResponse } from '../pages'
 import { HOST } from '../paths'
 
@@ -34,6 +35,7 @@ type Seen = { method: string; path: string; query: string; headers: Headers; bod
 function stub(answer: (seen: Seen) => Response | undefined = () => undefined) {
   const seen: Seen[] = []
   const callbacks = new Callbacks()
+  let storedPref: { document: unknown; updated_at: string } | null = null
   const server = Bun.serve({
     hostname: HOST,
     port: 0,
@@ -50,7 +52,13 @@ function stub(answer: (seen: Seen) => Response | undefined = () => undefined) {
       if (custom) return custom
       if (url.pathname === '/auth/v1/settings') return Response.json({ external: { google: true } })
       if (url.pathname === '/auth/v1/token') return Response.json({ access_token: 'at2', refresh_token: 'rt2', expires_at: 2_000_000_000, user: { id: 'u1', email: 'gardener@example.com' } })
-      if (url.pathname.startsWith('/functions/v1/api/v1/consents/')) return Response.json({ consent: {} })
+      if (url.pathname === '/functions/v1/api/v1/preferences') {
+        if (req.method === 'GET') return storedPref ? Response.json(storedPref) : Response.json({ error: 'not_found' }, { status: 404 })
+        if (req.method === 'PUT') {
+          storedPref = { document: one.body, updated_at: new Date().toISOString() }
+          return Response.json(storedPref)
+        }
+      }
       return new Response('not found', { status: 404 })
     },
   })
@@ -67,7 +75,7 @@ const consentReq = (body: unknown, contentType = 'application/json') =>
     body: typeof body === 'string' ? body : JSON.stringify(body),
   })
 
-function completeBrowser(url: string, choices: { memory: boolean; traces: boolean }) {
+function completeBrowser(url: string, choices: { share_failures: boolean }) {
   const back = new URL(new URL(url).searchParams.get('redirect_to')!)
   const state = back.searchParams.get('state')!
   back.searchParams.set('code', 'code1')
@@ -115,7 +123,7 @@ test('a callback withholds the code until consent is posted, and refuses bad sta
   expect(await wrong.text()).toContain('does not match')
 
   // Consent before the callback has delivered a code is rejected.
-  expect((await callbacks.consent(consentReq({ state, memory: false, traces: false }))).status).toBe(400)
+  expect((await callbacks.consent(consentReq({ state, share_failures: false }))).status).toBe(400)
 
   const page = callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&code=secretcode`))
   expect(page.status).toBe(200)
@@ -128,13 +136,13 @@ test('a callback withholds the code until consent is posted, and refuses bad sta
   const settled = waiting.text()
   expect(await Promise.race([settled.then(() => 'done'), Bun.sleep(25).then(() => 'pending')])).toBe('pending')
 
-  const submitted = await callbacks.consent(consentReq({ state, memory: true, traces: false }))
+  const submitted = await callbacks.consent(consentReq({ state, share_failures: true }))
   expect(submitted.status).toBe(200)
   expect(submitted.headers.get('cache-control')).toBe('no-store')
-  expect(JSON.parse((await settled).trim())).toEqual({ code: 'secretcode', consent: { memory: true, traces: false } })
+  expect(JSON.parse((await settled).trim())).toEqual({ code: 'secretcode', consent: { share_failures: true } })
 
   // A completed state cannot be reused.
-  expect((await callbacks.consent(consentReq({ state, memory: false, traces: false }))).status).toBe(400)
+  expect((await callbacks.consent(consentReq({ state, share_failures: false }))).status).toBe(400)
   expect(callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&code=again`)).status).toBe(400)
 })
 
@@ -145,24 +153,25 @@ test('consent POST rejects bad content types, malformed JSON, extra fields and n
   expect(callbacks.arrive(new URL(`http://x/auth/callback?state=${state}&code=good`)).status).toBe(200)
 
   const bad: Request[] = [
-    consentReq({ state, memory: false, traces: false }, 'text/plain'),
-    consentReq({ state, memory: false, traces: false }, 'application/x-www-form-urlencoded'),
+    consentReq({ state, share_failures: false }, 'text/plain'),
+    consentReq({ state, share_failures: false }, 'application/x-www-form-urlencoded'),
     consentReq('{not json'),
     consentReq('[]'),
     consentReq('null'),
-    consentReq({ state, memory: 'true', traces: false }),
-    consentReq({ state, memory: 1, traces: 0 }),
-    consentReq({ state, memory: false }),
-    consentReq({ state, memory: false, traces: false, extra: true }),
-    consentReq({ state: 'short', memory: false, traces: false }),
-    consentReq({ state: 'd'.repeat(43), memory: false, traces: false }),
+    consentReq({ state, share_failures: 'true' }),
+    consentReq({ state, share_failures: 1 }),
+    consentReq({ state }),
+    consentReq({ state, share_failures: false, extra: true }),
+    consentReq({ state, memory: false, traces: false }),
+    consentReq({ state: 'short', share_failures: false }),
+    consentReq({ state: 'd'.repeat(43), share_failures: false }),
     consentReq(' '.repeat(1200)),
   ]
   for (const req of bad) expect((await callbacks.consent(req)).status).toBe(400)
 
   // Rejections leave the waiting sign-in intact for a valid submission.
-  expect((await callbacks.consent(consentReq({ state, memory: false, traces: true }))).status).toBe(200)
-  expect(JSON.parse((await waiting.text()).trim())).toEqual({ code: 'good', consent: { memory: false, traces: true } })
+  expect((await callbacks.consent(consentReq({ state, share_failures: true }))).status).toBe(200)
+  expect(JSON.parse((await waiting.text()).trim())).toEqual({ code: 'good', consent: { share_failures: true } })
 })
 
 test('a Google error callback stops the waiting CLI and serves the error page', async () => {
@@ -175,9 +184,9 @@ test('a Google error callback stops the waiting CLI and serves the error page', 
   expect(JSON.parse((await waiting.text()).trim())).toEqual({ error: 'access_denied' })
 })
 
-test('sign-in pages embed live garden frames, keep the privacy promise and make no external requests', () => {
+test('sign-in pages embed live garden frames, describe the new notice and make no external requests', () => {
   const consent = consentPage('f'.repeat(43), { seed: 7 })
-  const done = donePage({ memory: true, traces: false })
+  const done = donePage({ share_failures: true })
   const err = errorPage('Bad <script>', 'Try & retry')
 
   for (const html of [consent, done, err]) {
@@ -195,13 +204,11 @@ test('sign-in pages embed live garden frames, keep the privacy promise and make 
 
   const scene = JSON.parse(/<script id="scene" type="application\/json">([\s\S]*?)<\/script>/.exec(consent)![1]!) as { d?: unknown[] }
   expect(scene.d?.length).toBeGreaterThan(5)
-  expect(NOTICE_VERSION).toBe(3)
-  expect(consent).toContain('step sequence, including tool names, outcomes, error codes, token counts and timing')
-  expect(consent).toContain('never saves task content, prompts, replies, code, files, paths, tool arguments or output')
-  expect(consent).toContain('results from all users together, without identities, to find which models fail at which tasks')
-  expect(consent).toContain('name="memory"')
-  expect(consent).toContain('name="traces"')
-  expect(consent).not.toMatch(/name="(memory|traces)"[^>]*\bchecked\b/)
+  expect(NOTICE_VERSION).toBe(4)
+  expect(consent).toContain('task prompt, the correction')
+  expect(consent).toContain('compressed copy of the output')
+  expect(consent).toContain('name="share_failures"')
+  expect(consent).not.toMatch(/name="share_failures"[^>]*\bchecked\b/)
   expect(done).toContain("You're signed in.")
   expect(done).toContain('Return to your terminal.')
   expect(err).toContain('Bad &#60;script&#62;')
@@ -224,11 +231,10 @@ test('the code is exchanged with its verifier', async () => {
   }
 })
 
-test('a refresh keeps the consent, and a refused one means signing in again', async () => {
+test('a refresh keeps the notice version, and a refused one means signing in again', async () => {
   const { server, sb, seen } = stub(one => one.body && (one.body as { refresh_token?: string }).refresh_token === 'dead' ? Response.json({ error_code: 'refresh_token_not_found' }, { status: 400 }) : undefined)
-  const consent = { notice_version: NOTICE_VERSION, memory: true, traces: false }
   try {
-    expect(await refresh({ ...SESSION, consent }, sb)).toMatchObject({ access_token: 'at2', refresh_token: 'rt2', consent })
+    expect(await refresh({ ...SESSION, notice_version: NOTICE_VERSION }, sb)).toMatchObject({ access_token: 'at2', refresh_token: 'rt2', notice_version: NOTICE_VERSION })
     expect(seen[0]).toMatchObject({ query: '?grant_type=refresh_token', body: { refresh_token: 'rt1' } })
     expect(await refresh({ ...SESSION, refresh_token: 'dead' }, sb)).toBeNull()
   } finally {
@@ -248,31 +254,37 @@ test('the session file is readable by its owner alone', () => {
   expect(loadSession()).toEqual(SESSION)
 })
 
-test('yes grants a purpose under the notice and no revokes it, even if it was never on', async () => {
-  const { server, sb, seen } = stub(one => one.method === 'DELETE' ? Response.json({ error: 'not_found' }, { status: 404 }) : undefined)
+test('remote preferences round-trip through PUT and GET /v1/preferences', async () => {
+  const { server, sb, seen } = stub()
   try {
-    await recordConsent(SESSION, 'memory', true, sb)
-    await recordConsent(SESSION, 'traces', false, sb)
-    expect(seen.map(one => `${one.method} ${one.path}`)).toEqual(['PUT /functions/v1/api/v1/consents/memory', 'DELETE /functions/v1/api/v1/consents/traces'])
-    expect(seen[0]!.body).toEqual({ notice_version: NOTICE_VERSION })
-    expect(seen[0]!.headers.get('authorization')).toBe('Bearer at1')
+    expect(await getRemotePref(SESSION, sb)).toBeNull()
+    const doc = { version: PREF_VERSION, harness: 'claude' as const, model: 'claude-opus-5-5', share_failures: true }
+    const saved = await putRemotePref(SESSION, doc, sb)
+    expect(saved.document).toEqual(doc)
+    expect((await getRemotePref(SESSION, sb))?.document).toEqual(doc)
+    expect(seen.map(one => `${one.method} ${one.path}`)).toEqual([
+      'GET /functions/v1/api/v1/preferences',
+      'PUT /functions/v1/api/v1/preferences',
+      'GET /functions/v1/api/v1/preferences',
+    ])
+    expect(seen[1]!.headers.get('authorization')).toBe('Bearer at1')
   } finally {
     server.stop(true)
   }
 })
 
-test('a refused consent fails loudly', async () => {
+test('a refused preferences write fails loudly', async () => {
   const { server, sb } = stub(() => Response.json({ error: 'unauthorized' }, { status: 401 }))
   try {
-    await expect(recordConsent(SESSION, 'memory', true, sb)).rejects.toThrow('could not record your memory choice (401)')
+    await expect(putRemotePref(SESSION, { version: PREF_VERSION, harness: null, model: null, share_failures: true }, sb)).rejects.toThrow('could not save your preferences (401)')
   } finally {
     server.stop(true)
   }
 })
 
-test('a valid saved session with consent passes the gate without a request', async () => {
+test('a valid saved session with current notice passes the gate without a request', async () => {
   const { server, sb, seen, garden } = stub()
-  saveSession({ ...SESSION, expires_at: 2_000_000_000, consent: { notice_version: NOTICE_VERSION, memory: false, traces: false } })
+  saveSession({ ...SESSION, expires_at: 2_000_000_000, notice_version: NOTICE_VERSION })
   try {
     const opened: string[] = []
     const { fresh, session } = await signedIn({ sb, garden, open: url => opened.push(url) })
@@ -285,23 +297,30 @@ test('a valid saved session with consent passes the gate without a request', asy
   }
 })
 
-test('the first launch signs in through the browser, submits consent and records both choices', async () => {
-  const { server, sb, seen, garden } = stub()
+test('the first launch signs in through the browser, preserves remote default and saves share_failures', async () => {
+  const remotePref = { version: PREF_VERSION, harness: 'codex', model: 'gpt-6.3-astra', share_failures: false }
+  const { server, sb, seen, garden } = stub(one =>
+    one.method === 'GET' && one.path === '/functions/v1/api/v1/preferences'
+      ? Response.json({ document: remotePref, updated_at: '2026-12-19T12:00:00Z' })
+      : undefined,
+  )
   try {
     const { fresh, session } = await signedIn({
       sb,
       garden,
-      open: url => completeBrowser(url, { memory: true, traces: false }),
+      open: url => completeBrowser(url, { share_failures: true }),
     })
     expect(fresh).toBe(true)
-    expect(session).toMatchObject({ access_token: 'at2', consent: { notice_version: NOTICE_VERSION, memory: true, traces: false } })
+    expect(session).toMatchObject({ access_token: 'at2', notice_version: NOTICE_VERSION })
     expect(loadSession()).toEqual(session)
+    expect(await loadPref()).toEqual({ version: PREF_VERSION, harness: 'codex', model: 'gpt-6.3-astra', share_failures: true })
     expect(seen.map(one => `${one.method} ${one.path}`)).toEqual([
       'GET /auth/v1/settings',
       'POST /auth/v1/token',
-      'PUT /functions/v1/api/v1/consents/memory',
-      'DELETE /functions/v1/api/v1/consents/traces',
+      'GET /functions/v1/api/v1/preferences',
+      'PUT /functions/v1/api/v1/preferences',
     ])
+    expect(seen[3]!.body).toEqual({ version: PREF_VERSION, harness: 'codex', model: 'gpt-6.3-astra', share_failures: true })
   } finally {
     server.stop(true)
   }
@@ -323,7 +342,8 @@ test('an older daemon cannot present a previous notice as the current one', asyn
 
 test('a saved session with a stale notice version signs in again through the browser', async () => {
   const { server, sb, seen, garden } = stub()
-  saveSession({ ...SESSION, expires_at: 2_000_000_000, consent: { notice_version: NOTICE_VERSION - 1, memory: true, traces: true } })
+  await savePref({ version: PREF_VERSION, harness: 'claude', model: 'claude-opus-5-5', share_failures: true })
+  saveSession({ ...SESSION, expires_at: 2_000_000_000, notice_version: NOTICE_VERSION - 1 })
   try {
     const opened: string[] = []
     const { fresh, session } = await signedIn({
@@ -331,17 +351,18 @@ test('a saved session with a stale notice version signs in again through the bro
       garden,
       open: url => {
         opened.push(url)
-        completeBrowser(url, { memory: false, traces: false })
+        completeBrowser(url, { share_failures: false })
       },
     })
     expect(opened.length).toBe(1)
     expect(fresh).toBe(true)
-    expect(session.consent).toEqual({ notice_version: NOTICE_VERSION, memory: false, traces: false })
+    expect(session.notice_version).toBe(NOTICE_VERSION)
+    expect(await loadPref()).toEqual({ version: PREF_VERSION, harness: 'claude', model: 'claude-opus-5-5', share_failures: false })
     expect(seen.map(one => `${one.method} ${one.path}`)).toEqual([
       'GET /auth/v1/settings',
       'POST /auth/v1/token',
-      'DELETE /functions/v1/api/v1/consents/memory',
-      'DELETE /functions/v1/api/v1/consents/traces',
+      'GET /functions/v1/api/v1/preferences',
+      'PUT /functions/v1/api/v1/preferences',
     ])
     const logged = quiet.mock.calls.map(args => args.join(' ')).join('\n')
     expect(logged).toContain('Sign in again in your browser')
@@ -377,7 +398,8 @@ test('the harness rows line up and say what to do', () => {
 })
 
 test('the consent summary says what is on', () => {
-  expect(consentSummary({ memory: true, traces: false })).toContain('✓ Personalization on   ○ Routing optimization off')
+  expect(consentSummary({ share_failures: true })).toContain('✓ Share failures on')
+  expect(consentSummary({ share_failures: false })).toContain('○ Share failures off')
 })
 
 test('concurrent renewals refresh once and keep the file private', async () => {

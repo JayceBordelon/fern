@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NOTICE_VERSION, saveSession } from '../account'
-import { savePref } from '../config'
+import { PREF_VERSION, savePref } from '../config'
 import pkg from '../../package.json'
 import { help, parse } from '../fern'
 import { formatPref, formatStatus } from '../status'
@@ -93,13 +93,13 @@ test('removed commands fail and non-TTY launch without a default explains what t
     expires_at: 2_000_000_000,
     user_id: 'u1',
     email: 'gardener@example.com',
-    consent: { notice_version: NOTICE_VERSION, memory: true, traces: false },
+    notice_version: NOTICE_VERSION,
   })
   const launch = run([])
   expect(launch.exitCode).toBe(1)
   expect(launch.stderr.toString()).toContain('Run fern in a terminal or fern pref')
 
-  await savePref({ harness: 'claude', model: 'claude-opus-5-5' })
+  await savePref({ version: PREF_VERSION, harness: 'claude', model: 'claude-opus-5-5', share_failures: true })
   const prefOut = run(['pref'])
   expect(prefOut.exitCode).toBe(0)
   expect(prefOut.stdout.toString()).toContain('Claude Code')
@@ -115,19 +115,19 @@ test('formatPref and formatStatus render aligned views including version mismatc
     expires_at: 2_000_000_000,
     user_id: 'u1',
     email: 'gardener@example.com',
-    consent: { notice_version: NOTICE_VERSION, memory: true, traces: false },
+    notice_version: NOTICE_VERSION,
   }
-  const prefText = formatPref({ harness: 'codex', model: 'gpt-6.3-astra' }, session)
+  const prefText = formatPref({ version: PREF_VERSION, harness: 'codex', model: 'gpt-6.3-astra', share_failures: true }, session)
   expect(prefText).toContain('Codex')
   expect(prefText).toContain('Astra 6.3  gpt-6.3-astra')
   expect(prefText).toContain('gardener@example.com')
-  expect(prefText).toContain('✓ Personalization on   ○ Routing optimization off')
+  expect(prefText).toContain('✓ Share failures on')
 
   const now = 1_800_000_000_000
   const statusText = formatStatus({
     version: '1.3.0',
     session,
-    pref: { harness: 'claude', model: 'claude-opus-5-5' },
+    pref: { version: PREF_VERSION, harness: 'claude', model: 'claude-opus-5-5', share_failures: false },
     health: { fern: '1.2.0', viewers: 2 },
     daemon: {
       runs: [{ run: 'r1', harness: 'claude-code', model: 'claude-opus-5-5', status: 'active' }],
@@ -138,8 +138,8 @@ test('formatPref and formatStatus render aligned views including version mismatc
       { plan: 'ChatGPT', window: 'week', used: 94, resets_at: null },
     ] },
     sync: {
-      consent: { memory: true, traces: false },
-      blocked: { memory: false, traces: false },
+      share_failures: true,
+      blocked: false,
       last_upload_ms: now - 120_000,
       waiting: 3,
       db_bytes: 51_200,

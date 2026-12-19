@@ -112,6 +112,9 @@ test('an override wins despite price, recent failure and low headroom', () => {
   const pick = route('quick', 'small', { ...all, claude: claudeAtOnePercent }, [failure], failure.model, now)
   expect(pick.model).toBe(failure.model)
   expect(pick.reason).toContain('User override')
+  const neon = route('long_horizon', 'large', { gemini: [used(99)] }, [], 'gemini-4-neon', now)
+  expect(neon).toMatchObject({ harness: 'agy', model: 'gemini-4-neon', effort: 'xhigh' })
+  expect(neon.reason).toContain('User override')
 })
 
 test('an override still requires availability and light-only eligibility', () => {

@@ -2,7 +2,7 @@
 // follows, and its crew, a friend for each subagent or worker with its badge and milestones. Pure, so a replay of
 // the log draws the same garden as the live run did.
 import { MAIN } from './ingest'
-import type { Agent, Milestone, Msg, Run } from './types'
+import type { Agent, Milestone, Run, StreamMsg } from './types'
 
 // Codex reports no compaction, so a fill that drops by more than this share is taken for one.
 const DROP_SHARE = 0.4
@@ -28,13 +28,13 @@ export function empty(): State {
 function runOf(state: State, run_id: string, now: number): RunState {
   let r = state.runs.get(run_id)
   if (r === undefined) {
-    r = { run: { run_id, harness: 'unknown', label: null, started_ms: now }, members: new Map(), fill_pm: null, prunes: 0, pruned_to: 0, last_ms: now }
+    r = { run: { run_id, harness: 'unknown', started_ms: now }, members: new Map(), fill_pm: null, prunes: 0, pruned_to: 0, last_ms: now }
     state.runs.set(run_id, r)
   }
   return r
 }
 
-export function apply(state: State, msg: Msg): State {
+export function apply(state: State, msg: StreamMsg): State {
   if ('run' in msg) {
     const r = runOf(state, msg.run.run_id, msg.run.started_ms)
     r.run = msg.run
@@ -55,10 +55,7 @@ export function apply(state: State, msg: Msg): State {
   if ('milestone' in msg) {
     const m = msg.milestone
     const member = state.runs.get(m.run_id)?.members.get(m.agent_id)
-    if (member !== undefined) {
-      member.milestone = m
-      if (m.title !== undefined && m.title !== '') member.title = m.title
-    }
+    if (member !== undefined) member.milestone = m
     return state
   }
   const e = msg.event

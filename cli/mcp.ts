@@ -1,10 +1,9 @@
 // Fern sets X-Fern-Run for every harness, and X-Fern-Agent only for workers.
 import { loadRoles } from './config'
+import { BLAMES, FAILURE_KINDS } from './failures'
+import type { Blame, FailureKind } from './failures'
 import { cleanTitle } from './ingest'
-import { FAILURES, IDENT } from './outbox'
-import type { Verdict } from './outbox'
 import { SIZES, TASKS } from './router'
-import type { Syncer } from './sync'
 import type { StartArgs, Workers } from './workers'
 
 const TOOLS = [
@@ -53,54 +52,46 @@ const TOOLS = [
 ]
 
 const WORKER = /^w[1-9]\d*$/
-const MAX_DAYS = 2_147_483_647
 const DRIVER_TOOLS = [
   {
-    name: 'task_verdict',
-    description: 'With Routing optimization on, record how a finished task went. Omit worker for your own run. A new verdict for the same worker or run replaces the previous one. Grade only after checking the result. An idle process alone proves nothing. Give a failure reason only for a fail.',
+    name: 'report_failure',
+    description: 'Report a worker failure so Fern routes around weak models and tracks bad briefs. Call this when a finished worker produced a wrong, incomplete, broken, slow or costly result. Blame yourself honestly by setting blame to "orchestrator" when your brief was under-specified, missing context or misleading.',
     inputSchema: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         worker: { type: 'string', pattern: WORKER.source, description: 'The id from worker_start' },
-        category: { type: 'string', pattern: IDENT.source, description: 'A short task category such as review or implement. Never include task content.' },
-        verdict: { type: 'string', enum: ['pass', 'fail'] },
-        checked_by: { type: 'string', enum: ['test', 'review', 'user'], description: 'Optional local evidence for a checked outcome. Never send free text.' },
-        failure: { type: 'string', enum: FAILURES },
+        kind: { type: 'string', enum: FAILURE_KINDS, description: 'What went wrong' },
+        explanation: { type: 'string', minLength: 1, description: 'What went wrong or what the brief missed' },
+        blame: { type: 'string', enum: BLAMES, description: 'worker if the model fell short, orchestrator if the brief was bad or under-specified' },
       },
-      required: ['category', 'verdict'],
-    },
-  },
-  {
-    name: 'routing_profile',
-    description: 'Read your synced task counts, pass rates and average costs by category, harness and model over the last N days.',
-    inputSchema: {
-      type: 'object', additionalProperties: false,
-      properties: { days: { type: 'integer', minimum: 1, maximum: MAX_DAYS, default: 90 } },
+      required: ['worker', 'kind', 'explanation', 'blame'],
     },
   },
 ]
 
-function taskVerdict(args: Record<string, unknown>): Verdict {
-  if (args.checked_by !== undefined && !['test', 'review', 'user'].some(value => value === args.checked_by)) throw new Error('Choose test, review or user.')
-  if (Object.keys(args).some(key => !['checked_by', 'worker', 'category', 'verdict', 'failure'].includes(key))) throw new Error('Unexpected verdict field.')
-  const { worker, category, verdict, failure } = args
-  if (worker !== undefined && (typeof worker !== 'string' || !WORKER.test(worker))) throw new Error('Use a worker id from worker_start.')
-  if (typeof category !== 'string' || !IDENT.test(category)) throw new Error('Use a short category without spaces or slashes.')
-  if (verdict !== 'pass' && verdict !== 'fail') throw new Error('Choose pass or fail.')
-  if (verdict === 'pass' && failure !== undefined) throw new Error('Only failed tasks have a failure reason.')
-  const reason = FAILURES.find(value => value === failure)
-  if (verdict === 'fail' && !reason) throw new Error(`Choose a failure reason from ${FAILURES.join(', ')}.`)
-  return { worker, category, verdict, failure: reason ?? null }
+function parseReport(args: Record<string, unknown>): { worker: string; kind: FailureKind; explanation: string; blame: Blame } {
+  if (Object.keys(args).some(key => !['worker', 'kind', 'explanation', 'blame'].includes(key))) {
+    throw new Error('Unexpected report_failure field.')
+  }
+  const { worker, kind, explanation, blame } = args
+  if (typeof worker !== 'string' || !WORKER.test(worker)) throw new Error('Use a worker id from worker_start.')
+  const validKind = FAILURE_KINDS.find(value => value === kind)
+  if (!validKind) throw new Error(`Choose a failure kind from ${FAILURE_KINDS.join(', ')}.`)
+  if (typeof explanation !== 'string' || explanation.trim() === '') throw new Error('Explain what went wrong.')
+  const validBlame = BLAMES.find(value => value === blame)
+  if (!validBlame) throw new Error(`Choose blame from ${BLAMES.join(', ')}.`)
+  return { worker, kind: validKind, explanation: explanation.trim(), blame: validBlame }
 }
 
-type Garden = { workers: Workers; syncer: Syncer }
+type Garden = { workers: Workers }
 export type Milestones = (run: string, agent: string, done: number, total: number, label: string, title?: string) => void | Promise<void>
 
 type Rpc = { jsonrpc: '2.0'; id?: string | number; method: string; params?: { name?: string; arguments?: Record<string, unknown>; protocolVersion?: string } }
 
 const text = (value: unknown, isError = false) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }], ...(isError ? { isError: true } : {}) })
 
-async function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, { workers, syncer }: Garden, milestones: Milestones) {
+async function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, { workers }: Garden, milestones: Milestones) {
   if (name === 'roles_list') return { roles: loadRoles().map(({ name, purpose }) => ({ name, purpose })) }
   if (run === null) throw new Error('No run: this harness was not launched by fern, so the garden does not know which run you are. Launch it with fern.')
   if (name === 'milestones') {
@@ -113,41 +104,15 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
     await milestones(run, who, done, total, String(args.label ?? ''), title ?? undefined)
     return `${who}: ${done}/${total}`
   }
-  if (name === 'task_verdict' || name === 'routing_profile') {
+  if (name === 'report_failure') {
     if (agent !== null) throw new Error('Only the main driver can use this tool.')
-    if (name === 'task_verdict') {
-      const verdict = taskVerdict(args)
-      const worker = verdict.worker && workers.context(run, verdict.worker)
-      if (worker && worker.status === 'working') throw new Error('Wait for the worker to finish before grading it.')
-      const queued = await syncer.queueRoutingEval(run, verdict)
-      if (worker && queued) {
-        worker.graded = true
-        syncer.reviewContext()?.record(worker.id, worker.scope && args.checked_by && worker.status !== 'stopped'
-          ? { scope: worker.scope, run, failure: verdict.failure, at: Date.now() } : null)
-      }
-      return { queued }
-    }
-    const days = args.days === undefined ? 90 : args.days
-    if (Object.keys(args).some(key => key !== 'days') || typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
-      throw new Error('Give days as a positive integer.')
-    }
-    return syncer.routingProfile(days)
+    const report = parseReport(args)
+    const { record, shared } = await workers.reportFailure(run, report.worker, report.kind, report.explanation, report.blame)
+    return { recorded: true, shared, id: record.id }
   }
-  if (name === 'worker_start') {
-    const result = await workers.start(run, args as StartArgs, agent)
-    const scope = workers.context(run, result.worker)?.scope
-    const suggestion = scope && syncer.reviewContext()?.suggest(run, scope, Date.now())
-    return suggestion ? { ...result, suggestion } : result
-  }
+  if (name === 'worker_start') return workers.start(run, args as StartArgs, agent)
   const id = String(args.worker ?? '')
-  if (name === 'worker_status') {
-    const status = workers.status(run, id)
-    const worker = workers.context(run, id)
-    if (agent === null && worker && !worker.graded && (status.status === 'idle' || status.status === 'failed') && syncer.reviewContext()) {
-      return { ...status, review: 'Verify the result independently. If conclusive, call task_verdict for this worker with checked_by. Otherwise leave it ungraded.' }
-    }
-    return status
-  }
+  if (name === 'worker_status') return workers.status(run, id)
   if (name === 'worker_send') {
     await workers.send(run, id, String(args.message ?? ''))
     return { worker: id, status: 'working' }

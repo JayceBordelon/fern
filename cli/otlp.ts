@@ -1,4 +1,4 @@
-// OTLP/HTTP logs and traces, protobuf or JSON, decoded into flat records. Only attributes named in `keep` survive
+// OTLP/HTTP protobuf logs decoded into flat records. Only attributes named in `keep` survive
 // the decoder, and a log body survives only when it is a bare event name, so no prompt, response or tool content
 // ever leaves this file.
 import { gunzipSync } from 'node:zlib'
@@ -89,75 +89,26 @@ function protoAttrs(all: Field[], n: number, keep: ReadonlySet<string>): Attrs {
   return out
 }
 
-function protoRecords(buf: Uint8Array, kind: 'logs' | 'traces', keep: ReadonlySet<string>): Record_[] {
+function protoLogs(buf: Uint8Array, keep: ReadonlySet<string>): Record_[] {
   const out: Record_[] = []
   for (const rs of sub(fields(buf), 1)) {
     const resource = protoAttrs(sub(rs, 1)[0] ?? [], 1, keep)
     for (const scope of sub(rs, 2)) {
       for (const item of sub(scope, 2)) {
-        if (kind === 'logs') {
-          let name = str(item, 12) ?? ''
-          if (!name) {
-            const value = sub(item, 5)[0]?.find(field => field.n === 1)?.v
-            const body = value instanceof Uint8Array && value.length <= 64 ? text(value) : ''
-            if (EVENT_NAME.test(body)) name = body
-          }
-          const attrs = protoAttrs(item, 6, keep)
-          out.push({ name, resource, attrs })
-        } else {
-          out.push({ name: str(item, 5) ?? '', resource, attrs: protoAttrs(item, 9, keep) })
-          for (const event of sub(item, 11)) out.push({ name: str(event, 2) ?? '', resource, attrs: protoAttrs(event, 3, keep) })
+        let name = str(item, 12) ?? ''
+        if (!name) {
+          const value = sub(item, 5)[0]?.find(field => field.n === 1)?.v
+          const body = value instanceof Uint8Array && value.length <= 64 ? text(value) : ''
+          if (EVENT_NAME.test(body)) name = body
         }
+        out.push({ name, resource, attrs: protoAttrs(item, 6, keep) })
       }
     }
   }
   return out
 }
 
-type JsonAny = { stringValue?: string; boolValue?: boolean; intValue?: string | number; doubleValue?: number }
-type JsonKV = { key: string; value?: JsonAny }
-
-function jsonValue(v: JsonAny | undefined): Value | undefined {
-  if (v === undefined) return undefined
-  if (v.stringValue !== undefined) return v.stringValue
-  if (v.boolValue !== undefined) return v.boolValue
-  if (v.intValue !== undefined) return Number(v.intValue)
-  if (v.doubleValue !== undefined) return v.doubleValue
-  return undefined
-}
-
-function jsonAttrs(list: JsonKV[] | undefined, keep: ReadonlySet<string>): Attrs {
-  const out: Attrs = {}
-  for (const kv of list ?? []) {
-    if (!keep.has(kv.key)) continue
-    const v = jsonValue(kv.value)
-    if (v !== undefined) out[kv.key] = v
-  }
-  return out
-}
-
-function jsonRecords(doc: any, kind: 'logs' | 'traces', keep: ReadonlySet<string>): Record_[] {
-  const out: Record_[] = []
-  for (const rs of doc[kind === 'logs' ? 'resourceLogs' : 'resourceSpans'] ?? []) {
-    const resource = jsonAttrs(rs.resource?.attributes, keep)
-    for (const scope of rs[kind === 'logs' ? 'scopeLogs' : 'scopeSpans'] ?? []) {
-      for (const item of scope[kind === 'logs' ? 'logRecords' : 'spans'] ?? []) {
-        if (kind === 'logs') {
-          const body = jsonValue(item.body)
-          const name = item.eventName || (typeof body === 'string' && EVENT_NAME.test(body) ? body : '')
-          out.push({ name, resource, attrs: jsonAttrs(item.attributes, keep) })
-        } else {
-          out.push({ name: item.name ?? '', resource, attrs: jsonAttrs(item.attributes, keep) })
-          for (const event of item.events ?? []) out.push({ name: event.name ?? '', resource, attrs: jsonAttrs(event.attributes, keep) })
-        }
-      }
-    }
-  }
-  return out
-}
-
-export function decode(body: Uint8Array, contentType: string, encoding: string, kind: 'logs' | 'traces', keep: ReadonlySet<string>): Record_[] {
+export function decode(body: Uint8Array, encoding: string, keep: ReadonlySet<string>): Record_[] {
   const raw = encoding === 'gzip' ? gunzipSync(body, { maxOutputLength: 64 * 1024 * 1024 }) : body
-  if (contentType.includes('json')) return jsonRecords(JSON.parse(utf8.decode(raw)), kind, keep)
-  return protoRecords(raw, kind, keep)
+  return protoLogs(raw, keep)
 }

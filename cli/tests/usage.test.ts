@@ -177,7 +177,7 @@ test('Claude reports only plan windows and a report cannot establish login', asy
   }
 })
 
-test('only live viewers asking for plans receive usage changes, once per change', async () => {
+test('live viewers asking for plans get the current usage first and each change once', async () => {
   const daemon = new Daemon({}, ':memory:', usage)
   const stream = (query: string) => daemon.http(new Request(GARDEN_URL + '/stream' + query))
   const viewer = (await stream('?usage=1')).text()
@@ -190,7 +190,8 @@ test('only live viewers asking for plans receive usage changes, once per change'
   } finally {
     await daemon.stop()
   }
-  expect(JSON.parse(await viewer)).toEqual({ usage: report })
+  const lines = (await viewer).trim().split('\n').map(line => JSON.parse(line))
+  expect(lines).toEqual([{ usage: empty }, { usage: report }])
   expect((await legacy).trim()).toBe('')
 })
 

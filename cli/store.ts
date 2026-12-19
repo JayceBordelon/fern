@@ -1,11 +1,16 @@
 // Async SQLite client backed by a dedicated Bun Worker. Every read and write crosses a message channel
 // so the daemon's event loop never waits on SQLite I/O.
-import type { Evaluation, TaskInfo, Verdict } from './outbox'
-import type { MemorySyncRow, OutboxRow, Snapshot, WorkerReq, WorkerRes } from './store-worker'
-import type { Agent, Event, Msg, Run } from './types'
+import type { DoingStep } from './failures'
+import type { OutboxRow, WorkerReq, WorkerRes } from './store-worker'
+import type { Agent, Event, Msg, ReplayEvent, Run } from './types'
 
 export const RETENTION_MS = 24 * 60 * 60 * 1000
-export type { MemorySyncRow, OutboxRow, Snapshot }
+export type { OutboxRow }
+
+// Shared by SQLite pruning and the daemon's in-memory pruning.
+export function runExpired(startedMs: number, latestEventMs: number | null, cutoff: number) {
+  return startedMs < cutoff && (latestEventMs === null || latestEventMs < cutoff)
+}
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
 
@@ -69,23 +74,19 @@ export class Store {
   }
 
   replayPage(after: number, last: number, run: string | null) {
-    return this.call<Event[]>('replayPage', after, last, run)
+    return this.call<ReplayEvent[]>('replayPage', after, last, run)
   }
 
-  snapshot(seq: number): Promise<Snapshot> {
-    return this.call<Snapshot>('snapshot', seq)
+  prune(now: number, keep: readonly string[] = []): Promise<void> {
+    return this.call<void>('prune', now, keep)
   }
 
-  prune(now: number): Promise<void> {
-    return this.call<void>('prune', now)
+  agentTrace(run: string, agent: string, startMs: number): Promise<{ harness_version: string | null; doing: DoingStep[] }> {
+    return this.call<{ harness_version: string | null; doing: DoingStep[] }>('agentTrace', run, agent, startMs)
   }
 
-  task(run: string, agent: string, verdict: Verdict['verdict']): Promise<TaskInfo> {
-    return this.call<TaskInfo>('task', run, agent, verdict)
-  }
-
-  enqueueOutbox(user: string, row: Evaluation, createdMs = Date.now()): Promise<number> {
-    return this.call<number>('enqueueOutbox', user, row, createdMs)
+  enqueueOutbox(user: string, id: string, payload: string, createdMs = Date.now()): Promise<number> {
+    return this.call<number>('enqueueOutbox', user, id, payload, createdMs)
   }
 
   outboxBatch(user: string, limit: number): Promise<OutboxRow[]> {
@@ -98,30 +99,6 @@ export class Store {
 
   outboxCount(user: string): Promise<number> {
     return this.call<number>('outboxCount', user)
-  }
-
-  memoryList(): Promise<MemorySyncRow[]> {
-    return this.call<MemorySyncRow[]>('memoryList')
-  }
-
-  memoryUpsert(row: MemorySyncRow): Promise<void> {
-    return this.memoryBatch([row])
-  }
-
-  memoryBatch(rows: (MemorySyncRow | string)[]): Promise<void> {
-    return this.call<void>('memoryBatch', rows)
-  }
-
-  memoryDelete(id: string): Promise<void> {
-    return this.call<void>('memoryDelete', id)
-  }
-
-  getMeta(key: string): Promise<string | null> {
-    return this.call<string | null>('getMeta', key)
-  }
-
-  setMeta(key: string, value: string): Promise<void> {
-    return this.call<void>('setMeta', key, value)
   }
 
   dbSize(): Promise<number> {

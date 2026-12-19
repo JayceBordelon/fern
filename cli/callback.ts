@@ -7,7 +7,7 @@ import { consentPage, errorPage, htmlResponse } from './pages'
 
 export type { Choices }
 export type Arrival = { code: string; consent: Choices } | { error: string }
-export const NOTICE_VERSION = 3
+export const NOTICE_VERSION = 4
 
 const STATE = /^[A-Za-z0-9_-]{43}$/
 const MAX_BODY = 1024
@@ -82,17 +82,17 @@ export class Callbacks {
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return json({ error: 'Expected a JSON object.' }, 400)
     const keys = Object.keys(parsed)
-    if (keys.length !== 3 || !keys.every(k => k === 'state' || k === 'memory' || k === 'traces')) {
-      return json({ error: 'Expected state, memory and traces.' }, 400)
+    if (keys.length !== 2 || !keys.every(k => k === 'state' || k === 'share_failures')) {
+      return json({ error: 'Expected state and share_failures.' }, 400)
     }
-    const { state, memory, traces } = parsed as Record<string, unknown>
+    const { state, share_failures } = parsed as Record<string, unknown>
     if (typeof state !== 'string' || !STATE.test(state)) return json({ error: 'Invalid state.' }, 400)
-    if (typeof memory !== 'boolean' || typeof traces !== 'boolean') return json({ error: 'Choices must be booleans.' }, 400)
+    if (typeof share_failures !== 'boolean') return json({ error: 'share_failures must be a boolean.' }, 400)
     const entry = this.waiting.get(state)
     if (entry === undefined || entry.code === undefined) {
       return json({ error: 'This sign-in is no longer waiting. Run fern login in your terminal to try again.' }, 400)
     }
-    entry.done({ code: entry.code, consent: { memory, traces } })
+    entry.done({ code: entry.code, consent: { share_failures } })
     return json({ ok: true }, 200)
   }
 }

@@ -13,9 +13,9 @@ import { decode } from './otlp'
 import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
 import { RETENTION_MS, Store } from './store'
 import { off, ok } from './style'
-import { Syncer, memoryDirFromHook, projectMemoryDir } from './sync'
+import { Syncer } from './sync'
 import type { SyncOpts, SyncStatus } from './sync'
-import type { Milestone, Msg } from './types'
+import type { Milestone, Msg, StreamMsg } from './types'
 import { Usage } from './usage'
 import { Workers, groupAlive, killTree } from './workers'
 import type { WorkerStatus } from './workers'
@@ -161,7 +161,7 @@ export function runDaemon() {
   process.on('SIGINT', () => daemon.shutdown())
 }
 
-export type Listener = (msg: Msg) => void
+export type Listener = (msg: StreamMsg) => void
 
 // Codex reports no context window per request, so the garden reads Codex's own model catalog once at start.
 export function codexWindows(): { windows: Record<string, number>; note: string | null } {
@@ -190,7 +190,7 @@ export class Daemon {
   private timer: ReturnType<typeof setInterval> | undefined
   private stopping = false
   private requests = 0
-  private serialized = new WeakMap<Msg, string>()
+  private serialized = new WeakMap<StreamMsg, string>()
 
   constructor(
     windows: Record<string, number>,
@@ -212,6 +212,11 @@ export class Daemon {
       ended: (run, _owner, harness, result) => {
         void this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now())).catch(() => {})
       },
+      failures: () => this.syncer.failures(),
+      trace: (run, agent, startMs) => this.store.agentTrace(run, agent, startMs),
+      driver: async run => this.ingest.driverOf(run),
+      noteFailure: failure => this.syncer.noteFailure(failure),
+      failed: record => this.syncer.queueFailure(record),
     }, usage)
   }
 
@@ -235,7 +240,7 @@ export class Daemon {
     let live = false
     let cancelled = false
     let maxSeq = after
-    const buffer: Msg[] = []
+    const buffer: StreamMsg[] = []
     const deliver: Listener = msg => {
       if (cancelled) return
       if (runId !== null && Object.values(msg)[0].run_id !== runId) return
@@ -307,7 +312,7 @@ export class Daemon {
       const expired = this.ingest.prune(now, now - RETENTION_MS, keep)
       this.workers.prune(expired)
       for (const [key, value] of this.milestones) if (expired.has(value.run_id)) this.milestones.delete(key)
-      void this.store.prune(now).catch(() => {})
+      void this.store.prune(now, [...keep]).catch(() => {})
     }, PRUNE_EVERY_MS)
     return this.servers
   }
@@ -336,11 +341,10 @@ export class Daemon {
 
   private async otlp(req: Request) {
     const url = new URL(req.url)
-    const kind = url.pathname === '/v1/logs' ? 'logs' : url.pathname === '/v1/traces' ? 'traces' : undefined
-    if (req.method !== 'POST' || kind === undefined) return new Response('not found', { status: 404 })
+    if (req.method !== 'POST' || url.pathname !== '/v1/logs') return new Response('not found', { status: 404 })
     let records
     try {
-      records = decode(new Uint8Array(await req.arrayBuffer()), req.headers.get('content-type') ?? '', req.headers.get('content-encoding') ?? '', kind, KEEP)
+      records = decode(new Uint8Array(await req.arrayBuffer()), req.headers.get('content-encoding') ?? '', KEEP)
     } catch (error) {
       return new Response(`malformed OTLP: ${(error as Error).message}`, { status: 400 })
     }
@@ -359,7 +363,7 @@ export class Daemon {
       const answer = await handle(body, run, req.headers.get('x-fern-agent'), this, async (r, agent, done, total, label, title) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
         const updates = title === undefined ? [] : (this.workers.retitle(r, agent, title), this.ingest.retitle(r, agent, title))
-        await this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label, ...(title === undefined ? {} : { title }) } }])
+        await this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label } }])
       }, pkg.version).finally(() => { this.requests-- })
       return answer === null ? new Response(null, { status: 202 }) : Response.json(answer)
     }
@@ -367,8 +371,6 @@ export class Daemon {
     if (url.pathname === '/hook' && req.method === 'POST') {
       try {
         const body = await req.json() as Record<string, unknown>
-        const memoryDir = memoryDirFromHook(body)
-        if (memoryDir !== null) this.syncer.watchMemoryDir(memoryDir)
         await this.take(this.ingest.hook(body, run, Date.now()))
       } catch (error) {
         return new Response((error as Error).message, { status: 400 })
@@ -385,13 +387,7 @@ export class Daemon {
       return Response.json(await this.syncer.status(), { headers: { 'cache-control': 'no-store' } })
     }
     if (url.pathname === '/sync/pull' && req.method === 'POST') {
-      const body = await req.json().catch(() => null) as { cwd?: unknown; memory_dir?: unknown } | null
-      const dir = typeof body?.memory_dir === 'string' && body.memory_dir !== ''
-        ? body.memory_dir
-        : typeof body?.cwd === 'string' && body.cwd !== ''
-          ? projectMemoryDir(body.cwd)
-          : undefined
-      return Response.json(await this.syncer.pullMemories(dir), { headers: { 'cache-control': 'no-store' } })
+      return Response.json(await this.syncer.pull(), { headers: { 'cache-control': 'no-store' } })
     }
     if (url.pathname === '/auth/wait' && req.method === 'GET') return this.callbacks.wait(url.searchParams.get('state') ?? '')
     if (url.pathname === '/auth/callback' && req.method === 'GET') return this.callbacks.arrive(url)
@@ -407,7 +403,7 @@ export class Daemon {
     return new Response('not found', { status: 404 })
   }
 
-  // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.
+  // Newline-delimited messages: initial usage when requested, what the log holds after `after`, then live updates.
   private stream(after: number, plans: boolean, run: string | null) {
     let stop = () => false
     let resume: (() => void) | undefined
@@ -432,7 +428,7 @@ export class Daemon {
           await new Promise<void>(resolve => { resume = resolve })
         }
         this.viewers.set(controller, plans ? send : () => {})
-        send('\n')
+        send(plans ? `${JSON.stringify({ usage: this.usage.current })}\n` : '\n')
         stop = this.subscribe(msg => {
           let line = this.serialized.get(msg)
           if (!line) {

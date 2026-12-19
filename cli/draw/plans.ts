@@ -2,7 +2,6 @@ import { CROZIER, DIM, EMBER, FROND, MOSS, SECONDARY, SEPARATOR, contextBar, fit
 import type { Tone } from './tokens'
 import type { Quotas, QuotaWindow } from './types'
 
-export const POLL_MS = 60_000
 export const WINDOWS = ['5h', 'week'] as const
 const VERSION = 1
 

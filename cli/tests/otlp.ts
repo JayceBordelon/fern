@@ -1,12 +1,5 @@
-// Builds OTLP requests for the tests, as JSON and as protobuf, from plain attribute maps.
+// Builds OTLP protobuf log requests for the tests from plain attribute maps.
 type V = string | number | boolean
-
-const json = (v: V) => (typeof v === 'string' ? { stringValue: v } : typeof v === 'boolean' ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v })
-
-export function logsJson(resource: Record<string, V>, records: Array<Record<string, V>>) {
-  const attrs = (o: Record<string, V>) => Object.entries(o).map(([key, v]) => ({ key, value: json(v) }))
-  return JSON.stringify({ resourceLogs: [{ resource: { attributes: attrs(resource) }, scopeLogs: [{ logRecords: records.map(r => ({ attributes: attrs(r), body: { stringValue: 'a prompt the decoder must drop' } })) }] }] })
-}
 
 function varint(n: number) {
   const out: number[] = []

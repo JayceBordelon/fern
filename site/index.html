@@ -163,19 +163,18 @@ el.lastChild.textContent=name+(on?' on':' off')
 form.addEventListener('submit',async function(e){
 e.preventDefault()
 var btn=document.getElementById('submit'),err=document.getElementById('err')
-var memory=form.elements.memory.checked,traces=form.elements.traces.checked
+var share=form.elements.share_failures.checked
 btn.disabled=true
 btn.textContent='Saving…'
 err.hidden=true
 try{
-var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,memory:memory,traces:traces})})
+var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,share_failures:share})})
 var body=await res.json().catch(function(){return {}})
 if(!res.ok)throw new Error(body.error||'Could not finish sign-in. Run fern login in your terminal to try again.')
 document.getElementById('step-consent').hidden=true
 var done=document.getElementById('step-done')
 done.hidden=false
-setSum('sum-memory','Personalization',memory)
-setSum('sum-traces','Routing optimization',traces)
+setSum('sum-share_failures','Share failures',share)
 var top=document.getElementById('top-status')
 top.textContent='signed in'
 top.className='badge ok'
