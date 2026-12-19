@@ -1,85 +1,51 @@
 # Fern server
 
-Fern stores account data in the Postgres schema `fern` and maintainer views in `fern_analytics`. The Supabase Edge Function `api` serves signed-in users. Routing optimization uses the consent key `traces` for task evaluations, failure steps and shared analysis. Personalization uses `memory` for lessons and preferences.
+Fern stores hosted account data in two Postgres tables inside the `fern` schema. The Supabase Edge Function `api` serves signed-in users.
 
-- `supabase/migrations` defines the tables, row level security and functions.
-- `supabase/functions/api` is the API. `validate.ts` lists every field it accepts.
-- `supabase/tests` holds the pgTAP tests and `supabase/functions/tests` the API tests.
+- `supabase/migrations` defines the tables, check constraints, row level security and purge function.
+- `supabase/functions/api` is the HTTP API. All domain and shape validation lives once in Postgres constraints, and check violations map to 400.
+- `supabase/tests` holds the pgTAP tests and `supabase/functions/tests` holds the API tests.
 
-Both schemas stay outside the Data API. The function queries as the signed-in user, and row level security keeps every user to their own rows. Ownership always comes from `auth.uid()`, never from the request.
+The `fern` schema stays outside the Data API. Every query runs as the signed-in user under row level security, and ownership always comes from `auth.uid()`, never from the request.
 
 ## Tables
 
 | Table | Columns |
 | --- | --- |
-| `fern.consents` | `user_id`, `purpose`, `notice_version`, `granted_at`, `revoked_at` |
-| `fern.memories` | `user_id`, `id`, `name`, `kind`, `instruction`, `revision`, `updated_at`, `deleted_at` |
-| `fern.evaluations` | `user_id`, `id`, `occurred_at`, `category`, `harness`, `model`, `effort`, `cost_usd`, `verdict`, `failure` |
-| `fern.failures` | `user_id`, `evaluation_id`, `harness_version`, `steps`, `step_count`, `retry_count`, `created_at` |
+| `fern.preferences` | `user_id`, `document`, `updated_at` |
+| `fern.failures` | `id`, `user_id`, `occurred_at`, `harness`, `harness_version`, `model`, `effort`, `role`, `size`, `task`, `prompt`, `doing`, `blame`, `detected_by`, `kind`, `explanation`, `repo`, `base_sha`, `head_sha`, `output` |
 
-A user has at most one active grant per purpose. Live memory names are unique per user. A memory write purges that user's tombstones older than 30 days. Each evaluation belongs to one task per user. The routing profile is computed on demand.
+`fern.preferences` holds one row per user. `document` is the user's `preferences.json`: `{version: 2, harness, model, share_failures}`. A check constraint enforces version `2`, a boolean `share_failures`, optional non-empty `harness` and `model` strings (or `null`), and no unknown keys. Updating a row refreshes `updated_at`.
 
-Each failed evaluation has one failure row keyed by owner and task. A correction to pass or deletion of the parent removes that row. Each upload purges traces created more than 180 days ago. This leaves the evaluation intact. The server counts stored steps and counts a retry when the next tool call repeats the same failed tool, ignoring intervening steps of other kinds.
+`fern.failures` holds failure reports indexed by `(user_id, occurred_at desc)` with no derived columns.
+
+- `prompt` stores the gzipped brief as `bytea`.
+- `doing` is a JSON array of recent steps.
+- `blame` is `worker` or `orchestrator`.
+- `detected_by` is `follow_up`, `retry`, `worker_failed` or `user`.
+- `kind` is `wrong_result`, `incomplete`, `broke_something`, `too_slow` or `too_costly`.
+- Every row carries either `repo` work or `output` bytes, never both and never neither. Repo work requires a non-empty `repo` plus `base_sha` and `head_sha` as 40 lowercase hex characters. Non-repo work requires `output` as gzipped bytes of at most 65,536 bytes and leaves `base_sha` and `head_sha` null.
 
 ## API
 
-Every route needs `Authorization: Bearer <access token>` from Supabase Auth. The base is `https://<project-ref>.supabase.co/functions/v1/api`.
+Every route needs `Authorization: Bearer <access token>` from Supabase Auth. The base URL is `https://<project-ref>.supabase.co/functions/v1/api`. Send uncompressed JSON. Unknown fields and unknown query parameters are refused.
 
 | Route | What it does |
 | --- | --- |
-| `PUT /v1/consents/{memory\|traces}` | Grants a purpose under `{notice_version}`. |
-| `DELETE /v1/consents/{memory\|traces}` | Revokes it. |
-| `POST /v1/evaluations` | Stores a JSON array of 1 to 100 evaluations and their failure traces (at most 512 KiB) in one transaction. Send the full row again with the same `id` to correct it. Returns `{upserted}`. Requires active `traces` consent under notice 3 or later. |
-| `GET /v1/routing-profile?days=N` | Returns `{profile}` for the last N days (default 90). Each row groups tasks by category, harness and model and reports `n`, `passes`, `pass_rate`, `avg_cost_usd` and `last_at`. Without traces consent the list is empty. |
-| `GET /v1/memories?after=<revision>` | Up to 500 memories changed after a revision, oldest first, deleted ones included. Needs memory consent. |
-| `PUT /v1/memories/{id}` | Creates a memory (no `base_revision`) or updates one (`base_revision` it was read at). Needs memory consent. A stale revision or taken ID gets 409 with the current memory. A duplicate live name gets 409 with `name_conflict`. |
-| `GET /v1/export` | Returns `consents`, `memories` and `evaluations` with retained `failure_trace` objects, including records after consent is revoked. Optional `?page=1` returns up to 100 of each kind. Increment the page until all three arrays are empty. |
-| `DELETE /v1/account` | Deletes the user and every row. |
+| `GET /v1/preferences` | Returns `{document, updated_at}` for the signed-in user, or 404 if none is stored. |
+| `PUT /v1/preferences` | Stores or replaces `preferences.json` and returns `{document, updated_at}`. |
+| `POST /v1/failures` | Accepts one failure object or a JSON array of 1 to 100 failures, skips duplicate IDs, purges failures older than 180 days, and returns 202 with `{accepted}`. Encodes `prompt` and `output` as base64 strings. Requires `share_failures: true` in `fern.preferences`, otherwise returns 403. |
+| `GET /v1/failures?since=ISO` | Returns `{failures}` for the signed-in user, newest first, without `prompt` and `output` bytes, for the router. Optional `since` filters `occurred_at >= since`. |
+| `GET /v1/export` | Returns `{preferences, failures}` for the signed-in user with `prompt` and `output` encoded as single-line base64. Optional `?page=1` returns up to 100 failures per page. |
+| `DELETE /v1/account` | Deletes the auth user and cascades every row in both tables. |
 
-Send uncompressed JSON. Unknown fields are refused. IDs are lowercase UUIDs.
+## Privacy
 
-A memory write takes a file `name` of 1 to 200 characters without directory separators, `kind` (`lesson` or `preference`), `instruction` of 1 to 2,000 characters and a `deleted` boolean. To delete, send `deleted: true` with the current `base_revision`.
-
-Each evaluation takes a distinct `id`, an RFC 3339 `occurred_at`, `category`, `harness` (`claude`, `codex` or `antigravity`), `model` and `verdict` (`pass` or `fail`). Category, model and optional `effort` are short identifiers. Optional `cost_usd` ranges from 0 to 999999.9999 with up to four decimal places. A failure requires one of `wrong_result`, `incomplete`, `broke_something`, `too_slow`, `too_costly` or `other` in `failure`. A pass has no failure reason. The profile averages known costs only.
-
-### Failure steps
-
-A failed evaluation may include `failure_trace` with an optional `harness_version` identifier and a required `steps` array. Omitting the trace stores an empty sequence. A pass cannot include a trace. The compact JSON array is limited to 4,096 bytes. The daemon keeps the latest complete steps in chronological order.
-
-Each step is `[ms_from_start, kind, tool, outcome, error_code, input_tokens, output_tokens]`. Times and token counts are nonnegative integers. The daemon sends zero for unavailable token counts. A tool name, outcome or error code can be null. The following example records a failed tool call and a retry.
-
-```json
-{"harness_version":"0.178.0","steps":[[40,"tool","Read","failed","timeout",0,0],[80,"tool","Read","ok",null,0,0]]}
-```
-
-- Kinds are `session`, `usage`, `tool`, `compaction`, `clear`, `agent_start` and `agent_end`. Only a tool step may name a tool. Tool names start with a letter and contain up to 64 ASCII letters, digits, underscores or hyphens.
-- Outcomes are `ok`, `failed` and `cancelled`. Only `failed` allows an error code. Codes are `permission_denied`, `missing_dependency`, `invalid_arguments`, `test_failed`, `rate_limited`, `context_exhausted`, `timeout`, `provider_error` and `unknown`.
-- Never include prompts, replies, code, paths, arguments, output or free text.
-
-## Maintainer analysis
-
-The `fern_analyst` role has no login. Its only table grants are read access to evaluations and failures for the three views. It has schema usage on `fern_analytics` only. It cannot look up the source tables directly or read consents, memories or Auth. The views include only accounts with active Routing optimization consent under notice 3 or later. No view returns an account ID.
-
-In the Supabase SQL editor, a role administrator can grant membership to an existing dedicated maintainer login. Replace `maintainer_login` with that role's name.
-
-```sql
-grant fern_analyst to maintainer_login;
-```
-
-In an editor session connected as that login, run the queries together. To use the SQL editor's default role, the administrator can grant membership to `postgres` and run the same block as that role.
-
-```sql
-begin;
-set local role fern_analyst;
-select * from fern_analytics.model_failures order by fails desc;
-select * from fern_analytics.failure_modes order by count desc;
-select * from fern_analytics.failure_patterns order by model, count desc;
-commit;
-```
-
-- `model_failures` groups the last 90 days by category, harness and model. It reports task and failure counts, failure rate, average known cost, distinct user count and latest task time.
-- `failure_modes` counts each retained failure once per distinct error code for its model, category and failure reason. Uncoded failures have a null code.
-- `failure_patterns` groups ordered pairs of step kind and tool, ignoring timings, outcomes and tokens. It shows the ten most frequent sequences per model that occur at least twice. Both failure views include an example evaluation ID.
+- Row level security limits every user to reading and deleting only their own rows in both tables and writing only their own preferences.
+- Failure uploads are opt-in. Postgres RLS blocks inserts into `fern.failures` unless the user's `fern.preferences.document->>'share_failures'` is `'true'`.
+- Turning `share_failures` off immediately blocks new failure inserts while letting the user read, export or delete rows already stored.
+- `fern.purge_old_failures()` deletes failures with `occurred_at` older than 180 days and runs on every `POST /v1/failures`.
+- `GET /v1/export` returns everything stored for the account without `user_id`, and `DELETE /v1/account` deletes the user and cascades both tables.
 
 ## Test locally
 
@@ -87,6 +53,8 @@ Needs Docker, Deno and Bun. Run every command from `server/`.
 
 ```sh
 cd server
+export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=local
+export SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=local
 bunx supabase start
 bunx supabase test db
 bunx supabase functions serve
@@ -99,7 +67,7 @@ cd server
 deno test --allow-net --allow-env --env-file=<(bunx supabase status -o env) supabase/functions/tests
 ```
 
-`config.toml` reads the Google credentials from the environment, so set `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and `SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET` to any value before `start` and `functions serve`. `supabase test db` runs the pgTAP file in `supabase/tests`, and `deno test` runs the API tests in `supabase/functions/tests` against the served function. Deno writes an untracked `deno.lock` at the repo root, which stays uncommitted. Stop `functions serve` and then the stack with `bunx supabase stop` when done.
+`config.toml` reads the Google credentials from the environment, so set both variables to any value before `start` and `functions serve`. `supabase test db` runs the pgTAP suite in `supabase/tests`, and `deno test` runs the validation and API tests in `supabase/functions/tests` against the served function. Deno writes an untracked `deno.lock` at the repo root, which stays uncommitted. Stop `functions serve` and then the stack with `bunx supabase stop` when done.
 
 ## Deploy
 
@@ -113,7 +81,7 @@ bunx supabase db push --remote
 bunx supabase functions deploy api
 ```
 
-Without `--remote`, `db push` targets the local stack. The function needs no secrets of its own: Supabase provides `SUPABASE_URL`, `SUPABASE_DB_URL`, the API keys and the JWKS.
+Without `--remote`, `db push` targets the local stack. The function needs no secrets of its own because Supabase provides `SUPABASE_URL`, `SUPABASE_DB_URL`, the API keys and the JWKS.
 
 Only when `config.toml` changed (the Google provider or the redirect URLs), also run `bunx supabase config diff` and then:
 

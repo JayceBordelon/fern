@@ -38,174 +38,285 @@ async function call(token: string, method: string, path: string, body?: unknown,
   return { status: res.status, headers: res.headers, body: text === '' ? null : JSON.parse(text) }
 }
 
-const now = () => new Date().toISOString()
-const evaluation = () => ({ id: crypto.randomUUID(), occurred_at: now(), category: 'review', harness: 'codex', model: 'gpt-5', verdict: 'pass' })
-
-Deno.test('a request without a user token is refused', async () => {
-  const res = await fetch(`${BASE}/export`)
-  assertEquals(res.status, 401)
-  await res.body?.cancel()
-})
-
-Deno.test('there is no event ingestion route', async () => {
-  const a = await signIn()
-  assertEquals((await call(a, 'POST', '/events', {})).status, 404)
-})
-
-Deno.test('evaluations need consent and corrections count once in the routing profile', async () => {
-  const a = await signIn()
-  const recent = { ...evaluation(), effort: 'high', cost_usd: 0.1256 }
-  const older = { ...evaluation(), occurred_at: new Date(Date.now() - 2 * 86_400_000).toISOString(), verdict: 'fail', failure: 'too_slow' }
-  const refused = await call(a, 'POST', '/evaluations', [recent])
-  assertEquals([refused.status, refused.body.error], [403, 'consent_required'])
-  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
-  assertEquals((await call(a, 'POST', '/evaluations', [older, { ...recent, verdict: 'fail', failure: 'wrong_result' }])).body, { upserted: 2 })
-  assertEquals((await call(a, 'POST', '/evaluations', [recent])).body, { upserted: 1 })
-
-  const { profile } = (await call(a, 'GET', '/routing-profile')).body
-  assertEquals(profile.length, 1)
-  const { last_at, ...stats } = profile[0]
-  assertEquals(new Date(last_at).toISOString(), recent.occurred_at)
-  assertEquals(stats, { category: 'review', harness: 'codex', model: 'gpt-5', n: 2, passes: 1, pass_rate: 0.5, avg_cost_usd: 0.1256 })
-  assertEquals((await call(a, 'GET', '/routing-profile?days=1')).body.profile[0].pass_rate, 1)
-
-  const b = await signIn()
-  await call(b, 'PUT', '/consents/traces', { notice_version: 3 })
-  assertEquals((await call(b, 'GET', '/routing-profile')).body.profile, [])
-  assertEquals((await call(b, 'GET', '/export')).body.evaluations, [])
-
-  assertEquals((await call(a, 'DELETE', '/consents/traces')).status, 200)
-  assertEquals((await call(a, 'DELETE', '/consents/traces')).status, 404)
-  assertEquals((await call(a, 'POST', '/evaluations', [recent])).status, 403)
-  assertEquals((await call(a, 'GET', '/routing-profile')).body.profile, [])
-  const mine = (await call(a, 'GET', '/export')).body
-  assertEquals(Object.keys(mine).sort(), ['consents', 'evaluations', 'memories'])
-  assert(!JSON.stringify(mine).includes('user_id'))
-  assertEquals((await call(a, 'GET', '/export?page=1')).body, mine)
-  assertEquals((await call(a, 'GET', '/export?page=2')).body, { consents: [], memories: [], evaluations: [] })
-  assertEquals((await call(a, 'GET', '/export?page=0')).status, 400)
-  const { evaluations } = mine
-  assertEquals(evaluations.length, 2)
-  assertEquals({ ...evaluations[1], occurred_at: new Date(evaluations[1].occurred_at).toISOString() }, { ...recent, failure: null })
-})
-
-Deno.test('a failed task and its trace are corrected together under the new notice', async () => {
-  const a = await signIn()
-  const pass = evaluation()
-  const trace = { harness_version: '0.178.0', steps: [[10, 'tool', 'exec_command', 'failed', 'timeout', 0, 0]] }
-  const fail = { ...pass, verdict: 'fail', failure: 'incomplete', failure_trace: trace }
-  await call(a, 'PUT', '/consents/traces', { notice_version: 2 })
-  assertEquals((await call(a, 'POST', '/evaluations', [fail])).status, 403)
-  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
-  const invalid = { ...fail, failure_trace: { ...trace, prompt: 'private' } }
-  assertEquals((await call(a, 'POST', '/evaluations', [evaluation(), invalid])).status, 400)
-  assertEquals((await call(a, 'POST', '/evaluations', [{ ...pass, failure_trace: trace }])).status, 400)
-  const exported = async () => (await call(a, 'GET', '/export')).body.evaluations
-  assertEquals(await exported(), [])
-  assertEquals((await call(a, 'POST', '/evaluations', [fail])).body, { upserted: 1 })
-  assertEquals((await exported())[0].failure_trace, trace)
-  const corrected = { harness_version: null, steps: [[0, 'usage', null, null, null, 120, 10]] }
-  assertEquals((await call(a, 'POST', '/evaluations', [{ ...fail, failure_trace: corrected }])).body, { upserted: 1 })
-  const rows = await exported()
-  assertEquals(rows.length, 1)
-  assertEquals(rows[0].failure_trace, corrected)
-  assertEquals((await call(a, 'POST', '/evaluations', [pass])).body, { upserted: 1 })
-  assert(!('failure_trace' in (await exported())[0]))
-})
-
-Deno.test('the API accepts 100 bounded traces and rejects a larger step array', async () => {
-  const a = await signIn()
-  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
-  const step = [0, 'tool', 'Read', 'failed', 'timeout', 0, 0]
-  const steps = Array(99).fill(step)
-  const failed = () => ({ ...evaluation(), verdict: 'fail', failure: 'other', failure_trace: { steps } })
-  const tooLarge = { ...failed(), failure_trace: { steps: [...steps, step] } }
-  assertEquals((await call(a, 'POST', '/evaluations', [tooLarge])).status, 400)
-  assertEquals((await call(a, 'POST', '/evaluations', Array.from({ length: 100 }, failed))).body, { upserted: 100 })
-})
-
-Deno.test('evaluations and profile parameters are validated strictly', async () => {
-  const a = await signIn()
-  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
-  const row = evaluation()
-  const refused = [
-    row, [], [row, row], [row, { ...evaluation(), prompt: 'hello' }], [{ ...row, user_id: crypto.randomUUID() }],
-    [{ ...row, id: 'bad' }], [{ ...row, session_id: crypto.randomUUID() }], [{ ...row, occurred_at: 'today' }],
-    [{ ...row, occurred_at: '2026-02-30T00:00:00Z' }], [{ ...row, occurred_at: '2026-01-01T00:00:00+19:00' }],
-    [{ ...row, category: 'a/b' }], [{ ...row, subcategory: 'sql' }], [{ ...row, constructor: 'unknown' }],
-    [{ ...row, harness: 'cursor' }], [{ ...row, model: null }], [{ ...row, effort: 'very high' }],
-    [{ ...row, input_tokens: 1200 }], [{ ...row, output_tokens: 300 }], [{ ...row, cost_usd: '1' }],
-    [{ ...row, cost_usd: -1 }], [{ ...row, cost_usd: 0.00001 }], [{ ...row, cost_usd: 1_000_000 }],
-    [{ ...row, verdict: 'ok' }], [{ ...row, verdict: 'fail' }], [{ ...row, failure: 'other' }],
-    [{ ...row, verdict: 'fail', failure: 'custom' }],
-  ]
-  for (const body of refused) assertEquals((await call(a, 'POST', '/evaluations', body)).status, 400, JSON.stringify(body))
-  for (const query of ['days=0', 'days=-1', 'days=1.5', 'days=2147483648', 'days=1&days=2', 'since=1']) {
-    assertEquals((await call(a, 'GET', `/routing-profile?${query}`)).status, 400, query)
+function toBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   }
-  const rows = Array.from({ length: 100 }, () => ({ ...evaluation(), cost_usd: 999999.9999, effort: null }))
-  assertEquals((await call(a, 'POST', '/evaluations', [...rows, row])).status, 400)
-  assertEquals((await call(a, 'GET', '/export')).body.evaluations, [])
-  assertEquals((await call(a, 'POST', '/evaluations', rows)).body, { upserted: 100 })
+  return btoa(binary)
+}
+
+function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64)
+  const out = new Uint8Array(new ArrayBuffer(binary.length))
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+  return out
+}
+
+async function gzip(text: string): Promise<string> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))
+  return toBase64(new Uint8Array(await new Response(stream).arrayBuffer()))
+}
+
+async function gunzip(b64: string): Promise<string> {
+  const stream = new Blob([fromBase64(b64)]).stream().pipeThrough(new DecompressionStream('gzip'))
+  return await new Response(stream).text()
+}
+
+const SHA_A = 'a'.repeat(40)
+const SHA_B = 'b'.repeat(40)
+
+Deno.test('requests without a user token are refused', async () => {
+  for (const path of ['/preferences', '/failures', '/export']) {
+    const res = await fetch(`${BASE}${path}`)
+    assertEquals(res.status, 401, path)
+    await res.body?.cancel()
+  }
 })
 
-Deno.test('memories sync by revision and detect conflicts', async () => {
+Deno.test('removed routes return 404', async () => {
+  const token = await signIn()
+  const removed: Array<[string, string, unknown?]> = [
+    ['POST', '/evaluations', []],
+    ['GET', '/routing-profile'],
+    ['GET', '/memories'],
+    ['PUT', `/memories/${crypto.randomUUID()}`, {}],
+    ['PUT', '/consents/traces', { notice_version: 3 }],
+    ['DELETE', '/consents/traces'],
+    ['PUT', '/consents/memory', { notice_version: 1 }],
+    ['DELETE', '/consents/memory'],
+  ]
+  for (const [method, path, body] of removed) {
+    assertEquals((await call(token, method, path, body)).status, 404, `${method} ${path}`)
+  }
+})
+
+Deno.test('preferences round-trip per user and map check violations to 400', async () => {
   const a = await signIn()
   const b = await signIn()
-  const id = crypto.randomUUID()
-  const lesson = { kind: 'lesson', name: 'release.md', instruction: 'Bump the plugin version.', deleted: false }
 
-  assertEquals((await call(a, 'GET', '/memories')).status, 403)
-  assertEquals((await call(a, 'PUT', '/consents/memory', { notice_version: 1 })).status, 200)
-  const made = await call(a, 'PUT', `/memories/${id}`, lesson)
-  assertEquals(made.status, 200)
-  const first = made.body.memory.revision
-  assertEquals(Object.keys(made.body.memory).sort(), ['deleted_at', 'id', 'instruction', 'kind', 'name', 'revision', 'updated_at'])
-  const other = crypto.randomUUID()
-  const duplicate = await call(a, 'PUT', `/memories/${other}`, lesson)
-  assertEquals([duplicate.status, duplicate.body.error], [409, 'name_conflict'])
-  assertEquals((await call(a, 'PUT', `/memories/${id}`, lesson)).status, 409)
+  assertEquals((await call(a, 'GET', '/preferences')).status, 404)
 
-  const updated = await call(a, 'PUT', `/memories/${id}`, { ...lesson, base_revision: first, name: 'new.md' })
+  for (const bad of [
+    [], 'text', null,
+    { version: 1, share_failures: false },
+    { version: '2', share_failures: false },
+    { share_failures: false },
+    { version: 2 },
+    { version: 2, share_failures: 'true' },
+    { version: 2, share_failures: true, extra: 1 },
+    { version: 2, harness: '', model: 'claude-opus-5-5', share_failures: false },
+    { version: 2, harness: 'claude', model: '  ', share_failures: false },
+  ]) {
+    assertEquals((await call(a, 'PUT', '/preferences', bad)).status, 400, JSON.stringify(bad))
+  }
+
+  const firstDoc = { version: 2, harness: 'claude', model: 'claude-opus-5-5', share_failures: false }
+  const saved = await call(a, 'PUT', '/preferences', firstDoc)
+  assertEquals(saved.status, 200)
+  assertEquals(saved.body.document, firstDoc)
+  assert(typeof saved.body.updated_at === 'string')
+  assert(!('user_id' in saved.body))
+
+  const fetched = await call(a, 'GET', '/preferences')
+  assertEquals(fetched.status, 200)
+  assertEquals(fetched.body, saved.body)
+  assertEquals((await call(b, 'GET', '/preferences')).status, 404)
+
+  const secondDoc = { version: 2, harness: null, model: null, share_failures: true }
+  const updated = await call(a, 'PUT', '/preferences', secondDoc)
   assertEquals(updated.status, 200)
-  assert(updated.body.memory.revision > first)
-  const stale = await call(a, 'PUT', `/memories/${id}`, { ...lesson, base_revision: first })
-  assertEquals([stale.status, stale.body.memory.name], [409, 'new.md'])
-
-  const removed = await call(a, 'PUT', `/memories/${id}`, { ...lesson, base_revision: updated.body.memory.revision, deleted: true })
-  assert(removed.body.memory.deleted_at !== null)
-  assertEquals((await call(a, 'GET', `/memories?after=${first}`)).body.memories.length, 1)
-  assertEquals((await call(a, 'GET', `/memories?after=${removed.body.memory.revision}`)).body.memories.length, 0)
-  assertEquals((await call(a, 'PUT', `/memories/${other}`, lesson)).status, 200)
-  assertEquals((await call(a, 'GET', '/memories?since=0')).status, 400)
-  assertEquals((await call(a, 'GET', '/memories?after=0&after=1')).status, 400)
-  assertEquals((await call(a, 'PUT', `/memories/${id}`, { ...lesson, path: '/home' })).status, 400)
-
-  await call(b, 'PUT', '/consents/memory', { notice_version: 1 })
-  assertEquals((await call(b, 'GET', '/memories')).body.memories, [])
-  assertEquals((await call(b, 'PUT', `/memories/${id}`, { ...lesson, base_revision: first })).status, 404)
+  assertEquals(updated.body.document, secondDoc)
+  assert(Date.parse(updated.body.updated_at) >= Date.parse(saved.body.updated_at))
 })
 
-Deno.test('memory names and instructions have strict bounds and legacy fields are refused', async () => {
+Deno.test('failures require share_failures, support single and batch writes, filter by since and omit bytes on GET', async () => {
   const a = await signIn()
-  await call(a, 'PUT', '/consents/memory', { notice_version: 1 })
-  const path = `/memories/${crypto.randomUUID()}`
-  const valid = { name: 'a'.repeat(200), kind: 'preference', instruction: 'b'.repeat(2000), deleted: false }
-  for (const invalid of [
-    { name: '' }, { name: 'a'.repeat(201) }, { name: '../a.md' }, { name: 'dir\\a.md' }, { name: '..' },
-    { instruction: '' }, { instruction: 'b'.repeat(2001) }, { deleted: true }, { kind: 'user' },
-    { trigger: 'always' }, { scope: 'global' }, { support_count: 2 }, { source_session_id: null },
-  ]) assertEquals((await call(a, 'PUT', path, { ...valid, ...invalid })).status, 400, JSON.stringify(invalid))
-  assertEquals((await call(a, 'PUT', path, valid)).status, 200)
+  const b = await signIn()
+  const promptB64 = await gzip('Implement the parser for preferences and failures.')
+  const highEntropy = crypto.getRandomValues(new Uint8Array(180))
+  const outputB64 = toBase64(highEntropy)
+  assert(outputB64.length > 200, 'base64 fixture must span multiple 76-char lines')
+
+  const tOld = new Date(Date.now() - 3 * 3600_000).toISOString()
+  const tMid = new Date(Date.now() - 2 * 3600_000).toISOString()
+  const tNew = new Date(Date.now() - 1 * 3600_000).toISOString()
+
+  const repoFailure = {
+    id: crypto.randomUUID(),
+    occurred_at: tOld,
+    harness: 'claude',
+    harness_version: '2.1.352',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    role: 'implementer',
+    size: 'medium',
+    task: 'implement',
+    prompt: promptB64,
+    doing: ['read files', 'edit migration'],
+    blame: 'worker',
+    detected_by: 'follow_up',
+    kind: 'incomplete',
+    explanation: 'forgot the index',
+    repo: 'org/fern',
+    base_sha: SHA_A,
+    head_sha: SHA_B,
+  }
+  const outputFailure = {
+    id: crypto.randomUUID(),
+    occurred_at: tNew,
+    harness: 'codex',
+    model: 'gpt-6.3-astra',
+    blame: 'orchestrator',
+    detected_by: 'worker_failed',
+    kind: 'too_slow',
+    explanation: 'timed out',
+    output: outputB64,
+  }
+
+  // Blocked without preferences or with share_failures = false.
+  assertEquals((await call(a, 'POST', '/failures', repoFailure)).status, 403)
+  await call(a, 'PUT', '/preferences', { version: 2, harness: 'claude', model: 'claude-opus-5-5', share_failures: false })
+  assertEquals((await call(a, 'POST', '/failures', repoFailure)).status, 403)
+
+  // Enable share_failures and post single failure, then duplicate retry, then batch.
+  await call(a, 'PUT', '/preferences', { version: 2, harness: 'claude', model: 'claude-opus-5-5', share_failures: true })
+  const first = await call(a, 'POST', '/failures', repoFailure)
+  assertEquals(first.status, 202)
+  assertEquals(first.body, { accepted: 1 })
+
+  const retry = await call(a, 'POST', '/failures', repoFailure)
+  assertEquals(retry.status, 202)
+  assertEquals(retry.body, { accepted: 0 })
+
+  const midFailure = { occurred_at: tMid, blame: 'worker', detected_by: 'user', kind: 'wrong_result', output: outputB64 }
+  const batch = await call(a, 'POST', '/failures', [midFailure, outputFailure])
+  assertEquals(batch.status, 202)
+  assertEquals(batch.body, { accepted: 2 })
+
+  // GET /v1/failures returns newest first without prompt, output or user_id.
+  const all = await call(a, 'GET', '/failures')
+  assertEquals(all.status, 200)
+  assertEquals(all.body.failures.length, 3)
+  assertEquals(all.body.failures[0].id, outputFailure.id)
+  assertEquals(all.body.failures[2].id, repoFailure.id)
+  for (const row of all.body.failures) {
+    assert(!('prompt' in row), 'GET /v1/failures must omit prompt')
+    assert(!('output' in row), 'GET /v1/failures must omit output')
+    assert(!('user_id' in row), 'GET /v1/failures must omit user_id')
+  }
+  assertEquals(all.body.failures[2].doing, ['read files', 'edit migration'])
+  assertEquals(all.body.failures[2].repo, 'org/fern')
+  assertEquals(all.body.failures[2].base_sha, SHA_A)
+  assertEquals(all.body.failures[2].head_sha, SHA_B)
+
+  // GET /v1/failures?since=ISO filters inclusively and validates query params.
+  const since = await call(a, 'GET', `/failures?since=${encodeURIComponent(tMid)}`)
+  assertEquals(since.status, 200)
+  assertEquals(since.body.failures.length, 2)
+  assertEquals(since.body.failures[0].id, outputFailure.id)
+  assertEquals((await call(a, 'GET', '/failures?since=yesterday')).status, 400)
+  assertEquals((await call(a, 'GET', '/failures?other=1')).status, 400)
+
+  // Another user sees nothing and cannot probe or overwrite user A's failure id.
+  assertEquals((await call(b, 'GET', '/failures')).body, { failures: [] })
+  assertEquals((await call(b, 'POST', '/failures', outputFailure)).status, 403)
+  await call(b, 'PUT', '/preferences', { version: 2, share_failures: true })
+  assertEquals((await call(b, 'POST', '/failures', outputFailure)).body, { accepted: 0 })
+  assertEquals((await call(b, 'GET', '/failures')).body, { failures: [] })
+
+  // Disabling share_failures stops new writes while keeping reads and exports working.
+  await call(a, 'PUT', '/preferences', { version: 2, harness: 'claude', model: 'claude-opus-5-5', share_failures: false })
+  assertEquals((await call(a, 'POST', '/failures', outputFailure)).status, 403)
+  assertEquals((await call(a, 'GET', '/failures')).body.failures.length, 3)
+
+  // Export includes preferences and full failures with single-line base64 bytea.
+  const exp = await call(a, 'GET', '/export')
+  assertEquals(exp.status, 200)
+  assertEquals(Object.keys(exp.body).sort(), ['failures', 'preferences'])
+  assert(!JSON.stringify(exp.body).includes('user_id'))
+  assertEquals(exp.body.preferences.document.share_failures, false)
+  assertEquals(exp.body.failures.length, 3)
+
+  const exportedOutput = exp.body.failures[0]
+  assertEquals(exportedOutput.output, outputB64)
+  assert(!exportedOutput.output.includes('\n'))
+  assertEquals(fromBase64(exportedOutput.output), highEntropy)
+  assertEquals(exportedOutput.prompt, null)
+
+  const exportedRepo = exp.body.failures[2]
+  assertEquals(exportedRepo.prompt, promptB64)
+  assertEquals(await gunzip(exportedRepo.prompt), 'Implement the parser for preferences and failures.')
+  assertEquals(exportedRepo.output, null)
+
+  // Paginated export and invalid page param.
+  assertEquals((await call(a, 'GET', '/export?page=1')).body, exp.body)
+  assertEquals((await call(a, 'GET', '/export?page=2')).body, { preferences: null, failures: [] })
+  assertEquals((await call(a, 'GET', '/export?page=0')).status, 400)
 })
 
-Deno.test('deleting the account removes every row', async () => {
+Deno.test('failures map Postgres constraint violations and size limits to 400', async () => {
   const a = await signIn()
-  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
-  await call(a, 'PUT', '/consents/memory', { notice_version: 1 })
-  assertEquals((await call(a, 'POST', '/evaluations', [evaluation()])).status, 200)
-  assertEquals((await call(a, 'PUT', `/memories/${crypto.randomUUID()}`, { kind: 'preference', name: 'prefs.md', instruction: 'Keep diffs small.', deleted: false })).status, 200)
+  await call(a, 'PUT', '/preferences', { version: 2, share_failures: true })
+  const now = new Date().toISOString()
+  const okOutput = toBase64(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]))
+
+  const maxOutput = toBase64(new Uint8Array(65536))
+  assertEquals((await call(a, 'POST', '/failures', { occurred_at: now, output: maxOutput })).status, 202)
+
+  const tooBigOutput = toBase64(new Uint8Array(65537))
+  const refused: unknown[] = [
+    [],
+    { occurred_at: now },
+    { occurred_at: now, repo: 'org/repo', base_sha: SHA_A, head_sha: SHA_B, output: okOutput },
+    { occurred_at: now, repo: 'org/repo', base_sha: SHA_A },
+    { occurred_at: now, repo: 'org/repo', base_sha: 'a'.repeat(39), head_sha: SHA_B },
+    { occurred_at: now, repo: 'org/repo', base_sha: 'A'.repeat(40), head_sha: SHA_B },
+    { occurred_at: now, base_sha: SHA_A, output: okOutput },
+    { occurred_at: now, output: tooBigOutput },
+    { occurred_at: now, doing: { step: 1 }, output: okOutput },
+    { occurred_at: now, blame: 'user', output: okOutput },
+    { occurred_at: now, detected_by: 'other', output: okOutput },
+    { occurred_at: now, kind: 'other', output: okOutput },
+    { occurred_at: now, id: 'not-a-uuid', output: okOutput },
+    { occurred_at: now, user_id: crypto.randomUUID(), output: okOutput },
+    [{ occurred_at: now, output: okOutput }, { occurred_at: now, blame: 'invalid', output: okOutput }],
+  ]
+  for (const body of refused) {
+    assertEquals((await call(a, 'POST', '/failures', body)).status, 400, JSON.stringify(body).slice(0, 120))
+  }
+  // Only the initial 65536-byte failure was stored. The invalid batch rolled back atomically.
+  assertEquals((await call(a, 'GET', '/failures')).body.failures.length, 1)
+})
+
+Deno.test('posting failures purges entries older than 180 days', async () => {
+  const a = await signIn()
+  await call(a, 'PUT', '/preferences', { version: 2, share_failures: true })
+  const oldAt = new Date(Date.now() - 181 * 86_400_000).toISOString()
+  const recentAt = new Date().toISOString()
+  const out = toBase64(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]))
+  const oldId = crypto.randomUUID()
+  const recentId = crypto.randomUUID()
+
+  assertEquals((await call(a, 'POST', '/failures', [
+    { id: oldId, occurred_at: oldAt, output: out },
+    { id: recentId, occurred_at: recentAt, output: out },
+  ])).status, 202)
+
+  const rows = (await call(a, 'GET', '/failures')).body.failures
+  assertEquals(rows.length, 1)
+  assertEquals(rows[0].id, recentId)
+})
+
+Deno.test('deleting the account removes preferences and failures', async () => {
+  const a = await signIn()
+  await call(a, 'PUT', '/preferences', { version: 2, harness: 'claude', model: 'claude-opus-5-5', share_failures: true })
+  assertEquals((await call(a, 'POST', '/failures', {
+    occurred_at: new Date().toISOString(),
+    output: toBase64(new Uint8Array([0x1f, 0x8b, 0x08, 0x00])),
+  })).status, 202)
 
   assertEquals((await call(a, 'DELETE', '/account')).status, 204)
-  assertEquals((await call(a, 'GET', '/export')).body, { consents: [], evaluations: [], memories: [] })
+  assertEquals((await call(a, 'GET', '/export')).body, { preferences: null, failures: [] })
+  assertEquals((await call(a, 'GET', '/preferences')).status, 404)
 })
