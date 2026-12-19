@@ -64,6 +64,14 @@ export class Store {
     return this.call<Event[]>('eventsAfter', seq)
   }
 
+  replayStart(run: string | null) {
+    return this.call<{ runs: Run[]; agents: Agent[]; last: number }>('replayStart', run)
+  }
+
+  replayPage(after: number, last: number, run: string | null) {
+    return this.call<Event[]>('replayPage', after, last, run)
+  }
+
   snapshot(seq: number): Promise<Snapshot> {
     return this.call<Snapshot>('snapshot', seq)
   }
@@ -97,7 +105,11 @@ export class Store {
   }
 
   memoryUpsert(row: MemorySyncRow): Promise<void> {
-    return this.call<void>('memoryUpsert', row)
+    return this.memoryBatch([row])
+  }
+
+  memoryBatch(rows: (MemorySyncRow | string)[]): Promise<void> {
+    return this.call<void>('memoryBatch', rows)
   }
 
   memoryDelete(id: string): Promise<void> {
