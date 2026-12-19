@@ -887,3 +887,61 @@ test('repeat pulls use the last revision and missing files force a full pull', a
     server.stop(true)
   }
 })
+
+test('a rename during the first upload is captured before the periodic scan', async () => {
+  const original = join(memDir, 'first.md')
+  const next = join(memDir, 'next.md')
+  writeFileSync(original, 'keep')
+  let moved = false
+  const { server, sb, memories } = stubApi(req => {
+    if (req.method === 'PUT' && !moved) {
+      moved = true
+      unlinkSync(original)
+      writeFileSync(next, 'keep')
+    }
+    return undefined
+  })
+  setSession()
+  const store = new Store(':memory:')
+  const save = store.memoryUpsert.bind(store)
+  spyOn(store, 'memoryUpsert').mockImplementation(async row => {
+    await Bun.sleep(300)
+    await save(row)
+  })
+  const syncer = new Syncer(store, { sb, memoryDir: memDir, debounceMs: 50 })
+  try {
+    syncer.start()
+    await waitFor(() => memories.get(memoryUuid('first.md'))?.name === 'next.md')
+    expect(memories.size).toBe(1)
+  } finally {
+    await syncer.stop()
+    await store.close()
+    server.stop(true)
+  }
+})
+
+test('a remote deletion stays deleted across sync until a local edit', async () => {
+  const { server, sb, memories, bumpRevision } = stubApi()
+  setSession()
+  const store = new Store(':memory:')
+  const syncer = new Syncer(store, { sb, memoryDir: memDir })
+  const file = join(memDir, 'lesson.md')
+  const id = memoryUuid('lesson.md')
+  try {
+    writeFileSync(file, 'old advice')
+    await syncer.syncMemories()
+    const deleted = new Date().toISOString()
+    memories.set(id, { ...memories.get(id)!, instruction: '-', revision: bumpRevision(), deleted_at: deleted })
+    await syncer.pullMemories()
+    await syncer.syncMemories()
+    expect(memories.get(id)?.deleted_at).toBe(deleted)
+    expect(readFileSync(file, 'utf8')).toBe('old advice')
+    writeFileSync(file, 'new advice')
+    await syncer.syncMemories()
+    expect(memories.get(id)).toMatchObject({ instruction: 'new advice', deleted_at: null })
+  } finally {
+    await syncer.stop()
+    await store.close()
+    server.stop(true)
+  }
+})

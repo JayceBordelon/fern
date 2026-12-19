@@ -248,8 +248,8 @@ export class Syncer {
       const { session, consent } = this.consentState(true)
       if (session !== null && consent.memory && !this.blocked.memory && this.memoryDir !== null) {
         await this.pullMemoriesLocked()
-        await this.syncMemoriesLocked()
         this.ensureWatcher()
+        await this.syncMemoriesLocked()
       }
     })
   }
@@ -263,8 +263,8 @@ export class Syncer {
       const { session, consent } = this.consentState(true)
       if (session !== null && consent.memory && !this.blocked.memory) {
         await this.pullMemoriesLocked()
-        await this.syncMemoriesLocked()
         this.ensureWatcher()
+        await this.syncMemoriesLocked()
       }
     })
   }
@@ -532,7 +532,13 @@ export class Syncer {
     if (res.kind === 'conflict') {
       const current = res.body?.memory as ServerMemory | undefined
       if (current === undefined) return { ok: false, stop: false }
-      if (!deleted && current.deleted_at === null && current.name === basename(relPath) && sha256(current.instruction) === hash) {
+      // A conflict is not permission to revive a deletion or delete a newer remote edit.
+      if (current.deleted_at !== null) return { ok: true, revision: current.revision }
+      if (deleted) {
+        this.cursor = undefined
+        return { ok: false, stop: false }
+      }
+      if (current.name === basename(relPath) && sha256(current.instruction) === hash) {
         return { ok: true, revision: current.revision }
       }
       const fresh = this.readSession(false) ?? session
@@ -661,7 +667,11 @@ export class Syncer {
       const changes: (MemorySyncRow | string)[] = []
       for (const m of memories) {
         if (m.deleted_at !== null) {
-          if (tracked.has(m.id)) changes.push(m.id)
+          // Keep the last synced hash as a local baseline. Only a later edit can revive this file.
+          const old = tracked.get(m.id)
+          if (old && old.revision < m.revision) {
+            changes.push(existsSync(join(dir, old.rel_path)) ? { ...old, revision: m.revision } : m.id)
+          }
           continue
         }
         if (!memoryFile(m.name)) continue
