@@ -1,0 +1,23 @@
+# Runs ./scripts/check on every pull request and push to main. Vercel deploys fern-agent.com from site/ on main
+# and previews it on pull requests that change site/.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/setup
+      - run: ./scripts/check

@@ -5,20 +5,18 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
-import type { Arrival } from './callback'
+import { NOTICE_VERSION, type Arrival } from './callback'
 import { ensureDaemon } from './daemon'
 import { loginEnv } from './harness'
 import { CHOICES } from './pages'
 import { GARDEN_URL, configDir } from './paths'
 import { accent, bold, dim, off, ok, spin, warn } from './style'
-import { STATUS } from './usage'
 
-export { CHOICES }
+export { CHOICES, NOTICE_VERSION }
 
 // The publishable key is public by design. Row level security and the API's own checks guard the data.
 export type Supabase = { url: string; key: string }
 export const SUPABASE: Supabase = { url: 'https://wslkrrkrytprygitaksv.supabase.co', key: 'sb_publishable_J2JvEhSMklJlMFRN8euUZA_L9DWzOuv' }
-export const NOTICE_VERSION = 2
 export const PURPOSES = ['memory', 'traces'] as const
 export type Purpose = (typeof PURPOSES)[number]
 
@@ -186,6 +184,10 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
   const wait = await fetch(`${garden}/auth/wait?state=${state}`, { redirect: 'error', signal: AbortSignal.timeout(SIGN_IN_MS) })
   if (wait.status === 404) throw new Error('fern: the running garden daemon is older than this Fern and cannot take a sign-in. Run fern stop once its workers finish, then fern login.')
   if (!wait.ok) throw new Error(`fern: the garden daemon refused the sign-in (${wait.status}): ${await wait.text()}`)
+  if (wait.headers.get('x-fern-notice') !== String(NOTICE_VERSION)) {
+    await wait.body?.cancel()
+    throw new Error('fern: the running garden daemon has a different consent notice. Restart it once its workers finish, then run fern login.')
+  }
   const url = authorizeUrl(challenge, state, garden, sb)
   console.log(`\n  ${bold(accent('fern'))} ${dim('sign in')}\n`)
   console.log('  Sign in with your Google account. Your browser is opening.')
@@ -254,9 +256,25 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
   return { session, fresh }
 }
 
-export async function login() {
-  const { session, fresh } = await signedIn()
+export async function pullAccountMemories(garden = GARDEN_URL, cwd = process.cwd()) {
+  try {
+    await ensureDaemon({ url: garden })
+    await fetch(`${garden}/sync/pull`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    })
+  } catch {
+    // Offline or an older daemon should not stop sign-in.
+  }
+}
+
+export async function login(opts: GateOpts = {}) {
+  const { session, fresh } = await signedIn(opts)
   if (!fresh) console.log(`\n  ${signedInLine(session)}`)
+  if (session.consent?.memory) await pullAccountMemories(opts.garden ?? GARDEN_URL)
   await harnessLogins()
 }
 
@@ -265,6 +283,12 @@ export const INSTALL = {
   codex: 'npm install -g @openai/codex',
   agy: 'brew install --cask antigravity-cli',
 } as const
+export const STATUS = {
+  claude: ['auth', 'status', '--json'],
+  codex: ['login', 'status'],
+  agy: ['login', '--status'],
+}
+
 const LOGIN = { claude: ['auth', 'login'], codex: ['login'], agy: ['login'] } as const
 type Harness = keyof typeof INSTALL
 const NAME_WIDTH = Math.max(...Object.keys(INSTALL).map(name => name.length))

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import claudeCode from './mappings/claude-code.json'
 import codex from './mappings/codex.json'
 import type { Attrs, Record_, Value } from './otlp'
+import { IDENT, errorCode } from './outbox'
 import type { Agent, Event, Family, Kind, Msg, Run } from './types'
 
 type Spec = {
@@ -36,8 +37,7 @@ export type Mapping = {
 
 export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Mapping]
 export const MAIN = 'main'
-const RESOURCE_KEYS = ['service.name', 'fern.run']
-const MILESTONES_TOOL = 'mcp__fern__milestones'
+const COMMON_KEYS = ['service.name', 'service.version', 'fern.run', 'error_code']
 const AGENT_TOOLS = new Set(['Agent', 'Task'])
 const DEFAULT_SUBAGENT = 'general-purpose'
 const PENDING_TTL_MS = 30_000
@@ -48,9 +48,9 @@ export function cleanTitle(value: unknown) {
   return text === '' ? null : text
 }
 
-// The only attribute names the decoder keeps: those a mapping reads, and the resource keys above.
+// Keep only the common fields and the attributes read by a mapping.
 export function allowlist(mappings: readonly Mapping[] = MAPPINGS) {
-  const keys = new Set<string>(RESOURCE_KEYS)
+  const keys = new Set(COMMON_KEYS)
   for (const m of mappings) {
     for (const key of [m.event, m.time, m.session, m.agent, m.model, m.effort]) if (key !== undefined) keys.add(key)
     for (const spec of Object.values(m.events)) {
@@ -91,8 +91,6 @@ function blank(e: Pick<Event, 'run_id' | 'agent_id' | 'session_id' | 'harness' |
   return { tool: null, ok: null, dur_ms: null, tok_in: null, tok_out: null, tok_cache_r: null, tok_cache_w: null, tok_reason: null, fill_pm: null, native_ref: null, ...e }
 }
 
-type Plan = { names: string[]; reached: boolean[] }
-
 export class Ingest {
   // Model name to context window, from the harnesses' own catalogs, for those that do not report it per request.
   windows: Record<string, number>
@@ -101,7 +99,6 @@ export class Ingest {
   private agents = new Map<string, Agent>()
   private lastMs = new Map<string, number>()
   private lastWindow = new Map<string, number>()
-  private plans = new Map<string, Plan>()
   private pending = new Map<string, Array<{ type: string; title: string; at: number }>>()
   // Worker turns can start and end within one millisecond, so their keys count instead of trusting the clock.
   private workerEvents = 0
@@ -193,6 +190,9 @@ export class Ingest {
     event.dur_ms = num(rec.attrs[spec.dur ?? ''])
     event.tool = str(rec.attrs[spec.tool ?? ''])
     event.ok = flag(rec.attrs[spec.ok ?? ''])
+    const version = str(rec.resource['service.version'])
+    event.harness_version = version && IDENT.test(version) ? version : null
+    event.error_code = event.ok === 0 ? errorCode(rec.attrs.error_code) : null
     event.native_ref = session
     const reported = num(rec.attrs[spec.window ?? ''])
     if (reported !== null) this.lastWindow.set(session, reported)
@@ -206,8 +206,7 @@ export class Ingest {
   }
 
   // A Claude Code hook post. Only these fields are read: session_id, hook_event_name, source, agent_id,
-  // agent_type, description, tool_name, the Agent/Task tool's description and subagent_type, and the milestones
-  // tool's own input.
+  // agent_type, description, tool_name, and the Agent/Task tool's description and subagent_type.
   hook(body: Record<string, unknown>, runHeader: string | null, recv: number): Msg[] {
     const out: Msg[] = []
     const session = typeof body.session_id === 'string' ? body.session_id : null
@@ -231,12 +230,6 @@ export class Ingest {
       this.agent(out, { run_id, agent_id: sub, parent_id: MAIN, role, title, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
       event('agent_start', sub)
     } else if (name === 'SubagentStop' && sub !== null) event('agent_end', sub, 1)
-    else if (name === 'PostToolUse' && body.tool_name === MILESTONES_TOOL && sub !== null) {
-      const title = cleanTitle((body.tool_input as { title?: unknown } | undefined)?.title)
-      if (title !== null) out.push(...this.retitle(run_id, sub, title))
-      const milestone = this.plan(run_id, sub, body.tool_input)
-      if (milestone !== undefined) out.push({ milestone: title === null ? milestone : { ...milestone, title } })
-    }
     return out
   }
 
@@ -261,24 +254,6 @@ export class Ingest {
     if (live.length === 0) this.pending.delete(session)
     else this.pending.set(session, live)
     return match?.title ?? null
-  }
-
-  // The plugin's milestones tool, replayed: set names the plan, done marks one.
-  private plan(run_id: string, agent_id: string, input: unknown) {
-    const call = (input ?? {}) as { action?: unknown; milestones?: unknown; milestone?: unknown }
-    const key = `${run_id}/${agent_id}`
-    if (call.action === 'set' && Array.isArray(call.milestones)) {
-      const names = call.milestones.filter((one): one is string => typeof one === 'string')
-      this.plans.set(key, { names, reached: names.map(() => false) })
-    } else if (call.action === 'done') {
-      const plan = this.plans.get(key)
-      if (plan === undefined) return undefined
-      const n = typeof call.milestone === 'number' ? call.milestone - 1 : plan.names.findIndex((one, i) => one === call.milestone || `${i + 1}` === String(call.milestone).replace(/^m/i, ''))
-      if (n >= 0 && n < plan.names.length) plan.reached[n] = true
-    } else return undefined
-    const plan = this.plans.get(key)!
-    const done = plan.reached.filter(Boolean).length
-    return { run_id, agent_id, done, total: plan.names.length, label: plan.names[plan.reached.indexOf(false)] ?? plan.names.at(-1) ?? '' }
   }
 
   // A worker Fern started: its agent row now, its native session once the harness names it, its end when it exits.

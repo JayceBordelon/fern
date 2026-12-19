@@ -1,0 +1,104 @@
+#!/bin/sh
+# Installs fern: curl -fsSL https://fern-agent.com/install | sh
+# FERN_VERSION=1.5.0 pins a version. Running it again upgrades to the latest release.
+set -eu
+
+REPO=JayceBordelon/fern
+ROOT="$HOME/.fern"
+BIN="$HOME/.local/bin"
+
+fail() {
+  printf 'fern install: %s\n' "$1" >&2
+  exit 1
+}
+
+for tool in curl tar uname; do
+  command -v "$tool" > /dev/null 2>&1 || fail "$tool is required."
+done
+
+case "$(uname -s)" in
+  Darwin) os=darwin ;;
+  Linux) os=linux ;;
+  *) fail "$(uname -s) is not supported. Fern runs on macOS and Linux." ;;
+esac
+case "$(uname -m)" in
+  arm64 | aarch64) arch=arm64 ;;
+  x86_64 | amd64) arch=x64 ;;
+  *) fail "$(uname -m) is not supported. Fern runs on arm64 and x64." ;;
+esac
+# A shell under Rosetta reports x64 on Apple silicon.
+if [ "$os-$arch" = darwin-x64 ] && [ "$(sysctl -n sysctl.proc_translated 2> /dev/null || true)" = 1 ]; then
+  arch=arm64
+fi
+if [ "$os" = linux ] && ldd --version 2>&1 | grep -qi musl; then
+  fail "musl libc (Alpine and the like) is not supported yet. Fern needs glibc."
+fi
+
+if [ -n "${FERN_VERSION:-}" ]; then
+  version=${FERN_VERSION#v}
+else
+  latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || fail "could not reach GitHub."
+  version=${latest##*/tag/v}
+fi
+case "$version" in
+  '' | */*) fail "could not find a Fern release." ;;
+esac
+
+asset="fern-$os-$arch.tar.gz"
+# FERN_DOWNLOAD_URL stands in for the release's download folder, for testing a local build.
+base=${FERN_DOWNLOAD_URL:-https://github.com/$REPO/releases/download/v$version}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+printf 'Downloading fern %s for %s-%s\n' "$version" "$os" "$arch"
+curl -fsSL "$base/$asset" -o "$tmp/$asset" || fail "could not download $base/$asset"
+curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
+
+expected=$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+if command -v sha256sum > /dev/null 2>&1; then
+  actual=$(sha256sum "$tmp/$asset" | cut -d ' ' -f 1)
+else
+  actual=$(shasum -a 256 "$tmp/$asset" | cut -d ' ' -f 1)
+fi
+[ -n "$expected" ] && [ "$expected" = "$actual" ] || fail "the checksum of $asset does not match SHA256SUMS."
+
+dest="$ROOT/versions/$version"
+mkdir -p "$ROOT/versions"
+rm -rf "$dest.new"
+mkdir "$dest.new"
+tar -xzf "$tmp/$asset" -C "$dest.new"
+[ -x "$dest.new/bin/fern" ] || fail "$asset holds no bin/fern."
+rm -rf "$dest"
+mv "$dest.new" "$dest"
+
+# Point current at the new version in one rename, so a running fern never sees it missing.
+ln -sfn "versions/$version" "$ROOT/current.new"
+if [ "$os" = darwin ]; then
+  mv -fh "$ROOT/current.new" "$ROOT/current"
+else
+  mv -fT "$ROOT/current.new" "$ROOT/current"
+fi
+mkdir -p "$BIN"
+ln -sfn "$ROOT/current/bin/fern" "$BIN/fern"
+
+printf 'Installed fern %s in %s\n' "$version" "$dest"
+case ":$PATH:" in
+  *":$BIN:"*)
+    found=$(command -v fern 2> /dev/null || true)
+    if [ "$found" != "$BIN/fern" ]; then
+      printf 'Another fern comes first on your PATH: %s. Remove it to use this one.\n' "$found"
+    fi
+    ;;
+  *)
+    # shellcheck disable=SC2016
+    line='export PATH="$HOME/.local/bin:$PATH"'
+    case "${SHELL##*/}" in
+      fish) add='fish_add_path ~/.local/bin' ;;
+      zsh) add="echo '$line' >> ~/.zshrc" ;;
+      bash) if [ "$os" = darwin ]; then add="echo '$line' >> ~/.bash_profile"; else add="echo '$line' >> ~/.bashrc"; fi ;;
+      *) add="echo '$line' >> ~/.profile" ;;
+    esac
+    printf '%s is not on your PATH. Add it, then open a new terminal: %s\n' "$BIN" "$add"
+    ;;
+esac
+printf 'Run fern to start\n'

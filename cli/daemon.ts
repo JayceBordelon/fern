@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
-import pkg from '../fern/.claude-plugin/plugin.json'
+import pkg from '../package.json'
 import { renewSession } from './account'
 import { Callbacks } from './callback'
 import { self, which } from './harness'
@@ -13,12 +13,16 @@ import { decode } from './otlp'
 import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
 import { Store } from './store'
 import { off, ok } from './style'
+import { Syncer, memoryDirFromHook, projectMemoryDir } from './sync'
+import type { SyncOpts, SyncStatus } from './sync'
 import type { Milestone, Msg } from './types'
 import { Usage } from './usage'
 import { Workers, groupAlive, killTree } from './workers'
 import type { WorkerStatus } from './workers'
 
-const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000
+export type { SyncStatus }
+
+const PRUNE_EVERY_MS = 60 * 60 * 1000
 const KEEP = allowlist()
 export const DAEMON_TIMEOUT_MS = 3000
 
@@ -148,11 +152,12 @@ export class Daemon {
   readonly store: Store
   readonly ingest: Ingest
   readonly workers: Workers
+  readonly syncer: Syncer
   readonly callbacks = new Callbacks()
   private listeners = new Set<Listener>()
-  private viewers = new Set<ReadableStreamDefaultController<string>>()
-  private drivers = new Map<string, ReadableStreamDefaultController<string>>()
+  private viewers = new Map<ReadableStreamDefaultController<string>, boolean>()
   private milestones = new Map<string, Milestone>()
+  private pending = new Set<Promise<void>>()
   private servers: Array<ReturnType<typeof Bun.serve>> = []
   private timer: ReturnType<typeof setInterval> | undefined
   private stopping = false
@@ -162,36 +167,71 @@ export class Daemon {
     dbPath = join(stateDir(), 'fern.db'),
     readonly usage = new Usage(),
     private onExit: () => void = () => process.exit(0),
+    syncOpts: SyncOpts = {},
   ) {
+    usage.onChange = () => {
+      const line = JSON.stringify({ usage: usage.current }) + '\n'
+      for (const [viewer, plans] of this.viewers) if (plans) viewer.enqueue(line)
+    }
     this.store = new Store(dbPath)
+    this.syncer = new Syncer(this.store, syncOpts)
     this.ingest = new Ingest(windows)
     this.workers = new Workers({
       started: (agent, harness) => this.take(this.ingest.workerStart(agent, harness, Date.now())),
       session: (run, agent, native) => this.ingest.workerSession(run, agent, native),
-      ended: (run, owner, harness, result) => {
-        this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now()))
-        // A nested worker belongs to the worker that launched it, never to the driver.
-        if (owner === null) this.drivers.get(run)?.enqueue(`${JSON.stringify(result)}\n`)
+      ended: (run, _owner, harness, result) => {
+        void this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now())).catch(() => {})
       },
     }, usage)
   }
 
   // Ingest, the log, then every viewer: the one path every message takes.
-  take(msgs: Msg[]) {
-    if (msgs.length === 0) return
-    for (const msg of this.store.write(msgs)) {
-      if ('milestone' in msg) this.milestones.set(`${msg.milestone.run_id}/${msg.milestone.agent_id}`, msg.milestone)
-      for (const listen of this.listeners) listen(msg)
-    }
+  take(msgs: Msg[]): Promise<void> {
+    if (msgs.length === 0) return Promise.resolve()
+    const work = (async () => {
+      const written = await this.store.write(msgs)
+      for (const msg of written) {
+        if ('milestone' in msg) this.milestones.set(`${msg.milestone.run_id}/${msg.milestone.agent_id}`, msg.milestone)
+        for (const listen of this.listeners) listen(msg)
+      }
+    })()
+    this.pending.add(work)
+    void work.finally(() => this.pending.delete(work))
+    return work
   }
 
   subscribe(listen: Listener, after = 0) {
-    for (const run of this.store.runs()) listen({ run })
-    for (const agent of this.store.agents()) listen({ agent })
-    for (const event of this.store.eventsAfter(after)) listen({ event })
-    for (const milestone of this.milestones.values()) listen({ milestone })
-    this.listeners.add(listen)
-    return () => this.listeners.delete(listen)
+    let live = false
+    let cancelled = false
+    let maxSeq = after
+    const buffer: Msg[] = []
+    const deliver: Listener = msg => {
+      if (cancelled) return
+      if (!live) {
+        buffer.push(msg)
+        return
+      }
+      if ('event' in msg && msg.event.seq !== undefined && msg.event.seq <= maxSeq) return
+      listen(msg)
+    }
+    this.listeners.add(deliver)
+    void this.store.snapshot(after).then(({ runs, agents, events }) => {
+      if (cancelled) return
+      for (const run of runs) listen({ run })
+      for (const agent of agents) listen({ agent })
+      for (const event of events) {
+        if (event.seq !== undefined && event.seq > maxSeq) maxSeq = event.seq
+        listen({ event })
+      }
+      for (const milestone of this.milestones.values()) listen({ milestone })
+      live = true
+      for (const msg of buffer) deliver(msg)
+      buffer.length = 0
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+      return this.listeners.delete(deliver)
+    }
   }
 
   status(): DaemonStatus {
@@ -202,11 +242,8 @@ export class Daemon {
       run: r.run_id,
       harness: r.harness,
       model: r.model,
-      status: this.drivers.has(r.run_id) || working.has(r.run_id) || r.last_ms >= cutoff ? 'active' : 'idle',
+      status: working.has(r.run_id) || r.last_ms >= cutoff ? 'active' : 'idle',
     }))
-    for (const run of this.drivers.keys()) {
-      if (!runs.some(r => r.run === run)) runs.push({ run, harness: 'claude-code', model: null, status: 'active' })
-    }
     return { runs, workers }
   }
 
@@ -214,8 +251,9 @@ export class Daemon {
     this.servers.push(Bun.serve({ hostname: HOST, port: ports.otlp, fetch: req => this.otlp(req) }))
     this.servers.push(Bun.serve({ hostname: HOST, port: ports.mcp, idleTimeout: 0, fetch: req => this.http(req, note) }))
     this.usage.start()
-    this.store.prune(Date.now())
-    this.timer = setInterval(() => this.store.prune(Date.now()), PRUNE_EVERY_MS)
+    this.syncer.start()
+    void this.store.prune(Date.now()).catch(() => {})
+    this.timer = setInterval(() => void this.store.prune(Date.now()).catch(() => {}), PRUNE_EVERY_MS)
     return this.servers
   }
 
@@ -229,14 +267,14 @@ export class Daemon {
   async stop() {
     clearInterval(this.timer)
     await Promise.all([this.workers.stopAll(), this.usage.stop()])
-    for (const viewer of this.viewers) { try { viewer.close() } catch {} }
+    await Promise.allSettled([...this.pending])
+    await this.syncer.stop()
+    for (const viewer of this.viewers.keys()) { try { viewer.close() } catch {} }
     this.viewers.clear()
     this.listeners.clear()
-    for (const driver of this.drivers.values()) { try { driver.close() } catch {} }
-    this.drivers.clear()
     await Promise.race([Promise.all(this.servers.map(server => server.stop())), Bun.sleep(200)])
     for (const server of this.servers) server.stop(true)
-    this.store.close()
+    await this.store.close()
   }
 
   private async otlp(req: Request) {
@@ -250,7 +288,7 @@ export class Daemon {
       return new Response(`malformed OTLP: ${(error as Error).message}`, { status: 400 })
     }
     const now = Date.now()
-    this.take(records.flatMap(rec => this.ingest.record(rec, now)))
+    await this.take(records.flatMap(rec => this.ingest.record(rec, now)))
     return Response.json({})
   }
 
@@ -259,32 +297,42 @@ export class Daemon {
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
       const body = await req.json()
-      const answer = await handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, (r, agent, done, total, label, title) => {
+      const answer = await handle(body, run, req.headers.get('x-fern-agent'), this, async (r, agent, done, total, label, title) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
         const updates = title === undefined ? [] : (this.workers.retitle(r, agent, title), this.ingest.retitle(r, agent, title))
-        this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label, ...(title === undefined ? {} : { title }) } }])
+        await this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label, ...(title === undefined ? {} : { title }) } }])
       }, pkg.version)
       return answer === null ? new Response(null, { status: 202 }) : Response.json(answer)
     }
     if (url.pathname === '/mcp') return new Response('method not allowed', { status: 405 })
     if (url.pathname === '/hook' && req.method === 'POST') {
       try {
-        this.take(this.ingest.hook(await req.json(), run, Date.now()))
+        const body = await req.json() as Record<string, unknown>
+        const memoryDir = memoryDirFromHook(body)
+        if (memoryDir !== null) this.syncer.watchMemoryDir(memoryDir)
+        await this.take(this.ingest.hook(body, run, Date.now()))
       } catch (error) {
         return new Response((error as Error).message, { status: 400 })
       }
       return Response.json({})
     }
-    if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0))
-    if (url.pathname === '/workers' && req.method === 'GET') {
-      if (!run || req.headers.has('x-fern-agent')) return new Response('a driver run is required', { status: 400 })
-      if (this.drivers.has(run)) return new Response('this run already has a listener', { status: 409 })
-      return this.results(run)
-    }
+    if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0), url.searchParams.has('usage'))
     if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
       const ok = this.usage.noteClaude(await req.json().catch(() => null))
       return new Response(null, { status: ok ? 204 : 400 })
+    }
+    if (url.pathname === '/sync' && req.method === 'GET') {
+      return Response.json(await this.syncer.status(), { headers: { 'cache-control': 'no-store' } })
+    }
+    if (url.pathname === '/sync/pull' && req.method === 'POST') {
+      const body = await req.json().catch(() => null) as { cwd?: unknown; memory_dir?: unknown } | null
+      const dir = typeof body?.memory_dir === 'string' && body.memory_dir !== ''
+        ? body.memory_dir
+        : typeof body?.cwd === 'string' && body.cwd !== ''
+          ? projectMemoryDir(body.cwd)
+          : undefined
+      return Response.json(await this.syncer.pullMemories(dir), { headers: { 'cache-control': 'no-store' } })
     }
     if (url.pathname === '/auth/wait' && req.method === 'GET') return this.callbacks.wait(url.searchParams.get('state') ?? '')
     if (url.pathname === '/auth/callback' && req.method === 'GET') return this.callbacks.arrive(url)
@@ -299,30 +347,18 @@ export class Daemon {
     return new Response('not found', { status: 404 })
   }
 
-  // Live only. Replies never enter the log, exports or the viewer stream.
-  private results(run: string) {
-    const body = new ReadableStream<string>({
-      start: controller => {
-        this.drivers.set(run, controller)
-        controller.enqueue('\n')
-      },
-      cancel: () => {
-        this.drivers.delete(run)
-      },
-    })
-    return new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } })
-  }
-
   // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.
-  private stream(after: number) {
+  private stream(after: number, plans: boolean) {
     let stop = () => false
     let ctrl: ReadableStreamDefaultController<string> | undefined
     const body = new ReadableStream<string>({
       start: controller => {
         ctrl = controller
-        this.viewers.add(controller)
+        this.viewers.set(controller, plans)
         controller.enqueue('\n')
-        stop = this.subscribe(msg => controller.enqueue(`${JSON.stringify(msg)}\n`), after)
+        stop = this.subscribe(msg => {
+          try { controller.enqueue(`${JSON.stringify(msg)}\n`) } catch {}
+        }, after)
       },
       cancel: () => {
         if (ctrl) this.viewers.delete(ctrl)

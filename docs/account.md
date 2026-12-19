@@ -5,7 +5,7 @@ The first `fern` on a machine signs you in to Fern with Google in your browser, 
 ## Signing in
 
 1. Fern checks that it can reach its sign-in server. The first launch needs a network connection and stops with a clear message without one.
-2. It makes a fresh PKCE pair (S256) and a random state, and registers the state with the garden daemon at `GET /auth/wait`.
+2. It makes a fresh PKCE pair (S256) and a random state, and registers the state with the garden daemon at `GET /auth/wait`. The CLI checks that the daemon serves the current consent notice before opening your browser.
 3. Your browser opens Supabase's Google sign-in. Fern prints the link too, dim on its own line so it can be copied, and shows a spinner (on a terminal) until you finish.
 4. Google and Supabase send the browser back to `http://127.0.0.1:4319/auth/callback` with a code and the state. A callback with any other state is refused. For a matching state, the daemon holds the code and serves a local page with the live garden and your two optional data choices.
 5. When you click Continue, the page posts the state and both choices to `POST /auth/consent` on the same local daemon. Only then does the daemon hand the code and choices to the waiting CLI and switch the page to its signed-in state.
@@ -19,7 +19,7 @@ The session is one file, `session.json`, in Fern's config dir (beside `roles.jso
 
 | OS | Path |
 | --- | --- |
-| macOS | `~/Library/Application Support/fern/session.json` |
+| macOS | `$XDG_CONFIG_HOME/fern/session.json` when set, else `~/Library/Application Support/fern/session.json` |
 | Linux | `$XDG_CONFIG_HOME/fern/session.json`, else `~/.config/fern/session.json` |
 | Windows | `%APPDATA%\fern\session.json` |
 
@@ -34,12 +34,28 @@ Fern never reads or writes Claude, Codex or Google credentials, the Keychain or 
 
 ## Your two choices
 
-On the sign-in page, Fern shows two separate switches, both free and off by default. With them on, Fern learns what you like and which models get your work right, so it makes fewer mistakes and spends less over time. Leave both off and Fern works just the same.
+Both switches are optional and off by default. The garden works with both off. Each grant records your account ID, the purpose, the notice version and when you granted it. Turning a switch off adds a revocation time to an active grant. It stops sync for that purpose. You can still export past records. Deleting your account removes them.
 
-- **Personalization.** Saves your preferences, like how you want code written and which tools you reach for, to your account. Every session on every machine starts out knowing them.
-- **Routing optimization.** Saves how each task went: what kind of task it was, the model and effort, the cost, and whether it got done. Fern uses this to send each kind of task to the model that does it well for the least money. Never prompts, replies, code, files or paths.
+- **Personalization** (`memory`) saves Claude Code auto-memory files from the active project. Each record holds your account ID, a stable memory ID, the file name (up to 200 characters), a kind (`lesson` or `preference`), the first 2,000 characters of the file as the instruction, a revision, an update time and a deletion time if deleted. This includes the contents of `MEMORY.md` and any private details you put in memory files. File names must be unique among your live memories. The directory path stays local.
+- **Routing optimization** (`traces`) saves one evaluation when the main driver calls `task_verdict` for a worker or its own run. A correction replaces that task's evaluation. Each record holds your account ID, a stable task ID, the verdict time, category, harness, model, effort and estimated cost in US dollars when known, and a pass or fail verdict. A failure must have one reason from `wrong_result`, `incomplete`, `broke_something`, `too_slow`, `too_costly` or `other`.
 
-On is recorded with `PUT /v1/consents/{memory|traces}` under the notice version (now 2). Off is recorded with `DELETE` on the same route, which revokes an earlier yes. To change your mind, run `fern logout`, then `fern login`. When the notice changes, Fern asks you to sign in again in your browser to review the updated choices. The hosted API and what it accepts are described in [server/README.md](../server/README.md). The CLI records your choices but uploads nothing yet.
+For **failed tasks only**, Routing optimization also saves the harness version when known and up to 4 KiB of the latest steps in order. Each step records the time since the task started, the kind of step, tool name, outcome, error code and input and output token counts. The server records the step and retry counts and when the trace was saved. A correction to pass removes it. The next evaluation upload purges traces older than 180 days.
+
+Fern combines results from all users who opt in and analyzes them without identities to find which models fail at which tasks. Turning Routing optimization off takes your results out of this analysis. Routing optimization never sends task content, prompts, replies, code, files, paths, tool arguments, tool output, titles or raw run and session IDs.
+
+Fern estimates cost from the task's local input and output token counts at the catalog rates for each request. Costs can differ from your bill. The driver can read your own results with `routing_profile`. Automatic model selection still uses the local catalog and plan availability.
+
+On is recorded with `PUT /v1/consents/{memory|traces}` under notice version 3. Off is recorded with `DELETE` on the same route, which revokes an earlier yes. To change your mind, run `fern logout`, then `fern login`. When the notice changes, Fern asks you to sign in again in your browser to review the updated choices. Earlier notices do not authorize failure traces or shared analysis. The hosted API and what it accepts are described in [server/README.md](../server/README.md).
+
+## Cloud sync
+
+The garden daemon handles all memory and evaluation transfers. Tools never receive your account token.
+
+- **Evaluations.** The daemon keeps one pending verdict per account and task in SQLite. It sends up to 100 at a time to `POST /v1/evaluations` every 60 seconds, at 100 waiting tasks or on shutdown. Retries keep the same task IDs. Network and server failures back off for up to 10 minutes. A consent refusal clears pending verdicts for that account and pauses uploads until consent changes.
+- **Memory files.** The daemon watches `~/.claude/projects/<project>/memory/` for nonempty Markdown files. It waits three seconds after changes, skips unchanged content and keeps the same ID for a rename with matching content in that window. Local sync records hold IDs, relative paths, hashes, revisions and sync times. A deletion replaces the hosted instruction with `-`. The next memory write for your account purges deletion records older than 30 days.
+- **Pull on sign-in.** With Personalization on, `fern login`, each `fern` launch and daemon startup ask the daemon to fetch `GET /v1/memories` and write missing or older files into the project memory directory. Newer local files are left alone.
+- **Local retention.** The daemon removes acknowledged evaluations from the queue and drops unsent rows after 30 days. It prunes garden events older than 24 hours every hour.
+- **Status and turning sync off.** `fern status` shows a Sync section with each purpose on, off or paused (the server refused it), the last successful upload, waiting rows, local db size and any last error. To turn either purpose off, run `fern logout` and then `fern login` with that switch off. The daemon re-reads `session.json` on each flush so consent changes apply without a restart.
 
 ## Harness logins
 

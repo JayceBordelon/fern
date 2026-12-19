@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
-import { claudeMcp, codexConfig, harnessEnv } from '../harness'
+import { MILESTONES_TOOL, claudeMcp, claudeSettings, codexConfig, harnessEnv } from '../harness'
 import { DRIVERS, gardenAction, ghosttyScript, harnessCommand, modelName, modelsFor, waitForGarden } from '../launch'
 import { HOST } from '../paths'
 import { select } from '../style'
@@ -21,8 +21,12 @@ test('the launch environment drops credentials, keeps the config dir and turns e
   for (const flag of ['OTEL_LOG_USER_PROMPTS', 'OTEL_LOG_ASSISTANT_RESPONSES', 'OTEL_LOG_TOOL_DETAILS', 'OTEL_LOG_TOOL_CONTENT', 'OTEL_LOG_RAW_API_BODIES']) expect(env[flag]).toBe('0')
 })
 
-test('Claude gets the garden over HTTP with its run in a header, Codex through the stdio shim with prompts off', () => {
+test('Claude gets the garden over HTTP with its run in a header and its hooks through fern hook, Codex through the stdio shim with prompts off', () => {
   expect(JSON.parse(claudeMcp('r1', 'w2'))).toEqual({ mcpServers: { garden: { type: 'http', url: 'http://127.0.0.1:4319/mcp', headers: { 'X-Fern-Run': 'r1', 'X-Fern-Agent': 'w2' } } } })
+  const { hooks } = JSON.parse(claudeSettings('r1'))
+  expect(Object.keys(hooks)).toEqual(['SessionStart', 'PreToolUse', 'SubagentStart', 'SubagentStop'])
+  expect(hooks.PreToolUse[0].matcher).toBe(`Agent|Task|${MILESTONES_TOOL}`)
+  expect(hooks.SessionStart[0].hooks[0].args.slice(-3)).toEqual(['hook', '--run', 'r1'])
   const codex = codexConfig('r1').join(' ')
   expect(codex).toContain('otel.log_user_prompt=false')
   expect(codex).toContain('http://127.0.0.1:4318/v1/logs')

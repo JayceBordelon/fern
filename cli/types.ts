@@ -26,6 +26,8 @@ export type Event = {
   ts_ms: number
   recv_ms: number
   dkey: string
+  harness_version?: string | null
+  error_code?: string | null
   tool: string | null
   ok: number | null
   dur_ms: number | null

@@ -1,19 +1,18 @@
-// The Agents pane through a run, as JSON frames for the demos, drawn by the mod's own paneLines.
+// The garden pane through a run, as JSON frames for the demos, drawn by Fern's own paneLines.
 //
-//     bun --preload ./engine_shim.ts pane_frames.ts <body columns> <body rows> [seconds]
+//     bun pane_frames.ts <body columns> <body rows> [seconds]
 //
 // prints {"tick": ms, "frames": [rows of [text, token or null], ...]}, one frame a crew step, or with `seconds` the
 // one frame at that moment. The big gardener tends his fern, then agents start one by one and a friend in its own
 // color walks in for each to help him, its track over the scene filling a milestone at a time. A crowd fills the
 // scene to eight and the rest are counted in a +n, one friend wilts and sits quietly, the others finish, stretch,
 // wave and walk off, and the garden opens back out.
-import { paneLines, sceneFor, crewFor } from '../../fern/hooks/register'
-import { CREW_MS, matesOf } from '../../fern/hooks/crew'
-import { GARDEN, act, regrounded, seeded } from '../../fern/hooks/garden'
-import type { Garden, Shot, Size } from '../../fern/hooks/garden'
-import { TOKENS, display } from '../../fern/hooks/tokens'
-import { DONE_WORDS, FAILED_WORDS } from '../../fern/hooks/words'
-import type { Card, Plan } from '../../fern/types'
+import { paneLines, sceneFor, crewFor } from '../../cli/draw/pane'
+import { CREW_MS, matesOf } from '../../cli/draw/crew'
+import { GARDEN, act, regrounded, seeded } from '../../cli/draw/garden'
+import type { Garden, Shot, Size } from '../../cli/draw/garden'
+import { TOKENS, display } from '../../cli/draw/tokens'
+import type { Badge, Card, Plan } from '../../cli/draw/types'
 
 const [columns = 44, rows = 38] = process.argv.slice(2, 4).map(Number)
 const at = process.argv[4] === undefined ? undefined : Number(process.argv[4])
@@ -21,7 +20,6 @@ display.isTrueColor = true
 const names = new Map(Object.entries(TOKENS).map(([name, tone]) => [tone.hex, name]))
 const T0 = 1_800_000_000_000
 const S = 1000
-const word = (set: readonly string[], i: number) => set[i % set.length]!
 
 type Agent = { type: string; task: string; start: number; ends: number; fails?: boolean; milestones?: string[] }
 const AGENTS: Agent[] = [
@@ -38,6 +36,13 @@ const AGENTS: Agent[] = [
   { type: 'profiler', task: 'Profile the tick', start: 12, ends: 28 },
 ]
 const END = 44
+// The driver, and the workers it hands off to across three families, as their badges name them.
+const DRIVER: Badge = { family: 'anthropic', model: 'claude-opus-5-5', effort: 'high' }
+const ROUTES: Badge[] = [
+  { family: 'openai', model: 'gpt-6.3-astra', effort: 'xhigh' },
+  { family: 'anthropic', model: 'claude-sonnet-5-5', effort: 'high' },
+  { family: 'neutral', model: 'gemini-4-neon', effort: 'high' },
+]
 
 function board(t: number) {
   const cards: Card[] = []
@@ -47,9 +52,8 @@ function board(t: number) {
     const id = `a${i}`
     const ended = t >= one.ends
     const outcome = ended ? (one.fails === true ? 'failed' : 'done') : 'running'
-    const mood = ended ? word(one.fails === true ? FAILED_WORDS : DONE_WORDS, i * 7 + 3) : undefined
-    // The first eight take the eight colors in turn, as the mod gives them. The rest wait for one to come free.
-    cards.push({ id, description: one.task, type: one.type, model: 'opus', startTime: T0 + one.start * S, outcome, ...(mood === undefined ? {} : { mood }), ...(i < 8 ? { color: i } : {}), ...(ended ? { finishedAt: T0 + one.ends * S } : {}) })
+    // The first eight take the eight colors in turn, as the garden gives them. The rest wait for one to come free.
+    cards.push({ id, description: one.task, type: one.type, badge: { ...ROUTES[i % ROUTES.length]!, role: one.type, title: one.task }, startTime: T0 + one.start * S, outcome, ...(i < 8 ? { color: i } : {}), ...(ended ? { finishedAt: T0 + one.ends * S } : {}) })
     if (one.milestones !== undefined) {
       const span = (one.ends - one.start - 1) / one.milestones.length
       const marks = one.milestones.map((_, k) => one.start + 1 + span * (k + 1))
@@ -90,7 +94,7 @@ function gardenAt(ms: number, cards: Card[], plans: Record<string, Plan>) {
 
 function frame(ms: number) {
   const { cards, plans } = board(ms / S)
-  const lines = paneLines(cards, plans, columns, T0 + ms, rows, gardenAt(ms, cards, plans), false)
+  const lines = paneLines(cards, plans, columns, T0 + ms, rows, gardenAt(ms, cards, plans), false, DRIVER)
   return lines.map(row => row.map(({ text, color }) => [text, color === undefined ? null : (names.get(color) ?? null)]))
 }
 

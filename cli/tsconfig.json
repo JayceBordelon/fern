@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["**/*.ts", "../fern/hooks/tokens.ts", "../fern/hooks/garden.ts", "../fern/hooks/crew.ts", "../fern/hooks/pane.ts", "../fern/hooks/badge.ts", "../fern/hooks/words.ts", "../fern/types/index.d.ts"]
+  "include": ["**/*.ts", "../scripts/*.ts"]
 }

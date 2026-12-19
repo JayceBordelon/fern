@@ -4,6 +4,7 @@ import type { Harness } from './config'
 import { GARDEN_URL, HOST, OTLP_PORT } from './paths'
 
 const OTLP = `http://${HOST}:${OTLP_PORT}`
+export const MILESTONES_TOOL = 'mcp__garden__milestones'
 // Credentials from the environment would override the harness's own login.
 const CREDENTIAL_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE']
 const CONTENT_OFF = { OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_ASSISTANT_RESPONSES: '0', OTEL_LOG_TOOL_DETAILS: '0', OTEL_LOG_TOOL_CONTENT: '0', OTEL_LOG_RAW_API_BODIES: '0' }
@@ -36,8 +37,6 @@ export function harnessEnv(harness: Harness, run: string, agent?: string): NodeJ
   if (agent !== undefined) env.FERN_AGENT = agent
   else delete env.FERN_AGENT
   if (harness === 'claude') {
-    env.FERN_SHARE_USAGE = '1'
-    if (agent === undefined) env.FERN_CLI = JSON.stringify(self())
     Object.assign(env, CONTENT_OFF, {
       CLAUDE_CODE_ENABLE_TELEMETRY: '1',
       OTEL_LOGS_EXPORTER: 'otlp',
@@ -55,6 +54,23 @@ export function harnessEnv(harness: Harness, run: string, agent?: string): NodeJ
 export function claudeMcp(run: string, agent?: string) {
   const headers: Record<string, string> = { 'X-Fern-Run': run, ...(agent === undefined ? {} : { 'X-Fern-Agent': agent }) }
   return JSON.stringify({ mcpServers: { garden: { type: 'http', url: `${GARDEN_URL}/mcp`, headers } } })
+}
+
+// Claude Code hooks for a driver, through `fern hook`: subagents starting and stopping, their titles, the session
+// for memory, and a subagent's own id on its milestones. The status line reports Claude's plan windows to the garden.
+export function claudeSettings(run: string) {
+  const [command, ...args] = self()
+  const hooks = [{ type: 'command', command, args: [...args, 'hook', '--run', run], timeout: 2 }]
+  const quote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
+  return JSON.stringify({
+    statusLine: { type: 'command', command: [...self(), 'statusline'].map(quote).join(' ') },
+    hooks: {
+      SessionStart: [{ hooks }],
+      PreToolUse: [{ matcher: `Agent|Task|${MILESTONES_TOOL}`, hooks }],
+      SubagentStart: [{ hooks }],
+      SubagentStop: [{ hooks }],
+    },
+  })
 }
 
 // Codex: telemetry and the garden's MCP server through config overrides, the server as Fern's own stdio shim, its

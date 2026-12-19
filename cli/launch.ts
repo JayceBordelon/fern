@@ -4,7 +4,7 @@ import { harnessLogins, signedIn } from './account'
 import { loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
 import { ensureDaemon } from './daemon'
-import { claudeMcp, codexConfig, harnessEnv, need, self } from './harness'
+import { claudeMcp, claudeSettings, codexConfig, harnessEnv, need, self } from './harness'
 import catalog from './models.json'
 import { GARDEN_URL } from './paths'
 import { select } from './style'
@@ -19,7 +19,7 @@ export type Driver = {
 export const DRIVERS: readonly Driver[] = [
   {
     id: 'claude', name: 'Claude Code', recommended: ['claude-opus-5-5', 'claude-fable-5-2'],
-    command: (run, session, model, args) => [need('claude'), '--model', model, '--mcp-config', claudeMcp(run), ...(session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []), ...args],
+    command: (run, session, model, args) => [need('claude'), '--model', model, '--mcp-config', claudeMcp(run), '--settings', claudeSettings(run), ...(session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []), ...args],
   },
   {
     id: 'codex', name: 'Codex', recommended: ['gpt-6.3-astra', 'gpt-6.2-sol'],
@@ -142,6 +142,13 @@ export async function start(opts: StartOpts) {
   const run = newRun()
   const cmd = harnessCommand(pref.harness, run, session, pref.model, opts.args)
   const { viewers } = await ensureDaemon()
+  void fetch(`${GARDEN_URL}/sync/pull`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cwd: process.cwd() }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => {})
   const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
   if (action === 'hint') console.error('Open the garden beside this: fern garden')
   else {

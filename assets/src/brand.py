@@ -1,17 +1,13 @@
 import math
 import os, re
 
-# Every color comes from the mod's own tokens, read from fern/hooks/tokens.ts at build time.
-_TOKENS_TS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "fern", "hooks", "tokens.ts")
+# Every color comes from Fern's own tokens, read from cli/draw/tokens.ts at build time.
+_TOKENS_TS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cli", "draw", "tokens.ts")
 with open(_TOKENS_TS, encoding="utf-8") as _f:
     _src = _f.read()
 TOKENS = {name: hex_.upper() for name, hex_ in re.findall(r"export const (\w+): Tone = \{ hex: '(#[0-9a-fA-F]{6})'", _src)}
-TINTS = {name: hex_.upper() for name, hex_ in re.findall(r"(\w+): '(#[0-9a-fA-F]{6})'", re.search(r"export const TINTS = \{(.*?)\}", _src, re.S).group(1))}
 FROND, SPROUT, MOSS, CROZIER = TOKENS["FROND"], TOKENS["SPROUT"], TOKENS["MOSS"], TOKENS["CROZIER"]
 BG, TEXT, SEC, DIM, LINE = TOKENS["BACKGROUND"], TOKENS["TEXT"], TOKENS["SECONDARY"], TOKENS["DIM"], TOKENS["LINE"]
-EMBER, CLEARING, BUDDY = TOKENS["EMBER"], TOKENS["CLEARING"], TOKENS["BUDDY"]
-# The small gardener the mod draws at a frond's growing tip and in front of its names, two braille cells.
-GARDENER = re.search(r"export const TIP = '([^']*)'", _src).group(1)
 
 
 def mix(a, b, t):
@@ -41,7 +37,7 @@ CURL="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.
 # three leaflets stepping up the stem, each smaller than the last
 LEAVES=leaf(26,49,-155,18,5)+leaf(26,40.5,-152,14,4.2)+leaf(26,33,-150,10,3.3)
 
-# the crozier: a tan bud at the heart of the curl, the tan of the fern's curled tips in the mod
+# the crozier: a tan bud at the heart of the curl, the tan of the fern's curled tips in the garden
 TIP=(39.82, 27.18, 4.3)
 
 def mark_g(color, transform="", tip=CROZIER):

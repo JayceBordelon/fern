@@ -20,7 +20,7 @@ const AGY_USAGE = JSON.stringify({
           name: 'Gemini Models',
           buckets: [
             { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.989983320236206, reset_time: '2026-12-25T20:16:24Z' },
-            { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.9899333119392395, reset_time: '2026-12-19T01:16:24Z' },
+            { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.97, reset_time: '2026-12-19T01:16:24Z' },
           ],
         },
         {
@@ -41,7 +41,7 @@ const mode = () => readFileSync(`${dir}/mode`, 'utf8')
 const cmd = args.join(' ')
 record(cmd)
 if (cmd === 'claude auth status --json') {
-  console.log(JSON.stringify({ loggedIn: mode() !== 'out', email: 'unused@example.com' }))
+  console.log(JSON.stringify({ loggedIn: mode() !== 'out', subscriptionType: 'max', planTier: 'max_20x', email: 'unused@example.com' }))
   process.exit(0)
 }
 if (cmd === 'codex login status' || cmd === 'agy login --status') process.exit(mode() === 'out' ? 1 : 0)
@@ -66,7 +66,12 @@ for await (const line of console) {
     continue
   }
   console.log(CODEX_LINES[1])
-  const reply = CODEX_LINES[2]!.replace('"id":2', `"id":${id}`)
+  let reply = CODEX_LINES[2]!.replace('"id":2', `"id":${id}`)
+  if (mode() === 'both') {
+    const data = JSON.parse(reply)
+    data.result.rateLimitsByLimitId.codex.secondary = { usedPercent: 42, windowDurationMins: 300, resetsAt: 1797643791 }
+    reply = JSON.stringify(data)
+  }
   process.stdout.write(reply.slice(0, -40))
   await Bun.sleep(5)
   console.log(reply.slice(-40))

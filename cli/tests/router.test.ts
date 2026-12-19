@@ -3,7 +3,7 @@ import catalog from '../models.json'
 import { route, SIZES, TASKS } from '../router'
 
 const all = { claude: [], codex: [], gemini: [], '3p': [] }
-const used = (percent: number, label = '5h') => ({ label, percent })
+const used = (used: number, window: '5h' | 'week' = '5h') => ({ plan: 'ChatGPT', window, used, resets_at: null })
 
 test('quick work uses cheap models at low effort, with fit breaking a price tie', () => {
   expect(route('quick', 'small', all)).toMatchObject({ harness: 'codex', model: 'gpt-6-luna', effort: 'low' })
@@ -21,13 +21,13 @@ test('hard work needs preferred fit and effort grows with size within the model 
 })
 
 test('either exhausted window rules out the subscription, and a tight one raises its relative cost', () => {
-  for (const label of ['5h', 'wk']) {
-    const plans = { ...all, codex: [used(3), used(100, label)] }
+  for (const window of ['5h', 'week'] as const) {
+    const plans = { ...all, codex: [used(3), used(100, window)] }
     expect(route('quick', 'small', plans).model).toBe('claude-haiku-5-5')
     expect(() => route('quick', 'small', plans, 'gpt-6-luna')).toThrow('No available route')
   }
   expect(route('quick', 'small', { ...all, codex: [used(90)] }).harness).toBe('claude')
-  expect(route('quick', 'small', { codex: [used(20), used(82, 'wk')] }).reason).toContain('18% left')
+  expect(route('quick', 'small', { codex: [used(20), used(82, 'week')] }).reason).toContain('18% left')
 })
 
 test('a signed out harness is absent and no eligible route is an error', () => {

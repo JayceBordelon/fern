@@ -1,0 +1,36 @@
+class Fern < Formula
+  desc "Terminal garden for coding agents"
+  homepage "https://fern-agent.com"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/JayceBordelon/fern/releases/download/v{{VERSION}}/fern-darwin-arm64.tar.gz"
+      sha256 "{{DARWIN_ARM64}}"
+    end
+    on_intel do
+      url "https://github.com/JayceBordelon/fern/releases/download/v{{VERSION}}/fern-darwin-x64.tar.gz"
+      sha256 "{{DARWIN_X64}}"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/JayceBordelon/fern/releases/download/v{{VERSION}}/fern-linux-arm64.tar.gz"
+      sha256 "{{LINUX_ARM64}}"
+    end
+    on_intel do
+      url "https://github.com/JayceBordelon/fern/releases/download/v{{VERSION}}/fern-linux-x64.tar.gz"
+      sha256 "{{LINUX_X64}}"
+    end
+  end
+
+  # The tarball holds only bin/, and Homebrew unpacks into a lone top folder, so fern is at the top here.
+  def install
+    bin.install "fern"
+  end
+
+  test do
+    assert_equal version.to_s, shell_output("#{bin}/fern --version").strip
+  end
+end

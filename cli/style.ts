@@ -1,7 +1,7 @@
 // The look of the CLI's plain screens (sign-in, consent, harness accounts): Fern's own tokens on a terminal that
 // draws color, plain text anywhere else.
-import { DIM, EMBER, FROND, SPINNER, display, paint } from '../fern/hooks/tokens'
-import type { Tone } from '../fern/hooks/tokens'
+import { DIM, EMBER, FROND, SPINNER, display, paint } from './draw/tokens'
+import type { Tone } from './draw/tokens'
 import { readDisplay } from './tui'
 import { sgr } from './view'
 
@@ -13,7 +13,7 @@ function colored() {
   return !NO_COLOR && (process.stdout.isTTY || (FORCE_COLOR !== undefined && FORCE_COLOR !== '0'))
 }
 
-function tinted(tone: Tone) {
+export function tinted(tone: Tone) {
   return (text: string) => {
     if (!colored()) return text
     if (!display.isRead) readDisplay(process.env)

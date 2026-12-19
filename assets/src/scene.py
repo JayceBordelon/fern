@@ -1,6 +1,6 @@
 """Terminal scenes as SVG, still or animated.
 
-A scene is a function from a time to what is on screen: glyphs in cells, grounds behind rows and the coil.
+A scene is a function from a time to what is on screen: glyphs in cells and the coil.
 For an animation the scene is sampled every tick, and each thing on screen is drawn once and shown only while
 it is there. Things that come and go together share one SMIL animation, so a file stays small however long the
 loop runs. Each glyph is outlined once in <defs> and placed with <use>.
@@ -9,7 +9,7 @@ from brand import f2, FROND
 from term import Canvas, ADV, EMOJI, width
 from fern_sim import COIL, SPIN
 
-TICK = 0.1  # seconds: the coil's step, the finest change the mod makes
+TICK = 0.1  # seconds: the coil's step, the finest change the garden makes
 
 
 class Grid:
@@ -40,12 +40,6 @@ def rows_to_items(grid, x0, y0, rows):
                     items.append(("g", round(grid.x(x0, col), 2), round(y, 2), ch, color, weight))
                 col += width(ch)
     return items
-
-
-def ground(grid, x0, y0, row, col0, cols, color):
-    """A row's ground, as a terminal paints a cell background: the full cell height."""
-    top = y0 + row * grid.lh - 0.705 * grid.lh
-    return ("rect", round(grid.x(x0, col0), 2), round(top, 2), round(cols * grid.cw, 2), round(grid.lh, 2), color)
 
 
 class Composer:

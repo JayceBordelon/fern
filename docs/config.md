@@ -21,7 +21,7 @@ When you pick a harness and model on first launch and choose to save it, Fern wr
 }
 ```
 
-Run `fern pref` to inspect your saved default and account choices, pick a different default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
+`harness` is `claude`, `codex` or `agy`, though only Claude Code and Codex can drive for now. Run `fern pref` to inspect your saved default and account choices, pick a different default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
 
 ## roles.json
 
@@ -39,4 +39,6 @@ A role gives a worker a purpose and a prompt. Fern seeds this file from `cli/rol
 }
 ```
 
-The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists. [Routing](garden.md#worker-routing) uses the task and size independently of the role.
+The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists.
+
+Routing uses the task and size independently of the role, as [worker routing](garden.md#worker-routing) explains.

@@ -2,7 +2,7 @@ import os
 from fontTools.ttLib import TTFont
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
-from brand import f2, GARDENER
+from brand import f2
 # Geist Mono's .otf files. Set FERN_FONTS to the folder that holds them, the user font folder on macOS by default.
 FD=os.environ.get("FERN_FONTS") or os.path.expanduser("~/Library/Fonts")
 FONTS={700:"GeistMono-Bold.otf",400:"GeistMono-Regular.otf",500:"GeistMono-Medium.otf",600:"GeistMono-SemiBold.otf",300:"GeistMono-Light.otf"}
@@ -111,47 +111,3 @@ class Canvas:
     def rect(self,x,y,w,h,color,rx=0,opacity=None):
         o=f' fill-opacity="{opacity}"' if opacity is not None else ""
         self.under.append(f'<rect x="{f2(x)}" y="{f2(y)}" width="{f2(w)}" height="{f2(h)}" rx="{f2(rx)}" fill="{color}"{o}/>')
-    def frond(self,x,y,size,reached,total,cells,colors):
-        """The pane's frond bar over two rows, as frondBar draws it: the pinnae that rise on the row above
-        `y`, then `⠒⠚⠒⢖⠚@⠒⠒⠒ 2/5` on the row at `y`. Returns the end of the lower row."""
-        above,lower=frond_bar(reached,total,cells)
-        cw=size*ADV; lh=getattr(self,"lh",size*1.5714)
-        self.text(" "+above,x,y-lh,size,colors["leaf"])
-        for part,key in lower:
-            x=self.text(part,x,y,size,colors[key])
-        return x
-
-# The frond's shape in braille dots, as fern/hooks/register.tsx has it.
-FROND_SHAPE={"rachis":5,"spacing":3,"longest":3}
-DOT_BITS=[[0x01,0x02,0x04,0x40],[0x08,0x10,0x20,0x80]]
-
-def braille_row(dots,cells,row):
-    out=""
-    for cell in range(cells):
-        bits=0
-        for column in range(2):
-            for dot in range(4):
-                if (cell*2+column,row*4+dot) in dots: bits|=DOT_BITS[column][dot]
-        out+=chr(0x2800+bits)
-    return out
-
-def js_round(v): return int(v+0.5) if v>=0 else -int(-v+0.5)
-
-def frond_bar(reached,total,cells):
-    """A port of frondBar: (the row of rising pinnae, the lower row as [(text, part)])."""
-    count=f" {reached}/{total}"
-    inside=max(2,cells-1-len(count))
-    is_open=total>0 and reached>=total
-    grown=inside-2 if is_open else (0 if total==0 else js_round(reached/total*(inside-2)))
-    width=grown*2; rachis=FROND_SHAPE["rachis"]
-    dots={(x,rachis) for x in range(width)}
-    i=0; base=0
-    while base<width-1:
-        length=1+js_round((FROND_SHAPE["longest"]-1)*(1-base/width))
-        side=-1 if i%2==0 else 1
-        for k in range(1,length+1):
-            if base+k<width: dots.add((base+k,rachis+side*k))
-        i+=1; base+=FROND_SHAPE["spacing"]
-    lower=[("⠒","stem"),(braille_row(dots,grown,1),"leaf"),("❦" if is_open else GARDENER,"open" if is_open else "tip"),
-           ("⠒"*(inside-grown-2),"stem"),(count,"count")]
-    return braille_row(dots,grown,0),lower

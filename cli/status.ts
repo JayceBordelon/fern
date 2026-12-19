@@ -1,20 +1,20 @@
 // Read-only `fern status` and `fern pref` views, sharing account and default formatting.
-import pkg from '../fern/.claude-plugin/plugin.json'
-import type { Quotas } from '../fern/types'
+import pkg from '../package.json'
+import { quotaRows, readQuotas } from './draw/plans'
 import { CHOICES, INSTALL, accountOf, harnessRow, loadSession } from './account'
 import type { Account, AuthSession } from './account'
 import { clearPref, loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
-import type { DaemonStatus } from './daemon'
+import type { DaemonStatus, SyncStatus } from './daemon'
 import { driverName, modelName, pickDefault } from './launch'
 import { GARDEN_URL } from './paths'
-import { accent, alert, bold, dim, off, ok, select, warn } from './style'
+import { accent, alert, bold, dim, off, ok, select, tinted, warn } from './style'
 
 type Health = { fern: string; note?: string | null; viewers?: number }
 type HarnessEntry = { name: Harness; state: Account | 'out' | 'missing' }
 export type StatusData = {
   version: string; session: AuthSession | Error | null; pref: Pref | Error | null
-  health: Health | null; daemon: DaemonStatus | null; usage: Quotas | null; harnesses: HarnessEntry[]
+  health: Health | null; daemon: DaemonStatus | null; usage: unknown; sync?: SyncStatus | null; harnesses: HarnessEntry[]
 }
 
 const HARNESS_NAMES = Object.keys(INSTALL) as Harness[]
@@ -72,7 +72,49 @@ export async function pref() {
   }
 }
 
-export function formatStatus(data: StatusData) {
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatAgo(ms: number, now: number) {
+  const secs = Math.max(0, Math.floor((now - ms) / 1000))
+  if (secs < 60) return 'just now'
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`
+  if (secs < 86_400) return `${Math.floor(secs / 3600)}h ago`
+  return `${Math.floor(secs / 86_400)}d ago`
+}
+
+function syncRows(data: StatusData, now: number): string[] {
+  if (data.health === null) {
+    const out: string[] = []
+    if (data.session !== null && !(data.session instanceof Error) && data.session.consent !== undefined) {
+      out.push(`  ${CHOICES.map(({ purpose, name }) => {
+        const on = data.session instanceof Error ? false : Boolean(data.session?.consent?.[purpose])
+        return `${on ? ok() : off()} ${name} ${on ? 'on' : 'off'}`
+      }).join('   ')}`)
+    }
+    out.push(`  ${off()} ${dim('daemon stopped')}`)
+    return out
+  }
+  if (!data.sync) return [`  ${dim('not reported by running daemon')}`]
+  const sync = data.sync
+  const purposes = CHOICES.map(({ purpose, name }) => {
+    const on = sync.consent[purpose]
+    const paused = sync.blocked[purpose]
+    return `${on ? ok() : off()} ${name} ${on ? (paused ? alert('paused') : 'on') : 'off'}`
+  }).join('   ')
+  return [
+    `  ${purposes}`,
+    `  ${pad('uploaded')}${sync.last_upload_ms === null ? dim('never') : formatAgo(sync.last_upload_ms, now)}`,
+    `  ${pad('waiting')}${sync.waiting}`,
+    `  ${pad('local db')}${formatBytes(sync.db_bytes)}`,
+    `  ${pad('error')}${sync.last_error === null ? dim('none') : alert(sync.last_error)}`,
+  ]
+}
+
+export function formatStatus(data: StatusData, now = Date.now(), columns = 80) {
   const lines = [`\n  ${bold(accent('fern'))} ${dim(data.version)}`, `\n  ${bold('Account')}`, ...accountRows(data.session), `\n  ${bold('Default')}`, ...prefRows(data.pref), `\n  ${bold('Daemon')}`]
   if (data.health === null) {
     lines.push(`  ${off()} stopped`)
@@ -87,16 +129,11 @@ export function formatStatus(data: StatusData) {
       lines.push(...labeled('workers', data.daemon.workers.map(w => `${w.id}  ${w.harness} · ${modelName(w.model)}  ${w.status === 'working' ? accent(w.status) : w.status === 'failed' ? alert(w.status) : dim(w.status)}`)))
     }
     lines.push(`\n  ${bold('Quota')}`)
-    const labs = Object.entries(data.usage ?? {}).filter(([, windows]) => windows && windows.length > 0)
-    if (labs.length === 0) lines.push(`  ${dim('none reported')}`)
-    else {
-      const width = Math.max(...labs.map(([lab]) => lab.length))
-      for (const [lab, windows] of labs) {
-        const cols = windows!.map(w => `${dim(w.label)} ${w.percent >= 90 ? alert(`${w.percent}%`) : `${w.percent}%`}`).join('   ')
-        lines.push(`  ${dim(lab.padEnd(width))}  ${cols}`)
-      }
-    }
+    const table = quotaRows(readQuotas(data.usage), columns - 2, now)
+    if (!table.length) lines.push(`  ${dim('none reported')}`)
+    for (const row of table) lines.push('  ' + row.map(run => tinted(run.tone)(run.text)).join(''))
   }
+  lines.push(`\n  ${bold('Sync')}`, ...syncRows(data, now))
   lines.push(`\n  ${bold('Harnesses')}`, ...data.harnesses.map(({ name, state }) => harnessRow(name, state)), '')
   return lines.join('\n')
 }
@@ -105,16 +142,17 @@ const fetchJson = <T>(url: string) =>
   fetch(url, { signal: AbortSignal.timeout(1500), redirect: 'error' }).then(r => (r.ok ? (r.json() as Promise<T>) : null)).catch(() => null)
 
 export async function status({ url = GARDEN_URL } = {}) {
-  const [prefValue, rawHealth, daemon, usage, harnesses] = await Promise.all([
+  const [prefValue, rawHealth, daemon, usage, sync, harnesses] = await Promise.all([
     loadPref().catch(error => error as Error),
     fetchJson<Partial<Health>>(`${url}/health`),
     fetchJson<DaemonStatus>(`${url}/status`),
-    fetchJson<Quotas>(`${url}/usage`),
+    fetchJson<unknown>(`${url}/usage`),
+    fetchJson<SyncStatus>(`${url}/sync`),
     Promise.all(HARNESS_NAMES.map(async (name): Promise<HarnessEntry> => {
       const exe = Bun.which(name)
       return { name, state: exe === null ? 'missing' : ((await accountOf(name, exe)) ?? 'out') }
     })),
   ])
   const health = typeof rawHealth?.fern === 'string' ? (rawHealth as Health) : null
-  console.log(formatStatus({ version: pkg.version, session: safeSession(), pref: prefValue, health, daemon, usage, harnesses }))
+  console.log(formatStatus({ version: pkg.version, session: safeSession(), pref: prefValue, health, daemon, usage, sync, harnesses }, Date.now(), process.stdout.columns || 80))
 }

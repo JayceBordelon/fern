@@ -56,7 +56,7 @@ type Worker = {
 export type StartArgs = { task: Task; title?: string; size?: Size; role?: string; model?: string; prompt?: string; full_access?: boolean; cwd?: string }
 
 export type Sink = {
-  started(agent: Agent, harness: string): void
+  started(agent: Agent, harness: string): void | Promise<void>
   session(run: string, agent: string, native: string): void
   ended(run: string, owner: string | null, harness: string, result: Finish): void
 }
@@ -190,29 +190,37 @@ export class Workers {
     })
     await once(proc, 'spawn')
     proc.on('error', () => {})
+    // Listen before the start is recorded, so a turn that ends at once is still seen.
+    const ended = this.watch(w, proc, harness)
+    ended.catch(() => {}) // turn() handles it once the start is recorded
     w.proc = proc
     w.pid = proc.pid ?? null
     w.status = 'working'
     w.reply = null
     w.error = null
     const family: Family = model.startsWith('claude-') ? 'anthropic' : harness === 'codex' ? 'openai' : 'neutral'
-    this.sink.started({
+    await this.sink.started({
       run_id: w.run, agent_id: w.id, parent_id: MAIN, role: w.role, title: w.title, family, model, effort,
       access: w.full ? 'full' : null, first_ms: Date.now(),
     }, source(harness))
-    void this.turn(w, proc, harness)
+    void this.turn(w, proc, ended)
   }
 
-  private async turn(w: Worker, proc: ChildProcess, harness: Route['harness']) {
+  private watch(w: Worker, proc: ChildProcess, harness: Route['harness']) {
+    const readStderr = async () => {
+      proc.stderr!.setEncoding('utf8')
+      let err = ''
+      for await (const chunk of proc.stderr!) err += chunk
+      return err
+    }
+    const closed = new Promise<number | null>(resolve => proc.once('close', code => resolve(code)))
+    return Promise.all([closed, readStderr(), this.read(w, proc, harness)] as const)
+  }
+
+  private async turn(w: Worker, proc: ChildProcess, ended: ReturnType<Workers['watch']>) {
+    const harness = w.route.harness
     try {
-      const readStderr = async () => {
-        proc.stderr!.setEncoding('utf8')
-        let err = ''
-        for await (const chunk of proc.stderr!) err += chunk
-        return err
-      }
-      const closed = new Promise<number | null>(resolve => proc.once('close', code => resolve(code)))
-      const [code, stderr] = await Promise.all([closed, readStderr(), this.read(w, proc, harness)])
+      const [code, stderr] = await ended
       if (w.proc !== proc) return
       if (harness === 'agy' && code === 0 && w.reply === null) w.error ??= 'agy returned no result'
       if (code !== 0) w.error ??= stderr.trim().split('\n').at(-1) || `exited with code ${code}`

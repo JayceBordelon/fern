@@ -7,6 +7,7 @@ import { consentPage, errorPage, htmlResponse } from './pages'
 
 export type { Choices }
 export type Arrival = { code: string; consent: Choices } | { error: string }
+export const NOTICE_VERSION = 3
 
 const STATE = /^[A-Za-z0-9_-]{43}$/
 const MAX_BODY = 1024
@@ -43,7 +44,7 @@ export class Callbacks {
         this.waiting.delete(state)
       },
     })
-    return new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } })
+    return new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-fern-notice': String(NOTICE_VERSION) } })
   }
 
   arrive(url: URL) {
