@@ -78,8 +78,19 @@ export function planLines(usage: Quotas, cells: number, height: number, now: num
 const HEX = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i
 const ANSI256 = /^ansi256\((\d+)\)$/
 
+const escapes = new Map<string, string>()
+
 export function sgr(color: string | undefined) {
   if (color === undefined) return '\x1b[39m'
+  const cached = escapes.get(color)
+  if (cached) return cached
+  const code = escapeColor(color)
+  if (escapes.size >= 64) escapes.clear()
+  escapes.set(color, code)
+  return code
+}
+
+function escapeColor(color: string) {
   const hex = HEX.exec(color)
   if (hex !== null) return `\x1b[38;2;${parseInt(hex[1]!, 16)};${parseInt(hex[2]!, 16)};${parseInt(hex[3]!, 16)}m`
   const ansi = ANSI256.exec(color)
@@ -95,10 +106,14 @@ export function ansi(lines: Lines, cells: number, rows: number) {
     let text = ''
     let used = 0
     for (const seg of line) {
-      const chars = Array.from(seg.text)
       const room = cells - used
       if (room <= 0) break
-      const kept = chars.slice(0, room)
+      if (seg.text.length <= room && !/[\uD800-\uDFFF]/.test(seg.text)) {
+        text += sgr(seg.color) + seg.text
+        used += seg.text.length
+        continue
+      }
+      const kept = Array.from(seg.text).slice(0, room)
       text += sgr(seg.color) + kept.join('')
       used += kept.length
     }

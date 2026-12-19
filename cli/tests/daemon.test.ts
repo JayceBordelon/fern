@@ -183,3 +183,27 @@ wait
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('an attached stream replays only its run and detaches on cancel', async () => {
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {})
+  try {
+    for (const run of ['other', 'wanted']) {
+      await daemon.take(daemon.ingest.hook({ session_id: run, hook_event_name: 'SessionStart', source: 'clear' }, run, Date.now()))
+    }
+    const response = await daemon.http(new Request('http://localhost/stream?run=wanted'))
+    const reader = response.body!.getReader()
+    let data = ''
+    while (!data.includes('"event"')) {
+      const { value, done } = await reader.read()
+      if (done) break
+      data += typeof value === 'string' ? value : new TextDecoder().decode(value)
+    }
+    expect(data).toContain('wanted')
+    expect(data).not.toContain('other')
+    await reader.cancel()
+    const health = await daemon.http(new Request('http://localhost/health'))
+    expect(await health.json()).toMatchObject({ viewers: 0 })
+  } finally {
+    await daemon.stop()
+  }
+})

@@ -122,7 +122,9 @@ function cellOf(char: string) {
 }
 
 export function cellsOf(text: string) {
-  return Array.from(text).reduce((sum, char) => sum + cellOf(char), 0)
+  let cells = 0
+  for (const char of text) cells += cellOf(char)
+  return cells
 }
 
 // One row, never wrapped: anything past the width ends in an ellipsis.
@@ -130,8 +132,10 @@ export function fit(text: string, width: number) {
   if (cellsOf(text) <= width) return text
   if (width < 1) return ''
   let kept = ''
-  for (const char of Array.from(text)) {
-    if (cellsOf(kept) + cellOf(char) > width - 1) break
+  let cells = 0
+  for (const char of text) {
+    cells += cellOf(char)
+    if (cells > width - 1) break
     kept += char
   }
   return kept.trimEnd() + ELLIPSIS

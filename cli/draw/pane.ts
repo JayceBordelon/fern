@@ -120,9 +120,8 @@ export function crewRows(plan: CrewPlan, mates: readonly Mate[], now: number, ga
 
 // The whole pane: the header and its rule, then the garden, with the crew in it while agents run.
 // Every row is drawn whole from the first frame: nothing enters, fades or eases.
-export function paneLines(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, height = PANE_ROWS, garden: Garden = GARDEN, isStill = display.isStill, driver?: Badge): Lines {
+export function paneLines(board: readonly Card[], planned: Readonly<Record<string, Plan>>, cells: number, now: number, height = PANE_ROWS, garden: Garden = GARDEN, isStill = display.isStill, driver?: Badge, mates = matesOf(board, planned, now, cells), plan?: CrewPlan): Lines {
   const out: Lines = [headerOf(board, cells, driver), ruleOf(cells)]
-  const mates = matesOf(board, planned, now, cells)
   if (mates.length === 0) return [...out, ...emptyRows(cells, height, garden)]
-  return [...out, ...crewRows(crewFor(cells, height, mates), mates, now, garden, isStill)]
+  return [...out, ...crewRows(plan ?? crewFor(cells, height, mates), mates, now, garden, isStill)]
 }

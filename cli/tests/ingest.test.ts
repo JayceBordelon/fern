@@ -146,3 +146,15 @@ test('a worker heard from before its driver leaves the run for the driver\'s tel
   const rec = decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!
   expect(ingest.record(rec, NOW + 1)[0]).toEqual({ run: { run_id: 'r1', harness: 'claude-code', label: null, started_ms: NOW } })
 })
+
+test('prune forgets stale sessions but keeps runs with live workers', () => {
+  const ingest = new Ingest()
+  const start = { session_id: 'first', hook_event_name: 'SessionStart' }
+  ingest.hook(start, 'old', NOW)
+  ingest.hook({ ...start, session_id: 'second' }, 'busy', NOW)
+  expect([...ingest.prune(NOW + 100, NOW + 10, new Set(['busy']))]).toEqual(['old'])
+  expect(ingest.hasAgent('old', MAIN)).toBe(false)
+  expect(ingest.hasAgent('busy', MAIN)).toBe(true)
+  ingest.hook(start, 'new', NOW + 101)
+  expect(ingest.hasAgent('new', MAIN)).toBe(true)
+})

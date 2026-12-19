@@ -95,5 +95,7 @@ function prune(r: RunState, fill_pm: number) {
 // The run the garden shows: the one asked for, else the one heard from last.
 export function shown(state: State, wanted?: string): RunState | undefined {
   if (wanted !== undefined) return state.runs.get(wanted)
-  return [...state.runs.values()].sort((a, b) => b.last_ms - a.last_ms)[0]
+  let latest: RunState | undefined
+  for (const run of state.runs.values()) if (!latest || run.last_ms > latest.last_ms) latest = run
+  return latest
 }

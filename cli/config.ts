@@ -1,5 +1,5 @@
 // Roles supply worker prompts and preferences save the default driver. Neither holds a secret.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import seed from './roles.default.json'
@@ -33,6 +33,8 @@ export function checkRoles(value: unknown, path = 'roles.json'): Role[] {
 export const rolesPath = () => file('roles.json')
 export const prefPath = () => file('preferences.json')
 
+let cachedRoles: { stamp: string; roles: Role[] } | undefined
+
 export function loadRoles(): Role[] {
   const path = rolesPath()
   if (!existsSync(path)) {
@@ -40,7 +42,12 @@ export function loadRoles(): Role[] {
     writeFileSync(path, `${JSON.stringify(seed, null, 2)}\n`)
   }
   try {
-    return checkRoles(JSON.parse(readFileSync(path, 'utf8')), path)
+    const st = statSync(path, { bigint: true })
+    const stamp = `${path}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${st.size}`
+    if (cachedRoles?.stamp === stamp && Date.now() - Number(st.mtimeMs) > 1000) return structuredClone(cachedRoles.roles)
+    const roles = checkRoles(JSON.parse(readFileSync(path, 'utf8')), path)
+    cachedRoles = { stamp, roles: structuredClone(roles) }
+    return roles
   } catch (error) {
     if ((error as Error).message.startsWith('fern:')) throw error
     throw new Error(`fern: ${path} is not valid JSON: ${(error as Error).message}`)

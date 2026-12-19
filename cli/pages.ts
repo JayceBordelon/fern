@@ -391,6 +391,9 @@ ${doneSection({ memory: false, traces: false }, true)}`
   })
 }
 
+let doneScene: SceneData | undefined
+let errorScene: SceneData | undefined
+
 export function donePage(choices: Choices = { memory: false, traces: false }) {
   return documentShell({
     title: 'Signed in to Fern',
@@ -398,7 +401,7 @@ export function donePage(choices: Choices = { memory: false, traces: false }) {
     topClass: 'ok',
     gardenLabel: 'Animated braille garden where a happy green gardener jumps and waves',
     body: doneSection(choices, false),
-    scene: packScene(doneShots()),
+    scene: doneScene ??= packScene(doneShots()),
   })
 }
 
@@ -416,7 +419,7 @@ export function errorPage(title: string, body: string) {
     topClass: 'err',
     gardenLabel: 'Animated braille garden where a green gardener looks worried beside a fern',
     body: content,
-    scene: packScene(errorShots()),
+    scene: errorScene ??= packScene(errorShots()),
   })
 }
 

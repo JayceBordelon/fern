@@ -77,16 +77,24 @@ async function withSessionLock<T>(work: () => Promise<T>): Promise<T> {
     try {
       mkdirSync(lock)
       break
-    } catch {
-      if (Date.now() - statSync(lock, { throwIfNoEntry: false })!.mtimeMs > 30_000) rmdirSync(lock)
-      else if (waited > 15_000) throw new Error(`fern: another Fern process is holding ${lock}.`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const current = statSync(lock, { throwIfNoEntry: false })
+      if (!current) continue
+      if (Date.now() - current.mtimeMs > 30_000) {
+        try { rmdirSync(lock) } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      } else if (waited > 15_000) throw new Error(`fern: another Fern process is holding ${lock}.`)
       await Bun.sleep(100)
     }
   }
   try {
     return await work()
   } finally {
-    rmdirSync(lock)
+    try { rmdirSync(lock) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
   }
 }
 
