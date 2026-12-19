@@ -10,6 +10,11 @@ Every release of Fern, newest first. The format follows Keep a Changelog, and ve
 - Store requests wait for SQLite to open and report the original startup error if it fails.
 - The installer works when `SHELL` is unset.
 - Releases update the Homebrew tap with its deploy key.
+- The garden reads history in pages, filters attached runs and resumes promptly after sleep.
+- Fern releases stale daemon state, limits worker diagnostics and shares concurrent login checks.
+- SQLite reuses statements and indexes task traces and upload batches.
+- Memory sync reads files asynchronously, batches local updates and restores missing files on repeat pulls.
+- Hosted routing queries use indexed time ranges. Account exports support optional pages of 100 records per collection.
 
 ## [1.5.0] - 2026-12-18
 
