@@ -63,12 +63,11 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 
 | Glyph | Name | Where and color |
 | --- | --- | --- |
-| `⠈ ⠘ ⠸ ⢸ ⣸ ⣼ ⣾ ⣿ ⣷ ⣧ ⣇ ⡇ ⠇ ⠃` | coil | Winds up then unwinds: a working friend's track mark, and the CLI's wait spinner in frond. |
-| `⣸` | still coil | A waiting friend's track mark. |
+| `⠈ ⠘ ⠸ ⢸ ⣸ ⣼ ⣾ ⣿ ⣷ ⣧ ⣇ ⡇ ⠇ ⠃` | coil | Winds up then unwinds: a working friend's badge mark, and the CLI's wait spinner in frond. |
 | `⢞⡳` | gardener | Two cells: the garden's big gardener shrunk to four dots by four, a two dot sprout on top, a round head, two eyes low and close, two feet. The pane header, in frond. In a small pane each friend of the crew is drawn just like it, in its own color. |
 | `─` | rule | Under the pane header only. Line. |
 | `⠶⠖⠒` | bar | Fill `⠶` (a half `⠖`) on a moss rachis `⠒`, two steps a cell. A plan bar stretches to the width left in its column, and the table drops bars when one would be under 3 cells. |
-| `⠸ ✓ ✗ •` | track mark | Opens each friend's track, one cell and a gap. The coil in the friend's color while its agent works, held at `⣸` while it waits, `✓` in its color once done, `✗` dim once wilted, `•` in its color for a working or waiting agent under reduced motion. |
+| `⠸ ✓ ✗ •` | track mark | Opens each friend's badge, one cell and a gap. The coil in the friend's color while its agent works, `✓` in its color once done, `✗` dim once wilted, `•` in its color for a working agent under reduced motion. |
 | `3/5 ⠶⠶⠶⠒⠒` | friend's track | Milestones reached of all, then a segment a milestone, `⠶` reached in the friend's color, `⠒` to come in moss. With no milestones no count, only four moss `⠒` with one `⠖` in the friend's color drifting along them a cell a second. |
 | `⡪ ⢕` | sparkle | A segment just reached, flickering in sprout while its friend cheers. |
 | `⡜⢣ ⢎⡱ ⠪⠕` | family marks | Two cells, the first of a model badge: a peak for Anthropic, a ring for OpenAI, a diamond for any other. Drawn in braille in the scene's own style, never a copy of anyone's logo. In the friend's color on its badge, frond in the header. |
@@ -116,9 +115,9 @@ While subagents and workers run the big gardener has a crew (`cli/draw/crew.ts` 
 
 - **Friends.** The big gardener's own sprite a size down, matched to his: the 10 dot gardener beside the big one, the tiny `⢞⡳` beside the small one, the tiny ones too when the mini ones do not all fit. Body in its crew color, its head sprout in sprout (all in its color at the tiny size). They stand behind the big gardener, so he always reads in front.
 - **Stations.** Each friend works at a station on the ground: either side of the crown a friend and a gap apart, nearest first, clear of the big gardener's own spot, in front of the crown only last so even a shrub stays in view, each facing the fern on an even dot. A friend's color names its station, so it keeps its place while others come and go in a scene of the same size.
-- **Tracks.** A line over the scene for each friend, in its color: its mark (see the glyphs), its task title, then `3/5`, milestones reached of all, a segment for each filled in its color as they are reached, the milestone it is on in secondary, and its model in dim. With no milestones there is no count, since nothing says how far it is: four moss segments with one `⠖` in its color drifting along them a cell a second. A finished friend's track is full and says `frond`, a wilted one says `wilted` in ember. Short of room the model and segments go first, then the milestone label is cut with `…` and dropped, then the title is cut with `…`, then the mark, so the count stands alone in the smallest pane. The mark's coil steps with the crew's frames, four a second, on the crew's own timer. Friends share a line only when lines of their own would take more than a quarter of the body, each to its share of at least 16 cells, a blank cell after each.
+- **Tracks.** Each friend takes two rows over the scene: its badge first (its mark, its family mark and task title in its color, dropping role when a title exists, then model and effort in dim, `·` between), then its track under it, indented two cells to line up under the badge (`3/5 ⠶⠶⠶⠒⠒ Read the diff`). With no milestones there is no count, since nothing says how far it is: four moss segments with one `⠖` in its color drifting along them a cell a second. A finished friend's track is full and says `frond`, a wilted one says `wilted` in ember. Short of room on the badge the effort goes first, then the model drops so the title stays whole, then the title is cut with `…`. On the track the segments go first, then the milestone label is cut with `…` and dropped, then the indent, so the count stands alone in the smallest pane. The mark's coil steps with the crew's frames, four a second, on the crew's own timer. Friends share a line only when their two-row tracks would take more than a quarter of the body, each to its share of at least 16 cells, a blank cell after each.
 - **Walking in.** A new friend walks in whole from the nearer edge, two dots a frame, on the frame its agent starts, to its station.
-- **Chores.** At its station a friend is always at work, a new chore every 7 seconds: tipping a can over the roots (drops fall to the soil), puffing a sprayer at the fronds (mist), kneeling to pat soil in at the base (puffs of soil), holding a stem to a stake, coaxing a fiddlehead open. While the fern grows they tend it in every way, near full they water it and prop it up as it grays, while it is pruned they sweep up the clippings, and while it is a young shrub after a pruning they replant it, soil and water first. A friend whose agent waits keeps working at half the pace, never idle.
+- **Chores.** At its station a friend is always at work, a new chore every 7 seconds: tipping a can over the roots (drops fall to the soil), puffing a sprayer at the fronds (mist), kneeling to pat soil in at the base (puffs of soil), holding a stem to a stake, coaxing a fiddlehead open. While the fern grows they tend it in every way, near full they water it and prop it up as it grays, while it is pruned they sweep up the clippings, and while it is a young shrub after a pruning they replant it, soil and water first.
 - **The fern answers.** The fronds nearest a friend at work show new growth in sprout at their tips, dew beads where they mist, and the fern perks up while they water or prop it. Their help shows as fullness, freshness and new growth, never as height: height is the context window's.
 - **A milestone.** Its new segment sparkles in sprout and its friend hops with a thumbs up for 2.5 seconds.
 - **Done.** Its track fills. It stretches, waves, stands a beat, then walks off the nearer edge two dots a frame.
@@ -141,15 +140,14 @@ While subagents and workers run the big gardener has a crew (`cli/draw/crew.ts` 
 ```
 
 - **Header.** After `⢞⡳ fern`, two cells, then the driver's badge: its family mark in frond, its model and effort in dim. Cut before the counts on the right are.
-- **Badges.** A badged friend's track takes two rows: the badge first (its mark, its family mark and task title in its color, dropping role when a title exists, then model and effort in dim, `·` between), then its track under it, indented two cells to line up under the badge (`1/3 ⠶⠒⠒ Read the diff`). Short of room on the badge the effort goes first, then the model drops so the title stays whole, then the title is cut with `…`. The full access mark always stays. A model the harness never named reads `model not reported`.
-- **Rows.** With two rows a track, friends share a line only when their badges and tracks would take more than a quarter of the body.
+- **Badges.** Every friend uses the two-row badged track described above. The full access mark always stays. A model the harness never named reads `model not reported`.
 - **Bottom line.** One dim row under the scene: which run is shown and how full, or plainly what the harness does not report (`codex has not reported a context window for …`), or what the garden waits for.
 - **Models.** Badges carry the exact model id (`gpt-6.3-astra`, `claude-opus-5-5`), never a family name, since two families may share a garden.
 - **Plans.** Under the scene, the same plan table as `fern status`. One row per provider, `Claude`, `GPT` and `AGY`, whatever plan tier it reports. AGY is one row showing the whole pool closest to its limit (the highest used window), with that pool's own figures and resets. Headings say `5h used` and `Week used`, or `5h` and `Week` when narrow. The two bars share all the width left after the names, figures and resets, so the table spans the pane. Each window carries its own reset time inline (`· 3h35m`, `· Thu`) in place of a shared `Resets` column. Plan names are secondary. The figures and bars are frond under 60%, secondary from 60%, crozier from 75% and ember from 90%. Headings, reset times and `--` are dim, and `--` stands for a window the provider did not report. When a bar would be under 3 cells the table drops bars, then drops resets.
 
 ## Words
 
-The pane uses plain words: `unfurling` (running), `curled` (waiting), `frond` (done), `wilted` (failed), `dormant` (nothing running). A friend says the milestone it is on while it runs, then `frond` or `wilted`.
+The pane uses plain words: `unfurling` (running), `frond` (done), `wilted` (failed), `dormant` (nothing running). A friend says the milestone it is on while it runs, then `frond` or `wilted`.
 
 - Labels are short and lowercase. User text, paths, commands and agent tasks keep their own case.
 - Badges carry the exact model id.
@@ -160,7 +158,7 @@ The pane uses plain words: `unfurling` (running), `curled` (waiting), `frond` (d
 - Everything appears and disappears in one frame. No fades, eases, glows, sweeps or color ramps, save the big fern growing and drying toward the context window's fill a step at a time.
 - The big gardener wakes only when his scene changes, at most 8 times a second, or every 500 ms while the fern eases.
 - The crew steps a frame every 250 ms while friends are in the garden, a friend stepping one dot a frame (two walking off). The coils on their tracks step with those frames, four a second.
-- `FERN_REDUCED_MOTION=1` holds the coils at `⣸` and the big gardener and every friend still.
+- `FERN_REDUCED_MOTION=1` holds the badge marks at `•` and the big gardener and every friend still.
 
 ## Layout
 

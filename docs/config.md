@@ -1,44 +1,35 @@
-# Preferences and roles
+# Configuration and paths
 
-Fern keeps your saved default and worker roles in its config dir. Neither file holds a secret.
+Fern stores one user configuration file (`preferences.json`) and one private sign-in session (`session.json`, mode 0600) in its config directory, and its local log (`fern.db` and `daemon.log`) in its state directory.
 
-| OS | Config dir |
-| --- | --- |
-| macOS | `~/Library/Application Support/fern` (or `$XDG_CONFIG_HOME/fern` when set) |
-| Linux | `$XDG_CONFIG_HOME/fern`, else `~/.config/fern` |
-| Windows | `%APPDATA%\fern` |
+| OS | Config dir | State dir |
+| --- | --- | --- |
+| macOS | `$XDG_CONFIG_HOME/fern` when set, else `~/Library/Application Support/fern` | `~/Library/Application Support/fern` |
+| Linux | `$XDG_CONFIG_HOME/fern`, else `~/.config/fern` | `$XDG_STATE_HOME/fern`, else `~/.local/state/fern` |
+| Windows | `%APPDATA%\fern` | `%LOCALAPPDATA%\fern` |
 
-`FERN_HOME` puts the config and the log in one folder of your choosing.
+`FERN_HOME` puts both config and state files in one folder and must be on a local disk.
 
 ## preferences.json
 
-When you pick a harness and model on first launch and choose to save it, Fern writes `preferences.json`:
+`preferences.json` holds your default driver and whether you share worker failures. It holds no secrets and syncs to your account through `PUT /v1/preferences` and `GET /v1/preferences`.
 
 ```json
 {
+  "version": 2,
   "harness": "claude",
-  "model": "claude-opus-5-5"
+  "model": "claude-opus-5-5",
+  "share_failures": false
 }
 ```
 
-`harness` is `claude`, `codex` or `agy` for Claude Code, Codex or Antigravity respectively. Run `fern pref` to inspect your saved default and account choices, pick a different default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
+- `version` is `2`.
+- `harness` is `claude`, `codex`, `agy` or `null` when no default is set.
+- `model` is a catalog model id from `cli/models.json` or `null` when `harness` is `null`.
+- `share_failures` is `true` or `false`, set on the sign-in consent page.
 
-## roles.json
+Run `fern pref` to inspect your default and sharing setting, change the default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
 
-A role gives a worker a purpose and a prompt. Fern seeds this file from `cli/roles.default.json` on first use. Edit `roles.json` directly to change, add or remove roles. Existing files still work. Fern ignores old `candidates` entries, including their default models.
+## Worker roles
 
-```json
-{
-  "roles": [
-    {
-      "name": "reviewer",
-      "purpose": "Reviews a finished diff for bugs and broken rules.",
-      "preamble": "Read the diff and report correctness bugs with file and line references."
-    }
-  ]
-}
-```
-
-The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists.
-
-Routing uses the task and size independently of the role, as [worker routing](garden.md#worker-routing) explains.
+Worker roles (`researcher`, `explorer`, `implementer`, `implementer-hard`, `reviewer`, `long-horizon`, `quick-lookup`) ship inside Fern from `cli/roles.default.json`. There is no user `roles.json` file to edit or sync. Call `roles_list` to list them, or pass `role` on [worker_start](multi-model.md) to pick a preamble explicitly.
