@@ -1,46 +1,52 @@
 // One app server for the daemon's lifetime while logged in. Its rolling updates are sparse and
-// it runs no turns itself, so refresh the snapshot when checking both logins.
+// it runs no turns itself, so refresh the snapshot when checking logins.
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
-import type { Quotas, QuotaWindow } from '../fern/types'
+import { WINDOWS, readQuotas, report } from '../fern/hooks/plans'
+import type { QuotaWindow } from '../fern/types'
+import { STATUS, parseAccount, planLabel } from './account'
 import { loginEnv } from './harness'
 import type { Availability } from './router'
 
 const CHECK_MS = 5 * 60_000
 const TIMEOUT_MS = 20_000
-const WINDOWS = [
-  { label: '5h', minutes: 300, window: '5h' },
-  { label: 'wk', minutes: 10080, window: 'weekly' },
-]
+const POOLS = ['claude', 'codex', 'gemini', '3p'] as const
 
-export const STATUS = {
-  claude: ['auth', 'status', '--json'],
-  codex: ['login', 'status'],
-  agy: ['login', '--status'],
-}
-
-type Bucket = { id: string; window: string; remaining_fraction: number }
-type CodexWindow = { usedPercent: number; windowDurationMins?: number | null }
-type Limits = { limitId?: string | null; primary?: CodexWindow | null; secondary?: CodexWindow | null }
-type Message = { id?: number; method?: string; result?: { rateLimits: Limits }; params?: { rateLimits: Limits }; error?: { code: number } }
+type Bucket = { id: string; remaining_fraction: number; reset_time?: string }
+type CodexWindow = { usedPercent: number; windowDurationMins?: number | null; resetsAt?: number | null }
+type Limits = { limitId?: string | null; planType?: string | null; primary?: CodexWindow | null; secondary?: CodexWindow | null }
+type Snapshot = { rateLimits: Limits; rateLimitsByLimitId?: { codex?: Limits } }
+type Message = { id?: number; method?: string; result?: Snapshot; params?: Snapshot; error?: { code: number } }
 type Server = Bun.Subprocess<'pipe', 'pipe', 'ignore'>
 
-function codexWindows(limits: Limits, before: QuotaWindow[] = []) {
-  return WINDOWS.flatMap(({ label, minutes }) => {
-    const one = [limits.primary, limits.secondary].find(w => w?.windowDurationMins === minutes)
-    if (!one) return before.filter(w => w.label === label)
+function codexWindows({ rateLimits, rateLimitsByLimitId }: Snapshot, before: QuotaWindow[] = []): QuotaWindow[] {
+  const codex = rateLimitsByLimitId?.codex
+  const tier = codex?.planType ?? rateLimits.planType
+  let plan = before[0]?.plan ?? 'ChatGPT'
+  if (tier && tier !== 'unknown') plan = 'ChatGPT ' + (tier === 'prolite' ? 'Pro Lite' : planLabel(tier))
+  const windows = [codex?.primary, codex?.secondary, rateLimits.primary, rateLimits.secondary]
+  return WINDOWS.flatMap(window => {
+    const minutes = window === '5h' ? 300 : 10080
+    const one = windows.find(w => w?.windowDurationMins === minutes)
+    const previous = before.find(w => w.window === window)
+    if (!one) return previous ? [{ ...previous, plan }] : []
     if (!Number.isFinite(one.usedPercent)) throw new Error('invalid Codex usage')
-    return [{ label, percent: Math.round(one.usedPercent) }]
+    const used = Math.min(100, Math.max(0, Math.round(one.usedPercent)))
+    const reset = one.resetsAt
+    const resets_at = reset === undefined ? previous?.resets_at ?? null : reset === null ? null : new Date(reset * 1000).toISOString()
+    return [{ plan, window, used, resets_at }]
   })
 }
 
-function antigravityWindows(buckets: Bucket[]) {
-  return WINDOWS.flatMap(({ label, window }) => {
-    const used = buckets.filter(b => b.window === window).map(b => {
-      if (!Number.isFinite(b.remaining_fraction) || b.remaining_fraction < 0 || b.remaining_fraction > 1) throw new Error('invalid Antigravity usage')
-      return Math.round((1 - b.remaining_fraction) * 100)
-    })
-    return used.length ? [{ label, percent: Math.max(...used) }] : []
+function antigravityWindows(buckets: Bucket[], pool: 'gemini' | '3p'): QuotaWindow[] {
+  const plan = pool === 'gemini' ? 'Antigravity' : 'Antigravity Claude/GPT'
+  return WINDOWS.flatMap(window => {
+    const id = pool + (window === '5h' ? '-5h' : '-weekly')
+    const bucket = buckets.find(b => b.id === id)
+    if (!bucket) return []
+    const left = bucket.remaining_fraction
+    if (!Number.isFinite(left) || left < 0 || left > 1) throw new Error('invalid Antigravity usage')
+    return [{ plan, window, used: Math.round((1 - left) * 100), resets_at: bucket.reset_time ?? null }]
   })
 }
 
@@ -50,7 +56,8 @@ function command(name: string) {
 }
 
 export class Usage {
-  readonly current: Quotas = {}
+  onChange?: () => void
+  private claudePlan = 'Claude'
   private claudeExpiry?: ReturnType<typeof setTimeout>
   private pools: Availability = {}
   private timer?: ReturnType<typeof setInterval>
@@ -64,13 +71,22 @@ export class Usage {
 
   constructor(private readonly find = command) {}
 
-  noteClaude(windows: unknown) {
-    if (!Array.isArray(windows) || windows.length > 2 || !windows.every(w =>
-      WINDOWS.some(one => one.label === w?.label) && Number.isInteger(w.percent) && w.percent >= 0 && w.percent <= 100
-    )) return false
-    this.current.claude = windows.map(({ label, percent }) => ({ label, percent }))
+  get current() {
+    return report(POOLS.flatMap(pool => this.pools[pool] ?? []))
+  }
+
+  private set(pool: keyof Availability, rows: QuotaWindow[]) {
+    if (JSON.stringify(this.pools[pool] ?? []) === JSON.stringify(rows)) return
+    this.pools[pool] = rows
+    this.onChange?.()
+  }
+
+  noteClaude(value: unknown) {
+    const { rows, mismatch } = readQuotas(value)
+    if (mismatch || rows.length > 2 || new Set(rows.map(r => r.window)).size !== rows.length) return false
+    this.set('claude', rows.map(({ window, used, resets_at }) => ({ plan: this.claudePlan, window, used, resets_at })))
     clearTimeout(this.claudeExpiry)
-    this.claudeExpiry = setTimeout(() => { delete this.current.claude }, CHECK_MS)
+    this.claudeExpiry = setTimeout(() => this.set('claude', []), CHECK_MS)
     return true
   }
 
@@ -81,11 +97,11 @@ export class Usage {
     if (codex) await this.reading?.promise
     if (this.stopSignal.signal.aborted) return {}
     const available: Availability = {}
-    if (claude) available.claude = this.current.claude ?? []
-    if (codex) available.codex = this.current.codex ?? []
+    if (claude) available.claude = this.pools.claude ?? []
+    if (codex) available.codex = this.pools.codex ?? []
     if (agy) {
-      available.gemini = this.pools.gemini ?? this.current.antigravity ?? []
-      available['3p'] = this.pools['3p'] ?? this.current.antigravity ?? []
+      available.gemini = this.pools.gemini ?? []
+      available['3p'] = this.pools['3p'] ?? []
     }
     return available
   }
@@ -97,14 +113,15 @@ export class Usage {
 
   refresh() {
     return this.pending ??= Promise.all([
+      this.loggedIn('claude').catch(() => console.error('fern: Claude plan check failed')),
       this.codex().catch(() => {
         if (!this.stopSignal.signal.aborted) console.error('fern: Codex usage check failed')
         return this.closeServer()
       }),
       this.antigravity().catch(() => {
         if (!this.stopSignal.signal.aborted) console.error('fern: Antigravity usage check failed')
-        delete this.current.antigravity
-        this.pools = {}
+        this.set('gemini', [])
+        this.set('3p', [])
       }),
     ]).then(() => { this.pending = undefined })
   }
@@ -112,11 +129,11 @@ export class Usage {
   async stop() {
     clearInterval(this.timer)
     clearTimeout(this.claudeExpiry)
-    delete this.current.claude
+    this.onChange = undefined
     this.stopSignal.abort()
     await this.pending
     await this.closeServer()
-    delete this.current.antigravity
+    this.pools = {}
   }
 
   private async loggedIn(name: keyof typeof STATUS) {
@@ -129,15 +146,20 @@ export class Usage {
     const [code, json] = await Promise.all([proc.exited, proc.stdout && new Response(proc.stdout).text()])
     if (this.stopSignal.signal.aborted) return null
     if (code !== 0 && code !== 1) console.error(`fern: ${name} login check failed (${proc.signalCode ?? code})`)
-    if (name === 'claude' && code === 0 && JSON.parse(json!).loggedIn !== true) return null
+    if (name === 'claude' && code === 0) {
+      const account = parseAccount(name, json!)
+      this.claudePlan = account?.plan ? 'Claude ' + account.plan : 'Claude'
+      if (!account) return null
+      if (this.pools.claude?.length) this.set('claude', this.pools.claude.map(row => ({ ...row, plan: this.claudePlan })))
+    }
     return code === 0 ? cmd : null
   }
 
   private async antigravity() {
     const agy = await this.loggedIn('agy')
     if (!agy) {
-      delete this.current.antigravity
-      this.pools = {}
+      this.set('gemini', [])
+      this.set('3p', [])
       return
     }
     const proc = Bun.spawn([...agy, 'usage', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal })
@@ -145,12 +167,8 @@ export class Usage {
     if (code !== 0) throw new Error('agy usage failed')
     const { groups } = JSON.parse(text).command.data as { groups: { buckets: Bucket[] }[] }
     const buckets = groups.flatMap(group => group.buckets)
-    this.current.antigravity = antigravityWindows(buckets)
-    this.pools = {}
-    for (const key of ['gemini', '3p'] as const) {
-      const group = buckets.filter(b => b.id?.startsWith(key + '-'))
-      if (group.length) this.pools[key] = antigravityWindows(group)
-    }
+    this.set('gemini', antigravityWindows(buckets, 'gemini'))
+    this.set('3p', antigravityWindows(buckets, '3p'))
   }
 
   private async codex() {
@@ -198,7 +216,7 @@ export class Usage {
         const msg = JSON.parse(line) as Message
         if (msg.method === 'account/rateLimits/updated') {
           const limits = msg.params!.rateLimits
-          if (!limits.limitId || limits.limitId === 'codex') this.current.codex = codexWindows(limits, this.current.codex)
+          if (!limits.limitId || limits.limitId === 'codex') this.set('codex', codexWindows(msg.params!, this.pools.codex))
           continue
         }
         if (!this.deadline || msg.id !== this.request) continue
@@ -206,13 +224,13 @@ export class Usage {
         this.deadline = undefined
         if (msg.error) {
           console.error(`fern: codex app-server request ${msg.id} failed (${msg.error.code})`)
-          delete this.current.codex
+          this.set('codex', [])
           if (msg.id === 1) return this.closeServer()
         } else if (msg.id === 1) {
           this.send(server, { method: 'initialized' })
           this.readLimits(server)
         } else {
-          this.current.codex = codexWindows(msg.result!.rateLimits)
+          this.set('codex', codexWindows(msg.result!))
         }
         if (msg.id !== 1) {
           this.reading?.resolve()
@@ -232,7 +250,7 @@ export class Usage {
     this.reading = undefined
     this.server = undefined
     clearTimeout(this.deadline)
-    delete this.current.codex
+    this.set('codex', [])
     this.deadline = undefined
     if (!server) return this.closing
     if (server.exitCode !== null || server.signalCode !== null) return

@@ -54,14 +54,8 @@ export type UpdateNotice = {
   isShown: boolean
 }
 
-/** A subscription whose plan usage the footer shows. */
-export type Provider = 'claude' | 'codex' | 'antigravity'
-
-/** How much of one plan window is used, a whole percentage, by its label (`5h`, `wk`). */
-export type QuotaWindow = { label: string; percent: number }
-
-/** Each signed in subscription's windows. A provider that is absent is not shown. */
-export type Quotas = Partial<Record<Provider, QuotaWindow[]>>
+export type QuotaWindow = { plan: string; window: '5h' | 'week'; used: number; resets_at: string | null }
+export type Quotas = { rows: QuotaWindow[]; mismatch?: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -77,7 +71,7 @@ declare module 'claude-code' {
       place: string | null
       gardenFrame: Frame
       update: UpdateNotice | null
-      quotas: Quotas
+      quotas: Shaped<{ claude?: QuotaWindow[]; garden?: Quotas }>
     }
   }
 }

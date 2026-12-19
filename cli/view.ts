@@ -2,9 +2,11 @@
 // badge in the header, and a friend with a badge for each subagent or worker. Plus the ANSI that puts it on screen.
 import { MAIN } from './ingest'
 import type { Member, RunState } from './reducer'
-import { CREW } from '../fern/hooks/tokens'
+import { quotaRows } from '../fern/hooks/plans'
+import { CREW, TEXT, paint } from '../fern/hooks/tokens'
+import { sceneFor } from '../fern/hooks/pane'
 import type { Lines } from '../fern/hooks/pane'
-import type { Badge, Card, Plan } from '../fern/types'
+import type { Badge, Card, Plan, Quotas } from '../fern/types'
 
 // Finished friends stay counted in the header this long, as in the Agents pane.
 const LINGER_MS = 3 * 60_000
@@ -62,6 +64,15 @@ export function note(run: RunState | undefined) {
   if (main === undefined) return `${run.run.run_id} · waiting for its driver`
   if (run.fill_pm === null) return `${run.run.harness} has not reported a context window for ${main.model ?? 'this model'} yet, so the fern stays a shrub`
   return `${run.run.run_id} · ${Math.round(run.fill_pm / 10)}% full`
+}
+
+export function planLines(usage: Quotas, cells: number, height: number, now: number): Lines {
+  const table = quotaRows(usage, cells - 2, now)
+  if (!table.length || !sceneFor(cells, height - table.length - 1)) return []
+  return [
+    [{ text: ' Plans', color: paint(TEXT) }],
+    ...table.map(row => [{ text: ' ' }, ...row.map(run => ({ text: run.text, color: paint(run.tone) }))]),
+  ]
 }
 
 const HEX = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i

@@ -1,6 +1,6 @@
 // Read-only `fern status` and `fern pref` views, sharing account and default formatting.
 import pkg from '../fern/.claude-plugin/plugin.json'
-import type { Quotas } from '../fern/types'
+import { quotaRows, readQuotas } from '../fern/hooks/plans'
 import { CHOICES, INSTALL, accountOf, harnessRow, loadSession } from './account'
 import type { Account, AuthSession } from './account'
 import { clearPref, loadPref, savePref } from './config'
@@ -8,13 +8,13 @@ import type { Harness, Pref } from './config'
 import type { DaemonStatus } from './daemon'
 import { driverName, modelName, pickDefault } from './launch'
 import { GARDEN_URL } from './paths'
-import { accent, alert, bold, dim, off, ok, select, warn } from './style'
+import { accent, alert, bold, dim, off, ok, select, tinted, warn } from './style'
 
 type Health = { fern: string; note?: string | null; viewers?: number }
 type HarnessEntry = { name: Harness; state: Account | 'out' | 'missing' }
 export type StatusData = {
   version: string; session: AuthSession | Error | null; pref: Pref | Error | null
-  health: Health | null; daemon: DaemonStatus | null; usage: Quotas | null; harnesses: HarnessEntry[]
+  health: Health | null; daemon: DaemonStatus | null; usage: unknown; harnesses: HarnessEntry[]
 }
 
 const HARNESS_NAMES = Object.keys(INSTALL) as Harness[]
@@ -72,7 +72,7 @@ export async function pref() {
   }
 }
 
-export function formatStatus(data: StatusData) {
+export function formatStatus(data: StatusData, columns = 80) {
   const lines = [`\n  ${bold(accent('fern'))} ${dim(data.version)}`, `\n  ${bold('Account')}`, ...accountRows(data.session), `\n  ${bold('Default')}`, ...prefRows(data.pref), `\n  ${bold('Daemon')}`]
   if (data.health === null) {
     lines.push(`  ${off()} stopped`)
@@ -87,15 +87,9 @@ export function formatStatus(data: StatusData) {
       lines.push(...labeled('workers', data.daemon.workers.map(w => `${w.id}  ${w.harness} · ${modelName(w.model)}  ${w.status === 'working' ? accent(w.status) : w.status === 'failed' ? alert(w.status) : dim(w.status)}`)))
     }
     lines.push(`\n  ${bold('Quota')}`)
-    const labs = Object.entries(data.usage ?? {}).filter(([, windows]) => windows && windows.length > 0)
-    if (labs.length === 0) lines.push(`  ${dim('none reported')}`)
-    else {
-      const width = Math.max(...labs.map(([lab]) => lab.length))
-      for (const [lab, windows] of labs) {
-        const cols = windows!.map(w => `${dim(w.label)} ${w.percent >= 90 ? alert(`${w.percent}%`) : `${w.percent}%`}`).join('   ')
-        lines.push(`  ${dim(lab.padEnd(width))}  ${cols}`)
-      }
-    }
+    const table = quotaRows(readQuotas(data.usage), columns - 2, Date.now())
+    if (!table.length) lines.push(`  ${dim('none reported')}`)
+    for (const row of table) lines.push('  ' + row.map(run => tinted(run.tone)(run.text)).join(''))
   }
   lines.push(`\n  ${bold('Harnesses')}`, ...data.harnesses.map(({ name, state }) => harnessRow(name, state)), '')
   return lines.join('\n')
@@ -109,12 +103,12 @@ export async function status({ url = GARDEN_URL } = {}) {
     loadPref().catch(error => error as Error),
     fetchJson<Partial<Health>>(`${url}/health`),
     fetchJson<DaemonStatus>(`${url}/status`),
-    fetchJson<Quotas>(`${url}/usage`),
+    fetchJson<unknown>(`${url}/usage`),
     Promise.all(HARNESS_NAMES.map(async (name): Promise<HarnessEntry> => {
       const exe = Bun.which(name)
       return { name, state: exe === null ? 'missing' : ((await accountOf(name, exe)) ?? 'out') }
     })),
   ])
   const health = typeof rawHealth?.fern === 'string' ? (rawHealth as Health) : null
-  console.log(formatStatus({ version: pkg.version, session: safeSession(), pref: prefValue, health, daemon, usage, harnesses }))
+  console.log(formatStatus({ version: pkg.version, session: safeSession(), pref: prefValue, health, daemon, usage, harnesses }, process.stdout.columns || 80))
 }
