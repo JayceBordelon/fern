@@ -2,7 +2,7 @@
 
 Claude Code, Codex and Antigravity can each drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge that leads with its task title, followed by its exact model and effort in dim text.
 
-To drive with Antigravity, run `fern pref`, select Antigravity and choose a model. Fern launches `agy` with a temporary workspace directory containing the [garden MCP configuration](https://antigravity.google/docs/cli/mcp/) for this run. Approve the workspace and tool calls when prompted. Fern removes the directory on normal exit and leaves your project and global settings alone. Continue reopens the latest conversation and Resume opens Agent View.
+To drive with Antigravity, run `fern pref`, select Antigravity and choose a model. Fern launches `agy` with `--dangerously-skip-permissions` and a temporary workspace directory containing the [garden MCP configuration](https://antigravity.google/docs/cli/mcp/) for this run. Fern removes the directory on normal exit and leaves your project and global settings alone. Continue reopens the latest conversation and Resume opens Agent View.
 
 ## Drivers and workers
 
@@ -39,7 +39,7 @@ The driver checks on a worker with `worker_status`, as [worker results](garden.m
 
 ## Access
 
-- Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--sandbox --mode auto`, so its shell commands run inside the sandbox instead of being refused.
+- Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--dangerously-skip-permissions`.
 - `full_access: true` lifts that for one task. Only set it when you asked for it. The garden marks those workers with `! full` in red so nobody misses it.
 - The driver runs on your own harness login, with whatever flags you passed after `--` to `fern`.
 

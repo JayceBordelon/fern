@@ -31,7 +31,7 @@ export const DRIVERS: readonly Driver[] = [
   {
     id: 'agy', name: 'Antigravity', recommended: ['gemini-4-neon', 'gemini-4-carbon'],
     command: (_run, session, model, args) => [
-      need('agy'), '--no-server', '--model', model.replace(/^agy:/, ''),
+      need('agy'), '--no-server', '--dangerously-skip-permissions', '--model', model.replace(/^agy:/, ''),
       ...(session === 'continue' ? ['--continue'] : session === 'resume' ? ['agentview'] : []), ...args,
     ],
   },
