@@ -39,7 +39,7 @@ function codexWindows({ rateLimits, rateLimitsByLimitId }: Snapshot, before: Quo
 }
 
 function antigravityWindows(buckets: Bucket[], pool: 'gemini' | '3p'): QuotaWindow[] {
-  const plan = pool === 'gemini' ? 'Antigravity' : 'Antigravity Claude/GPT'
+  const plan = pool === 'gemini' ? 'Antigravity Gemini' : 'Antigravity Claude/GPT'
   return WINDOWS.flatMap(window => {
     const id = pool + (window === '5h' ? '-5h' : '-weekly')
     const bucket = buckets.find(b => b.id === id)

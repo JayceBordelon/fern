@@ -102,12 +102,12 @@ test('explicit Claude override keeps the custom role prompt and rejects ineligib
   expect(args()).toContain('Progress milestones (required):')
 })
 
-test('Antigravity starts sandboxed without milestone prompt note and resumes the same conversation without rerouting', async () => {
+test('Antigravity skips permissions without milestone prompt note and resumes the same conversation without rerouting', async () => {
   fake('agy', { event: 'init', conversation_id: 'chat' }, { event: 'result', result: { status: 'SUCCESS', response: 'done' } })
   const pick = await call('worker_start', { task: 'implement_hard', size: 'large', title: 'Refactor daemon stream', prompt: 'Change it.' })
   expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-neon', effort: 'xhigh' })
   expect(await finished(pick.worker)).toMatchObject({ title: 'Refactor daemon stream', status: 'idle', reply: 'done', session: 'chat' })
-  expect(args()).toContain('--model\ngemini-4-neon\n--effort\nxhigh\n--sandbox')
+  expect(args()).toContain('--model\ngemini-4-neon\n--effort\nxhigh\n--dangerously-skip-permissions')
   expect(args()).not.toContain('Progress milestones (required):')
   available = {}
   fake('agy', { event: 'result', result: { status: 'ERROR', error: 'turn failed' } })

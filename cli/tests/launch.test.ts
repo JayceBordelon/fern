@@ -81,7 +81,7 @@ test('harnessCommand passes the chosen model and flags for each driver', () => {
     expect(harnessCommand('codex', 'r1', 'resume', 'gpt-6.2-sol', []).slice(0, 4)).toEqual(['/opt/bin/codex', 'resume', '-m', 'gpt-6.2-sol'])
     expect(DRIVERS.every(driver => typeof driver.command === 'function')).toBe(true)
     expect(harnessCommand('agy', 'r1', 'new', 'gemini-4-neon', ['--mode', 'plan'])).toEqual([
-      '/opt/bin/agy', '--no-server', '--model', 'gemini-4-neon', '--mode', 'plan',
+      '/opt/bin/agy', '--no-server', '--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--mode', 'plan',
     ])
     expect(harnessCommand('agy', 'r1', 'continue', 'agy:claude-opus-5-5', []).slice(-2)).toEqual(['claude-opus-5-5', '--continue'])
     expect(harnessCommand('agy', 'r1', 'resume', 'gemini-4-carbon', []).at(-1)).toBe('agentview')
