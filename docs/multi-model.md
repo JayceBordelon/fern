@@ -31,7 +31,11 @@ Give the driver a task. It can call `worker_start` directly.
 { "task": "review", "title": "Review parser bounds", "size": "small", "prompt": "Review the parser change for off-by-one errors." }
 ```
 
-Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `model` when the user names one. Use the exact id from the catalog in `cli/models.json`, such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. The same sign-in, quota and quality checks apply to an override.
+Fern looks for quota left in every window of a signed-in pool. Small, medium and large tasks need at least 5%, 15% and 40% left, respectively. Hard implementation and long-horizon tasks need twice as much. A pool without reported limits counts as having enough quota. If none has enough, Fern picks from the pool with the most quota left in its tightest window and explains why. Exhausted pools are unavailable.
+
+Fern estimates token cost at the effort the task calls for. Among the models that pass the quota check, the cheapest wins unless it had a worker failure on the same kind of task in the past 14 days. Failures blamed on the driver do not count. If every eligible model has a recent failure, Fern picks the one whose latest failure is oldest. The route reason gives the estimated cost, any models skipped for recent failures and the chosen pool's quota.
+
+Only pass `model` when the user names one. Use the exact id from the catalog in `cli/models.json`, such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. An override takes precedence over price, recent failures and minimum headroom. The model must still be enabled and eligible for the task, with a signed-in pool that has quota left. Light-only models are eligible for small and medium `quick` tasks.
 
 A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`.
 
