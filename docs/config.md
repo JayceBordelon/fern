@@ -1,3 +1,8 @@
+---
+title: Preferences and roles
+description: Saved harness defaults in preferences.json and worker roles in roles.json.
+---
+
 # Preferences and roles
 
 Fern keeps your saved default and worker roles in its config dir. Neither file holds a secret.

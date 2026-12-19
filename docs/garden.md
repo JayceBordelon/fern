@@ -1,3 +1,8 @@
+---
+title: How the garden works
+description: Shared daemon, worker routing, plan usage, local SQLite log and privacy boundaries.
+---
+
 # How the garden works
 
 `fern` and `fern garden` share one daemon. Before its first session on a machine, `fern` signs you in with Google through this daemon's `/auth/callback`. [Your Fern account](account.md) covers sign-in, where the session lives and the two consent choices.

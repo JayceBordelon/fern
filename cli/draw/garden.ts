@@ -128,6 +128,8 @@ export type Fern = {
   // Its height as a share of the tallest fern the scene holds, and how far it has wilted, 0 green to 1 all ash.
   tall: number
   wilt: number
+  // An empty patch with no fern on the mound, for the site's 404 page.
+  bare?: boolean
 }
 export type Fly = P & { glow: number }
 // Something set down on the ground: its art's first column at x, top row at y, drawn the way it faced.
@@ -874,6 +876,10 @@ function stillOf(L: Layout, fern: Fern) {
   const known = stills.get(key)
   if (known !== undefined) return known
   const grid: Grid = { w: L.w, h: L.h, z: groundOf(L, fern.seeds).slice() }
+  if (fern.bare) {
+    remember(stills, key, grid.z, 12)
+    return grid.z
+  }
   const shape = fernShape(L, fern)
   const order = shape.fronds.map((_, i) => i).sort((a, b) => Number(shape.fronds[b]!.spec.isBack) - Number(shape.fronds[a]!.spec.isBack))
   for (const index of order) {

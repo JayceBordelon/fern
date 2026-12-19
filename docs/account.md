@@ -1,3 +1,8 @@
+---
+title: Your Fern account
+description: Google sign-in, local session storage, optional data choices, cloud sync and harness logins.
+---
+
 # Your Fern account
 
 The first `fern` on a machine signs you in to Fern with Google in your browser, lets you set two optional data choices there, and checks that Claude Code, Codex and Antigravity are signed in. Later launches skip all of this.

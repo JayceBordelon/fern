@@ -1,3 +1,8 @@
+---
+title: Learning from checked work
+description: Checked worker verdicts, scoped review reminders, measurements and design tradeoffs.
+---
+
 # Learning from checked work
 
 When a worker finishes, the driver can check its result against a test, a review or explicit user feedback. An idle worker has finished a turn. That says nothing about whether its answer is correct.

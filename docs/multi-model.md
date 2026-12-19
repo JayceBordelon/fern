@@ -1,3 +1,8 @@
+---
+title: Many models, one garden
+description: Drivers, workers, garden MCP tools, access levels and milestones across Claude, GPT and Gemini.
+---
+
 # Many models, one garden
 
 Claude Code, Codex and Antigravity can each drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge that leads with its task title, followed by its exact model and effort in dim text.
