@@ -1,9 +1,10 @@
-// The garden's MCP tools, served over streamable HTTP at /mcp: milestones, roles_list and the worker tools. A
-// request names its run in the X-Fern-Run header (and a worker its own id in X-Fern-Agent), which Fern sets when it
-// launches a harness.
+// Fern sets X-Fern-Run for every harness, and X-Fern-Agent only for workers.
 import { loadRoles } from './config'
 import { cleanTitle } from './ingest'
+import { FAILURES, IDENT } from './outbox'
+import type { Verdict } from './outbox'
 import { SIZES, TASKS } from './router'
+import type { Syncer } from './sync'
 import type { StartArgs, Workers } from './workers'
 
 const TOOLS = [
@@ -51,13 +52,53 @@ const TOOLS = [
   { name: 'worker_stop', description: 'Stop a working worker.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
 ]
 
+const WORKER = /^w[1-9]\d*$/
+const MAX_DAYS = 2_147_483_647
+const DRIVER_TOOLS = [
+  {
+    name: 'task_verdict',
+    description: 'With Routing optimization on, record how a finished task went. Omit worker for your own run. A new verdict for the same worker or run replaces the previous one. Give a failure reason only for a fail.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        worker: { type: 'string', pattern: WORKER.source, description: 'The id from worker_start' },
+        category: { type: 'string', pattern: IDENT.source, description: 'A short task category such as review or implement. Never include task content.' },
+        verdict: { type: 'string', enum: ['pass', 'fail'] },
+        failure: { type: 'string', enum: FAILURES },
+      },
+      required: ['category', 'verdict'],
+    },
+  },
+  {
+    name: 'routing_profile',
+    description: 'Read your synced task counts, pass rates and average costs by category, harness and model over the last N days.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { days: { type: 'integer', minimum: 1, maximum: MAX_DAYS, default: 90 } },
+    },
+  },
+]
+
+function taskVerdict(args: Record<string, unknown>): Verdict {
+  if (Object.keys(args).some(key => !['worker', 'category', 'verdict', 'failure'].includes(key))) throw new Error('Unexpected verdict field.')
+  const { worker, category, verdict, failure } = args
+  if (worker !== undefined && (typeof worker !== 'string' || !WORKER.test(worker))) throw new Error('Use a worker id from worker_start.')
+  if (typeof category !== 'string' || !IDENT.test(category)) throw new Error('Use a short category without spaces or slashes.')
+  if (verdict !== 'pass' && verdict !== 'fail') throw new Error('Choose pass or fail.')
+  if (verdict === 'pass' && failure !== undefined) throw new Error('Only failed tasks have a failure reason.')
+  const reason = FAILURES.find(value => value === failure)
+  if (verdict === 'fail' && !reason) throw new Error(`Choose a failure reason from ${FAILURES.join(', ')}.`)
+  return { worker, category, verdict, failure: reason ?? null }
+}
+
+type Garden = { workers: Workers; syncer: Syncer }
 export type Milestones = (run: string, agent: string, done: number, total: number, label: string, title?: string) => void | Promise<void>
 
 type Rpc = { jsonrpc: '2.0'; id?: string | number; method: string; params?: { name?: string; arguments?: Record<string, unknown>; protocolVersion?: string } }
 
 const text = (value: unknown, isError = false) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }], ...(isError ? { isError: true } : {}) })
 
-async function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, workers: Workers, milestones: Milestones) {
+async function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, { workers, syncer }: Garden, milestones: Milestones) {
   if (name === 'roles_list') return { roles: loadRoles().map(({ name, purpose }) => ({ name, purpose })) }
   if (run === null) throw new Error('No run: this harness was not launched by fern, so the garden does not know which run you are. Launch it with fern.')
   if (name === 'milestones') {
@@ -69,6 +110,15 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
     const title = cleanTitle(args.title)
     await milestones(run, who, done, total, String(args.label ?? ''), title ?? undefined)
     return `${who}: ${done}/${total}`
+  }
+  if (name === 'task_verdict' || name === 'routing_profile') {
+    if (agent !== null) throw new Error('Only the main driver can use this tool.')
+    if (name === 'task_verdict') return { queued: await syncer.queueRoutingEval(run, taskVerdict(args)) }
+    const days = args.days === undefined ? 90 : args.days
+    if (Object.keys(args).some(key => key !== 'days') || typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
+      throw new Error('Give days as a positive integer.')
+    }
+    return syncer.routingProfile(days)
   }
   if (name === 'worker_start') return workers.start(run, args as StartArgs, agent)
   const id = String(args.worker ?? '')
@@ -85,15 +135,15 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
 }
 
 // One JSON-RPC message in, its answer out, or null for a notification.
-export async function handle(msg: Rpc, run: string | null, agent: string | null, workers: Workers, milestones: Milestones, version: string) {
+export async function handle(msg: Rpc, run: string | null, agent: string | null, garden: Garden, milestones: Milestones, version: string) {
   if (msg.id === undefined) return null
   const reply = (result: unknown) => ({ jsonrpc: '2.0', id: msg.id, result })
   if (msg.method === 'initialize') return reply({ protocolVersion: msg.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fern-garden', version } })
   if (msg.method === 'ping') return reply({})
-  if (msg.method === 'tools/list') return reply({ tools: TOOLS })
+  if (msg.method === 'tools/list') return reply({ tools: run && agent === null ? [...TOOLS, ...DRIVER_TOOLS] : TOOLS })
   if (msg.method === 'tools/call') {
     try {
-      return reply(text(await call(msg.params?.name ?? '', msg.params?.arguments ?? {}, run, agent, workers, milestones)))
+      return reply(text(await call(msg.params?.name ?? '', msg.params?.arguments ?? {}, run, agent, garden, milestones)))
     } catch (error) {
       return reply(text((error as Error).message, true))
     }

@@ -3,6 +3,8 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { taskUuid } from '../outbox'
+import type { Evaluation } from '../outbox'
 import { Store } from '../store'
 import type { Agent, Msg } from '../types'
 
@@ -47,13 +49,16 @@ test('opening an older database adds the title column and sync tables without lo
     const legacy = new Database(path, { create: true })
     legacy.exec('CREATE TABLE agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id))')
     legacy.exec("INSERT INTO agents VALUES ('r', 'w1', 'main', 'reviewer', 'openai', 'gpt-6.3-astra', 'high', NULL, 1)")
+    legacy.exec("CREATE TABLE outbox (id INTEGER PRIMARY KEY, kind TEXT, payload TEXT, batch_id TEXT, created_ms INTEGER)")
+    legacy.exec("INSERT INTO outbox VALUES (1, 'trace', 'obsolete', NULL, 1)")
+    legacy.exec('PRAGMA user_version = 3')
     legacy.close()
     const store = new Store(path)
     try {
       expect(await store.agents()).toEqual([expect.objectContaining({ agent_id: 'w1', role: 'reviewer', title: null })])
       await store.write([{ agent: agent({ title: 'Refined review' }) }])
       expect((await store.agents())[0]?.title).toBe('Refined review')
-      expect(await store.outboxCount()).toBe(0)
+      expect(await store.outboxCount('u1')).toBe(0)
       expect(await store.dbSize()).toBeGreaterThan(0)
     } finally {
       await store.close()
@@ -86,21 +91,31 @@ test('events and finished runs past twenty-four hours are pruned while current-d
   }
 })
 
-test('outbox batches keep a stable batch id across retries and delete rows on ack', async () => {
+test('the outbox keeps one verdict per account and task, even when a correction races an acknowledgement', async () => {
   const store = new Store(':memory:')
+  const row: Evaluation = {
+    id: taskUuid('r', 'w1'), occurred_at: new Date().toISOString(), category: 'review', harness: 'codex',
+    model: 'gpt-6.3-astra', effort: 'high', cost_usd: null, verdict: 'fail', failure: 'incomplete',
+  }
   try {
-    await store.write([run(), { agent: agent({ agent_id: 'main', parent_id: null, title: 'never uploaded' }) }, event('e1'), event('e2')], true)
-    expect(await store.outboxCount('trace')).toBe(2)
-    const first = await store.claimBatch('trace', 200)
-    expect(first).not.toBeNull()
-    expect(first!.payloads).toHaveLength(2)
-    expect(first!.payloads.join('\n')).not.toContain('never uploaded')
-    const retry = await store.claimBatch('trace', 200)
-    expect(retry?.batchId).toBe(first!.batchId)
-    expect(retry?.payloads).toEqual(first!.payloads)
-    expect(await store.ackBatch(first!.batchId)).toBe(2)
-    expect(await store.outboxCount('trace')).toBe(0)
-    expect(await store.claimBatch('trace', 200)).toBeNull()
+    expect(row.id).toMatch(/^[a-f0-9-]{14}5[a-f0-9-]{21}$/)
+    expect(row.id).not.toBe(taskUuid('r'))
+    expect(row.id).not.toBe(taskUuid('another', 'w1'))
+    await store.enqueueOutbox('u1', row)
+    await store.enqueueOutbox('u2', row)
+    const first = await store.outboxBatch('u1', 100)
+    expect(first).toHaveLength(1)
+    expect(await store.outboxBatch('u1', 100)).toEqual(first)
+    const corrected: Evaluation = { ...row, verdict: 'pass', failure: null }
+    expect(await store.enqueueOutbox('u1', corrected)).toBe(1)
+    expect(await store.clearOutbox('u1', first[0]!.id)).toBe(0)
+    const pending = await store.outboxBatch('u1', 100)
+    expect(pending.map(r => JSON.parse(r.payload))).toEqual([corrected])
+    expect(await store.clearOutbox('u1', pending[0]!.id)).toBe(1)
+    expect(await store.outboxCount('u1')).toBe(0)
+    expect(await store.outboxCount('u2')).toBe(1)
+    await store.prune(Date.now() + 31 * 86_400_000)
+    expect(await store.outboxCount('u2')).toBe(0)
   } finally {
     await store.close()
   }

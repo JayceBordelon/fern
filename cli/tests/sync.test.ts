@@ -2,12 +2,12 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gunzipSync } from 'node:zlib'
-import { HttpError, isUuid, parseAfter, parseBatch, parseMemory } from '../../server/supabase/functions/api/validate'
+import { HttpError, isUuid, parseAfter, parseEvaluations, parseMemory } from '../../server/supabase/functions/api/validate'
 import { NOTICE_VERSION, loadSession, pullAccountMemories, saveSession } from '../account'
 import type { AuthSession, Supabase } from '../account'
 import { Daemon } from '../daemon'
-import { memoryUuid } from '../outbox'
+import { memoryUuid, taskUuid } from '../outbox'
+import type { Verdict } from '../outbox'
 import { HOST } from '../paths'
 import { Store } from '../store'
 import { Syncer, memoryDirFromHook, projectMemoryDir } from '../sync'
@@ -56,11 +56,8 @@ function setSession(over: Partial<AuthSession> = {}, consent: { memory: boolean;
 type StoredMemory = {
   id: string
   kind: string
-  scope: string
-  trigger: string
+  name: string
   instruction: string
-  support_count: number
-  source_session_id: string | null
   revision: number
   updated_at: string
   deleted_at: string | null
@@ -71,7 +68,7 @@ type RequestLog = { method: string; path: string; auth: string | null; apikey: s
 // Local Supabase API stub validated by the real server parser in server/supabase/functions/api/validate.ts.
 function stubApi(override?: (req: Request, path: string, parsed: unknown) => Response | undefined) {
   const requests: RequestLog[] = []
-  const batches = new Map<string, { sessions: unknown[]; events: unknown[] }>()
+  const evaluations = new Map<string, Record<string, unknown>>()
   const memories = new Map<string, StoredMemory>()
   let revision = 0
 
@@ -91,12 +88,7 @@ function stubApi(override?: (req: Request, path: string, parsed: unknown) => Res
         return Response.json({ access_token: 'at2', refresh_token: 'rt2', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'gardener@example.com' } })
       }
 
-      const raw = new Uint8Array(await req.arrayBuffer())
-      let parsed: unknown = null
-      if (raw.byteLength > 0) {
-        const bytes = req.headers.get('content-encoding') === 'gzip' ? gunzipSync(raw) : raw
-        parsed = JSON.parse(new TextDecoder().decode(bytes))
-      }
+      const parsed: unknown = req.method === 'GET' ? null : await req.json()
       requests.push({
         method: req.method,
         path,
@@ -115,12 +107,10 @@ function stubApi(override?: (req: Request, path: string, parsed: unknown) => Res
       if (!req.headers.get('authorization')?.startsWith('Bearer ')) return Response.json({ error: 'unauthorized' }, { status: 401 })
 
       try {
-        if (req.method === 'POST' && path === '/v1/events') {
-          if (req.headers.get('content-encoding') !== 'gzip') return Response.json({ error: 'gzip_required' }, { status: 415 })
-          const batch = parseBatch(parsed, Date.now())
-          if (batches.has(batch.batch_id)) return Response.json({ inserted: { sessions: 0, events: 0 } })
-          batches.set(batch.batch_id, { sessions: batch.sessions, events: batch.events })
-          return Response.json({ inserted: { sessions: batch.sessions.length, events: batch.events.length } })
+        if (req.method === 'POST' && path === '/v1/evaluations') {
+          const rows = parseEvaluations(parsed)
+          for (const row of rows) evaluations.set(row.id as string, row)
+          return Response.json({ upserted: rows.length })
         }
         if (req.method === 'GET' && path === '/v1/memories') {
           const after = parseAfter(url.searchParams)
@@ -133,36 +123,14 @@ function stubApi(override?: (req: Request, path: string, parsed: unknown) => Res
           if (!isUuid(id)) throw new HttpError(400, 'invalid', 'expected lowercase uuid')
           const m = parseMemory(parsed)
           const existing = memories.get(id)
-          if (m.base_revision === null) {
-            if (existing !== undefined) return Response.json({ error: 'conflict', memory: existing }, { status: 409 })
-            const saved: StoredMemory = {
-              id,
-              kind: m.kind as string,
-              scope: m.scope as string,
-              trigger: m.trigger as string,
-              instruction: m.instruction as string,
-              support_count: m.support_count as number,
-              source_session_id: (m.source_session_id as string | null) ?? null,
-              revision: ++revision,
-              updated_at: new Date().toISOString(),
-              deleted_at: null,
-            }
-            memories.set(id, saved)
-            return Response.json({ memory: saved })
-          }
-          if (existing === undefined) return Response.json({ error: 'not_found' }, { status: 404 })
-          if (existing.revision !== m.base_revision) return Response.json({ error: 'conflict', memory: existing }, { status: 409 })
+          if (m.base_revision === null && existing) return Response.json({ error: 'conflict', memory: existing }, { status: 409 })
+          if (m.base_revision !== null && !existing) return Response.json({ error: 'not_found' }, { status: 404 })
+          if (existing && existing.revision !== m.base_revision) return Response.json({ error: 'conflict', memory: existing }, { status: 409 })
           const updated: StoredMemory = {
-            ...existing,
-            kind: m.kind as string,
-            scope: m.scope as string,
-            trigger: m.trigger as string,
-            instruction: m.instruction as string,
-            support_count: m.support_count as number,
-            source_session_id: (m.source_session_id as string | null) ?? null,
+            id, name: m.name, kind: m.kind, instruction: m.instruction,
             revision: ++revision,
             updated_at: new Date().toISOString(),
-            deleted_at: m.deleted ? (existing.deleted_at ?? new Date().toISOString()) : null,
+            deleted_at: m.deleted ? (existing?.deleted_at ?? new Date().toISOString()) : null,
           }
           memories.set(id, updated)
           return Response.json({ memory: updated })
@@ -176,7 +144,7 @@ function stubApi(override?: (req: Request, path: string, parsed: unknown) => Res
   })
 
   const sb: Supabase = { url: server.url.origin, key: 'sb_publishable_test' }
-  return { server, sb, requests, batches, memories, bumpRevision: () => ++revision }
+  return { server, sb, requests, evaluations, memories, bumpRevision: () => ++revision }
 }
 
 const nowRun = (run_id = 'r1', ts = Date.now()): Msg[] => [
@@ -184,7 +152,7 @@ const nowRun = (run_id = 'r1', ts = Date.now()): Msg[] => [
   { agent: { run_id, agent_id: 'main', parent_id: null, role: null, title: 'Secret task title', family: 'anthropic', model: 'claude-opus-5-5', effort: 'high', access: null, first_ms: ts } },
 ]
 
-const traceEvent = (dkey: string, ts = Date.now(), over: Partial<Extract<Msg, { event: unknown }>['event']> = {}): Msg => ({
+const usageEvent = (dkey: string, ts = Date.now(), over: Partial<Extract<Msg, { event: unknown }>['event']> = {}): Msg => ({
   event: {
     run_id: 'r1',
     agent_id: 'main',
@@ -217,50 +185,150 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 2000
   throw new Error('timed out waiting for condition')
 }
 
-test('batching, gzip encoding, 200-row threshold, timer flush, shutdown flush and outbox clear after ack', async () => {
-  const { server, sb, requests, batches } = stubApi()
-  setSession({}, { memory: false, traces: true })
-  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {}, { sb, flushMs: 80, flushRows: 5 })
-  daemon.listen(null, { otlp: 0, mcp: 0 })
+const pass: Verdict = { category: 'review', verdict: 'pass', failure: null }
+const verdict = { category: 'review', verdict: 'pass' }
+
+async function mcp(daemon: Daemon, name?: string, args = {}, agent?: string, run = 'r1') {
+  const headers = { 'x-fern-run': run, ...(agent === undefined ? {} : { 'x-fern-agent': agent }) }
+  const method = name ? 'tools/call' : 'tools/list'
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { name, arguments: args } })
+  const res = await daemon.http(new Request('http://127.0.0.1/mcp', { method: 'POST', headers, body }))
+  const { result } = await res.json() as { result: { tools: { name: string }[]; isError?: boolean; content: [{ text: string }] } }
+  if (!name) return result.tools.map(t => t.name)
+  if (result.isError) throw new Error(result.content[0].text)
+  return JSON.parse(result.content[0].text)
+}
+
+test('only drivers see the routing tools and calls reject forged fields and invalid verdicts', async () => {
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null))
   try {
-    // Below threshold (3 < 5): waits until the periodic timer fires.
-    await daemon.take([...nowRun(), traceEvent('e1'), traceEvent('e2'), traceEvent('e3')])
-    expect(await daemon.store.outboxCount('trace')).toBe(3)
-    await waitFor(async () => (await daemon.store.outboxCount('trace')) === 0)
-    expect(batches.size).toBe(1)
-    const firstReq = requests.find(r => r.path === '/v1/events')!
-    expect(firstReq.encoding).toBe('gzip')
-    expect(firstReq.apikey).toBeNull()
-    expect(firstReq.auth).toBe('Bearer at1')
-    expect(JSON.stringify(firstReq.body)).not.toContain('Secret task title')
-
-    // At threshold (5 rows): flushes immediately even without waiting for a long timer.
-    const fast = new Daemon({}, ':memory:', new Usage(() => null), () => {}, { sb, flushMs: 60_000, flushRows: 5 })
-    try {
-      await fast.take([...nowRun('r2'), traceEvent('t1', Date.now(), { run_id: 'r2' }), traceEvent('t2', Date.now(), { run_id: 'r2' }), traceEvent('t3', Date.now(), { run_id: 'r2' }), traceEvent('t4', Date.now(), { run_id: 'r2' }), traceEvent('t5', Date.now(), { run_id: 'r2' })])
-      await waitFor(async () => (await fast.store.outboxCount('trace')) === 0)
-      expect(batches.size).toBe(2)
-
-      // Shutdown flush: 2 rows under threshold still drain on daemon.stop().
-      await fast.take([traceEvent('s1', Date.now(), { run_id: 'r2' }), traceEvent('s2', Date.now(), { run_id: 'r2' })])
-      expect(await fast.store.outboxCount('trace')).toBe(2)
-      await fast.stop()
-      expect(batches.size).toBe(3)
-    } finally {
-      await fast.stop()
+    const tools = await mcp(daemon)
+    const worker = await mcp(daemon, undefined, {}, 'w1')
+    for (const name of ['task_verdict', 'routing_profile']) {
+      expect(tools).toContain(name)
+      expect(worker).not.toContain(name)
+      await expect(mcp(daemon, name, verdict, 'w1')).rejects.toThrow('main driver')
+      await expect(mcp(daemon, name, verdict, '')).rejects.toThrow('main driver')
+      await expect(mcp(daemon, name, verdict, undefined, '')).rejects.toThrow('No run')
     }
+    for (const bad of [
+      { worker: 'main' }, { category: 'free text' }, { category: 'a/b' }, { category: 'a'.repeat(129) },
+      { verdict: 'fail' }, { verdict: 'fail', failure: 'arbitrary' }, { verdict: 'ok' }, { failure: 'other' },
+      { model: 'gpt-5' }, { cost_usd: 1 }, { prompt: 'private' }, { user_id: 'u2' },
+    ]) await expect(mcp(daemon, 'task_verdict', { ...verdict, ...bad })).rejects.toThrow()
+    for (const args of [{ days: 0 }, { days: 1.5 }, { days: '7' }, { days: 2147483648 }, { since: 1 }]) {
+      await expect(mcp(daemon, 'routing_profile', args)).rejects.toThrow('days')
+    }
+    expect(await mcp(daemon, 'task_verdict', verdict)).toEqual({ queued: false })
+    expect(await mcp(daemon, 'routing_profile')).toEqual({ profile: [] })
+  } finally {
+    await daemon.stop()
+  }
+})
+
+test('telemetry stays local and a driver can correct run and worker verdicts by task id', async () => {
+  const { server, sb, requests, evaluations } = stubApi()
+  setSession({}, { memory: false, traces: true })
+  const now = Date.now()
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {}, { sb, now: () => now })
+  try {
+    const worker = {
+      run_id: 'r1', agent_id: 'w1', parent_id: 'main', role: 'reviewer', title: 'Private title', family: 'openai' as const,
+      model: 'gpt-6.3-astra', effort: 'xhigh', access: null, first_ms: now,
+    }
+    await daemon.take(daemon.ingest.workerStart(worker, 'codex', now))
+    await daemon.take(daemon.ingest.workerStart({ ...worker, agent_id: 'w2', model: 'gemini-4-neon', effort: null }, 'agy', now))
+    await daemon.take([...nowRun(), usageEvent('driver'), usageEvent('worker', now, { agent_id: 'w1', harness: 'codex', tok_in: 1000, tok_out: 100 })])
+    expect(await daemon.store.eventsAfter(0)).toHaveLength(4)
+    await daemon.syncer.flush()
+    expect(requests).toHaveLength(0)
+    for (const [worker, run] of [['w1', 'r2'], ['w3', 'r1']]) {
+      const error = await mcp(daemon, 'task_verdict', { ...verdict, worker }, undefined, run).catch(e => e.message)
+      expect(error).toContain('No matching task')
+    }
+    expect(await mcp(daemon, 'task_verdict', verdict)).toEqual({ queued: true })
+    const fail = { category: 'implement', verdict: 'fail', failure: 'incomplete' }
+    await mcp(daemon, 'task_verdict', fail)
+    await mcp(daemon, 'task_verdict', { ...fail, worker: 'w1' })
+    await mcp(daemon, 'task_verdict', { ...verdict, worker: 'w2' })
+    expect((await daemon.syncer.status()).waiting).toBe(3)
+    await daemon.syncer.flush()
+    const occurred_at = new Date(now).toISOString()
+    expect(requests).toEqual([{
+      path: '/v1/evaluations', method: 'POST', auth: 'Bearer at1', apikey: null, encoding: null,
+      body: [
+        { ...fail, id: taskUuid('r1'), occurred_at, harness: 'claude', model: 'claude-opus-5-5', effort: 'high', cost_usd: 0.0014 },
+        { ...fail, id: taskUuid('r1', 'w1'), occurred_at, harness: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh', cost_usd: 0.012 },
+        { ...pass, id: taskUuid('r1', 'w2'), occurred_at, harness: 'antigravity', model: 'gemini-4-neon', effort: null, cost_usd: null },
+      ],
+    }])
+    await mcp(daemon, 'task_verdict', { ...verdict, worker: 'w1' })
+    await daemon.syncer.flush()
+    expect(evaluations.size).toBe(3)
+    expect(evaluations.get(taskUuid('r1', 'w1'))).toMatchObject(pass)
+    expect((await daemon.syncer.status()).waiting).toBe(0)
   } finally {
     await daemon.stop()
     server.stop(true)
   }
 })
 
-test('idempotent retry reuses the same batch id across 5xx backoff and clears outbox only after ack', async () => {
+test('routing_profile reads the requested window through the daemon only with consent', async () => {
+  const profile = [{ category: 'review', harness: 'codex', model: 'gpt-5', n: 2, passes: 1, pass_rate: 0.5, avg_cost_usd: null, last_at: new Date().toISOString() }]
+  const days: string[] = []
+  const { server, sb, requests } = stubApi((req, path) => {
+    if (path !== '/v1/routing-profile') return
+    days.push(new URL(req.url).search)
+    return Response.json({ profile })
+  })
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {}, { sb })
+  try {
+    setSession({}, { memory: true, traces: false })
+    expect(await mcp(daemon, 'routing_profile')).toEqual({ profile: [] })
+    expect(requests).toHaveLength(0)
+    setSession({}, { memory: false, traces: true })
+    expect(await mcp(daemon, 'routing_profile')).toEqual({ profile })
+    expect(await mcp(daemon, 'routing_profile', { days: 7 })).toEqual({ profile })
+    expect(days).toEqual(['?days=90', '?days=7'])
+    expect(requests[0]).toMatchObject({ method: 'GET', auth: 'Bearer at1', apikey: null })
+  } finally {
+    await daemon.stop()
+    server.stop(true)
+  }
+})
+
+test('flushes at 100 rows, on the timer and on shutdown', async () => {
+  const { server, sb, requests } = stubApi()
+  setSession({}, { memory: false, traces: true })
+  const store = new Store(':memory:')
+  const syncer = new Syncer(store, { sb, flushMs: 100 })
+  try {
+    const runs = Array.from({ length: 100 }, (_, i) => 'run-' + i)
+    await store.write(runs.flatMap(run => nowRun(run)))
+    for (const run of runs) await syncer.queueRoutingEval(run, pass)
+    await waitFor(async () => (await store.outboxCount('u1')) === 0)
+    expect(requests[0]!.body).toHaveLength(100)
+    await syncer.queueRoutingEval('run-1', pass)
+    syncer.start()
+    await waitFor(async () => (await store.outboxCount('u1')) === 0)
+    expect(requests[1]!.body).toHaveLength(1)
+    await syncer.queueRoutingEval('run-2', pass)
+    await syncer.stop()
+    expect(requests[2]!.body).toHaveLength(1)
+    expect(await store.outboxCount('u1')).toBe(0)
+  } finally {
+    await syncer.stop()
+    await store.close()
+    server.stop(true)
+  }
+})
+
+test('idempotent retry reuses the same task id across 5xx backoff and clears outbox only after ack', async () => {
   let fail = true
-  const seenBatchIds: string[] = []
+  const seenTaskIds: string[] = []
   const { server, sb } = stubApi((_req, path, parsed) => {
-    if (path === '/v1/events') {
-      seenBatchIds.push((parsed as { batch_id: string }).batch_id)
+    if (path === '/v1/evaluations') {
+      seenTaskIds.push((parsed as { id: string }[])[0]!.id)
       if (fail) return Response.json({ error: 'unavailable' }, { status: 503 })
     }
     return undefined
@@ -270,37 +338,39 @@ test('idempotent retry reuses the same batch id across 5xx backoff and clears ou
   const store = new Store(':memory:')
   const syncer = new Syncer(store, { sb, baseBackoffMs: 1_000, maxBackoffMs: 10 * 60_000, now: () => clock })
   try {
-    await store.write([...nowRun('r1', Date.now()), traceEvent('e1'), traceEvent('e2')], true)
+    await store.write([...nowRun(), ...nowRun('r2')])
+    await syncer.queueRoutingEval('r1', pass)
+    await syncer.queueRoutingEval('r2', pass)
 
     // First attempt fails with 503: outbox stays intact and backoff delays immediate retry.
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(1)
-    expect(await store.outboxCount('trace')).toBe(2)
+    expect(seenTaskIds).toHaveLength(1)
+    expect(await store.outboxCount('u1')).toBe(2)
     expect((await syncer.status()).last_error).toContain('503')
 
     // Within 1s backoff window: flush skips hitting the server.
     clock += 500
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(1)
+    expect(seenTaskIds).toHaveLength(1)
 
-    // After 1s backoff: retries with the exact same batch_id and fails again -> backoff doubles to 2s.
+    // After 1s backoff: retries with the exact same task id and fails again -> backoff doubles to 2s.
     clock += 600
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(2)
-    expect(seenBatchIds[1]).toBe(seenBatchIds[0]!)
-    expect(await store.outboxCount('trace')).toBe(2)
+    expect(seenTaskIds).toHaveLength(2)
+    expect(seenTaskIds[1]).toBe(seenTaskIds[0]!)
+    expect(await store.outboxCount('u1')).toBe(2)
 
     clock += 1_500
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(2)
+    expect(seenTaskIds).toHaveLength(2)
 
-    // After 2s backoff: succeeds with the exact same batch_id, outbox clears immediately.
+    // After 2s backoff: succeeds with the exact same task id, outbox clears immediately.
     fail = false
     clock += 600
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(3)
-    expect(seenBatchIds[2]).toBe(seenBatchIds[0]!)
-    expect(await store.outboxCount('trace')).toBe(0)
+    expect(seenTaskIds).toHaveLength(3)
+    expect(seenTaskIds[2]).toBe(seenTaskIds[0]!)
+    expect(await store.outboxCount('u1')).toBe(0)
     expect((await syncer.status()).last_error).toBeNull()
   } finally {
     await syncer.stop()
@@ -309,12 +379,12 @@ test('idempotent retry reuses the same batch id across 5xx backoff and clears ou
   }
 })
 
-test('429 honors Retry-After header and retries with the same batch id once elapsed', async () => {
+test('429 honors Retry-After header and retries with the same task id once elapsed', async () => {
   let limited = true
-  const seenBatchIds: string[] = []
+  const seenTaskIds: string[] = []
   const { server, sb } = stubApi((_req, path, parsed) => {
-    if (path === '/v1/events') {
-      seenBatchIds.push((parsed as { batch_id: string }).batch_id)
+    if (path === '/v1/evaluations') {
+      seenTaskIds.push((parsed as { id: string }[])[0]!.id)
       if (limited) return Response.json({ error: 'rate_limited' }, { status: 429, headers: { 'Retry-After': '12' } })
     }
     return undefined
@@ -324,22 +394,23 @@ test('429 honors Retry-After header and retries with the same batch id once elap
   const store = new Store(':memory:')
   const syncer = new Syncer(store, { sb, now: () => clock })
   try {
-    await store.write([...nowRun(), traceEvent('r429')], true)
+    await store.write(nowRun())
+    await syncer.queueRoutingEval('r1', pass)
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(1)
-    expect(await store.outboxCount('trace')).toBe(1)
+    expect(seenTaskIds).toHaveLength(1)
+    expect(await store.outboxCount('u1')).toBe(1)
     expect((await syncer.status()).last_error).toContain('429')
 
     clock += 11_000
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(1)
+    expect(seenTaskIds).toHaveLength(1)
 
     limited = false
     clock += 1_500
     await syncer.flush()
-    expect(seenBatchIds).toHaveLength(2)
-    expect(seenBatchIds[1]).toBe(seenBatchIds[0]!)
-    expect(await store.outboxCount('trace')).toBe(0)
+    expect(seenTaskIds).toHaveLength(2)
+    expect(seenTaskIds[1]).toBe(seenTaskIds[0]!)
+    expect(await store.outboxCount('u1')).toBe(0)
   } finally {
     await syncer.stop()
     await store.close()
@@ -347,9 +418,36 @@ test('429 honors Retry-After header and retries with the same batch id once elap
   }
 })
 
+test('a missing acknowledgement keeps the verdict across daemon restarts', async () => {
+  let acknowledged = false
+  const { server, sb, requests } = stubApi(() => acknowledged ? undefined : Response.json({ upserted: 0 }))
+  setSession({}, { memory: false, traces: true })
+  const db = join(home, 'outbox.db')
+  const first = new Daemon({}, db, new Usage(() => null), () => {}, { sb })
+  try {
+    await first.take(nowRun())
+    await mcp(first, 'task_verdict', verdict)
+    await first.syncer.flush()
+    expect(await first.syncer.status()).toMatchObject({ waiting: 1, last_upload_ms: null })
+    await first.stop()
+    acknowledged = true
+    const next = new Daemon({}, db, new Usage(() => null), () => {}, { sb })
+    try {
+      await next.syncer.flush()
+      expect(requests[1]!.body).toEqual(requests[0]!.body)
+      expect((await next.syncer.status()).waiting).toBe(0)
+    } finally {
+      await next.stop()
+    }
+  } finally {
+    await first.stop()
+    server.stop(true)
+  }
+})
+
 test('401 refreshes the session via renewSession and retries once with the new token', async () => {
   const { server, sb, requests } = stubApi((req, path) => {
-    if (path === '/v1/events' && req.headers.get('authorization') === 'Bearer at1') {
+    if (path === '/v1/evaluations' && req.headers.get('authorization') === 'Bearer at1') {
       return Response.json({ error: 'unauthorized' }, { status: 401 })
     }
     return undefined
@@ -358,13 +456,14 @@ test('401 refreshes the session via renewSession and retries once with the new t
   const store = new Store(':memory:')
   const syncer = new Syncer(store, { sb })
   try {
-    await store.write([...nowRun(), traceEvent('e401')], true)
+    await store.write(nowRun())
+    await syncer.queueRoutingEval('r1', pass)
     await syncer.flush()
-    expect(await store.outboxCount('trace')).toBe(0)
+    expect(await store.outboxCount('u1')).toBe(0)
     expect(loadSession()?.access_token).toBe('at2')
-    const eventReqs = requests.filter(r => r.path === '/v1/events')
-    expect(eventReqs.map(r => r.auth)).toEqual(['Bearer at1', 'Bearer at2'])
-    expect((eventReqs[0]!.body as { batch_id: string }).batch_id).toBe((eventReqs[1]!.body as { batch_id: string }).batch_id)
+    const uploads = requests.filter(r => r.path === '/v1/evaluations')
+    expect(uploads.map(r => r.auth)).toEqual(['Bearer at1', 'Bearer at2'])
+    expect(uploads[0]!.body).toEqual(uploads[1]!.body)
   } finally {
     await syncer.stop()
     await store.close()
@@ -372,43 +471,33 @@ test('401 refreshes the session via renewSession and retries once with the new t
   }
 })
 
-test('403 consent_required stops queueing and uploading traces until consent changes, and consent off queues nothing', async () => {
+test('revocation discards pending verdicts and blocks uploads until consent changes', async () => {
   let refuse = true
-  const { server, sb, requests } = stubApi((_req, path) => {
-    if (path === '/v1/events' && refuse) return Response.json({ error: 'consent_required' }, { status: 403 })
-    return undefined
-  })
-  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {}, { sb, flushMs: 60_000 })
+  const { server, sb, requests } = stubApi(() => refuse ? Response.json({ error: 'consent_required' }, { status: 403 }) : undefined)
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {}, { sb })
   try {
-    // Consent off: queues nothing.
-    setSession({}, { memory: false, traces: false })
-    await daemon.take([...nowRun(), traceEvent('off1')])
-    expect(await daemon.store.outboxCount('trace')).toBe(0)
-
-    // Turn traces on without restart: queues immediately.
-    setSession({}, { memory: false, traces: true })
-    await daemon.take([traceEvent('on1')])
-    expect(await daemon.store.outboxCount('trace')).toBe(1)
-
-    // Server answers 403 consent_required: clears waiting traces and stops queueing new ones.
+    setSession({}, { memory: true, traces: false })
+    await daemon.take(nowRun())
+    expect(await mcp(daemon, 'task_verdict', verdict)).toEqual({ queued: false })
+    setSession()
+    await mcp(daemon, 'task_verdict', verdict)
+    expect((await daemon.syncer.status()).waiting).toBe(1)
     await daemon.syncer.flush()
-    expect(await daemon.store.outboxCount('trace')).toBe(0)
-    expect((await daemon.syncer.status()).blocked.traces).toBe(true)
-    await daemon.take([traceEvent('blocked1')])
-    expect(await daemon.store.outboxCount('trace')).toBe(0)
-    await daemon.syncer.flush()
-    expect(requests.filter(r => r.path === '/v1/events')).toHaveLength(1)
-
-    // Consent toggles off then back on without restart: queueing and uploading resume.
+    expect(await daemon.syncer.status()).toMatchObject({ waiting: 0, blocked: { traces: true } })
+    expect(await mcp(daemon, 'task_verdict', verdict)).toEqual({ queued: false })
+    expect(requests).toHaveLength(1)
     refuse = false
     setSession({}, { memory: false, traces: false })
     await daemon.syncer.flush()
-    setSession({}, { memory: false, traces: true })
-    await daemon.take([traceEvent('resumed1')])
-    expect(await daemon.store.outboxCount('trace')).toBe(1)
+    setSession()
+    expect(await mcp(daemon, 'task_verdict', verdict)).toEqual({ queued: true })
+    setSession({ user_id: 'u2', access_token: 'other' })
     await daemon.syncer.flush()
-    expect(await daemon.store.outboxCount('trace')).toBe(0)
-    expect(requests.filter(r => r.path === '/v1/events')).toHaveLength(2)
+    expect(requests).toHaveLength(1)
+    setSession()
+    await daemon.syncer.flush()
+    expect(requests).toHaveLength(2)
+    expect(requests[1]!.auth).toBe('Bearer at1')
   } finally {
     await daemon.stop()
     server.stop(true)
@@ -416,47 +505,17 @@ test('403 consent_required stops queueing and uploading traces until consent cha
 })
 
 test('invalid rows rejected with 400 are dropped and logged without blocking later batches', async () => {
-  const { server, sb } = stubApi((_req, path) => (path === '/v1/events' ? Response.json({ error: 'invalid' }, { status: 400 }) : undefined))
+  const { server, sb } = stubApi((_req, path) => (path === '/v1/evaluations' ? Response.json({ error: 'invalid' }, { status: 400 }) : undefined))
   setSession({}, { memory: false, traces: true })
   const store = new Store(':memory:')
   const syncer = new Syncer(store, { sb })
   try {
-    await store.write([...nowRun(), traceEvent('bad1'), traceEvent('bad2')], true)
+    await store.write([...nowRun(), ...nowRun('r2')])
+    await syncer.queueRoutingEval('r1', pass)
+    await syncer.queueRoutingEval('r2', pass)
     await syncer.flush()
-    expect(await store.outboxCount('trace')).toBe(0)
-    expect(quietErr.mock.calls.flat().join(' ')).toContain('dropped 2 invalid trace rows')
-  } finally {
-    await syncer.stop()
-    await store.close()
-    server.stop(true)
-  }
-})
-
-test('routing_eval seam queues metadata when traces consent is on without sending to a missing route', async () => {
-  const { server, sb, requests } = stubApi()
-  setSession({}, { memory: false, traces: true })
-  const store = new Store(':memory:')
-  const syncer = new Syncer(store, { sb })
-  try {
-    const queued = await syncer.queueRoutingEval({
-      id: memoryUuid('eval-1'),
-      run_id: memoryUuid('run-1'),
-      task: 'review',
-      size: 'medium',
-      harness: 'codex',
-      model: 'gpt-6.3-astra',
-      effort: 'high',
-      outcome: 'ok',
-      duration_ms: 1200,
-      input_tokens: 500,
-      output_tokens: 150,
-      occurred_at: new Date().toISOString(),
-    })
-    expect(queued).toBe(true)
-    expect(await store.outboxCount('routing_eval')).toBe(1)
-    await syncer.flush()
-    expect(requests).toHaveLength(0)
-    expect(await store.outboxCount('routing_eval')).toBe(1)
+    expect(await store.outboxCount('u1')).toBe(0)
+    expect(quietErr.mock.calls.flat().join(' ')).toContain('dropped 2 invalid evaluations')
   } finally {
     await syncer.stop()
     await store.close()
@@ -481,7 +540,7 @@ test('memory sync: stable uuid v5, edits update the same id, unchanged sends not
     await syncer.syncMemories()
     expect(memories.size).toBe(2)
     const rev1 = memories.get(idA)!.revision
-    expect(memories.get(idA)).toMatchObject({ trigger: 'feedback_style.md', instruction: 'Keep diffs small and readable.\n' })
+    expect(memories.get(idA)).toMatchObject({ name: 'feedback_style.md', instruction: 'Keep diffs small and readable.\n' })
 
     // Unchanged content sends nothing.
     const beforePuts = requests.filter(r => r.method === 'PUT').length
@@ -493,20 +552,47 @@ test('memory sync: stable uuid v5, edits update the same id, unchanged sends not
     await syncer.syncMemories()
     expect(memories.size).toBe(2)
     expect(memories.get(idA)!.revision).toBeGreaterThan(rev1)
-    expect(memories.get(idA)).toMatchObject({ trigger: 'feedback_style.md', instruction: 'Keep diffs small, readable and tested.\n' })
+    expect(memories.get(idA)).toMatchObject({ name: 'feedback_style.md', instruction: 'Keep diffs small, readable and tested.\n' })
 
     // Rename (delete + create with matching content hash in the same debounce window) updates the old id in place.
     unlinkSync(join(memDir, 'feedback_style.md'))
     writeFileSync(join(memDir, 'prefs_diffs.md'), 'Keep diffs small, readable and tested.\n')
     await syncer.syncMemories()
     expect(memories.size).toBe(2)
-    expect(memories.get(idA)).toMatchObject({ trigger: 'prefs_diffs.md', instruction: 'Keep diffs small, readable and tested.\n', deleted_at: null })
+    expect(memories.get(idA)).toMatchObject({ name: 'prefs_diffs.md', instruction: 'Keep diffs small, readable and tested.\n', deleted_at: null })
 
     // Editing the renamed file continues updating the same id.
     writeFileSync(join(memDir, 'prefs_diffs.md'), 'Keep diffs tiny.\n')
     await syncer.syncMemories()
     expect(memories.size).toBe(2)
     expect(memories.get(idA)?.instruction).toBe('Keep diffs tiny.\n')
+  } finally {
+    await syncer.stop()
+    await store.close()
+    server.stop(true)
+  }
+})
+
+test('nested memories send only the file name, keep their local directory and clear the instruction on deletion', async () => {
+  const { server, sb, requests, memories } = stubApi()
+  setSession({}, { memory: true, traces: false })
+  const store = new Store(':memory:')
+  const syncer = new Syncer(store, { sb, memoryDir: memDir })
+  try {
+    mkdirSync(join(memDir, 'private'))
+    const file = join(memDir, 'private', 'lesson.md')
+    const id = memoryUuid('private/lesson.md')
+    const text = 'a'.repeat(1999) + '🌿'
+    writeFileSync(file, text + 'too long')
+    await syncer.syncMemories()
+    expect(requests[0]!.body).toEqual({ kind: 'lesson', name: 'lesson.md', instruction: text, deleted: false })
+    utimesSync(file, 1, 1)
+    await syncer.pullMemories()
+    expect(readFileSync(file, 'utf8')).toBe(text + 'too long')
+    expect(statSync(join(memDir, 'lesson.md'), { throwIfNoEntry: false })).toBeUndefined()
+    unlinkSync(file)
+    await syncer.syncMemories()
+    expect(memories.get(id)).toMatchObject({ name: 'lesson.md', instruction: '-', deleted_at: expect.any(String) })
   } finally {
     await syncer.stop()
     await store.close()
@@ -533,7 +619,7 @@ test('memory watcher debounces write bursts and pairs delete plus create renames
     // Delete + create within debounce window keeps one row under the original id.
     unlinkSync(join(memDir, 'note.md'))
     writeFileSync(join(memDir, 'renamed.md'), 'v3')
-    await waitFor(() => memories.get(id)?.trigger === 'renamed.md')
+    await waitFor(() => memories.get(id)?.name === 'renamed.md')
     expect(memories.size).toBe(1)
   } finally {
     await syncer.stop()
@@ -550,23 +636,23 @@ test('pull writes missing and older files, never overwrites newer local files, a
   const newerIso = new Date(now + 60_000).toISOString()
 
   memories.set(memoryUuid('MEMORY.md'), {
-    id: memoryUuid('MEMORY.md'), kind: 'lesson', scope: 'global', trigger: 'MEMORY.md',
-    instruction: '- [Local](local.md)\n- [Remote](remote.md)\n', support_count: 1, source_session_id: null,
+    id: memoryUuid('MEMORY.md'), kind: 'lesson', name: 'MEMORY.md',
+    instruction: '- [Local](local.md)\n- [Remote](remote.md)\n',
     revision: bumpRevision(), updated_at: olderIso, deleted_at: null,
   })
   memories.set(memoryUuid('local.md'), {
-    id: memoryUuid('local.md'), kind: 'preference', scope: 'global', trigger: 'local.md',
-    instruction: 'old server version', support_count: 1, source_session_id: null,
+    id: memoryUuid('local.md'), kind: 'preference', name: 'local.md',
+    instruction: 'old server version',
     revision: bumpRevision(), updated_at: olderIso, deleted_at: null,
   })
   memories.set(memoryUuid('stale.md'), {
-    id: memoryUuid('stale.md'), kind: 'lesson', scope: 'global', trigger: 'stale.md',
-    instruction: 'newer server version', support_count: 1, source_session_id: null,
+    id: memoryUuid('stale.md'), kind: 'lesson', name: 'stale.md',
+    instruction: 'newer server version',
     revision: bumpRevision(), updated_at: newerIso, deleted_at: null,
   })
   memories.set(memoryUuid('gone.md'), {
-    id: memoryUuid('gone.md'), kind: 'lesson', scope: 'global', trigger: 'gone.md',
-    instruction: 'deleted', support_count: 1, source_session_id: null,
+    id: memoryUuid('gone.md'), kind: 'lesson', name: 'gone.md',
+    instruction: 'deleted',
     revision: bumpRevision(), updated_at: newerIso, deleted_at: newerIso,
   })
 
@@ -602,8 +688,8 @@ test('daemon GET /sync, hook project dir discovery, and login pull through the d
   const { server, sb, memories, bumpRevision } = stubApi()
   setSession({}, { memory: true, traces: true })
   memories.set(memoryUuid('MEMORY.md'), {
-    id: memoryUuid('MEMORY.md'), kind: 'lesson', scope: 'global', trigger: 'MEMORY.md',
-    instruction: '- [Synced](synced.md)\n', support_count: 1, source_session_id: null,
+    id: memoryUuid('MEMORY.md'), kind: 'lesson', name: 'MEMORY.md',
+    instruction: '- [Synced](synced.md)\n',
     revision: bumpRevision(), updated_at: new Date().toISOString(), deleted_at: null,
   })
 
@@ -622,7 +708,8 @@ test('daemon GET /sync, hook project dir discovery, and login pull through the d
     expect(readFileSync(join(expectedDir, 'MEMORY.md'), 'utf8')).toBe('- [Synced](synced.md)\n')
 
     // Read-only GET /sync reports consent, waiting count, db size and last error.
-    await daemon.take([...nowRun(), traceEvent('g1')])
+    await daemon.take([...nowRun(), usageEvent('g1')])
+    await daemon.syncer.queueRoutingEval('r1', pass)
     const syncRes = await fetch(`${mcp!.url.origin}/sync`)
     expect(syncRes.ok).toBe(true)
     expect(syncRes.headers.get('cache-control')).toBe('no-store')
@@ -642,8 +729,8 @@ test('daemon start pulls remote memories automatically and resolves 409 conflict
   setSession({}, { memory: true, traces: false })
   const sharedId = memoryUuid('shared.md')
   memories.set(sharedId, {
-    id: sharedId, kind: 'lesson', scope: 'global', trigger: 'shared.md',
-    instruction: 'from machine A', support_count: 1, source_session_id: null,
+    id: sharedId, kind: 'lesson', name: 'shared.md',
+    instruction: 'from machine A',
     revision: bumpRevision(), updated_at: new Date(Date.now() - 10_000).toISOString(), deleted_at: null,
   })
 
@@ -666,7 +753,7 @@ test('daemon start pulls remote memories automatically and resolves 409 conflict
   }
 })
 
-test('network failure applies exponential backoff capped at 10 minutes and preserves the batch id', async () => {
+test('network failure applies exponential backoff capped at 10 minutes and preserves the task id', async () => {
   const { server, sb } = stubApi()
   server.stop(true)
   setSession({}, { memory: false, traces: true })
@@ -674,10 +761,11 @@ test('network failure applies exponential backoff capped at 10 minutes and prese
   const store = new Store(':memory:')
   const syncer = new Syncer(store, { sb, baseBackoffMs: 60_000, maxBackoffMs: 10 * 60_000, now: () => clock })
   try {
-    await store.write([...nowRun(), traceEvent('offline1')], true)
+    await store.write(nowRun())
+    await syncer.queueRoutingEval('r1', pass)
     await syncer.flush()
-    const firstClaim = await store.claimBatch('trace', 200)
-    expect(firstClaim).not.toBeNull()
+    const first = await store.outboxBatch('u1', 100)
+    expect(first).toHaveLength(1)
     expect((await syncer.status()).last_error).not.toBeNull()
 
     // Repeated failures double backoff until capped at 10 minutes (60s -> 120s -> 240s -> 480s -> 600s -> 600s).
@@ -685,45 +773,15 @@ test('network failure applies exponential backoff capped at 10 minutes and prese
       clock += step
       await syncer.flush()
     }
-    const stillSame = await store.claimBatch('trace', 200)
-    expect(stillSame?.batchId).toBe(firstClaim!.batchId)
-    expect(await store.outboxCount('trace')).toBe(1)
+    expect(await store.outboxBatch('u1', 100)).toEqual(first)
+    expect(await store.outboxCount('u1')).toBe(1)
   } finally {
     await syncer.stop()
     await store.close()
   }
 })
 
-test('worker events before driver telemetry include a valid parent session before the child session', async () => {
-  const { server, sb, batches } = stubApi()
-  setSession({}, { memory: false, traces: true })
-  const store = new Store(':memory:')
-  const syncer = new Syncer(store, { sb })
-  const ts = Date.now()
-  try {
-    await store.write([
-      { run: { run_id: 'r-worker', harness: 'unknown', label: null, started_ms: ts } },
-      { agent: { run_id: 'r-worker', agent_id: 'w1', parent_id: 'main', role: 'reviewer', title: 'Private title', family: 'openai', model: 'gpt-6.3-astra', effort: 'high', access: null, first_ms: ts } },
-      traceEvent('w-start', ts, { run_id: 'r-worker', agent_id: 'w1', session_id: '', harness: 'codex', kind: 'agent_start', ok: null, tok_in: null, tok_out: null, dur_ms: null }),
-    ], true)
-    await syncer.flush()
-    expect(await store.outboxCount('trace')).toBe(0)
-    expect(batches.size).toBe(1)
-    const [batch] = [...batches.values()]
-    const sessions = batch!.sessions as Array<{ id: string; parent_id: string | null; role: string }>
-    expect(sessions).toHaveLength(2)
-    expect(sessions[0]!.parent_id).toBeNull()
-    expect(sessions[0]!.role).toBe('driver')
-    expect(sessions[1]!.parent_id).toBe(sessions[0]!.id)
-    expect(sessions[1]!.role).toBe('reviewer')
-  } finally {
-    await syncer.stop()
-    await store.close()
-    server.stop(true)
-  }
-})
-
-test('realistic 30-day fixture shrinks dramatically after 24h prune, outbox ack and incremental vacuum', async () => {
+test('realistic 30-day fixture shrinks dramatically after 24h prune and incremental vacuum', async () => {
   const dbPath = join(home, 'measure.db')
   const store = new Store(dbPath)
   const now = Date.now()
@@ -739,7 +797,7 @@ test('realistic 30-day fixture shrinks dramatically after 24h prune, outbox ack 
           { agent: { run_id: runId, agent_id: 'w1', parent_id: 'main', role: 'implementer', title: 'Implement feature', family: 'openai', model: 'gpt-6.3-astra', effort: 'high', access: null, first_ms: ts + 1000 } },
         ]
         for (let i = 0; i < 60; i++) {
-          msgs.push(traceEvent(`${runId}-${i}`, ts + i * 1000, {
+          msgs.push(usageEvent(`${runId}-${i}`, ts + i * 1000, {
             run_id: runId,
             agent_id: i % 3 === 0 ? 'w1' : 'main',
             session_id: `sess-${runId}`,
@@ -748,20 +806,14 @@ test('realistic 30-day fixture shrinks dramatically after 24h prune, outbox ack 
             tool: i % 2 === 0 ? null : 'Bash',
           }))
         }
-        await store.write(msgs, true)
+        await store.write(msgs)
       }
     }
 
     const beforeBytes = await store.dbSize()
-    // Drain outbox as acknowledged, then prune to current day (24 hours) with incremental vacuum.
-    for (;;) {
-      const batch = await store.claimBatch('trace', 200)
-      if (batch === null) break
-      await store.ackBatch(batch.batchId)
-    }
     await store.prune(now)
     const afterBytes = await store.dbSize()
-    expect(await store.outboxCount()).toBe(0)
+    expect(await store.outboxCount('u1')).toBe(0)
     expect((await store.eventsAfter(0)).length).toBeLessThan(200)
     expect(afterBytes).toBeLessThan(beforeBytes / 4)
   } finally {

@@ -1,11 +1,11 @@
 // Async SQLite client backed by a dedicated Bun Worker. Every read and write crosses a message channel
 // so the daemon's event loop never waits on SQLite I/O.
-import type { OutboxKind } from './outbox'
-import type { MemorySyncRow, OutboxBatch, Snapshot, WorkerReq, WorkerRes } from './store-worker'
+import type { Evaluation, TaskInfo } from './outbox'
+import type { MemorySyncRow, OutboxRow, Snapshot, WorkerReq, WorkerRes } from './store-worker'
 import type { Agent, Event, Msg, Run } from './types'
 
 export const RETENTION_MS = 24 * 60 * 60 * 1000
-export type { MemorySyncRow, OutboxBatch, OutboxKind, Snapshot }
+export type { MemorySyncRow, OutboxRow, Snapshot }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
 
@@ -42,8 +42,8 @@ export class Store {
     })
   }
 
-  write(msgs: readonly Msg[], queueTraces = false): Promise<Msg[]> {
-    return this.call<Msg[]>('write', msgs, queueTraces)
+  write(msgs: readonly Msg[]): Promise<Msg[]> {
+    return this.call<Msg[]>('write', msgs)
   }
 
   runs(): Promise<Run[]> {
@@ -66,24 +66,24 @@ export class Store {
     return this.call<void>('prune', now)
   }
 
-  enqueueOutbox(kind: OutboxKind, payload: string, createdMs = Date.now()): Promise<number> {
-    return this.call<number>('enqueueOutbox', kind, payload, createdMs)
+  task(run: string, agent: string): Promise<TaskInfo> {
+    return this.call<TaskInfo>('task', run, agent)
   }
 
-  claimBatch(kind: OutboxKind, limit: number): Promise<OutboxBatch | null> {
-    return this.call<OutboxBatch | null>('claimBatch', kind, limit)
+  enqueueOutbox(user: string, row: Evaluation, createdMs = Date.now()): Promise<number> {
+    return this.call<number>('enqueueOutbox', user, row, createdMs)
   }
 
-  ackBatch(batchId: string): Promise<number> {
-    return this.call<number>('ackBatch', batchId)
+  outboxBatch(user: string, limit: number): Promise<OutboxRow[]> {
+    return this.call<OutboxRow[]>('outboxBatch', user, limit)
   }
 
-  clearOutbox(kind: OutboxKind): Promise<number> {
-    return this.call<number>('clearOutbox', kind)
+  clearOutbox(user: string, through = Number.MAX_SAFE_INTEGER): Promise<number> {
+    return this.call<number>('clearOutbox', user, through)
   }
 
-  outboxCount(kind?: OutboxKind): Promise<number> {
-    return this.call<number>('outboxCount', kind)
+  outboxCount(user: string): Promise<number> {
+    return this.call<number>('outboxCount', user)
   }
 
   memoryList(): Promise<MemorySyncRow[]> {

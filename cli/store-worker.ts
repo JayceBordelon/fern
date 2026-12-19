@@ -1,10 +1,9 @@
 // Dedicated Bun Worker owning the SQLite database so every read and write stays off the daemon's event loop.
 import { Database } from 'bun:sqlite'
-import { randomUUID } from 'node:crypto'
 import { mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { tracePayload } from './outbox'
-import type { OutboxKind } from './outbox'
+import { taskInfo } from './outbox'
+import type { Evaluation, TaskInfo, TaskUsage } from './outbox'
 import type { Agent, Event, Msg, Run } from './types'
 
 export const RETENTION_MS = 24 * 60 * 60 * 1000
@@ -17,8 +16,7 @@ CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE INDEX IF NOT EXISTS events_agent ON events (agent_id, seq);
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
-CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, batch_id TEXT, created_ms INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS outbox_kind_batch ON outbox (kind, batch_id, id);
+CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id));
 CREATE TABLE IF NOT EXISTS memory_sync (id TEXT PRIMARY KEY, rel_path TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL, revision INTEGER NOT NULL, synced_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
@@ -33,10 +31,7 @@ export type MemorySyncRow = {
   synced_ms: number
 }
 
-export type OutboxBatch = {
-  batchId: string
-  payloads: string[]
-}
+export type OutboxRow = { id: number; payload: string }
 
 export type Snapshot = {
   runs: Run[]
@@ -58,22 +53,24 @@ class StoreDb {
     this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
-    this.db.exec(SCHEMA)
+    this.db.transaction(() => {
+      // The old queue contains raw events and has no owner. It must never be uploaded.
+      const { user_version } = this.db.query('PRAGMA user_version').get() as { user_version: number }
+      if (user_version < 4) this.db.exec('DROP TABLE IF EXISTS outbox')
+      this.db.exec(SCHEMA)
+      this.db.exec('PRAGMA user_version = 4')
+    })()
     const cols = this.db.query('PRAGMA table_info(agents)').all() as Array<{ name: string }>
     if (!cols.some(c => c.name === 'title')) this.db.exec('ALTER TABLE agents ADD COLUMN title TEXT')
-    this.db.exec('PRAGMA user_version = 3')
   }
 
-  write(msgs: readonly Msg[], queueTraces = false): Msg[] {
+  write(msgs: readonly Msg[]): Msg[] {
     const insertEvent = this.db.prepare(`INSERT OR IGNORE INTO events (${EVENT_COLUMNS.join(', ')}) VALUES (${EVENT_COLUMNS.map(() => '?').join(', ')}) RETURNING seq`)
     const upsertRun = this.db.prepare('INSERT INTO runs (run_id, harness, label, started_ms) VALUES (?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness')
     const upsertAgent = this.db.prepare(
       'INSERT INTO agents (run_id, agent_id, parent_id, role, title, family, model, effort, access, first_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort)',
     )
     const tally = this.db.prepare('UPDATE runs SET n_events = n_events + 1, tok_in = tok_in + ?, tok_out = tok_out + ?, ended_ms = MAX(COALESCE(ended_ms, 0), ?) WHERE run_id = ?')
-    const getRun = this.db.prepare('SELECT run_id, harness, label, started_ms FROM runs WHERE run_id = ?')
-    const getAgent = this.db.prepare('SELECT run_id, agent_id, parent_id, role, title, family, model, effort, access, first_ms FROM agents WHERE run_id = ? AND agent_id = ?')
-    const insertOutbox = this.db.prepare('INSERT INTO outbox (kind, payload, created_ms) VALUES (?, ?, ?)')
     const fresh: Msg[] = []
     this.db.transaction(() => {
       for (const msg of msgs) {
@@ -90,13 +87,6 @@ class StoreDb {
           const row = insertEvent.get(...EVENT_COLUMNS.map(key => e[key])) as { seq: number } | null
           if (row === null) continue
           tally.run(e.tok_in ?? 0, e.tok_out ?? 0, e.ts_ms, e.run_id)
-          if (queueTraces) {
-            const run = getRun.get(e.run_id) as Run | null
-            const agent = getAgent.get(e.run_id, e.agent_id) as Agent | null
-            const parent = agent?.parent_id ? (getAgent.get(e.run_id, agent.parent_id) as Agent | null) : null
-            const payload = tracePayload(e, row.seq, agent, run, parent)
-            if (payload !== null) insertOutbox.run('trace', JSON.stringify(payload), e.recv_ms)
-          }
           fresh.push({ event: { ...e, seq: row.seq } })
         } else fresh.push(msg)
       }
@@ -132,41 +122,37 @@ class StoreDb {
     if (this.path !== ':memory:') this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
   }
 
-  enqueueOutbox(kind: OutboxKind, payload: string, createdMs: number): number {
-    const row = this.db.prepare('INSERT INTO outbox (kind, payload, created_ms) VALUES (?, ?, ?) RETURNING id').get(kind, payload, createdMs) as { id: number }
-    return row.id
+  task(run: string, agent: string): TaskInfo {
+    // Worker starts have an empty native session id. The run itself names the driver's harness.
+    const row = this.db.query(`
+      SELECT a.model, a.effort, CASE WHEN a.agent_id = 'main' THEN r.harness ELSE
+        (SELECT e.harness FROM events e WHERE e.run_id = a.run_id AND e.agent_id = a.agent_id
+          AND e.kind = 'agent_start' AND e.session_id = '' ORDER BY seq DESC LIMIT 1) END AS harness
+      FROM agents a JOIN runs r USING (run_id) WHERE a.run_id = ? AND a.agent_id = ?
+    `).get(run, agent) as { model: string | null; effort: string | null; harness: string | null } | null
+    if (!row?.harness || !row.model) throw new Error('No matching task with a known model in this run.')
+    const usage = this.db.query("SELECT tok_in, tok_out FROM events WHERE run_id = ? AND agent_id = ? AND kind = 'usage'")
+      .all(run, agent) as TaskUsage[]
+    return taskInfo(row.harness, row.model, row.effort, usage)
   }
 
-  // Reuses any in-flight batch id for this kind before claiming a fresh batch, so retries keep the same receipt.
-  claimBatch(kind: OutboxKind, limit: number): OutboxBatch | null {
-    const existing = this.db.prepare('SELECT batch_id FROM outbox WHERE kind = ? AND batch_id IS NOT NULL ORDER BY id LIMIT 1').get(kind) as { batch_id: string } | null
-    if (existing !== null) {
-      const rows = this.db.prepare('SELECT payload FROM outbox WHERE batch_id = ? ORDER BY id').all(existing.batch_id) as Array<{ payload: string }>
-      if (rows.length > 0) return { batchId: existing.batch_id, payloads: rows.map(r => r.payload) }
-    }
-    const pending = this.db.prepare('SELECT id, payload FROM outbox WHERE kind = ? AND batch_id IS NULL ORDER BY id LIMIT ?').all(kind, limit) as Array<{ id: number; payload: string }>
-    if (pending.length === 0) return null
-    const batchId = randomUUID().toLowerCase()
-    const tag = this.db.prepare('UPDATE outbox SET batch_id = ? WHERE id = ?')
-    this.db.transaction(() => {
-      for (const row of pending) tag.run(batchId, row.id)
-    })()
-    return { batchId, payloads: pending.map(r => r.payload) }
+  enqueueOutbox(user: string, row: Evaluation, createdMs: number): number {
+    // A correction gets a new sequence number so an in-flight acknowledgement cannot delete it.
+    this.db.prepare('INSERT OR REPLACE INTO outbox (user_id, task_id, payload, created_ms) VALUES (?, ?, ?, ?)')
+      .run(user, row.id, JSON.stringify(row), createdMs)
+    return this.outboxCount(user)
   }
 
-  ackBatch(batchId: string): number {
-    return this.db.prepare('DELETE FROM outbox WHERE batch_id = ?').run(batchId).changes
+  outboxBatch(user: string, limit: number): OutboxRow[] {
+    return this.db.query('SELECT id, payload FROM outbox WHERE user_id = ? ORDER BY id LIMIT ?').all(user, limit) as OutboxRow[]
   }
 
-  clearOutbox(kind: OutboxKind): number {
-    return this.db.prepare('DELETE FROM outbox WHERE kind = ?').run(kind).changes
+  clearOutbox(user: string, through: number): number {
+    return this.db.prepare('DELETE FROM outbox WHERE user_id = ? AND id <= ?').run(user, through).changes
   }
 
-  outboxCount(kind?: OutboxKind): number {
-    const row = kind === undefined
-      ? (this.db.query('SELECT COUNT(*) AS n FROM outbox').get() as { n: number })
-      : (this.db.prepare('SELECT COUNT(*) AS n FROM outbox WHERE kind = ?').get(kind) as { n: number })
-    return row.n
+  outboxCount(user: string): number {
+    return (this.db.query('SELECT COUNT(*) AS n FROM outbox WHERE user_id = ?').get(user) as { n: number }).n
   }
 
   memoryList(): MemorySyncRow[] {
@@ -224,17 +210,17 @@ function dispatch(op: string, args: unknown[]): unknown {
   }
   if (db === null) throw new Error('store is not open')
   switch (op) {
-    case 'write': return db.write(args[0] as Msg[], args[1] as boolean | undefined)
+    case 'write': return db.write(args[0] as Msg[])
     case 'runs': return db.runs()
     case 'agents': return db.agents()
     case 'eventsAfter': return db.eventsAfter(args[0] as number)
     case 'snapshot': return db.snapshot(args[0] as number)
     case 'prune': return db.prune(args[0] as number)
-    case 'enqueueOutbox': return db.enqueueOutbox(args[0] as OutboxKind, args[1] as string, args[2] as number)
-    case 'claimBatch': return db.claimBatch(args[0] as OutboxKind, args[1] as number)
-    case 'ackBatch': return db.ackBatch(args[0] as string)
-    case 'clearOutbox': return db.clearOutbox(args[0] as OutboxKind)
-    case 'outboxCount': return db.outboxCount(args[0] as OutboxKind | undefined)
+    case 'task': return db.task(args[0] as string, args[1] as string)
+    case 'enqueueOutbox': return db.enqueueOutbox(args[0] as string, args[1] as Evaluation, args[2] as number)
+    case 'outboxBatch': return db.outboxBatch(args[0] as string, args[1] as number)
+    case 'clearOutbox': return db.clearOutbox(args[0] as string, args[1] as number)
+    case 'outboxCount': return db.outboxCount(args[0] as string)
     case 'memoryList': return db.memoryList()
     case 'memoryUpsert': return db.memoryUpsert(args[0] as MemorySyncRow)
     case 'memoryDelete': return db.memoryDelete(args[0] as string)

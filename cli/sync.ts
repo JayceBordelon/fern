@@ -1,19 +1,18 @@
-// The one cloud uploader, owned by the garden daemon. Drains the trace outbox, watches and syncs Claude Code
+// The one cloud uploader, owned by the garden daemon. Drains the evaluation outbox, watches and syncs Claude Code
 // auto-memory files as revisioned upserts, and pulls remote memories on sign-in and daemon start.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, relative, resolve, sep } from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { SUPABASE, loadSession, renewSession, sessionPath } from './account'
 import type { AuthSession, Purpose, Supabase } from './account'
-import { assembleTraceBatch, memoryUuid } from './outbox'
-import type { OutboxKind, RoutingEvalPayload, TracePayload } from './outbox'
+import { memoryUuid, taskUuid } from './outbox'
+import type { Verdict } from './outbox'
 import type { Store } from './store'
 
 export const FLUSH_MS = 60_000
-export const FLUSH_ROWS = 200
+export const FLUSH_ROWS = 100
 export const BASE_BACKOFF_MS = 2_000
 export const MAX_BACKOFF_MS = 10 * 60_000
 export const MEMORY_DEBOUNCE_MS = 3_000
@@ -46,11 +45,8 @@ export type SyncOpts = {
 type ServerMemory = {
   id: string
   kind: 'lesson' | 'preference'
-  scope: string
-  trigger: string
+  name: string
   instruction: string
-  support_count: number
-  source_session_id: string | null
   revision: number
   updated_at: string
   deleted_at: string | null
@@ -71,9 +67,6 @@ type ApiResult =
   | { kind: 'consent_required' }
   | { kind: 'auth_failed' }
   | { kind: 'retry' }
-
-type OutboxSender = (session: AuthSession, batchId: string, payloads: string[], timeoutMs: number) => Promise<'ack' | 'drop' | 'retry' | 'stop'>
-type OutboxRoute = { purpose: Purpose; send: OutboxSender }
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
 
@@ -113,14 +106,8 @@ function memoryKind(relPath: string, content: string): 'lesson' | 'preference' {
   return 'lesson'
 }
 
-// Keeps pulled files strictly inside the target memory directory.
-function safeMemoryRelPath(dir: string, trigger: string, id: string): string | null {
-  const candidate = trigger.endsWith('.md') && !trigger.includes('\\') && !trigger.includes('\0') ? trigger : `${id}.md`
-  if (candidate.startsWith('/')) return null
-  const root = resolve(dir)
-  const full = resolve(root, candidate)
-  if (!full.startsWith(root + sep)) return null
-  return relative(root, full).split(sep).join('/')
+function memoryFile(name: string) {
+  return name.endsWith('.md') && !name.startsWith('.') && !/[/\\\p{Cc}]/u.test(name) && [...name].length <= 200
 }
 
 function scanMemoryDir(dir: string): Map<string, DiskMemory> {
@@ -140,7 +127,7 @@ function scanMemoryDir(dir: string): Map<string, DiskMemory> {
         walk(full)
         continue
       }
-      if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+      if (!entry.isFile() || !memoryFile(entry.name)) continue
       let text: string
       let mtimeMs: number
       try {
@@ -150,7 +137,7 @@ function scanMemoryDir(dir: string): Map<string, DiskMemory> {
         continue
       }
       if (text.length === 0) continue
-      const content = text.slice(0, MEMORY_MAX_CHARS)
+      const content = text.length <= MEMORY_MAX_CHARS ? text : [...text].slice(0, MEMORY_MAX_CHARS).join('')
       const relPath = relative(dir, full).split(sep).join('/')
       out.set(relPath, { relPath, content, hash: sha256(content), mtimeMs })
     }
@@ -167,7 +154,6 @@ export class Syncer {
   private readonly maxBackoffMs: number
   private readonly debounceMs: number
   private readonly now: () => number
-  private readonly routes: Record<OutboxKind, OutboxRoute | null>
 
   private sessionCache: { stamp: string; value: AuthSession | null } | null = null
   private lastUser: string | null = null
@@ -190,17 +176,12 @@ export class Syncer {
   constructor(private readonly store: Store, opts: SyncOpts = {}) {
     this.sb = opts.sb ?? SUPABASE
     this.flushMs = opts.flushMs ?? FLUSH_MS
-    this.flushRows = opts.flushRows ?? FLUSH_ROWS
+    this.flushRows = Math.min(opts.flushRows ?? FLUSH_ROWS, FLUSH_ROWS)
     this.baseBackoffMs = opts.baseBackoffMs ?? BASE_BACKOFF_MS
     this.maxBackoffMs = opts.maxBackoffMs ?? MAX_BACKOFF_MS
     this.debounceMs = opts.debounceMs ?? MEMORY_DEBOUNCE_MS
     this.memoryDir = opts.memoryDir ?? null
     this.now = opts.now ?? Date.now
-    this.routes = {
-      trace: { purpose: 'traces', send: (session, batchId, payloads, timeoutMs) => this.sendTraceBatch(session, batchId, payloads, timeoutMs) },
-      // Seam for a future per-task routing evaluation upload route.
-      routing_eval: null,
-    }
   }
 
   private readSession(force = false): AuthSession | null {
@@ -236,24 +217,24 @@ export class Syncer {
     return { session, consent }
   }
 
-  shouldQueueTraces(): boolean {
-    const { session, consent } = this.consentState(false)
-    return session !== null && consent.traces && !this.blocked.traces
-  }
-
-  // Seam for queueing a future per-task routing evaluation record when traces consent is active.
-  async queueRoutingEval(record: RoutingEvalPayload): Promise<boolean> {
-    if (!this.shouldQueueTraces()) return false
-    await this.store.enqueueOutbox('routing_eval', JSON.stringify(record), this.now())
+  async queueRoutingEval(run: string, { worker, category, verdict, failure }: Verdict): Promise<boolean> {
+    const { session, consent } = this.consentState()
+    if (!session || !consent.traces || this.blocked.traces) return false
+    const info = await this.store.task(run, worker ?? 'main')
+    const now = this.now()
+    const count = await this.store.enqueueOutbox(session.user_id, {
+      id: taskUuid(run, worker), occurred_at: new Date(now).toISOString(), category, ...info, verdict, failure,
+    }, now)
+    if (!this.stopped && count >= this.flushRows) void this.flush()
     return true
   }
 
-  // Called by the daemon after writing trace events. Triggers a flush as soon as the batch threshold is reached.
-  noteQueuedTraces() {
-    if (this.stopped) return
-    void this.store.outboxCount('trace').then(count => {
-      if (!this.stopped && count >= this.flushRows) void this.flush()
-    }).catch(() => {})
+  async routingProfile(days: number) {
+    const { session, consent } = this.consentState()
+    if (!session || !consent.traces || this.blocked.traces) return { profile: [] }
+    const res = await this.apiRequest(session, 'traces', 'GET', `/v1/routing-profile?days=${days}`)
+    if (res.kind !== 'ok' || !Array.isArray(res.body?.profile)) throw new Error('Could not read the routing profile.')
+    return { profile: res.body.profile }
   }
 
   start() {
@@ -313,8 +294,8 @@ export class Syncer {
   }
 
   async status(): Promise<SyncStatus> {
-    const { consent } = this.consentState(true)
-    const [waiting, db_bytes] = await Promise.all([this.store.outboxCount(), this.store.dbSize()])
+    const { session, consent } = this.consentState(true)
+    const [waiting, db_bytes] = await Promise.all([session ? this.store.outboxCount(session.user_id) : 0, this.store.dbSize()])
     return {
       consent,
       blocked: { ...this.blocked },
@@ -403,13 +384,12 @@ export class Syncer {
     purpose: Purpose,
     method: 'GET' | 'POST' | 'PUT',
     path: string,
-    opts: { body?: BodyInit; gzip?: boolean; timeoutMs?: number; countAsUpload?: boolean } = {},
+    opts: { body?: string; timeoutMs?: number } = {},
   ): Promise<ApiResult> {
     const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS
     const send = (token: string) => {
       const headers: Record<string, string> = { authorization: `Bearer ${token}` }
       if (opts.body !== undefined) headers['content-type'] = 'application/json'
-      if (opts.gzip) headers['content-encoding'] = 'gzip'
       return fetch(`${this.sb.url}/functions/v1/api${path}`, {
         method,
         headers,
@@ -434,6 +414,7 @@ export class Syncer {
         this.lastError = 'sign-in expired'
         return { kind: 'auth_failed' }
       }
+      if (renewed.user_id !== session.user_id || !renewed.consent?.[purpose]) return { kind: 'auth_failed' }
       if (renewed.access_token === session.access_token) {
         this.recordBackoff(purpose, 'unauthorized (401)')
         return { kind: 'retry' }
@@ -456,7 +437,6 @@ export class Syncer {
       this.failures[purpose] = 0
       this.backoffUntil[purpose] = 0
       this.lastError = null
-      if (opts.countAsUpload) this.lastUploadMs = this.now()
       return { kind: 'ok', status: res.status, body }
     }
 
@@ -464,7 +444,7 @@ export class Syncer {
       if (body?.error === 'consent_required' || body === null) {
         this.blocked[purpose] = true
         this.lastError = `${purpose} consent required (403)`
-        if (purpose === 'traces') await this.store.clearOutbox('trace')
+        if (purpose === 'traces') await this.store.clearOutbox(session.user_id)
         if (purpose === 'memory') this.stopWatcher()
         return { kind: 'consent_required' }
       }
@@ -494,48 +474,30 @@ export class Syncer {
     return { kind: 'invalid', status: res.status }
   }
 
-  private async sendTraceBatch(session: AuthSession, batchId: string, payloads: string[], timeoutMs: number): Promise<'ack' | 'drop' | 'retry' | 'stop'> {
-    const parsed: TracePayload[] = []
-    for (const raw of payloads) {
-      try { parsed.push(JSON.parse(raw) as TracePayload) } catch {}
-    }
-    const batch = assembleTraceBatch(batchId, parsed)
-    if (batch.sessions.length === 0 && batch.events.length === 0) return 'drop'
-    const compressed = gzipSync(Buffer.from(JSON.stringify(batch), 'utf8'))
-    const res = await this.apiRequest(session, 'traces', 'POST', '/v1/events', { body: compressed, gzip: true, timeoutMs, countAsUpload: true })
-    if (res.kind === 'ok') return 'ack'
-    if (res.kind === 'invalid') return 'drop'
-    if (res.kind === 'consent_required' || res.kind === 'auth_failed') return 'stop'
-    return 'retry'
-  }
-
   private async flushOutboxLocked(timeoutMs: number) {
-    const { session, consent } = this.consentState(true)
-    if (session === null) return
-    for (const kind of ['trace', 'routing_eval'] as const) {
-      const route = this.routes[kind]
-      if (route === null) continue
-      const purpose = route.purpose
-      if (!consent[purpose] || this.blocked[purpose]) continue
-      if (this.now() < this.backoffUntil[purpose]) continue
-      for (;;) {
-        const current = this.consentState(false)
-        if (current.session === null || !current.consent[purpose] || this.blocked[purpose]) break
-        if (this.now() < this.backoffUntil[purpose]) break
-        const batch = await this.store.claimBatch(kind, this.flushRows)
-        if (batch === null) break
-        const outcome = await route.send(current.session, batch.batchId, batch.payloads, timeoutMs)
-        if (outcome === 'ack') {
-          await this.store.ackBatch(batch.batchId)
-          continue
-        }
-        if (outcome === 'drop') {
-          const dropped = await this.store.ackBatch(batch.batchId)
-          console.error(`fern: dropped ${dropped} invalid ${kind} rows`)
-          continue
-        }
-        break
+    for (;;) {
+      const { session, consent } = this.consentState(true)
+      if (!session) return
+      const user = session.user_id
+      if (!consent.traces || this.blocked.traces) {
+        await this.store.clearOutbox(user)
+        return
       }
+      if (this.now() < this.backoffUntil.traces) return
+      const rows = await this.store.outboxBatch(user, this.flushRows)
+      if (!rows.length) return
+      const body = `[${rows.map(row => row.payload).join(',')}]`
+      const res = await this.apiRequest(session, 'traces', 'POST', '/v1/evaluations', { body, timeoutMs })
+      if (res.kind === 'ok') {
+        if (res.body?.upserted !== rows.length) {
+          this.recordBackoff('traces', 'Missing evaluation acknowledgement')
+          return
+        }
+        this.lastUploadMs = this.now()
+      } else if (res.kind === 'invalid') {
+        console.error(`fern: dropped ${rows.length} invalid evaluations`)
+      } else return
+      await this.store.clearOutbox(user, rows.at(-1)!.id)
     }
   }
 
@@ -551,31 +513,30 @@ export class Syncer {
     const build = (rev: number | null) => JSON.stringify({
       ...(rev === null ? {} : { base_revision: rev }),
       kind: memoryKind(relPath, content),
-      scope: 'global',
-      trigger: relPath.slice(0, 500),
+      name: basename(relPath),
       instruction: deleted ? '-' : content,
-      support_count: 1,
       deleted,
     })
 
-    let res = await this.apiRequest(session, 'memory', 'PUT', `/v1/memories/${id}`, { body: build(baseRevision), countAsUpload: true })
+    let res = await this.apiRequest(session, 'memory', 'PUT', `/v1/memories/${id}`, { body: build(baseRevision) })
 
     if (res.kind === 'conflict') {
       const current = res.body?.memory as ServerMemory | undefined
       if (current === undefined) return { ok: false, stop: false }
-      if (!deleted && current.deleted_at === null && current.trigger === relPath && sha256(current.instruction) === hash) {
+      if (!deleted && current.deleted_at === null && current.name === basename(relPath) && sha256(current.instruction) === hash) {
         return { ok: true, revision: current.revision }
       }
       const fresh = this.readSession(false) ?? session
-      res = await this.apiRequest(fresh, 'memory', 'PUT', `/v1/memories/${id}`, { body: build(current.revision), countAsUpload: true })
+      res = await this.apiRequest(fresh, 'memory', 'PUT', `/v1/memories/${id}`, { body: build(current.revision) })
     } else if (res.kind === 'not_found' && baseRevision !== null && !deleted) {
       const fresh = this.readSession(false) ?? session
-      res = await this.apiRequest(fresh, 'memory', 'PUT', `/v1/memories/${id}`, { body: build(null), countAsUpload: true })
+      res = await this.apiRequest(fresh, 'memory', 'PUT', `/v1/memories/${id}`, { body: build(null) })
     } else if (res.kind === 'not_found' && deleted) {
       return { ok: true, revision: baseRevision ?? 0 }
     }
 
     if (res.kind === 'ok') {
+      this.lastUploadMs = this.now()
       const saved = res.body?.memory as ServerMemory | undefined
       return { ok: true, revision: saved?.revision ?? ((baseRevision ?? 0) + 1) }
     }
@@ -659,6 +620,7 @@ export class Syncer {
     if (this.memoryDir === null) return { pulled: 0 }
     if (this.now() < this.backoffUntil.memory) return { pulled: 0 }
 
+    const tracked = new Map((await this.store.memoryList()).map(row => [row.id, row]))
     let pulled = 0
     let after = 0
     for (;;) {
@@ -671,12 +633,15 @@ export class Syncer {
           await this.store.memoryDelete(m.id)
           continue
         }
-        const relPath = safeMemoryRelPath(this.memoryDir, m.trigger, m.id)
-        if (relPath === null) continue
+        if (!memoryFile(m.name)) continue
+        const known = tracked.get(m.id)
+        const relPath = known && basename(known.rel_path) === m.name ? known.rel_path : m.name
         const full = join(this.memoryDir, relPath)
         const serverMs = Date.parse(m.updated_at)
         const serverHash = sha256(m.instruction)
         const local = statSync(full, { throwIfNoEntry: false })
+        // A file may have more text than the 2,000 characters we just synced.
+        if (local && known?.revision === m.revision && known.content_hash === serverHash) continue
         if (local !== undefined && Number.isFinite(serverMs) && local.mtimeMs >= serverMs) {
           await this.store.memoryUpsert({ id: m.id, rel_path: relPath, content_hash: serverHash, revision: m.revision, synced_ms: this.now() })
           continue

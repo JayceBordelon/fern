@@ -1,5 +1,4 @@
-// Strict parsing for every request body. Unknown fields, wrong types and out of range values are refused, and
-// only the fields below exist, so prompts, responses, file contents, paths, arguments and secrets have nowhere to go.
+// Only the fields listed here can reach the database.
 
 export class HttpError extends Error {
   constructor(readonly status: number, readonly error: string, message = error) {
@@ -11,12 +10,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const IDENT = /^[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,127}$/
 const TIMESTAMP = /^(?!0000)\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):\d{2}:\d{2}(\.\d{1,6})?(Z|[+-](0\d|1[0-5]):\d{2})$/
 const INT_MAX = 2_147_483_647
-const DAY_MS = 86_400_000
-
-export const MAX_SESSIONS = 500
-export const MAX_EVENTS = 5000
 export const MAX_EVALUATIONS = 100
-export const EVENT_WINDOW_DAYS = 30
 
 type Check = (value: unknown, path: string) => unknown
 type Row = Record<string, unknown>
@@ -34,7 +28,7 @@ const ident: Check = (v, path) => {
 }
 
 const text = (max: number): Check => (v, path) => {
-  if (typeof v !== 'string' || v.length < 1 || v.length > max) throw invalid(path, `expected text of 1 to ${max} characters`)
+  if (typeof v !== 'string' || !v.isWellFormed() || v.includes('\0') || v.length < 1 || [...v].length > max) throw invalid(path, `expected text of 1 to ${max} characters`)
   return v
 }
 
@@ -81,87 +75,29 @@ const shape = (fields: Record<string, [Check, boolean]>) => (v: unknown, path: s
   return out
 }
 
-const list = (item: (v: unknown, path: string) => Row, max: number) => (v: unknown, path: string): Row[] => {
-  if (!Array.isArray(v) || v.length > max) throw invalid(path, `expected a list of at most ${max}`)
-  return v.map((one, i) => item(one, `${path}[${i}]`))
-}
-
-const session = shape({
-  id: [uuid, true],
-  run_id: [uuid, true],
-  parent_id: [uuid, false],
-  harness: [oneOf('claude', 'codex', 'antigravity'), true],
-  harness_version: [ident, false],
-  role: [ident, true],
-  started_at: [timestamp, true],
-})
-
-const event = shape({
-  session_id: [uuid, true],
-  seq: [int(0), true],
-  occurred_at: [timestamp, true],
-  turn: [int(0), false],
-  kind: [oneOf('usage', 'tool', 'compaction', 'clear', 'agent_start', 'agent_end'), true],
-  operation_id: [uuid, false],
-  attempt: [int(1), false],
-  model: [ident, false],
-  effort: [ident, false],
-  tool: [ident, false],
-  outcome: [oneOf('ok', 'failed', 'cancelled'), false],
-  error_code: [oneOf('permission_denied', 'missing_dependency', 'invalid_arguments', 'test_failed', 'rate_limited', 'context_exhausted', 'timeout', 'provider_error', 'unknown'), false],
-  input_tokens: [int(0), false],
-  output_tokens: [int(0), false],
-  duration_ms: [int(0), false],
-})
-
-export type Batch = { batch_id: string; sessions: Row[]; events: Row[] }
-
-export function parseBatch(body: unknown, now: number): Batch {
-  const top = shape({ batch_id: [uuid, true], sessions: [list(session, MAX_SESSIONS), true], events: [list(event, MAX_EVENTS), true] })(body, 'batch')
-  const batch = top as Batch
-  if (batch.sessions.length + batch.events.length === 0) throw invalid('batch', 'expected at least one session or event')
-  batch.events.forEach((one, i) => {
-    const at = Date.parse(one.occurred_at as string)
-    if (at < now - EVENT_WINDOW_DAYS * DAY_MS || at > now + DAY_MS) throw invalid(`batch.events[${i}].occurred_at`, `expected within the last ${EVENT_WINDOW_DAYS} days`)
-    if (one.error_code !== null && one.outcome !== 'failed') throw invalid(`batch.events[${i}].error_code`, 'only for a failed outcome')
-  })
-  return batch
-}
-
-// The UTC days a batch's events fall on, first and last, for their partitions.
-export function eventDays(events: Row[]): [string, string] | null {
-  if (events.length === 0) return null
-  const days = events.map(one => new Date(one.occurred_at as string).toISOString().slice(0, 10)).sort()
-  return [days[0]!, days[days.length - 1]!]
-}
-
 const evaluation = shape({
   id: [uuid, true],
-  session_id: [uuid, false],
   occurred_at: [timestamp, true],
   category: [ident, true],
-  subcategory: [ident, false],
   harness: [oneOf('claude', 'codex', 'antigravity'), true],
   model: [ident, true],
   effort: [ident, false],
-  input_tokens: [int(0), false],
-  output_tokens: [int(0), false],
   cost_usd: [cost, false],
   verdict: [oneOf('pass', 'fail'), true],
   failure: [oneOf('wrong_result', 'incomplete', 'broke_something', 'too_slow', 'too_costly', 'other'), false],
 })
 
 export function parseEvaluations(body: unknown): Row[] {
-  const rows = list(evaluation, MAX_EVALUATIONS)(body, 'evaluations')
-  if (rows.length === 0) throw invalid('evaluations', 'expected at least one evaluation')
+  if (!Array.isArray(body) || !body.length || body.length > MAX_EVALUATIONS) throw invalid('evaluations', `expected 1 to ${MAX_EVALUATIONS} evaluations`)
   const ids = new Set()
-  rows.forEach((row, i) => {
+  return body.map((value, i) => {
+    const row = evaluation(value, `evaluations[${i}]`)
     if (ids.has(row.id)) throw invalid(`evaluations[${i}].id`, 'duplicate task id')
     ids.add(row.id)
     if (row.verdict === 'fail' && row.failure === null) throw invalid(`evaluations[${i}].failure`, 'required for a failed task')
     if (row.verdict === 'pass' && row.failure !== null) throw invalid(`evaluations[${i}].failure`, 'only for a failed task')
+    return row
   })
-  return rows
 }
 
 export function parseDays(params: URLSearchParams): number {
@@ -172,19 +108,17 @@ export function parseDays(params: URLSearchParams): number {
   return Number(days)
 }
 
-export type Memory = Row & { base_revision: number | null; deleted: boolean }
+export type Memory = { base_revision: number | null; name: string; kind: 'lesson' | 'preference'; instruction: string; deleted: boolean }
 
 export function parseMemory(body: unknown): Memory {
   const memory = shape({
     base_revision: [int(1, Number.MAX_SAFE_INTEGER), false],
     kind: [oneOf('lesson', 'preference'), true],
-    scope: [ident, true],
-    trigger: [text(500), true],
+    name: [text(200), true],
     instruction: [text(2000), true],
-    support_count: [int(1), true],
-    source_session_id: [uuid, false],
     deleted: [bool, true],
   })(body, 'memory') as Memory
+  if (memory.name === '.' || memory.name === '..' || /[/\\\p{Cc}]/u.test(memory.name)) throw invalid('memory.name', 'expected a file name')
   if (memory.base_revision === null && memory.deleted) throw invalid('memory.deleted', 'a new memory cannot start deleted')
   return memory
 }
@@ -197,7 +131,7 @@ export function parseAfter(params: URLSearchParams): number {
   for (const key of params.keys()) if (key !== 'after') throw invalid(key, 'unknown parameter')
   const after = params.get('after')
   if (after === null) return 0
-  if (!/^\d{1,15}$/.test(after)) throw invalid('after', 'expected a revision number')
+  if (params.size !== 1 || !/^\d{1,15}$/.test(after)) throw invalid('after', 'expected a revision number')
   return Number(after)
 }
 

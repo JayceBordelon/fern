@@ -197,15 +197,11 @@ export class Daemon {
   take(msgs: Msg[]): Promise<void> {
     if (msgs.length === 0) return Promise.resolve()
     const work = (async () => {
-      const queue = this.syncer.shouldQueueTraces()
-      const written = await this.store.write(msgs, queue)
-      let queued = false
+      const written = await this.store.write(msgs)
       for (const msg of written) {
         if ('milestone' in msg) this.milestones.set(`${msg.milestone.run_id}/${msg.milestone.agent_id}`, msg.milestone)
-        if (queue && 'event' in msg) queued = true
         for (const listen of this.listeners) listen(msg)
       }
-      if (queued) this.syncer.noteQueuedTraces()
     })()
     this.pending.add(work)
     void work.finally(() => this.pending.delete(work))
@@ -314,7 +310,7 @@ export class Daemon {
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
       const body = await req.json()
-      const answer = await handle(body, run, req.headers.get('x-fern-agent') || null, this.workers, async (r, agent, done, total, label, title) => {
+      const answer = await handle(body, run, req.headers.get('x-fern-agent'), this, async (r, agent, done, total, label, title) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
         const updates = title === undefined ? [] : (this.workers.retitle(r, agent, title), this.ingest.retitle(r, agent, title))
         await this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label, ...(title === undefined ? {} : { title }) } }])
