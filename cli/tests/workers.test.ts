@@ -76,10 +76,11 @@ test('worker_start publishes task types and roles_list drops old candidate lists
 })
 
 test('automatic Codex choice reports the model, stores title and requires milestones', async () => {
+  available = { codex: [] }
   fake('codex', { type: 'thread.started', thread_id: 'thread' }, { type: 'item.completed', item: { type: 'agent_message', text: 'answer' } })
   const pick = await call('worker_start', { task: 'quick', title: 'CLI picker and fern pref', prompt: 'Look it up.' })
   expect(pick).toMatchObject({ worker: 'w1', status: 'working', harness: 'codex', model: 'gpt-6-luna', effort: 'low' })
-  expect(pick.reason).toContain('fit 5/5')
+  expect(pick.reason).toContain('cheapest without a recent failure')
   expect(await finished(pick.worker)).toMatchObject({ title: 'CLI picker and fern pref', role: 'quick-lookup', status: 'idle', reply: 'answer', session: 'thread' })
   expect(args()).toContain('gpt-6-luna\n-c\nmodel_reasoning_effort="low"')
   expect(args()).toContain('Answer briefly.\n\nLook it up.')
@@ -105,9 +106,9 @@ test('explicit Claude override keeps the custom role prompt and rejects ineligib
 test('Antigravity skips permissions without milestone prompt note and resumes the same conversation without rerouting', async () => {
   fake('agy', { event: 'init', conversation_id: 'chat' }, { event: 'result', result: { status: 'SUCCESS', response: 'done' } })
   const pick = await call('worker_start', { task: 'implement_hard', size: 'large', title: 'Refactor daemon stream', prompt: 'Change it.' })
-  expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-neon', effort: 'xhigh' })
+  expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-hydrogen', effort: 'xhigh' })
   expect(await finished(pick.worker)).toMatchObject({ title: 'Refactor daemon stream', status: 'idle', reply: 'done', session: 'chat' })
-  expect(args()).toContain('--model\ngemini-4-neon\n--effort\nxhigh\n--dangerously-skip-permissions')
+  expect(args()).toContain('--model\ngemini-4-hydrogen\n--effort\nxhigh\n--dangerously-skip-permissions')
   expect(args()).not.toContain('Progress milestones (required):')
   available = {}
   fake('agy', { event: 'result', result: { status: 'ERROR', error: 'turn failed' } })
@@ -139,6 +140,7 @@ function script(name: string, body: string) {
 }
 
 function scripted() {
+  available = { claude: [{ plan: 'Claude', window: '5h', used: 99, resets_at: null }], codex: [], gemini: [] }
   script('codex', `
     console.log(JSON.stringify({ type: 'thread.started', thread_id: 't1' }))
     if (process.argv.at(-1) === 'wait') await Bun.sleep(60000)
@@ -196,7 +198,7 @@ test('each worker answers only its run, including a failure and a second turn', 
 test('a routed Antigravity worker ends once per turn, including after worker_send', async () => {
   scripted()
   const pick = await drive('a', 'worker_start', { task: 'implement_hard', size: 'large', title: 'Long task', prompt: 'work' })
-  expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-neon' })
+  expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-hydrogen' })
   expect(await settled('a', pick.worker)).toEqual({ worker: pick.worker, status: 'idle', reply: 'first', error: null })
   await drive('a', 'worker_send', { worker: pick.worker, message: 'again' })
   expect(await settled('a', pick.worker)).toEqual({ worker: pick.worker, status: 'idle', reply: 'second', error: null })

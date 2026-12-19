@@ -4,115 +4,97 @@
     {
       "id": "claude-fable-5-2", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
-      "usdPerMillion": {"input": 8, "output": 40},
-      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 5, "long_horizon": 5, "quick": 2}
+      "usdPerMillion": {"input": 8, "output": 40}
     },
     {
       "id": "claude-opus-5-5", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
-      "usdPerMillion": {"input": 4, "output": 20},
-      "fit": {"explore": 4, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 3}
+      "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "claude-sonnet-5-5", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
-      "usdPerMillion": {"input": 2, "output": 10},
-      "fit": {"explore": 5, "research": 4, "implement": 5, "implement_hard": 4, "review": 4, "long_horizon": 5, "quick": 4}
+      "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "claude-haiku-5-5", "harness": "claude", "quota": "claude", "lightOnly": true,
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
-      "long": {"above": 100000, "input": 0.5, "output": 2.5},
-      "fit": {"explore": 3, "research": 2, "implement": 2, "implement_hard": 1, "review": 2, "long_horizon": 1, "quick": 4}
+      "long": {"above": 100000, "input": 0.5, "output": 2.5}
     },
     {
       "id": "claude-fable-5-1", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
-      "usdPerMillion": {"input": 10, "output": 50},
-      "fit": {"explore": 4, "research": 4, "implement": 4, "implement_hard": 4, "review": 3, "long_horizon": 4, "quick": 3}
+      "usdPerMillion": {"input": 10, "output": 50}
     },
     {
       "id": "claude-opus-5", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
-      "usdPerMillion": {"input": 5, "output": 25},
-      "fit": {"explore": 3, "research": 4, "implement": 4, "implement_hard": 3, "review": 3, "long_horizon": 4, "quick": 3}
+      "usdPerMillion": {"input": 5, "output": 25}
     },
     {
       "id": "claude-sonnet-5", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
-      "usdPerMillion": {"input": 2, "output": 10},
-      "fit": {"explore": 3, "research": 2, "implement": 2, "implement_hard": 2, "review": 2, "long_horizon": 2, "quick": 4}
+      "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "gpt-6.3-astra", "harness": "codex", "quota": "codex",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40},
-      "long": {"above": 272000, "input": 16, "output": 60},
-      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 5}
+      "long": {"above": 272000, "input": 16, "output": 60}
     },
     {
       "id": "gpt-6.2-astra", "harness": "codex", "quota": "codex",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40},
-      "long": {"above": 272000, "input": 16, "output": 60},
-      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 5, "long_horizon": 4, "quick": 4}
+      "long": {"above": 272000, "input": 16, "output": 60}
     },
     {
       "id": "gpt-6.2-sol", "harness": "codex", "quota": "codex",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10},
-      "long": {"above": 272000, "input": 4, "output": 15},
-      "fit": {"explore": 4, "research": 4, "implement": 5, "implement_hard": 4, "review": 4, "long_horizon": 4, "quick": 5}
+      "long": {"above": 272000, "input": 4, "output": 15}
     },
     {
       "id": "gpt-6-luna", "harness": "codex", "quota": "codex", "lightOnly": true,
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
-      "long": {"above": 272000, "input": 0.2, "output": 0.75},
-      "fit": {"explore": 2, "research": 2, "implement": 2, "implement_hard": 1, "review": 1, "long_horizon": 1, "quick": 5}
+      "long": {"above": 272000, "input": 0.2, "output": 0.75}
     },
     {
       "id": "gemini-4-neon", "harness": "agy", "quota": "gemini",
       "efforts": ["low", "medium", "high", "xhigh"],
-      "usdPerMillion": {"input": 3, "output": 15},
-      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 5, "long_horizon": 4, "quick": 2}
+      "usdPerMillion": {"input": 3, "output": 15}
     },
     {
       "id": "gemini-4-carbon", "harness": "agy", "quota": "gemini",
       "efforts": ["low", "medium", "high"],
-      "usdPerMillion": {"input": 4, "output": 20},
-      "fit": {"explore": 5, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 3}
+      "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "gemini-4-hydrogen", "harness": "agy", "quota": "gemini",
       "efforts": ["low", "medium", "high", "xhigh"],
-      "usdPerMillion": {"input": 1.5, "output": 7.5},
-      "fit": {"explore": 4, "research": 4, "implement": 4, "implement_hard": 3, "review": 4, "long_horizon": 4, "quick": 4}
+      "usdPerMillion": {"input": 1.5, "output": 7.5}
     },
     {
       "id": "gemini-helium", "harness": "agy", "quota": "gemini",
       "efforts": ["low", "medium", "high", "xhigh"],
-      "usdPerMillion": {"input": 1.5, "output": 7.5},
-      "fit": {"explore": 5, "research": 4, "implement": 4, "implement_hard": 4, "review": 4, "long_horizon": 4, "quick": 5}
+      "usdPerMillion": {"input": 1.5, "output": 7.5}
     },
     {
       "id": "gemini-4-argon", "harness": "agy", "quota": "gemini", "available": false,
       "efforts": ["low", "medium", "high"],
-      "usdPerMillion": {"input": 4, "output": 20},
-      "fit": {"explore": 4, "research": 4, "implement": 4, "implement_hard": 4, "review": 3, "long_horizon": 4, "quick": 3}
+      "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "agy:claude-opus-5-5", "harness": "agy", "quota": "3p",
       "efforts": ["low", "medium", "high"],
-      "usdPerMillion": {"input": 4, "output": 20},
-      "fit": {"explore": 4, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 3}
+      "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "agy:claude-sonnet-5-5", "harness": "agy", "quota": "3p",
       "efforts": ["low", "medium", "high"],
-      "usdPerMillion": {"input": 2, "output": 10},
-      "fit": {"explore": 5, "research": 4, "implement": 5, "implement_hard": 4, "review": 4, "long_horizon": 5, "quick": 4}
+      "usdPerMillion": {"input": 2, "output": 10}
     }
   ],
   "sources": {

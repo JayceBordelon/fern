@@ -99,7 +99,7 @@ export class Workers {
     if (title === null) throw new Error('Give the worker a short plain-language title.')
     const role = loadRoles().find(one => one.name === (args.role ?? ROLE[args.task]))
     if (args.role !== undefined && !role) throw new Error(`Unknown role "${args.role}". Call roles_list to see them.`)
-    const choice = route(args.task, args.size ?? 'medium', await this.usage.available(), args.model)
+    const choice = route(args.task, args.size ?? 'medium', await this.usage.available(), [], args.model)
     const id = `w${this.next++}`
     const worker: Worker = {
       id, run, owner, role: role?.name ?? args.task, title, route: choice,
