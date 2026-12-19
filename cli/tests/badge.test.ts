@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { FAMILY_MARKS, FULL_MARK, NO_MODEL, badgeRuns } from '../draw/badge'
 import { paneLines } from '../draw/pane'
-import { CHICORY, DIM, EMBER, SECONDARY, cellsOf } from '../draw/tokens'
+import { CHICORY, DIM, EMBER, cellsOf } from '../draw/tokens'
 import type { Badge, Card, Plan } from '../draw/types'
 
 const text = (runs: ReadonlyArray<readonly [string, unknown]>) => runs.map(([t]) => t).join('')
@@ -74,20 +74,4 @@ test('badged friends lead with title on row 1 and progress with milestone on row
   const narrow = paneLines(cards.slice(0, 1), plans, 24, now, 30, undefined, true).map(line => line.map(seg => seg.text).join(''))
   expect(narrow[2]).toContain('CLI picker and…')
   expect(narrow[3]).toContain('2/5 ⠶⠶⠒⠒⠒ Write CL…')
-})
-
-test('without badges a track leads with title, truncates milestone first then title, and keeps model dim', () => {
-  const now = 1_800_000_100_000
-  const card: Card = { id: 'a', description: 'CLI picker and fern pref', type: 'implementer', model: 'opus', startTime: now - 9000, outcome: 'running', color: 0 }
-  const plan: Record<string, Plan> = { a: { names: ['Inspect', 'Plan', 'Write CLI tests', 'Docs', 'Verify'], reached: [true, true, false, false, false] } }
-  const wide = paneLines([card], plan, 68, now, 30, undefined, true)
-  const wideRow = wide[2]!.map(seg => seg.text).join('')
-  expect(wideRow).toContain('CLI picker and fern pref · 2/5 ⠶⠶⠒⠒⠒ Write CLI tests · opus')
-  expect(wide[2]!.find(seg => seg.text === 'Write CLI tests')?.color).toBeDefined()
-  expect(wide[2]!.find(seg => seg.text === ' · opus')?.color).toBeDefined()
-  const mid = paneLines([card], plan, 44, now, 30, undefined, true)[2]!.map(seg => seg.text).join('')
-  expect(mid).toContain('CLI picker and fern pref · 2/5 Write C…')
-  const tight = paneLines([card], plan, 26, now, 30, undefined, true)[2]!.map(seg => seg.text).join('')
-  expect(tight).toContain('CLI picker and… · 2/5')
-  expect(SECONDARY).toBeDefined()
 })

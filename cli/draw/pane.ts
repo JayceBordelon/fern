@@ -49,13 +49,11 @@ function spread(left: readonly Segment[], right: readonly Segment[], cells: numb
 // The header: the small gardener and the name, the badge of the session he stands for when the standalone garden
 // names one, and the board in life-stage counts at the right.
 function headerOf(board: readonly Card[], cells: number, driver?: Badge): Segment[] {
-  const unfurling = board.filter(one => one.outcome === 'running' && one.isWaiting !== true).length
-  const curled = board.filter(one => one.outcome === 'running' && one.isWaiting === true).length
+  const unfurling = board.filter(one => one.outcome === 'running').length
   const fronds = board.filter(one => one.outcome === 'done').length
   const wilted = board.filter(one => one.outcome === 'failed').length
   const parts: Segment[][] = [
     ...(unfurling > 0 ? [[run(`${unfurling} ${WORDS.running}`, SECONDARY)]] : []),
-    ...(curled > 0 ? [[run(`${curled} ${WORDS.waiting}`, SECONDARY)]] : []),
     ...(fronds > 0 ? [[run(`${fronds} ${WORDS.done}`, SPROUT)]] : []),
     ...(wilted > 0 ? [[run(`${wilted} ${WORDS.failed}`, EMBER)]] : []),
   ]
@@ -106,7 +104,7 @@ export function emptyRows(cells: number, height: number, garden: Garden = GARDEN
 // The scene with a crew in it: the lines of words on top, the big gardener's garden under them and where each
 // friend works in it, for these friends in this body.
 export function crewFor(cells: number, height: number, mates: readonly Mate[]): CrewPlan {
-  return crewPlan(cells, Math.max(1, height - HEADER_ROWS), mates.map(one => one.color), mates.some(one => one.badge !== undefined) ? 2 : 1)
+  return crewPlan(cells, Math.max(1, height - HEADER_ROWS), mates.map(one => one.color))
 }
 
 // Agents running: a line of words for the friends, then the big gardener's garden with a friend for each agent

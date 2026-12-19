@@ -97,8 +97,6 @@ export function contextBar(percent: number, cells: number) {
 
 // The coil: a braille fiddlehead that winds up from one dot to a full cell and unwinds again, one dot per step.
 export const SPINNER = ['⠈', '⠘', '⠸', '⢸', '⣸', '⣼', '⣾', '⣿', '⣷', '⣧', '⣇', '⡇', '⠇', '⠃']
-// The coil held still, for reduced motion: half wound.
-export const STILL_COIL = '⣸'
 // The gardener, small: the empty pane's big gardener shrunk to two braille cells, four dots by four. Its sprout
 // is the two dots on top, its round head the full row under them, its two low close eyes the gap in the row
 // below, and its feet the two dots at the bottom. It marks the pane header, and in a small pane each friend of the
@@ -110,7 +108,7 @@ export const WILT_MARK = '✗'
 export const DONE_MARK = '✓'
 export const STILL_DOT = '•'
 // The words of a frond's life, used for every state Fern names.
-export const WORDS = { running: 'unfurling', done: 'frond', failed: 'wilted', waiting: 'curled', idle: 'dormant', ended: 'unfurled' }
+export const WORDS = { running: 'unfurling', done: 'frond', failed: 'wilted', idle: 'dormant', ended: 'unfurled' }
 
 // Emoji past the basic plane draw two cells wide, everything Fern draws besides counts one.
 const WIDE_FROM = 0x1f300
