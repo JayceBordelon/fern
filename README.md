@@ -13,9 +13,9 @@ A braille gardener tends a fern that grows with your agent's context window. Eve
 
 ## What it is
 
-- `fern`: picks a harness and model (or launches your saved default), wired to the garden.
+- `fern`: picks a harness and model (or launches your saved default), wired to the garden. Claude Code and Codex can drive. Antigravity is a worker only for now.
 - `fern pref`: shows and changes your default harness and model, plus your account choices.
-- `fern status`: shows your sign-in, default, daemon, live runs, workers, quota and harness logins.
+- `fern status`: shows your sign-in, default, daemon, live runs, workers, quota, cloud sync and harness logins.
 - `fern stop`: stops every worker, closes viewers and brings the daemon down.
 - Worker tools let either driver hand work to Claude, GPT or Gemini. Fern chooses the model and effort for each task unless you name a model.
 - The Claude Code mod: the same garden in a pane beside the chat, plus a greener Claude Code.
@@ -34,7 +34,7 @@ Needs [bun](https://bun.sh). Or build one file with `bun run build` and put `dis
 fern
 ```
 
-The first `fern` signs you in with Google and lets you set two optional switches in your browser: personalization (your preferences) and routing optimization (how each task went and what it cost, so Fern can route the next one better, never prompts, replies, code, files or paths). Both are free and off by default. Then it lets you pick a harness, a model and whether to save them as your default. `fern login` signs you in without launching anything, `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
+The first `fern` signs you in with Google and lets you set two optional switches in your browser: personalization (your preferences) and routing optimization (how each task went and what it cost, to improve routing over time, never prompts, replies, code, files or paths). Both are free and off by default. Then it lets you pick a harness, a model and whether to save them as your default. `fern login` signs you in without launching anything, `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
 
 In tmux, or in Ghostty on macOS, Fern opens the garden on the right and confirms it connected before starting the session. The chat keeps the keyboard. The gardener has mittens.
 
@@ -51,6 +51,7 @@ fern status   # what is running and who you are signed in as
 fern stop     # bring everything down
 fern login    # sign in
 fern logout   # sign out
+fern garden   # open the garden in another pane
 ```
 
 ## Claude Code mod

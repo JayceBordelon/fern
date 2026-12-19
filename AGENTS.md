@@ -4,6 +4,14 @@ Notes for coding agents working on Fern: a Claude Code mod in `fern/` and the `f
 
 The hosted store is a Supabase project in `server/`. Its local tests and deploy steps are in [server/README.md](server/README.md). Never run a command there that touches a real project unless asked.
 
+## Where things live
+
+- `fern/`: the Claude Code mod. `fern/hooks` is the code (`register.tsx` is the entry, the rest draws), `fern/tests` its engine tests, `fern/themes` the generated theme and `fern/.claude-plugin/plugin.json` the plugin manifest and version.
+- `cli/`: the `fern` command (`cli/fern.ts`) and the garden daemon. `cli/tests` holds its tests (`bun test cli`, 15 files, about 120 tests) and `cli/models.json` the router's catalog.
+- `server/`: the Supabase project (`supabase/migrations`, `supabase/functions/api`, `supabase/tests` for pgTAP, `supabase/functions/tests` for the API).
+- `docs/`: user docs. `DESIGN.md`: the look. `assets/`: README art and its build scripts. `.claude-plugin/marketplace.json`: the marketplace.
+- `package.json` carries the CLI version. It must match `fern/.claude-plugin/plugin.json`.
+
 ## Run
 
 - Tests: `claude plugin test fern` from the repo root. All must pass.
@@ -18,11 +26,13 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
 
 ## The CLI and the garden
 
-- Tests: `bun test cli`. Type-check: `bun install`, then `bunx tsc -p cli`. Run it from the checkout with `bun cli/fern.ts <command>`.
+- Tests: `bun test cli`. Type-check: `bun install`, then `bunx tsc -p cli`. Run it from the checkout with `bun cli/fern.ts <command>`. The tests bind ephemeral ports and stub Supabase, so they leave a running daemon alone.
+- `fern help` lists the user commands: `fern`, `pref`, `status`, `stop`, `login` and `logout`. Internal commands are `fern garden [--attach <run>] [--replay <file>]`, `fern daemon [stop]`, `fern workers --run <run>` (the mod's result stream) and `fern mcp --run <run> [--agent <id>]` (Codex's stdio shim).
+- Server tests need Docker. From `server/`: `bunx supabase start`, `bunx supabase test db` (pgTAP, 48 checks), `bunx supabase functions serve`, then `deno test` with the env from `bunx supabase status -o env` (8 API tests). `config.toml` reads the two Google variables from the environment, so set them to any value. Stop the stack with `bunx supabase stop`. `deno test` leaves an untracked `deno.lock` at the repo root, which stays uncommitted. [server/README.md](server/README.md) has the exact commands.
 - The drawing core is `fern/hooks/{tokens,garden,crew,pane,badge,words}.ts`. It must never import `claude-code`, since the CLI draws with it outside Claude Code (`cli/tests/repo.test.ts` checks).
 - The flow is ingest (`cli/otlp.ts`, `cli/ingest.ts` and the mapping files in `cli/mappings`), the log (`cli/store.ts` backed by a dedicated Bun Worker in `cli/store-worker.ts`), the reducer (`cli/reducer.ts`), then the view (`cli/view.ts`, `cli/tui.ts`). Every message takes that one path.
 - `fern` and the live `fern garden` viewer call `ensureDaemon` in `cli/daemon.ts` before connecting. Only `fern daemon` owns the log and binds ports 4318 (the lock) and 4319 (including `/health`, `/status`, `/sync` and `/sync/pull`). Replay stays offline.
-- Cloud sync lives only in `cli/sync.ts` (with strict allowlist codecs and UUID v5 helpers in `cli/outbox.ts`), owned by the daemon. No agent, hook, MCP tool or CLI command calls the Supabase data routes directly (`fern login` triggers `POST /sync/pull` on the daemon). Trace events queue in SQLite `outbox` only when `traces` consent is on, flush gzipped to `POST /v1/events` every 60 seconds, at 200 rows or on shutdown, and clear on acknowledgement. Local event retention is 24 hours, pruned hourly with incremental vacuum and WAL truncation. The outbox also reserves kind `routing_eval` as a seam for a future per-task routing evaluation route.
+- Cloud sync lives only in `cli/sync.ts` (with strict allowlist codecs and UUID v5 helpers in `cli/outbox.ts`), owned by the daemon. No agent, hook, MCP tool or CLI command calls the Supabase data routes directly (`fern login` and each `fern` launch trigger `POST /sync/pull` on the daemon). Trace events queue in SQLite `outbox` only when `traces` consent is on, flush gzipped to `POST /v1/events` every 60 seconds, at 200 rows or on shutdown, and clear on acknowledgement. Local event retention is 24 hours, pruned hourly with incremental vacuum and WAL truncation. Outbox rows older than 30 days are dropped too. The server already takes per-task evaluations (`POST /v1/evaluations`) and serves `GET /v1/routing-profile`, but the CLI does not use either yet: the outbox kind `routing_eval` and `Syncer.queueRoutingEval` are only a seam (`routes.routing_eval` is `null` in `cli/sync.ts`), and `cli/router.ts` never reads the profile.
 - Personalization (`memory`) watches Claude Code's active project auto-memory directory (`~/.claude/projects/<project>/memory/`, discovered from `transcript_path` or `cwd` in Claude Code hooks and `fern` / `fern login` `cwd`), maps each relative `.md` path to a stable UUID v5, debounces bursts, skips unchanged hashes, reuses the old id on delete+create renames in the same debounce window, and pulls missing or older files via `GET /v1/memories` without overwriting newer local files. `CLAUDE_CONFIG_DIR` overrides `~/.claude` in tests.
 - `fern` runs the sign-in gate in `cli/account.ts` before anything else ([docs/account.md](docs/account.md)). Google sign-in through Supabase with PKCE S256. The daemon's half is `cli/callback.ts`: `GET /auth/wait?state=` holds the CLI's request and `GET /auth/callback` hands the code only to a matching state. The verifier and tokens never reach the daemon.
 - Supabase Auth allows any loopback IP in `redirect_to` (checked on the hosted project, Dec 2026), so the state rides in the callback's query and comes back beside the code. The exact callback URL is also in `server/supabase/config.toml` so `supabase config push` matches what is live.
@@ -43,12 +53,13 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
 - Never read credential files, the Keychain or `.claude.json`. Check sign-in only through `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status` (exit codes).
 - `worker_start` takes `task` and `prompt`, plus optional `size` (small, medium or large). Set `model` only for an explicit user override. Roles supply prompts. Ignore legacy candidate lists.
 - Keep the decision in `cli/router.ts`. Use only availability from `Usage.available`, token cost and task fit from `cli/models.json`. Keep its version date and source URLs current. Enforce the same floor on overrides, keep Argon off and never retry a different route.
+- Codex workers run with `-s workspace-write`. A git worktree keeps its git dir under the main checkout's `.git/worktrees`, outside that sandbox, so a Codex worker cannot commit there. Have it leave the changes in the tree and commit from the driver, and use `full_access` only when the user asked for it.
 - `cli/workers.ts` passes effort explicitly and resumes the chosen session on follow-ups. Antigravity uses `agy --output-format stream-json` and `--conversation`. The worker tests use fixture executables.
 - Plan usage at the right of the footer (`fern/hooks/quota.ts`), checked on claude 2.1.352, codex 0.178.0 and agy 1.6.0:
   - Claude: the session's own `rateLimits` (`$.session.usage()` at start, then `session.measure`), `five_hour` and `seven_day`. Empty off a subscription, so no row then. For the default account Fern sets `FERN_SHARE_USAGE=1` and the mod posts only those windows to `/usage`. They expire after five minutes.
   - The daemon (`cli/usage.ts`) checks Codex and Antigravity logins at startup and every five minutes. Use only the exit codes. Status output can name the account.
   - When `codex login status` exits 0, the daemon keeps one `codex app-server` open over stdio. It reads `account/rateLimits/read` after initialization and on each login check, since other sessions run their own turns. Merge sparse `account/rateLimits/updated` windows by `windowDurationMins` (300 and 10080).
-  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry `window` (`5h`, `weekly`) and `remaining_fraction`, the share left. Each window shows its most used group. Routing keeps `gemini` and `3p` separate.
+  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry an `id` (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) and `remaining_fraction`, the share left. Routing and the plan table keep `gemini` and `3p` separate.
   - The interactive mod reads `GET /usage` at session start and every minute without blocking. When the garden is down, only Claude can have a row.
 
 ## Design
@@ -67,12 +78,12 @@ git worktree add ../fern-work -b my-change
 
 The repo is its own plugin marketplace: `.claude-plugin/marketplace.json` at the root lists one plugin, `fern`, from `./fern`. People install it with `/plugin install fern --marketplace JayceBordelon/fern` and get the default branch.
 
-- Claude Code compares the `version` in `fern/.claude-plugin/plugin.json` to decide whether an install is out of date. A commit that leaves it alone never reaches anyone who installed Fern, so bump it for every release: patch for fixes, minor for new things, major for changes that break how people use it.
+- Claude Code compares the `version` in `fern/.claude-plugin/plugin.json` to decide whether an install is out of date. A commit that leaves it alone never reaches anyone who installed Fern, so bump it for every release: patch for fixes, minor for new things, major for changes that break how people use it. Bump `version` in the root `package.json` to the same number. `fern --help` and the daemon's `/health` read the plugin's.
 - Keep `version` out of `marketplace.json`. When both set one, the plugin's wins and validation flags the mismatch.
 - Fern's update notice reads the same `plugin.json` from the default branch, so bumping and merging is the whole release. No tag is needed.
 - Before pushing a release, run `claude plugin validate . --strict` from the repo root, which checks the marketplace and the plugin together.
 - A release ships as one pull request to `main`, squash merged. Work from parallel branches or agents is integrated on one release branch first, never sent as a stack.
-- A release that changes `server/` deploys it after the merge: `supabase db push` and `supabase functions deploy api`. Never run `supabase config push` without the Google client id and secret, or it clears them.
+- A release that changes `server/` deploys it after the merge, from `server/`: `bunx supabase db push --remote` (without `--remote` it pushes to the local stack) and `bunx supabase functions deploy api`. Never run `supabase config push` without the Google client id and secret, or it clears them, and a release needs it only when `config.toml` changed. Deploying is the maintainer's step, not an agent's.
 
 ## Commits and pull requests
 

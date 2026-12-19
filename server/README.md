@@ -16,8 +16,8 @@ Every route needs `Authorization: Bearer <access token>` from Supabase Auth. The
 | --- | --- |
 | `PUT /v1/consents/{memory\|traces}` | Grants a purpose under `{notice_version}`. |
 | `DELETE /v1/consents/{memory\|traces}` | Revokes it. |
-| `POST /v1/events` | Stores a gzip JSON batch `{batch_id, sessions, events}`. Needs traces consent. Idempotent. Over 60 batches a minute gets 429 with `Retry-After`. |
-| `POST /v1/evaluations` | Stores a JSON array of 1 to 100 task evaluations in one transaction. Send the full row again with the same `id` to correct it. Returns `{upserted}`. Needs traces consent. |
+| `POST /v1/events` | Stores a gzip JSON batch `{batch_id, sessions, events}` (at most 500 sessions, 5000 events and 4 MiB unzipped). Needs traces consent. Idempotent. Over 60 batches a minute gets 429 with `Retry-After`. |
+| `POST /v1/evaluations` | Stores a JSON array of 1 to 100 task evaluations (at most 128 KiB) in one transaction. Send the full row again with the same `id` to correct it. Returns `{upserted}`. Needs traces consent. |
 | `GET /v1/routing-profile?days=N` | Returns `{profile}` for the last N days (default 90). Each row groups tasks by category, harness and model and reports `n`, `passes`, `pass_rate`, `avg_cost_usd` and `last_at`. Without traces consent the list is empty. |
 | `GET /v1/memories?after=<revision>` | Up to 500 memories changed after a revision, oldest first, deleted ones included. Needs memory consent. |
 | `PUT /v1/memories/{id}` | Creates a memory (no `base_revision`) or updates one (`base_revision` it was read at). A stale or taken revision gets 409 with the current memory. |
@@ -28,7 +28,7 @@ Unknown fields, prompts, responses, file contents, paths, command arguments and 
 
 ## Test locally
 
-Needs Docker and Deno.
+Needs Docker, Deno and Bun. Run every command from `server/`.
 
 ```sh
 cd server
@@ -44,11 +44,11 @@ cd server
 deno test --allow-net --allow-env --env-file=<(bunx supabase status -o env) supabase/functions/tests
 ```
 
-`config.toml` reads the Google credentials from the environment, so set `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and `SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET` to any value before `start` and `functions serve`. Stop the stack with `bunx supabase stop` when done.
+`config.toml` reads the Google credentials from the environment, so set `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and `SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET` to any value before `start` and `functions serve`. `supabase test db` runs the pgTAP file in `supabase/tests`, and `deno test` runs the API tests in `supabase/functions/tests` against the served function. Both pass on a clean stack. Deno writes an untracked `deno.lock` at the repo root, which stays uncommitted. Stop `functions serve` and then the stack with `bunx supabase stop` when done.
 
 ## Deploy
 
-Once the Supabase project exists:
+A release that changes `server/` deploys after its pull request merges. Once the Supabase project exists and is linked:
 
 ```sh
 cd server
@@ -56,10 +56,17 @@ bunx supabase login
 bunx supabase link <project-ref>
 bunx supabase db push --remote
 bunx supabase functions deploy api
+```
+
+Without `--remote`, `db push` targets the local stack. The function needs no secrets of its own: Supabase provides `SUPABASE_URL`, `SUPABASE_DB_URL`, the API keys and the JWKS.
+
+Only when `config.toml` changed (the Google provider or the redirect URLs), also run `bunx supabase config diff` and then:
+
+```sh
 SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=<client id> SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=<client secret> bunx supabase config push
 ```
 
-The function needs no secrets of its own: Supabase provides `SUPABASE_URL`, `SUPABASE_DB_URL`, the API keys and the JWKS. `config push` turns on the Google provider with the two variables above. Run `bunx supabase config diff` first to see what it changes.
+Never run `config push` without both variables, or it clears the Google credentials.
 
 ### Google sign-in
 

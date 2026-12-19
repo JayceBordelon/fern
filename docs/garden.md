@@ -11,7 +11,7 @@ The daemon reports the number of connected viewers in `/health`. When that count
 
 Elsewhere, Fern prints `Open the garden beside this: fern garden`. Fern skips both the split and the hint if a viewer is connected, an older daemon omits the count, or you pass `--no-garden`. The daemon still collects telemetry.
 
-`fern garden` follows the daemon's stream and exits cleanly when the daemon stops. Closing a viewer or ending a session leaves the daemon running. Run `fern status` to inspect the daemon, live runs, workers, quota and logins (`GET /status` serves runs and workers). Run `fern stop` to stop every worker and its child process tree, close garden viewers, stop the daemon and verify port 4319 is free.
+`fern garden` follows the daemon's stream and exits cleanly when the daemon stops. `fern garden --attach <run>` shows one run. Closing a viewer or ending a session leaves the daemon running. Run `fern status` to inspect the daemon, live runs, workers, quota, cloud sync and logins (`GET /status` serves runs and workers). Run `fern stop` to stop every worker and its child process tree, close garden viewers, stop the daemon and verify port 4319 is free.
 
 1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.
 2. **Reduce.** Every run message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.
@@ -97,7 +97,7 @@ Usage failures go to standard error. When Fern starts the daemon in the backgrou
 
 ## The log
 
-One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read through `GET /stream?after=<seq>`.
+One SQLite file in WAL mode, opened by a dedicated Bun Worker so the daemon's event loop never waits on it. The daemon alone writes and reads it. Viewers read through `GET /stream?after=<seq>`.
 
 | OS | Path |
 | --- | --- |
@@ -107,20 +107,20 @@ One SQLite file in WAL mode. The daemon alone writes and reads it. Viewers read 
 
 `FERN_HOME` overrides it and must be on a local disk.
 
-- Tables: `runs`, `agents` (including each member's `title`) and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once.
-- Events older than 30 days are dropped. Runs keep their totals.
+- Tables: `runs`, `agents` (including each member's `title`) and `events`. Events are numbered by the log's own sequence and deduplicated on a hash, so a retried OTLP request is stored once. The `outbox`, `memory_sync` and `meta` tables belong to cloud sync, as [Your Fern account](account.md#cloud-sync) describes.
+- Events older than 24 hours are dropped hourly, and a run or agent goes once it has no events left. The file is then shrunk with an incremental vacuum and a WAL truncate.
 - `fern garden --replay <file>` plays a saved JSON lines recording back without contacting the daemon.
 
 ## Privacy
 
 - Every listener binds `127.0.0.1`.
-- Any local client can read `/usage` and `/status`. They return only usage percentages, run ids, harnesses, models and statuses, with no account identity or prompt content. The daemon keeps usage figures out of the log.
+- Any local client can read `/usage`, `/status` and `/sync`. They return only usage percentages, run ids, harnesses, models and statuses, and for `/sync` consent flags, counts and the last error, with no account identity or prompt content. The daemon keeps usage figures out of the log.
 - The decoder keeps only the attributes a mapping reads. Emails, user and org ids, prompts, responses, tool arguments and tool output are dropped before anything is stored. A log body is kept only when it is a bare event name. The `PreToolUse` hook on `Agent` and `Task` reads only `tool_input.description` and `subagent_type`, never `prompt`.
 - `fern` turns off `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` and Codex's `log_user_prompt`.
 - Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
-- The hosted store in `server/` takes traces and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern` records the user's two choices after sign-in, as [Your Fern account](account.md) describes.
+- The hosted store in `server/` takes traces, task evaluations and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. An evaluation is a category, harness, model, effort, token counts, cost and a pass or fail verdict. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern` records the user's two choices after sign-in, as [Your Fern account](account.md) describes.
 
 Those native logs are the harnesses' own. To keep less of them:
 
