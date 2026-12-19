@@ -120,3 +120,14 @@ test('the outbox keeps one verdict per account and task, even when a correction 
     await store.close()
   }
 })
+
+test('a request made at startup reports the database open error', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fern-open-'))
+  const store = new Store(dir)
+  try {
+    await expect(store.runs()).rejects.toThrow(/open database|directory/i)
+  } finally {
+    await store.close().catch(() => {})
+    rmSync(dir, { recursive: true })
+  }
+})
