@@ -2,6 +2,7 @@ import { expect, mock, spyOn, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import pkg from '../../package.json'
 import { Daemon, ensureDaemon, formatStop, stopDaemon } from '../daemon'
 import { HOST } from '../paths'
 import { Usage } from '../usage'
@@ -21,6 +22,44 @@ test('a running daemon answers without a spawn', async () => {
   try {
     expect((await ensureDaemon({ url: server.url.origin, launch })).viewers).toBe(2)
     expect(launch).not.toHaveBeenCalled()
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('only an older, idle daemon is replaced, once it stops answering', async () => {
+  let version = '1.0.0'
+  let workers: unknown = null
+  let stops = 0
+  let online = true
+  const server = Bun.serve({
+    hostname: HOST, port: 0,
+    fetch(req) {
+      switch (new URL(req.url).pathname) {
+        case '/status': return Response.json({ workers })
+        case '/stop':
+          stops++
+          setTimeout(() => { online = false }, 50)
+          return new Response(null, { status: 204 })
+        default: return online ? Response.json({ fern: version }) : new Response(null, { status: 503 })
+      }
+    },
+  })
+  const launch = mock(async () => {
+    expect(online).toBe(false)
+    version = pkg.version
+    online = true
+  })
+  const ensure = () => ensureDaemon({ url: server.url.origin, launch })
+  try {
+    for (workers of [null, [{}], [{ status: 'working', pid: null }], [{ status: 'idle', pid: 123 }]]) await ensure()
+    workers = [{ status: 'idle', pid: null }]
+    for (version of [pkg.version, '999.0.0']) await ensure()
+    expect(stops).toBe(0)
+    version = '1.0.0'
+    expect((await ensure()).fern).toBe(pkg.version)
+    expect(stops).toBe(1)
+    expect(launch).toHaveBeenCalledTimes(1)
   } finally {
     server.stop(true)
   }
@@ -104,6 +143,12 @@ wait
     const workerPid = status.workers[0]!.pid!
     expect(groupAlive(workerPid)).toBe(true)
 
+    const upgrade = await fetch(`${url}/stop`, {
+      method: 'POST', headers: { 'x-fern-stop': '1', 'x-fern-if-idle': pkg.version },
+    })
+    expect(upgrade.status).toBe(409)
+    expect(groupAlive(workerPid)).toBe(true)
+
     // Stop everything on the scratch daemon.
     const result = await stopDaemon({ url })
     expect(result).toEqual({ running: true, workers: 1, viewers: 1 })
@@ -136,5 +181,29 @@ wait
     if (before === undefined) delete process.env.FERN_HOME
     else process.env.FERN_HOME = before
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an attached stream replays only its run and detaches on cancel', async () => {
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {})
+  try {
+    for (const run of ['other', 'wanted']) {
+      await daemon.take(daemon.ingest.hook({ session_id: run, hook_event_name: 'SessionStart', source: 'clear' }, run, Date.now()))
+    }
+    const response = await daemon.http(new Request('http://localhost/stream?run=wanted'))
+    const reader = response.body!.getReader()
+    let data = ''
+    while (!data.includes('"event"')) {
+      const { value, done } = await reader.read()
+      if (done) break
+      data += typeof value === 'string' ? value : new TextDecoder().decode(value)
+    }
+    expect(data).toContain('wanted')
+    expect(data).not.toContain('other')
+    await reader.cancel()
+    const health = await daemon.http(new Request('http://localhost/health'))
+    expect(await health.json()).toMatchObject({ viewers: 0 })
+  } finally {
+    await daemon.stop()
   }
 })

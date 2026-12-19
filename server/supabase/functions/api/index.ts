@@ -5,6 +5,7 @@ import { withSupabase } from '@supabase/server'
 import { withPostgresClient } from '@supabase/server/middleware/postgres'
 import { HttpError, isUuid, parseAfter, parseConsent, parseDays, parseEvaluations, parseMemory } from './validate.ts'
 
+const utf8 = new TextDecoder('utf-8', { fatal: true })
 const MAX_EVALUATION_BYTES = 512 * 1024
 const MAX_BODY_BYTES = 16 * 1024
 const MEMORY_PAGE = 500
@@ -41,15 +42,10 @@ async function readJson(req: Request, limit = MAX_BODY_BYTES): Promise<unknown> 
     at += chunk.byteLength
   }
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    return JSON.parse(utf8.decode(bytes))
   } catch {
     throw new HttpError(400, 'invalid', 'body is not valid JSON')
   }
-}
-
-async function consented(ctx: Ctx, purpose: 'memory' | 'traces') {
-  const [row] = await ctx.postgres.query<{ ok: boolean }>`select fern.consented(${purpose}) as ok`
-  if (row?.ok !== true) throw new HttpError(403, 'consent_required', `${purpose} consent is not active`)
 }
 
 async function postEvaluations(req: Request, ctx: Ctx) {
@@ -67,30 +63,19 @@ async function getRoutingProfile(url: URL, ctx: Ctx) {
 
 async function getMemories(url: URL, ctx: Ctx) {
   const after = parseAfter(url.searchParams)
-  await consented(ctx, 'memory')
   const [row] = await ctx.postgres.query<{ memories: unknown }>`
     select coalesce(jsonb_agg(to_jsonb(m) - 'user_id' order by m.revision), '[]'::jsonb) as memories
-    from (select * from fern.memories where revision > ${after} order by revision limit ${MEMORY_PAGE}) m`
-  return json(200, { memories: row?.memories })
+    from (select * from fern.memories where revision > ${after} order by revision limit ${MEMORY_PAGE}) m
+    having fern.consented('memory')`
+  if (!row) throw new HttpError(403, 'consent_required', 'memory consent is not active')
+  return json(200, { memories: row.memories })
 }
 
 async function putMemory(req: Request, id: string, ctx: Ctx) {
   const m = parseMemory(await readJson(req))
-  await consented(ctx, 'memory')
-  const written = m.base_revision === null
-    ? await ctx.postgres.query<{ memory: unknown }>`
-        insert into fern.memories as m (id, name, kind, instruction)
-        values (${id}, ${m.name}, ${m.kind}, ${m.instruction})
-        on conflict (user_id, id) do nothing returning to_jsonb(m) - 'user_id' as memory`
-    : await ctx.postgres.query<{ memory: unknown }>`
-        update fern.memories as m set name = ${m.name}, kind = ${m.kind}, instruction = ${m.instruction},
-          deleted_at = case when ${m.deleted}::boolean then coalesce(m.deleted_at, now()) end
-        where m.id = ${id} and m.revision = ${m.base_revision}
-        returning to_jsonb(m) - 'user_id' as memory`
-  if (written[0] !== undefined) return json(200, { memory: written[0].memory })
-  const [current] = await ctx.postgres.query<{ memory: unknown }>`select to_jsonb(m) - 'user_id' as memory from fern.memories m where m.id = ${id}`
-  if (current === undefined) throw new HttpError(404, 'not_found', 'no memory with that id')
-  return json(409, { error: 'conflict', memory: current.memory })
+  const [row] = await ctx.postgres.query<{ result: { status: number; body: unknown } }>`
+    select fern.write_memory(${id}, ${m.name}, ${m.kind}, ${m.instruction}, ${m.deleted}, ${m.base_revision}) as result`
+  return json(row!.result.status, row!.result.body)
 }
 
 async function putConsent(req: Request, purpose: string, ctx: Ctx) {
@@ -107,7 +92,13 @@ async function deleteConsent(purpose: string, ctx: Ctx) {
   return json(200, { consent: row.consent })
 }
 
-async function exportAll(ctx: Ctx) {
+async function exportAll(ctx: Ctx, params: URLSearchParams) {
+  if (params.has('page')) {
+    const page = params.get('page')!
+    if (params.size !== 1 || !/^[1-9]\d{0,7}$/.test(page)) throw new HttpError(400, 'invalid', 'expected a positive page number')
+    const [row] = await ctx.postgres.query<{ result: unknown }>`select fern.export_page(${Number(page)}) as result`
+    return json(200, row?.result)
+  }
   const [row] = await ctx.postgres.query<{ export: unknown }>`
     select jsonb_build_object(
       'consents', (select coalesce(jsonb_agg(to_jsonb(c) - 'user_id' order by c.granted_at), '[]'::jsonb) from fern.consents c),
@@ -132,7 +123,7 @@ function route(req: Request, ctx: Ctx): Promise<Response> {
   if (at === 'POST /v1/evaluations') return postEvaluations(req, ctx)
   if (at === 'GET /v1/routing-profile') return getRoutingProfile(url, ctx)
   if (at === 'GET /v1/memories') return getMemories(url, ctx)
-  if (at === 'GET /v1/export') return exportAll(ctx)
+  if (at === 'GET /v1/export') return exportAll(ctx, url.searchParams)
   if (at === 'DELETE /v1/account') return deleteAccount(ctx, user)
   const memory = path.match(/^\/v1\/memories\/([^/]+)$/)
   if (memory !== null && req.method === 'PUT') {

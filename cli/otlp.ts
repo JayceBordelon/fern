@@ -7,6 +7,7 @@ export type Value = string | number | boolean
 export type Attrs = Record<string, Value>
 export type Record_ = { name: string; resource: Attrs; attrs: Attrs }
 
+const utf8 = new TextDecoder()
 const EVENT_NAME = /^[a-z0-9_.]{1,64}$/
 
 type Field = { n: number; wire: number; v: bigint | Uint8Array }
@@ -22,11 +23,22 @@ function fields(buf: Uint8Array): Field[] {
       const b = buf[i++]!
       r |= BigInt(b & 0x7f) << shift
       if ((b & 0x80) === 0) return r
+      if (shift >= 63n) throw new Error('invalid varint')
       shift += 7n
     }
   }
+  const uint32 = () => {
+    let value = 0
+    for (let shift = 0; shift <= 28; shift += 7) {
+      const byte = buf[i++]
+      if (byte === undefined) throw new Error('truncated varint')
+      value += (byte & 127) * 2 ** shift
+      if (byte < 128 && value <= 0xffffffff) return value
+    }
+    throw new Error('invalid protobuf tag or length')
+  }
   while (i < buf.length) {
-    const key = Number(varint())
+    const key = uint32()
     const n = key >>> 3
     const wire = key & 7
     if (wire === 0) out.push({ n, wire, v: varint() })
@@ -34,7 +46,7 @@ function fields(buf: Uint8Array): Field[] {
       out.push({ n, wire, v: buf.subarray(i, i + 8) })
       i += 8
     } else if (wire === 2) {
-      const len = Number(varint())
+      const len = uint32()
       out.push({ n, wire, v: buf.subarray(i, i + len) })
       i += len
     } else if (wire === 5) {
@@ -45,7 +57,7 @@ function fields(buf: Uint8Array): Field[] {
   return out
 }
 
-const text = (v: Field['v']) => new TextDecoder().decode(v as Uint8Array)
+const text = (v: Field['v']) => utf8.decode(v as Uint8Array)
 const sub = (all: Field[], n: number) => all.filter(f => f.n === n).map(f => fields(f.v as Uint8Array))
 const str = (all: Field[], n: number) => {
   const f = all.find(one => one.n === n)
@@ -57,7 +69,10 @@ function anyValue(all: Field[]): Value | undefined {
     if (f.n === 1) return text(f.v)
     if (f.n === 2) return f.v !== 0n
     if (f.n === 3) return Number(BigInt.asIntN(64, f.v as bigint))
-    if (f.n === 4) return new DataView((f.v as Uint8Array).slice().buffer).getFloat64(0, true)
+    if (f.n === 4) {
+      const bytes = f.v as Uint8Array
+      return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat64(0, true)
+    }
   }
   return undefined
 }
@@ -81,10 +96,13 @@ function protoRecords(buf: Uint8Array, kind: 'logs' | 'traces', keep: ReadonlySe
     for (const scope of sub(rs, 2)) {
       for (const item of sub(scope, 2)) {
         if (kind === 'logs') {
-          const body = sub(item, 5)[0]
-          const bodyText = body === undefined ? undefined : anyValue(body)
+          let name = str(item, 12) ?? ''
+          if (!name) {
+            const value = sub(item, 5)[0]?.find(field => field.n === 1)?.v
+            const body = value instanceof Uint8Array && value.length <= 64 ? text(value) : ''
+            if (EVENT_NAME.test(body)) name = body
+          }
           const attrs = protoAttrs(item, 6, keep)
-          const name = str(item, 12) || (typeof bodyText === 'string' && EVENT_NAME.test(bodyText) ? bodyText : '')
           out.push({ name, resource, attrs })
         } else {
           out.push({ name: str(item, 5) ?? '', resource, attrs: protoAttrs(item, 9, keep) })
@@ -139,7 +157,7 @@ function jsonRecords(doc: any, kind: 'logs' | 'traces', keep: ReadonlySet<string
 }
 
 export function decode(body: Uint8Array, contentType: string, encoding: string, kind: 'logs' | 'traces', keep: ReadonlySet<string>): Record_[] {
-  const raw = encoding === 'gzip' ? new Uint8Array(gunzipSync(body)) : body
-  if (contentType.includes('json')) return jsonRecords(JSON.parse(new TextDecoder().decode(raw)), kind, keep)
+  const raw = encoding === 'gzip' ? gunzipSync(body, { maxOutputLength: 64 * 1024 * 1024 }) : body
+  if (contentType.includes('json')) return jsonRecords(JSON.parse(utf8.decode(raw)), kind, keep)
   return protoRecords(raw, kind, keep)
 }

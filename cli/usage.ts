@@ -61,6 +61,7 @@ export class Usage {
   private claudeExpiry?: ReturnType<typeof setTimeout>
   private pools: Availability = {}
   private timer?: ReturnType<typeof setInterval>
+  private checks = new Map<keyof typeof STATUS, Promise<string[] | null>>()
   private pending?: Promise<void>
   private readonly stopSignal = new AbortController()
   private server?: Server
@@ -136,7 +137,15 @@ export class Usage {
     this.pools = {}
   }
 
-  private async loggedIn(name: keyof typeof STATUS) {
+  private loggedIn(name: keyof typeof STATUS) {
+    const pending = this.checks.get(name)
+    if (pending) return pending
+    const check = this.checkLogin(name).finally(() => { this.checks.delete(name) })
+    this.checks.set(name, check)
+    return check
+  }
+
+  private async checkLogin(name: keyof typeof STATUS) {
     const cmd = this.find(name)
     if (!cmd) return null
     const proc = Bun.spawn([...cmd, ...STATUS[name]], {

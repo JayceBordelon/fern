@@ -11,6 +11,7 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 
 export class Store {
   private worker: Worker
+  private readonly ready: Promise<null>
   private nextId = 1
   private pending = new Map<number, Pending>()
   private closed = false
@@ -30,10 +31,15 @@ export class Store {
       for (const entry of this.pending.values()) entry.reject(error)
       this.pending.clear()
     }
-    void this.call<null>('open', path).catch(() => {})
+    this.ready = this.send<null>('open', path)
+    void this.ready.catch(() => {})
   }
 
   private call<T>(op: string, ...args: unknown[]): Promise<T> {
+    return this.ready.then(() => this.send<T>(op, ...args))
+  }
+
+  private send<T>(op: string, ...args: unknown[]): Promise<T> {
     if (this.closed) return Promise.reject(new Error('store is closed'))
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
@@ -56,6 +62,14 @@ export class Store {
 
   eventsAfter(seq: number): Promise<Event[]> {
     return this.call<Event[]>('eventsAfter', seq)
+  }
+
+  replayStart(run: string | null) {
+    return this.call<{ runs: Run[]; agents: Agent[]; last: number }>('replayStart', run)
+  }
+
+  replayPage(after: number, last: number, run: string | null) {
+    return this.call<Event[]>('replayPage', after, last, run)
   }
 
   snapshot(seq: number): Promise<Snapshot> {
@@ -91,7 +105,11 @@ export class Store {
   }
 
   memoryUpsert(row: MemorySyncRow): Promise<void> {
-    return this.call<void>('memoryUpsert', row)
+    return this.memoryBatch([row])
+  }
+
+  memoryBatch(rows: (MemorySyncRow | string)[]): Promise<void> {
+    return this.call<void>('memoryBatch', rows)
   }
 
   memoryDelete(id: string): Promise<void> {

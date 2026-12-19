@@ -1,7 +1,7 @@
 // The garden daemon holds 4318 as its lock and serves MCP, hooks, viewers and the sign-in callback on 4319.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { closeSync, mkdirSync, openSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../package.json'
 import { renewSession } from './account'
@@ -11,7 +11,7 @@ import { Ingest, allowlist } from './ingest'
 import { handle } from './mcp'
 import { decode } from './otlp'
 import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
-import { Store } from './store'
+import { RETENTION_MS, Store } from './store'
 import { off, ok } from './style'
 import { Syncer, memoryDirFromHook, projectMemoryDir } from './sync'
 import type { SyncOpts, SyncStatus } from './sync'
@@ -37,7 +37,9 @@ async function spawnDaemon() {
   const [exe, ...args] = self()
   const dir = stateDir()
   mkdirSync(dir, { recursive: true })
-  const log = openSync(join(dir, 'daemon.log'), 'a', 0o600)
+  const path = join(dir, 'daemon.log')
+  if ((statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 1024 * 1024) renameSync(path, path + '.1')
+  const log = openSync(path, 'a', 0o600)
   try {
     const child = spawn(exe!, [...args, 'daemon'], { detached: true, stdio: ['ignore', 'ignore', log] })
     await once(child, 'spawn')
@@ -45,6 +47,22 @@ async function spawnDaemon() {
   } finally {
     closeSync(log)
   }
+}
+
+function idle(workers: DaemonStatus['workers']) {
+  return Array.isArray(workers) && workers.every(w =>
+    w.pid === null && ['idle', 'failed', 'stopped'].includes(w.status))
+}
+
+// Older daemons only support /status and /stop. Newer ones also check at shutdown.
+async function retire(url: string, version: string, signal: AbortSignal) {
+  const options = { signal, redirect: 'error' } as const
+  const status = await fetch(`${url}/status`, options)
+  if (!status.ok || !idle((await status.json() as DaemonStatus).workers)) return false
+  const stop = await fetch(`${url}/stop`, {
+    ...options, method: 'POST', headers: { 'x-fern-stop': '1', 'x-fern-if-idle': version },
+  })
+  return stop.status === 204
 }
 
 // Both launch and garden wait for the same daemon. Spawn once and only poll for readiness.
@@ -56,12 +74,22 @@ export async function ensureDaemon({
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('fern: FERN_DAEMON_TIMEOUT_MS must be a positive integer.')
   const signal = AbortSignal.timeout(timeoutMs)
   let launched = false
+  let retiring = false
   while (!signal.aborted) {
     try {
       const res = await fetch(`${url}/health`, { signal, redirect: 'error' })
       if (res.ok) {
         const health = await res.json() as { fern?: string; note?: string | null; viewers?: number }
-        if (typeof health.fern === 'string') return health
+        const version = health.fern
+        if (typeof version === 'string') {
+          if (!/^\d+\.\d+\.\d+$/.test(version) || Bun.semver.order(version, pkg.version) >= 0) return health
+          if (!retiring) {
+            retiring = await retire(url, version, signal).catch(() => false)
+            if (!retiring) return health
+          }
+          await Bun.sleep(25)
+          continue
+        }
       }
     } catch {
       // The daemon has not answered yet.
@@ -155,12 +183,14 @@ export class Daemon {
   readonly syncer: Syncer
   readonly callbacks = new Callbacks()
   private listeners = new Set<Listener>()
-  private viewers = new Map<ReadableStreamDefaultController<string>, boolean>()
+  private viewers = new Map<ReadableStreamDefaultController<string>, (line: string) => void>()
   private milestones = new Map<string, Milestone>()
   private pending = new Set<Promise<void>>()
   private servers: Array<ReturnType<typeof Bun.serve>> = []
   private timer: ReturnType<typeof setInterval> | undefined
   private stopping = false
+  private requests = 0
+  private serialized = new WeakMap<Msg, string>()
 
   constructor(
     windows: Record<string, number>,
@@ -171,7 +201,7 @@ export class Daemon {
   ) {
     usage.onChange = () => {
       const line = JSON.stringify({ usage: usage.current }) + '\n'
-      for (const [viewer, plans] of this.viewers) if (plans) viewer.enqueue(line)
+      for (const send of this.viewers.values()) send(line)
     }
     this.store = new Store(dbPath)
     this.syncer = new Syncer(this.store, syncOpts)
@@ -196,18 +226,24 @@ export class Daemon {
       }
     })()
     this.pending.add(work)
-    void work.finally(() => this.pending.delete(work))
+    const done = () => this.pending.delete(work)
+    void work.then(done, done)
     return work
   }
 
-  subscribe(listen: Listener, after = 0) {
+  subscribe(listen: Listener, after = 0, runId: string | null = null, fail: (error: unknown) => void = () => {}, ready?: () => Promise<void>) {
     let live = false
     let cancelled = false
     let maxSeq = after
     const buffer: Msg[] = []
     const deliver: Listener = msg => {
       if (cancelled) return
+      if (runId !== null && Object.values(msg)[0].run_id !== runId) return
       if (!live) {
+        if (ready && buffer.length >= 8192) {
+          fail(new Error('fern: viewer fell behind during replay'))
+          return
+        }
         buffer.push(msg)
         return
       }
@@ -215,19 +251,30 @@ export class Daemon {
       listen(msg)
     }
     this.listeners.add(deliver)
-    void this.store.snapshot(after).then(({ runs, agents, events }) => {
+    // Fix the replay boundary before reading pages. Writes after it arrive through deliver.
+    void this.store.replayStart(runId).then(async ({ runs, agents, last }) => {
       if (cancelled) return
       for (const run of runs) listen({ run })
       for (const agent of agents) listen({ agent })
-      for (const event of events) {
-        if (event.seq !== undefined && event.seq > maxSeq) maxSeq = event.seq
-        listen({ event })
+      while (!cancelled && maxSeq < last) {
+        if (ready) await ready()
+        if (cancelled) return
+        const page = await this.store.replayPage(maxSeq, last, runId)
+        if (cancelled || !page.length) break
+        for (const event of page) {
+          maxSeq = event.seq!
+          listen({ event })
+        }
       }
-      for (const milestone of this.milestones.values()) listen({ milestone })
+      if (cancelled) return
+      for (const milestone of this.milestones.values()) if (runId === null || runId === milestone.run_id) listen({ milestone })
       live = true
       for (const msg of buffer) deliver(msg)
       buffer.length = 0
-    }).catch(() => {})
+    }).catch(error => {
+      this.listeners.delete(deliver)
+      if (!cancelled) fail(error)
+    })
     return () => {
       cancelled = true
       return this.listeners.delete(deliver)
@@ -253,13 +300,22 @@ export class Daemon {
     this.usage.start()
     this.syncer.start()
     void this.store.prune(Date.now()).catch(() => {})
-    this.timer = setInterval(() => void this.store.prune(Date.now()).catch(() => {}), PRUNE_EVERY_MS)
+    this.timer = setInterval(() => {
+      const now = Date.now()
+      const keep = new Set(this.workers.list().filter(w => w.status === 'working' || w.pid !== null).map(w => w.run))
+      const expired = this.ingest.prune(now, now - RETENTION_MS, keep)
+      this.workers.prune(expired)
+      for (const [key, value] of this.milestones) if (expired.has(value.run_id)) this.milestones.delete(key)
+      void this.store.prune(now).catch(() => {})
+    }, PRUNE_EVERY_MS)
     return this.servers
   }
 
   async shutdown() {
     if (this.stopping) return
     this.stopping = true
+    // Send the reply before closing the viewer connections.
+    await Bun.sleep(0)
     await this.stop()
     this.onExit()
   }
@@ -297,11 +353,13 @@ export class Daemon {
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
       const body = await req.json()
+      if (this.stopping) return new Response(null, { status: 503 })
+      this.requests++
       const answer = await handle(body, run, req.headers.get('x-fern-agent'), this, async (r, agent, done, total, label, title) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
         const updates = title === undefined ? [] : (this.workers.retitle(r, agent, title), this.ingest.retitle(r, agent, title))
         await this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label, ...(title === undefined ? {} : { title }) } }])
-      }, pkg.version)
+      }, pkg.version).finally(() => { this.requests-- })
       return answer === null ? new Response(null, { status: 202 }) : Response.json(answer)
     }
     if (url.pathname === '/mcp') return new Response('method not allowed', { status: 405 })
@@ -316,7 +374,7 @@ export class Daemon {
       }
       return Response.json({})
     }
-    if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0), url.searchParams.has('usage'))
+    if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0), url.searchParams.has('usage'), url.searchParams.get('run'))
     if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
       const ok = this.usage.noteClaude(await req.json().catch(() => null))
@@ -340,31 +398,55 @@ export class Daemon {
     if (url.pathname === '/status' && req.method === 'GET') return Response.json(this.status(), { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
-      // Send the reply before closing the viewer connections.
-      setImmediate(() => this.shutdown())
+      const version = req.headers.get('x-fern-if-idle')
+      if (version !== null && (version !== pkg.version || this.requests > 0 || !idle(this.workers.list()))) return new Response(null, { status: 409 })
+      void this.shutdown()
       return new Response(null, { status: 204 })
     }
     return new Response('not found', { status: 404 })
   }
 
   // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.
-  private stream(after: number, plans: boolean) {
+  private stream(after: number, plans: boolean, run: string | null) {
     let stop = () => false
-    let ctrl: ReadableStreamDefaultController<string> | undefined
+    let resume: (() => void) | undefined
+    let close: () => void
     const body = new ReadableStream<string>({
       start: controller => {
-        ctrl = controller
-        this.viewers.set(controller, plans)
-        controller.enqueue('\n')
+        close = () => {
+          this.viewers.delete(controller)
+          stop()
+          resume?.()
+        }
+        const fail = (error: unknown) => {
+          close()
+          controller.error(error)
+        }
+        const send = (line: string) => {
+          if ((controller.desiredSize ?? 0) < -8192) return fail(new Error('fern: viewer fell behind'))
+          try { controller.enqueue(line) } catch { close() }
+        }
+        const ready = async () => {
+          if ((controller.desiredSize ?? 0) > 0) return
+          await new Promise<void>(resolve => { resume = resolve })
+        }
+        this.viewers.set(controller, plans ? send : () => {})
+        send('\n')
         stop = this.subscribe(msg => {
-          try { controller.enqueue(`${JSON.stringify(msg)}\n`) } catch {}
-        }, after)
+          let line = this.serialized.get(msg)
+          if (!line) {
+            line = JSON.stringify(msg) + '\n'
+            this.serialized.set(msg, line)
+          }
+          send(line)
+        }, after, run, fail, ready)
       },
-      cancel: () => {
-        if (ctrl) this.viewers.delete(ctrl)
-        stop()
+      pull: () => {
+        resume?.()
+        resume = undefined
       },
-    })
+      cancel: () => close(),
+    }, { highWaterMark: 512 })
     return new Response(body, { headers: { 'content-type': 'application/x-ndjson' } })
   }
 }

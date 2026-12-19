@@ -80,7 +80,7 @@ function flag(v: Value | undefined) {
 }
 
 function matches(attrs: Attrs, when: Record<string, string[]> | undefined) {
-  return Object.entries(when ?? {}).every(([key, allowed]) => allowed.includes(String(attrs[key] ?? '')))
+  return when === undefined || Object.entries(when).every(([key, allowed]) => allowed.includes(String(attrs[key] ?? '')))
 }
 
 function hash(parts: unknown[]) {
@@ -117,6 +117,26 @@ export class Ingest {
     out.push({ run })
   }
 
+  prune(now: number, cutoff: number, keep: Set<string>) {
+    const expired = new Set<string>()
+    for (const [run, last] of this.lastMs) {
+      if (last >= cutoff || keep.has(run)) continue
+      expired.add(run)
+      this.lastMs.delete(run)
+      this.runs.delete(run)
+    }
+    for (const [key, agent] of this.agents) if (expired.has(agent.run_id)) this.agents.delete(key)
+    for (const [session, owner] of this.sessions) {
+      if (!expired.has(owner.run)) continue
+      this.sessions.delete(session)
+      this.lastWindow.delete(session)
+    }
+    for (const [session, list] of this.pending) {
+      if (!list.some(entry => now - entry.at <= PENDING_TTL_MS)) this.pending.delete(session)
+    }
+    return expired
+  }
+
   liveRuns() {
     return [...this.runs.values()].map(r => ({
       run_id: r.run_id,
@@ -132,7 +152,7 @@ export class Ingest {
     const merged: Agent = was === undefined
       ? next
       : { ...was, model: next.model ?? was.model, effort: next.effort ?? was.effort, role: next.role ?? was.role, title: next.title ?? was.title }
-    if (was !== undefined && JSON.stringify(was) === JSON.stringify(merged)) return
+    if (was !== undefined && was.model === merged.model && was.effort === merged.effort && was.role === merged.role && was.title === merged.title) return
     this.agents.set(key, merged)
     out.push({ agent: merged })
   }
@@ -179,7 +199,7 @@ export class Ingest {
       kind: spec.kind,
       ts_ms: Number.isNaN(time) ? recv : time,
       recv_ms: recv,
-      dkey: hash([m.harness, session, name, rec.attrs[m.time] ?? null, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort()]),
+      dkey: hash([m.harness, session, name, rec.attrs[m.time] ?? null, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]),
     })
     const tokens = spec.tokens ?? {}
     event.tok_in = num(rec.attrs[tokens.in ?? ''])

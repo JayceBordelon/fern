@@ -193,3 +193,9 @@ test('only live viewers asking for plans receive usage changes, once per change'
   expect(JSON.parse(await viewer)).toEqual({ usage: report })
   expect((await legacy).trim()).toBe('')
 })
+
+test('concurrent worker starts share one login check per provider', async () => {
+  const results = await Promise.all(Array.from({ length: 8 }, () => usage.available()))
+  expect(calls()).toHaveLength(3)
+  for (const result of results) expect(result).toEqual(results[0]!)
+})

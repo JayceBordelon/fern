@@ -862,3 +862,28 @@ test('realistic 30-day fixture shrinks dramatically after 24h prune and incremen
     await store.close()
   }
 })
+
+test('repeat pulls use the last revision and missing files force a full pull', async () => {
+  const cursors: number[] = []
+  const { server, sb, memories, bumpRevision } = stubApi((req, path) => {
+    if (path === '/v1/memories') cursors.push(parseAfter(new URL(req.url).searchParams))
+    return undefined
+  })
+  setSession()
+  const id = memoryUuid('one.md')
+  const revision = bumpRevision()
+  memories.set(id, { id, revision, name: 'one.md', kind: 'lesson', instruction: 'one', updated_at: new Date().toISOString(), deleted_at: null })
+  const store = new Store(':memory:')
+  const syncer = new Syncer(store, { sb, memoryDir: memDir })
+  try {
+    expect(await syncer.pullMemories()).toEqual({ pulled: 1 })
+    expect(await syncer.pullMemories()).toEqual({ pulled: 0 })
+    rmSync(join(memDir, 'one.md'))
+    expect(await syncer.pullMemories()).toEqual({ pulled: 1 })
+    expect(cursors).toEqual([0, revision, 0])
+  } finally {
+    await syncer.stop()
+    await store.close()
+    server.stop(true)
+  }
+})

@@ -1,6 +1,6 @@
 # Publishes v<version> from package.json once that version has no release: the four fern
 # binaries and SHA256SUMS, tagged on the merged commit, with that version's notes from CHANGELOG.md. The install
-# script downloads from the latest release, and the Homebrew tap gets the formula when HOMEBREW_TAP_TOKEN is set.
+# script downloads from the latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
 name: release
 
 on:
@@ -77,21 +77,19 @@ jobs:
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       VERSION: ${{ needs.release.outputs.version }}
     steps:
-      - name: Skip without a tap token
-        if: env.TAP_TOKEN == ''
-        run: echo "HOMEBREW_TAP_TOKEN is not set, so the tap keeps its formula."
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.TAP_TOKEN != ''
 
       - name: Push the formula to the tap
-        if: env.TAP_TOKEN != ''
+        env:
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
         run: |
+          printf '%s\n' "$TAP_KEY" > "$RUNNER_TEMP/tap_key"
+          chmod 600 "$RUNNER_TEMP/tap_key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
-          git clone --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/JayceBordelon/homebrew-fern.git" "$RUNNER_TEMP/tap"
+          git clone --depth 1 git@github.com:JayceBordelon/homebrew-fern.git "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Formula"
           packaging/homebrew/render "$VERSION" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/tap/Formula/fern.rb"
           cd "$RUNNER_TEMP/tap"

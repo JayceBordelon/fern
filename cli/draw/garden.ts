@@ -717,15 +717,28 @@ function layoutOf(size: Size): Layout {
   // Stand the fronds up in a narrow pane, then press what is still too wide, so the widest fronds keep a little
   // ground clear at each side.
   const room = (side: number) => (side < 0 ? base.x : w - 1 - base.x) - w * 0.04
-  const reach = (side: number) => {
-    const all = [...FRONDS, ...SLOTS].map(one => frondOf(L, one, L.fern, 0, 0, 0, 0)).flatMap(one => [...one.rachis, ...one.pinnae.flatMap(p => p.line)])
-    return Math.max(1, ...all.map(p => side * (p.x - base.x)))
+  const reach = () => {
+    let left = 1
+    let right = 1
+    for (const spec of [...FRONDS, ...SLOTS]) {
+      const frond = frondOf(L, spec, L.fern, 0, 0, 0, 0)
+      for (const line of [frond.rachis, ...frond.pinnae.map(p => p.line)]) {
+        for (const p of line) {
+          left = Math.max(left, base.x - p.x)
+          right = Math.max(right, p.x - base.x)
+        }
+      }
+    }
+    return { left, right }
   }
-  const fits = () => reach(-1) <= room(-1) && reach(1) <= room(1)
-  while (L.k > 0.4 && !fits()) L.k = Math.round((L.k - 0.05) * 100) / 100
-  L.fx = Math.min(1, room(-1) / reach(-1), room(1) / reach(1))
-  L.span = reach(-1) * L.fx
-  layouts.set(key, L)
+  let span = reach()
+  while (L.k > 0.4 && (span.left > room(-1) || span.right > room(1))) {
+    L.k = Math.round((L.k - 0.05) * 100) / 100
+    span = reach()
+  }
+  L.fx = Math.min(1, room(-1) / span.left, room(1) / span.right)
+  L.span = (L.fx < 1 ? reach().left : span.left) * L.fx
+  remember(layouts, key, L, 24)
   return L
 }
 

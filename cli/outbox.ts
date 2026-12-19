@@ -66,20 +66,22 @@ export function failureTrace(start: number, events: Iterable<TraceEvent>) {
 }
 
 // Price each request separately so a long task made of short requests keeps the short rate.
-function taskCost(harness: TaskInfo['harness'], model: string, usage: TaskUsage[]) {
+function taskCost(harness: TaskInfo['harness'], model: string, usage: Iterable<TaskUsage>) {
   const source = harness === 'antigravity' ? 'agy' : harness
   const entry = catalog.routes.find(r => r.harness === source && r.id.replace(/^agy:/, '') === model)
-  if (!entry || !usage.length) return null
+  if (!entry) return null
+  let seen = false
   let total = 0
   for (const { tok_in, tok_out } of usage) {
     if (tok_in === null || tok_out === null || tok_in < 0 || tok_out < 0) return null
+    seen = true
     total += tokenCost(entry, tok_in, tok_out)
   }
   const rounded = Number(total.toFixed(4))
-  return rounded < 1_000_000 ? rounded : null
+  return seen && rounded < 1_000_000 ? rounded : null
 }
 
-export function taskInfo(source: string, model: string, effort: string | null, usage: TaskUsage[]): TaskInfo {
+export function taskInfo(source: string, model: string, effort: string | null, usage: Iterable<TaskUsage>): TaskInfo {
   const harness = source === 'claude-code' ? 'claude' : source === 'agy' ? 'antigravity' : source
   if (harness !== 'claude' && harness !== 'codex' && harness !== 'antigravity') throw new Error('Unknown task harness.')
   if (!IDENT.test(model)) throw new Error('Invalid task model.')

@@ -81,6 +81,9 @@ Deno.test('evaluations need consent and corrections count once in the routing pr
   const mine = (await call(a, 'GET', '/export')).body
   assertEquals(Object.keys(mine).sort(), ['consents', 'evaluations', 'memories'])
   assert(!JSON.stringify(mine).includes('user_id'))
+  assertEquals((await call(a, 'GET', '/export?page=1')).body, mine)
+  assertEquals((await call(a, 'GET', '/export?page=2')).body, { consents: [], memories: [], evaluations: [] })
+  assertEquals((await call(a, 'GET', '/export?page=0')).status, 400)
   const { evaluations } = mine
   assertEquals(evaluations.length, 2)
   assertEquals({ ...evaluations[1], occurred_at: new Date(evaluations[1].occurred_at).toISOString() }, { ...recent, failure: null })

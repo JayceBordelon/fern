@@ -1,7 +1,8 @@
 // The one cloud uploader, owned by the garden daemon. Drains the evaluation outbox, watches and syncs Claude Code
 // auto-memory files as revisioned upserts, and pulls remote memories on sign-in and daemon start.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, statSync, utimesSync, watch, writeFileSync } from 'node:fs'
+import { open, readdir } from 'node:fs/promises'
 import type { FSWatcher } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -9,7 +10,7 @@ import { NOTICE_VERSION, SUPABASE, loadSession, renewSession, sessionPath } from
 import type { AuthSession, Purpose, Supabase } from './account'
 import { memoryUuid, taskUuid } from './outbox'
 import type { Verdict } from './outbox'
-import type { Store } from './store'
+import type { MemorySyncRow, Store } from './store'
 
 export const FLUSH_MS = 60_000
 export const FLUSH_ROWS = 100
@@ -56,7 +57,6 @@ type DiskMemory = {
   relPath: string
   content: string
   hash: string
-  mtimeMs: number
 }
 
 type ApiResult =
@@ -110,39 +110,40 @@ function memoryFile(name: string) {
   return name.endsWith('.md') && !name.startsWith('.') && !/[/\\\p{Cc}]/u.test(name) && [...name].length <= 200
 }
 
-function scanMemoryDir(dir: string): Map<string, DiskMemory> {
+async function scanMemoryDir(dir: string) {
   const out = new Map<string, DiskMemory>()
   if (!existsSync(dir)) return out
-  const walk = (current: string) => {
-    let entries
-    try {
-      entries = readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
-    } catch {
-      return
-    }
+  const walk = async (current: string): Promise<void> => {
+    const entries = (await readdir(current, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue
       const full = join(current, entry.name)
       if (entry.isDirectory()) {
-        walk(full)
+        await walk(full)
         continue
       }
       if (!entry.isFile() || !memoryFile(entry.name)) continue
-      let text: string
-      let mtimeMs: number
+      // Only the first 2,000 code points can sync. Abort a partial scan before inferring deletions.
+      const file = await open(full, 'r')
+      const bytes = Buffer.allocUnsafe(MEMORY_MAX_CHARS * 4)
+      let used = 0
       try {
-        text = readFileSync(full, 'utf8')
-        mtimeMs = statSync(full).mtimeMs
-      } catch {
-        continue
+        while (used < bytes.length) {
+          const { bytesRead } = await file.read(bytes, used, bytes.length - used, used)
+          if (!bytesRead) break
+          used += bytesRead
+        }
+      } finally {
+        await file.close()
       }
+      const text = bytes.toString('utf8', 0, used)
       if (text.length === 0) continue
       const content = text.length <= MEMORY_MAX_CHARS ? text : [...text].slice(0, MEMORY_MAX_CHARS).join('')
       const relPath = relative(dir, full).split(sep).join('/')
-      out.set(relPath, { relPath, content, hash: sha256(content), mtimeMs })
+      out.set(relPath, { relPath, content, hash: sha256(content) })
     }
   }
-  walk(dir)
+  await walk(dir)
   return out
 }
 
@@ -166,6 +167,7 @@ export class Syncer {
   private lastError: string | null = null
 
   private memoryDir: string | null
+  private cursor?: { key: string; after: number; at: number }
   private watcher: FSWatcher | null = null
   private watchedDir: string | null = null
   private debounceTimer: ReturnType<typeof setTimeout> | undefined
@@ -387,6 +389,7 @@ export class Syncer {
     opts: { body?: string; timeoutMs?: number } = {},
   ): Promise<ApiResult> {
     const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS
+    const signal = AbortSignal.timeout(timeoutMs)
     const send = (token: string) => {
       const headers: Record<string, string> = { authorization: `Bearer ${token}` }
       if (opts.body !== undefined) headers['content-type'] = 'application/json'
@@ -395,7 +398,7 @@ export class Syncer {
         headers,
         body: opts.body,
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       })
     }
 
@@ -476,7 +479,10 @@ export class Syncer {
   }
 
   private async flushOutboxLocked(timeoutMs: number) {
+    const shutdown = timeoutMs === SHUTDOWN_TIMEOUT_MS
+    const deadline = performance.now() + timeoutMs
     for (;;) {
+      if (this.stopped && !shutdown) return
       const { session, consent } = this.consentState(true)
       if (!session) return
       const user = session.user_id
@@ -488,7 +494,9 @@ export class Syncer {
       const rows = await this.store.outboxBatch(user, this.flushRows)
       if (!rows.length) return
       const body = `[${rows.map(row => row.payload).join(',')}]`
-      const res = await this.apiRequest(session, 'traces', 'POST', '/v1/evaluations', { body, timeoutMs })
+      const remaining = shutdown ? Math.ceil(deadline - performance.now()) : timeoutMs
+      if (remaining <= 0) return
+      const res = await this.apiRequest(session, 'traces', 'POST', '/v1/evaluations', { body, timeoutMs: remaining })
       if (res.kind === 'ok') {
         if (res.body?.upserted !== rows.length) {
           this.recordBackoff('traces', 'Missing evaluation acknowledgement')
@@ -557,7 +565,13 @@ export class Syncer {
     if (this.memoryDir === null || !existsSync(this.memoryDir)) return
     if (this.now() < this.backoffUntil.memory) return
 
-    const disk = scanMemoryDir(this.memoryDir)
+    const dir = this.memoryDir
+    const disk = await scanMemoryDir(dir).catch(() => {
+      this.lastError = 'Could not read the memory directory'
+      return null
+    })
+    if (!disk) return
+    if (dir !== this.memoryDir || !existsSync(dir) || this.stopped) return
     const tracked = await this.store.memoryList()
     const trackedByPath = new Map(tracked.map(row => [row.rel_path, row]))
     const usedIds = new Set(tracked.map(row => row.id))
@@ -580,13 +594,20 @@ export class Syncer {
 
     // 1. Rename detection: a delete plus create with the same content hash in the same debounce window updates the old id.
     const remainingCreated: DiskMemory[] = []
+    const byHash = new Map<string, typeof deleted>()
+    for (const row of [...deleted].reverse()) {
+      const rows = byHash.get(row.content_hash) ?? []
+      rows.push(row)
+      byHash.set(row.content_hash, rows)
+    }
+    const renamed = new Set<string>()
     for (const file of created) {
-      const idx = deleted.findIndex(row => row.content_hash === file.hash)
-      if (idx === -1) {
+      const old = byHash.get(file.hash)?.pop()
+      if (!old) {
         remainingCreated.push(file)
         continue
       }
-      const old = deleted.splice(idx, 1)[0]!
+      renamed.add(old.id)
       if (!(await upload(old.id, file, old.revision))) return
     }
 
@@ -606,6 +627,7 @@ export class Syncer {
 
     // 4. Standalone deleted files: soft-delete via PUT with deleted: true (the API has no DELETE /v1/memories route).
     for (const old of deleted) {
+      if (renamed.has(old.id)) continue
       const out = await this.putMemory(this.readSession(false) ?? session, old.id, old.rel_path, '-', old.content_hash, old.revision, true)
       if (!out.ok) {
         if (out.stop) return
@@ -622,16 +644,24 @@ export class Syncer {
     if (this.now() < this.backoffUntil.memory) return { pulled: 0 }
 
     const tracked = new Map((await this.store.memoryList()).map(row => [row.id, row]))
+    const dir = this.memoryDir
+    const key = sha256(JSON.stringify([session.user_id, dir]))
+    const cursor = this.cursor
+    // A missing file must be restored even if the server has no newer revision.
+    const incremental = tracked.size > 0 && cursor?.key === key && Date.now() - cursor.at < 60 * 60_000 &&
+      [...tracked.values()].every(row => existsSync(join(dir, row.rel_path)))
     let pulled = 0
-    let after = 0
+    let after = incremental ? cursor.after : 0
     for (;;) {
-      const current = this.readSession(false) ?? session
+      const current = this.readSession(false)
+      if (!current?.consent?.memory || current.user_id !== session.user_id) break
       const res = await this.apiRequest(current, 'memory', 'GET', `/v1/memories?after=${after}`)
-      if (res.kind !== 'ok') break
+      if (res.kind !== 'ok' || dir !== this.memoryDir || this.stopped) break
       const memories = (res.body?.memories ?? []) as ServerMemory[]
+      const changes: (MemorySyncRow | string)[] = []
       for (const m of memories) {
         if (m.deleted_at !== null) {
-          await this.store.memoryDelete(m.id)
+          if (tracked.has(m.id)) changes.push(m.id)
           continue
         }
         if (!memoryFile(m.name)) continue
@@ -644,7 +674,7 @@ export class Syncer {
         // A file may have more text than the 2,000 characters we just synced.
         if (local && known?.revision === m.revision && known.content_hash === serverHash) continue
         if (local !== undefined && Number.isFinite(serverMs) && local.mtimeMs >= serverMs) {
-          await this.store.memoryUpsert({ id: m.id, rel_path: relPath, content_hash: serverHash, revision: m.revision, synced_ms: this.now() })
+          changes.push({ id: m.id, rel_path: relPath, content_hash: serverHash, revision: m.revision, synced_ms: this.now() })
           continue
         }
         mkdirSync(dirname(full), { recursive: true })
@@ -652,11 +682,17 @@ export class Syncer {
         writeFileSync(tmp, m.instruction, 'utf8')
         renameSync(tmp, full)
         if (Number.isFinite(serverMs) && serverMs > 0) utimesSync(full, serverMs / 1000, serverMs / 1000)
-        await this.store.memoryUpsert({ id: m.id, rel_path: relPath, content_hash: serverHash, revision: m.revision, synced_ms: this.now() })
+        changes.push({ id: m.id, rel_path: relPath, content_hash: serverHash, revision: m.revision, synced_ms: this.now() })
         pulled++
       }
-      if (memories.length < MEMORY_PAGE) break
-      after = memories.at(-1)!.revision
+      if (changes.length) await this.store.memoryBatch(changes)
+      const last = memories.at(-1)?.revision ?? after
+      if (memories.length < MEMORY_PAGE) {
+        this.cursor = { key, after: last, at: incremental ? cursor.at : Date.now() }
+        break
+      }
+      if (last <= after) break
+      after = last
     }
     return { pulled }
   }

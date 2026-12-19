@@ -1,3 +1,4 @@
+import { Lines } from './lines'
 // One process per turn. Follow-ups resume the chosen harness, model and effort.
 // The last reply stays in memory for the driver.
 import { spawn } from 'node:child_process'
@@ -125,10 +126,19 @@ export class Workers {
     if (w?.run === run) w.title = title
   }
 
+  prune(expired: Set<string>) {
+    for (const [id, worker] of this.all) {
+      if (expired.has(worker.run) && worker.status !== 'working' && worker.pid === null) this.all.delete(id)
+    }
+  }
+
   list() {
+    for (const w of this.all.values()) {
+      if (w.status !== 'working' && w.pid !== null && !groupAlive(w.pid)) w.pid = null
+    }
     return [...this.all.values()].map(w => ({
       id: w.id, run: w.run, role: w.role, harness: w.route.harness, model: w.route.model, status: w.status,
-      pid: w.pid !== null && groupAlive(w.pid) ? w.pid : null,
+      pid: w.pid,
     }))
   }
 
@@ -137,7 +147,7 @@ export class Workers {
     if (w.status !== 'working') throw new Error(`${id} is already ${w.status}.`)
     const pid = w.pid
     this.finish(w, 'stopped')
-    if (pid !== null) await killTree(pid)
+    if (pid !== null && await killTree(pid) && w.pid === pid) w.pid = null
   }
 
   async stopAll() {
@@ -158,6 +168,7 @@ export class Workers {
   // Detach the process before reporting. Its last output or exit after a stop belongs to the old turn.
   private finish(w: Worker, status: Finish['status']) {
     w.proc = null
+    if (w.pid !== null && !groupAlive(w.pid)) w.pid = null
     w.status = status
     this.sink.ended(w.run, w.owner, source(w.route.harness), { worker: w.id, status, reply: w.reply, error: w.error })
   }
@@ -210,7 +221,7 @@ export class Workers {
     const readStderr = async () => {
       proc.stderr!.setEncoding('utf8')
       let err = ''
-      for await (const chunk of proc.stderr!) err += chunk
+      for await (const chunk of proc.stderr!) err = (err + chunk).slice(-8192)
       return err
     }
     const closed = new Promise<number | null>(resolve => proc.once('close', code => resolve(code)))
@@ -234,15 +245,12 @@ export class Workers {
 
   private async read(w: Worker, proc: ChildProcess, harness: Route['harness']) {
     proc.stdout!.setEncoding('utf8')
-    let buffered = ''
+    const lines = new Lines()
     for await (const chunk of proc.stdout!) {
       if (w.proc !== proc) return
-      buffered += chunk
-      const lines = buffered.split('\n')
-      buffered = lines.pop() ?? ''
-      for (const line of lines) this.line(w, line, harness)
+      lines.push(chunk, line => this.line(w, line, harness))
     }
-    if (w.proc === proc) this.line(w, buffered, harness)
+    if (w.proc === proc) this.line(w, lines.finish(), harness)
   }
 
   private line(w: Worker, line: string, harness: Route['harness']) {

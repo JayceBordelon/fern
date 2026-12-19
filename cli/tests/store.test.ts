@@ -120,3 +120,31 @@ test('the outbox keeps one verdict per account and task, even when a correction 
     await store.close()
   }
 })
+
+test('a request made at startup reports the database open error', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fern-open-'))
+  const store = new Store(dir)
+  try {
+    await expect(store.runs()).rejects.toThrow(/open database|directory/i)
+  } finally {
+    await store.close().catch(() => {})
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('a paged replay has a fixed boundary and can select a single run', async () => {
+  const store = new Store(':memory:')
+  try {
+    await store.write([run(), run('other'), { agent: agent() }, ...Array.from({ length: 520 }, (_, i) => event(String(i))), event('other', 1, 'other')])
+    const start = await store.replayStart('r')
+    expect(start.runs.map(r => r.run_id)).toEqual(['r'])
+    await store.write([event('live')])
+    const page = await store.replayPage(0, start.last, 'r')
+    expect(page).toHaveLength(512)
+    const rest = await store.replayPage(page.at(-1)!.seq!, start.last, 'r')
+    expect(rest).toHaveLength(8)
+    expect(rest.at(-1)?.dkey).toBe('519')
+  } finally {
+    await store.close()
+  }
+})
