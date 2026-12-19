@@ -131,60 +131,14 @@ function errorShots(): Shot[] {
   ]
 }
 
-export function notFoundShots(): Shot[] {
-  const home = regrounded({ ...GARDEN, fern: { ...GARDEN.fern, bare: true } }, SCENE_SIZE)
-  const shots: Shot[] = []
-  let g: Garden = { ...home, me: { ...home.me, facing: 1, legs: 'stand', arms: 'rest', face: 'open', gx: 1, gy: 1, lean: 0 } }
-  const push = (me: Partial<Garden['me']>, ms = FRAME_MS) => {
-    g = { ...g, me: { ...g.me, ...me } }
-    shots.push({ garden: g, ms })
-  }
-  const walkTo = (targetX: number) => {
-    const dir: 1 | -1 = targetX < g.me.x ? -1 : 1
-    for (let i = 0; g.me.x !== targetX; i++) {
-      const step = Math.min(2, Math.abs(targetX - g.me.x)) * dir
-      push({ x: g.me.x + step, facing: dir, legs: GAIT[i % 4]!, arms: SWING[i % 4]!, lean: i % 2 === 0 ? -1 : 0, face: 'open', gx: 1, gy: 1, tool: undefined, hand: undefined })
-    }
-    push({ legs: 'stand', arms: 'rest', lean: 0, gx: 1, gy: 1 }, 320)
-  }
-
-  // Stand beside the bare mound, glance up where the fern would be, then frown at the empty soil.
-  shots.push({ garden: g, ms: 950 })
-  push({ face: 'blink' }, 160)
-  push({ face: 'open', gx: 1, gy: -1 }, 750)
-  push({ face: 'worried', gx: 1, gy: 1, lean: -1 }, 850)
-  push({ lean: 0 }, 240)
-
-  // Walk to the mound edge and kneel to inspect the empty patch.
-  walkTo(42)
-  push({ legs: 'kneel', arms: 'palm', face: 'worried', gx: 1, gy: 1 }, 900)
-  push({ legs: 'stand', arms: 'rest', face: 'open', gx: 1, gy: 1 }, 260)
-
-  // Cross the bare mound to the far side and look back and around.
-  walkTo(78)
-  push({ facing: -1, face: 'open', gx: 1, gy: 1 }, 650)
-  push({ gx: -1, gy: 0 }, 650)
-  push({ face: 'worried', gx: 0, gy: -1 }, 700)
-  for (let k = 0; k < 4; k++) {
-    push({ face: 'worried', gx: k % 2 === 0 ? -1 : 1, gy: 1, lean: k % 2 === 0 ? -1 : 1 }, 200)
-  }
-  push({ face: 'blink', gx: 1, gy: 1, lean: 0 }, 160)
-  push({ face: 'open', gx: 1, gy: 1 }, 420)
-
-  // Return home to loop smoothly.
-  walkTo(home.me.x)
-  push({ facing: 1, face: 'open', gx: 1, gy: 1, lean: 0 }, 700)
-  return shots
-}
-
-export function packScene(main: Shot[], done?: Shot[], trimTop = 0): SceneData {
+export function packScene(main: Shot[], done?: Shot[]): SceneData {
   const p: string[] = []
   const palMap = new Map<string, number>()
   const r: Run[][] = []
   const rowMap = new Map<string, number>()
   const encode = (shots: Shot[]): Frame[] =>
     shots.map(shot => {
-      const idxs = drawGarden(shot.garden, SCENE_SIZE).slice(trimTop).map(row => {
+      const idxs = drawGarden(shot.garden, SCENE_SIZE).map(row => {
         const runs: Run[] = row.map(([text, tone]) => {
           if (tone === undefined) return [text, -1]
           const name = TONE_NAMES.get(tone)

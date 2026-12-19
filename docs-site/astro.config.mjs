@@ -1,9 +1,9 @@
-import { copyFileSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, readFileSync } from 'node:fs'
 import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
 import { remarkFernDocs } from './src/plugins/remark-fern-docs.mjs'
 
-// Keeps site/fern-mark.svg as the single favicon source and lets site/404.html own every 404 route.
+// Use site/fern-mark.svg for the favicon in both dev and static builds.
 function fernAssets() {
   const source = new URL('../site/fern-mark.svg', import.meta.url)
   return {
@@ -32,7 +32,6 @@ function fernAssets() {
       },
       'astro:build:done'({ dir }) {
         copyFileSync(source, new URL('./fern-mark.svg', dir))
-        rmSync(new URL('./404.html', dir), { force: true })
       },
     },
   }
@@ -49,6 +48,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'fern',
+      disable404Route: true, // Vercel serves site/404.html for the whole domain.
       description: 'A terminal garden for Claude Code, Codex and Antigravity, with automatic worker routing.',
       favicon: '/fern-mark.svg',
       logo: {
