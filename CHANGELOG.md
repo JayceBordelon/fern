@@ -13,7 +13,10 @@ Every release of Fern, newest first. The format follows Keep a Changelog, and ve
 - Async cloud sync from the daemon, with the local log in its own SQLite worker.
 - Per-task routing evaluations and a routing profile, sent only with routing optimization on.
 - One plan quota table across the garden and `fern status`.
-- fern-agent.com, a landing page drawn from the live garden.
+- fern-agent.com, a landing page drawn from the live garden, deployed by Vercel from `site/` on main.
+- Failure traces: a failed verdict keeps a short step trace, and the hosted store reports which model fails at which task across every user who opted in.
+- Claude Code's plan windows reach the garden through the status line Fern sets.
+- A check workflow on every pull request.
 
 ### Changed
 
@@ -24,6 +27,6 @@ Every release of Fern, newest first. The format follows Keep a Changelog, and ve
 ### Removed
 
 - The Claude Code plugin. Every harness gets the garden as the `fern garden` pane, and `fern` passes a Claude Code driver its hooks at launch.
-- With it went the in-chat theme, words and footer, the Claude row in the plan table and worker results that woke a Claude Code driver, which now checks with `worker_status` as Codex does.
-- Cross-user research access to traces.
+- With it went the in-chat theme, words and footer, and worker results that woke a Claude Code driver, which now checks with `worker_status` as Codex does.
+- Raw cross-user access to traces. Analysis goes through anonymous aggregate views.
 - Installing with `bun install -g`.
