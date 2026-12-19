@@ -7,6 +7,8 @@ import { formatStop, runDaemon, stopDaemon } from './daemon'
 import { start } from './launch'
 import type { Session } from './launch'
 import { MILESTONES_TOOL } from './harness'
+import { report } from './draw/plans'
+import type { QuotaWindow } from './draw/types'
 import { GARDEN_URL } from './paths'
 import { pref, status } from './status'
 import { accent, bold, dim } from './style'
@@ -72,6 +74,22 @@ async function hook(p: Parsed) {
   }
 }
 
+// Claude Code's status line: its plan windows go to the garden's quota table, the model name is the line.
+async function statusLine(body: string) {
+  const line = JSON.parse(body) as { model?: { display_name?: string }; rate_limits?: Record<string, { used_percentage?: number; resets_at?: number }> }
+  const windows = { five_hour: '5h', seven_day: 'week' } as const
+  const rows: QuotaWindow[] = Object.entries(windows).flatMap(([kind, window]) => {
+    const limit = line.rate_limits?.[kind]
+    if (typeof limit?.used_percentage !== 'number') return []
+    const resets_at = typeof limit.resets_at === 'number' ? new Date(limit.resets_at * 1000).toISOString() : null
+    return [{ plan: 'Claude', window, used: Math.min(100, Math.round(limit.used_percentage)), resets_at }]
+  })
+  if (rows.length) {
+    await fetch(`${GARDEN_URL}/usage`, { method: 'POST', headers: { 'x-fern-claude': '1' }, body: JSON.stringify(report(rows)), signal: AbortSignal.timeout(2000) }).catch(() => undefined)
+  }
+  console.log(line.model?.display_name ?? '')
+}
+
 // Codex starts MCP servers over stdio: each line in is posted to the garden, each answer written back.
 function mcpShim(p: Parsed) {
   const run = flag(p, 'run')
@@ -110,6 +128,7 @@ async function main() {
     throw new Error('fern: fern daemon [stop]')
   }
   if (command === 'hook') return hook(p)
+  if (command === 'statusline') return statusLine(await Bun.stdin.text())
   if (command === 'mcp') return mcpShim(p)
   throw new Error(`fern: no command ${command}. Run fern help.`)
 }

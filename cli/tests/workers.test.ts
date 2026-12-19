@@ -155,11 +155,6 @@ function scripted() {
   `)
 }
 
-function stream(run: string, agent?: string) {
-  const headers = { 'x-fern-run': run, ...(agent ? { 'x-fern-agent': agent } : {}) }
-  return daemon.http(new Request(GARDEN_URL + '/workers', { headers }))
-}
-
 async function drive(run: string, name: string, args: object, agent?: string) {
   const headers = { 'x-fern-run': run, ...(agent ? { 'x-fern-agent': agent } : {}) }
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
@@ -171,72 +166,54 @@ async function drive(run: string, name: string, args: object, agent?: string) {
 
 const task = { task: 'quick', title: 'Quick check', prompt: 'work' }
 
-async function listen(run: string) {
-  const res = await stream(run)
-  const reader = res.body!.getReader()
-  const read = async () => (await reader.read()).value!.toString()
-  expect(await read()).toBe('\n')
-  return async () => JSON.parse(await read())
+// The driver checks on a worker with worker_status until its turn is over.
+async function settled(run: string, worker: string) {
+  for (;;) {
+    const { status, reply, error } = await drive(run, 'worker_status', { worker })
+    if (status !== 'working') return { worker, status, reply, error }
+    await Bun.sleep(5)
+  }
 }
 
 const ends = async () => (await daemon.store.eventsAfter(0)).filter(e => e.kind === 'agent_end')
 
-test('each finish goes only to its run, including a failure and a second turn', async () => {
+test('each worker answers only its run, including a failure and a second turn', async () => {
   scripted()
-  const a = await listen('a')
-  const b = await listen('b')
-  expect(await (await daemon.http(new Request(GARDEN_URL + '/health'))).json()).toMatchObject({ viewers: 0 })
   const { worker } = await drive('a', 'worker_start', task)
-  expect(await a()).toEqual({ worker, status: 'idle', reply: 'first', error: null })
+  expect(await settled('a', worker)).toEqual({ worker, status: 'idle', reply: 'first', error: null })
   for (const tool of ['worker_status', 'worker_send', 'worker_stop']) {
     await expect(drive('b', tool, { worker, message: 'wrong run' })).rejects.toThrow('in this run')
   }
   const failed = await drive('b', 'worker_start', { ...task, model: 'claude-haiku-5-5' })
-  expect(await b()).toMatchObject({ worker: failed.worker, status: 'failed', error: 'task failed' })
+  expect(await settled('b', failed.worker)).toMatchObject({ status: 'failed', error: 'task failed' })
   await drive('a', 'worker_send', { worker, message: 'again' })
-  expect(await a()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
+  expect(await settled('a', worker)).toEqual({ worker, status: 'idle', reply: 'second', error: null })
   const logged = JSON.stringify([await daemon.store.runs(), await daemon.store.agents(), await daemon.store.eventsAfter(0)])
   expect(logged).not.toContain('"second"')
   expect(logged).not.toContain('task failed')
 })
 
-test('a routed Antigravity worker notifies once per turn, including after worker_send', async () => {
+test('a routed Antigravity worker ends once per turn, including after worker_send', async () => {
   scripted()
-  const next = await listen('a')
   const pick = await drive('a', 'worker_start', { task: 'implement_hard', size: 'large', title: 'Long task', prompt: 'work' })
   expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-neon' })
-  expect(await next()).toEqual({ worker: pick.worker, status: 'idle', reply: 'first', error: null })
+  expect(await settled('a', pick.worker)).toEqual({ worker: pick.worker, status: 'idle', reply: 'first', error: null })
   await drive('a', 'worker_send', { worker: pick.worker, message: 'again' })
-  expect(await next()).toEqual({ worker: pick.worker, status: 'idle', reply: 'second', error: null })
+  expect(await settled('a', pick.worker)).toEqual({ worker: pick.worker, status: 'idle', reply: 'second', error: null })
   expect(await ends()).toHaveLength(2)
 })
 
-test('a stop reports once and the killed process cannot finish a new turn', async () => {
+test('a stopped worker stays stopped and the killed process cannot finish a new turn', async () => {
   scripted()
-  const next = await listen('a')
   const { worker } = await drive('a', 'worker_start', task)
-  expect(await next()).toMatchObject({ worker, status: 'idle' })
+  expect(await settled('a', worker)).toMatchObject({ status: 'idle' })
   await drive('a', 'worker_send', { worker, message: 'wait' })
   await drive('a', 'worker_stop', { worker })
-  expect(await next()).toEqual({ worker, status: 'stopped', reply: null, error: null })
+  expect(await settled('a', worker)).toEqual({ worker, status: 'stopped', reply: null, error: null })
   await expect(drive('a', 'worker_stop', { worker })).rejects.toThrow('already stopped')
   await drive('a', 'worker_send', { worker, message: 'resume' })
-  expect(await next()).toEqual({ worker, status: 'idle', reply: 'second', error: null })
+  expect(await settled('a', worker)).toEqual({ worker, status: 'idle', reply: 'second', error: null })
   expect(await ends()).toHaveLength(3)
-})
-
-test('only one driver can listen, disconnect releases it and nested results stay out', async () => {
-  scripted()
-  expect((await stream('')).status).toBe(400)
-  expect((await stream('a', 'w1')).status).toBe(400)
-  const first = await stream('a')
-  expect((await stream('a')).status).toBe(409)
-  await first.body!.cancel()
-  const next = await listen('a')
-  const child = await drive('a', 'worker_start', task, 'w1')
-  await drive('a', 'worker_stop', { worker: child.worker })
-  const own = await drive('a', 'worker_start', task)
-  expect(await next()).toMatchObject({ worker: own.worker, status: 'idle' })
 })
 
 test('milestones tool updates the worker title in store, status and live viewer stream', async () => {
@@ -244,9 +221,8 @@ test('milestones tool updates the worker title in store, status and live viewer 
   const seen: unknown[] = []
   const stop = daemon.subscribe(msg => seen.push(msg))
   try {
-    const next = await listen('a')
     const { worker } = await drive('a', 'worker_start', { task: 'quick', title: 'Initial task', prompt: 'work' })
-    expect(await next()).toMatchObject({ worker, status: 'idle' })
+    expect(await settled('a', worker)).toMatchObject({ status: 'idle' })
     const res = await daemon.http(new Request(GARDEN_URL + '/mcp', {
       method: 'POST',
       headers: { 'x-fern-run': 'a', 'x-fern-agent': worker },

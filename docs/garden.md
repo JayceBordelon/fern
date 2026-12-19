@@ -91,7 +91,7 @@ The viewer reads `GET /usage` at startup and once a minute. The daemon answers f
 
 The daemon checks logins at startup and every five minutes. The router uses the same windows.
 
-- Claude Code keeps its limits inside its own session, so the garden has no Claude row and the router counts a signed-in Claude account as `quota unknown`.
+- Claude Code reports its 5h and week windows to its status line. A session Fern launches sets that status line to `fern statusline`, which shows the model and posts the windows to the garden. Until a Fern session has drawn its status line, or five minutes after the last report, there is no Claude row and the router counts a signed-in Claude account as `quota unknown`.
 - ChatGPT usage comes from one Codex app server. Fern reads a snapshot at each login check and merges updates by window duration. Some plans report only a weekly limit.
 - Antigravity reports the fraction left through `agy usage --json`. Fern converts it to percent used and keeps Gemini (`Antigravity`) separate from hosted Claude and GPT models (`Antigravity Claude/GPT`, shortened to `AG 3p`).
 

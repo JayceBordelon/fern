@@ -31,7 +31,7 @@ const TOOLS = [
   },
   {
     name: 'worker_start',
-    description: 'Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. The interactive Claude Code driver with the Fern mod gets the result automatically. Set full_access only when the user asked for it for this task.',
+    description: 'Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. Check on it with worker_status. Set full_access only when the user asked for it for this task.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -48,7 +48,7 @@ const TOOLS = [
     },
   },
   { name: 'worker_status', description: 'A worker\'s status (working, idle, failed or stopped), its last reply once idle, and its error once failed.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
-  { name: 'worker_send', description: 'Send an idle worker a follow-up message in the same session. The Fern mod reports each new result automatically.', inputSchema: { type: 'object', properties: { worker: { type: 'string' }, message: { type: 'string' } }, required: ['worker', 'message'] } },
+  { name: 'worker_send', description: 'Send an idle worker a follow-up message in the same session. Check on it with worker_status.', inputSchema: { type: 'object', properties: { worker: { type: 'string' }, message: { type: 'string' } }, required: ['worker', 'message'] } },
   { name: 'worker_stop', description: 'Stop a working worker.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
 ]
 

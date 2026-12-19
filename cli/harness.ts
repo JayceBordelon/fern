@@ -57,11 +57,13 @@ export function claudeMcp(run: string, agent?: string) {
 }
 
 // Claude Code hooks for a driver, through `fern hook`: subagents starting and stopping, their titles, the session
-// for memory, and a subagent's own id on its milestones.
+// for memory, and a subagent's own id on its milestones. The status line reports Claude's plan windows to the garden.
 export function claudeSettings(run: string) {
   const [command, ...args] = self()
   const hooks = [{ type: 'command', command, args: [...args, 'hook', '--run', run], timeout: 2 }]
+  const quote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
   return JSON.stringify({
+    statusLine: { type: 'command', command: [...self(), 'statusline'].map(quote).join(' ') },
     hooks: {
       SessionStart: [{ hooks }],
       PreToolUse: [{ matcher: `Agent|Task|${MILESTONES_TOOL}`, hooks }],

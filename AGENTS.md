@@ -7,7 +7,7 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
 ## Where things live
 
 - `cli/`: the `fern` command (`cli/fern.ts`) and the garden daemon. `cli/draw` is the drawing core, `cli/tests` holds the tests (`bun test cli`, 18 files, about 180 tests) and `cli/models.json` the router's catalog.
-- `scripts/`: `setup` and `check` for contributors and CI, `release.ts` for the release tarballs. `site/` is fern-agent.com: Vercel serves it as committed from main, so rerun `bun site/build.ts` after changing it or `cli/pages.ts` (`./scripts/check` fails on a stale page). `site/install` is the install script served at /install. `packaging/homebrew/` holds the formula template and its renderer.
+- `scripts/`: `setup` and `check` for contributors and CI, `release.ts` for the release tarballs. `site/` is fern-agent.com: Vercel serves it as committed from main, and `./scripts/check` rebuilds the page and fails until the rebuilt `site/index.html` is committed. `site/install` is the install script served at /install. `packaging/homebrew/` holds the formula template and its renderer.
 - `server/`: the Supabase project (`supabase/migrations`, `supabase/functions/api`, `supabase/tests` for pgTAP, `supabase/functions/tests` for the API).
 - `docs/`: user docs. `DESIGN.md`: the look. `assets/`: README art and its build scripts.
 - `package.json` is the one place the version lives (`cli/tests/repo.test.ts` checks). `fern --version`, `fern --help`, the daemon's `/health`, the release tag and the Homebrew formula all read it.
@@ -51,7 +51,7 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
 - Codex workers run with `-s workspace-write`. A git worktree keeps its git dir under the main checkout's `.git/worktrees`, outside that sandbox, so a Codex worker cannot commit there. Have it leave the changes in the tree and commit from the driver, and use `full_access` only when the user asked for it.
 - `cli/workers.ts` passes effort explicitly and resumes the chosen session on follow-ups. Antigravity uses `agy --output-format stream-json` and `--conversation`. The worker tests use fixture executables.
 - Plan usage in the garden and `fern status`, checked on claude 2.1.352, codex 0.178.0 and agy 1.6.0:
-  - Claude Code keeps its `rateLimits` inside its own session, so there is no Claude row and the router counts Claude as quota unknown.
+  - Claude Code's windows arrive through the status line Fern sets (`fern statusline` posts `rate_limits` to `POST /usage` with `x-fern-claude: 1`). Without a report in five minutes there is no Claude row and the router counts Claude as quota unknown.
   - The daemon (`cli/usage.ts`) checks Codex and Antigravity logins at startup and every five minutes. Use only the exit codes. Status output can name the account.
   - When `codex login status` exits 0, the daemon keeps one `codex app-server` open over stdio. It reads `account/rateLimits/read` after initialization and on each login check, since other sessions run their own turns. Merge sparse `account/rateLimits/updated` windows by `windowDurationMins` (300 and 10080).
   - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry an `id` (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) and `remaining_fraction`, the share left. Routing and the plan table keep `gemini` and `3p` separate.

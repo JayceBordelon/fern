@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
-import pkg from '../fern/.claude-plugin/plugin.json'
+import pkg from '../package.json'
 import { renewSession } from './account'
 import { Callbacks } from './callback'
 import { self, which } from './harness'
@@ -156,7 +156,6 @@ export class Daemon {
   readonly callbacks = new Callbacks()
   private listeners = new Set<Listener>()
   private viewers = new Map<ReadableStreamDefaultController<string>, boolean>()
-  private drivers = new Map<string, ReadableStreamDefaultController<string>>()
   private milestones = new Map<string, Milestone>()
   private pending = new Set<Promise<void>>()
   private servers: Array<ReturnType<typeof Bun.serve>> = []
@@ -180,15 +179,8 @@ export class Daemon {
     this.workers = new Workers({
       started: (agent, harness) => this.take(this.ingest.workerStart(agent, harness, Date.now())),
       session: (run, agent, native) => this.ingest.workerSession(run, agent, native),
-      ended: (run, owner, harness, result) => {
-        void this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now()))
-          .then(() => {
-            // A nested worker belongs to the worker that launched it, never to the driver.
-            if (owner === null) {
-              try { this.drivers.get(run)?.enqueue(`${JSON.stringify(result)}\n`) } catch {}
-            }
-          })
-          .catch(() => {})
+      ended: (run, _owner, harness, result) => {
+        void this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now())).catch(() => {})
       },
     }, usage)
   }
@@ -250,11 +242,8 @@ export class Daemon {
       run: r.run_id,
       harness: r.harness,
       model: r.model,
-      status: this.drivers.has(r.run_id) || working.has(r.run_id) || r.last_ms >= cutoff ? 'active' : 'idle',
+      status: working.has(r.run_id) || r.last_ms >= cutoff ? 'active' : 'idle',
     }))
-    for (const run of this.drivers.keys()) {
-      if (!runs.some(r => r.run === run)) runs.push({ run, harness: 'claude-code', model: null, status: 'active' })
-    }
     return { runs, workers }
   }
 
@@ -283,8 +272,6 @@ export class Daemon {
     for (const viewer of this.viewers.keys()) { try { viewer.close() } catch {} }
     this.viewers.clear()
     this.listeners.clear()
-    for (const driver of this.drivers.values()) { try { driver.close() } catch {} }
-    this.drivers.clear()
     await Promise.race([Promise.all(this.servers.map(server => server.stop())), Bun.sleep(200)])
     for (const server of this.servers) server.stop(true)
     await this.store.close()
@@ -330,11 +317,6 @@ export class Daemon {
       return Response.json({})
     }
     if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0), url.searchParams.has('usage'))
-    if (url.pathname === '/workers' && req.method === 'GET') {
-      if (!run || req.headers.has('x-fern-agent')) return new Response('a driver run is required', { status: 400 })
-      if (this.drivers.has(run)) return new Response('this run already has a listener', { status: 409 })
-      return this.results(run)
-    }
     if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
       const ok = this.usage.noteClaude(await req.json().catch(() => null))
@@ -363,20 +345,6 @@ export class Daemon {
       return new Response(null, { status: 204 })
     }
     return new Response('not found', { status: 404 })
-  }
-
-  // Live only. Replies never enter the log, exports or the viewer stream.
-  private results(run: string) {
-    const body = new ReadableStream<string>({
-      start: controller => {
-        this.drivers.set(run, controller)
-        controller.enqueue('\n')
-      },
-      cancel: () => {
-        this.drivers.delete(run)
-      },
-    })
-    return new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } })
   }
 
   // Newline-delimited messages: what the log holds after `after`, then each new one as it comes.
