@@ -101,6 +101,7 @@ test('formatPref and formatStatus render aligned views including version mismatc
   expect(prefText).toContain('gardener@example.com')
   expect(prefText).toContain('✓ Personalization on   ○ Routing optimization off')
 
+  const now = 1_800_000_000_000
   const statusText = formatStatus({
     version: '1.3.0',
     session,
@@ -111,18 +112,31 @@ test('formatPref and formatStatus render aligned views including version mismatc
       workers: [{ id: 'w1', run: 'r1', role: 'reviewer', harness: 'codex', model: 'gpt-6.3-astra', status: 'working', pid: 99 }],
     },
     usage: { claude: [{ label: '5h', percent: 12 }], codex: [{ label: 'wk', percent: 94 }] },
+    sync: {
+      consent: { memory: true, traces: false },
+      blocked: { memory: false, traces: false },
+      last_upload_ms: now - 120_000,
+      waiting: 3,
+      db_bytes: 51_200,
+      last_error: 'rate limited (429), retry after 5s',
+    },
     harnesses: [
       { name: 'claude', state: { who: 'gardener@example.com', plan: 'Max 20x' } },
       { name: 'codex', state: 'out' },
       { name: 'agy', state: 'missing' },
     ],
-  })
+  }, now)
   expect(statusText).toContain('! running  v1.2.0 (CLI is v1.3.0)  run fern stop')
   expect(statusText).toContain('viewers  2')
   expect(statusText).toContain('r1  claude-code · Opus 5.5  active')
   expect(statusText).toContain('w1  codex · Astra 6.3  working')
   expect(statusText).toContain('claude  5h 12%')
   expect(statusText).toContain('codex   wk 94%')
+  expect(statusText).toContain('Sync')
+  expect(statusText).toContain('uploaded 2m ago')
+  expect(statusText).toContain('waiting  3')
+  expect(statusText).toContain('local db 50.0 KB')
+  expect(statusText).toContain('error    rate limited (429), retry after 5s')
   expect(statusText).toContain('✓ claude  gardener@example.com · Max 20x')
   expect(statusText).toContain('! codex   not signed in')
 

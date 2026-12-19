@@ -51,7 +51,7 @@ const TOOLS = [
   { name: 'worker_stop', description: 'Stop a working worker.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
 ]
 
-export type Milestones = (run: string, agent: string, done: number, total: number, label: string, title?: string) => void
+export type Milestones = (run: string, agent: string, done: number, total: number, label: string, title?: string) => void | Promise<void>
 
 type Rpc = { jsonrpc: '2.0'; id?: string | number; method: string; params?: { name?: string; arguments?: Record<string, unknown>; protocolVersion?: string } }
 
@@ -67,7 +67,7 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
     const total = Number(args.total)
     if (!Number.isInteger(done) || !Number.isInteger(total) || total < 1 || done < 0 || done > total) throw new Error('done and total must be whole numbers with 0 <= done <= total and total >= 1.')
     const title = cleanTitle(args.title)
-    milestones(run, who, done, total, String(args.label ?? ''), title ?? undefined)
+    await milestones(run, who, done, total, String(args.label ?? ''), title ?? undefined)
     return `${who}: ${done}/${total}`
   }
   if (name === 'worker_start') return workers.start(run, args as StartArgs, agent)

@@ -142,6 +142,13 @@ export async function start(opts: StartOpts) {
   const run = newRun()
   const cmd = harnessCommand(pref.harness, run, session, pref.model, opts.args)
   const { viewers } = await ensureDaemon()
+  void fetch(`${GARDEN_URL}/sync/pull`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cwd: process.cwd() }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => {})
   const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
   if (action === 'hint') console.error('Open the garden beside this: fern garden')
   else {
