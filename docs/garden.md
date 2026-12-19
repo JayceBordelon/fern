@@ -61,13 +61,13 @@ The driver hands off work with `worker_start` and checks on it with `worker_stat
 
 ## What each harness sends
 
-| Signal | Claude Code | Codex |
-| --- | --- | --- |
-| Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) |
-| Pruning | `compaction`, and `/clear` through Fern's `SessionStart` hook | none sent, so a fill drop over 40% counts as one |
-| Subagents | Fern's `PreToolUse` (`Agent`/`Task` description), `SubagentStart` and `SubagentStop` hooks | not shown yet |
-| Model and effort | `model`, `effort` | `model`, `reasoning_effort` |
-| Workers | started by the garden itself | started by the garden itself |
+| Signal | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Fill | `api_request` tokens over its `context_window_size` | `sse_event` input tokens over the window in Codex's own model catalog (`codex debug models`) | token counts only, no window size |
+| Pruning | `compaction`, and `/clear` through Fern's `SessionStart` hook | none sent, so a fill drop over 40% counts as one | none sent |
+| Subagents | Fern's `PreToolUse` (`Agent`/`Task` description), `SubagentStart` and `SubagentStop` hooks | not shown yet | not shown yet |
+| Model and effort | `model`, `effort` | `model`, `reasoning_effort` | `gen_ai.response.model`, no effort |
+| Workers | started by the garden itself | started by the garden itself | started by the garden itself |
 
 Claude Code OTLP does not emit a subagent start event or tool descriptions (`OTEL_LOG_TOOL_DETAILS=0`). So `fern` launches a Claude Code driver with hooks in `--settings`, each running the internal `fern hook` command, which posts to the daemon. The `PreToolUse` hook on `Agent` and `Task` reads only `tool_input.description` and `subagent_type` to pair each subagent's task title with `SubagentStart`. When no description is available, the garden falls back to `agent_type`.
 

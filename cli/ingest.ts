@@ -1,6 +1,7 @@
 // Turns OTLP records, Claude Code hook posts and worker news into Fern's messages: runs, agents, events and
 // milestones. Each harness is described by a mapping file in ./mappings, so a new harness is data, not code.
 import { createHash } from 'node:crypto'
+import antigravity from './mappings/antigravity.json'
 import claudeCode from './mappings/claude-code.json'
 import codex from './mappings/codex.json'
 import type { Attrs, Record_, Value } from './otlp'
@@ -26,16 +27,16 @@ export type Mapping = {
   family: Family
   service_prefix: string
   event: string
-  time: string
+  time?: string
   session: string
   agent?: string
   model: string
-  effort: string
+  effort?: string
   prune_on_drop?: boolean
   events: Record<string, Spec>
 }
 
-export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Mapping]
+export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Mapping, antigravity as Mapping]
 export const MAIN = 'main'
 const COMMON_KEYS = ['service.name', 'service.version', 'fern.run', 'error_code']
 const AGENT_TOOLS = new Set(['Agent', 'Task'])
@@ -180,17 +181,22 @@ export class Ingest {
     const session = str(rec.attrs[m.session])
     if (spec === undefined || session === null || !matches(rec.attrs, spec.when)) return out
     const sub = m.agent === undefined ? null : str(rec.attrs[m.agent])
-    const known = this.sessions.get(session)
+    // agy keeps the conversation id across launches. Each launch has its own garden.
+    const launch = str(rec.resource['fern.run'])
+    const owner = this.sessions.get(session)
+    const known = m.harness === 'antigravity' && launch && launch !== owner?.run ? undefined : owner
     if (known === undefined && sub === null && spec.main_when !== undefined && !matches(rec.attrs, spec.main_when)) return out
-    const run_id = known?.run ?? str(rec.resource['fern.run']) ?? session
+    const run_id = known?.run ?? launch ?? session
     const agent_id = sub ?? known?.agent ?? MAIN
     if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
     if (agent_id === MAIN) this.run(out, run_id, m.harness, recv)
     else this.lastMs.set(run_id, recv)
     const model = str(rec.attrs[m.model])
-    const effort = str(rec.attrs[spec.effort ?? m.effort])
+    const effortKey = spec.effort ?? m.effort
+    const effort = effortKey === undefined ? null : str(rec.attrs[effortKey])
     this.agent(out, { run_id, agent_id, parent_id: agent_id === MAIN ? null : MAIN, role: null, title: null, family: m.family, model, effort, access: null, first_ms: recv })
-    const time = Date.parse(String(rec.attrs[m.time] ?? ''))
+    const stamp = m.time === undefined ? null : rec.attrs[m.time] ?? null
+    const time = Date.parse(String(stamp ?? ''))
     const event = blank({
       run_id,
       agent_id,
@@ -199,7 +205,7 @@ export class Ingest {
       kind: spec.kind,
       ts_ms: Number.isNaN(time) ? recv : time,
       recv_ms: recv,
-      dkey: hash([m.harness, session, name, rec.attrs[m.time] ?? null, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]),
+      dkey: hash([m.harness, session, name, stamp, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]),
     })
     const tokens = spec.tokens ?? {}
     event.tok_in = num(rec.attrs[tokens.in ?? ''])
