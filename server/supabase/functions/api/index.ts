@@ -5,9 +5,10 @@ import { pipeline } from '@supabase/middleware'
 import { withSupabase } from '@supabase/server'
 import { withPostgresClient } from '@supabase/server/middleware/postgres'
 import { withPostgresAdminClient } from '@supabase/server/middleware/postgres-admin'
-import { eventDays, HttpError, isUuid, parseAfter, parseBatch, parseConsent, parseMemory } from './validate.ts'
+import { eventDays, HttpError, isUuid, parseAfter, parseBatch, parseConsent, parseDays, parseEvaluations, parseMemory } from './validate.ts'
 
 const MAX_BATCH_BYTES = 4 * 1024 * 1024
+const MAX_EVALUATION_BYTES = 128 * 1024
 const MAX_BODY_BYTES = 16 * 1024
 const MEMORY_PAGE = 500
 
@@ -21,11 +22,10 @@ type Ctx = {
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => Response.json(body, { status, headers })
 
-async function readJson(req: Request, gzip: boolean): Promise<unknown> {
+async function readJson(req: Request, gzip: boolean, limit = gzip ? MAX_BATCH_BYTES : MAX_BODY_BYTES): Promise<unknown> {
   if (req.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') throw new HttpError(415, 'json_required')
   if (gzip !== (req.headers.get('content-encoding') === 'gzip')) throw new HttpError(415, gzip ? 'gzip_required' : 'gzip_not_accepted')
   if (req.body === null) throw new HttpError(400, 'invalid', 'empty body')
-  const limit = gzip ? MAX_BATCH_BYTES : MAX_BODY_BYTES
   const chunks: Uint8Array[] = []
   let size = 0
   try {
@@ -62,6 +62,19 @@ async function postEvents(req: Request, ctx: Ctx) {
   if (days !== null) await ctx.postgresAdmin.query`select fern.ensure_event_partitions(${days[0]}::date, ${days[1]}::date)`
   const [row] = await ctx.postgres.query<{ inserted: unknown }>`select fern.ingest(${batch.batch_id}::uuid, ${JSON.stringify(batch.sessions)}::jsonb, ${JSON.stringify(batch.events)}::jsonb) as inserted`
   return json(200, { inserted: row?.inserted })
+}
+
+async function postEvaluations(req: Request, ctx: Ctx) {
+  const rows = parseEvaluations(await readJson(req, false, MAX_EVALUATION_BYTES))
+  const [row] = await ctx.postgres.query<{ upserted: number }>`select fern.upsert_evaluations(${JSON.stringify(rows)}::jsonb) as upserted`
+  return json(200, { upserted: row?.upserted })
+}
+
+async function getRoutingProfile(url: URL, ctx: Ctx) {
+  const days = parseDays(url.searchParams)
+  const [row] = await ctx.postgres.query<{ profile: unknown }>`
+    select coalesce(jsonb_agg(p), '[]'::jsonb) as profile from fern.routing_profile(${days}) p`
+  return json(200, { profile: row?.profile })
 }
 
 async function getMemories(url: URL, ctx: Ctx) {
@@ -113,6 +126,7 @@ async function exportAll(ctx: Ctx) {
       'consents', (select coalesce(jsonb_agg(to_jsonb(c) - 'user_id' order by c.granted_at), '[]'::jsonb) from fern.consents c),
       'sessions', (select coalesce(jsonb_agg(to_jsonb(s) - 'user_id' order by s.started_at), '[]'::jsonb) from fern.sessions s),
       'events', (select coalesce(jsonb_agg(to_jsonb(e) - 'user_id' order by e.occurred_at, e.seq), '[]'::jsonb) from fern.events e),
+      'evaluations', fern.export_evaluations(),
       'memories', (select coalesce(jsonb_agg(to_jsonb(m) - 'user_id' order by m.revision), '[]'::jsonb) from fern.memories m)
     ) as export`
   return json(200, row?.export)
@@ -131,6 +145,8 @@ function route(req: Request, ctx: Ctx): Promise<Response> {
   const path = url.pathname.replace(/^\/api(?=\/)/, '')
   const at = `${req.method} ${path}`
   if (at === 'POST /v1/events') return postEvents(req, ctx)
+  if (at === 'POST /v1/evaluations') return postEvaluations(req, ctx)
+  if (at === 'GET /v1/routing-profile') return getRoutingProfile(url, ctx)
   if (at === 'GET /v1/memories') return getMemories(url, ctx)
   if (at === 'GET /v1/export') return exportAll(ctx)
   if (at === 'DELETE /v1/account') return deleteAccount(ctx, user)

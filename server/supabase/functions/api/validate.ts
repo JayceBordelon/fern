@@ -9,12 +9,13 @@ export class HttpError extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const IDENT = /^[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,127}$/
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/
+const TIMESTAMP = /^(?!0000)\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):\d{2}:\d{2}(\.\d{1,6})?(Z|[+-](0\d|1[0-5]):\d{2})$/
 const INT_MAX = 2_147_483_647
 const DAY_MS = 86_400_000
 
 export const MAX_SESSIONS = 500
 export const MAX_EVENTS = 5000
+export const MAX_EVALUATIONS = 100
 export const EVENT_WINDOW_DAYS = 30
 
 type Check = (value: unknown, path: string) => unknown
@@ -42,6 +43,11 @@ const int = (min: number, max = INT_MAX): Check => (v, path) => {
   return v
 }
 
+const cost: Check = (v, path) => {
+  if (typeof v !== 'number' || v < 0 || v >= 1_000_000 || Number(v.toFixed(4)) !== v) throw invalid(path, 'expected 0 to 999999.9999 with at most four decimal places')
+  return v
+}
+
 const oneOf = (...values: string[]): Check => (v, path) => {
   if (typeof v !== 'string' || !values.includes(v)) throw invalid(path, `expected one of ${values.join(', ')}`)
   return v
@@ -54,6 +60,8 @@ const bool: Check = (v, path) => {
 
 const timestamp: Check = (v, path) => {
   if (typeof v !== 'string' || !TIMESTAMP.test(v) || Number.isNaN(Date.parse(v))) throw invalid(path, 'expected an RFC 3339 timestamp')
+  // Date.parse rolls dates like February 30 into the next month.
+  if (new Date(v.slice(0, 10)).getUTCDate() !== Number(v.slice(8, 10))) throw invalid(path, 'invalid calendar date')
   return v
 }
 
@@ -61,7 +69,7 @@ const timestamp: Check = (v, path) => {
 const shape = (fields: Record<string, [Check, boolean]>) => (v: unknown, path: string): Row => {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw invalid(path, 'expected an object')
   const row = v as Row
-  for (const key of Object.keys(row)) if (!(key in fields)) throw invalid(`${path}.${key}`, 'unknown field')
+  for (const key of Object.keys(row)) if (!Object.hasOwn(fields, key)) throw invalid(`${path}.${key}`, 'unknown field')
   const out: Row = {}
   for (const [key, [check, required]] of Object.entries(fields)) {
     const value = row[key]
@@ -125,6 +133,43 @@ export function eventDays(events: Row[]): [string, string] | null {
   if (events.length === 0) return null
   const days = events.map(one => new Date(one.occurred_at as string).toISOString().slice(0, 10)).sort()
   return [days[0]!, days[days.length - 1]!]
+}
+
+const evaluation = shape({
+  id: [uuid, true],
+  session_id: [uuid, false],
+  occurred_at: [timestamp, true],
+  category: [ident, true],
+  subcategory: [ident, false],
+  harness: [oneOf('claude', 'codex', 'antigravity'), true],
+  model: [ident, true],
+  effort: [ident, false],
+  input_tokens: [int(0), false],
+  output_tokens: [int(0), false],
+  cost_usd: [cost, false],
+  verdict: [oneOf('pass', 'fail'), true],
+  failure: [oneOf('wrong_result', 'incomplete', 'broke_something', 'too_slow', 'too_costly', 'other'), false],
+})
+
+export function parseEvaluations(body: unknown): Row[] {
+  const rows = list(evaluation, MAX_EVALUATIONS)(body, 'evaluations')
+  if (rows.length === 0) throw invalid('evaluations', 'expected at least one evaluation')
+  const ids = new Set()
+  rows.forEach((row, i) => {
+    if (ids.has(row.id)) throw invalid(`evaluations[${i}].id`, 'duplicate task id')
+    ids.add(row.id)
+    if (row.verdict === 'fail' && row.failure === null) throw invalid(`evaluations[${i}].failure`, 'required for a failed task')
+    if (row.verdict === 'pass' && row.failure !== null) throw invalid(`evaluations[${i}].failure`, 'only for a failed task')
+  })
+  return rows
+}
+
+export function parseDays(params: URLSearchParams): number {
+  for (const key of params.keys()) if (key !== 'days') throw invalid(key, 'unknown parameter')
+  const days = params.get('days')
+  if (days === null) return 90
+  if (params.size !== 1 || !/^\d+$/.test(days) || Number(days) < 1 || Number(days) > INT_MAX) throw invalid('days', 'expected one positive integer')
+  return Number(days)
 }
 
 export type Memory = Row & { base_revision: number | null; deleted: boolean }
