@@ -2,6 +2,15 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.5.1] - 2026-12-18
+
+### Fixed
+
+- Fern and the live garden replace an older daemon when it reports no live workers. They leave busy daemons and newer versions running.
+- Store requests wait for SQLite to open and report the original startup error if it fails.
+- The installer works when `SHELL` is unset.
+- Releases update the Homebrew tap with its deploy key.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added
