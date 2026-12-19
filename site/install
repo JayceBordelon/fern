@@ -92,7 +92,8 @@ case ":$PATH:" in
   *)
     # shellcheck disable=SC2016
     line='export PATH="$HOME/.local/bin:$PATH"'
-    case "${SHELL##*/}" in
+    shell=${SHELL:-}
+    case "${shell##*/}" in
       fish) add='fish_add_path ~/.local/bin' ;;
       zsh) add="echo '$line' >> ~/.zshrc" ;;
       bash) if [ "$os" = darwin ]; then add="echo '$line' >> ~/.bash_profile"; else add="echo '$line' >> ~/.bashrc"; fi ;;
