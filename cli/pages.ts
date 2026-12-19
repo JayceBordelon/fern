@@ -38,7 +38,7 @@ const HEADERS = {
   'x-content-type-options': 'nosniff',
 } as const
 
-const WORDMARK = `<svg class="mark" viewBox="4 0 208.5 64" role="img" aria-label="fern"><title>fern</title><g><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="${FROND.hex}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="${FROND.hex}"/><circle cx="39.82" cy="27.18" r="4.3" fill="${CROZIER.hex}"/></g><path d="M82 53.5V21.5A10 10 0 0 1 92 11.5H95M74 25.5H90M104 39.5H132A14 14 0 1 0 128.4 48.87M147 53.5V38.5A13 13 0 0 1 160 25.5H162M175 53.5V25.5M175 39.5A14 14 0 0 1 203 39.5V53.5" fill="none" stroke="${FROND.hex}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+export const WORDMARK = `<svg class="mark" viewBox="4 0 208.5 64" role="img" aria-label="fern"><title>fern</title><g><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="${FROND.hex}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="${FROND.hex}"/><circle cx="39.82" cy="27.18" r="4.3" fill="${CROZIER.hex}"/></g><path d="M82 53.5V21.5A10 10 0 0 1 92 11.5H95M74 25.5H90M104 39.5H132A14 14 0 1 0 128.4 48.87M147 53.5V38.5A13 13 0 0 1 160 25.5H162M175 53.5V25.5M175 39.5A14 14 0 0 1 203 39.5V53.5" fill="none" stroke="${FROND.hex}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 
 type Run = [string, number]
 type Frame = [number, number[]]
@@ -46,7 +46,7 @@ type SceneData = { p: string[]; r: Run[][]; m: Frame[]; d?: Frame[] }
 
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 
-const safeJson = (value: unknown) =>
+export const safeJson = (value: unknown) =>
   JSON.stringify(value)
     .replaceAll('<', '\\u003c')
     .replaceAll('>', '\\u003e')
@@ -54,7 +54,7 @@ const safeJson = (value: unknown) =>
     .replaceAll('\u2028', '\\u2028')
     .replaceAll('\u2029', '\\u2029')
 
-function randomSeed() {
+export function randomSeed() {
   return Math.floor(Math.random() * 2 ** 32)
 }
 
@@ -75,7 +75,7 @@ function walkHome(from: Garden, targetX: number): Shot[] {
   return shots
 }
 
-function consentShots(seed: number): Shot[] {
+export function consentShots(seed: number): Shot[] {
   const random = seeded(seed)
   const home = regrounded(GARDEN, SCENE_SIZE)
   const first = LEAD_POOL[Math.floor(random() * LEAD_POOL.length)]!
@@ -131,7 +131,7 @@ function errorShots(): Shot[] {
   ]
 }
 
-function packScene(main: Shot[], done?: Shot[]): SceneData {
+export function packScene(main: Shot[], done?: Shot[]): SceneData {
   const p: string[] = []
   const palMap = new Map<string, number>()
   const r: Run[][] = []
@@ -167,7 +167,7 @@ function packScene(main: Shot[], done?: Shot[]): SceneData {
   return done === undefined ? { p, r, m } : { p, r, m, d: encode(done) }
 }
 
-const CSS = `*,*::before,*::after{box-sizing:border-box}
+export const CSS = `*,*::before,*::after{box-sizing:border-box}
 html{color-scheme:dark;background:${BACKGROUND.hex}}
 body{margin:0;min-height:100svh;background:${BACKGROUND.hex};color:${TEXT.hex};font-family:ui-monospace,'SFMono-Regular',Menlo,Monaco,Consolas,'Liberation Mono',monospace;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;display:flex;align-items:center;justify-content:center;padding:32px 16px 40px}
 .shell{width:100%;max-width:612px;min-width:0;display:flex;flex-direction:column;gap:22px;animation:enter 220ms ease-out both}
@@ -230,7 +230,7 @@ h1{margin:0;font-size:17px;font-weight:600;line-height:1.3;color:${TEXT.hex};let
 @media (prefers-reduced-motion:reduce){.shell{animation:none}.card-title,.switch,.knob,.btn{transition:none}}
 @media (max-width:480px){body{padding:20px 12px 28px;align-items:flex-start}.card{gap:12px}.btn{width:100%}}`
 
-const SCRIPT = `(function(){
+export const SCRIPT = `(function(){
 var data=JSON.parse(document.getElementById('scene').textContent)
 var pal=data.p,rows=data.r,garden=document.getElementById('garden')
 var count=data.m[0][1].length,els=[],prev=[]
