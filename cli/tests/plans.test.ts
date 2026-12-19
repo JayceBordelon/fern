@@ -18,14 +18,26 @@ const rows: QuotaWindow[] = [
 const lines = (data: QuotaWindow[], width: number) => quotaRows({ rows: data }, width, now).map(line => line.map(run => run.text).join(''))
 const table = (width: number) => lines(rows, width)
 
-test('wide: bars, a reset per window, explicit used headers and -- for a missing window', () => {
-  expect(table(62)).toEqual([
-    'Plan' + ' '.repeat(21) + '5h used' + ' '.repeat(14) + 'Week used',
-    'ChatGPT Pro Lite      ' + '   ' + '--'.padEnd(18) + '   ' + '⠶⠒⠒⠒⠒  21% · Thu',
-    'Antigravity Gemini    ' + '   ' + '⠶⠒⠒⠒⠒  23% · 3h35m' + '   ' + '⠶⠖⠒⠒⠒  27% · Tue',
-    'Antigravity Claude/GPT' + '   ' + '⠖⠒⠒⠒⠒   6% · 21m'.padEnd(18) + '   ' + '⠖⠒⠒⠒⠒   3% · Mon',
-  ])
-  expect(table(100)).toEqual(table(62))
+test('one row each for Claude, GPT and AGY, whatever plan tier or pool they report', () => {
+  const data: QuotaWindow[] = [{ plan: 'Claude Max 20x', window: 'week', used: 82, resets_at: after(3 * DAY) }, ...rows]
+  expect(lines(data, 80).map(line => line.split(' ')[0])).toEqual(['Plan', 'Claude', 'GPT', 'AGY'])
+})
+
+test('AGY shows the pool closest to its limit, with that pool\'s reset', () => {
+  const [, , agy] = table(62)
+  expect(agy).toContain('23% · 3h35m')
+  expect(agy).toContain('27% · Tue')
+  expect(agy).not.toContain('6%')
+})
+
+test('wide: bars stretch so the table spans every cell, -- for a missing window', () => {
+  for (const width of [50, 62, 100]) {
+    const [header, gpt, agy] = table(width) as [string, string, string]
+    expect(header.startsWith('Plan   5h used')).toBe(true)
+    expect(gpt.startsWith('GPT    --')).toBe(true)
+    expect(cellsOf(agy)).toBe(width)
+  }
+  expect(table(100)[2]!.match(/[⠶⠖⠒]+/)![0]!.length).toBeGreaterThan(table(62)[2]!.match(/[⠶⠖⠒]+/)![0]!.length)
 })
 
 test('every column starts at the same x on every row', () => {
@@ -73,9 +85,9 @@ test('colors come from the tokens at 59, 60, 75 and 90', () => {
   const data: QuotaWindow[] = [
     { plan: 'Claude', window: '5h', used: 59, resets_at: after(30) },
     { plan: 'Claude', window: 'week', used: 75, resets_at: after(2 * DAY) },
-    { plan: 'ChatGPT', window: '5h', used: 60, resets_at: after(30) },
+    { plan: 'ChatGPT Pro', window: '5h', used: 60, resets_at: after(30) },
   ]
-  const runs = quotaRows({ rows: [...data, { plan: 'ChatGPT', window: 'week', used: 90, resets_at: null }] }, 80, now).flat()
+  const runs = quotaRows({ rows: [...data, { plan: 'ChatGPT Pro', window: 'week', used: 90, resets_at: null }] }, 80, now).flat()
   const tone = (text: string) => runs.find(run => run.text.trim() === text)?.tone
   expect(tone('59%')).toBe(FROND)
   expect(tone('60%')).toBe(SECONDARY)
@@ -84,7 +96,7 @@ test('colors come from the tokens at 59, 60, 75 and 90', () => {
   expect(runs[0]!.tone).toBe(DIM)
   expect(runs[0]!.text).toContain('5h used')
   expect(tone('Claude')).toBe(SECONDARY)
-  expect(tone('ChatGPT')).toBe(SECONDARY)
+  expect(tone('GPT')).toBe(SECONDARY)
   expect(runs.find(run => run.text.startsWith(' · '))?.tone).toBe(DIM)
   expect(runs.find(run => run.text.includes('⠶'))?.tone).toBe(FROND)
   expect(runs.find(run => run.tone === MOSS)).toBeDefined()
@@ -92,45 +104,36 @@ test('colors come from the tokens at 59, 60, 75 and 90', () => {
   expect(missing?.tone).toBe(DIM)
 })
 
-test('medium: smaller bars with resets, then no bars with resets', () => {
-  expect(table(50)).toEqual([
-    'Plan'.padEnd(16) + '  ' + '5h used'.padEnd(16) + '  ' + 'Week used',
-    'ChatGPT Pro Lite' + '  ' + '--'.padEnd(16) + '  ' + '⠖⠒⠒  21% · Thu',
-    'AG Gemini'.padEnd(16) + '  ' + '⠖⠒⠒  23% · 3h35m' + '  ' + '⠶⠒⠒  27% · Tue',
-    'AG Claude/GPT'.padEnd(16) + '  ' + '⠖⠒⠒   6% · 21m'.padEnd(16) + '  ' + '⠖⠒⠒   3% · Mon',
-  ])
+test('medium: no bars, resets kept', () => {
   expect(table(34)).toEqual([
-    'Plan'.padEnd(8) + '  ' + '5h used'.padEnd(12) + '  ' + 'Week used',
-    'ChatGPT '.padEnd(8) + '  ' + '--'.padEnd(12) + '  ' + ' 21% · Thu',
-    'AG Gem'.padEnd(8) + '  ' + ' 23% · 3h35m' + '  ' + ' 27% · Tue',
-    'AG 3p'.padEnd(8) + '  ' + '  6% · 21m'.padEnd(12) + '  ' + '  3% · Mon',
+    'Plan  5h used       Week used',
+    'GPT   --             21% · Thu',
+    'AGY    23% · 3h35m   27% · Tue',
   ])
 })
 
-test('narrow: bare percentages under 5h and Week, short names, no resets', () => {
+test('narrow: bare percentages under 5h and Week, no resets', () => {
   expect(table(24)).toEqual([
-    'Plan            5h  Week',
-    'ChatGPT         --   21%',
-    'AG Gemini      23%   27%',
-    'AG 3p           6%    3%',
+    'Plan    5h  Week',
+    'GPT     --   21%',
+    'AGY    23%   27%',
   ])
 })
 
 test('no row is ever wider than the cells it is given', () => {
   for (let width = 16; width <= 100; width++) {
     const out = table(width)
-    expect(out).toHaveLength(4)
+    expect(out).toHaveLength(3)
     for (const line of out) expect(cellsOf(line)).toBeLessThanOrEqual(width)
     // Every figure stays readable.
-    for (const percent of ['21%', '23%', '27%', '6%', '3%']) expect(out.join('\n')).toContain(percent)
+    for (const percent of ['21%', '23%', '27%']) expect(out.join('\n')).toContain(percent)
   }
   expect(quotaRows({ rows }, 15, now)).toEqual([])
 })
 
-test('legacy Antigravity rows keep a short Gemini name', () => {
-  const data: QuotaWindow[] = [{ plan: 'Antigravity', window: '5h', used: 60, resets_at: after(15) }]
-  expect(lines(data, 24)[1]).toBe('Antigravity   60%    --')
-  expect(lines(data, 16)[1]!.startsWith('Gem')).toBe(true)
+test('a plan from an unknown provider keeps its first word', () => {
+  const data: QuotaWindow[] = [{ plan: 'Mistral Pro', window: '5h', used: 60, resets_at: after(15) }]
+  expect(lines(data, 24)[1]).toBe('Mistral   60%    --')
 })
 
 test('unsupported responses show an update hint, a valid empty report has no rows', () => {
