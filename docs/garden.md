@@ -97,7 +97,7 @@ The daemon checks logins at startup and every five minutes. The router uses the 
 
 - Claude Code reports its 5h and week windows to its status line. A session Fern launches sets that status line to `fern statusline`, which shows the model and posts the windows to the garden. Until a Fern session has drawn its status line, or five minutes after the last report, there is no Claude row and the router counts a signed-in Claude account as `quota unknown`.
 - ChatGPT usage comes from one Codex app server. Fern reads a snapshot at each login check and merges updates by window duration. Some plans report only a weekly limit.
-- Antigravity reports the fraction left through `agy usage --json`. Fern converts it to percent used and keeps Gemini (`Antigravity Gemini`, shortened to `AG Gemini`) separate from hosted Claude and GPT models (`Antigravity Claude/GPT`, shortened to `AG 3p`).
+- Antigravity reports the fraction left through `agy usage --json`. Fern converts it to percent used and keeps Gemini separate from hosted Claude and GPT models for routing. The table shows one `AGY` row with whichever pool is closest to its limit.
 
 Usage failures go to standard error. When Fern starts the daemon in the background it saves standard error in `daemon.log` beside `fern.db`.
 

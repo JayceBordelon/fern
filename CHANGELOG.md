@@ -2,6 +2,12 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.6.2] - 2026-12-19
+
+### Changed
+
+- Show one plan row per provider (`Claude`, `GPT` and `AGY`) in `fern garden` and `fern status`. AGY shows whichever pool is closest to its limit, and the bars stretch to span the pane.
+
 ## [1.6.1] - 2026-12-18
 
 ### Added
