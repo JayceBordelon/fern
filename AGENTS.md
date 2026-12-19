@@ -7,7 +7,7 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
 ## Where things live
 
 - `cli/`: the `fern` command (`cli/fern.ts`) and the garden daemon. `cli/draw` is the drawing core, `cli/tests` holds the tests (`bun test cli`, 18 files, about 180 tests) and `cli/models.json` the router's catalog.
-- `scripts/`: `setup` and `check` for contributors and CI, `release.ts` for the release tarballs. `site/install` is the install script served at fern-agent.com/install. `packaging/homebrew/` holds the formula template and its renderer.
+- `scripts/`: `setup` and `check` for contributors and CI, `release.ts` for the release tarballs. `site/` is fern-agent.com: Vercel serves it as committed from main, so rerun `bun site/build.ts` after changing it or `cli/pages.ts` (`./scripts/check` fails on a stale page). `site/install` is the install script served at /install. `packaging/homebrew/` holds the formula template and its renderer.
 - `server/`: the Supabase project (`supabase/migrations`, `supabase/functions/api`, `supabase/tests` for pgTAP, `supabase/functions/tests` for the API).
 - `docs/`: user docs. `DESIGN.md`: the look. `assets/`: README art and its build scripts.
 - `package.json` is the one place the version lives (`cli/tests/repo.test.ts` checks). `fern --version`, `fern --help`, the daemon's `/health`, the release tag and the Homebrew formula all read it.
