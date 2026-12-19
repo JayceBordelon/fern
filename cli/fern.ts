@@ -23,13 +23,13 @@ const COMMANDS = [
 export function help() {
   const width = Math.max(...COMMANDS.map(([cmd]) => cmd.length))
   const rows = COMMANDS.map(([cmd, desc]) => `  ${bold(cmd.padEnd(width))}   ${desc}`)
-  const flags = dim('  flags: --new, --continue, --resume, --no-garden, -- <harness args>')
+  const flags = dim('  flags: --new, --continue, --resume, --no-garden, --version, -- <harness args>')
   return `${bold(accent('fern'))} ${dim(pkg.version)}\n\n${rows.join('\n')}\n\n${flags}`
 }
 
 type Parsed = { positional: string[]; flags: Record<string, string | true>; rest: string[] }
 
-const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'help'])
+const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'help', 'version'])
 
 export function parse(argv: readonly string[]): Parsed {
   const out: Parsed = { positional: [], flags: {}, rest: [] }
@@ -40,6 +40,7 @@ export function parse(argv: readonly string[]): Parsed {
       break
     }
     if (arg === '-h') out.flags.help = true
+    else if (arg === '-v') out.flags.version = true
     else if (arg.startsWith('--')) {
       const name = arg.slice(2)
       if (BOOLEAN.has(name)) out.flags[name] = true
@@ -87,6 +88,7 @@ async function main() {
   const p = parse(process.argv.slice(2))
   const [command] = p.positional
   if (p.flags.help === true || command === 'help') return console.log(help())
+  if (p.flags.version === true) return console.log(pkg.version)
   if (command === undefined) {
     const session: Session | undefined = p.flags.continue ? 'continue' : p.flags.resume ? 'resume' : p.flags.new ? 'new' : undefined
     return start({ session, noGarden: p.flags['no-garden'] === true, args: p.rest })

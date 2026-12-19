@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const ROOT = join(import.meta.dir, '..', '..')
@@ -12,11 +12,20 @@ test('no home paths, local usernames or personal identifiers anywhere in the rep
   const banned = [/\/Users\/[a-z]/, /\/home\/[a-z]/, /[A-Z]:\\Users\\/, new RegExp(owner.join('').toLowerCase()), new RegExp(['8986', '7744'].join('')), /@users\.noreply/]
   const misses: string[] = []
   for (const file of tracked) {
+    if (!existsSync(join(ROOT, file))) continue // git ls-files includes unstaged deletions.
     const text = readFileSync(join(ROOT, file), 'utf8')
     for (const pattern of banned) if (pattern.test(text)) misses.push(`${file}: ${pattern}`)
     if (file !== 'LICENSE' && text.includes(owner.join(' '))) misses.push(`${file}: the owner's name`)
   }
   expect(misses).toEqual([])
+})
+
+// The plugin manifest is the one place the version lives: fern --version, the release tag and the formula read it.
+test('only the plugin manifest carries a version', () => {
+  const read = (file: string) => JSON.parse(readFileSync(join(ROOT, file), 'utf8')) as { version?: string }
+  expect(read('fern/.claude-plugin/plugin.json').version).toMatch(/^\d+\.\d+\.\d+$/)
+  expect(read('package.json').version).toBeUndefined()
+  expect(read('.claude-plugin/marketplace.json').version).toBeUndefined()
 })
 
 // The drawing core runs outside Claude Code, so none of it may load the engine.

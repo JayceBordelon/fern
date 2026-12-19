@@ -1,0 +1,8 @@
+#!/bin/sh
+# What CI runs before a release: the CLI type-check, then its tests.
+set -eu
+cd "$(dirname "$0")/.."
+bun=.tools/bun/bin/bun
+[ -x "$bun" ] || { echo "check: run ./scripts/setup first." >&2 && exit 1; }
+"$bun" node_modules/typescript/bin/tsc -p cli
+NO_COLOR=1 "$bun" test cli

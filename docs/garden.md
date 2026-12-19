@@ -45,6 +45,12 @@ The driver gives `worker_start` a `task`, a short plain-language `title` (at mos
 
 The lowest estimated cost divided by task fit and the fraction of quota left wins. Exact ties keep catalog order. With no eligible route, or a CLI that cannot launch, `worker_start` returns an error and no worker starts. A turn that fails is reported to the driver like any other finish, without trying another model.
 
+## Task verdicts
+
+With Routing optimization on, the main driver can call `task_verdict` with `category`, `verdict` (`pass` or `fail`) and a `failure` reason for a fail. Give the `worker` ID from `worker_start` to evaluate that worker. Omit it to evaluate the driver's own run. A second verdict for the same task corrects the first. A worker finishing a turn does not by itself submit a verdict.
+
+The driver can call `routing_profile` with an optional positive `days` window (default 90). It returns synced task and pass counts, pass rate, average known cost and last evaluation time by category, harness and model. Workers have neither tool. The router still makes the local decision described above.
+
 ## Worker results
 
 An interactive Claude Code driver launched with `fern` and the Fern mod can hand off work with `worker_start` and go idle. Each time a worker finishes, whichever harness the router chose (Claude Code, Codex or Antigravity), Fern sends its id, status (`idle`, `failed` or `stopped`) and any final reply or error to that driver's conversation. The message wakes an idle driver or joins its running turn after the current tool calls. A follow-up with `worker_send` gets its own notification. No polling script is needed.
@@ -97,7 +103,7 @@ Usage failures go to standard error. When Fern starts the daemon in the backgrou
 
 ## The log
 
-One SQLite file in WAL mode, opened by a dedicated Bun Worker so the daemon's event loop never waits on it. The daemon alone writes and reads it. Viewers read through `GET /stream?after=<seq>`.
+One SQLite file in WAL mode, opened by a dedicated worker thread so the daemon's event loop never waits on it. The daemon alone writes and reads it. Viewers read through `GET /stream?after=<seq>`.
 
 | OS | Path |
 | --- | --- |
@@ -120,7 +126,8 @@ One SQLite file in WAL mode, opened by a dedicated Bun Worker so the daemon's ev
 - Fern's own session sits in `session.json` in the config dir, readable by the user alone. It holds Fern's Supabase tokens and nothing from a harness or Google.
 - Sign-in checks use only `claude auth status --json`, `codex login status` and `agy login --status`. Fern never reads `.credentials.json`, `.claude.json`, Codex's `auth.json`, the Keychain or any token. Note that `claude auth status` itself creates a `.claude.json` in a fresh config dir.
 - Fern never reads a harness's own session logs.
-- The hosted store in `server/` takes traces, task evaluations and memories only from a user signed in with Google who turned that purpose on. A trace is metadata only: ids, harness, role, model, effort, tool names, outcomes, error codes, token counts and durations. An evaluation is a category, harness, model, effort, token counts, cost and a pass or fail verdict. Prompts, responses, file contents, paths, command arguments and secrets have no field to go in. Turning a purpose off stops it at once, and deleting the account removes every row. `fern` records the user's two choices after sign-in, as [Your Fern account](account.md) describes.
+- Raw telemetry, token counts, tool calls and task titles stay local. With Routing optimization on, the daemon uploads a task ID, time, category, harness, model, effort and estimated cost when known, a verdict and a fixed failure reason for failed tasks. The task ID is derived locally from the run and optional worker ID.
+- Personalization separately syncs auto-memory file names and up to 2,000 characters of each file, including any sensitive text in those files. [Your Fern account](account.md) explains both switches, what the server stores and how to turn sync off.
 
 Those native logs are the harnesses' own. To keep less of them:
 

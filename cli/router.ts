@@ -27,6 +27,11 @@ const EFFORT = {
   long_horizon: ['high', 'xhigh', 'max'],
 } as const
 
+export function tokenCost(entry: typeof catalog.routes[number], input: number, output: number) {
+  const price = entry.long && input > entry.long.above ? entry.long : entry.usdPerMillion
+  return (input * price.input + output * price.output) / 1_000_000
+}
+
 export function route(task: Task, size: Size, available: Availability, model?: string): Route {
   if (!TASKS.includes(task)) throw new Error(`Choose a task type from ${TASKS.join(', ')}.`)
   if (!SIZES.includes(size)) throw new Error(`Choose a size from ${SIZES.join(', ')}.`)
@@ -45,8 +50,7 @@ export function route(task: Task, size: Size, available: Availability, model?: s
     if (left <= 0) continue
 
     const effort = LEVELS.findLast(e => OUTPUT[e] <= OUTPUT[target] && entry.efforts.includes(e))!
-    const price = entry.long && input > entry.long.above ? entry.long : entry.usdPerMillion
-    const cost = (input * price.input + OUTPUT[effort] * price.output) / 1_000_000
+    const cost = tokenCost(entry, input, OUTPUT[effort])
     const score = cost / (fit * left)
     if (score >= lowest) continue
     lowest = score

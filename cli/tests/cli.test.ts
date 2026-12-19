@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NOTICE_VERSION, saveSession } from '../account'
 import { savePref } from '../config'
+import pkg from '../../fern/.claude-plugin/plugin.json'
 import { help, parse } from '../fern'
 import { formatPref, formatStatus } from '../status'
 
@@ -43,7 +44,7 @@ test('help shows only the public commands and launch flags, aligned', () => {
   expect(out).toContain('  fern stop     bring everything down')
   expect(out).toContain('  fern login    sign in')
   expect(out).toContain('  fern logout   sign out')
-  expect(out).toContain('flags: --new, --continue, --resume, --no-garden, -- <harness args>')
+  expect(out).toContain('flags: --new, --continue, --resume, --no-garden, --version, -- <harness args>')
   for (const hidden of ['fern garden', 'fern daemon', 'fern workers', 'fern mcp', 'fern start', 'fern roles', 'fern log ']) {
     expect(out).not.toContain(hidden)
   }
@@ -56,6 +57,14 @@ test('parse handles launch flags, -h and pass-through args after --', () => {
     flags: { new: true, 'no-garden': true },
     rest: ['--dangerously-skip-permissions'],
   })
+})
+
+test('--version and -v print only the version', () => {
+  for (const flag of ['--version', '-v']) {
+    const out = run([flag])
+    expect(out.exitCode).toBe(0)
+    expect(out.stdout.toString()).toBe(`${pkg.version}\n`)
+  }
 })
 
 test('removed commands fail and non-TTY launch without a default explains what to do', async () => {

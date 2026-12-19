@@ -47,7 +47,7 @@ printf '%s\\n' '${lines.map(line => JSON.stringify(line)).join('\n')}'
 
 async function call(name: string, args = {}) {
   const msg = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } as const
-  const { result } = await handle(msg, 'r1', null, workers, () => {}, '1') as { result: { isError?: boolean; content: { text: string }[] } }
+  const { result } = await handle(msg, 'r1', null, { workers, syncer: daemon.syncer }, () => {}, '1') as { result: { isError?: boolean; content: { text: string }[] } }
   const text = result.content[0]!.text
   return result.isError ? text : JSON.parse(text)
 }
@@ -63,7 +63,7 @@ const args = () => readFileSync(join(home, 'args'), 'utf8')
 test('worker_start publishes task types and roles_list drops old candidate lists', async () => {
   writeFileSync(join(home, 'roles.json'), JSON.stringify({ roles: [{ name: 'x', purpose: 'p', preamble: 'q', candidates: [] }] }))
   expect(await call('roles_list')).toEqual({ roles: [{ name: 'x', purpose: 'p' }] })
-  const reply = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, null, null, workers, () => {}, '1') as { result: { tools: { name: string; inputSchema: object }[] } }
+  const reply = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, null, null, daemon, () => {}, '1') as { result: { tools: { name: string; inputSchema: object }[] } }
   const tools = reply.result.tools
   expect(tools.map(t => t.name)).toEqual(['milestones', 'roles_list', 'worker_start', 'worker_status', 'worker_send', 'worker_stop'])
   expect(tools.find(t => t.name === 'worker_start')!.inputSchema).toMatchObject({ required: ['task', 'title', 'prompt'], properties: { task: { enum: TASKS }, title: { type: 'string' } } })

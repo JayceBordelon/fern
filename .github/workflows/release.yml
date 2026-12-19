@@ -1,0 +1,100 @@
+# Publishes v<version> from fern/.claude-plugin/plugin.json once that version has no release: the four fern
+# binaries and SHA256SUMS, tagged on the merged commit, with that version's notes from CHANGELOG.md. The install
+# script downloads from the latest release, and the Homebrew tap gets the formula when HOMEBREW_TAP_TOKEN is set.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      new: ${{ steps.version.outputs.new }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Find an unreleased version
+        id: version
+        run: |
+          version=$(jq -r .version fern/.claude-plugin/plugin.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "v$version is already released."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Release notes from CHANGELOG.md
+        if: steps.version.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no section for $VERSION."
+            exit 1
+          fi
+
+      - name: Set up
+        if: steps.version.outputs.new == 'true'
+        run: ./scripts/setup
+
+      - name: Check
+        if: steps.version.outputs.new == 'true'
+        run: ./scripts/check
+
+      - name: Build
+        if: steps.version.outputs.new == 'true'
+        run: .tools/bun/bin/bun scripts/release.ts
+
+      - name: Release
+        if: steps.version.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/*.tar.gz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Fern $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest
+
+  homebrew:
+    needs: release
+    if: needs.release.outputs.new == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - name: Skip without a tap token
+        if: env.TAP_TOKEN == ''
+        run: echo "HOMEBREW_TAP_TOKEN is not set, so the tap keeps its formula."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.TAP_TOKEN != ''
+
+      - name: Push the formula to the tap
+        if: env.TAP_TOKEN != ''
+        run: |
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
+          git clone --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/JayceBordelon/homebrew-fern.git" "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Formula"
+          packaging/homebrew/render "$VERSION" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/tap/Formula/fern.rb"
+          cd "$RUNNER_TEMP/tap"
+          git add Formula/fern.rb
+          git diff --cached --quiet || git -c user.name="fern release" -c user.email="release@fern-agent.com" commit -m "fern $VERSION"
+          git push
