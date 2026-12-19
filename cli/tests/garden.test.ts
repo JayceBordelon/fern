@@ -1,21 +1,10 @@
-import { expect, mock, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
-import type { AgentInfo, On } from 'claude-code'
-import { BEHAVIORS, FRAME_MS, GARDEN, POD_MS, RIPE, SCENE, act, drawGarden, grownTo, sceneSize, seeded, trimmable, withPod } from '../hooks/garden'
-import type { Art, Behavior, Garden, Shot, Size } from '../hooks/garden'
-import { emptyRows, sceneFor } from '../hooks/register'
-import { BUDDY, CREW, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, cellsOf, fit } from '../hooks/tokens'
+import { expect, test } from 'bun:test'
+import { BEHAVIORS, FRAME_MS, GARDEN, POD_MS, RIPE, SCENE, act, drawGarden, sceneSize, seeded, trimmable, withPod } from '../draw/garden'
+import type { Art, Behavior, Garden, Shot, Size } from '../draw/garden'
+import { emptyRows, sceneFor } from '../draw/pane'
+import { BUDDY, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, cellsOf, fit } from '../draw/tokens'
 
-// The test runtime has a console, which the mod's es2023 lib does not declare.
-declare const console: { log: (text: string) => void }
-
-// Set to print a few frames of each behavior while reviewing the look.
-const SHOW = false
-
-const T0 = 1_800_000_000_000
 const SECOND = 1000
-const MINUTE = 60 * SECOND
-const PANE_ID = 'agents-pane'
 // Pane bodies the scene is drawn for: a typical docked pane, a tall one, a wide one, and down to the smallest.
 const SIZES: Size[] = [
   { cells: 50, rows: 34 },
@@ -27,8 +16,6 @@ const SIZES: Size[] = [
 ]
 // The only tokens the garden draws in.
 const PALETTE = new Set([FROND, SPROUT, MOSS, CROZIER, SECONDARY, DIM])
-
-type $ = Engine
 
 // An afternoon in the garden: `count` behaviors in a row, each frame in order.
 function afternoon(size: Size, seed: number, count: number) {
@@ -49,10 +36,6 @@ function text(art: Art) {
 
 function during(shots: readonly Shot[], name: Behavior) {
   return shots.filter(one => one.garden.last === name)
-}
-
-function show(title: string, art: Art) {
-  if (SHOW) console.log(`\n${title}\n${text(art).join('\n')}`)
 }
 
 const isBraille = (char: string) => (char.codePointAt(0) ?? 0) >= 0x2800 && (char.codePointAt(0) ?? 0) <= 0x28ff
@@ -127,7 +110,6 @@ test('trimming: it walks over with the shears, snips twice, and the cut frond tu
   // It lands and lies a while, then is gone, and the frond stays cut until a drink grows it back.
   expect(fall.some(one => one.ms >= 2 * SECOND)).toBe(true)
   expect(fall.at(-1)?.garden.fern.cut.length).toBeGreaterThan(0)
-  show('trim', drawGarden(fall[2]!.garden, size))
 })
 
 test('watering: the can tips, drops arc down and splash, and the fern answers by regrowing, unrolling, growing a frond or perking up', () => {
@@ -141,7 +123,6 @@ test('watering: the can tips, drops arc down and splash, and the fern answers by
   const after = shots[waters.at(-1)!.i]!.garden.fern
   const answered = after.cut.length < before.cut.length || after.fiddle !== before.fiddle || after.grown > before.grown || waters.some(({ one }) => one.garden.fern.perk > 0)
   expect(answered).toBe(true)
-  show('water', drawGarden(pours[2]!.one.garden, size))
 })
 
 test('unrolling: it reaches the young fiddlehead and rolls its curl open a notch over several frames, as the tip gardener does', () => {
@@ -170,7 +151,6 @@ test('napping, misting, patting, rain, a firefly and a falling leaf each have th
   const fly = during(shots, 'firefly')
   expect(fly.some(one => one.garden.flies.some(f => f.glow === 2) && one.garden.me.face === 'happy')).toBe(true)
   expect(during(shots, 'leaf').some(one => one.garden.leaf !== undefined)).toBe(true)
-  show('nap', drawGarden(nap.find(one => one.garden.zz !== undefined)!.garden, SIZES[0]!))
 })
 
 test('making tea: it carries the pot over, kneels, sets it down, steam curls up, sets a cup beside it and pours, leaving the cup full', () => {
@@ -194,12 +174,11 @@ test('making tea: it carries the pot over, kneels, sets it down, steam curls up,
     expect(lowest).toBeLessThan(mine[cup]!.garden.cup!.y)
     expect(mine.some(one => one.garden.cup?.isFull === true && one.garden.steam.length > 0)).toBe(true)
     // The set stays on the ground for later, the cup full, and it stands up with empty hands.
-    expect(garden.pot).toEqual(mine[down]!.garden.pot)
+    expect(garden.pot).toEqual(mine[down]!.garden.pot!)
     expect(garden.cup?.isFull).toBe(true)
     expect(garden.me.legs).toBe('stand')
     expect(garden.me.tool).toBeUndefined()
     expect(garden.steam).toEqual([])
-    if (size === SIZES[0]) show('tea', drawGarden(pours[3]!.garden, size))
   }
 })
 
@@ -220,9 +199,8 @@ test('sipping: it sits by the full cup, lifts it to its lips with its eyes shut 
     expect(turns).toBeLessThanOrEqual(3)
     // The empty cup goes back where it was, and the pot never moved.
     expect(garden.cup).toEqual({ ...made.cup!, isFull: false })
-    expect(garden.pot).toEqual(made.pot)
+    expect(garden.pot).toEqual(made.pot!)
     expect([garden.me.legs, garden.me.tool, garden.steam.length]).toEqual(['stand', undefined, 0])
-    if (size === SIZES[0]) show('sip', drawGarden(lips[2]!.garden, size))
   }
   // Without a full cup there is nothing to sip, so it is never picked.
   const shots = afternoon(SIZES[0]!, 9, 120)
@@ -260,7 +238,6 @@ test('reading: it sits under the fern, opens a tiny book in its lap, turns pages
     expect(lap.at(-1)!.garden.me.tool).toBe('closed')
     expect(mine.some(one => one.garden.me.gy === -1 && one.garden.me.tool === 'closed')).toBe(true)
     expect([garden.me.legs, garden.me.tool]).toEqual(['stand', undefined])
-    if (size === SIZES[0]) show('read', drawGarden(lap.find(one => one.garden.me.tool === 'page')!.garden, size))
   }
 })
 
@@ -283,7 +260,6 @@ test('sweeping: fallen leaflets are swept along ahead of the broom into a heap, 
     expect(garden.litter).toEqual([])
     expect(garden.pile).toBeDefined()
     expect([garden.me.legs, garden.me.tool]).toEqual(['stand', undefined])
-    if (size === SIZES[0]) show('sweep', drawGarden(strokes[4]!.garden, size))
   }
   const shots = afternoon(SIZES[0]!, 9, 150)
   expect(shots.some((one, i) => i > 0 && shots[i - 1]!.garden.pile !== undefined && one.garden.pile === undefined)).toBe(true)
@@ -303,7 +279,6 @@ test('humming: it sways with its eyes shut and taps a foot while music notes dri
     const tops = notes.map(one => Math.min(...one.garden.notes.map(p => p.y)))
     expect(Math.min(...tops)).toBeLessThan(tops[0]!)
     expect([garden.notes.length, garden.me.lean, garden.me.face]).toEqual([0, 0, 'open'])
-    if (size === SIZES[0]) show('hum', drawGarden(notes[8]!.garden, size))
   }
 })
 
@@ -322,7 +297,6 @@ test('stargazing: under the moon it sits and gazes up, a shooting star streaks b
   // Without a moon it is never picked.
   const moonless = SIZES.find(one => !hasMoon(one))!
   expect(afternoon(moonless, 4, 60).some(one => one.garden.last === 'stargaze')).toBe(false)
-  show('stargaze', drawGarden(streak[2]!.garden, size))
 })
 
 test('the new behaviors draw every frame to the scene exactly, in both gardeners, in the garden\'s tokens only', () => {
@@ -474,8 +448,6 @@ test('the ripe pod wobbles, drops with a squash and a bounce, and cracks open in
     expect(mine.some(one => one.garden.me.arms === 'wave') && mine.some(one => one.garden.me.arms === 'wag')).toBe(true)
     expect([garden.pod, garden.buddy, garden.isBudded, garden.me.legs, garden.me.hop ?? 0]).toEqual([undefined, undefined, true, 'stand', 0])
     if (size === SIZES[0]) {
-      show('pod', drawGarden(mine[fell - 1]!.garden, size))
-      show('fall', drawGarden(mine[fell + 2]!.garden, size))
     }
   }
 })
@@ -504,7 +476,6 @@ test('they hug with a heart rising over them, then the buddy waves bye-bye and w
     for (let i = 1; i < walk.length; i++) expect((walk[i]! - walk[i - 1]!) * way).toBe(1)
     expect(walk.at(-1)! <= -w || walk.at(-1)! >= size.cells * 2).toBe(true)
     expect(bye.filter(one => one.garden.buddy!.legs !== 'stand' && one.garden.me.arms === 'wave').length).toBeGreaterThan(3)
-    if (size === SIZES[0]) show('hug', drawGarden(hug[hug.length - 2]!.garden, size))
   }
 })
 
@@ -539,139 +510,4 @@ test('the buddy is the gardener\'s own sprite, dot for dot, drawn in the buddy t
       expect(changed.every(([was, now]) => was === FROND && now === BUDDY)).toBe(true)
     }
   }
-})
-
-function agent(id: string): AgentInfo {
-  return {
-    id,
-    description: id,
-    label: id,
-    type: 'implementer',
-    status: 'running',
-    kind: 'local_agent',
-    taskStatus: 'running',
-    startTime: T0,
-    cwd: '/',
-    model: 'claude-opus-5-5',
-    tokenCount: 0,
-    tokenSamples: [],
-    hasRow: true,
-  }
-}
-
-function setup(on: On, world: { list: AgentInfo[]; isShown: boolean }, isStill = false) {
-  const clock = mock.clock(on, { now: T0 })
-  const frames: number[] = []
-  on('state.set', (_, e, next) => {
-    if (e.key === 'gardenFrame') frames.push(clock.now())
-    return next(e)
-  })
-  on('env.get', (_, e) => ({ value: e.name === 'COLORTERM' ? 'truecolor' : e.name === 'FERN_REDUCED_MOTION' && isStill ? '1' : undefined }))
-  on('agent.list', () => ({ value: world.list }))
-  on('command.list', () => ({ value: [] }))
-  on('command.register', (_, e) => ({ value: { command: e.name } }))
-  on('tool.register', (_, e) => ({ value: { tool: `mcp__fern__${e.name}` } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('ui.close', () => ({ value: undefined }))
-  on('ui.panes', () => ({ value: [{ id: PANE_ID, title: 'Agents', isShown: world.isShown, isFocused: false, isPlaced: true }] }))
-  on('ui.status', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
-  on('ui.log', () => ({ value: undefined }))
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
-  on('session.cwd', () => ({ value: '/work' }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  // The context window half full or so, so the fern stands tall enough for a pod.
-  on('session.usage', () => ({ value: { startedAt: T0, context: { tokens: 120_000, window: 1_000_000, percent: 12, breakdown: { rawMaxTokens: 200_000 } as never }, rateLimits: [] } }))
-  on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('tool.call', () => ({ result: {} }))
-  return { clock, frames }
-}
-
-const CONTEXT = 60
-const PANE = { plugin: 'fern', surface: 'terminal', component: 'Pane', requestId: PANE_ID, viewport: { columns: 180, rows: 45, isFullscreen: true }, props: { title: 'Agents', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 36 }, view: {} } } as const
-
-function colorsOf(node: unknown): string[] {
-  if (node === null || typeof node !== 'object') return []
-  const el = node as { props?: { color?: unknown }; children?: unknown[] }
-  return [...(typeof el.props?.color === 'string' ? [el.props.color] : []), ...(el.children ?? []).flatMap(colorsOf)]
-}
-
-function flat(node: unknown): string {
-  if (typeof node === 'string') return node
-  if (node === null || typeof node !== 'object') return ''
-  return ((node as { children?: unknown[] }).children ?? []).map(flat).join('')
-}
-
-test('the gardener plays while the pane is shown, at eight frames a second at most, and plays on beside his crew when an agent starts', async ($, on) => {
-  const world = { list: [] as AgentInfo[], isShown: true }
-  const { clock, frames } = setup(on, world)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount(PANE)
-  const first = flat(await ui.drawn())
-  await clock.advance(MINUTE)
-  expect(frames.length).toBeGreaterThan(10)
-  for (let i = 1; i < frames.length; i++) expect((frames[i] ?? 0) - (frames[i - 1] ?? 0)).toBeGreaterThanOrEqual(FRAME_MS)
-  expect(flat(await ui.drawn())).not.toBe(first)
-
-  world.list = [agent('a1')]
-  await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
-  await clock.settle()
-  const drawn = await ui.drawn()
-  expect(flat(drawn)).toContain('a1')
-  expect(colorsOf(drawn)).toContain(CREW[0]?.hex)
-  const count = frames.length
-  await clock.advance(MINUTE)
-  expect(frames.length).toBeGreaterThan(count + 10)
-  for (let i = count + 1; i < frames.length; i++) expect((frames[i] ?? 0) - (frames[i - 1] ?? 0)).toBeGreaterThanOrEqual(FRAME_MS)
-  await ui.unmount()
-})
-
-test('a hidden pane puts the gardener to rest: no frames while nobody can see it', async ($, on) => {
-  const world = { list: [] as AgentInfo[], isShown: false }
-  const { clock, frames } = setup(on, world)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount(PANE)
-  await clock.advance(MINUTE)
-  expect(frames.length).toBe(0)
-  await ui.unmount()
-})
-
-test('under reduced motion the garden holds one still, detailed frame that fills the pane, the gardener alone in it', async ($, on) => {
-  const world = { list: [] as AgentInfo[], isShown: true }
-  const { clock, frames } = setup(on, world, true)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount(PANE)
-  const first = flat(await ui.drawn())
-  await clock.advance(15 * MINUTE)
-  expect(frames.length).toBe(0)
-  expect(flat(await ui.drawn())).toBe(first)
-  expect(colorsOf(await ui.drawn())).not.toContain(BUDDY.hex)
-  const size = sceneFor(PANE.props.bodyColumns, PANE.props.scroll.bodyRows)
-  expect(size).toEqual({ cells: 50, rows: 34 })
-  if (size !== undefined) for (const row of text(drawGarden(grownTo(GARDEN, CONTEXT), size)).slice(0, -1)) expect(first).toContain(row)
-  await ui.unmount()
-})
-
-test('left open for minutes, the pane plays the pod and the orange buddy, and an agent starting mid-visit makes room for its friend and plays on', { timeoutMs: 120_000 }, async ($, on) => {
-  const world = { list: [] as AgentInfo[], isShown: true }
-  const { clock, frames } = setup(on, world)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount(PANE)
-  let seen = false
-  for (let k = 0; k < 40 && !seen; k++) {
-    await clock.advance(30 * SECOND)
-    seen = colorsOf(await ui.drawn()).includes(BUDDY.hex)
-  }
-  expect(seen).toBe(true)
-  world.list = [agent('a1')]
-  await $.turn.start({ text: '', turnId: 't', agentId: 'a1' })
-  await clock.settle()
-  // The scene shrinks to make room for the friend's line: the buddy's visit starts over later, the pod back on its
-  // frond, and the gardener plays on.
-  const drawn = await ui.drawn()
-  expect(colorsOf(drawn)).toContain(CREW[0]?.hex)
-  const count = frames.length
-  await clock.advance(MINUTE)
-  expect(frames.length).toBeGreaterThan(count)
-  await ui.unmount()
 })

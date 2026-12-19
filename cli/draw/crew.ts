@@ -4,11 +4,11 @@
 // clippings when he prunes it. Over the scene each has its track: milestones reached of all (`3/5`), a segment for
 // each, and the milestone it is on. A finished friend stretches and waves, then walks off. A wilted one sits a while
 // and walks off quietly.
-// Everything here follows from the board and the clock alone, with no engine calls and nothing kept between frames,
+// Everything here follows from the board and the clock alone, with nothing kept between frames,
 // so a test can draw any moment of it.
 import { BAR_FULL, BAR_HALF, BAR_TRACK, CREW, DIM, DONE_MARK, EMBER, MOSS, SECONDARY, SEPARATOR, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, WORDS, cellsOf, fit } from './tokens'
 import type { Tone } from './tokens'
-import type { Badge, Card, Plan } from '../types'
+import type { Badge, Card, Plan } from './types'
 import { badgeRuns } from './badge'
 import { SCENE, sceneSize, stationsIn } from './garden'
 import type { Arms, Art, Gardener, Legs, Size, Station } from './garden'
@@ -50,7 +50,7 @@ export const BUILDS: Readonly<Record<Build, { w: number }>> = { mini: { w: 10 },
 
 export type MateState = 'working' | 'waiting' | 'done' | 'failed'
 // A friend as drawn: its color, where its agent stands, its milestones reached of all (none declared is 0 of 0),
-// its task title, the milestone or mood it is on, when its agent started and ended, and when it last reached a
+// its task title, the milestone or word it is on, when its agent started and ended, and when it last reached a
 // milestone.
 export type Mate = { id: string; color: number; state: MateState; reached: number; total: number; title?: string; label: string; model?: string; startTime: number; finishedAt?: number; grewAt?: number; badge?: Badge }
 // The chores a friend does for the big fern, and a friend's pose with the chore it is at and its beat in it.
@@ -87,8 +87,8 @@ export function titleOf(card: Card, plan: Plan | undefined) {
 
 // What a friend is currently on: the next unreached milestone, or its word for how it ended once finished.
 export function labelOf(card: Card, plan: Plan | undefined) {
-  if (card.outcome === 'done') return card.mood ?? WORDS.done
-  if (card.outcome === 'failed') return card.mood ?? WORDS.failed
+  if (card.outcome === 'done') return WORDS.done
+  if (card.outcome === 'failed') return WORDS.failed
   if (plan === undefined) return ''
   return plan.names[plan.reached.indexOf(false)] ?? ''
 }
@@ -152,14 +152,6 @@ export function matesOf(board: readonly Card[], plans: Readonly<Record<string, P
       ...(badge === undefined ? {} : { badge }),
     }
   })
-}
-
-// The first color no live card holds, for a card that starts: kept on the card so a friend never changes color.
-export function freeColor(board: readonly Card[], now: number, cells: number) {
-  const leaves = leavesAt(board, cells)
-  const held = new Set(board.filter(card => card.outcome === 'running' || now < leaves(card)).map(card => card.color))
-  const free = CREW.findIndex((_, k) => !held.has(k))
-  return free === -1 ? undefined : free
 }
 
 // The plan for `colors.length` friends, in start order, in a pane body `cells` by `rows`: as many as fit, up to

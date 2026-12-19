@@ -8,7 +8,7 @@
 A braille gardener tends a fern that grows with your agent's context window. Every worker it sends off brings a little friend in its own color, wearing a badge with its model on it. He prunes when the context is compacted. He does not do taxes.
 
 <p align="center">
-  <img alt="Claude Code with Fern: your message in a moss clearing, tool calls as braille leaves, and the Agents pane where a crew of little gardeners, each with a track over the scene, help the big gardener grow his fern" src="assets/preview.svg" width="100%">
+  <img alt="The fern garden pane: the big gardener tends his fern while a crew of little gardeners, one for each worker in its own color, help him grow it, each with a track over the scene that fills a milestone at a time" src="assets/demo-pane.svg" width="428">
 </p>
 
 ## What it is

@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 // fern: one launch command, a garden for every harness and worker.
 import { createInterface } from 'node:readline'
-import pkg from '../fern/.claude-plugin/plugin.json'
+import pkg from '../package.json'
 import { login, logout } from './account'
 import { formatStop, runDaemon, stopDaemon } from './daemon'
 import { start } from './launch'
 import type { Session } from './launch'
+import { MILESTONES_TOOL } from './harness'
 import { GARDEN_URL } from './paths'
 import { pref, status } from './status'
 import { accent, bold, dim } from './style'
@@ -56,15 +57,19 @@ export function parse(argv: readonly string[]): Parsed {
 
 const flag = (p: Parsed, name: string) => (typeof p.flags[name] === 'string' ? (p.flags[name] as string) : undefined)
 
-// The engine limits HTTP streams to ten minutes. Keep one request open for the life of the mod instead.
-async function workers(p: Parsed) {
+// A Claude Code hook: a subagent's milestones call gets the subagent's own id, every other event goes to the garden.
+async function hook(p: Parsed) {
   const run = flag(p, 'run')
-  if (!run) throw new Error('fern: fern workers --run <run>')
-  const init = { headers: { 'x-fern-run': run }, redirect: 'error', timeout: false } as const
-  const res = await fetch(`${GARDEN_URL}/workers`, init)
-  if (!res.ok) throw new Error(`fern: worker stream failed (${res.status}): ${await res.text()}`)
-  for await (const chunk of res.body!) process.stdout.write(chunk)
-  throw new Error('fern: the garden closed the worker stream.')
+  if (run === undefined) throw new Error('fern: fern hook --run <run>')
+  const body = await Bun.stdin.text()
+  const event = JSON.parse(body) as { tool_name?: unknown; agent_id?: unknown; tool_input?: Record<string, unknown> }
+  if (event.tool_name !== MILESTONES_TOOL) {
+    const res = await fetch(`${GARDEN_URL}/hook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-fern-run': run }, body })
+    if (!res.ok) throw new Error(`fern: the garden refused a hook (${res.status}): ${await res.text()}`)
+  } else if (typeof event.agent_id === 'string' && event.tool_input?.agent === undefined) {
+    const updatedInput = { ...event.tool_input, agent: event.agent_id }
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput } }))
+  }
 }
 
 // Codex starts MCP servers over stdio: each line in is posted to the garden, each answer written back.
@@ -104,7 +109,7 @@ async function main() {
     if (p.positional.length === 2 && p.positional[1] === 'stop') return console.log(formatStop(await stopDaemon()))
     throw new Error('fern: fern daemon [stop]')
   }
-  if (command === 'workers') return workers(p)
+  if (command === 'hook') return hook(p)
   if (command === 'mcp') return mcpShim(p)
   throw new Error(`fern: no command ${command}. Run fern help.`)
 }

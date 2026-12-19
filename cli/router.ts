@@ -1,6 +1,6 @@
 // One pass over the shipped catalog. A missing pool means signed out. An empty list means
 // signed in with no reported limits. Each window measures the share already used.
-import type { QuotaWindow } from '../fern/types'
+import type { QuotaWindow } from './draw/types'
 import type { Harness } from './config'
 import catalog from './models.json'
 

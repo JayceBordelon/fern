@@ -2,8 +2,8 @@
 // it runs no turns itself, so refresh the snapshot when checking logins.
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
-import { WINDOWS, readQuotas, report } from '../fern/hooks/plans'
-import type { QuotaWindow } from '../fern/types'
+import { WINDOWS, readQuotas, report } from './draw/plans'
+import type { QuotaWindow } from './draw/types'
 import { STATUS, parseAccount, planLabel } from './account'
 import { loginEnv } from './harness'
 import type { Availability } from './router'

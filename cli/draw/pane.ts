@@ -1,10 +1,8 @@
-// The Agents pane drawn as rows of colored text: the header and its rule, then the garden with the crew in it.
-// Nothing here calls the engine, so the Claude Code mod and the standalone garden draw the same pane from it.
-import type { Badge, Card, Plan } from '../types'
+// The garden pane drawn as rows of colored text: the header and its rule, then the garden with the crew in it.
+import type { Badge, Card, Plan } from './types'
 import { badgeRuns } from './badge'
 import { DIM, EMBER, FROND, LINE, SECONDARY, SEPARATOR, SPROUT, TEXT, TIP, WORDS, cellsOf, display, fit, paint } from './tokens'
 import type { Tone } from './tokens'
-import { idlePhrases } from './words'
 import { GARDEN, drawCrew, drawGarden, needOf, sceneSize } from './garden'
 import type { Art, Garden } from './garden'
 import { crewPlan, legendOf, matesOf, posesOf } from './crew'
@@ -96,11 +94,11 @@ function alone(text: string, cells: number, height: number, tone: Tone): Lines {
   return [...Array.from({ length: top }, (): Segment[] => []), [gap(Math.floor((cells - cellsOf(shown)) / 2)), run(shown, tone)]]
 }
 
-// Nothing running: the gardener tends its fern in a scene that fills the body, the idle phrase on its bottom row
-// under the soil. Too small for the scene, the phrase stands alone in the middle, so the header is never cut.
+// Nothing running: the gardener tends its fern in a scene that fills the body, the idle word on its bottom row
+// under the soil. Too small for the scene, the word stands alone in the middle, so the header is never cut.
 export function emptyRows(cells: number, height: number, garden: Garden = GARDEN): Lines {
   const size = sceneFor(cells, height)
-  const caption = fit(idlePhrases().caption, cells - 2 * GUTTER)
+  const caption = fit(WORDS.idle, cells - 2 * GUTTER)
   if (size !== undefined) return segments(drawGarden(garden, size, caption))
   return alone(caption, cells, height, DIM)
 }

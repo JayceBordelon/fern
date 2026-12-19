@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
 import { planLines } from '../view'
-import { quotaRows, readQuotas } from '../../fern/hooks/plans'
-import { CROZIER, DIM, EMBER, FROND, SECONDARY, cellsOf } from '../../fern/hooks/tokens'
-import type { QuotaWindow } from '../../fern/types'
+import { quotaRows, readQuotas } from '../draw/plans'
+import { CROZIER, DIM, EMBER, FROND, SECONDARY, cellsOf } from '../draw/tokens'
+import type { QuotaWindow } from '../draw/types'
 
 const now = new Date(2026, 11, 18, 12).getTime()
 const after = (mins: number) => new Date(now + mins * 60_000).toISOString()

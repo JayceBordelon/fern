@@ -8,10 +8,10 @@ OUT=sys.argv[1]
 Wd,Ht=1280,400
 
 def card():
-    """The pane as the mod draws it a few seconds into the hero's run: the big gardener and two friends at work."""
+    """The garden pane a few seconds into the hero's run: the big gardener and two friends at work."""
     grid=Grid(14,19); cells=44
     rows=pane(cells,20,5.5)[1][0]
-    w,h,x0,y0,chrome,border,title=demo.window(grid,cells,len(rows),"agents pane")
+    w,h,x0,y0,chrome,border,title=demo.window(grid,cells,len(rows),"fern garden")
     comp=Composer(grid)
     body=comp.still(title+rows_to_items(grid,x0,y0,rows))
     return w,h,comp.defs_svg(),chrome+body+border
@@ -23,7 +23,7 @@ def banner(theme):
     tag=TEXT if dark else BG; sub=DIM
     c=Canvas()
     cw_,ch_,defs,card_svg=card()
-    s=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {Wd} {Ht}" width="{Wd}" height="{Ht}" role="img" aria-label="fern, a terminal mod for Claude Code"><title>fern</title>',
+    s=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {Wd} {Ht}" width="{Wd}" height="{Ht}" role="img" aria-label="fern, a terminal garden for coding agents"><title>fern</title>',
        '<defs>',defs,
        f'<pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1.1" fill="{dot}"/></pattern>',
        f'<radialGradient id="glow" cx="0.74" cy="0.5" r="0.5"><stop offset="0" stop-color="{MOSS}" stop-opacity="{0.42 if dark else 0.16}"/><stop offset="1" stop-color="{MOSS}" stop-opacity="0"/></radialGradient>',
@@ -36,9 +36,9 @@ def banner(theme):
     k=2.55; gx=92; gy=72
     g,_=word_g(word,82)
     s.append(f'<g transform="translate({gx} {gy}) scale({k})">{mark_g(mark)}{g}</g>')
-    c.text("a terminal mod for Claude Code",gx+4,gy+64*k+52,24,tag,400)
+    c.text("a terminal garden for coding agents",gx+4,gy+64*k+52,24,tag,400)
     x=gx+4; y=gy+64*k+86
-    for i,item in enumerate(["agents pane","a garden crew","silly words"]):
+    for i,item in enumerate(["a garden pane","a friend per worker","any model"]):
         if i: x=c.text(" · ",x,y,16,sub)
         x=c.text(item,x,y,16,sub)
     s.append(c.svg())

@@ -1,13 +1,11 @@
-export type Frame = number
-
-/** Where one agent's run stands, as the Agents pane draws it. */
+/** Where one agent's run stands, as the garden draws it. */
 export type Outcome = 'running' | 'done' | 'failed'
 
-/** One subagent as the Agents pane keeps it, finished ones until they expire. Change the `cards` shape tag in both hooks when its fields change. */
+/** One agent as the garden keeps it, finished ones until they expire. */
 export type Card = {
   id: string
   description: string
-  /** The agent type it was spawned as (`implementer`, `reviewer`), empty when the engine gave none. */
+  /** The agent type it was spawned as (`implementer`, `reviewer`), empty when the harness gave none. */
   type: string
   /** The family the model id names, in lowercase (`opus`), absent when unknown. */
   model?: string
@@ -15,13 +13,11 @@ export type Card = {
   outcome: Outcome
   /** True while it runs but waits (pending, or waiting on the person), drawn with a still mark. */
   isWaiting?: boolean
-  /** Its word from Fern's voice for how it ended, drawn once when it ends and kept. */
-  mood?: string
   /** When the pane first saw it finished, in ms since the epoch. */
   finishedAt?: number
   /** Its friend's color in the garden, an index into the crew tokens, kept for its whole run. */
   color?: number
-  /** Who it runs on, drawn over its track. Only the standalone garden sets it. */
+  /** Who it runs on, drawn over its track. */
   badge?: Badge
 }
 
@@ -48,30 +44,5 @@ export type Plan = {
   title?: string
 }
 
-/** A newer release this session heard of, and whether the band still shows it. `latest` is null when the first prompt came before any check. */
-export type UpdateNotice = {
-  latest: string | null
-  isShown: boolean
-}
-
 export type QuotaWindow = { plan: string; window: '5h' | 'week'; used: number; resets_at: string | null }
 export type Quotas = { rows: QuotaWindow[]; mismatch?: boolean }
-
-declare module 'claude-code' {
-  interface PluginState {
-    fern: {
-      frame: Frame
-      crewFrame: Frame
-      spin: Frame
-      startedAt: number | null
-      cards: Shaped<Card[]>
-      plans: Shaped<Record<string, Plan>>
-      mainModel: string | null
-      context: number | null
-      place: string | null
-      gardenFrame: Frame
-      update: UpdateNotice | null
-      quotas: Shaped<{ claude?: QuotaWindow[]; garden?: Quotas }>
-    }
-  }
-}

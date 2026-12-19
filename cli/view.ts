@@ -1,14 +1,14 @@
-// What the standalone garden draws for one run: Fern's own Agents pane, the big gardener for the driver with its
+// What the garden draws for one run: the pane, the big gardener for the driver with its
 // badge in the header, and a friend with a badge for each subagent or worker. Plus the ANSI that puts it on screen.
 import { MAIN } from './ingest'
 import type { Member, RunState } from './reducer'
-import { quotaRows } from '../fern/hooks/plans'
-import { CREW, TEXT, paint } from '../fern/hooks/tokens'
-import { sceneFor } from '../fern/hooks/pane'
-import type { Lines } from '../fern/hooks/pane'
-import type { Badge, Card, Plan, Quotas } from '../fern/types'
+import { quotaRows } from './draw/plans'
+import { CREW, TEXT, paint } from './draw/tokens'
+import { sceneFor } from './draw/pane'
+import type { Lines } from './draw/pane'
+import type { Badge, Card, Plan, Quotas } from './draw/types'
 
-// Finished friends stay counted in the header this long, as in the Agents pane.
+// Finished friends stay counted in the header this long.
 const LINGER_MS = 3 * 60_000
 
 export function badgeOf(m: Member): Badge {

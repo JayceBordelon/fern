@@ -2,4 +2,4 @@
 
 ## How you tested
 
-- [ ] `claude plugin test fern` passes
+- [ ] `./scripts/check` passes

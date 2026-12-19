@@ -1,18 +1,11 @@
-import { expect, test } from 'claude-code/testing'
-import { BUILDS, CREW_MAX, CREW_MS, ENTRY_MIN, SPARKLE, labelOf, leaveMs, legendOf, markOf, matesOf, posesOf, progressOf, titleOf, trackOf } from '../hooks/crew'
-import type { CrewPlan, Mate, Need, Pose } from '../hooks/crew'
-import { GARDEN, drawCrew, grownTo, needOf, pruneTo } from '../hooks/garden'
-import { crewFor, paneLines } from '../hooks/register'
-import type { Lines } from '../hooks/register'
-import { BACKGROUND, BAR_FULL, BAR_HALF, BAR_TRACK, BUDDY, CREW, CROZIER, DIM, DONE_MARK, EMBER, FROND, MOSS, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, ansiHex, cellsOf, hsv, paint } from '../hooks/tokens'
-import { IDLE_PHRASES } from '../hooks/words'
-import type { Card, Plan } from '../types'
-
-// The test runtime has a console, which the mod's es2023 lib does not declare.
-declare const console: { log: (text: string) => void }
-
-// Set to print the scenes while reviewing the look.
-const SHOW = false
+import { expect, test } from 'bun:test'
+import { BUILDS, CREW_MAX, CREW_MS, ENTRY_MIN, SPARKLE, labelOf, leaveMs, legendOf, markOf, matesOf, posesOf, progressOf, titleOf, trackOf } from '../draw/crew'
+import type { CrewPlan, Mate, Need, Pose } from '../draw/crew'
+import { GARDEN, drawCrew, grownTo, needOf, pruneTo } from '../draw/garden'
+import { crewFor, paneLines } from '../draw/pane'
+import type { Lines } from '../draw/pane'
+import { BACKGROUND, BAR_FULL, BAR_HALF, BAR_TRACK, BUDDY, CREW, CROZIER, DIM, DONE_MARK, EMBER, FROND, MOSS, SPINNER, SPROUT, STILL_COIL, STILL_DOT, WILT_MARK, WORDS, ansiHex, cellsOf, hsv, paint } from '../draw/tokens'
+import type { Card, Plan } from '../draw/types'
 
 const T0 = 1_800_000_000_000
 const SECOND = 1000
@@ -23,7 +16,7 @@ const WIDTHS = [16, 20, 24, 28, 32, 40, 44, 50, 60, 72, 90, 120]
 const HEIGHTS = [5, 7, 9, 12, 16, 20, 24, 30, 40, 50, 62]
 
 function card(i: number, over: Partial<Card> = {}): Card {
-  return { id: `a${i}`, description: TASKS[i % TASKS.length]!, type: 'implementer', model: 'opus', startTime: T0 + i * SECOND, outcome: 'running', mood: 'sprouting', color: i < CREW.length ? i : undefined, ...over }
+  return { id: `a${i}`, description: TASKS[i % TASKS.length]!, type: 'implementer', model: 'opus', startTime: T0 + i * SECOND, outcome: 'running', color: i < CREW.length ? i : undefined, ...over }
 }
 
 function crew(n: number) {
@@ -42,10 +35,6 @@ function colors(lines: Lines) {
 function friendsIn(lines: Lines) {
   const used = colors(lines)
   return CREW.filter(tone => used.has(paint(tone))).length
-}
-
-function show(title: string, lines: Lines) {
-  if (SHOW) console.log(`\n${title}\n${text(lines).join('\n')}`)
 }
 
 // WCAG contrast between two `#rrggbb` colors.
@@ -115,10 +104,9 @@ test('the crew\'s eight colors read apart from each other, from the frond green,
 
 test('no agents is the idle garden alone, its phrase on the bottom row and not a friend in it', () => {
   const lines = paneLines([], {}, 44, T0, 40, GARDEN, false)
-  show('no agents', lines)
   expect(lines.length).toBe(40)
   expect(friendsIn(lines)).toBe(0)
-  expect(IDLE_PHRASES).toContain(text(lines).at(-1)?.replace(/[⠀-⣿]/gu, ' ').trim())
+  expect(text(lines).at(-1)?.replace(/[⠀-⣿]/gu, ' ').trim()).toBe(WORDS.idle)
 })
 
 const READ: Plan = { names: ['Read the code', 'Make the change', 'Run the tests', 'Write it up'], reached: [false, false, false, false] }
@@ -134,7 +122,6 @@ test('0, 1, 3, 8 and 12 agents share the big gardener\'s scene: a friend each in
   for (const n of [0, 1, 3, 8, 12]) {
     const board = crew(n)
     const lines = paneLines(board, plansFor(n), 44, T0 + MINUTE, 40, GARDEN, false)
-    show(`${n} agents`, lines)
     expect(lines.length).toBe(40)
     expect(friendsIn(lines)).toBe(Math.min(n, 8))
     if (n === 0) continue
@@ -285,7 +272,6 @@ test('short of room the segments go first, then the name, then the mark, so the 
     const board = crew(n)
     const plans = Object.fromEntries(board.map(one => [one.id, { names: ['A', 'B', 'C', 'D', 'E'], reached: [true, true, true, false, false] }]))
     const lines = text(paneLines(board, plans, WIDTHS[0]!, T0 + MINUTE, 30, GARDEN, true))
-    show(`${n} in the narrowest pane`, paneLines(board, plans, WIDTHS[0]!, T0 + MINUTE, 30, GARDEN, true))
     const plan = crewFor(WIDTHS[0]!, 30, matesOf(board, plans, T0, WIDTHS[0]!))
     for (const line of lines.slice(2, 2 + plan.legend)) expect(line).toContain('3/5')
   }
@@ -359,9 +345,9 @@ test('the fern answers where they work: new growth greens the fronds nearest the
 test('a finished friend stretches and waves, then after a beat walks off and is gone, and its track fills', () => {
   const start = T0
   const end = T0 + 2 * MINUTE
-  const board = [card(0, { startTime: start, outcome: 'done', finishedAt: end, mood: 'fluffed' })]
+  const board = [card(0, { startTime: start, outcome: 'done', finishedAt: end })]
   const mates = matesOf(board, { a0: { names: ['A', 'B'], reached: [true, false] } }, end, 44)
-  expect(mates[0]).toMatchObject({ reached: 2, total: 2, label: 'fluffed' })
+  expect(mates[0]).toMatchObject({ reached: 2, total: 2, label: WORDS.done })
   const plan = crewFor(44, 40, mates)
   const at = (ms: number) => posesOf(plan, mates, end + ms, false)[0]
   expect(at(0)?.arms).toBe('up')
@@ -374,7 +360,7 @@ test('a finished friend stretches and waves, then after a beat walks off and is 
 
 test('a wilted friend sits quietly, never waves or stretches, then walks off, its word in ember', () => {
   const end = T0 + MINUTE
-  const board = [card(0, { outcome: 'failed', finishedAt: end, mood: 'sunscorched' })]
+  const board = [card(0, { outcome: 'failed', finishedAt: end })]
   const mates = matesOf(board, {}, end, 44)
   const plan = crewFor(44, 40, mates)
   const poses = Array.from({ length: 30 }, (_, k) => posesOf(plan, mates, end + k * CREW_MS, false)[0])
@@ -382,7 +368,7 @@ test('a wilted friend sits quietly, never waves or stretches, then walks off, it
   expect(poses.some(pose => pose?.arms === 'wave' || pose?.arms === 'up' || pose?.face === 'happy')).toBe(false)
   expect(posesOf(plan, mates, end + 5 * SECOND, false)[0]?.legs).toBe('stride')
   const legend = legendOf(plan, mates, end, true)
-  expect(legend[0]?.find(([text]) => text === 'sunscorched')?.[1]).toBe(EMBER)
+  expect(legend[0]?.find(([text]) => text === WORDS.failed)?.[1]).toBe(EMBER)
 })
 
 test('under reduced motion every friend holds still at its station, and the frame holds from one moment to the next', () => {
@@ -392,7 +378,7 @@ test('under reduced motion every friend holds still at its station, and the fram
   const plan = crewFor(44, 40, mates)
   for (const t of [0, 3 * SECOND, MINUTE, 7 * MINUTE]) {
     for (const [i, pose] of posesOf(plan, mates, T0 + t, true).entries()) {
-      expect(pose?.x).toBe(plan.slots[i]?.x)
+      expect(pose?.x).toBe(plan.slots[i]!.x)
       expect(pose?.hop ?? 0).toBe(0)
     }
   }
@@ -400,19 +386,18 @@ test('under reduced motion every friend holds still at its station, and the fram
   expect(text(paneLines(board, plans, 44, T0 + 5 * MINUTE, 40, GARDEN, true))).toEqual(first)
   // In a small pane a still friend is the tip gardener's size, in its own color, beside the small gardener.
   const small = paneLines(crew(2), {}, 30, T0, 22, GARDEN, true)
-  show('two friends in a small pane, still', small)
   expect(crewFor(30, 22, matesOf(crew(2), {}, T0, 30)).build).toBe('tiny')
   expect(friendsIn(small)).toBe(2)
 })
 
 test('a friend leads with its task title, says the milestone it is on, and once it ends its word for how it ended', () => {
   const plan: Plan = { names: ['Read the code', 'Make the change', 'Run the tests'], reached: [true, false, false] }
-  expect(titleOf(card(0), plan)).toBe(TASKS[0])
+  expect(titleOf(card(0), plan)).toBe(TASKS[0]!)
   expect(titleOf(card(0), { ...plan, title: 'Refined task' })).toBe('Refined task')
   expect(labelOf(card(0), plan)).toBe('Make the change')
   expect(labelOf(card(0), undefined)).toBe('')
-  expect(labelOf(card(0, { outcome: 'done', mood: 'fluffed' }), plan)).toBe('fluffed')
-  expect(labelOf(card(0, { outcome: 'failed', mood: 'sunscorched' }), plan)).toBe('sunscorched')
+  expect(labelOf(card(0, { outcome: 'done' }), plan)).toBe(WORDS.done)
+  expect(labelOf(card(0, { outcome: 'failed' }), plan)).toBe(WORDS.failed)
   const titled = mate({ title: 'CLI picker and fern pref', reached: 2, total: 5, label: 'Write CLI tests', model: 'opus' })
   expect(plain(trackOf(titled, 65, T0, true))).toBe(`${STILL_DOT} CLI picker and fern pref · 2/5 ${BAR_FULL.repeat(2)}${BAR_TRACK.repeat(3)} Write CLI tests · opus`)
   expect(plain(trackOf(titled, 41, T0, true))).toBe(`${STILL_DOT} CLI picker and fern pref · 2/5 Write C…`)
@@ -432,12 +417,10 @@ test('a friend keeps its color for its whole run, and a new one takes the first 
 test('friends\' frames: 1, 3 and 8 friends helping in a 44 column pane, and 3 at different stages', () => {
   for (const n of [1, 3, 8]) {
     const lines = paneLines(crew(n), plansFor(n), 44, T0 + MINUTE + 9 * SECOND, 30, grownTo(GARDEN, 55), false)
-    show(`${n} friends helping, 44 by 30`, lines)
     expect(friendsIn(lines)).toBe(n)
   }
   const stages: Record<string, Plan> = { a0: { names: ['Read', 'Change', 'Test', 'Docs', 'Ship'], reached: [true, true, true, false, false] }, a2: { names: ['Search', 'Read'], reached: [false, false] } }
-  const lines = paneLines([...crew(2), card(2, { outcome: 'done', finishedAt: T0 + MINUTE, mood: 'fluffed' })], stages, 44, T0 + MINUTE + SECOND, 30, grownTo(GARDEN, 40), false)
-  show('3 friends at different stages', lines)
+  const lines = paneLines([...crew(2), card(2, { outcome: 'done', finishedAt: T0 + MINUTE })], stages, 44, T0 + MINUTE + SECOND, 30, grownTo(GARDEN, 40), false)
   const out = text(lines).join('\n')
   expect(out).toContain('3/5')
   expect(out).toContain('2/2')
@@ -452,7 +435,7 @@ test('a working friend\'s track opens on the coil in its color, stepping with th
   // A full turn of the coil, one glyph a frame, in the coil's own order.
   const start = SPINNER.indexOf(glyphs[0]![0])
   expect(start).toBeGreaterThanOrEqual(0)
-  expect(glyphs.map(([text]) => text)).toEqual(SPINNER.map((_, k) => SPINNER[(start + k) % SPINNER.length]))
+  expect(glyphs.map(([text]) => text)).toEqual(SPINNER.map((_, k) => SPINNER[(start + k) % SPINNER.length]!))
   // Within a frame it holds, so nothing ticks between the crew timer's frames.
   expect(markOf(one, T0 + 10, false)).toEqual(markOf(one, T0 + CREW_MS - 10, false))
   expect(trackOf(one, 40, T0, false)[1]).toEqual([' ', undefined])

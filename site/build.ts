@@ -1,6 +1,6 @@
 // Builds site/index.html for fern-agent.com from the same garden as the sign-in pages: bun site/build.ts
 import { CSS, SCRIPT, WORDMARK, consentShots, packScene, safeJson } from '../cli/pages'
-import { DIM, FROND, LINE, SECONDARY, TEXT } from '../fern/hooks/tokens'
+import { DIM, FROND, LINE, SECONDARY, TEXT } from '../cli/draw/tokens'
 
 const REPO = 'https://github.com/JayceBordelon/fern'
 const SEED = 20261218

@@ -33,7 +33,7 @@ Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `m
 
 A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`.
 
-An interactive Claude Code driver with the Fern mod is told each time a turn finishes, so it needs no polling, as [worker results](garden.md#worker-results) explains.
+The driver checks on a worker with `worker_status`, as [worker results](garden.md#worker-results) explains.
 
 ## Access
 
@@ -45,7 +45,7 @@ An interactive Claude Code driver with the Fern mod is told each time a turn fin
 
 - Claude Code and Codex workers receive the garden MCP tools and can leave out `agent`. Antigravity workers report start and finish through Fern. The driver can send milestones for them by id.
 - Report the plan first (`done: 0`, `total`, the first milestone as `label`), then again each time one is reached. Never save them for the end.
-- In Claude Code, subagents use the mod's own `mcp__fern__milestones` tool, and the mod's hooks pass their progress to the garden.
+- In a Claude Code driver, subagents call the same `milestones` tool and leave out `agent`: a hook Fern passes at launch fills in the subagent's own id.
 
 ## Privacy
 

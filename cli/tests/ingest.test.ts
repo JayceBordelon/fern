@@ -45,6 +45,19 @@ test('allowlist holds no identity or content keys', () => {
   for (const key of ['user.email', 'user.id', 'organization.id', 'user.account_id', 'prompt', 'response', 'tool_input']) expect(KEEP.has(key)).toBe(false)
 })
 
+test('tool events keep only short harness versions and known codes for failures', () => {
+  const tool = (version: string, error_code: string, success: boolean) => {
+    const payload = logsProto({ ...CODEX, 'service.version': version }, [{
+      'event.name': 'codex.tool_result', 'conversation.id': 'c1', tool_name: 'exec_command', success, error_code, error: 'private',
+    }])
+    const [record] = decode(payload, 'x', '', 'logs', KEEP)
+    return events(new Ingest().record(record!, NOW))[0]
+  }
+  expect(tool('0.178.0', 'timeout', false)).toMatchObject({ harness_version: '0.178.0', error_code: 'timeout', ok: 0 })
+  expect(tool('v1', 'timeout', true)?.error_code).toBeNull()
+  expect(tool('/private/build', 'private error', false)).toMatchObject({ harness_version: null, error_code: null })
+})
+
 test('Claude Code: a main request is the driver, its fill from input and cache over the reported window', () => {
   const ingest = new Ingest()
   const [rec] = decode(logsProto(CLAUDE, [apiRequest()]), 'application/x-protobuf', '', 'logs', KEEP)
@@ -85,19 +98,13 @@ test('Codex: a model the catalog does not know reports no fill', () => {
   expect(events(new Ingest().record(rec, NOW))[0]!.fill_pm).toBeNull()
 })
 
-test('hooks: clear, a subagent starting and stopping, and the plugin milestones replayed', () => {
+test('hooks: clear, and a subagent starting and stopping', () => {
   const ingest = new Ingest()
   const kinds = (msgs: Msg[]) => events(msgs).map(e => `${e.kind}:${e.agent_id}`)
   expect(kinds(ingest.hook({ session_id: 's1', hook_event_name: 'SessionStart', source: 'clear', transcript_path: '/tmp/x' }, 'r1', NOW))).toEqual([`clear:${MAIN}`])
   const start = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore' }, 'r1', NOW)
   expect(agents(start).at(-1)).toMatchObject({ agent_id: 'a1', role: 'Explore', title: null, parent_id: MAIN })
   expect(kinds(start)).toEqual(['agent_start:a1'])
-  ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'set', title: 'Audit auth flow', milestones: ['Read', 'Fix', 'Test'] } }, 'r1', NOW)
-  const done = ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'done', milestone: 1 } }, 'r1', NOW)
-  expect(done).toContainEqual({ milestone: { run_id: 'r1', agent_id: 'a1', done: 1, total: 3, label: 'Fix' } })
-  const renamed = ingest.hook({ session_id: 's1', hook_event_name: 'PostToolUse', agent_id: 'a1', tool_name: 'mcp__fern__milestones', tool_input: { action: 'done', milestone: 2, title: 'Fix token refresh' } }, 'r1', NOW)
-  expect(agents(renamed)).toEqual([expect.objectContaining({ agent_id: 'a1', title: 'Fix token refresh' })])
-  expect(renamed).toContainEqual({ milestone: { run_id: 'r1', agent_id: 'a1', done: 2, total: 3, label: 'Test', title: 'Fix token refresh' } })
   expect(kinds(ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStop', agent_id: 'a1', last_assistant_message: 'never kept' }, 'r1', NOW))).toEqual(['agent_end:a1'])
   expect(() => ingest.hook({ hook_event_name: 'SubagentStop' }, null, NOW)).toThrow()
 })

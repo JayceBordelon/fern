@@ -1,4 +1,4 @@
-# Publishes v<version> from fern/.claude-plugin/plugin.json once that version has no release: the four fern
+# Publishes v<version> from package.json once that version has no release: the four fern
 # binaries and SHA256SUMS, tagged on the merged commit, with that version's notes from CHANGELOG.md. The install
 # script downloads from the latest release, and the Homebrew tap gets the formula when HOMEBREW_TAP_TOKEN is set.
 name: release
@@ -29,7 +29,7 @@ jobs:
       - name: Find an unreleased version
         id: version
         run: |
-          version=$(jq -r .version fern/.claude-plugin/plugin.json)
+          version=$(jq -r .version package.json)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "v$version is already released."

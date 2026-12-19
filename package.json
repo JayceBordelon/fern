@@ -1,12 +1,13 @@
 {
   "name": "fern-garden",
+  "version": "1.4.0",
   "private": true,
   "description": "A braille garden for any coding agent harness: a big gardener for the driver, a friend for every worker.",
   "license": "MIT",
   "repository": "github:JayceBordelon/fern",
   "type": "module",
   "bin": { "fern": "cli/fern.ts" },
-  "files": ["cli", "!cli/tests", "fern/hooks", "fern/types", "fern/.claude-plugin/plugin.json"],
+  "files": ["cli", "!cli/tests"],
   "engines": { "bun": ">=1.2" },
   "scripts": {
     "test": "bun test cli",

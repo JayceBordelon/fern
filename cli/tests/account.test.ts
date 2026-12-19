@@ -106,6 +106,7 @@ test('a callback withholds the code until consent is posted, and refuses bad sta
   const state = 'a'.repeat(43)
   const waiting = callbacks.wait(state)
   expect(waiting.status).toBe(200)
+  expect(waiting.headers.get('x-fern-notice')).toBe(String(NOTICE_VERSION))
   expect(callbacks.wait(state).status).toBe(409)
   expect(callbacks.wait('short').status).toBe(400)
 
@@ -194,7 +195,10 @@ test('sign-in pages embed live garden frames, keep the privacy promise and make 
 
   const scene = JSON.parse(/<script id="scene" type="application\/json">([\s\S]*?)<\/script>/.exec(consent)![1]!) as { d?: unknown[] }
   expect(scene.d?.length).toBeGreaterThan(5)
-  expect(consent).toContain('Never prompts, replies, code, files or paths.')
+  expect(NOTICE_VERSION).toBe(3)
+  expect(consent).toContain('step sequence, including tool names, outcomes, error codes, token counts and timing')
+  expect(consent).toContain('never saves task content, prompts, replies, code, files, paths, tool arguments or output')
+  expect(consent).toContain('results from all users together, without identities, to find which models fail at which tasks')
   expect(consent).toContain('name="memory"')
   expect(consent).toContain('name="traces"')
   expect(consent).not.toMatch(/name="(memory|traces)"[^>]*\bchecked\b/)
@@ -299,6 +303,20 @@ test('the first launch signs in through the browser, submits consent and records
       'DELETE /functions/v1/api/v1/consents/traces',
     ])
   } finally {
+    server.stop(true)
+  }
+})
+
+test('an older daemon cannot present a previous notice as the current one', async () => {
+  const { server, sb, seen, garden } = stub()
+  const wait = spyOn(Callbacks.prototype, 'wait').mockReturnValueOnce(new Response('\n'))
+  try {
+    const opened: string[] = []
+    await expect(signedIn({ sb, garden, open: url => opened.push(url) })).rejects.toThrow('different consent notice')
+    expect(opened).toEqual([])
+    expect(seen.map(one => one.path)).toEqual(['/auth/v1/settings'])
+  } finally {
+    wait.mockRestore()
     server.stop(true)
   }
 })

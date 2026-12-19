@@ -20,19 +20,13 @@ test('no home paths, local usernames or personal identifiers anywhere in the rep
   expect(misses).toEqual([])
 })
 
-// The plugin manifest is the one place the version lives: fern --version, the release tag and the formula read it.
-test('only the plugin manifest carries a version', () => {
-  const read = (file: string) => JSON.parse(readFileSync(join(ROOT, file), 'utf8')) as { version?: string }
-  expect(read('fern/.claude-plugin/plugin.json').version).toMatch(/^\d+\.\d+\.\d+$/)
-  expect(read('package.json').version).toBeUndefined()
-  expect(read('.claude-plugin/marketplace.json').version).toBeUndefined()
-})
-
-// The drawing core runs outside Claude Code, so none of it may load the engine.
-test('the shared drawing core never imports the claude-code engine', () => {
-  for (const file of ['tokens.ts', 'garden.ts', 'crew.ts', 'pane.ts', 'badge.ts', 'words.ts']) {
-    expect(readFileSync(join(ROOT, 'fern', 'hooks', file), 'utf8')).not.toMatch(/from 'claude-code'/)
-  }
+// package.json is the one place the release version lives: fern --version, the release tag and the formula read it.
+test('only package.json carries a release version', () => {
+  const SEMVER = /^\d+\.\d+\.\d+$/
+  const version = (file: string) => (JSON.parse(readFileSync(join(ROOT, file), 'utf8')) as { version?: unknown }).version
+  expect(version('package.json')).toMatch(SEMVER)
+  const json = tracked.filter(f => f.endsWith('.json') && f !== 'package.json' && existsSync(join(ROOT, f)))
+  expect(json.filter(f => SEMVER.test(String(version(f))))).toEqual([])
 })
 
 // Every listener binds loopback only.

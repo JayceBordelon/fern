@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NOTICE_VERSION, saveSession } from '../account'
 import { savePref } from '../config'
-import pkg from '../../fern/.claude-plugin/plugin.json'
+import pkg from '../../package.json'
 import { help, parse } from '../fern'
 import { formatPref, formatStatus } from '../status'
 
@@ -45,7 +45,7 @@ test('help shows only the public commands and launch flags, aligned', () => {
   expect(out).toContain('  fern login    sign in')
   expect(out).toContain('  fern logout   sign out')
   expect(out).toContain('flags: --new, --continue, --resume, --no-garden, --version, -- <harness args>')
-  for (const hidden of ['fern garden', 'fern daemon', 'fern workers', 'fern mcp', 'fern start', 'fern roles', 'fern log ']) {
+  for (const hidden of ['fern garden', 'fern daemon', 'fern hook', 'fern mcp', 'fern start', 'fern roles', 'fern log ']) {
     expect(out).not.toContain(hidden)
   }
 })
@@ -67,8 +67,21 @@ test('--version and -v print only the version', () => {
   }
 })
 
+// Only the milestones path, which answers without the garden, so the test never reaches a running daemon.
+test('fern hook gives a subagent\'s milestones call its own id and leaves the driver\'s and a named one alone', async () => {
+  const hook = async (event: object) => {
+    const proc = Bun.spawn([process.execPath, CLI, 'hook', '--run', 'r1'], { stdin: new Response(JSON.stringify(event)), stdout: 'pipe' })
+    return { exitCode: await proc.exited, stdout: await new Response(proc.stdout).text() }
+  }
+  const call = { hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'mcp__garden__milestones', tool_input: { done: 0, total: 3, label: 'Read' } }
+  const sub = await hook({ ...call, agent_id: 'a1' })
+  expect(sub.exitCode).toBe(0)
+  expect(JSON.parse(sub.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { done: 0, total: 3, label: 'Read', agent: 'a1' } } })
+  for (const event of [call, { ...call, agent_id: 'a1', tool_input: { ...call.tool_input, agent: 'w2' } }]) expect(await hook(event)).toEqual({ exitCode: 0, stdout: '' })
+})
+
 test('removed commands fail and non-TTY launch without a default explains what to do', async () => {
-  for (const bad of [['start'], ['codex'], ['claude'], ['roles'], ['log', 'export', '--run', 'r1']]) {
+  for (const bad of [['start'], ['codex'], ['claude'], ['roles'], ['workers', '--run', 'r1'], ['log', 'export', '--run', 'r1']]) {
     const out = run(bad)
     expect(out.exitCode).toBe(1)
     expect(out.stderr.toString()).toContain(`no command ${bad[0]}`)

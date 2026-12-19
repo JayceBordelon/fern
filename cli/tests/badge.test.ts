@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
-import { FAMILY_MARKS, FULL_MARK, NO_MODEL, badgeRuns } from '../../fern/hooks/badge'
-import { paneLines } from '../../fern/hooks/pane'
-import { CHICORY, DIM, EMBER, SECONDARY, cellsOf } from '../../fern/hooks/tokens'
-import type { Badge, Card, Plan } from '../../fern/types'
+import { FAMILY_MARKS, FULL_MARK, NO_MODEL, badgeRuns } from '../draw/badge'
+import { paneLines } from '../draw/pane'
+import { CHICORY, DIM, EMBER, SECONDARY, cellsOf } from '../draw/tokens'
+import type { Badge, Card, Plan } from '../draw/types'
 
 const text = (runs: ReadonlyArray<readonly [string, unknown]>) => runs.map(([t]) => t).join('')
 const TITLED: Badge = { family: 'openai', title: 'CLI picker and fern pref', role: 'implementer', model: 'gpt-6.3-astra', effort: 'xhigh' }
@@ -76,7 +76,7 @@ test('badged friends lead with title on row 1 and progress with milestone on row
   expect(narrow[3]).toContain('2/5 ⠶⠶⠒⠒⠒ Write CL…')
 })
 
-test('without badges the Agents pane leads with title, truncates milestone first then title, and keeps model dim', () => {
+test('without badges a track leads with title, truncates milestone first then title, and keeps model dim', () => {
   const now = 1_800_000_100_000
   const card: Card = { id: 'a', description: 'CLI picker and fern pref', type: 'implementer', model: 'opus', startTime: now - 9000, outcome: 'running', color: 0 }
   const plan: Record<string, Plan> = { a: { names: ['Inspect', 'Plan', 'Write CLI tests', 'Docs', 'Verify'], reached: [true, true, false, false, false] } }

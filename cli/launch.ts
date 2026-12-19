@@ -4,7 +4,7 @@ import { harnessLogins, signedIn } from './account'
 import { loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
 import { ensureDaemon } from './daemon'
-import { claudeMcp, codexConfig, harnessEnv, need, self } from './harness'
+import { claudeMcp, claudeSettings, codexConfig, harnessEnv, need, self } from './harness'
 import catalog from './models.json'
 import { GARDEN_URL } from './paths'
 import { select } from './style'
@@ -19,7 +19,7 @@ export type Driver = {
 export const DRIVERS: readonly Driver[] = [
   {
     id: 'claude', name: 'Claude Code', recommended: ['claude-opus-5-5', 'claude-fable-5-2'],
-    command: (run, session, model, args) => [need('claude'), '--model', model, '--mcp-config', claudeMcp(run), ...(session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []), ...args],
+    command: (run, session, model, args) => [need('claude'), '--model', model, '--mcp-config', claudeMcp(run), '--settings', claudeSettings(run), ...(session === 'continue' ? ['--continue'] : session === 'resume' ? ['--resume'] : []), ...args],
   },
   {
     id: 'codex', name: 'Codex', recommended: ['gpt-6.3-astra', 'gpt-6.2-sol'],

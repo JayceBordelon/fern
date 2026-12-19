@@ -1,7 +1,7 @@
 // A model badge: who an agent runs on, drawn in the garden's own braille. A two cell family mark (a peak for
 // Anthropic, a ring for OpenAI, a diamond for any other), then its task title (or role when untitled), and its
 // exact model name and effort in dim text. A worker given full access says so in ember.
-import type { Badge } from '../types'
+import type { Badge } from './types'
 import { DIM, EMBER, SEPARATOR, cellsOf, fit } from './tokens'
 import type { Tone } from './tokens'
 

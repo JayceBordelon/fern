@@ -1,4 +1,4 @@
-// Fern's design tokens: every color the mod draws comes from here, and DESIGN.md names the same ones.
+// Fern's design tokens: every color the garden draws comes from here, and DESIGN.md names the same ones.
 // One green family on Kanso Zen neutrals, and ember kept for failures alone.
 
 // Every token is an exact color, never a theme key, so the person's theme can never recolor Fern. A terminal
@@ -32,15 +32,10 @@ export const BUDDY: Tone = { hex: '#f2924c', ansi: 208 }
 // Failures only.
 export const EMBER: Tone = { hex: '#e06c75', ansi: 167 }
 
-// The clearing: a moss tint laid under the person's own messages so their turns stand out from Claude's.
-// The 256 color palette has no dark green this deep, so without true color it is the nearest grey.
-export const CLEARING: Tone = { hex: '#142a20', ansi: 234 }
-
 // The crew: one color for each friend the big gardener works beside, a friend for each running subagent. Eight
 // colors far apart from each other, from the green family, from the buddy's orange and from the ember, each at
 // least 5.5:1 on the background in true color and in its 256 color. They are the only blue and yellow Fern draws,
-// and only on the friends and their tracks in the Agents pane. Named for garden flowers of the same
-// color.
+// and only on the friends and their tracks in the garden. Named for garden flowers of the same color.
 export const CHICORY: Tone = { hex: '#56bff5', ansi: 74 }
 export const FOXGLOVE: Tone = { hex: '#f59ad0', ansi: 218 }
 export const BUTTERCUP: Tone = { hex: '#e8d45a', ansi: 185 }
@@ -73,47 +68,20 @@ export function hsv(hex: string) {
   return { hue: (hue * 60 + 360) % 360, saturation: max === 0 ? 0 : span / max, value: max }
 }
 
-// Blue is what Fern never draws: a hue between cyan and violet that is saturated and light enough to read as a
-// color. The Kanso Zen neutrals lean a touch cool but are too dark or grey to count.
-export function isBlue(hex: string) {
-  const { hue, saturation, value } = hsv(hex)
-  return hue >= 180 && hue <= 260 && saturation >= 0.25 && value >= 0.25
-}
-
-export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, straw: STRAW, ash: ASH, buddy: BUDDY, clearing: CLEARING, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER, chicory: CHICORY, foxglove: FOXGLOVE, buttercup: BUTTERCUP, violet: VIOLET, dewdrop: DEWDROP, fuchsia: FUCHSIA, snowdrop: SNOWDROP, cornflower: CORNFLOWER }
-
-// Tints the theme paints whole surfaces with: a token mixed toward the background, for diffs and message grounds.
-// Only the theme uses them. They are listed here, beside the tokens they come from, so one module holds every color.
-export const TINTS = {
-  mossDeep: '#1c3c29',
-  mossDeeper: '#142a20',
-  mossDeepest: '#0f1c1a',
-  emberDeep: '#4a2a30',
-  emberDeeper: '#342127',
-  emberDeepest: '#291c22',
-}
-
-// The plugin theme in themes/fern.json, as the engine names it once this plugin loads.
-export const THEME = 'custom:fern:fern'
-const CUSTOM_PREFIX = 'custom:'
+export const TOKENS = { frond: FROND, sprout: SPROUT, moss: MOSS, crozier: CROZIER, straw: STRAW, ash: ASH, buddy: BUDDY, background: BACKGROUND, text: TEXT, secondary: SECONDARY, dim: DIM, line: LINE, ember: EMBER, chicory: CHICORY, foxglove: FOXGLOVE, buttercup: BUTTERCUP, violet: VIOLET, dewdrop: DEWDROP, fuchsia: FUCHSIA, snowdrop: SNOWDROP, cornflower: CORNFLOWER }
 
 export const ELLIPSIS = '…'
 export const SEPARATOR = ' · '
 
-// Read at start and again after a reload: whether the terminal draws exact colors, and whether the person asked
-// for less motion. `isRead` says whether it has been read yet in this load.
+// Read at start: whether the terminal draws exact colors, and whether the person asked for less motion. `isRead`
+// says whether it has been read yet.
 export const display = { isTrueColor: false, isStill: false, isRead: false }
 
 export function paint(tone: Tone) {
   return display.isTrueColor ? tone.hex : `ansi256(${tone.ansi})`
 }
 
-// The person's own pick of a custom theme stands, any other is drawn as Fern.
-export function themed(theme: unknown) {
-  return typeof theme === 'string' && theme.startsWith(CUSTOM_PREFIX) ? theme : THEME
-}
-
-// A share as a braille frond that fills left to right, two dot columns a cell, on a moss rachis: the band's context
+// A share as a braille frond that fills left to right, two dot columns a cell, on a moss rachis: a plan's quota
 // bar and a friend's progress. Any fill shows at least one dot, and only a full share fills the last one.
 export const BAR_FULL = '⠶'
 export const BAR_HALF = '⠖'
@@ -133,16 +101,9 @@ export const SPINNER = ['⠈', '⠘', '⠸', '⢸', '⣸', '⣼', '⣾', '⣿', 
 export const STILL_COIL = '⣸'
 // The gardener, small: the empty pane's big gardener shrunk to two braille cells, four dots by four. Its sprout
 // is the two dots on top, its round head the full row under them, its two low close eyes the gap in the row
-// below, and its feet the two dots at the bottom. It marks the pane header, Claude's replies, agent calls and a
-// turn waiting on agents, and in a small pane each friend of the crew is drawn just like it.
+// below, and its feet the two dots at the bottom. It marks the pane header, and in a small pane each friend of the
+// crew is drawn just like it.
 export const TIP = '⢞⡳'
-// A frond fully open: the herb emoji, the one glyph that is two cells wide and brings its own colors. It marks
-// the end of a turn and a finished agent's toast. Every place it is drawn reserves two cells, since the terminal
-// and the engine both count it as wide.
-export const FROND_EMOJI = '🌿'
-export const OPEN = FROND_EMOJI
-// The glyphs that keep their own colors, so the token colors never reach them.
-export const OWN_COLORS: readonly string[] = [FROND_EMOJI]
 export const WILT_MARK = '✗'
 // A friend's track opens on a mark of where its agent stands: the coil while it works, a dot in its place under
 // reduced motion, a check once it is done and the wilt mark, dim, once it failed.
@@ -150,15 +111,6 @@ export const DONE_MARK = '✓'
 export const STILL_DOT = '•'
 // The words of a frond's life, used for every state Fern names.
 export const WORDS = { running: 'unfurling', done: 'frond', failed: 'wilted', waiting: 'curled', idle: 'dormant', ended: 'unfurled' }
-
-// The spinner step at a time: every spinner on screen shares it, so one write moves them all.
-export function spinStep(now: number, stepMs: number) {
-  return Math.floor(now / stepMs) % SPINNER.length
-}
-
-export function spinnerGlyph(step: number) {
-  return SPINNER[((step % SPINNER.length) + SPINNER.length) % SPINNER.length] ?? ''
-}
 
 // Emoji past the basic plane draw two cells wide, everything Fern draws besides counts one.
 const WIDE_FROM = 0x1f300
@@ -183,66 +135,4 @@ export function fit(text: string, width: number) {
     kept += char
   }
   return kept.trimEnd() + ELLIPSIS
-}
-
-const HEADING = /^\s*#+\s/
-const LINE_MARK = /^\s*(?:[-*>]|\d+\.)\s+/
-const SPACES = /\s+/g
-
-// Markdown to one line: headings say nothing of the step, list and quote marks are noise.
-export function oneLine(text: string) {
-  return text
-    .split('\n')
-    .filter(line => !HEADING.test(line))
-    .map(line => line.replace(LINE_MARK, '').trim())
-    .filter(line => line !== '')
-    .join(' ')
-    .replace(SPACES, ' ')
-}
-
-const MODEL_FAMILIES = ['opus', 'sonnet', 'haiku', 'fable']
-
-export function family(model: string | undefined) {
-  const id = model?.toLowerCase() ?? ''
-  return MODEL_FAMILIES.find(one => id.includes(one))
-}
-
-// A version is one or two digit parts, so a dated id's eight digit stamp never reads as one.
-const VERSION_AFTER = /^-(\d{1,2})(?:-(\d{1,2}))?(?=$|[-@:])/
-const VERSION_BEFORE = /(?:^|-)(\d{1,2})(?:-(\d{1,2}))?-$/
-const CONTEXT_SUFFIX = /\[[^\]]*\]$/
-
-// The model as people name it, read from its id: `claude-opus-5-5[1m]` is `Opus 5.5`, an alias without a version is `Opus`.
-export function modelName(model: string | undefined) {
-  const id = (model ?? '').toLowerCase().replace(CONTEXT_SUFFIX, '')
-  const name = family(id)
-  if (name === undefined) return undefined
-  const at = id.indexOf(name)
-  const parts = id.slice(at + name.length).match(VERSION_AFTER) ?? id.slice(0, at).match(VERSION_BEFORE)
-  const version = parts === null ? '' : ` ${[parts[1], parts[2]].filter(one => one !== undefined).join('.')}`
-  return `${name.charAt(0).toUpperCase()}${name.slice(1)}${version}`
-}
-
-const MCP_PREFIX = 'mcp__'
-const MCP_SEPARATOR = '__'
-
-// A tool as a label: `Read` is read, `mcp__fern__milestones` is milestones.
-export function toolWord(tool: string) {
-  const name = tool.startsWith(MCP_PREFIX) ? (tool.split(MCP_SEPARATOR).pop() ?? tool) : tool
-  return name.toLowerCase()
-}
-
-const SECOND_MS = 1000
-const SECONDS_PER_MINUTE = 60
-const SECONDS_PER_HOUR = 3600
-const CLOCK_DIGITS = 2
-
-// Fixed width (mm:ss), so whatever follows never shifts as the seconds tick.
-export function stopwatch(ms: number) {
-  const total = Math.max(0, Math.floor(ms / SECOND_MS))
-  const pad = (n: number) => String(n).padStart(CLOCK_DIGITS, '0')
-  const hours = Math.floor(total / SECONDS_PER_HOUR)
-  const minutes = Math.floor((total % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE)
-  const clock = `${pad(minutes)}:${pad(total % SECONDS_PER_MINUTE)}`
-  return hours > 0 ? `${hours}:${clock}` : clock
 }

@@ -1,6 +1,6 @@
 // Read-only `fern status` and `fern pref` views, sharing account and default formatting.
-import pkg from '../fern/.claude-plugin/plugin.json'
-import { quotaRows, readQuotas } from '../fern/hooks/plans'
+import pkg from '../package.json'
+import { quotaRows, readQuotas } from './draw/plans'
 import { CHOICES, INSTALL, accountOf, harnessRow, loadSession } from './account'
 import type { Account, AuthSession } from './account'
 import { clearPref, loadPref, savePref } from './config'

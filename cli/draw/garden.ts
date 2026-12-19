@@ -1,8 +1,8 @@
 // The pane's garden: a gardener tending a big braille fern in a small world that fills the whole pane, the fern as
 // tall as the context window is full and wilting as it nears full, and his crew of friends helping him grow it on
-// the same ground while subagents run.
-// Everything here is plain drawing and planning with no engine calls, so register.tsx's timer plays it and a test
-// can step it by hand. The ground, the fern and every sprite are worked out once and kept, so a frame copies the
+// the same ground while subagents and workers run.
+// Everything here is plain drawing and planning, so the garden's timer in cli/tui.ts plays it and a test can step
+// it by hand. The ground, the fern and every sprite are worked out once and kept, so a frame copies the
 // still scene and stamps only what moves on top.
 import { ASH, BUDDY, CREW, CROZIER, DIM, FROND, MOSS, SECONDARY, SPROUT, STRAW, fit } from './tokens'
 import type { Tone } from './tokens'
@@ -2308,14 +2308,6 @@ export function pruneTo(garden: Garden, percent: number): Garden {
 // out of sight.
 export function pruned(garden: Garden, percent: number): Garden {
   return { ...garden, ...STILL_EFFECTS, fern: shrubOf(garden.fern, percent), pod: undefined, litter: [], pile: undefined, prune: undefined }
-}
-
-// The crew's help after a milestone: the young fiddlehead unrolls a notch, or opens into a new frond.
-export function nurtured(garden: Garden): Garden {
-  const fern = garden.fern
-  if (fern.grown >= SLOTS.length) return { ...garden, fern: { ...fern, fresh: FRONT } }
-  if (fern.fiddle < 1) return { ...garden, fern: { ...fern, fiddle: Math.min(1, Math.round((fern.fiddle + 0.25) * 4) / 4) } }
-  return { ...garden, fern: { ...fern, grown: fern.grown + 1, fiddle: 0.05, fresh: [FRONDS.length + fern.grown] } }
 }
 
 // How the big fern is doing, for the crew's chores: how wilted, whether it is a young shrub, and whether it is
