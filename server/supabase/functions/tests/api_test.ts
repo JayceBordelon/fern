@@ -51,6 +51,7 @@ async function post(token: string, batch: unknown) {
 const now = () => new Date().toISOString()
 const session = (id = crypto.randomUUID()) => ({ id, run_id: crypto.randomUUID(), harness: 'claude', harness_version: '2.1.352', role: 'driver', started_at: now() })
 const usage = (session_id: string, seq: number) => ({ session_id, seq, occurred_at: now(), kind: 'usage', model: 'claude-opus-4-5', effort: 'high', input_tokens: 1200, output_tokens: 300, duration_ms: 900, outcome: 'ok' })
+const evaluation = () => ({ id: crypto.randomUUID(), occurred_at: now(), category: 'review', harness: 'codex', model: 'gpt-5', verdict: 'pass' })
 
 Deno.test('a request without a user token is refused', async () => {
   const res = await fetch(`${BASE}/export`)
@@ -119,6 +120,56 @@ Deno.test('over 60 batches a minute gets 429 with Retry-After', async () => {
   assert(Number(limited.headers.get('retry-after')) >= 1)
 })
 
+Deno.test('evaluations need consent and corrections count once in the routing profile', async () => {
+  const a = await signIn()
+  const recent = { ...evaluation(), session_id: crypto.randomUUID(), subcategory: 'sql', effort: 'high', input_tokens: 1200, output_tokens: 300, cost_usd: 0.1256 }
+  const older = { ...evaluation(), occurred_at: new Date(Date.now() - 2 * 86_400_000).toISOString(), verdict: 'fail', failure: 'too_slow' }
+  const refused = await call(a, 'POST', '/evaluations', [recent])
+  assertEquals([refused.status, refused.body.error], [403, 'consent_required'])
+  await call(a, 'PUT', '/consents/traces', { notice_version: 1 })
+  assertEquals((await call(a, 'POST', '/evaluations', [older, { ...recent, verdict: 'fail', failure: 'wrong_result' }])).body, { upserted: 2 })
+  assertEquals((await call(a, 'POST', '/evaluations', [recent])).body, { upserted: 1 })
+
+  const { profile } = (await call(a, 'GET', '/routing-profile')).body
+  assertEquals(profile.length, 1)
+  const { last_at, ...stats } = profile[0]
+  assertEquals(new Date(last_at).toISOString(), recent.occurred_at)
+  assertEquals(stats, { category: 'review', harness: 'codex', model: 'gpt-5', n: 2, passes: 1, pass_rate: 0.5, avg_cost_usd: 0.1256 })
+  assertEquals((await call(a, 'GET', '/routing-profile?days=1')).body.profile[0].pass_rate, 1)
+
+  await call(a, 'DELETE', '/consents/traces')
+  assertEquals((await call(a, 'POST', '/evaluations', [recent])).status, 403)
+  assertEquals((await call(a, 'GET', '/routing-profile')).body.profile, [])
+  const { evaluations } = (await call(a, 'GET', '/export')).body
+  assertEquals(evaluations.length, 2)
+  assertEquals({ ...evaluations[1], occurred_at: new Date(evaluations[1].occurred_at).toISOString() }, { ...recent, failure: null })
+})
+
+Deno.test('evaluations and profile parameters are validated strictly', async () => {
+  const a = await signIn()
+  await call(a, 'PUT', '/consents/traces', { notice_version: 1 })
+  const row = evaluation()
+  const refused = [
+    row, [], [row, row], [row, { ...evaluation(), prompt: 'hello' }], [{ ...row, user_id: crypto.randomUUID() }],
+    [{ ...row, id: 'bad' }], [{ ...row, session_id: 'bad' }], [{ ...row, occurred_at: 'today' }],
+    [{ ...row, occurred_at: '2026-02-30T00:00:00Z' }], [{ ...row, occurred_at: '2026-01-01T00:00:00+19:00' }],
+    [{ ...row, category: 'a/b' }], [{ ...row, subcategory: 'a'.repeat(129) }], [{ ...row, constructor: 'unknown' }],
+    [{ ...row, harness: 'cursor' }], [{ ...row, model: null }], [{ ...row, effort: 'very high' }],
+    [{ ...row, input_tokens: -1 }], [{ ...row, output_tokens: 0.5 }], [{ ...row, cost_usd: '1' }],
+    [{ ...row, cost_usd: -1 }], [{ ...row, cost_usd: 0.00001 }], [{ ...row, cost_usd: 1_000_000 }],
+    [{ ...row, verdict: 'ok' }], [{ ...row, verdict: 'fail' }], [{ ...row, failure: 'other' }],
+    [{ ...row, verdict: 'fail', failure: 'custom' }],
+  ]
+  for (const body of refused) assertEquals((await call(a, 'POST', '/evaluations', body)).status, 400, JSON.stringify(body))
+  for (const query of ['days=0', 'days=-1', 'days=1.5', 'days=2147483648', 'days=1&days=2', 'since=1']) {
+    assertEquals((await call(a, 'GET', `/routing-profile?${query}`)).status, 400, query)
+  }
+  const rows = Array.from({ length: 100 }, () => ({ ...evaluation(), cost_usd: 999999.9999, input_tokens: 0 }))
+  assertEquals((await call(a, 'POST', '/evaluations', [...rows, row])).status, 400)
+  assertEquals((await call(a, 'GET', '/export')).body.evaluations, [])
+  assertEquals((await call(a, 'POST', '/evaluations', rows)).body, { upserted: 100 })
+})
+
 Deno.test('memories sync by revision and detect conflicts', async () => {
   const a = await signIn()
   const b = await signIn()
@@ -157,8 +208,9 @@ Deno.test('deleting the account removes every row', async () => {
   const s = session()
   const child = { ...session(), parent_id: s.id, role: 'implementer' }
   assertEquals((await post(a, { batch_id: crypto.randomUUID(), sessions: [s, child], events: [usage(s.id, 0), usage(child.id, 0)] })).status, 200)
+  assertEquals((await call(a, 'POST', '/evaluations', [evaluation()])).status, 200)
   await call(a, 'PUT', `/memories/${crypto.randomUUID()}`, { kind: 'preference', scope: 'global', trigger: 'Always', instruction: 'Keep diffs small.', support_count: 1, deleted: false })
 
   assertEquals((await call(a, 'DELETE', '/account')).status, 204)
-  assertEquals((await call(a, 'GET', '/export')).body, { consents: [], sessions: [], events: [], memories: [] })
+  assertEquals((await call(a, 'GET', '/export')).body, { consents: [], sessions: [], events: [], evaluations: [], memories: [] })
 })

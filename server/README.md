@@ -1,6 +1,6 @@
 # Fern server
 
-The hosted store for Fern: a Supabase project with one Postgres schema, `fern`, and one Edge Function, `api`. People sign in with Google. Once they turn a purpose on, the API takes their traces (sessions and events) and syncs their memories (lessons and preferences).
+Fern's hosted store is a Supabase project with one Postgres schema, `fern`, and one Edge Function, `api`. People sign in with Google. Traces consent lets the API store sessions, events and task evaluations. Memory consent lets it sync lessons and preferences.
 
 - `supabase/migrations` holds the schema: tables, row level security, the `fern_research` role and the ingest functions.
 - `supabase/functions/api` is the API. `validate.ts` lists every field it accepts.
@@ -17,9 +17,11 @@ Every route needs `Authorization: Bearer <access token>` from Supabase Auth. The
 | `PUT /v1/consents/{memory\|traces}` | Grants a purpose under `{notice_version}`. |
 | `DELETE /v1/consents/{memory\|traces}` | Revokes it. |
 | `POST /v1/events` | Stores a gzip JSON batch `{batch_id, sessions, events}`. Needs traces consent. Idempotent. Over 60 batches a minute gets 429 with `Retry-After`. |
+| `POST /v1/evaluations` | Stores a JSON array of 1 to 100 task evaluations in one transaction. Send the full row again with the same `id` to correct it. Returns `{upserted}`. Needs traces consent. |
+| `GET /v1/routing-profile?days=N` | Returns `{profile}` for the last N days (default 90). Each row groups tasks by category, harness and model and reports `n`, `passes`, `pass_rate`, `avg_cost_usd` and `last_at`. Without traces consent the list is empty. |
 | `GET /v1/memories?after=<revision>` | Up to 500 memories changed after a revision, oldest first, deleted ones included. Needs memory consent. |
 | `PUT /v1/memories/{id}` | Creates a memory (no `base_revision`) or updates one (`base_revision` it was read at). A stale or taken revision gets 409 with the current memory. |
-| `GET /v1/export` | Everything stored for the user, as JSON. |
+| `GET /v1/export` | Everything stored for the user, including evaluations after consent is revoked, as JSON. |
 | `DELETE /v1/account` | Deletes the user and every row. |
 
 Unknown fields, prompts, responses, file contents, paths, command arguments and secrets are refused. Events must fall within the last 30 days.
@@ -75,7 +77,7 @@ In the Supabase dashboard, under Authentication:
 
 ## Research access
 
-`fern_research` reads `fern.sessions` and `fern.events` across users and nothing else: no identities, consents or memories. Grant it to a login role:
+`fern_research` reads only `fern.sessions` and `fern.events` across users. It cannot read identities, consents, evaluations, routing profiles or memories. Grant it to a login role:
 
 ```sql
 create role <name> login password '<password>';
