@@ -1,4 +1,4 @@
-import { CROZIER, DIM, EMBER, FROND, MOSS, SECONDARY, contextBar, fit } from './tokens'
+import { CROZIER, DIM, EMBER, FROND, MOSS, SECONDARY, SEPARATOR, contextBar, fit } from './tokens'
 import type { Tone } from './tokens'
 import type { Quotas, QuotaWindow } from './types'
 
@@ -21,39 +21,79 @@ export function readQuotas(value: unknown): Quotas {
 }
 
 type Run = { text: string; tone: Tone }
-type Plan = Partial<Record<QuotaWindow['window'], number>> & { reset: number }
+type Window = { used: number; reset: number }
+type Plan = Partial<Record<QuotaWindow['window'], Window>>
+type Tier = { bar: number; resets: boolean; gap: string; heads: [string, string]; right: boolean; names: 'full' | 'short' | 'min' }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const BAR = 3
-const GAP = '  '
 const FIGURE = 4
-const RESET = 7
-const WITH_BAR = BAR + 1 + FIGURE
+const DAY = 86_400_000
+const WIDE: [string, string] = ['5h used', 'Week used']
+// From the widest layout to the narrowest. The first one that fits wins.
+const TIERS: Tier[] = [
+  { bar: 5, resets: true, gap: '   ', heads: WIDE, right: false, names: 'full' },
+  { bar: 3, resets: true, gap: '  ', heads: WIDE, right: false, names: 'short' },
+  { bar: 0, resets: true, gap: '  ', heads: WIDE, right: false, names: 'short' },
+  { bar: 0, resets: false, gap: '  ', heads: ['5h', 'Week'], right: true, names: 'min' },
+]
 
 function resetLabel(reset: number, now: number) {
-  if (!Number.isFinite(reset)) return 'n/a'
-  if (reset - now >= 86_400_000) return DAYS[new Date(reset).getDay()]!
-  const minutes = Math.ceil((reset - now) / 60_000)
-  return minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h ' + String(minutes % 60).padStart(2, '0') + 'm'
+  if (reset - now >= DAY) return DAYS[new Date(reset).getDay()]!
+  const minutes = Math.min(1439, Math.ceil((reset - now) / 60_000))
+  return minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h' + String(minutes % 60).padStart(2, '0') + 'm'
 }
+
+const isGemini = (plan: string) => plan === 'Antigravity' || plan === 'Antigravity Gemini'
 
 function nameOf(plan: string, cells: number) {
   if (plan.length <= cells) return plan
+  if (isGemini(plan)) {
+    if (cells >= 9) return 'AG Gemini'
+    return cells >= 6 ? 'AG Gem' : fit('Gem', cells)
+  }
   if (plan.startsWith('Antigravity ')) {
     if (cells >= 13) return 'AG Claude/GPT'
-    return cells >= 5 ? 'AG 3p' : '3p'
+    return cells >= 5 ? 'AG 3p' : fit('3p', cells)
   }
-  if (plan === 'Antigravity') return fit('AG Gemini', cells)
   return fit(plan.split(' ')[0]!, cells)
 }
 
-function figure(used: number | undefined, column: number): Run[] {
-  if (used === undefined) return [{ text: GAP + 'n/a'.padStart(column), tone: DIM }]
-  const tone = used >= 90 ? EMBER : used >= 75 ? CROZIER : used >= 60 ? SECONDARY : FROND
-  const percent = (used + '%').padStart(FIGURE)
-  if (column === FIGURE) return [{ text: GAP + percent, tone }]
-  const { fill, track } = contextBar(used, BAR)
-  return [{ text: GAP + fill, tone }, { text: track, tone: MOSS }, { text: ' ' + percent, tone }]
+// The narrowest name that still reads as itself.
+function floorOf(plan: string) {
+  if (isGemini(plan)) return 6
+  return plan.startsWith('Antigravity ') ? 5 : plan.split(' ')[0]!.length
+}
+
+function toneOf(used: number) {
+  return used >= 90 ? EMBER : used >= 75 ? CROZIER : used >= 60 ? SECONDARY : FROND
+}
+
+function widthOf(window: Window | undefined, tier: Tier, now: number) {
+  if (!window) return 0
+  const figure = tier.bar ? tier.bar + 1 + FIGURE : FIGURE
+  return tier.resets && Number.isFinite(window.reset) ? figure + SEPARATOR.length + resetLabel(window.reset, now).length : figure
+}
+
+function cell(window: Window | undefined, tier: Tier, width: number, now: number, last: boolean): Run[] {
+  const runs: Run[] = []
+  let used = 0
+  if (!window) {
+    used = tier.right ? width : 2
+    runs.push({ text: tier.right ? '--'.padStart(width) : '--', tone: DIM })
+  } else {
+    const tone = toneOf(window.used)
+    const percent = (window.used + '%').padStart(FIGURE)
+    used = widthOf(window, tier, now)
+    if (tier.bar) {
+      const { fill, track } = contextBar(window.used, tier.bar)
+      runs.push({ text: fill, tone }, { text: track, tone: MOSS }, { text: ' ' + percent, tone })
+    } else {
+      runs.push({ text: percent, tone })
+    }
+    if (tier.resets && Number.isFinite(window.reset)) runs.push({ text: SEPARATOR + resetLabel(window.reset, now), tone: DIM })
+  }
+  if (!last && width > used) runs.push({ text: ' '.repeat(width - used), tone: DIM })
+  return runs
 }
 
 export function quotaRows({ rows, mismatch }: Quotas, cells: number, now: number): Run[][] {
@@ -63,31 +103,42 @@ export function quotaRows({ rows, mismatch }: Quotas, cells: number, now: number
 
   const plans = new Map<string, Plan>()
   for (const row of rows) {
-    const plan: Plan = plans.get(row.plan) ?? { reset: Infinity }
-    plan[row.window] = row.used
-    if (row.resets_at) {
-      const reset = Date.parse(row.resets_at)
-      if (reset > now) plan.reset = Math.min(plan.reset, reset)
-    }
+    const plan: Plan = plans.get(row.plan) ?? {}
+    const reset = row.resets_at ? Date.parse(row.resets_at) : Infinity
+    plan[row.window] = { used: row.used, reset: reset > now ? reset : Infinity }
     plans.set(row.plan, plan)
   }
 
   const longest = Math.max(4, ...Array.from(plans.keys(), name => name.length))
-  const column = cells >= longest + 2 * (GAP.length + WITH_BAR) ? WITH_BAR : FIGURE
-  const room = cells - 2 * (GAP.length + column)
-  const names = Math.min(longest, room)
-  const resets = room >= names + GAP.length + RESET
-  const header = ['Plan'.padEnd(names), '5h'.padStart(column), 'Week'.padStart(column)]
-  if (resets) header.push('Resets')
-  lines.push([{ text: header.join(GAP), tone: DIM }])
+  const shortest = Math.max(4, ...Array.from(plans.keys(), floorOf))
+  let layout = TIERS[TIERS.length - 1]!
+  let columns: [number, number] = [FIGURE, FIGURE]
+  let names = 4
+  for (const tier of TIERS) {
+    const sizes = WINDOWS.map((window, index) =>
+      Math.max(tier.heads[index]!.length, ...Array.from(plans.values(), plan => widthOf(plan[window], tier, now)))) as [number, number]
+    const room = cells - 2 * tier.gap.length - sizes[0] - sizes[1]
+    const need = tier.names === 'full' ? longest : tier.names === 'short' ? Math.min(longest, shortest) : 4
+    if (room >= need || tier === TIERS[TIERS.length - 1]) {
+      layout = tier
+      columns = sizes
+      names = Math.min(longest, room)
+      break
+    }
+  }
+
+  const { gap, heads, right } = layout
+  const align = (text: string, width: number) => right ? text.padStart(width) : text.padEnd(width)
+  const header = ['Plan'.padEnd(names), align(heads[0], columns[0]), align(heads[1], columns[1])].join(gap).trimEnd()
+  lines.push([{ text: header, tone: DIM }])
   for (const [name, plan] of plans) {
-    const row = [
+    lines.push([
       { text: nameOf(name, names).padEnd(names), tone: SECONDARY },
-      ...figure(plan['5h'], column),
-      ...figure(plan.week, column),
-    ]
-    if (resets) row.push({ text: GAP + resetLabel(plan.reset, now), tone: DIM })
-    lines.push(row)
+      { text: gap, tone: DIM },
+      ...cell(plan['5h'], layout, columns[0], now, false),
+      { text: gap, tone: DIM },
+      ...cell(plan.week, layout, columns[1], now, true),
+    ])
   }
   return lines
 }

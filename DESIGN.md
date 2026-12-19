@@ -67,7 +67,7 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 | `⣸` | still coil | A waiting friend's track mark. |
 | `⢞⡳` | gardener | Two cells: the garden's big gardener shrunk to four dots by four, a two dot sprout on top, a round head, two eyes low and close, two feet. The pane header, in frond. In a small pane each friend of the crew is drawn just like it, in its own color. |
 | `─` | rule | Under the pane header only. Line. |
-| `⠶⠖⠒` | bar | Fill `⠶` (a half `⠖`) on a moss rachis `⠒`, two steps a cell. A plan bar is 3 cells. |
+| `⠶⠖⠒` | bar | Fill `⠶` (a half `⠖`) on a moss rachis `⠒`, two steps a cell. A plan bar is 5 cells when wide and 3 cells on medium panes. |
 | `⠸ ✓ ✗ •` | track mark | Opens each friend's track, one cell and a gap. The coil in the friend's color while its agent works, held at `⣸` while it waits, `✓` in its color once done, `✗` dim once wilted, `•` in its color for a working or waiting agent under reduced motion. |
 | `3/5 ⠶⠶⠶⠒⠒` | friend's track | Milestones reached of all, then a segment a milestone, `⠶` reached in the friend's color, `⠒` to come in moss. With no milestones no count, only four moss `⠒` with one `⠖` in the friend's color drifting along them a cell a second. |
 | `⡪ ⢕` | sparkle | A segment just reached, flickering in sprout while its friend cheers. |
@@ -145,7 +145,7 @@ While subagents and workers run the big gardener has a crew (`cli/draw/crew.ts` 
 - **Rows.** With two rows a track, friends share a line only when their badges and tracks would take more than a quarter of the body.
 - **Bottom line.** One dim row under the scene: which run is shown and how full, or plainly what the harness does not report (`codex has not reported a context window for …`), or what the garden waits for.
 - **Models.** Badges carry the exact model id (`gpt-6.3-astra`, `claude-opus-5-5`), never a family name, since two families may share a garden.
-- **Plans.** Under the scene, the same plan table as `fern status`. Plan names are secondary. The `5h` and `Week` figures and bars are frond under 60%, secondary from 60%, crozier from 75% and ember from 90%. Headings, reset times and `n/a` are dim. Narrow tables drop `Resets`, then bars, then shorten names.
+- **Plans.** Under the scene, the same plan table as `fern status`. Headings say `5h used` and `Week used`, or `5h` and `Week` when narrow. Each window carries its own reset time inline (`· 3h35m`, `· Thu`) in place of a shared `Resets` column. Plan names are secondary. The figures and bars are frond under 60%, secondary from 60%, crozier from 75% and ember from 90%. Headings, reset times and `--` are dim, and `--` stands for a window the provider did not report. Narrow tables shorten names and shrink bars to 3 cells, then drop bars, then drop resets.
 
 ## Words
 

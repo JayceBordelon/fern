@@ -79,7 +79,7 @@ Gemini CLI and Cline send OTel too and could get mapping files later. Cursor CLI
 
 ## Plan usage
 
-The garden's **Plans** section and **Quota** in `fern status` show how much of each plan you have used in five hours and a week. A dim `n/a` means the provider did not report a value. **Resets** shows the next reset across both windows, as time left under a day or a local weekday. Narrow tables drop resets, then bars, then shorten names. The viewer hides the section if it would crowd out the scene.
+The garden's **Plans** section and **Quota** in `fern status` show how much of each plan you have used in five hours and a week. Headings say `5h used` and `Week used`. A dim `--` means the provider did not report that window. Each window shows its own reset time inline, as time left under a day (`· 3h35m`) or a local weekday (`· Thu`). Narrow tables shorten names and shrink bars, then drop bars, then drop resets. The viewer hides the section if it would crowd out the scene.
 
 The viewer reads `GET /usage` at startup and once a minute. The daemon answers from memory. The viewer also requests `/stream?after=0&usage=1` for immediate changes. These snapshots stay out of the log, exports and offline replays. If the response is incompatible, `update Fern` means the CLI and daemon need matching versions.
 
@@ -97,7 +97,7 @@ The daemon checks logins at startup and every five minutes. The router uses the 
 
 - Claude Code reports its 5h and week windows to its status line. A session Fern launches sets that status line to `fern statusline`, which shows the model and posts the windows to the garden. Until a Fern session has drawn its status line, or five minutes after the last report, there is no Claude row and the router counts a signed-in Claude account as `quota unknown`.
 - ChatGPT usage comes from one Codex app server. Fern reads a snapshot at each login check and merges updates by window duration. Some plans report only a weekly limit.
-- Antigravity reports the fraction left through `agy usage --json`. Fern converts it to percent used and keeps Gemini (`Antigravity`) separate from hosted Claude and GPT models (`Antigravity Claude/GPT`, shortened to `AG 3p`).
+- Antigravity reports the fraction left through `agy usage --json`. Fern converts it to percent used and keeps Gemini (`Antigravity Gemini`, shortened to `AG Gemini`) separate from hosted Claude and GPT models (`Antigravity Claude/GPT`, shortened to `AG 3p`).
 
 Usage failures go to standard error. When Fern starts the daemon in the background it saves standard error in `daemon.log` beside `fern.db`.
 

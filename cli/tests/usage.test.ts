@@ -31,8 +31,8 @@ async function until(ready: () => boolean) {
 
 const codex: QuotaWindow = { plan: 'ChatGPT Pro Lite', window: 'week', used: 13, resets_at: '2026-12-24T20:23:11.000Z' }
 const gemini: QuotaWindow[] = [
-  { plan: 'Antigravity', window: '5h', used: 3, resets_at: '2026-12-19T01:16:24Z' },
-  { plan: 'Antigravity', window: 'week', used: 1, resets_at: '2026-12-25T20:16:24Z' },
+  { plan: 'Antigravity Gemini', window: '5h', used: 3, resets_at: '2026-12-19T01:16:24Z' },
+  { plan: 'Antigravity Gemini', window: 'week', used: 1, resets_at: '2026-12-25T20:16:24Z' },
 ]
 const hosted: QuotaWindow[] = [
   { plan: 'Antigravity Claude/GPT', window: '5h', used: 0, resets_at: null },
