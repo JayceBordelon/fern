@@ -181,13 +181,13 @@ export class Ingest {
     const session = str(rec.attrs[m.session])
     if (spec === undefined || session === null || !matches(rec.attrs, spec.when)) return out
     const sub = m.agent === undefined ? null : str(rec.attrs[m.agent])
-    // agy keeps the conversation id across launches. Each launch has its own garden.
+    // A session id outlives a launch. The launch's own run wins and the session's cached owner is the fallback.
     const launch = str(rec.resource['fern.run'])
     const owner = this.sessions.get(session)
-    const known = m.harness === 'antigravity' && launch && launch !== owner?.run ? undefined : owner
-    if (known === undefined && sub === null && spec.main_when !== undefined && !matches(rec.attrs, spec.main_when)) return out
+    const known = launch && launch !== owner?.run ? undefined : owner
     const run_id = known?.run ?? launch ?? session
     const agent_id = sub ?? known?.agent ?? MAIN
+    if (agent_id === MAIN && spec.main_when !== undefined && !matches(rec.attrs, spec.main_when)) return out
     if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
     if (agent_id === MAIN) this.run(out, run_id, m.harness, recv)
     else this.lastMs.set(run_id, recv)
@@ -242,8 +242,11 @@ export class Ingest {
       if (typeof body.tool_name === 'string' && AGENT_TOOLS.has(body.tool_name)) this.notePending(session, body.tool_input, recv)
       return out
     }
-    const run_id = this.sessions.get(session)?.run ?? (runHeader || session)
-    if (!this.sessions.has(session)) this.sessions.set(session, { run: run_id, agent: MAIN })
+    const launch = runHeader || null
+    const owner = this.sessions.get(session)
+    const known = launch && launch !== owner?.run ? undefined : owner
+    const run_id = known?.run ?? launch ?? session
+    if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
     const sub = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
     const event = (kind: Kind, agent_id: string, ok: number | null = null) =>
       out.push({ event: { ...blank({ run_id, agent_id, session_id: session, harness: 'claude-code', kind, ts_ms: recv, recv_ms: recv, dkey: hash([session, name, agent_id, recv]) }), ok } })
@@ -252,7 +255,8 @@ export class Ingest {
     if (name === 'SessionStart' && body.source === 'clear') event('clear', MAIN)
     else if (name === 'SubagentStart' && sub !== null) {
       const role = typeof body.agent_type === 'string' && body.agent_type !== '' ? body.agent_type : null
-      const title = cleanTitle(body.description) ?? this.takePending(session, role, recv)
+      const pending = this.takePending(session, role, recv)
+      const title = cleanTitle(body.description) ?? pending
       this.agent(out, { run_id, agent_id: sub, parent_id: MAIN, role, title, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })
       event('agent_start', sub)
     } else if (name === 'SubagentStop' && sub !== null) event('agent_end', sub, 1)

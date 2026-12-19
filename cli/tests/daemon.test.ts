@@ -207,3 +207,24 @@ test('an attached stream replays only its run and detaches on cancel', async () 
     await daemon.stop()
   }
 })
+
+test('a viewer attaching mid-replay gets each milestone update once, in order', async () => {
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null), () => {})
+  const seen: number[] = []
+  let release = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const update = (done: number) => ({ milestone: { run_id: 'r1', agent_id: 'w1', done, total: 3, label: 'Step' } })
+  try {
+    await daemon.take(daemon.ingest.hook({ session_id: 's1', hook_event_name: 'SessionStart', source: 'clear' }, 'r1', Date.now()))
+    await daemon.take([update(0)])
+    daemon.subscribe(msg => { if ('milestone' in msg) seen.push(msg.milestone.done) }, 0, null, () => {}, () => gate)
+    await daemon.take([update(1)])
+    await daemon.take([update(2)])
+    release()
+    for (let wait = 0; wait < 100 && seen.length < 3; wait++) await Bun.sleep(5)
+    await Bun.sleep(20)
+    expect(seen).toEqual([0, 1, 2])
+  } finally {
+    await daemon.stop()
+  }
+})

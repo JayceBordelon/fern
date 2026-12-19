@@ -78,6 +78,35 @@ test('Claude Code: a side request is skipped, a subagent request is its own agen
   expect(events(out)[0]!.agent_id).toBe('a7')
 })
 
+test('Claude Code: a side request after the driver is known leaves its model and fill alone', () => {
+  const ingest = new Ingest()
+  ingest.record(decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!, NOW)
+  const side = decode(logsProto(CLAUDE, [apiRequest({ query_source: 'title', model: 'claude-haiku-5-5', input_tokens: 5, cache_read_tokens: 0 })]), 'x', '', 'logs', KEEP)[0]!
+  expect(ingest.record(side, NOW + 1)).toEqual([])
+  const sub = decode(logsProto(CLAUDE, [apiRequest({ query_source: 'Explore', agent_id: 'a7' })]), 'x', '', 'logs', KEEP)[0]!
+  expect(events(ingest.record(sub, NOW + 2))[0]!.agent_id).toBe('a7')
+  ingest.workerSession('r1', 'w1', 'sw1')
+  const worker = decode(logsProto(CLAUDE, [apiRequest({ 'session.id': 'sw1', query_source: 'worker' })]), 'x', '', 'logs', KEEP)[0]!
+  expect(events(ingest.record(worker, NOW + 3))[0]!.agent_id).toBe('w1')
+})
+
+test('a resumed session lands in the new launch, from telemetry and from hooks', () => {
+  const ingest = new Ingest()
+  const usage = (run?: string) => {
+    const resource = run === undefined ? { 'service.name': 'claude-code' } : { ...CLAUDE, 'fern.run': run }
+    return events(ingest.record(decode(logsProto(resource, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!, NOW))[0]!
+  }
+  expect(usage('r1').run_id).toBe('r1')
+  expect(usage('r5').run_id).toBe('r5')
+  const hook = (run: string | null) => events(ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a1' }, run, NOW))[0]!
+  expect(hook('r5').run_id).toBe('r5')
+  expect(hook('r6').run_id).toBe('r6')
+  expect(usage().run_id).toBe('r6')
+  expect(hook(null).run_id).toBe('r6')
+  ingest.workerSession('r6', 'w1', 's1')
+  expect(usage('r7')).toMatchObject({ run_id: 'r7', agent_id: MAIN })
+})
+
 test('the same record sent twice has the same dedup key', () => {
   const rec = decode(logsProto(CLAUDE, [apiRequest()]), 'x', '', 'logs', KEEP)[0]!
   expect(events(new Ingest().record(rec, NOW))[0]!.dkey).toBe(events(new Ingest().record(rec, NOW + 5))[0]!.dkey)
@@ -124,6 +153,15 @@ test('PreToolUse on Agent or Task pairs tool_input.description with SubagentStar
   expect(agents(expired).at(-1)).toMatchObject({ agent_id: 'a3', role: 'Explore', title: null })
   const direct = ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: 'a4', agent_type: 'Explore', description: 'Direct title' }, 'r1', NOW + 60_010)
   expect(agents(direct).at(-1)).toMatchObject({ agent_id: 'a4', role: 'Explore', title: 'Direct title' })
+})
+
+test('a direct subagent description still consumes its pending title', () => {
+  const ingest = new Ingest()
+  const call = { session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'Old title', subagent_type: 'Explore' } }
+  const start = (id: string, over: Record<string, string> = {}) => agents(ingest.hook({ session_id: 's1', hook_event_name: 'SubagentStart', agent_id: id, agent_type: 'Explore', ...over }, 'r1', NOW + 10)).at(-1)
+  ingest.hook(call, 'r1', NOW)
+  expect(start('a1', { description: 'Direct title' })).toMatchObject({ agent_id: 'a1', title: 'Direct title' })
+  expect(start('a2')).toMatchObject({ agent_id: 'a2', title: null })
 })
 
 test('a worker session is the worker, not the driver, and keeps its title through telemetry', () => {

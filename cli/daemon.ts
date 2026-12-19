@@ -252,6 +252,7 @@ export class Daemon {
     }
     this.listeners.add(deliver)
     // Fix the replay boundary before reading pages. Writes after it arrive through deliver.
+    const milestones = Array.from(this.milestones.values()).filter(milestone => runId === null || runId === milestone.run_id)
     void this.store.replayStart(runId).then(async ({ runs, agents, last }) => {
       if (cancelled) return
       for (const run of runs) listen({ run })
@@ -267,7 +268,7 @@ export class Daemon {
         }
       }
       if (cancelled) return
-      for (const milestone of this.milestones.values()) if (runId === null || runId === milestone.run_id) listen({ milestone })
+      for (const milestone of milestones) listen({ milestone })
       live = true
       for (const msg of buffer) deliver(msg)
       buffer.length = 0

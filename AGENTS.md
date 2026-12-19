@@ -55,7 +55,7 @@ The hosted store is a Supabase project in `server/`. Its local tests and deploy 
   - Claude Code's windows arrive through the status line Fern sets (`fern statusline` posts `rate_limits` to `POST /usage` with `x-fern-claude: 1`). Without a report in five minutes there is no Claude row and the router counts Claude as quota unknown.
   - The daemon (`cli/usage.ts`) checks Codex and Antigravity logins at startup and every five minutes. Use only the exit codes. Status output can name the account.
   - When `codex login status` exits 0, the daemon keeps one `codex app-server` open over stdio. It reads `account/rateLimits/read` after initialization and on each login check, since other sessions run their own turns. Merge sparse `account/rateLimits/updated` windows by `windowDurationMins` (300 and 10080).
-  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry an `id` (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) and `remaining_fraction`, the share left. Routing and the plan table keep `gemini` and `3p` separate.
+  - When `agy login --status` exits 0, the daemon runs `agy usage --json`. Its `command.data.groups[].buckets[]` carry an `id` (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) and `remaining_fraction`, the share left. Routing keeps `gemini` and `3p` separate. [DESIGN.md](DESIGN.md) owns how the plan table shows them.
 
 ## Design
 

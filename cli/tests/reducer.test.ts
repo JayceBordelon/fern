@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { cellsOf, clip, fit } from '../draw/tokens'
+import type { Lines } from '../draw/pane'
 import { MAIN } from '../ingest'
 import { apply, empty, shown } from '../reducer'
 import type { Agent, Event, Msg } from '../types'
-import { board, note } from '../view'
+import { ansi, board, note } from '../view'
 
 const fixture = () => readFileSync(join(import.meta.dir, 'fixtures', 'run.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Msg)
 
@@ -80,4 +82,23 @@ test('with no window reported the footer says so plainly', () => {
   apply(state, driver)
   expect(note(shown(state))).toContain('has not reported a context window for gpt-6-luna')
   expect(note(undefined)).toContain('start one with fern')
+})
+
+test('ansi clips and pads rows by terminal cells, keeping wide glyphs inside the row width', () => {
+  const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '')
+  expect(strip(ansi([[{ text: '🌿ab' }]], 4, 1))).toBe('🌿ab')
+  expect(strip(ansi([[{ text: '🌿a' }]], 4, 1))).toBe('🌿a ')
+  expect(strip(ansi([[{ text: '🌿abc' }]], 4, 1))).toBe('🌿ab')
+  expect(strip(ansi([[{ text: 'a🌿' }, { text: 'z' }]], 2, 1))).toBe('a ')
+  expect(strip(ansi([[{ text: '⠶⠶' }, { text: '' }, { text: ' 100%' }]], 8, 1))).toBe('⠶⠶ 100% ')
+  const cases: Array<[Lines[number], number]> = [
+    [[{ text: '🌿ab' }], 4],
+    [[{ text: '🌿a' }], 4],
+    [[{ text: '🌿abc' }], 4],
+    [[{ text: 'a🌿' }, { text: 'z' }], 2],
+    [[{ text: '🌿' }], 1],
+  ]
+  for (const [line, width] of cases) expect(cellsOf(strip(ansi([line], width, 1)))).toBe(width)
+  expect(clip('🌿ab', 3)).toEqual({ text: '🌿a', cells: 3 })
+  expect(fit('🌿ab', 3)).toBe('🌿…')
 })

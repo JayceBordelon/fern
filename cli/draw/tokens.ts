@@ -115,6 +115,7 @@ export const WORDS = { running: 'unfurling', done: 'frond', failed: 'wilted', wa
 // Emoji past the basic plane draw two cells wide, everything Fern draws besides counts one.
 const WIDE_FROM = 0x1f300
 const WIDE_TO = 0x1faff
+const SURROGATE = /[\uD800-\uDFFF]/
 
 function cellOf(char: string) {
   const code = char.codePointAt(0) ?? 0
@@ -122,21 +123,32 @@ function cellOf(char: string) {
 }
 
 export function cellsOf(text: string) {
+  if (!SURROGATE.test(text)) return text.length
   let cells = 0
   for (const char of text) cells += cellOf(char)
   return cells
+}
+
+export function clip(text: string, width: number) {
+  if (width < 1) return { text: '', cells: 0 }
+  if (!SURROGATE.test(text)) {
+    const kept = text.length <= width ? text : text.slice(0, width)
+    return { text: kept, cells: kept.length }
+  }
+  let kept = ''
+  let cells = 0
+  for (const char of text) {
+    const next = cellOf(char)
+    if (cells + next > width) break
+    kept += char
+    cells += next
+  }
+  return { text: kept, cells }
 }
 
 // One row, never wrapped: anything past the width ends in an ellipsis.
 export function fit(text: string, width: number) {
   if (cellsOf(text) <= width) return text
   if (width < 1) return ''
-  let kept = ''
-  let cells = 0
-  for (const char of text) {
-    cells += cellOf(char)
-    if (cells > width - 1) break
-    kept += char
-  }
-  return kept.trimEnd() + ELLIPSIS
+  return clip(text, width - 1).text.trimEnd() + ELLIPSIS
 }

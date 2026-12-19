@@ -49,7 +49,8 @@ export function route(task: Task, size: Size, available: Availability, model?: s
     const left = 100 - Math.max(0, ...windows.map(w => w.used))
     if (left <= 0) continue
 
-    const effort = LEVELS.findLast(e => OUTPUT[e] <= OUTPUT[target] && entry.efforts.includes(e))!
+    const effort = LEVELS.findLast(e => OUTPUT[e] <= OUTPUT[target] && entry.efforts.includes(e))
+    if (!effort) continue
     const cost = tokenCost(entry, input, OUTPUT[effort])
     const score = cost / (fit * left)
     if (score >= lowest) continue

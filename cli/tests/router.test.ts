@@ -57,3 +57,17 @@ test('every task and size picks a supported effort with the right price tier', (
   }
   expect(route('implement', 'large', all, 'gpt-6.2-sol').reason).toContain('$1.320')
 })
+
+test('agy routes clamp to the efforts agy accepts and every eligible route picks a listed effort', () => {
+  expect(route('implement_hard', 'large', { '3p': [] })).toMatchObject({ harness: 'agy', model: 'claude-opus-5-5', effort: 'high' })
+  expect(route('long_horizon', 'large', { '3p': [] })).toMatchObject({ harness: 'agy', model: 'claude-sonnet-5-5', effort: 'high' })
+  expect(catalog.routes.filter(r => r.harness === 'agy').every(r => !r.efforts.includes('max'))).toBe(true)
+  for (const entry of catalog.routes) {
+    if (entry.available === false) continue
+    for (const task of TASKS) for (const size of SIZES) {
+      const floor = task === 'implement_hard' || task === 'long_horizon' ? 5 : 4
+      if (entry.fit[task] < floor || (entry.lightOnly && (task !== 'quick' || size === 'large'))) continue
+      expect(entry.efforts).toContain(route(task, size, all, entry.id).effort)
+    }
+  }
+})

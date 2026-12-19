@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-18",
+  "version": "2026-12-19",
   "routes": [
     {
       "id": "claude-fable-5-2", "harness": "claude", "quota": "claude",
@@ -104,13 +104,13 @@
     },
     {
       "id": "agy:claude-opus-5-5", "harness": "agy", "quota": "3p",
-      "efforts": ["low", "medium", "high", "max"],
+      "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 4, "output": 20},
       "fit": {"explore": 4, "research": 5, "implement": 5, "implement_hard": 5, "review": 4, "long_horizon": 5, "quick": 3}
     },
     {
       "id": "agy:claude-sonnet-5-5", "harness": "agy", "quota": "3p",
-      "efforts": ["low", "medium", "high", "max"],
+      "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 2, "output": 10},
       "fit": {"explore": 5, "research": 4, "implement": 5, "implement_hard": 4, "review": 4, "long_horizon": 5, "quick": 4}
     }
