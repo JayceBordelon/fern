@@ -2,6 +2,17 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.6.1] - 2026-12-18
+
+### Added
+
+- Verify worker outcomes and respect memory corrections.
+
+### Changed
+
+- Redesign the plan usage table across `fern garden` and `fern status` with explicit `5h used` and `Week used` headers, per-window inline reset times, wider bars on spacious panes, `--` for unreported windows and `Antigravity Gemini` naming.
+- Launch Antigravity drivers and workers with `--dangerously-skip-permissions`.
+
 ## [1.6.0] - 2026-12-18
 
 ### Added
