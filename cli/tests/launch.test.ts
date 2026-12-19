@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { MILESTONES_TOOL, claudeMcp, claudeSettings, codexConfig, harnessEnv } from '../harness'
-import { DRIVERS, gardenAction, ghosttyScript, harnessCommand, modelName, modelsFor, waitForGarden } from '../launch'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { agyWorkspace, DRIVERS, gardenAction, ghosttyScript, harnessCommand, modelName, modelsFor, waitForGarden } from '../launch'
 import { HOST } from '../paths'
 import { select } from '../style'
 
@@ -77,8 +79,12 @@ test('harnessCommand passes the chosen model and flags for each driver', () => {
     expect(harnessCommand('codex', 'r1', 'new', 'gpt-6.3-astra', ['--bar']).slice(0, 3)).toEqual(['/opt/bin/codex', '-m', 'gpt-6.3-astra'])
     expect(harnessCommand('codex', 'r1', 'continue', 'gpt-6.2-sol', []).slice(0, 5)).toEqual(['/opt/bin/codex', 'resume', '--last', '-m', 'gpt-6.2-sol'])
     expect(harnessCommand('codex', 'r1', 'resume', 'gpt-6.2-sol', []).slice(0, 4)).toEqual(['/opt/bin/codex', 'resume', '-m', 'gpt-6.2-sol'])
-    expect(() => harnessCommand('agy', 'r1', 'new', 'gemini-4-neon', [])).toThrow('coming soon')
-    expect(DRIVERS.find(d => d.id === 'agy')?.command).toBeUndefined()
+    expect(DRIVERS.every(driver => typeof driver.command === 'function')).toBe(true)
+    expect(harnessCommand('agy', 'r1', 'new', 'gemini-4-neon', ['--mode', 'plan'])).toEqual([
+      '/opt/bin/agy', '--no-server', '--model', 'gemini-4-neon', '--mode', 'plan',
+    ])
+    expect(harnessCommand('agy', 'r1', 'continue', 'agy:claude-opus-5-5', []).slice(-2)).toEqual(['claude-opus-5-5', '--continue'])
+    expect(harnessCommand('agy', 'r1', 'resume', 'gemini-4-carbon', []).at(-1)).toBe('agentview')
   } finally {
     which.mockRestore()
   }
@@ -141,22 +147,22 @@ test('the raw-mode selector navigates with arrows and j/k, skips disabled rows a
   const choices = [
     { value: 'claude', label: 'Claude Code' },
     { value: 'codex', label: 'Codex' },
-    { value: 'agy', label: 'Antigravity', hint: 'coming soon', disabled: true },
+    { value: 'unavailable', label: 'Unavailable', hint: 'disabled', disabled: true },
   ]
 
   const input = new FakeTTY()
   let out = ''
   const pending = select('Harness', choices, { input, output: { write: t => { out += t } } })
   input.emit('data', Buffer.from('\x1b[B')) // claude -> codex
-  input.emit('data', Buffer.from('j'))      // codex -> skips agy -> wraps to claude
-  input.emit('data', Buffer.from('\x1b[A')) // claude -> skips agy -> wraps to codex
+  input.emit('data', Buffer.from('j'))      // codex -> skips disabled -> wraps to claude
+  input.emit('data', Buffer.from('\x1b[A')) // claude -> skips disabled -> wraps to codex
   input.emit('data', Buffer.from('\r'))     // enter
   expect(await pending).toBe('codex')
   expect(input.raw).toEqual([true, false])
   expect(input.paused).toBe(true)
   expect(out).toContain('\x1b[?25l')
   expect(out).toContain('\x1b[?25h')
-  expect(out).toContain('coming soon')
+  expect(out).toContain('disabled')
 
   // Esc and Ctrl-C cancel cleanly restoring the terminal.
   for (const key of ['\x1b', '\x03']) {
@@ -169,4 +175,31 @@ test('the raw-mode selector navigates with arrows and j/k, skips disabled rows a
     expect(cancelInput.paused).toBe(true)
     expect(cancelOut).toContain('\x1b[?25h')
   }
+})
+
+test('each Antigravity driver has a private garden and removes only its own config', () => {
+  const a = agyWorkspace('r1')
+  const b = agyWorkspace('r2')
+  try {
+    for (const [workspace, run] of [[a, 'r1'], [b, 'r2']] as const) {
+      const file = join(workspace.dir, '.agents', 'mcp_config.json')
+      const { garden } = JSON.parse(readFileSync(file, 'utf8')).mcpServers
+      expect(garden.command).toBe(process.execPath)
+      expect(garden.args.slice(-3)).toEqual(['mcp', '--run', run])
+    }
+    a.clean()
+    expect(existsSync(a.dir)).toBe(false)
+    expect(existsSync(b.dir)).toBe(true)
+  } finally {
+    a.clean()
+    b.clean()
+  }
+})
+
+test('Antigravity exports driver usage to the local garden without enabling worker logs', () => {
+  expect(harnessEnv('agy', 'r3')).toMatchObject({
+    ANTIGRAVITY_OTEL_ENABLED: 'true', ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+    OTEL_RESOURCE_ATTRIBUTES: 'fern.run=r3', OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_TOOL_CONTENT: '0',
+  })
+  expect([harnessEnv('agy', 'r3', 'w1').ANTIGRAVITY_OTEL_ENABLED]).toEqual([process.env.ANTIGRAVITY_OTEL_ENABLED])
 })

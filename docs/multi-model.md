@@ -1,6 +1,8 @@
 # Many models, one garden
 
-Claude Code and Codex can both drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge that leads with its task title, followed by its exact model and effort in dim text.
+Claude Code, Codex and Antigravity can each drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge that leads with its task title, followed by its exact model and effort in dim text.
+
+To drive with Antigravity, run `fern pref`, select Antigravity and choose a model. Fern launches `agy` with a temporary workspace directory containing the [garden MCP configuration](https://antigravity.google/docs/cli/mcp/) for this run. Approve the workspace and tool calls when prompted. Fern removes the directory on normal exit and leaves your project and global settings alone. Continue reopens the latest conversation and Resume opens Agent View.
 
 ## Drivers and workers
 
@@ -50,7 +52,7 @@ The driver checks on a worker with `worker_status`, as [worker results](garden.m
 ## Privacy
 
 - The garden listens on 127.0.0.1 only and keeps metadata: ids, model names, token counts, durations, outcomes.
-- Fern disables content logging for Claude Code and Codex telemetry and keeps Antigravity replies out of the log.
+- Fern disables content logging for all three drivers and keeps Antigravity worker replies out of the log.
 - A worker's last reply is held in memory for its driver and never written down.
 - Accounts are read only through each CLI's own status command. Fern never opens a credential file.
 

@@ -38,7 +38,7 @@ export function sitePage() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fern, a terminal garden for coding agents</title>
-<meta name="description" content="One command for Claude Code and Codex, with a braille garden that grows with your context and routes work to the right model.">
+<meta name="description" content="One command for Claude Code, Codex and Antigravity, with a braille garden that grows with your context and routes work to the right model.">
 <meta property="og:title" content="Fern">
 <meta property="og:description" content="A terminal garden for coding agents.">
 <link rel="icon" href="/fern-mark.svg" type="image/svg+xml">
@@ -59,7 +59,7 @@ ${SITE_CSS}</style>
 ${step('1. Install', 'curl -fsSL https://fern-agent.com/install | sh')}
 ${step('2. Start a session', 'fern')}
 </ol>
-<p class="note">Works with Claude Code and Codex, with Antigravity as a worker. The worker tools are wired into each one for you, and the garden opens in a pane beside it.</p>
+<p class="note">Choose Claude Code, Codex or Antigravity to lead your workers. The worker tools are wired into each one for you, and the garden opens in a pane beside it.</p>
 <div class="links"><a class="btn" href="${REPO}">View on GitHub</a></div>
 </section>
 <footer>Open source under the MIT license.</footer>

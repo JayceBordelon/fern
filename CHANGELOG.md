@@ -2,6 +2,12 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.6.0] - 2026-12-18
+
+### Added
+
+- Choose Antigravity in `fern pref` to lead workers, continue a conversation or open Agent View. The garden shows token usage and tool calls for the active run.
+
 ## [1.5.1] - 2026-12-18
 
 ### Fixed

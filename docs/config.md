@@ -21,7 +21,7 @@ When you pick a harness and model on first launch and choose to save it, Fern wr
 }
 ```
 
-`harness` is `claude`, `codex` or `agy`, though only Claude Code and Codex can drive for now. Run `fern pref` to inspect your saved default and account choices, pick a different default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
+`harness` is `claude`, `codex` or `agy` for Claude Code, Codex or Antigravity respectively. Run `fern pref` to inspect your saved default and account choices, pick a different default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
 
 ## roles.json
 

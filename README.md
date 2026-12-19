@@ -13,11 +13,11 @@ A braille gardener tends a fern that grows with your agent's context window. Eve
 
 ## What it is
 
-- `fern`: picks a harness and model (or launches your saved default), wired to the garden. Claude Code and Codex can drive. Antigravity is a worker only for now.
+- `fern`: picks a harness and model (or launches your saved default), wired to the garden. Choose Claude Code, Codex or Antigravity as the driver.
 - `fern pref`: shows and changes your default harness and model, plus your account choices.
 - `fern status`: shows your sign-in, default, daemon, live runs, workers, quota, cloud sync and harness logins.
 - `fern stop`: stops every worker, closes viewers and brings the daemon down.
-- Worker tools let either driver hand work to Claude, GPT or Gemini. Fern chooses the model and effort for each task unless you name a model.
+- Worker tools let any driver hand work to Claude, GPT or Gemini. Fern chooses the model and effort for each task unless you name a model.
 
 ## Install
 

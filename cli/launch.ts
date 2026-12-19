@@ -1,5 +1,8 @@
 // `fern`: sign-in first, default or picked harness and model, telemetry and MCP wired in, and a confirmed
 // garden pane beside it in tmux or Ghostty.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { harnessLogins, signedIn } from './account'
 import { loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
@@ -13,7 +16,7 @@ export type Session = 'new' | 'continue' | 'resume'
 export type StartOpts = { session?: Session; noGarden?: boolean; args: string[] }
 export type Driver = {
   id: Harness; name: string; recommended: readonly string[]
-  command?: (run: string, session: Session, model: string, args: readonly string[]) => string[]
+  command: (run: string, session: Session, model: string, args: readonly string[]) => string[]
 }
 
 export const DRIVERS: readonly Driver[] = [
@@ -25,7 +28,13 @@ export const DRIVERS: readonly Driver[] = [
     id: 'codex', name: 'Codex', recommended: ['gpt-6.3-astra', 'gpt-6.2-sol'],
     command: (run, session, model, args) => [need('codex'), ...(session === 'continue' ? ['resume', '--last'] : session === 'resume' ? ['resume'] : []), '-m', model, ...codexConfig(run), ...args],
   },
-  { id: 'agy', name: 'Antigravity', recommended: ['gemini-4-neon', 'gemini-4-carbon'] },
+  {
+    id: 'agy', name: 'Antigravity', recommended: ['gemini-4-neon', 'gemini-4-carbon'],
+    command: (_run, session, model, args) => [
+      need('agy'), '--no-server', '--model', model.replace(/^agy:/, ''),
+      ...(session === 'continue' ? ['--continue'] : session === 'resume' ? ['agentview'] : []), ...args,
+    ],
+  },
 ]
 
 export const GARDEN_TIMEOUT_MS = 5000
@@ -53,7 +62,7 @@ export function modelsFor(harness: Harness) {
 }
 
 export async function pickDefault(): Promise<Pref | null> {
-  const harness = await select<Harness>('Harness', DRIVERS.map(d => ({ value: d.id, label: d.name, ...(d.command ? {} : { hint: 'coming soon', disabled: true }) })))
+  const harness = await select<Harness>('Harness', DRIVERS.map(d => ({ value: d.id, label: d.name })))
   if (harness === null) return null
   const model = await select<string>('Model', modelsFor(harness).map(m => ({ value: m.id, label: m.name, hint: m.recommended ? `${m.id} · recommended` : m.id })))
   return model === null ? null : { harness, model }
@@ -61,8 +70,25 @@ export async function pickDefault(): Promise<Pref | null> {
 
 export function harnessCommand(harness: Harness, run: string, session: Session, model: string, args: readonly string[]) {
   const driver = DRIVERS.find(d => d.id === harness)
-  if (!driver?.command) throw new Error(`fern: ${driver?.name ?? harness} is coming soon as a driver. Run fern pref to choose another default.`)
+  if (!driver) throw new Error(`fern: unknown harness ${harness}`)
   return driver.command(run, session, model, args)
+}
+
+// agy reads MCP definitions from workspace roots. Give each launch a private root
+// so concurrent drivers never share a run id or modify the user's configuration.
+export function agyWorkspace(run: string, root = tmpdir()) {
+  const dir = mkdtempSync(join(root, 'fern-agy-'))
+  const clean = () => rmSync(dir, { recursive: true, force: true })
+  try {
+    const [command, ...args] = self()
+    mkdirSync(join(dir, '.agents'))
+    const garden = { command, args: [...args, 'mcp', '--run', run] }
+    writeFileSync(join(dir, '.agents', 'mcp_config.json'), JSON.stringify({ mcpServers: { garden } }), { mode: 0o600 })
+    return { dir, clean }
+  } catch (error) {
+    clean()
+    throw error
+  }
 }
 
 // Only split when the daemon confirms that no viewer is connected. Inside tmux, the pane belongs to tmux.
@@ -155,7 +181,15 @@ export async function start(opts: StartOpts) {
     if (action !== 'skip') { splitGarden(action); await waitForGarden(action) }
     console.error(`fern: ${driverName(pref.harness)} · ${modelName(pref.model)} · run ${run}`)
   }
-  const child = Bun.spawn(cmd, { env: harnessEnv(pref.harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
-  process.on('SIGINT', () => {})
-  process.exit(await child.exited)
+  const workspace = pref.harness === 'agy' ? agyWorkspace(run) : undefined
+  let code: number
+  try {
+    if (workspace) cmd.splice(1, 0, '--add-dir', workspace.dir)
+    const child = Bun.spawn(cmd, { env: harnessEnv(pref.harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
+    process.on('SIGINT', () => {})
+    code = await child.exited
+  } finally {
+    workspace?.clean()
+  }
+  process.exit(code)
 }
