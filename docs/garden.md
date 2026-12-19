@@ -11,7 +11,11 @@ The daemon reports the number of connected viewers in `/health`. When that count
 
 Elsewhere, Fern prints `Open the garden beside this: fern garden`. Fern skips both the split and the hint if a viewer is connected, an older daemon omits the count, or you pass `--no-garden`. The daemon still collects telemetry.
 
-`fern garden` follows the daemon's stream and exits cleanly when the daemon stops. `fern garden --attach <run>` shows one run. Closing a viewer or ending a session leaves the daemon running. Run `fern status` to inspect the daemon, live runs, workers, quota, cloud sync and logins (`GET /status` serves runs and workers). Run `fern stop` to stop every worker and its child process tree, close garden viewers, stop the daemon and verify port 4319 is free.
+`fern garden` follows the daemon's stream and exits cleanly when the daemon stops. `fern garden --attach <run>` shows one run. Closing a viewer or ending a session leaves the daemon running.
+
+After an upgrade, starting Fern or a live garden replaces an older daemon if it reports no live workers. This closes its viewers. If workers are still running or their status is unavailable, Fern connects to the existing daemon.
+
+Run `fern status` to inspect the daemon, live runs, workers, quota, cloud sync and logins (`GET /status` serves runs and workers). Run `fern stop` to stop every worker and its child process tree, close garden viewers, stop the daemon and verify port 4319 is free.
 
 1. **Ingest.** OTLP/HTTP logs and traces arrive on `127.0.0.1:4318`, protobuf or JSON. Each harness is described by a mapping file in `cli/mappings` that says which events mean usage, compaction or a tool call and which attributes hold the session, model and tokens. Claude Code's hooks, the MCP tools and the workers add the rest on `127.0.0.1:4319`.
 2. **Reduce.** Every run message lands in one log, then in the reducer, which keeps each run's driver, its fill and its crew.

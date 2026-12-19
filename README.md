@@ -39,7 +39,7 @@ The first `fern` signs you in with Google and lets you set two optional switches
 
 In tmux, or in Ghostty on macOS, Fern opens the garden on the right and confirms it connected before starting the session. The chat keeps the keyboard.
 
-Elsewhere, run `fern garden` in another pane. Fern skips the split if a garden is already open or you pass `--no-garden`. The shared daemon stays up until you run `fern stop`.
+Elsewhere, run `fern garden` in another pane. Fern skips the split if a garden is already open or you pass `--no-garden`. The shared daemon stays up between sessions. After an upgrade, Fern replaces the older daemon once it can confirm there are no live workers.
 
 ## Flags and commands
 

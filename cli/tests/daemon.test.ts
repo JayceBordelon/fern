@@ -143,6 +143,12 @@ wait
     const workerPid = status.workers[0]!.pid!
     expect(groupAlive(workerPid)).toBe(true)
 
+    const upgrade = await fetch(`${url}/stop`, {
+      method: 'POST', headers: { 'x-fern-stop': '1', 'x-fern-if-idle': pkg.version },
+    })
+    expect(upgrade.status).toBe(409)
+    expect(groupAlive(workerPid)).toBe(true)
+
     // Stop everything on the scratch daemon.
     const result = await stopDaemon({ url })
     expect(result).toEqual({ running: true, workers: 1, viewers: 1 })
