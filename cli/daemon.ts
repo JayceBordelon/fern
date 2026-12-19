@@ -47,6 +47,22 @@ async function spawnDaemon() {
   }
 }
 
+function idle(workers: DaemonStatus['workers']) {
+  return Array.isArray(workers) && workers.every(w =>
+    w.pid === null && ['idle', 'failed', 'stopped'].includes(w.status))
+}
+
+// Older daemons only support /status and /stop. Newer ones also check at shutdown.
+async function retire(url: string, version: string, signal: AbortSignal) {
+  const options = { signal, redirect: 'error' } as const
+  const status = await fetch(`${url}/status`, options)
+  if (!status.ok || !idle((await status.json() as DaemonStatus).workers)) return false
+  const stop = await fetch(`${url}/stop`, {
+    ...options, method: 'POST', headers: { 'x-fern-stop': '1', 'x-fern-if-idle': version },
+  })
+  return stop.status === 204
+}
+
 // Both launch and garden wait for the same daemon. Spawn once and only poll for readiness.
 export async function ensureDaemon({
   timeoutMs = Number(process.env.FERN_DAEMON_TIMEOUT_MS ?? DAEMON_TIMEOUT_MS),
@@ -56,12 +72,22 @@ export async function ensureDaemon({
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('fern: FERN_DAEMON_TIMEOUT_MS must be a positive integer.')
   const signal = AbortSignal.timeout(timeoutMs)
   let launched = false
+  let retiring = false
   while (!signal.aborted) {
     try {
       const res = await fetch(`${url}/health`, { signal, redirect: 'error' })
       if (res.ok) {
         const health = await res.json() as { fern?: string; note?: string | null; viewers?: number }
-        if (typeof health.fern === 'string') return health
+        const version = health.fern
+        if (typeof version === 'string') {
+          if (!/^\d+\.\d+\.\d+$/.test(version) || Bun.semver.order(version, pkg.version) >= 0) return health
+          if (!retiring) {
+            retiring = await retire(url, version, signal).catch(() => false)
+            if (!retiring) return health
+          }
+          await Bun.sleep(25)
+          continue
+        }
       }
     } catch {
       // The daemon has not answered yet.
@@ -161,6 +187,7 @@ export class Daemon {
   private servers: Array<ReturnType<typeof Bun.serve>> = []
   private timer: ReturnType<typeof setInterval> | undefined
   private stopping = false
+  private requests = 0
 
   constructor(
     windows: Record<string, number>,
@@ -260,6 +287,8 @@ export class Daemon {
   async shutdown() {
     if (this.stopping) return
     this.stopping = true
+    // Send the reply before closing the viewer connections.
+    await Bun.sleep(0)
     await this.stop()
     this.onExit()
   }
@@ -297,11 +326,13 @@ export class Daemon {
     const run = req.headers.get('x-fern-run') || null
     if (url.pathname === '/mcp' && req.method === 'POST') {
       const body = await req.json()
+      if (this.stopping) return new Response(null, { status: 503 })
+      this.requests++
       const answer = await handle(body, run, req.headers.get('x-fern-agent'), this, async (r, agent, done, total, label, title) => {
         if (!this.ingest.hasAgent(r, agent)) throw new Error(`No agent "${agent}" in this run. Use a worker id from worker_start.`)
         const updates = title === undefined ? [] : (this.workers.retitle(r, agent, title), this.ingest.retitle(r, agent, title))
         await this.take([...updates, { milestone: { run_id: r, agent_id: agent, done, total, label, ...(title === undefined ? {} : { title }) } }])
-      }, pkg.version)
+      }, pkg.version).finally(() => { this.requests-- })
       return answer === null ? new Response(null, { status: 202 }) : Response.json(answer)
     }
     if (url.pathname === '/mcp') return new Response('method not allowed', { status: 405 })
@@ -340,8 +371,9 @@ export class Daemon {
     if (url.pathname === '/status' && req.method === 'GET') return Response.json(this.status(), { headers: { 'cache-control': 'no-store' } })
     if (url.pathname === '/health') return Response.json({ fern: pkg.version, note, viewers: this.listeners.size })
     if (url.pathname === '/stop' && req.method === 'POST' && req.headers.get('x-fern-stop') === '1') {
-      // Send the reply before closing the viewer connections.
-      setImmediate(() => this.shutdown())
+      const version = req.headers.get('x-fern-if-idle')
+      if (version !== null && (version !== pkg.version || this.requests > 0 || !idle(this.workers.list()))) return new Response(null, { status: 409 })
+      void this.shutdown()
       return new Response(null, { status: 204 })
     }
     return new Response('not found', { status: 404 })
