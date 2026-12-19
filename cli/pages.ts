@@ -1,8 +1,8 @@
 // Self-contained browser pages for Fern sign-in, served only on 127.0.0.1.
-// Renders the real braille garden from fern/hooks/garden.ts with colors from fern/hooks/tokens.ts.
-import { FRAME_MS, GARDEN, act, drawGarden, regrounded, sceneSize, seeded } from '../fern/hooks/garden'
-import type { Arms, Behavior, Garden, Legs, Shot, Size } from '../fern/hooks/garden'
-import { BACKGROUND, CROZIER, DIM, DONE_MARK, EMBER, FROND, LINE, SECONDARY, SPROUT, TEXT, TOKENS, WILT_MARK } from '../fern/hooks/tokens'
+// Renders the real braille garden from cli/draw/garden.ts with colors from cli/draw/tokens.ts.
+import { FRAME_MS, GARDEN, act, drawGarden, regrounded, sceneSize, seeded } from './draw/garden'
+import type { Arms, Behavior, Garden, Legs, Shot, Size } from './draw/garden'
+import { BACKGROUND, CROZIER, DIM, DONE_MARK, EMBER, FROND, LINE, SECONDARY, SPROUT, TEXT, TOKENS, WILT_MARK } from './draw/tokens'
 
 export type Choices = { memory: boolean; traces: boolean }
 
@@ -17,7 +17,7 @@ export const CHOICES = [
     purpose: 'traces',
     name: 'Routing optimization',
     about: 'Fern learns which models do your work best for less.',
-    details: 'Saves how each task went: what kind of task it was, the model and effort, the cost, and whether it got done. Fern uses this to send each kind of task to the model that does it well for the least money. Never prompts, replies, code, files or paths.',
+    details: 'Saves the task type, harness, model, effort, cost and result. For failed tasks, Fern also saves the reason and step sequence, including tool names, outcomes, error codes, token counts and timing. It never saves task content, prompts, replies, code, files, paths, tool arguments or output. Fern analyzes results from all users together, without identities, to find which models fail at which tasks.',
   },
 ] as const
 

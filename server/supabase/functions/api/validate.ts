@@ -75,6 +75,38 @@ const shape = (fields: Record<string, [Check, boolean]>) => (v: unknown, path: s
   return out
 }
 
+const stepKind = oneOf('session', 'usage', 'tool', 'compaction', 'clear', 'agent_start', 'agent_end')
+const outcome = oneOf('ok', 'failed', 'cancelled')
+const errorCode = oneOf('permission_denied', 'missing_dependency', 'invalid_arguments', 'test_failed', 'rate_limited', 'context_exhausted', 'timeout', 'provider_error', 'unknown')
+const count = int(0)
+
+const steps: Check = (v, path) => {
+  if (!Array.isArray(v)) throw invalid(path, 'expected an array')
+  let last = 0
+  for (const [i, step] of v.entries()) {
+    const at = `${path}[${i}]`
+    if (!Array.isArray(step) || step.length !== 7) throw invalid(at, 'expected a seven-field step')
+    const [ms, kind, tool, result, error, input, output] = step
+    count(ms, at)
+    if (ms < last) throw invalid(at, 'steps must be chronological')
+    last = ms
+    stepKind(kind, at)
+    if (tool !== null && (kind !== 'tool' || typeof tool !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(tool))) throw invalid(at, 'invalid tool')
+    if (result !== null) outcome(result, at)
+    if (error !== null) {
+      if (result !== 'failed') throw invalid(at, 'only a failed step can have an error code')
+      errorCode(error, at)
+    }
+    count(input, at)
+    count(output, at)
+  }
+  // All allowed fields are ASCII, so the compact JSON length is its byte count.
+  if (JSON.stringify(v).length > 4096) throw invalid(path, 'steps exceed 4096 bytes')
+  return v
+}
+
+const failureTrace = shape({ harness_version: [ident, false], steps: [steps, true] })
+
 const evaluation = shape({
   id: [uuid, true],
   occurred_at: [timestamp, true],
@@ -85,6 +117,7 @@ const evaluation = shape({
   cost_usd: [cost, false],
   verdict: [oneOf('pass', 'fail'), true],
   failure: [oneOf('wrong_result', 'incomplete', 'broke_something', 'too_slow', 'too_costly', 'other'), false],
+  failure_trace: [failureTrace, false],
 })
 
 export function parseEvaluations(body: unknown): Row[] {
@@ -96,6 +129,9 @@ export function parseEvaluations(body: unknown): Row[] {
     ids.add(row.id)
     if (row.verdict === 'fail' && row.failure === null) throw invalid(`evaluations[${i}].failure`, 'required for a failed task')
     if (row.verdict === 'pass' && row.failure !== null) throw invalid(`evaluations[${i}].failure`, 'only for a failed task')
+    if (Object.hasOwn(value, 'failure_trace') && (row.verdict !== 'fail' || row.failure_trace === null)) {
+      throw invalid(`evaluations[${i}].failure_trace`, 'expected a trace on a failed task')
+    }
     return row
   })
 }

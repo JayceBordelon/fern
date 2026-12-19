@@ -5,7 +5,7 @@ import { withSupabase } from '@supabase/server'
 import { withPostgresClient } from '@supabase/server/middleware/postgres'
 import { HttpError, isUuid, parseAfter, parseConsent, parseDays, parseEvaluations, parseMemory } from './validate.ts'
 
-const MAX_EVALUATION_BYTES = 128 * 1024
+const MAX_EVALUATION_BYTES = 512 * 1024
 const MAX_BODY_BYTES = 16 * 1024
 const MEMORY_PAGE = 500
 

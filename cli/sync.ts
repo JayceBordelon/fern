@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import type { FSWatcher } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import { SUPABASE, loadSession, renewSession, sessionPath } from './account'
+import { NOTICE_VERSION, SUPABASE, loadSession, renewSession, sessionPath } from './account'
 import type { AuthSession, Purpose, Supabase } from './account'
 import { memoryUuid, taskUuid } from './outbox'
 import type { Verdict } from './outbox'
@@ -203,7 +203,7 @@ export class Syncer {
     const notice = session?.consent?.notice_version ?? null
     const consent: Record<Purpose, boolean> = {
       memory: session?.consent?.memory === true,
-      traces: session?.consent?.traces === true,
+      traces: session?.consent?.traces === true && notice === NOTICE_VERSION,
     }
     const identityChanged = user !== this.lastUser || notice !== this.lastNotice
     for (const purpose of ['memory', 'traces'] as const) {
@@ -220,7 +220,7 @@ export class Syncer {
   async queueRoutingEval(run: string, { worker, category, verdict, failure }: Verdict): Promise<boolean> {
     const { session, consent } = this.consentState()
     if (!session || !consent.traces || this.blocked.traces) return false
-    const info = await this.store.task(run, worker ?? 'main')
+    const info = await this.store.task(run, worker ?? 'main', verdict)
     const now = this.now()
     const count = await this.store.enqueueOutbox(session.user_id, {
       id: taskUuid(run, worker), occurred_at: new Date(now).toISOString(), category, ...info, verdict, failure,
@@ -415,6 +415,7 @@ export class Syncer {
         return { kind: 'auth_failed' }
       }
       if (renewed.user_id !== session.user_id || !renewed.consent?.[purpose]) return { kind: 'auth_failed' }
+      if (purpose === 'traces' && renewed.consent.notice_version !== NOTICE_VERSION) return { kind: 'auth_failed' }
       if (renewed.access_token === session.access_token) {
         this.recordBackoff(purpose, 'unauthorized (401)')
         return { kind: 'retry' }

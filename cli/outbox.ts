@@ -2,11 +2,14 @@
 import { createHash } from 'node:crypto'
 import catalog from './models.json'
 import { tokenCost } from './router'
+import type { Event, Kind } from './types'
 
 const NS_MEMORY = '9f3a6d10-4b2c-4e8f-9a1b-2c3d4e5f6a03'
 const NS_TASK = '9f3a6d10-4b2c-4e8f-9a1b-2c3d4e5f6a04'
 export const IDENT = /^[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,127}$/
 export const FAILURES = ['wrong_result', 'incomplete', 'broke_something', 'too_slow', 'too_costly', 'other'] as const
+const ERROR_CODES = new Set(['permission_denied', 'missing_dependency', 'invalid_arguments', 'test_failed', 'rate_limited', 'context_exhausted', 'timeout', 'provider_error', 'unknown'])
+export const errorCode = (value: unknown) => typeof value === 'string' && ERROR_CODES.has(value) ? value : null
 
 export type Verdict = {
   worker?: string
@@ -20,6 +23,7 @@ export type TaskInfo = {
   model: string
   effort: string | null
   cost_usd: number | null
+  failure_trace?: { harness_version: string | null; steps: Step[] }
 }
 
 export type Evaluation = TaskInfo & Omit<Verdict, 'worker'> & { id: string; occurred_at: string }
@@ -38,6 +42,28 @@ export const memoryUuid = (relPath: string) => uuid5(NS_MEMORY, relPath)
 export const taskUuid = (run: string, worker?: string) => uuid5(NS_TASK, `${run}/${worker ?? 'main'}`)
 
 export type TaskUsage = { tok_in: number | null; tok_out: number | null }
+export type TraceEvent = Pick<Event, 'ts_ms' | 'kind' | 'tool' | 'ok' | 'error_code' | 'tok_in' | 'tok_out' | 'harness_version'>
+type Step = [number, Kind, string | null, 'ok' | 'failed' | null, string | null, number, number]
+
+const count = (n: number | null) => n !== null && Number.isInteger(n) && n >= 0 && n <= 2_147_483_647 ? n : 0
+
+// Read newest first so the last steps survive the size limit. Only ASCII identifiers reach the wire.
+export function failureTrace(start: number, events: Iterable<TraceEvent>) {
+  const steps: Step[] = []
+  let harness_version = null
+  let bytes = 2
+  for (const e of events) {
+    if (!harness_version && e.harness_version && IDENT.test(e.harness_version)) harness_version = e.harness_version
+    const tool = e.kind === 'tool' && e.tool && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(e.tool) ? e.tool : null
+    const outcome = e.ok === 1 ? 'ok' : e.ok === 0 ? 'failed' : null
+    const ms = Math.max(0, Math.min(2_147_483_647, e.ts_ms - start))
+    const step: Step = [ms, e.kind, tool, outcome, outcome === 'failed' ? errorCode(e.error_code) : null, count(e.tok_in), count(e.tok_out)]
+    bytes += JSON.stringify(step).length + (steps.length ? 1 : 0)
+    if (bytes > 4096) break
+    steps.push(step)
+  }
+  return { harness_version, steps: steps.reverse() }
+}
 
 // Price each request separately so a long task made of short requests keeps the short rate.
 function taskCost(harness: TaskInfo['harness'], model: string, usage: TaskUsage[]) {

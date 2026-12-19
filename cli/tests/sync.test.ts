@@ -214,7 +214,7 @@ test('only drivers see the routing tools and calls reject forged fields and inva
     for (const bad of [
       { worker: 'main' }, { category: 'free text' }, { category: 'a/b' }, { category: 'a'.repeat(129) },
       { verdict: 'fail' }, { verdict: 'fail', failure: 'arbitrary' }, { verdict: 'ok' }, { failure: 'other' },
-      { model: 'gpt-5' }, { cost_usd: 1 }, { prompt: 'private' }, { user_id: 'u2' },
+      { model: 'gpt-5' }, { cost_usd: 1 }, { prompt: 'private' }, { user_id: 'u2' }, { failure_trace: { steps: [] } },
     ]) await expect(mcp(daemon, 'task_verdict', { ...verdict, ...bad })).rejects.toThrow()
     for (const args of [{ days: 0 }, { days: 1.5 }, { days: '7' }, { days: 2147483648 }, { since: 1 }]) {
       await expect(mcp(daemon, 'routing_profile', args)).rejects.toThrow('days')
@@ -226,7 +226,7 @@ test('only drivers see the routing tools and calls reject forged fields and inva
   }
 })
 
-test('telemetry stays local and a driver can correct run and worker verdicts by task id', async () => {
+test('only failures attach steps from the selected run or worker, and a pass clears them', async () => {
   const { server, sb, requests, evaluations } = stubApi()
   setSession({}, { memory: false, traces: true })
   const now = Date.now()
@@ -238,8 +238,13 @@ test('telemetry stays local and a driver can correct run and worker verdicts by 
     }
     await daemon.take(daemon.ingest.workerStart(worker, 'codex', now))
     await daemon.take(daemon.ingest.workerStart({ ...worker, agent_id: 'w2', model: 'gemini-4-neon', effort: null }, 'agy', now))
-    await daemon.take([...nowRun(), usageEvent('driver'), usageEvent('worker', now, { agent_id: 'w1', harness: 'codex', tok_in: 1000, tok_out: 100 })])
-    expect(await daemon.store.eventsAfter(0)).toHaveLength(4)
+    await daemon.take([
+      ...nowRun('r1', now), usageEvent('driver', now + 1),
+      usageEvent('worker', now + 2, { agent_id: 'w1', harness: 'codex', harness_version: '0.178.0', tok_in: 1000, tok_out: 100 }),
+      usageEvent('call', now + 4, { agent_id: 'w1', kind: 'tool', tool: 'exec_command', ok: 0, error_code: 'timeout', tok_in: null, tok_out: null }),
+      usageEvent('private', now + 3, { kind: 'tool', tool: 'cat /secret', ok: 0, error_code: 'private error', tok_in: null, tok_out: null }),
+    ])
+    expect(await daemon.store.eventsAfter(0)).toHaveLength(6)
     await daemon.syncer.flush()
     expect(requests).toHaveLength(0)
     for (const [worker, run] of [['w1', 'r2'], ['w3', 'r1']]) {
@@ -257,8 +262,16 @@ test('telemetry stays local and a driver can correct run and worker verdicts by 
     expect(requests).toEqual([{
       path: '/v1/evaluations', method: 'POST', auth: 'Bearer at1', apikey: null, encoding: null,
       body: [
-        { ...fail, id: taskUuid('r1'), occurred_at, harness: 'claude', model: 'claude-opus-5-5', effort: 'high', cost_usd: 0.0014 },
-        { ...fail, id: taskUuid('r1', 'w1'), occurred_at, harness: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh', cost_usd: 0.012 },
+        {
+          ...fail, id: taskUuid('r1'), occurred_at, harness: 'claude', model: 'claude-opus-5-5', effort: 'high', cost_usd: 0.0014,
+          failure_trace: { harness_version: null, steps: [[1, 'usage', null, 'ok', null, 120, 45], [3, 'tool', null, 'failed', null, 0, 0]] },
+        },
+        {
+          ...fail, id: taskUuid('r1', 'w1'), occurred_at, harness: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh', cost_usd: 0.012,
+          failure_trace: { harness_version: '0.178.0', steps: [
+            [0, 'agent_start', null, null, null, 0, 0], [2, 'usage', null, 'ok', null, 1000, 100], [4, 'tool', 'exec_command', 'failed', 'timeout', 0, 0],
+          ] },
+        },
         { ...pass, id: taskUuid('r1', 'w2'), occurred_at, harness: 'antigravity', model: 'gemini-4-neon', effort: null, cost_usd: null },
       ],
     }])
@@ -266,10 +279,39 @@ test('telemetry stays local and a driver can correct run and worker verdicts by 
     await daemon.syncer.flush()
     expect(evaluations.size).toBe(3)
     expect(evaluations.get(taskUuid('r1', 'w1'))).toMatchObject(pass)
+    expect((requests[1]!.body as object[])[0]).not.toHaveProperty('failure_trace')
     expect((await daemon.syncer.status()).waiting).toBe(0)
   } finally {
     await daemon.stop()
     server.stop(true)
+  }
+})
+
+test('notice 2 cannot queue traces and notice 3 keeps the latest complete steps under 4 KiB', async () => {
+  const now = Date.now()
+  const daemon = new Daemon({}, ':memory:', new Usage(() => null))
+  const failed = { category: 'implement', verdict: 'fail', failure: 'other' }
+  try {
+    setSession({}, { memory: false, traces: true, notice_version: 2 })
+    await daemon.take([...nowRun('r1', now), ...Array.from({ length: 200 }, (_, i) => usageEvent('u' + i, now + i))])
+    expect(await mcp(daemon, 'task_verdict', failed)).toEqual({ queued: false })
+    expect(await daemon.store.outboxCount('u1')).toBe(0)
+    setSession({}, { memory: false, traces: true })
+    await daemon.syncer.status()
+    expect(await mcp(daemon, 'task_verdict', failed)).toEqual({ queued: true })
+    const [pending] = await daemon.store.outboxBatch('u1', 100)
+    const row = JSON.parse(pending!.payload)
+    parseEvaluations([row])
+    const steps = row.failure_trace.steps
+    expect(JSON.stringify(steps).length).toBeLessThanOrEqual(4096)
+    expect(JSON.stringify(steps).length).toBeGreaterThan(4050)
+    expect(steps[0][0]).toBe(200 - steps.length)
+    expect(steps.at(-1)).toEqual([199, 'usage', null, 'ok', null, 120, 45])
+    await mcp(daemon, 'task_verdict', verdict)
+    expect(JSON.parse((await daemon.store.outboxBatch('u1', 100))[0]!.payload)).not.toHaveProperty('failure_trace')
+  } finally {
+    setSession({}, { memory: false, traces: false })
+    await daemon.stop()
   }
 })
 

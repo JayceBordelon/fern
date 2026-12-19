@@ -2,8 +2,8 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { taskInfo } from './outbox'
-import type { Evaluation, TaskInfo, TaskUsage } from './outbox'
+import { failureTrace, taskInfo } from './outbox'
+import type { Evaluation, TaskInfo, TaskUsage, TraceEvent, Verdict } from './outbox'
 import type { Agent, Event, Msg, Run } from './types'
 
 export const RETENTION_MS = 24 * 60 * 60 * 1000
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS memory_sync (id TEXT PRIMARY KEY, rel_path TEXT NOT N
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
-const EVENT_COLUMNS = ['run_id', 'agent_id', 'session_id', 'harness', 'kind', 'ts_ms', 'recv_ms', 'dkey', 'tool', 'ok', 'dur_ms', 'tok_in', 'tok_out', 'tok_cache_r', 'tok_cache_w', 'tok_reason', 'fill_pm', 'native_ref'] as const
+const EVENT_COLUMNS = ['run_id', 'agent_id', 'session_id', 'harness', 'kind', 'ts_ms', 'recv_ms', 'dkey', 'tool', 'ok', 'dur_ms', 'tok_in', 'tok_out', 'tok_cache_r', 'tok_cache_w', 'tok_reason', 'fill_pm', 'native_ref', 'harness_version', 'error_code'] as const
 
 export type MemorySyncRow = {
   id: string
@@ -58,7 +58,11 @@ class StoreDb {
       const { user_version } = this.db.query('PRAGMA user_version').get() as { user_version: number }
       if (user_version < 4) this.db.exec('DROP TABLE IF EXISTS outbox')
       this.db.exec(SCHEMA)
-      this.db.exec('PRAGMA user_version = 4')
+      if (user_version < 5) {
+        this.db.exec('ALTER TABLE events ADD COLUMN harness_version TEXT')
+        this.db.exec('ALTER TABLE events ADD COLUMN error_code TEXT')
+        this.db.exec('PRAGMA user_version = 5')
+      }
     })()
     const cols = this.db.query('PRAGMA table_info(agents)').all() as Array<{ name: string }>
     if (!cols.some(c => c.name === 'title')) this.db.exec('ALTER TABLE agents ADD COLUMN title TEXT')
@@ -84,7 +88,7 @@ class StoreDb {
           fresh.push(msg)
         } else if ('event' in msg) {
           const e = msg.event
-          const row = insertEvent.get(...EVENT_COLUMNS.map(key => e[key])) as { seq: number } | null
+          const row = insertEvent.get(...EVENT_COLUMNS.map(key => e[key] ?? null)) as { seq: number } | null
           if (row === null) continue
           tally.run(e.tok_in ?? 0, e.tok_out ?? 0, e.ts_ms, e.run_id)
           fresh.push({ event: { ...e, seq: row.seq } })
@@ -122,18 +126,27 @@ class StoreDb {
     if (this.path !== ':memory:') this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
   }
 
-  task(run: string, agent: string): TaskInfo {
+  task(run: string, agent: string, verdict: Verdict['verdict']): TaskInfo {
     // Worker starts have an empty native session id. The run itself names the driver's harness.
     const row = this.db.query(`
-      SELECT a.model, a.effort, CASE WHEN a.agent_id = 'main' THEN r.harness ELSE
+      SELECT a.model, a.effort, CASE WHEN a.agent_id = 'main' THEN r.started_ms ELSE a.first_ms END AS started_ms,
+        CASE WHEN a.agent_id = 'main' THEN r.harness ELSE
         (SELECT e.harness FROM events e WHERE e.run_id = a.run_id AND e.agent_id = a.agent_id
           AND e.kind = 'agent_start' AND e.session_id = '' ORDER BY seq DESC LIMIT 1) END AS harness
       FROM agents a JOIN runs r USING (run_id) WHERE a.run_id = ? AND a.agent_id = ?
-    `).get(run, agent) as { model: string | null; effort: string | null; harness: string | null } | null
+    `).get(run, agent) as { model: string | null; effort: string | null; harness: string | null; started_ms: number } | null
     if (!row?.harness || !row.model) throw new Error('No matching task with a known model in this run.')
     const usage = this.db.query("SELECT tok_in, tok_out FROM events WHERE run_id = ? AND agent_id = ? AND kind = 'usage'")
       .all(run, agent) as TaskUsage[]
-    return taskInfo(row.harness, row.model, row.effort, usage)
+    const info = taskInfo(row.harness, row.model, row.effort, usage)
+    if (verdict === 'fail') {
+      const events = this.db.query<TraceEvent, [string, string]>(`
+        SELECT ts_ms, kind, tool, ok, error_code, tok_in, tok_out, harness_version FROM events
+        WHERE run_id = ? AND agent_id = ? ORDER BY ts_ms DESC, seq DESC
+      `)
+      info.failure_trace = failureTrace(row.started_ms, events.iterate(run, agent))
+    }
+    return info
   }
 
   enqueueOutbox(user: string, row: Evaluation, createdMs: number): number {
@@ -216,7 +229,7 @@ function dispatch(op: string, args: unknown[]): unknown {
     case 'eventsAfter': return db.eventsAfter(args[0] as number)
     case 'snapshot': return db.snapshot(args[0] as number)
     case 'prune': return db.prune(args[0] as number)
-    case 'task': return db.task(args[0] as string, args[1] as string)
+    case 'task': return db.task(args[0] as string, args[1] as string, args[2] as Verdict['verdict'])
     case 'enqueueOutbox': return db.enqueueOutbox(args[0] as string, args[1] as Evaluation, args[2] as number)
     case 'outboxBatch': return db.outboxBatch(args[0] as string, args[1] as number)
     case 'clearOutbox': return db.clearOutbox(args[0] as string, args[1] as number)

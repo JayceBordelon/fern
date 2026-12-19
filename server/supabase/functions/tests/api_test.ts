@@ -58,7 +58,7 @@ Deno.test('evaluations need consent and corrections count once in the routing pr
   const older = { ...evaluation(), occurred_at: new Date(Date.now() - 2 * 86_400_000).toISOString(), verdict: 'fail', failure: 'too_slow' }
   const refused = await call(a, 'POST', '/evaluations', [recent])
   assertEquals([refused.status, refused.body.error], [403, 'consent_required'])
-  await call(a, 'PUT', '/consents/traces', { notice_version: 1 })
+  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
   assertEquals((await call(a, 'POST', '/evaluations', [older, { ...recent, verdict: 'fail', failure: 'wrong_result' }])).body, { upserted: 2 })
   assertEquals((await call(a, 'POST', '/evaluations', [recent])).body, { upserted: 1 })
 
@@ -70,7 +70,7 @@ Deno.test('evaluations need consent and corrections count once in the routing pr
   assertEquals((await call(a, 'GET', '/routing-profile?days=1')).body.profile[0].pass_rate, 1)
 
   const b = await signIn()
-  await call(b, 'PUT', '/consents/traces', { notice_version: 1 })
+  await call(b, 'PUT', '/consents/traces', { notice_version: 3 })
   assertEquals((await call(b, 'GET', '/routing-profile')).body.profile, [])
   assertEquals((await call(b, 'GET', '/export')).body.evaluations, [])
 
@@ -86,9 +86,44 @@ Deno.test('evaluations need consent and corrections count once in the routing pr
   assertEquals({ ...evaluations[1], occurred_at: new Date(evaluations[1].occurred_at).toISOString() }, { ...recent, failure: null })
 })
 
+Deno.test('a failed task and its trace are corrected together under the new notice', async () => {
+  const a = await signIn()
+  const pass = evaluation()
+  const trace = { harness_version: '0.178.0', steps: [[10, 'tool', 'exec_command', 'failed', 'timeout', 0, 0]] }
+  const fail = { ...pass, verdict: 'fail', failure: 'incomplete', failure_trace: trace }
+  await call(a, 'PUT', '/consents/traces', { notice_version: 2 })
+  assertEquals((await call(a, 'POST', '/evaluations', [fail])).status, 403)
+  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
+  const invalid = { ...fail, failure_trace: { ...trace, prompt: 'private' } }
+  assertEquals((await call(a, 'POST', '/evaluations', [evaluation(), invalid])).status, 400)
+  assertEquals((await call(a, 'POST', '/evaluations', [{ ...pass, failure_trace: trace }])).status, 400)
+  const exported = async () => (await call(a, 'GET', '/export')).body.evaluations
+  assertEquals(await exported(), [])
+  assertEquals((await call(a, 'POST', '/evaluations', [fail])).body, { upserted: 1 })
+  assertEquals((await exported())[0].failure_trace, trace)
+  const corrected = { harness_version: null, steps: [[0, 'usage', null, null, null, 120, 10]] }
+  assertEquals((await call(a, 'POST', '/evaluations', [{ ...fail, failure_trace: corrected }])).body, { upserted: 1 })
+  const rows = await exported()
+  assertEquals(rows.length, 1)
+  assertEquals(rows[0].failure_trace, corrected)
+  assertEquals((await call(a, 'POST', '/evaluations', [pass])).body, { upserted: 1 })
+  assert(!('failure_trace' in (await exported())[0]))
+})
+
+Deno.test('the API accepts 100 bounded traces and rejects a larger step array', async () => {
+  const a = await signIn()
+  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
+  const step = [0, 'tool', 'Read', 'failed', 'timeout', 0, 0]
+  const steps = Array(99).fill(step)
+  const failed = () => ({ ...evaluation(), verdict: 'fail', failure: 'other', failure_trace: { steps } })
+  const tooLarge = { ...failed(), failure_trace: { steps: [...steps, step] } }
+  assertEquals((await call(a, 'POST', '/evaluations', [tooLarge])).status, 400)
+  assertEquals((await call(a, 'POST', '/evaluations', Array.from({ length: 100 }, failed))).body, { upserted: 100 })
+})
+
 Deno.test('evaluations and profile parameters are validated strictly', async () => {
   const a = await signIn()
-  await call(a, 'PUT', '/consents/traces', { notice_version: 1 })
+  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
   const row = evaluation()
   const refused = [
     row, [], [row, row], [row, { ...evaluation(), prompt: 'hello' }], [{ ...row, user_id: crypto.randomUUID() }],
@@ -163,7 +198,7 @@ Deno.test('memory names and instructions have strict bounds and legacy fields ar
 
 Deno.test('deleting the account removes every row', async () => {
   const a = await signIn()
-  await call(a, 'PUT', '/consents/traces', { notice_version: 1 })
+  await call(a, 'PUT', '/consents/traces', { notice_version: 3 })
   await call(a, 'PUT', '/consents/memory', { notice_version: 1 })
   assertEquals((await call(a, 'POST', '/evaluations', [evaluation()])).status, 200)
   assertEquals((await call(a, 'PUT', `/memories/${crypto.randomUUID()}`, { kind: 'preference', name: 'prefs.md', instruction: 'Keep diffs small.', deleted: false })).status, 200)

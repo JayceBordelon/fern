@@ -1,6 +1,6 @@
 // Async SQLite client backed by a dedicated Bun Worker. Every read and write crosses a message channel
 // so the daemon's event loop never waits on SQLite I/O.
-import type { Evaluation, TaskInfo } from './outbox'
+import type { Evaluation, TaskInfo, Verdict } from './outbox'
 import type { MemorySyncRow, OutboxRow, Snapshot, WorkerReq, WorkerRes } from './store-worker'
 import type { Agent, Event, Msg, Run } from './types'
 
@@ -66,8 +66,8 @@ export class Store {
     return this.call<void>('prune', now)
   }
 
-  task(run: string, agent: string): Promise<TaskInfo> {
-    return this.call<TaskInfo>('task', run, agent)
+  task(run: string, agent: string, verdict: Verdict['verdict']): Promise<TaskInfo> {
+    return this.call<TaskInfo>('task', run, agent, verdict)
   }
 
   enqueueOutbox(user: string, row: Evaluation, createdMs = Date.now()): Promise<number> {
