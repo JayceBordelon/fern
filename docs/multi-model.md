@@ -57,3 +57,5 @@ The driver checks on a worker with `worker_status`, as [worker results](garden.m
 - Accounts are read only through each CLI's own status command. Fern never opens a credential file.
 
 More in [garden.md](garden.md).
+
+See [Learning from checked work](feedback.md) for verdicts, context matching and the comparison tests.
