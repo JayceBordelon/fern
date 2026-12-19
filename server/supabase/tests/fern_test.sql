@@ -1,197 +1,296 @@
 begin;
-select plan(93);
+select plan(75);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-00000000000a', 'a@example.com'),
   ('00000000-0000-4000-8000-00000000000b', 'b@example.com');
-select tables_are('fern', array['consents', 'memories', 'evaluations', 'failures'], 'only the four hosted tables remain');
-select columns_are('fern', 'memories', array['user_id', 'id', 'name', 'kind', 'instruction', 'revision', 'updated_at', 'deleted_at']);
-select columns_are('fern', 'evaluations', array['user_id', 'id', 'occurred_at', 'category', 'harness', 'model', 'effort', 'cost_usd', 'verdict', 'failure']);
-select columns_are('fern', 'failures', array['user_id', 'evaluation_id', 'harness_version', 'steps', 'step_count', 'retry_count', 'created_at']);
-select ok(to_regprocedure('fern.ingest(uuid,jsonb,jsonb)') is null and to_regprocedure('fern.ensure_event_partitions(date,date)') is null, 'no ingest or partition helper remains');
 
-insert into fern.memories (user_id, id, name, kind, instruction, deleted_at) values
-  ('00000000-0000-4000-8000-00000000000a', gen_random_uuid(), 'old.md', 'lesson', '-', now() - interval '31 days'),
-  ('00000000-0000-4000-8000-00000000000a', gen_random_uuid(), 'recent.md', 'lesson', '-', now() - interval '30 days');
+-- Only the two hosted tables and their support objects remain.
+select tables_are('fern', array['preferences', 'failures'], 'only preferences and failures exist in fern');
+select columns_are('fern', 'preferences', array['user_id', 'document', 'updated_at']);
+select columns_are('fern', 'failures', array[
+  'id', 'user_id', 'occurred_at', 'harness', 'harness_version', 'model', 'effort', 'role', 'size', 'task',
+  'prompt', 'doing', 'blame', 'detected_by', 'kind', 'explanation', 'repo', 'base_sha', 'head_sha', 'output'
+]);
+select ok(
+  not exists (select 1 from pg_namespace where nspname = 'fern_analytics')
+  and not exists (select 1 from pg_roles where rolname = 'fern_analyst')
+  and to_regtype('fern.ident') is null
+  and to_regclass('fern.memory_revisions') is null,
+  'old analytics schema, role, domain and sequence are dropped'
+);
+select ok(
+  to_regprocedure('fern.consented(text)') is null
+  and to_regprocedure('fern.grant_consent(text,integer)') is null
+  and to_regprocedure('fern.bump_revision()') is null
+  and to_regprocedure('fern.purge_memory_tombstones()') is null
+  and to_regprocedure('fern.upsert_evaluations(jsonb)') is null
+  and to_regprocedure('fern.routing_profile(integer)') is null
+  and to_regprocedure('fern.export_evaluations()') is null
+  and to_regprocedure('fern.export_page(integer)') is null
+  and to_regprocedure('fern.write_memory(uuid,text,text,text,boolean,bigint)') is null
+  and to_regprocedure('fern.check_failure()') is null
+  and to_regprocedure('fern.clean_failures()') is null
+  and to_regprocedure('fern.can_analyze(uuid)') is null
+  and to_regprocedure('fern.analysis_owners()') is null,
+  'all legacy helper and trigger functions are dropped'
+);
+select ok(
+  exists (
+    select 1 from pg_indexes
+    where schemaname = 'fern' and tablename = 'failures' and indexname = 'failures_user_occurred'
+      and indexdef like '%(user_id, occurred_at DESC)%'
+  ),
+  'failures has index on (user_id, occurred_at desc)'
+);
 
 create function pg_temp.act_as(who uuid) returns void language sql as $$
-  select set_config('role', 'authenticated', true), set_config('request.jwt.claims', json_build_object('sub', who, 'role', 'authenticated')::text, true)
+  select set_config('role', 'authenticated', true),
+    set_config('request.jwt.claims', json_build_object('sub', who, 'role', 'authenticated')::text, true)
 $$;
 
-create temp table fixture as select
-  jsonb_build_array(jsonb_build_object('id', '50000000-0000-4000-8000-000000000001', 'occurred_at', now(), 'category', 'implement', 'harness', 'codex', 'model', 'gpt-5', 'cost_usd', 0.5, 'verdict', 'pass')) as evaluations;
-create temp table failed as
-  select jsonb_build_array((evaluations->0) || '{
-    "verdict":"fail", "failure":"incomplete", "failure_trace":{"harness_version":"0.178.0","steps":[
-      [0,"tool","Read","failed","timeout",0,0], [5,"usage",null,null,null,20,5],
-      [9,"tool","Read","failed","timeout",0,0], [10,"tool","Read","ok",null,0,0]
-    ]}}'::jsonb) as batch from fixture;
-grant select on fixture, failed to authenticated;
-
--- Consent gates evaluations.
+-- Preferences shape and column grants.
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
-select throws_ok($$insert into fern.evaluations (id, occurred_at, category, harness, model, verdict) values (gen_random_uuid(), now(), 'review', 'codex', 'gpt-5', 'pass')$$, '42501', null, 'no evaluation without traces consent');
-select throws_ok($$select fern.upsert_evaluations(evaluations) from fixture$$, 'FR403', null, 'no upsert without traces consent');
-select throws_ok($$insert into fern.failures (evaluation_id, steps) values (gen_random_uuid(), '[]')$$, '42501', null, 'no trace without consent');
-select lives_ok($$select fern.grant_consent('traces', 2)$$, 'the previous notice is recorded');
-select lives_ok($$select fern.grant_consent('traces', 2)$$, 'granting the same notice again is a no-op');
-select throws_ok($$select fern.upsert_evaluations(batch) from failed$$, 'FR403', null, 'the old notice cannot authorize traces');
-select is((select count(*)::int from fern.consents), 1, 'one consent row for one notice');
+select throws_ok($$insert into fern.preferences (user_id, document) values (auth.uid(), '{"version":2,"share_failures":false}')$$, '42501', null, 'caller cannot supply preferences user_id');
+select throws_ok($$insert into fern.preferences (document, updated_at) values ('{"version":2,"share_failures":false}', now())$$, '42501', null, 'caller cannot supply preferences updated_at');
+select throws_ok($$insert into fern.preferences (document) values ('[]')$$, '23514', null, 'preferences must be an object');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":1,"share_failures":false}')$$, '23514', null, 'preferences require version 2');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":"2","share_failures":false}')$$, '23514', null, 'version must be a number');
+select throws_ok($$insert into fern.preferences (document) values ('{"share_failures":false}')$$, '23514', null, 'version is required');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2}')$$, '23514', null, 'share_failures is required');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"share_failures":"true"}')$$, '23514', null, 'share_failures must be boolean');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"share_failures":null}')$$, '23514', null, 'share_failures cannot be null');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"share_failures":false,"extra":1}')$$, '23514', null, 'unknown preferences keys are rejected');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":"","model":"m","share_failures":false}')$$, '23514', null, 'empty harness is rejected');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":"claude","model":"   ","share_failures":false}')$$, '23514', null, 'whitespace model is rejected');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":123,"share_failures":false}')$$, '23514', null, 'non-string harness is rejected');
+
+select lives_ok($$insert into fern.preferences (document) values ('{"version":2,"share_failures":false}')$$, 'minimal preferences document is accepted');
+select lives_ok($$update fern.preferences set document = '{"version":2,"harness":null,"model":null,"share_failures":false}'$$, 'null harness and model are accepted');
+select throws_ok($$update fern.preferences set user_id = gen_random_uuid()$$, '42501', null, 'caller cannot change preferences user_id');
+select throws_ok($$update fern.preferences set updated_at = now()$$, '42501', null, 'caller cannot forge preferences updated_at');
+
 reset role;
-update fern.consents set granted_at = granted_at - interval '1 day';
+update fern.preferences set updated_at = now() - interval '1 hour' where user_id = '00000000-0000-4000-8000-00000000000a';
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
-select lives_ok($$select fern.grant_consent('traces', 3)$$, 'a new notice replaces the old grant');
-select is((select count(*)::int from fern.consents where revoked_at is null), 1, 'only one grant stays active');
-select throws_ok($$insert into fern.consents (purpose, notice_version) values ('traces', 3)$$, '23505', null, 'never two active grants for one purpose');
+update fern.preferences set document = '{"version":2,"harness":"claude","model":"claude-opus-5-5","share_failures":false}';
+select is((select updated_at from fern.preferences), now(), 'updating preferences bumps updated_at');
 
-select throws_ok($$insert into fern.evaluations (user_id, id, occurred_at, category, harness, model, verdict)
-  values (auth.uid(), gen_random_uuid(), now(), 'review', 'codex', 'gpt-5', 'pass')$$, '42501', null, 'the caller cannot supply user_id');
+-- Failure inserts require share_failures = true in preferences.
+select throws_ok($$
+  insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
+$$, '42501', null, 'failure insert blocked when share_failures is false');
 
--- Live names are unique per user. Only the write path purges old tombstones.
-select throws_ok($$insert into fern.memories (id, name, kind, instruction) values (gen_random_uuid(), 'review.md', 'lesson', 'Keep diffs small.')$$, '42501', null, 'no memory without memory consent');
-select fern.grant_consent('memory', 1);
-select is((select count(*)::int from fern.memories), 2, 'reads leave tombstones alone');
-insert into fern.memories (id, name, kind, instruction) values (gen_random_uuid(), 'review.md', 'lesson', 'Keep diffs small.');
-select is((select name from fern.memories where deleted_at is not null), 'recent.md', 'writes purge tombstones older than 30 days');
-select throws_ok($$insert into fern.memories (id, name, kind, instruction) values (gen_random_uuid(), 'review.md', 'lesson', 'Other')$$, '23505', null, 'duplicate live name refused');
-select throws_ok($$update fern.memories set name = repeat('a', 201)$$, '23514', null, 'memory names are bounded');
-select throws_ok($$update fern.memories set name = '../note.md'$$, '23514', null, 'names cannot be paths');
-select throws_ok($$delete from fern.memories$$, '42501', null, 'no direct deletes');
-create temp table first_revision as select revision from fern.memories where deleted_at is null;
-update fern.memories set deleted_at = now() where deleted_at is null;
-select ok((select revision from fern.memories where name = 'review.md') > (select revision from first_revision), 'an update bumps the revision');
-select lives_ok($$insert into fern.memories (id, name, kind, instruction) values (gen_random_uuid(), 'review.md', 'preference', 'Keep diffs small.')$$, 'a deleted name can be reused');
-
--- A correction replaces the verdict and clears the failure.
-insert into fern.evaluations (id, occurred_at, category, harness, model, verdict, failure)
-  values ('50000000-0000-4000-8000-000000000001', now(), 'implement', 'codex', 'gpt-5', 'fail', 'incomplete');
-select is(fern.upsert_evaluations((select evaluations from fixture)), 1, 'one evaluation corrected');
-select ok((select verdict = 'pass' and failure is null from fern.evaluations), 'the correction updates in place');
-select throws_ok($$update fern.evaluations set verdict = 'fail'$$, '23514', null, 'a failure needs a reason');
-select throws_ok($$update fern.evaluations set failure = 'other'$$, '23514', null, 'a pass cannot have a reason');
-select throws_ok($$update fern.evaluations set verdict = 'fail', failure = 'custom'$$, '23514', null, 'failure reasons are bounded');
-select throws_ok($$update fern.evaluations set category = 'a path'$$, '23514', null, 'categories are identifiers');
-select throws_ok($$update fern.evaluations set harness = 'unknown'$$, '23514', null, 'harnesses are bounded');
-select throws_ok($$update fern.evaluations set cost_usd = -1$$, '23514', null, 'cost cannot be negative');
-select throws_ok($$update fern.evaluations set id = gen_random_uuid()$$, '42501', null, 'the task id cannot be changed');
-select throws_ok($$update fern.evaluations set user_id = gen_random_uuid()$$, '42501', null, 'the owner cannot be changed');
-
-insert into fern.evaluations (id, occurred_at, category, harness, model, cost_usd, verdict, failure) values
-  (gen_random_uuid(), now() - interval '2 days', 'implement', 'codex', 'gpt-5', 0.3, 'fail', 'too_slow'),
-  (gen_random_uuid(), now() + interval '1 day', 'implement', 'codex', 'gpt-5', 1, 'pass', null),
-  (gen_random_uuid(), now() - interval '91 days', 'implement', 'codex', 'gpt-5', 1, 'pass', null),
-  (gen_random_uuid(), now(), 'review', 'codex', 'gpt-5', null, 'pass', null),
-  (gen_random_uuid(), now(), 'review', 'codex', 'gpt-5-mini', 0.1, 'pass', null),
-  (gen_random_uuid(), now(), 'review', 'antigravity', 'gpt-5', 0.2, 'pass', null);
-select ok(exists(select 1 from fern.routing_profile(2147483647)), 'the largest accepted profile window does not overflow');
-select is((select count(*)::int from fern.routing_profile()), 4, 'category, harness and model each split the profile');
-select ok((select n = 2 and passes = 1 and pass_rate = 0.5 and avg_cost_usd = 0.4 and last_at = now()
-  from fern.routing_profile() where category = 'implement'), 'the default profile covers the last 90 days');
-select is((select n from fern.routing_profile(1) where category = 'implement'), 1::bigint, 'the profile honors the requested window');
-select ok((select avg_cost_usd is null from fern.routing_profile() where category = 'review' and harness = 'codex' and model = 'gpt-5'), 'unknown cost stays null');
-
--- Another user sees and touches none of it.
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000b');
-select is((select count(*)::int from fern.consents) + (select count(*)::int from fern.memories), 0, 'nothing of another user is visible');
-select fern.grant_consent('traces', 3);
-select fern.grant_consent('memory', 1);
-select lives_ok($$insert into fern.memories (id, name, kind, instruction) values (gen_random_uuid(), 'review.md', 'lesson', 'Private')$$, 'another user can reuse the name');
-select is((select count(*)::int from fern.evaluations), 0, 'evaluations stay with their owner');
-select is((select count(*)::int from fern.routing_profile()), 0, 'profiles stay with their owner');
-select is(fern.export_evaluations(), '[]'::jsonb, 'exports stay with their owner');
-with changed as (update fern.evaluations set cost_usd = 0 returning id)
-select is((select count(*)::int from changed), 0, 'another user cannot change evaluations');
-select is(fern.upsert_evaluations((select evaluations from fixture)), 1, 'another user can reuse the task id');
-
--- Both accounts submit failures for the same task id.
-select throws_ok($$insert into fern.failures (evaluation_id, steps) values (gen_random_uuid(), '[]')$$, '23503', null, 'a trace needs its own evaluation');
-select throws_ok($$insert into fern.failures (evaluation_id, steps) select id, '[]' from fern.evaluations$$, '23514', null, 'no trace for a pass');
-select throws_ok($$select fern.upsert_evaluations(jsonb_set(batch, '{0,failure_trace,steps}', '[[0,"tool","/private","ok",null,0,0]]')) from failed$$,
-  '23514', null, 'paths cannot be tool names');
-select is((select verdict from fern.evaluations), 'pass', 'trace errors roll back the evaluation');
-select is(fern.upsert_evaluations((select batch from failed)), 1, 'the failed task and steps are written together');
-select ok((select step_count = 4 and retry_count = 2 from fern.failures), 'a retry repeats a failed tool even with usage between calls');
-select throws_ok($$update fern.failures set steps = (select jsonb_agg('[0,"tool","Read","failed","timeout",0,0]'::jsonb) from generate_series(1,100))$$,
-  '23514', null, 'steps are capped at 4096 bytes');
-select throws_ok($$update fern.failures set steps = '[[1,"tool","Read","ok","timeout",0,0]]'$$, '23514', null, 'an error needs a failed outcome');
-select throws_ok($$update fern.failures set retry_count = 4$$, '42501', null, 'the caller cannot forge a retry count');
-select throws_ok($$update fern.failures set created_at = now()$$, '42501', null, 'the caller cannot extend retention');
-select is(fern.upsert_evaluations((select evaluations from fixture)), 1, 'a task can be corrected to pass');
-select is((select count(*)::int from fern.failures), 0, 'the correction clears the trace');
-select fern.upsert_evaluations(batch) from failed;
-insert into fern.evaluations (id, occurred_at, category, harness, model, cost_usd, verdict)
-  values (gen_random_uuid(), now(), 'implement', 'codex', 'gpt-5', 0.7, 'pass');
+select throws_ok($$
+  insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
+$$, '42501', null, 'failure insert blocked when preferences row is absent');
 
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
-select is((select count(*)::int from fern.failures), 0, 'another account cannot read the trace');
-with changed as (update fern.failures set steps = '[]' returning evaluation_id)
-select is((select count(*)::int from changed), 0, 'another account cannot change the trace');
-select fern.upsert_evaluations(batch) from failed;
-select fern.upsert_evaluations(jsonb_set(batch, '{0,failure_trace,steps,3,0}', '30')) from failed;
-select is((select steps->3->>0 from fern.failures), '30', 'a correction updates the trace in place');
-select throws_ok($$select * from fern_analytics.model_failures$$, '42501', null, 'authenticated users cannot read analytics');
-select throws_ok($$select * from fern_analytics.failure_modes$$, '42501', null, 'failure modes are private');
-select throws_ok($$select * from fern_analytics.failure_patterns$$, '42501', null, 'patterns are private');
+update fern.preferences set document = '{"version":2,"harness":"claude","model":"claude-opus-5-5","share_failures":true}';
 
-reset role;
-select ok((select not rolcanlogin and not rolbypassrls from pg_roles where rolname = 'fern_analyst'), 'the analyst has no login or RLS bypass');
-select ok(has_table_privilege('fern_analyst', 'fern.evaluations', 'select') and has_table_privilege('fern_analyst', 'fern.failures', 'select')
-  and not has_table_privilege('fern_analyst', 'fern.consents', 'select') and not has_table_privilege('fern_analyst', 'fern.memories', 'select')
-  and not has_table_privilege('fern_analyst', 'auth.users', 'select'), 'only the two input tables have analyst grants');
-select is((select count(*)::int from information_schema.columns where table_schema = 'fern_analytics' and column_name = 'user_id'), 0, 'no view exposes user ids');
-grant fern_analyst to postgres;
-grant usage on schema extensions to fern_analyst;
-set local role fern_analyst;
-select ok((select n = 4 and fails = 3 and fail_rate = 0.75 and avg_cost_usd = 0.5 and users = 2 and last_at = now()
-  from fern_analytics.model_failures where category = 'implement'), 'the 90-day totals cover both accounts once per task');
-select ok((select count = 2 and example_id = '50000000-0000-4000-8000-000000000001' from fern_analytics.failure_modes
-  where failure = 'incomplete' and error_code = 'timeout'), 'a repeated code counts once per failed task');
-select ok((select count = 2 and pattern = '[["tool","Read"],["usage",null],["tool","Read"],["tool","Read"]]'::jsonb
-  from fern_analytics.failure_patterns where model = 'gpt-5'), 'timing differences do not split repeated patterns');
-select throws_ok($$select * from fern.analysis_owners()$$, '42501', null, 'the analyst cannot enumerate opted-in identities');
-select throws_ok($$select * from fern.evaluations$$, '42501', null, 'the analyst cannot look up raw account ids');
-select throws_ok($$select * from fern.memories$$, '42501', null, 'the analyst cannot read memories');
-select throws_ok($$select * from fern.consents$$, '42501', null, 'the analyst cannot read grants');
-select throws_ok($$select * from auth.users$$, '42501', null, 'the analyst cannot read auth');
-reset role;
+select throws_ok($$
+  insert into fern.failures (user_id, occurred_at, output) values (auth.uid(), now(), '\x1f8b0800'::bytea)
+$$, '42501', null, 'caller cannot supply failure user_id');
 
+-- Valid repo and output failures.
+select lives_ok($$
+  insert into fern.failures (
+    id, occurred_at, harness, harness_version, model, effort, role, size, task,
+    prompt, doing, blame, detected_by, kind, explanation, repo, base_sha, head_sha
+  ) values (
+    '10000000-0000-4000-8000-000000000001', now(), 'claude', '2.1.352', 'claude-opus-5-5', 'high', 'implementer', 'medium', 'implement',
+    '\x1f8b0800'::bytea, '["edit","test"]'::jsonb, 'worker', 'follow_up', 'wrong_result', 'missed edge case',
+    'org/repo', repeat('a', 40), repeat('b', 40)
+  )
+$$, 'repo failure with valid SHAs is accepted');
+
+select lives_ok($$
+  insert into fern.failures (
+    id, occurred_at, harness, model, blame, detected_by, kind, output
+  ) values (
+    '10000000-0000-4000-8000-000000000002', now() - interval '1 minute', 'codex', 'gpt-6.3-astra',
+    'orchestrator', 'worker_failed', 'too_slow', '\x1f8b0800'::bytea
+  )
+$$, 'output failure without repo or SHAs is accepted');
+
+select throws_ok($$update fern.failures set explanation = 'edited'$$, '42501', null, 'failures cannot be updated');
+
+-- Repo xor output, SHA format, output size, doing array and enum constraints.
+select throws_ok($$
+  insert into fern.failures (occurred_at) values (now())
+$$, '23514', null, 'neither repo nor output is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha, head_sha, output)
+  values (now(), 'org/repo', repeat('a', 40), repeat('b', 40), '\x1f8b0800'::bytea)
+$$, '23514', null, 'both repo and output is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha, head_sha)
+  values (now(), '   ', repeat('a', 40), repeat('b', 40))
+$$, '23514', null, 'blank repo name is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, head_sha)
+  values (now(), 'org/repo', repeat('b', 40))
+$$, '23514', null, 'repo without base_sha is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha)
+  values (now(), 'org/repo', repeat('a', 40))
+$$, '23514', null, 'repo without head_sha is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha, head_sha)
+  values (now(), 'org/repo', repeat('a', 39), repeat('b', 40))
+$$, '23514', null, '39-char SHA is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha, head_sha)
+  values (now(), 'org/repo', repeat('a', 41), repeat('b', 40))
+$$, '23514', null, '41-char SHA is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha, head_sha)
+  values (now(), 'org/repo', repeat('A', 40), repeat('b', 40))
+$$, '23514', null, 'uppercase hex SHA is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha, head_sha)
+  values (now(), 'org/repo', 'g' || repeat('a', 39), repeat('b', 40))
+$$, '23514', null, 'non-hex SHA is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, base_sha, output)
+  values (now(), repeat('a', 40), '\x1f8b0800'::bytea)
+$$, '23514', null, 'base_sha without repo is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, head_sha, output)
+  values (now(), repeat('b', 40), '\x1f8b0800'::bytea)
+$$, '23514', null, 'head_sha without repo is rejected');
+
+select lives_ok($$
+  insert into fern.failures (id, occurred_at, output)
+  values ('10000000-0000-4000-8000-000000000003', now() - interval '2 minutes', decode(repeat('00', 65536), 'hex'))
+$$, 'output of exactly 65536 bytes is accepted');
+select throws_ok($$
+  insert into fern.failures (occurred_at, output)
+  values (now(), decode(repeat('00', 65537), 'hex'))
+$$, '23514', null, 'output over 65536 bytes is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, output)
+  values (now(), ''::bytea)
+$$, '23514', null, 'empty output bytea is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, prompt, output)
+  values (now(), ''::bytea, '\x1f8b0800'::bytea)
+$$, '23514', null, 'empty prompt bytea is rejected');
+
+select throws_ok($$
+  insert into fern.failures (occurred_at, doing, output)
+  values (now(), '{}'::jsonb, '\x1f8b0800'::bytea)
+$$, '23514', null, 'object doing is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, doing, output)
+  values (now(), '"step"'::jsonb, '\x1f8b0800'::bytea)
+$$, '23514', null, 'string doing is rejected');
+select lives_ok($$
+  insert into fern.failures (occurred_at, doing, blame, detected_by, kind, output)
+  values (now(), '[]'::jsonb, null, 'retry', 'incomplete', '\x1f8b0800'::bytea)
+$$, 'empty doing array and valid retry/incomplete enums are accepted');
+select lives_ok($$
+  insert into fern.failures (occurred_at, blame, detected_by, kind, output)
+  values (now(), 'worker', 'user', 'broke_something', '\x1f8b0800'::bytea)
+$$, 'valid user/broke_something enums are accepted');
+select lives_ok($$
+  insert into fern.failures (occurred_at, blame, detected_by, kind, output)
+  values (now(), 'orchestrator', 'follow_up', 'too_costly', '\x1f8b0800'::bytea)
+$$, 'valid orchestrator/too_costly enums are accepted');
+
+select throws_ok($$
+  insert into fern.failures (occurred_at, blame, output) values (now(), 'user', '\x1f8b0800'::bytea)
+$$, '23514', null, 'invalid blame value is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, blame, output) values (now(), '', '\x1f8b0800'::bytea)
+$$, '23514', null, 'empty blame value is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, detected_by, output) values (now(), 'automatic', '\x1f8b0800'::bytea)
+$$, '23514', null, 'invalid detected_by value is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, kind, output) values (now(), 'other', '\x1f8b0800'::bytea)
+$$, '23514', null, 'legacy other kind is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, kind, output) values (now(), 'custom', '\x1f8b0800'::bytea)
+$$, '23514', null, 'invalid kind value is rejected');
+
+-- Another user cannot read, update or delete user A's rows.
+select pg_temp.act_as('00000000-0000-4000-8000-00000000000b');
+select is((select count(*)::int from fern.preferences), 0, 'user B sees no preferences of user A');
+select is((select count(*)::int from fern.failures), 0, 'user B sees no failures of user A');
+with changed as (update fern.preferences set document = '{"version":2,"share_failures":false}' returning user_id)
+select is((select count(*)::int from changed), 0, 'user B cannot update user A preferences');
+with removed as (delete from fern.preferences returning user_id)
+select is((select count(*)::int from removed), 0, 'user B cannot delete user A preferences');
+with removed as (delete from fern.failures returning id)
+select is((select count(*)::int from removed), 0, 'user B cannot delete user A failures');
+select throws_ok($$
+  insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
+$$, '42501', null, 'user A share_failures does not authorize user B');
+
+insert into fern.preferences (document) values ('{"version":2,"share_failures":true}');
+insert into fern.failures (id, occurred_at, output)
+values ('20000000-0000-4000-8000-000000000001', now(), '\x1f8b0800'::bytea);
+select is((select count(*)::int from fern.failures), 1, 'user B sees only their own failure');
+
+-- Turning share_failures off blocks new inserts while allowing reads and deletes of own rows.
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
-update fern.consents set revoked_at = now() where purpose = 'traces' and revoked_at is null;
-select is((select count(*)::int from fern.evaluations), 0, 'revocation hides evaluations');
-select is((select count(*)::int from fern.failures), 0, 'revocation hides traces');
-with changed as (update fern.failures set steps = '[]' returning evaluation_id)
-select is((select count(*)::int from changed), 0, 'revocation blocks trace updates');
-with changed as (update fern.evaluations set cost_usd = 0 returning id)
-select is((select count(*)::int from changed), 0, 'revocation stops direct updates');
-select throws_ok($$select fern.upsert_evaluations(evaluations) from fixture$$, 'FR403', null, 'revocation stops corrections');
+select is((select count(*)::int from fern.failures), 6, 'user A sees only their own six failures');
+update fern.preferences set document = '{"version":2,"harness":"claude","model":"claude-opus-5-5","share_failures":false}';
+select throws_ok($$
+  insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
+$$, '42501', null, 'disabling share_failures blocks new failure inserts');
+select is((select count(*)::int from fern.failures), 6, 'user A can still read existing failures after disabling share_failures');
+delete from fern.failures where id = '10000000-0000-4000-8000-000000000003';
+select is((select count(*)::int from fern.failures), 5, 'user A can delete their own failure');
+delete from fern.preferences;
+select is((select count(*)::int from fern.preferences), 0, 'user A can delete their own preferences');
 
-select is((select count(*)::int from fern.routing_profile()), 0, 'revocation hides the profile');
-select is(jsonb_array_length(fern.export_evaluations()), 7, 'the owner can still export evaluations');
-select ok(fern.export_evaluations() @> '[{"failure_trace":{"harness_version":"0.178.0"}}]', 'the export includes saved traces');
+-- Purge deletes failures older than 180 days across accounts.
 reset role;
-set local role fern_analyst;
-select is((select users from fern_analytics.model_failures where category = 'implement'), 1::bigint, 'revocation excludes the account from analytics');
-select is((select count(*)::int from fern_analytics.failure_patterns), 0, 'single occurrences are excluded');
+update fern.failures set occurred_at = now() - interval '181 days' where id = '10000000-0000-4000-8000-000000000001';
+update fern.failures set occurred_at = now() - interval '179 days 23 hours' where id = '10000000-0000-4000-8000-000000000002';
+select pg_temp.act_as('00000000-0000-4000-8000-00000000000b');
+select lives_ok($$select fern.purge_old_failures()$$, 'authenticated user can invoke purge_old_failures');
 reset role;
+select is(
+  (select count(*)::int from fern.failures where id = '10000000-0000-4000-8000-000000000001'),
+  0,
+  'failures older than 180 days are purged'
+);
+select is(
+  (select count(*)::int from fern.failures where id = '10000000-0000-4000-8000-000000000002'),
+  1,
+  'failures within 180 days are kept'
+);
 
-update fern.failures set created_at = now() - interval '180 days';
-select is((select count(*)::int from fern.failures), 2, 'the retention boundary is inclusive');
-update fern.failures set created_at = now() - interval '181 days' where user_id = '00000000-0000-4000-8000-00000000000a';
-select is((select count(*)::int from fern.failures), 1, 'writes purge traces older than 180 days');
-delete from fern.evaluations where user_id = '00000000-0000-4000-8000-00000000000b' and verdict = 'fail';
-select is((select count(*)::int from fern.failures), 0, 'deleting the parent cascades to its trace');
-
--- Anonymous and research access are unavailable.
-reset role;
+-- Anonymous role cannot touch either table.
 set local role anon;
-select throws_ok($$select * from fern.evaluations$$, '42501', null, 'anon cannot reach the schema');
+select throws_ok($$select * from fern.preferences$$, '42501', null, 'anon cannot read preferences');
+select throws_ok($$select * from fern.failures$$, '42501', null, 'anon cannot read failures');
 reset role;
-select is((select count(*)::int from pg_roles where rolname = 'fern_research'), 0, 'no research role exists');
 
--- Deleting the account removes every row.
+-- Account deletion cascades to both tables without touching other users.
+insert into fern.preferences (user_id, document)
+values ('00000000-0000-4000-8000-00000000000a', '{"version":2,"share_failures":false}');
 delete from auth.users where id = '00000000-0000-4000-8000-00000000000a';
-select is((select count(*)::int from fern.evaluations where user_id = '00000000-0000-4000-8000-00000000000a'), 0, 'an account deletion removes evaluations');
-select is((select count(*)::int from fern.memories where user_id = '00000000-0000-4000-8000-00000000000a') + (select count(*)::int from fern.consents where user_id = '00000000-0000-4000-8000-00000000000a'), 0, 'an account deletion cascades');
+select is(
+  (select count(*)::int from fern.preferences where user_id = '00000000-0000-4000-8000-00000000000a'),
+  0,
+  'deleting account cascades preferences'
+);
+select is(
+  (select count(*)::int from fern.failures where user_id = '00000000-0000-4000-8000-00000000000a'),
+  0,
+  'deleting account cascades failures'
+);
+select is(
+  (select count(*)::int from fern.preferences where user_id = '00000000-0000-4000-8000-00000000000b')
+  + (select count(*)::int from fern.failures where user_id = '00000000-0000-4000-8000-00000000000b'),
+  2,
+  'deleting user A leaves user B rows intact'
+);
 
 select * from finish();
 rollback;
