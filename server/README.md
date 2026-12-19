@@ -33,7 +33,7 @@ Every route needs `Authorization: Bearer <access token>` from Supabase Auth. The
 | `GET /v1/routing-profile?days=N` | Returns `{profile}` for the last N days (default 90). Each row groups tasks by category, harness and model and reports `n`, `passes`, `pass_rate`, `avg_cost_usd` and `last_at`. Without traces consent the list is empty. |
 | `GET /v1/memories?after=<revision>` | Up to 500 memories changed after a revision, oldest first, deleted ones included. Needs memory consent. |
 | `PUT /v1/memories/{id}` | Creates a memory (no `base_revision`) or updates one (`base_revision` it was read at). Needs memory consent. A stale revision or taken ID gets 409 with the current memory. A duplicate live name gets 409 with `name_conflict`. |
-| `GET /v1/export` | Returns `consents`, `memories` and `evaluations` with retained `failure_trace` objects, including records after consent is revoked. |
+| `GET /v1/export` | Returns `consents`, `memories` and `evaluations` with retained `failure_trace` objects, including records after consent is revoked. Optional `?page=1` returns up to 100 of each kind. Increment the page until all three arrays are empty. |
 | `DELETE /v1/account` | Deletes the user and every row. |
 
 Send uncompressed JSON. Unknown fields are refused. IDs are lowercase UUIDs.

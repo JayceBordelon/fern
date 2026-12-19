@@ -1,5 +1,5 @@
 begin;
-select plan(91);
+select plan(93);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-00000000000a', 'a@example.com'),
@@ -83,6 +83,7 @@ insert into fern.evaluations (id, occurred_at, category, harness, model, cost_us
   (gen_random_uuid(), now(), 'review', 'codex', 'gpt-5', null, 'pass', null),
   (gen_random_uuid(), now(), 'review', 'codex', 'gpt-5-mini', 0.1, 'pass', null),
   (gen_random_uuid(), now(), 'review', 'antigravity', 'gpt-5', 0.2, 'pass', null);
+select ok(exists(select 1 from fern.routing_profile(2147483647)), 'the largest accepted profile window does not overflow');
 select is((select count(*)::int from fern.routing_profile()), 4, 'category, harness and model each split the profile');
 select ok((select n = 2 and passes = 1 and pass_rate = 0.5 and avg_cost_usd = 0.4 and last_at = now()
   from fern.routing_profile() where category = 'implement'), 'the default profile covers the last 90 days');
@@ -147,6 +148,7 @@ select ok((select count = 2 and example_id = '50000000-0000-4000-8000-0000000000
   where failure = 'incomplete' and error_code = 'timeout'), 'a repeated code counts once per failed task');
 select ok((select count = 2 and pattern = '[["tool","Read"],["usage",null],["tool","Read"],["tool","Read"]]'::jsonb
   from fern_analytics.failure_patterns where model = 'gpt-5'), 'timing differences do not split repeated patterns');
+select throws_ok($$select * from fern.analysis_owners()$$, '42501', null, 'the analyst cannot enumerate opted-in identities');
 select throws_ok($$select * from fern.evaluations$$, '42501', null, 'the analyst cannot look up raw account ids');
 select throws_ok($$select * from fern.memories$$, '42501', null, 'the analyst cannot read memories');
 select throws_ok($$select * from fern.consents$$, '42501', null, 'the analyst cannot read grants');

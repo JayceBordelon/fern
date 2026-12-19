@@ -27,8 +27,15 @@ const ident: Check = (v, path) => {
   return v
 }
 
+function tooLong(value: string, max: number) {
+  if (value.length <= max) return false
+  let count = 0
+  for (const _ of value) if (++count > max) return true
+  return false
+}
+
 const text = (max: number): Check => (v, path) => {
-  if (typeof v !== 'string' || !v.isWellFormed() || v.includes('\0') || v.length < 1 || [...v].length > max) throw invalid(path, `expected text of 1 to ${max} characters`)
+  if (typeof v !== 'string' || !v.isWellFormed() || v.includes('\0') || v.length < 1 || tooLong(v, max)) throw invalid(path, `expected text of 1 to ${max} characters`)
   return v
 }
 
