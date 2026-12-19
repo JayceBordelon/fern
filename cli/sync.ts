@@ -1,5 +1,6 @@
 // The one cloud uploader, owned by the garden daemon. Drains the evaluation outbox, watches and syncs Claude Code
 // auto-memory files as revisioned upserts, and pulls remote memories on sign-in and daemon start.
+import { Feedback } from './feedback'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { open, readdir } from 'node:fs/promises'
@@ -213,10 +214,20 @@ export class Syncer {
         this.blocked[purpose] = false
       }
     }
+    if (identityChanged || !consent.memory || !consent.traces) this.feedback.select(null)
     this.lastUser = user
     this.lastNotice = notice
     this.lastConsent = consent
     return { session, consent }
+  }
+
+  private readonly feedback = new Feedback()
+
+  reviewContext() {
+    const { session, consent } = this.consentState()
+    const enabled = !!session && consent.traces && !this.blocked.traces
+    this.feedback.select(enabled && consent.memory && !this.blocked.memory ? session.user_id : null)
+    return enabled ? this.feedback : null
   }
 
   async queueRoutingEval(run: string, { worker, category, verdict, failure }: Verdict): Promise<boolean> {

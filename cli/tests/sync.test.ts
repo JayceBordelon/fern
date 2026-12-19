@@ -945,3 +945,49 @@ test('a remote deletion stays deleted across sync until a local edit', async () 
     server.stop(true)
   }
 })
+
+test('driver reminders, evidence and corrections stay local to the right workspace', async () => {
+  const { server, sb, requests } = stubApi()
+  setSession()
+  const usage = new Usage(() => null)
+  usage.available = async () => ({ codex: [] })
+  const fake = join(home, 'codex')
+  writeFileSync(fake, `#!/bin/sh
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"untrusted example"}}'
+`, { mode: 0o755 })
+  const which = spyOn(Bun, 'which').mockImplementation(() => fake)
+  const daemon = new Daemon({}, ':memory:', usage, () => {}, { sb })
+  const start = async (run: string, cwd = memDir) => {
+    const pick = await mcp(daemon, 'worker_start', { task: 'quick', title: 'Private title', prompt: 'Private task', cwd }, undefined, run)
+    await waitFor(() => daemon.workers.status(run, pick.worker).status === 'idle')
+    return pick
+  }
+  const grade = { category: 'quick', verdict: 'fail', failure: 'incomplete', checked_by: 'test' }
+  try {
+    for (const run of ['a', 'b']) {
+      const { worker, suggestion } = await start(run)
+      expect(suggestion).toBeUndefined()
+      expect((await mcp(daemon, 'worker_status', { worker }, undefined, run)).review).toContain('task_verdict')
+      expect((await mcp(daemon, 'worker_status', { worker }, 'w99', run)).review).toBeUndefined()
+      await expect(mcp(daemon, 'task_verdict', { ...grade, worker, checked_by: 'arbitrary' }, undefined, run)).rejects.toThrow()
+      expect(await mcp(daemon, 'task_verdict', { ...grade, worker }, undefined, run)).toEqual({ queued: true })
+      expect((await mcp(daemon, 'worker_status', { worker }, undefined, run)).review).toBeUndefined()
+    }
+    expect((await start('c', home)).suggestion).toBeUndefined()
+    const { worker, suggestion } = await start('d')
+    expect(suggestion).toMatchObject({ prior_runs: 2, failure: 'incomplete' })
+    expect(JSON.stringify(suggestion)).not.toContain('untrusted')
+    await daemon.syncer.flush()
+    const wire = JSON.stringify(requests)
+    for (const privateValue of ['checked_by', 'Private', 'untrusted', memDir]) expect(wire).not.toContain(privateValue)
+    expect(requests).toHaveLength(1)
+    await mcp(daemon, 'task_verdict', { worker, category: 'quick', verdict: 'pass', checked_by: 'review' }, undefined, 'd')
+    expect((await start('e')).suggestion).toBeUndefined()
+    setSession({}, { memory: false, traces: false })
+    expect((await mcp(daemon, 'worker_status', { worker }, undefined, 'd')).review).toBeUndefined()
+  } finally {
+    which.mockRestore()
+    await daemon.stop()
+    server.stop(true)
+  }
+})

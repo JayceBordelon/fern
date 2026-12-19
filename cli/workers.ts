@@ -1,4 +1,5 @@
 import { Lines } from './lines'
+import { isAbsolute, resolve } from 'node:path'
 // One process per turn. Follow-ups resume the chosen harness, model and effort.
 // The last reply stays in memory for the driver.
 import { spawn } from 'node:child_process'
@@ -46,6 +47,8 @@ type Worker = {
   route: Route
   full: boolean
   cwd: string
+  scope: string | null
+  graded: boolean
   native: string | null
   status: WorkerStatus
   reply: string | null
@@ -100,6 +103,9 @@ export class Workers {
     const id = `w${this.next++}`
     const worker: Worker = {
       id, run, owner, role: role?.name ?? args.task, title, route: choice,
+      scope: args.cwd && isAbsolute(args.cwd) ? JSON.stringify([resolve(args.cwd), args.task, args.size ?? 'medium',
+        role?.name, choice.harness, choice.model, choice.effort, !!args.full_access]) : null,
+      graded: false,
       full: args.full_access === true, cwd: args.cwd ?? process.cwd(),
       native: null, status: 'working', reply: null, error: null, proc: null, pid: null,
     }
@@ -119,6 +125,11 @@ export class Workers {
   status(run: string, id: string) {
     const w = this.get(run, id)
     return { worker: id, title: w.title, status: w.status, role: w.role, ...w.route, access: w.full ? 'full' : 'workspace', session: w.native, reply: w.reply, error: w.error }
+  }
+
+  context(run: string, id: string) {
+    const w = this.all.get(id)
+    return w?.run === run && w.owner === null ? w : undefined
   }
 
   retitle(run: string, id: string, title: string) {
@@ -206,6 +217,7 @@ export class Workers {
     ended.catch(() => {}) // turn() handles it once the start is recorded
     w.proc = proc
     w.pid = proc.pid ?? null
+    w.graded = false
     w.status = 'working'
     w.reply = null
     w.error = null

@@ -57,13 +57,14 @@ const MAX_DAYS = 2_147_483_647
 const DRIVER_TOOLS = [
   {
     name: 'task_verdict',
-    description: 'With Routing optimization on, record how a finished task went. Omit worker for your own run. A new verdict for the same worker or run replaces the previous one. Give a failure reason only for a fail.',
+    description: 'With Routing optimization on, record how a finished task went. Omit worker for your own run. A new verdict for the same worker or run replaces the previous one. Grade only after checking the result. An idle process alone proves nothing. Give a failure reason only for a fail.',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
         worker: { type: 'string', pattern: WORKER.source, description: 'The id from worker_start' },
         category: { type: 'string', pattern: IDENT.source, description: 'A short task category such as review or implement. Never include task content.' },
         verdict: { type: 'string', enum: ['pass', 'fail'] },
+        checked_by: { type: 'string', enum: ['test', 'review', 'user'], description: 'Optional local evidence for a checked outcome. Never send free text.' },
         failure: { type: 'string', enum: FAILURES },
       },
       required: ['category', 'verdict'],
@@ -80,7 +81,8 @@ const DRIVER_TOOLS = [
 ]
 
 function taskVerdict(args: Record<string, unknown>): Verdict {
-  if (Object.keys(args).some(key => !['worker', 'category', 'verdict', 'failure'].includes(key))) throw new Error('Unexpected verdict field.')
+  if (args.checked_by !== undefined && !['test', 'review', 'user'].some(value => value === args.checked_by)) throw new Error('Choose test, review or user.')
+  if (Object.keys(args).some(key => !['checked_by', 'worker', 'category', 'verdict', 'failure'].includes(key))) throw new Error('Unexpected verdict field.')
   const { worker, category, verdict, failure } = args
   if (worker !== undefined && (typeof worker !== 'string' || !WORKER.test(worker))) throw new Error('Use a worker id from worker_start.')
   if (typeof category !== 'string' || !IDENT.test(category)) throw new Error('Use a short category without spaces or slashes.')
@@ -113,16 +115,39 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
   }
   if (name === 'task_verdict' || name === 'routing_profile') {
     if (agent !== null) throw new Error('Only the main driver can use this tool.')
-    if (name === 'task_verdict') return { queued: await syncer.queueRoutingEval(run, taskVerdict(args)) }
+    if (name === 'task_verdict') {
+      const verdict = taskVerdict(args)
+      const worker = verdict.worker && workers.context(run, verdict.worker)
+      if (worker && worker.status === 'working') throw new Error('Wait for the worker to finish before grading it.')
+      const queued = await syncer.queueRoutingEval(run, verdict)
+      if (worker && queued) {
+        worker.graded = true
+        syncer.reviewContext()?.record(worker.id, worker.scope && args.checked_by && worker.status !== 'stopped'
+          ? { scope: worker.scope, run, failure: verdict.failure, at: Date.now() } : null)
+      }
+      return { queued }
+    }
     const days = args.days === undefined ? 90 : args.days
     if (Object.keys(args).some(key => key !== 'days') || typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
       throw new Error('Give days as a positive integer.')
     }
     return syncer.routingProfile(days)
   }
-  if (name === 'worker_start') return workers.start(run, args as StartArgs, agent)
+  if (name === 'worker_start') {
+    const result = await workers.start(run, args as StartArgs, agent)
+    const scope = workers.context(run, result.worker)?.scope
+    const suggestion = scope && syncer.reviewContext()?.suggest(run, scope, Date.now())
+    return suggestion ? { ...result, suggestion } : result
+  }
   const id = String(args.worker ?? '')
-  if (name === 'worker_status') return workers.status(run, id)
+  if (name === 'worker_status') {
+    const status = workers.status(run, id)
+    const worker = workers.context(run, id)
+    if (agent === null && worker && !worker.graded && (status.status === 'idle' || status.status === 'failed') && syncer.reviewContext()) {
+      return { ...status, review: 'Verify the result independently. If conclusive, call task_verdict for this worker with checked_by. Otherwise leave it ungraded.' }
+    }
+    return status
+  }
   if (name === 'worker_send') {
     await workers.send(run, id, String(args.message ?? ''))
     return { worker: id, status: 'working' }
