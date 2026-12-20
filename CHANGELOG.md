@@ -2,6 +2,12 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.7.4] - 2026-12-19
+
+### Fixed
+
+- If Codex closes its input while Fern reads its instructions, Fern now shows the `--no-orchestrator` recovery hint even when the pipe breaks during cleanup.
+
 ## [1.7.3] - 2026-12-19
 
 ### Added
