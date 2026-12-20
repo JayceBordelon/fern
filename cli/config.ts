@@ -40,6 +40,15 @@ export function parsePref(value: unknown, path = 'preferences.json'): Pref {
   return { version: PREF_VERSION, harness: harness as Harness | null, model: model as string | null, share_failures: raw.share_failures }
 }
 
+// Fern 1.6 saved only the default. This exact shape upgrades to version 2 with sharing off, and nothing else does.
+const isLegacyPref = (raw: unknown): raw is { harness: unknown; model: unknown } =>
+  typeof raw === 'object' && raw !== null && !Array.isArray(raw) && Object.keys(raw).sort().join() === 'harness,model'
+
+function upgradePref(raw: unknown): unknown {
+  if (!isLegacyPref(raw)) return raw
+  return { version: PREF_VERSION, harness: raw.harness, model: raw.model, share_failures: false }
+}
+
 export function loadPrefSync(): Pref | null {
   const path = prefPath()
   let text: string
@@ -55,7 +64,7 @@ export function loadPrefSync(): Pref | null {
   } catch (error) {
     throw new Error(`fern: ${path} is not valid JSON: ${(error as Error).message}`)
   }
-  return parsePref(raw, path)
+  return parsePref(upgradePref(raw), path)
 }
 
 export async function loadPref(): Promise<Pref | null> {
@@ -68,7 +77,10 @@ export async function loadPref(): Promise<Pref | null> {
   } catch (error) {
     throw new Error(`fern: ${path} is not valid JSON: ${(error as Error).message}`)
   }
-  return parsePref(raw, path)
+  if (!isLegacyPref(raw)) return parsePref(raw, path)
+  const upgraded = parsePref(upgradePref(raw), path)
+  await savePref(upgraded)
+  return upgraded
 }
 
 export async function savePref(pref: Pref) {

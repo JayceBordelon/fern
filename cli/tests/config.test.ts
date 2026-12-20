@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import seed from '../roles.default.json'
@@ -57,4 +57,24 @@ test('v2 preferences save async, load back, validate and clear cleanly', async (
 
   await clearPref()
   expect(await loadPref()).toBeNull()
+})
+
+test('a 1.6 preferences file upgrades once to version 2 with sharing off', async () => {
+  writeFileSync(prefPath(), JSON.stringify({ harness: 'claude', model: 'claude-opus-5-5' }))
+  const upgraded = { version: PREF_VERSION, harness: 'claude' as const, model: 'claude-opus-5-5', share_failures: false }
+  expect(loadPrefSync()).toEqual(upgraded)
+  expect(await loadPref()).toEqual(upgraded)
+  expect(JSON.parse(readFileSync(prefPath(), 'utf8'))).toEqual(upgraded)
+  expect(await loadPref()).toEqual(upgraded)
+  await clearPref()
+})
+
+test('other preferences without a version still fail loudly', async () => {
+  writeFileSync(prefPath(), JSON.stringify({ harness: 'claude', model: 'claude-opus-5-5', extra: 1 }))
+  await expect(loadPref()).rejects.toThrow('unknown field extra')
+  writeFileSync(prefPath(), JSON.stringify({ harness: 'other', model: 'x' }))
+  await expect(loadPref()).rejects.toThrow('harness must be one of')
+  writeFileSync(prefPath(), JSON.stringify({ harness: 'codex', model: 'x', share_failures: true }))
+  await expect(loadPref()).rejects.toThrow('version must be 2')
+  await clearPref()
 })

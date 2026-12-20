@@ -3,7 +3,7 @@ title: Configuration
 description: Manage your default driver, local paths and worker roles.
 ---
 
-Run `fern pref` to set, change or clear your default harness and model. Fern saves the default and your [sharing setting](account.md#share-failures) in `preferences.json`.
+Run `fern pref` to set, change or clear your default harness and model. Without a terminal, run `fern pref <harness> <model>`, `fern pref --clear` or `fern pref --share-failures on|off`. Fern saves the default and your [sharing setting](account.md#share-failures) in `preferences.json`.
 
 ## Paths
 

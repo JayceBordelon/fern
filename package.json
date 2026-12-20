@@ -1,6 +1,6 @@
 {
   "name": "fern-garden",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "private": true,
   "description": "A braille garden for any coding agent harness: a big gardener for the driver, a friend for every worker.",
   "license": "MIT",
