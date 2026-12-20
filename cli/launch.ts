@@ -13,7 +13,7 @@ import { select } from './style'
 export { agyWorkspace }
 
 export type Session = 'new' | 'continue' | 'resume'
-export type StartOpts = { session?: Session; noGarden?: boolean; noOrchestrator?: boolean; args: string[] }
+export type StartOpts = { session?: Session; noGarden?: boolean; noOrchestrator?: boolean; full?: boolean; args: string[] }
 export type Driver = {
   id: Harness; name: string; recommended: readonly string[]
   command: (run: string, session: Session, model: string, args: readonly string[]) => string[]
@@ -85,12 +85,41 @@ export async function prepareDriver(harness: Harness, run: string, session: Sess
   return { cmd, clean: workspace?.clean }
 }
 
+export const GARDEN_COLS = 24
+export const COMPACT_GARDEN_COLS = 20
+export const MIN_CHAT_COLS = 60
+
+// The garden takes 24 columns, or 20 when the pane is 81 to 84 wide. The chat keeps the rest minus a one column border.
+// Returns null when the chat would keep fewer than 60 columns.
+export function gardenCols(paneWidth: number): number | null {
+  const cols = paneWidth >= 81 && paneWidth <= 84 ? COMPACT_GARDEN_COLS : GARDEN_COLS
+  return paneWidth - cols - 1 >= MIN_CHAT_COLS ? cols : null
+}
+
+export type GardenOpts = { noGarden?: boolean; full?: boolean; paneWidth?: number }
+
 // Only split when the daemon confirms that no viewer is connected. Inside tmux, the pane belongs to tmux.
-export function gardenAction(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, viewers: number | undefined, noGarden = false) {
+// A compact Ghostty split would leave a half window pane, and fern cannot read the pixel geometry for one resize, so
+// compact Ghostty only hints. --full keeps the legacy splits. A compact tmux split that would leave the chat under 60 columns also only hints.
+export function gardenAction(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, viewers: number | undefined, { noGarden = false, full = false, paneWidth }: GardenOpts = {}) {
   if (noGarden || viewers !== 0) return 'skip'
-  if (env.TMUX) return 'tmux'
-  if (platform === 'darwin' && env.TERM_PROGRAM === 'ghostty') return 'ghostty'
+  if (env.TMUX) return full || (paneWidth !== undefined && gardenCols(paneWidth) !== null) ? 'tmux' : 'hint'
+  if (platform === 'darwin' && env.TERM_PROGRAM === 'ghostty') return full ? 'ghostty' : 'hint'
   return 'hint'
+}
+
+// Only a pane id like %3 is passed to tmux as a target.
+export const tmuxPane = (value: string | undefined) => (value !== undefined && /^%\d+$/.test(value) ? value : undefined)
+
+export function tmuxPaneWidth(pane: string | undefined): number | undefined {
+  const out = Bun.spawnSync(['tmux', 'display-message', '-p', ...(pane ? ['-t', pane] : []), '#{pane_width}'], { stdout: 'pipe', stderr: 'ignore' })
+  const width = Number(out.stdout.toString().trim())
+  return out.exitCode === 0 && Number.isInteger(width) && width > 0 ? width : undefined
+}
+
+// tmux receives argv directly, so nothing here goes through a shell. A null cols keeps tmux's default half split.
+export function tmuxSplitCommand(pane: string | undefined, cols: number | null | undefined, garden: readonly string[]) {
+  return ['tmux', 'split-window', '-h', '-d', ...(pane ? ['-t', pane] : []), ...(cols ? ['-l', String(cols)] : []), ...garden]
 }
 
 // Ghostty runs the command in a fresh login shell whose PATH may not reach fern, so pass absolute paths.
@@ -105,11 +134,11 @@ export function ghosttyScript(command: readonly string[]) {
 end tell`
 }
 
-function splitGarden(terminal: 'tmux' | 'ghostty') {
-  const pane = process.env.TMUX_PANE
+function splitGarden(terminal: 'tmux' | 'ghostty', { full, cols }: { full: boolean; cols?: number }) {
+  const garden = [...self(), 'garden', ...(full ? ['--full'] : [])]
   const command = terminal === 'tmux'
-    ? ['tmux', 'split-window', '-h', '-d', ...(pane ? ['-t', pane] : []), ...self(), 'garden']
-    : ['osascript', '-e', ghosttyScript([...self(), 'garden'])]
+    ? tmuxSplitCommand(tmuxPane(process.env.TMUX_PANE), full ? undefined : cols, garden)
+    : ['osascript', '-e', ghosttyScript(garden)]
   const out = Bun.spawnSync(command, { stdout: 'ignore', stderr: 'pipe' })
   if (out.exitCode !== 0) throw new Error(`fern: could not open the garden in ${terminal}: ${out.stderr.toString().trim() || `exit ${out.exitCode}`}`)
 }
@@ -174,10 +203,11 @@ export async function start(opts: StartOpts) {
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
     }).catch(() => {})
-    const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
+    const paneWidth = !opts.noGarden && !opts.full && viewers === 0 && process.env.TMUX ? tmuxPaneWidth(tmuxPane(process.env.TMUX_PANE)) : undefined
+    const action = gardenAction(process.platform, process.env, viewers, { noGarden: opts.noGarden, full: opts.full, paneWidth })
     if (action === 'hint') console.error('Open the garden beside this: fern garden')
     else {
-      if (action !== 'skip') { splitGarden(action); await waitForGarden(action) }
+      if (action !== 'skip') { splitGarden(action, { full: opts.full === true, cols: paneWidth === undefined ? undefined : gardenCols(paneWidth) ?? undefined }); await waitForGarden(action) }
       console.error(`fern: ${driverName(chosen.harness)} · ${modelName(chosen.model)} · run ${run}`)
     }
     const child = Bun.spawn(cmd, { env: harnessEnv(chosen.harness, run), stdio: ['inherit', 'inherit', 'inherit'] })

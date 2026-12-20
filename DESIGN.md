@@ -1,5 +1,13 @@
 # Fern design: Fiddlehead
 
+## Compact garden
+
+A single gardener tends the fern under the context percentage. Center a 22 × 8 scene in a 24-column pane. At 20 columns the scene is 18 × 8. Give the worker names priority in short panes and use `⢞⡳` when only the tip fits.
+
+Each worker keeps a color, a state mark and one row. Drop the milestone fraction before clipping a name. Preserve the `! full` warning and indicate failures and full access among hidden workers. The compact viewer paints changed rows and sleeps until a pose, event, resize or expiry. Reduced motion holds the gardener still.
+
+## Full garden
+
 Everything alive is a fiddlehead uncurling. The `fern garden` pane is one garden: the big green gardener tends his fern, which stands as tall as the driver's context window is full and dries to ash as it nears full, and a compaction is a pruning back to a fresh shrub. While subagents and workers run he has a crew, a little gardener for each in its own color, who walk in and help him grow the fern, each with a track over the scene that counts its milestones. A finished friend waves goodbye, a wilted one sits a while before it goes.
 
 ## Tokens

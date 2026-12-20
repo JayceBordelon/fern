@@ -1,5 +1,5 @@
-// `fern garden` follows the daemon's stream or replays an exported run.
-import { readFileSync } from 'node:fs'
+// `fern garden` follows the daemon's stream or replays an exported run. The compact sidebar is the default. `full`
+// keeps the whole pane with its plans, redrawn on a frame timer.
 import { Lines as JsonLines } from './lines'
 import { ensureDaemon } from './daemon'
 import { RETENTION_MS } from './store'
@@ -8,10 +8,10 @@ import { GARDEN_URL } from './paths'
 import { apply, empty, shown } from './reducer'
 import type { State } from './reducer'
 import type { StreamMsg } from './types'
-import { ansi, badgeOf, board, note, planLines } from './view'
+import { ansi, badgeOf, board, note, planLines, row } from './view'
 import { matesOf } from './draw/crew'
-import { EASE_MS, FRAME_MS, GARDEN, act, easedTo, grownTo, pruneTo, regrounded, seeded } from './draw/garden'
-import type { Garden, Shot, Size } from './draw/garden'
+import { FRAME_MS } from './draw/garden'
+import { Scene, compactLines, compactSize, diffRows, expiryAt, liveOf, wakeDelay } from './draw/compact'
 import { crewFor, paneLines, sceneFor } from './draw/pane'
 import type { Lines } from './draw/pane'
 import { readQuotas } from './draw/plans'
@@ -19,6 +19,8 @@ import type { Quotas } from './draw/types'
 import { DIM, display, fit, paint } from './draw/tokens'
 
 const TRUECOLOR_PROGRAMS = ['ghostty', 'iterm.app', 'wezterm', 'vscode', 'kitty', 'alacritty', 'warpterminal']
+// How often runs past their retention are dropped, and the colors of friends no run holds any more.
+const SWEEP_MS = 60_000
 
 export function readDisplay(env: NodeJS.ProcessEnv) {
   const lower = (v: string | undefined) => v?.toLowerCase() ?? ''
@@ -28,55 +30,6 @@ export function readDisplay(env: NodeJS.ProcessEnv) {
     (forced !== '0' && (['truecolor', '24bit'].includes(lower(env.COLORTERM)) || TRUECOLOR_PROGRAMS.includes(lower(env.TERM_PROGRAM)) || ['truecolor', '24bit', 'direct', 'ghostty', 'kitty'].some(one => lower(env.TERM).includes(one))))
   display.isStill = env.FERN_REDUCED_MOTION === '1'
   display.isRead = true
-}
-
-// The big gardener's scene, played on from frame to frame: behaviors in turn, the fern easing toward the driver's
-// fill, and a pruning whenever the run reports one.
-class Scene {
-  garden: Garden = grownTo(GARDEN, 0)
-  private shots: Shot[] = []
-  private due = 0
-  private eased = 0
-  private size: Size | undefined
-  private random = seeded(Date.now())
-  private run: string | undefined
-  private prunes = 0
-
-  step(now: number, size: Size | undefined, run: string | undefined, prunes: number, prunedTo: number, percent: number) {
-    if (run !== this.run) {
-      this.run = run
-      this.prunes = prunes
-      this.garden = grownTo(this.garden, percent)
-    }
-    if (size !== undefined && (this.size === undefined || size.cells !== this.size.cells || size.rows !== this.size.rows)) {
-      this.garden = regrounded(this.garden, size)
-      this.shots = []
-      this.due = now
-    }
-    this.size = size
-    if (prunes > this.prunes) {
-      this.prunes = prunes
-      this.garden = display.isStill ? grownTo(this.garden, prunedTo) : pruneTo(this.garden, prunedTo)
-      this.shots = []
-      this.due = now
-    }
-    if (display.isStill || size === undefined) {
-      this.garden = grownTo(this.garden, percent)
-      return
-    }
-    // Resume where we left off after sleep instead of simulating missed hours.
-    if (now - this.due > 1000) this.due = now
-    while (now >= this.due) {
-      if (this.shots.length === 0) this.shots = act(this.garden, size, this.random)
-      const shot = this.shots.shift()!
-      this.garden = shot.garden.prune === undefined ? { ...shot.garden, fern: { ...shot.garden.fern, tall: this.garden.fern.tall, wilt: this.garden.fern.wilt } } : shot.garden
-      this.due += Math.max(FRAME_MS, shot.ms)
-    }
-    if (now - this.eased >= EASE_MS && this.garden.prune === undefined) {
-      this.eased = now
-      this.garden = easedTo(this.garden, percent)
-    }
-  }
 }
 
 function frame(state: State, scene: Scene, colors: Map<string, number>, attach: string | undefined, cells: number, rows: number, now: number, footer: string | null, section: Lines) {
@@ -94,10 +47,21 @@ function frame(state: State, scene: Scene, colors: Map<string, number>, attach: 
   return ansi([...lines.slice(0, height), ...Array.from({ length: height - lines.length }, () => []), ...section, [{ text: fit(` ${said}`, cells), color: paint(DIM) }]], cells, rows)
 }
 
-// Messages from a garden already running, until its daemon stops.
-async function follow(take: (msg: StreamMsg) => void, update: (usage: Quotas) => void, attach?: string) {
+// Drops the runs the retention has passed, and the colors of friends no run still holds. The run asked for stays.
+function forget(state: State, colors: Map<string, number>, attach: string | undefined, now: number) {
+  for (const [id, run] of state.runs) {
+    if (id !== attach && now - run.last_ms > RETENTION_MS) state.runs.delete(id)
+  }
+  const members = new Set<string>()
+  for (const run of state.runs.values()) for (const id of run.members.keys()) members.add(id)
+  for (const id of colors.keys()) if (!members.has(id)) colors.delete(id)
+}
+
+// Messages from a garden already running, until its daemon stops. Usage is asked for only by the full pane. `flush`
+// runs once each read has been taken in, so a read's worth of messages draws once.
+async function follow(take: (msg: StreamMsg) => void, attach?: string, usage?: (quotas: Quotas) => void, flush?: () => void) {
   const filter = attach === undefined ? '' : '&run=' + encodeURIComponent(attach)
-  const res = await fetch(`${GARDEN_URL}/stream?after=0&usage=1${filter}`).catch(() => {
+  const res = await fetch(`${GARDEN_URL}/stream?after=0${usage ? '&usage=1' : ''}${filter}`).catch(() => {
     throw new Error('fern: could not open the garden stream.')
   })
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
@@ -108,26 +72,48 @@ async function follow(take: (msg: StreamMsg) => void, update: (usage: Quotas) =>
     lines.push(read.value, line => {
       if (!line) return
       const msg = JSON.parse(line) as StreamMsg | { usage: unknown }
-      if ('usage' in msg) update(readQuotas(msg.usage))
+      if ('usage' in msg) usage?.(readQuotas(msg.usage))
       else take(msg)
     })
+    flush?.()
   }
 }
 
-// An exported run, played back with its own pauses (each cut to a second at most).
-async function replay(path: string, take: (msg: StreamMsg) => void) {
-  const msgs = readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as StreamMsg)
+// An exported run, played back with its own pauses (each cut to a second at most). The file is read a piece at a
+// time, and what has been taken in is drawn before each pause.
+async function replay(path: string, take: (msg: StreamMsg) => void, flush?: () => void) {
+  const reader = Bun.file(path).stream().pipeThrough(new TextDecoderStream()).getReader()
+  const lines = new JsonLines()
+  const msgs: StreamMsg[] = []
+  const parse = (line: string) => {
+    if (line) msgs.push(JSON.parse(line) as StreamMsg)
+  }
   let last: number | undefined
-  for (const msg of msgs) {
-    if ('event' in msg) {
-      if (last !== undefined) await Bun.sleep(Math.min(1000, Math.max(0, msg.event.recv_ms - last)))
-      last = msg.event.recv_ms
+  const play = async () => {
+    for (const msg of msgs.splice(0)) {
+      if ('event' in msg) {
+        if (last !== undefined) {
+          flush?.()
+          await Bun.sleep(Math.min(1000, Math.max(0, msg.event.recv_ms - last)))
+        }
+        last = msg.event.recv_ms
+      }
+      take(msg)
     }
-    take(msg)
+    flush?.()
   }
+  for (;;) {
+    const read = await reader.read()
+    if (read.done) break
+    lines.push(read.value, parse)
+    await play()
+  }
+  parse(lines.finish())
+  await play()
 }
 
-export async function garden(opts: { attach?: string; replay?: string }) {
+// The full pane: the header, the garden with its crew, the plan table and a footer, redrawn on a frame timer.
+async function fullGarden(opts: { attach?: string; replay?: string }) {
   readDisplay(process.env)
   const state = empty()
   let dirty = true
@@ -148,18 +134,13 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   }
   let drawn = ''
   let lastDraw = 0
-  let lastPrune = Date.now()
+  let lastSweep = Date.now()
   const draw = () => {
     const now = Date.now()
     if (!dirty && display.isStill && now - lastDraw < 1000) return
-    if (!opts.replay && now - lastPrune > 60_000) {
-      lastPrune = now
-      for (const [id, run] of state.runs) {
-        if (id !== opts.attach && now - run.last_ms > RETENTION_MS) state.runs.delete(id)
-      }
-      const members = new Set<string>()
-      for (const run of state.runs.values()) for (const id of run.members.keys()) members.add(id)
-      for (const id of colors.keys()) if (!members.has(id)) colors.delete(id)
+    if (!opts.replay && now - lastSweep > SWEEP_MS) {
+      lastSweep = now
+      forget(state, colors, opts.attach, now)
     }
     dirty = false
     lastDraw = now
@@ -182,7 +163,7 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   if (opts.replay !== undefined) {
     void replay(opts.replay, take).then(() => (footer = `replayed ${opts.replay} · q to quit`), error => quit(error))
   } else {
-    void follow(take, update, opts.attach).then(() => quit(), error => quit(error))
+    void follow(take, opts.attach, update).then(() => quit(), error => quit(error))
   }
   out.write('\x1b[?1049h\x1b[?25l\x1b[2J')
   out.on('resize', () => {
@@ -201,4 +182,86 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   }
   timer = setInterval(draw, FRAME_MS)
   draw()
+}
+
+// The compact sidebar. It draws only when something is due: a message read from the stream or a replay, a resize,
+// the scene's next frame, a friend's expiry or the retention sweep. Rows that did not change are not written again.
+async function compactGarden(opts: { attach?: string; replay?: string }) {
+  readDisplay(process.env)
+  const state = empty()
+  const take = (msg: StreamMsg) => {
+    apply(state, msg)
+  }
+  let footer: string | null = opts.replay !== undefined ? `replaying ${opts.replay}` : ((await ensureDaemon()).note ?? null)
+  const out = process.stdout
+  const colors = new Map<string, number>()
+  const scene = new Scene()
+  let drawn: string[] = []
+  let lastSweep = Date.now()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let waiting = false
+  const render = () => {
+    if (waiting) return
+    const now = Date.now()
+    if (opts.replay === undefined && now - lastSweep >= SWEEP_MS) {
+      lastSweep = now
+      forget(state, colors, opts.attach, now)
+    }
+    const cells = out.columns ?? 80
+    const rows = out.rows ?? 24
+    const run = shown(state, opts.attach)
+    const { cards, plans } = run === undefined ? { cards: [], plans: {} } : board(run, colors, now)
+    const percent = run?.fill_pm == null ? undefined : run.fill_pm / 10
+    scene.step(now, compactSize(cells, rows, liveOf(cards, now).length), run?.run.run_id, run?.prunes ?? 0, (run?.pruned_to ?? 0) / 10, percent ?? 0)
+    const next = compactLines({ cards, plans, cells, rows, now, garden: scene.garden, isStill: display.isStill, percent, diag: footer }).map(line => row(line, cells))
+    const changes = diffRows(drawn, next)
+    drawn = next
+    if (changes !== '' && !out.write(changes)) {
+      clearTimeout(timer)
+      waiting = true
+      out.once('drain', () => { waiting = false; render() })
+      return
+    }
+    const wakes = [scene.wakeAt(percent ?? 0), expiryAt(cards), opts.replay === undefined ? lastSweep + SWEEP_MS : undefined]
+    const due = wakes.filter((at): at is number => at !== undefined)
+    clearTimeout(timer)
+    timer = due.length === 0 ? undefined : setTimeout(render, wakeDelay(Date.now(), Math.min(...due)))
+  }
+  const quit = (error?: Error) => {
+    clearTimeout(timer)
+    if (process.stdin.isTTY) process.stdin.setRawMode(false)
+    out.write('\x1b[0m\x1b[?25h\x1b[?1049l')
+    if (error !== undefined) {
+      process.stderr.write(`${error.message}\n`)
+      process.exit(1)
+    }
+    process.exit(0)
+  }
+  if (opts.replay !== undefined) {
+    void replay(opts.replay, take, render).then(() => {
+      footer = `replayed ${opts.replay} · q to quit`
+      render()
+    }, error => quit(error))
+  } else {
+    void follow(take, opts.attach, undefined, render).then(() => quit(), error => quit(error))
+  }
+  out.write('\x1b[?1049h\x1b[?25l\x1b[2J')
+  out.on('resize', () => {
+    drawn = []
+    out.write('\x1b[2J')
+    render()
+  })
+  process.on('SIGINT', () => quit())
+  process.on('SIGTERM', () => quit())
+  if (process.stdin.isTTY) {
+    process.stdin.setRawMode(true)
+    process.stdin.on('data', key => {
+      if (key[0] === 0x71 || key[0] === 0x03) quit()
+    })
+  }
+  render()
+}
+
+export async function garden(opts: { attach?: string; replay?: string; full?: boolean }) {
+  return opts.full ? fullGarden(opts) : compactGarden(opts)
 }

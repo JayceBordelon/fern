@@ -16,6 +16,7 @@
 ## Flags and commands
 
 - Pass `--new`, `--continue` or `--resume` to skip the session prompt. Put harness flags after `--`.
+- The compact garden shows one gardener and a row per worker. Run `fern garden --attach <run>` to follow one run, or `fern garden --full` for the original view. Pass `--full` at launch to open that view.
 - Pass `--no-orchestrator` to skip the delegation prompt for this launch. `--no-garden` only hides the garden pane.
 - Run `fern status` to see your account, default, daemon, runs, workers, quota, sync and harness logins.
 - Run `fern pref` to change your default in a terminal. Without one, run `fern pref <harness> <model>`, `fern pref --clear` or `fern pref --share-failures on|off`.

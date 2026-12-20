@@ -46,7 +46,7 @@ test('help shows only the public commands and launch flags, aligned', () => {
   expect(out).toContain('  fern logout     sign out')
   expect(out).toContain('  fern failures   recent failures by worker and driver model')
   expect(out).toContain('without a terminal: fern pref <harness> <model>, fern pref --clear, fern pref --share-failures on|off')
-  expect(out).toContain('flags: --new, --continue, --resume, --no-garden, --no-orchestrator, --version, -- <harness args>')
+  expect(out).toContain('flags: --new, --continue, --resume, --full, --no-garden, --no-orchestrator, --version, -- <harness args>')
   for (const hidden of ['fern garden', 'fern daemon', 'fern hook', 'fern mcp', 'fern start', 'fern roles', 'fern log ']) {
     expect(out).not.toContain(hidden)
   }
@@ -103,6 +103,17 @@ test('parse handles launch flags, -h and pass-through args after --', () => {
     flags: { new: true, 'no-garden': true },
     rest: ['--dangerously-skip-permissions'],
   })
+})
+
+test('--full is a boolean for both fern --full and fern garden --full, so it never swallows the next argument', () => {
+  expect(parse(['--full']).flags).toEqual({ full: true })
+  expect(parse(['--full', '--no-garden', '--no-orchestrator'])).toEqual({
+    positional: [],
+    flags: { full: true, 'no-garden': true, 'no-orchestrator': true },
+    rest: [],
+  })
+  expect(parse(['garden', '--full'])).toEqual({ positional: ['garden'], flags: { full: true }, rest: [] })
+  expect(parse(['garden', '--attach', 'r1', '--full']).flags).toEqual({ attach: 'r1', full: true })
 })
 
 test('--version and -v print only the version', () => {

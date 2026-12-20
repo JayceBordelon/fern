@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { MILESTONES_TOOL, claudeMcp, claudeSettings, codexConfig, harnessEnv } from '../harness'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { agyWorkspace, DRIVERS, gardenAction, ghosttyScript, harnessCommand, modelName, modelsFor, waitForGarden } from '../launch'
+import { agyWorkspace, DRIVERS, gardenAction, gardenCols, ghosttyScript, harnessCommand, modelName, modelsFor, tmuxPane, tmuxSplitCommand, waitForGarden } from '../launch'
 import { HOST } from '../paths'
 import { select } from '../style'
 
@@ -91,14 +91,35 @@ test('harnessCommand passes the chosen model and flags for each driver', () => {
 })
 
 test('tmux owns its panes even inside Ghostty', () => {
-  expect(gardenAction('linux', { TMUX: 'socket' }, 0)).toBe('tmux')
-  expect(gardenAction('darwin', { TMUX: 'socket', TERM_PROGRAM: 'ghostty' }, 0)).toBe('tmux')
+  expect(gardenAction('linux', { TMUX: 'socket' }, 0, { paneWidth: 120 })).toBe('tmux')
+  expect(gardenAction('darwin', { TMUX: 'socket', TERM_PROGRAM: 'ghostty' }, 0, { paneWidth: 120 })).toBe('tmux')
+  expect(gardenAction('darwin', { TMUX: 'socket', TERM_PROGRAM: 'ghostty' }, 0, { full: true })).toBe('tmux')
 })
 
-test('only Ghostty on macOS gets an AppleScript split', () => {
-  expect(gardenAction('darwin', { TERM_PROGRAM: 'ghostty' }, 0)).toBe('ghostty')
-  expect(gardenAction('linux', { TERM_PROGRAM: 'ghostty' }, 0)).toBe('hint')
-  expect(gardenAction('darwin', { TERM_PROGRAM: 'Apple_Terminal' }, 0)).toBe('hint')
+test('compact garden sizes in tmux: 24 columns, 20 at widths 81 to 84, and a hint when the chat would keep under 60', () => {
+  expect([80, 81, 82, 83, 84, 85, 120].map(width => gardenCols(width))).toEqual([null, 20, 20, 20, 20, 24, 24])
+  expect(gardenCols(81)! + 1 + 60).toBe(81)
+  expect(gardenAction('linux', { TMUX: 'socket' }, 0, { paneWidth: 80 })).toBe('hint')
+  expect(gardenAction('linux', { TMUX: 'socket' }, 0, { paneWidth: 81 })).toBe('tmux')
+  expect(gardenAction('linux', { TMUX: 'socket' }, 0)).toBe('hint')
+  expect(gardenAction('linux', { TMUX: 'socket' }, 0, { full: true })).toBe('tmux')
+})
+
+test('tmux split text: compact passes -l, --full keeps the legacy half split, and a pane id must look like %3', () => {
+  const garden = ['/opt/bun', '/opt/fern.ts', 'garden']
+  expect(tmuxSplitCommand('%3', 20, garden)).toEqual(['tmux', 'split-window', '-h', '-d', '-t', '%3', '-l', '20', '/opt/bun', '/opt/fern.ts', 'garden'])
+  expect(tmuxSplitCommand('%3', undefined, [...garden, '--full'])).toEqual(['tmux', 'split-window', '-h', '-d', '-t', '%3', '/opt/bun', '/opt/fern.ts', 'garden', '--full'])
+  expect(tmuxSplitCommand(undefined, 24, garden)).toEqual(['tmux', 'split-window', '-h', '-d', '-l', '24', '/opt/bun', '/opt/fern.ts', 'garden'])
+  expect(tmuxPane('%3')).toBe('%3')
+  expect(tmuxPane('%3 ; kill-server')).toBeUndefined()
+  expect(tmuxPane(undefined)).toBeUndefined()
+})
+
+test('only Ghostty on macOS gets an AppleScript split, and only with --full', () => {
+  expect(gardenAction('darwin', { TERM_PROGRAM: 'ghostty' }, 0, { full: true })).toBe('ghostty')
+  expect(gardenAction('darwin', { TERM_PROGRAM: 'ghostty' }, 0)).toBe('hint')
+  expect(gardenAction('linux', { TERM_PROGRAM: 'ghostty' }, 0, { full: true })).toBe('hint')
+  expect(gardenAction('darwin', { TERM_PROGRAM: 'Apple_Terminal' }, 0, { full: true })).toBe('hint')
   expect(gardenAction('win32', {}, 0)).toBe('hint')
 })
 
@@ -106,7 +127,7 @@ test('a connected viewer, an older daemon or --no-garden skips both the split an
   for (const env of [{ TMUX: 'socket' }, { TERM_PROGRAM: 'ghostty' }, {}]) {
     expect(gardenAction('darwin', env, 1)).toBe('skip')
     expect(gardenAction('darwin', env, undefined)).toBe('skip')
-    expect(gardenAction('darwin', env, 0, true)).toBe('skip')
+    expect(gardenAction('darwin', env, 0, { noGarden: true, full: true, paneWidth: 120 })).toBe('skip')
   }
 })
 

@@ -5,11 +5,11 @@ import type { Member, RunState } from './reducer'
 import { quotaRows } from './draw/plans'
 import { CREW, TEXT, clip, paint } from './draw/tokens'
 import { sceneFor } from './draw/pane'
-import type { Lines } from './draw/pane'
+import type { Lines, Segment } from './draw/pane'
 import type { Badge, Card, Plan, Quotas } from './draw/types'
 
 // Finished friends stay counted in the header this long.
-const LINGER_MS = 3 * 60_000
+export const LINGER_MS = 3 * 60_000
 
 export function badgeOf(m: Member): Badge {
   return {
@@ -101,21 +101,24 @@ function escapeColor(color: string) {
 // Rows of colored segments to one screen of ANSI, each row padded to `cells` so nothing stale shows through.
 export function ansi(lines: Lines, cells: number, rows: number) {
   const out: string[] = []
-  for (let r = 0; r < rows; r++) {
-    const line = lines[r] ?? []
-    let text = ''
-    let used = 0
-    for (const seg of line) {
-      const room = cells - used
-      if (room <= 0) break
-      const kept = clip(seg.text, room)
-      if (kept.cells > 0) {
-        text += sgr(seg.color) + kept.text
-        used += kept.cells
-      }
-      if (kept.text !== seg.text) break
-    }
-    out.push(`${text}\x1b[39m${' '.repeat(Math.max(0, cells - used))}`)
-  }
+  for (let r = 0; r < rows; r++) out.push(row(lines[r] ?? [], cells))
   return out.join('\r\n')
+}
+
+// One row of colored segments as ANSI, clipped to `cells` and padded to it, so a row drawn over another leaves
+// nothing of the old one behind.
+export function row(line: readonly Segment[], cells: number) {
+  let text = ''
+  let used = 0
+  for (const seg of line) {
+    const room = cells - used
+    if (room <= 0) break
+    const kept = clip(seg.text, room)
+    if (kept.cells > 0) {
+      text += sgr(seg.color) + kept.text
+      used += kept.cells
+    }
+    if (kept.text !== seg.text) break
+  }
+  return `${text}\x1b[39m${' '.repeat(Math.max(0, cells - used))}`
 }
