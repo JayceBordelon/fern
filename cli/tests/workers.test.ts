@@ -100,7 +100,7 @@ function makeRepo(name = 'repo') {
   return { dir, sha: gitSync(dir, 'rev-parse', 'HEAD') }
 }
 
-test('worker_start publishes task types, roles_list ships defaults and driver tools expose report_failure only', async () => {
+test('worker_start publishes task types, roles_list ships defaults and only drivers see reporting and advice', async () => {
   const roles = await call('roles_list')
   expect(roles.roles.map((r: { name: string }) => r.name)).toContain('reviewer')
   expect(existsSync(join(home, 'roles.json'))).toBe(false)
@@ -109,7 +109,7 @@ test('worker_start publishes task types, roles_list ships defaults and driver to
   expect(anon.result.tools.map(t => t.name)).toEqual(['milestones', 'roles_list', 'worker_start', 'worker_status', 'worker_send', 'worker_stop'])
 
   const driver = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'r1', null, daemon, () => {}, '1') as { result: { tools: { name: string; description: string; inputSchema: object }[] } }
-  expect(driver.result.tools.map(t => t.name)).toEqual(['milestones', 'roles_list', 'worker_start', 'worker_status', 'worker_send', 'worker_stop', 'report_failure'])
+  expect(driver.result.tools.map(t => t.name)).toEqual(['milestones', 'roles_list', 'worker_start', 'worker_status', 'worker_send', 'worker_stop', 'report_failure', 'routing_guide'])
   expect(driver.result.tools.find(t => t.name === 'report_failure')!.description).toContain('orchestrator')
   expect(driver.result.tools.find(t => t.name === 'worker_start')!.inputSchema).toMatchObject({ required: ['task', 'title', 'prompt'], properties: { task: { enum: TASKS }, title: { type: 'string' } } })
   expect(driver.result.tools.find(t => t.name === 'milestones')!.inputSchema).toMatchObject({ required: ['done', 'total', 'label'], properties: { title: { type: 'string' } } })
@@ -283,6 +283,15 @@ async function drive(run: string, name: string, args: object, agent?: string) {
   if (result.isError) throw new Error(result.content[0].text)
   return JSON.parse(result.content[0].text)
 }
+
+test('routing_guide only answers a driver and leaves workers untouched', async () => {
+  await expect(drive('', 'routing_guide', {})).rejects.toThrow('No run')
+  await expect(drive('r1', 'routing_guide', {}, 'w1')).rejects.toThrow('Only the main driver')
+  await expect(drive('r1', 'routing_guide', { task: 'quick' })).rejects.toThrow('no arguments')
+  const guide = await drive('r1', 'routing_guide', {})
+  expect(guide.rows).toContainEqual(expect.objectContaining({ domain: 'PR review', first: 'gemini-4-neon' }))
+  expect(daemon.workers.list()).toHaveLength(0)
+})
 
 const task = { task: 'quick', title: 'Quick check', prompt: 'work' }
 

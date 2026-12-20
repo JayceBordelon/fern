@@ -13,6 +13,7 @@ Codex receives the combined developer instructions in a `-c` argument. Anyone wh
 
 | Tool | Use |
 | --- | --- |
+| `routing_guide` | The driver can read model recommendations by domain. Takes no arguments. |
 | `worker_start` | Give a task type, title and prompt. Fern returns a worker ID and explains its model and effort choice. |
 | `worker_status` | Check progress, the last reply or an error. |
 | `worker_send` | Correct a finished worker in the same session. Start a new worker for unrelated work. |
@@ -20,6 +21,8 @@ Codex receives the combined developer instructions in a `-c` argument. Anyone wh
 | `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
 
 ## Model selection
+
+The driver prompt mentions `routing_guide`. Only a call loads the [dated recommendations](../cli/routing-guide.json) into the conversation. These suggestions come from external evaluations. They leave automatic selection unchanged. The driver should set `model` only when you name a model.
 
 Set the task type and size in `worker_start`. Size defaults to medium. Fern picks the highest supported effort up to the task's target, then compares estimated token costs.
 

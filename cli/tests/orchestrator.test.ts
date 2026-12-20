@@ -3,9 +3,21 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agyWorkspace, prepareDriver } from '../launch'
+import catalog from '../models.json'
+import guide from '../routing-guide.json'
 import { claudeArgs, codexArgs, ORCHESTRATOR_PROMPT } from '../orchestrator'
 
 const sessions = ['new', 'continue', 'resume'] as const
+
+test('drivers can discover the guide without receiving its recommendations up front', () => {
+  expect(ORCHESTRATOR_PROMPT).toContain('Optionally consult routing_guide')
+  const enabled = catalog.routes.filter(route => route.available !== false).map(route => route.id)
+  const picks = guide.rows.flatMap(row => [row.first, row.alternative, row.everyday])
+  for (const id of new Set([...picks, ...Object.keys(guide.otherUses)])) {
+    expect(enabled).toContain(id)
+    expect(ORCHESTRATOR_PROMPT).not.toContain(id)
+  }
+})
 
 test('Claude appends the policy once, including on continue and resume, unless opted out', async () => {
   const which = spyOn(Bun, 'which').mockReturnValue('/opt/bin/claude')

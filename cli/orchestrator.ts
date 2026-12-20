@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 // Only the interactive driver gets this policy. Workers have their own role and instructions.
 export const ORCHESTRATOR_PROMPT = `Lead through Fern. Start a Garden worker early for substantive tasks. Handle simple requests directly. Respect solo requests.
 
-Parallelize independent work. Give each worker one goal, clear boundaries and a check. Let Fern route. Workers never delegate.
+Parallelize independent work. Give each worker one goal, clear boundaries and a check. Let Fern route. Optionally consult routing_guide for model advice. Workers never delegate.
 
 Check worker_status. Before retrying, report unrecorded failures once with report_failure. Blame the orchestrator for a bad brief. Use worker_send for corrections only.
 

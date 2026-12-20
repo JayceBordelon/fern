@@ -133,6 +133,8 @@
       "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan"
     ],
     "capability": [
+      "https://arena.ai/leaderboard/chat/text/industry-writing-and-literature-and-language",
+      "https://arena.ai/leaderboard/code/webdev/frontend",
       "https://artificialanalysis.ai/evaluations/terminal-bench-science",
       "https://artificialanalysis.ai/models/claude-fable-5-1",
       "https://artificialanalysis.ai/models/claude-fable-5-2",
@@ -150,6 +152,7 @@
       "https://artificialanalysis.ai/models/gpt-6-2-sol",
       "https://artificialanalysis.ai/models/gpt-6-3-astra",
       "https://artificialanalysis.ai/models/gpt-6-luna",
+      "https://codereviewbench.com/",
       "https://deepmind.google/models/model-cards/gemini-4-argon/",
       "https://deepmind.google/models/model-cards/gemini-4-carbon/",
       "https://deepmind.google/models/model-cards/gemini-4-hydrogen/",
@@ -173,8 +176,14 @@
       "https://epoch.ai/models/gpt-6-2-sol",
       "https://epoch.ai/models/gpt-6-3-astra",
       "https://epoch.ai/models/gpt-6-luna",
+      "https://intelligence.ai/leaderboard/code/overall-agentic",
+      "https://llmbill.dev/haiku-5-5-vs-gpt-6-luna",
       "https://openai.com/index/introducing-gpt-6-3-astra/",
       "https://openai.com/index/introducing-gpt-6-sol-and-luna/",
+      "https://parallel.ai/leaderboard",
+      "https://qodex.ai/blog/gpt-6-3-astra-review",
+      "https://snorkel.ai/leaderboard/agents-last-exam/",
+      "https://surgehq.ai/blog/gemini-helium",
       "https://swesweep.com/results/",
       "https://vandatateam.com/ai-model-benchmarks/gpt-6-2-astra",
       "https://www.anthropic.com/claude-fable-and-mythos-5-2",
@@ -193,12 +202,15 @@
       "https://www.benchleader.com/models/gemini-4-argon",
       "https://www.benchleader.com/models/gemini-4-carbon",
       "https://www.benchleader.com/models/gpt-6-luna",
+      "https://www.benchmarkalmanac.com/benchmarks/browsecomp/",
+      "https://www.benchmarkalmanac.com/benchmarks/ramp-swe-bench-2/",
       "https://www.perplexity.ai/changelog/multiplayer-teammates-gpt-6-3-astra-and-security-teammates",
       "https://www.tbench.ai/?version=4.1",
       "https://www.tbench.ai/news/terminal-bench-science-0-1",
       "https://www.vals.ai/benchmarks/legal_research",
       "https://www.vals.ai/benchmarks/terminal-bench-4-1",
-      "https://www.vals.ai/benchmarks/terminal-bench-science"
+      "https://www.vals.ai/benchmarks/terminal-bench-science",
+      "https://www.vals.ai/benchmarks/vibe-code-v1-1-1"
     ]
   }
 }
