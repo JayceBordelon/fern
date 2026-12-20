@@ -124,7 +124,7 @@ export async function start(opts: StartOpts) {
   const saved = await loadPref()
   let chosen = saved && saved.harness !== null && saved.model !== null ? { harness: saved.harness, model: saved.model } : null
   if (chosen === null) {
-    if (!process.stdin.isTTY) throw new Error('fern: no default set. Run fern in a terminal or fern pref.')
+    if (!process.stdin.isTTY) throw new Error('fern: no default set. Run fern in a terminal or fern pref <harness> <model>.')
     console.log()
     chosen = await pickDefault()
     if (chosen === null) return

@@ -2,6 +2,17 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.7.1] - 2026-12-19
+
+### Added
+
+- `fern pref <harness> <model>`, `fern pref --clear` and `fern pref --share-failures on|off` work without a terminal. They check the harness and model the same way the picker does.
+
+### Fixed
+
+- Preferences saved by Fern 1.6 upgrade to version 2 with failure sharing off, instead of showing "invalid preferences".
+- The status hint and the no-default error name the command to set a default without a terminal.
+
 ## [1.7.0] - 2026-12-19
 
 ### Added

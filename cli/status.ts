@@ -3,10 +3,10 @@ import pkg from '../package.json'
 import { quotaRows, readQuotas } from './draw/plans'
 import { CHOICES, INSTALL, accountOf, harnessRow, loadSession, syncPref } from './account'
 import type { Account, AuthSession } from './account'
-import { PREF_VERSION, loadPref, savePref } from './config'
+import { HARNESSES, PREF_VERSION, loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
 import { ensureDaemon, type DaemonStatus, type SyncStatus } from './daemon'
-import { driverName, modelName, pickDefault } from './launch'
+import { driverName, modelName, modelsFor, pickDefault } from './launch'
 import type { Syncer } from './sync'
 import { GARDEN_URL } from './paths'
 import { accent, alert, bold, dim, off, ok, select, tinted, warn } from './style'
@@ -39,9 +39,11 @@ function accountRows(session: AuthSession | Error | null, pref: Pref | Error | n
   return [`  ${ok()} ${bold(session.email)}`, `  ${shareLine(on)}`]
 }
 
+const SET_HINT = 'fern pref <harness> <model>'
+
 function prefRows(pref: Pref | Error | null): string[] {
-  if (pref instanceof Error) return [`  ${warn()} ${alert('invalid preferences')}  ${dim('run fern pref')}`]
-  if (pref === null || pref.harness === null || pref.model === null) return [`  ${off()} Not set  ${dim('run fern or fern pref')}`]
+  if (pref instanceof Error) return [`  ${warn()} ${alert('invalid preferences')}  ${dim(`run ${SET_HINT}`)}`]
+  if (pref === null || pref.harness === null || pref.model === null) return [`  ${off()} Not set  ${dim(`run fern or ${SET_HINT}`)}`]
   return [
     `  ${pad('harness')}${bold(driverName(pref.harness))}`,
     `  ${pad('model')}${modelName(pref.model)}  ${dim(pref.model)}`,
@@ -57,10 +59,46 @@ export function formatPref(current: Pref | Error | null, session: AuthSession | 
   return [`\n  ${bold(accent('fern'))} ${dim('preferences')}`, `\n  ${bold('Default')}`, ...prefRows(current), `\n  ${bold('Account')}`, ...accountRows(session, current), ''].join('\n')
 }
 
-export async function pref() {
+export type PrefOpts = { args: string[]; clear?: boolean; share?: string }
+
+const USAGE = 'fern pref <harness> <model>, fern pref --clear, or fern pref --share-failures on|off'
+
+async function savePrefEverywhere(next: Pref) {
+  await savePref(next)
+  await syncPref(next)
+}
+
+// The picker's choices as arguments: the same harness and model checks, with no prompts.
+async function setPref(opts: PrefOpts, current: Pref | Error | null) {
+  if (opts.share !== undefined) {
+    if (current instanceof Error) throw current
+    if (opts.share !== 'on' && opts.share !== 'off') throw new Error('fern: --share-failures takes on or off')
+    const next: Pref = { version: PREF_VERSION, harness: current?.harness ?? null, model: current?.model ?? null, share_failures: opts.share === 'on' }
+    await savePrefEverywhere(next)
+    return console.log(`  ${ok()} Failure sharing ${opts.share}.\n`)
+  }
+  const share_failures = current === null || current instanceof Error ? false : current.share_failures
+  if (opts.clear === true) {
+    await savePrefEverywhere({ version: PREF_VERSION, harness: null, model: null, share_failures })
+    return console.log(`  ${ok()} Default cleared.\n`)
+  }
+  if (opts.args.length !== 2) throw new Error(`fern: use ${USAGE}`)
+  const [harness, model] = opts.args as [string, string]
+  if (!HARNESSES.includes(harness as Harness)) throw new Error(`fern: harness must be one of ${HARNESSES.join(', ')}`)
+  const models = modelsFor(harness as Harness)
+  if (!models.some(m => m.id === model)) throw new Error(`fern: ${harness} has no model ${model}. Choose one of: ${models.map(m => m.id).join(', ')}`)
+  const next: Pref = { version: PREF_VERSION, harness: harness as Harness, model, share_failures }
+  await savePrefEverywhere(next)
+  console.log(`  ${ok()} Default set to ${bold(driverName(harness as Harness))} · ${modelName(model)}.\n`)
+}
+
+export async function pref(opts: PrefOpts = { args: [] }) {
+  const modes = [opts.args.length > 0, opts.clear === true, opts.share !== undefined].filter(Boolean).length
+  if (modes > 1) throw new Error(`fern: use one of ${USAGE}`)
   const current = await loadPref().catch(error => error as Error)
+  if (modes === 1) return setPref(opts, current)
   console.log(formatPref(current, safeSession()))
-  if (!process.stdin.isTTY) return
+  if (!process.stdin.isTTY) return console.log(`  ${dim(`Set it without a terminal with ${USAGE}.`)}\n`)
   const valid = current !== null && !(current instanceof Error)
   const has = valid && current.harness !== null && current.model !== null
   const share = valid ? current.share_failures : false
@@ -68,16 +106,12 @@ export async function pref() {
     ? [{ value: 'keep', label: 'Keep current default' }, { value: 'change', label: 'Change default' }, { value: 'clear', label: 'Clear default' }]
     : [{ value: 'change', label: 'Set a default' }, { value: 'keep', label: 'Leave unset' }])
   if (action === 'clear') {
-    const next: Pref = { version: PREF_VERSION, harness: null, model: null, share_failures: share }
-    await savePref(next)
-    await syncPref(next)
+    await savePrefEverywhere({ version: PREF_VERSION, harness: null, model: null, share_failures: share })
     console.log(`  ${ok()} Default cleared.\n`)
   } else if (action === 'change') {
     const picked = await pickDefault()
     if (picked === null) return
-    const next: Pref = { version: PREF_VERSION, harness: picked.harness, model: picked.model, share_failures: share }
-    await savePref(next)
-    await syncPref(next)
+    await savePrefEverywhere({ version: PREF_VERSION, harness: picked.harness, model: picked.model, share_failures: share })
     console.log(`  ${ok()} Default set to ${bold(driverName(picked.harness))} · ${modelName(picked.model)}.\n`)
   }
 }
