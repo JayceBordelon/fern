@@ -369,7 +369,11 @@ export class Workers {
     }
     const access = w.full ? ['--dangerously-skip-permissions'] : [
       '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
-      '--strict-mcp-config', '--allowedTools', 'Bash,Edit,Write,NotebookEdit,mcp__garden__*',
+      '--setting-sources', 'project,local',
+      '--settings', JSON.stringify({ sandbox: {
+        enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+      } }),
+      '--strict-mcp-config', '--allowedTools', 'Edit,Write,NotebookEdit,mcp__garden__*',
     ]
     return [exe, '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort, ...access, '--mcp-config', claudeMcp(w.run, w.id), ...(resume === null ? [] : ['--resume', resume]), '--', prompt]
   }

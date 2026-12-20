@@ -147,14 +147,20 @@ test('explicit Claude override uses the shipped role prompt and rejects ineligib
   expect(pick.reason).toContain('User override')
   expect(await finished(pick.worker)).toMatchObject({ title: 'Refine worker titles', harness: 'claude', status: 'idle', session: 'session' })
   expect(args()).toContain('--model\nclaude-opus-5-5\n--effort\nxhigh')
-  expect(args()).toContain('--permission-mode\nacceptEdits\n--permission-prompts\nnone\n--strict-mcp-config\n--allowedTools\nBash,Edit,Write,NotebookEdit,mcp__garden__*\n--mcp-config')
+  expect(args()).toContain('--permission-mode\nacceptEdits\n--permission-prompts\nnone\n--setting-sources\nproject,local')
+  expect(args()).toContain('--strict-mcp-config\n--allowedTools\nEdit,Write,NotebookEdit,mcp__garden__*\n--mcp-config')
+  const argv = args().split('\n')
+  expect(argv).toContain('--settings')
+  expect(JSON.parse(argv[argv.indexOf('--settings') + 1]!)).toEqual({ sandbox: {
+    enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+  } })
   expect(args()).toContain('You are a reviewer.')
   expect(args()).toContain('Progress milestones (required):')
 
   const full = await call('worker_start', { ...request, model: 'claude-opus-5-5', full_access: true })
   expect(await finished(full.worker)).toMatchObject({ status: 'idle' })
   expect(args()).toContain('--dangerously-skip-permissions\n--mcp-config')
-  expect(args()).not.toMatch(/--strict-mcp-config|--allowedTools/)
+  expect(args()).not.toMatch(/--setting-sources|--settings|--strict-mcp-config|--allowedTools/)
 })
 
 test('Antigravity workers receive garden MCP via --add-dir with agent id, milestones note, clean up and resume', async () => {
