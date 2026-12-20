@@ -190,11 +190,17 @@ export async function putRemotePref(session: AuthSession, pref: Pref, sb = SUPAB
   return parseRemotePref(await res.json())
 }
 
+export async function pushPref(pref: Pref, sb = SUPABASE): Promise<void> {
+  const login = 'fern: run fern login to sign in and accept the current data notice.'
+  if (loadSession()?.notice_version !== NOTICE_VERSION) throw new Error(login)
+  const session = await renewSession(EARLY_S, Date.now, sb)
+  if (session?.notice_version !== NOTICE_VERSION) throw new Error(login)
+  await putRemotePref(session, pref, sb)
+}
+
 // Best-effort async push of local preference edits when signed in. Offline edits stay local.
 export async function syncPref(pref: Pref, sb = SUPABASE): Promise<void> {
-  const session = await renewSession(EARLY_S, Date.now, sb).catch(() => null)
-  if (session?.notice_version !== NOTICE_VERSION) return
-  await putRemotePref(session, pref, sb).catch(() => undefined)
+  await pushPref(pref, sb).catch(() => undefined)
 }
 
 export type Ask = (question: string) => Promise<boolean>

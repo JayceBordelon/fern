@@ -147,8 +147,20 @@ test('explicit Claude override uses the shipped role prompt and rejects ineligib
   expect(pick.reason).toContain('User override')
   expect(await finished(pick.worker)).toMatchObject({ title: 'Refine worker titles', harness: 'claude', status: 'idle', session: 'session' })
   expect(args()).toContain('--model\nclaude-opus-5-5\n--effort\nxhigh')
+  expect(args()).toContain('--permission-mode\nacceptEdits\n--permission-prompts\nnone\n--setting-sources\nproject,local')
+  expect(args()).toContain('--strict-mcp-config\n--allowedTools\nEdit,Write,NotebookEdit,mcp__garden__*\n--mcp-config')
+  const argv = args().split('\n')
+  expect(argv).toContain('--settings')
+  expect(JSON.parse(argv[argv.indexOf('--settings') + 1]!)).toEqual({ sandbox: {
+    enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+  } })
   expect(args()).toContain('You are a reviewer.')
   expect(args()).toContain('Progress milestones (required):')
+
+  const full = await call('worker_start', { ...request, model: 'claude-opus-5-5', full_access: true })
+  expect(await finished(full.worker)).toMatchObject({ status: 'idle' })
+  expect(args()).toContain('--dangerously-skip-permissions\n--mcp-config')
+  expect(args()).not.toMatch(/--setting-sources|--settings|--strict-mcp-config|--allowedTools/)
 })
 
 test('Antigravity workers receive garden MCP via --add-dir with agent id, milestones note, clean up and resume', async () => {
@@ -199,12 +211,16 @@ test('Codex workers keep workspace access on start and resume without writable G
   fake('codex', { type: 'thread.started', thread_id: 't-wt' }, { type: 'item.completed', item: { type: 'agent_message', text: 'ok' } })
   const pick = await call('worker_start', { task: 'implement', title: 'Commit in worktree', prompt: 'Edit and commit.', cwd: wt })
   expect(await finished(pick.worker)).toMatchObject({ status: 'idle' })
+  const isolation = '--ignore-user-config\n--disable\napps\n--disable\nplugins'
+  expect(args()).toContain(isolation)
+  expect(args()).toContain('mcp_servers.garden.default_tools_approval_mode="approve"')
   expect(args()).not.toMatch(/writable_roots|--add-dir/)
 
   await call('worker_send', { worker: pick.worker, message: 'Commit the rest.' })
   expect(await finished(pick.worker)).toMatchObject({ status: 'idle' })
   expect(args()).toContain('resume')
   expect(args()).toContain('sandbox_mode="workspace-write"')
+  expect(args()).toContain(isolation)
   expect(args()).not.toMatch(/writable_roots|--add-dir/)
 
   const mainPick = await call('worker_start', { task: 'implement', title: 'Main checkout', prompt: 'Work.', cwd: dir })
@@ -213,6 +229,7 @@ test('Codex workers keep workspace access on start and resume without writable G
 
   const fullPick = await call('worker_start', { task: 'implement', title: 'Full access', prompt: 'Work.', cwd: wt, full_access: true })
   expect(await finished(fullPick.worker)).toMatchObject({ status: 'idle' })
+  expect(args()).toContain(isolation)
   expect(args()).not.toContain('writable_roots')
 })
 

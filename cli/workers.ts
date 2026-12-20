@@ -359,12 +359,22 @@ export class Workers {
     const resume = w.native
     if (harness === 'codex') {
       const access = w.full ? ['--dangerously-bypass-approvals-and-sandbox'] : resume === null ? ['-s', 'workspace-write'] : ['-c', 'sandbox_mode="workspace-write"']
-      return [exe, 'exec', ...(resume === null ? [] : ['resume']), '--json', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`, ...access, ...codexConfig(w.run, w.id), ...(resume === null ? [] : [resume]), prompt]
+      return [exe, 'exec', ...(resume === null ? [] : ['resume']), '--json', '--skip-git-repo-check',
+        '--ignore-user-config', '--disable', 'apps', '--disable', 'plugins',
+        '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`, ...access, ...codexConfig(w.run, w.id),
+        ...(resume === null ? [] : [resume]), prompt]
     }
     if (harness === 'agy') {
       return [exe, '--no-server', '--add-dir', agyDir!, '--output-format', 'stream-json', '--model', model, '--effort', effort, '--dangerously-skip-permissions', ...(resume === null ? [] : ['--conversation', resume]), '-p', prompt]
     }
-    const access = w.full ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits', '--permission-prompts', 'none']
+    const access = w.full ? ['--dangerously-skip-permissions'] : [
+      '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
+      '--setting-sources', 'project,local',
+      '--settings', JSON.stringify({ sandbox: {
+        enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+      } }),
+      '--strict-mcp-config', '--allowedTools', 'Edit,Write,NotebookEdit,mcp__garden__*',
+    ]
     return [exe, '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort, ...access, '--mcp-config', claudeMcp(w.run, w.id), ...(resume === null ? [] : ['--resume', resume]), '--', prompt]
   }
 

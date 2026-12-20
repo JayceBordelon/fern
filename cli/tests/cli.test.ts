@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NOTICE_VERSION, saveSession } from '../account'
-import { PREF_VERSION, loadPrefSync, savePref } from '../config'
+import { PREF_VERSION, loadPrefSync, prefPath, savePref } from '../config'
 import pkg from '../../package.json'
 import { help, parse } from '../fern'
 import { formatFailures, formatPref, formatStatus } from '../status'
@@ -52,23 +52,19 @@ test('help shows only the public commands and launch flags, aligned', () => {
   }
 })
 
-test('fern pref sets, clears and shares without a terminal, and checks what it is given', () => {
+test('fern pref sets and clears without a terminal, and checks what it is given', () => {
   const set = run(['pref', 'codex', 'gpt-6.3-astra'])
   expect(set.exitCode).toBe(0)
   expect(set.stdout.toString()).toContain('Default set to Codex · Astra 6.3.')
   expect(loadPrefSync()).toEqual({ version: PREF_VERSION, harness: 'codex', model: 'gpt-6.3-astra', share_failures: false })
 
-  const share = run(['pref', '--share-failures', 'on'])
-  expect(share.stdout.toString()).toContain('Failure sharing on.')
-  expect(loadPrefSync()).toMatchObject({ harness: 'codex', model: 'gpt-6.3-astra', share_failures: true })
-
   const shown = run(['pref'])
   expect(shown.exitCode).toBe(0)
-  expect(shown.stdout.toString()).toContain('Set it without a terminal with fern pref <harness> <model>, fern pref --clear, or fern pref --share-failures on|off.')
+  expect(shown.stdout.toString()).toContain('Set it without a terminal with fern pref <harness> <model>, fern pref --clear, fern pref --share-failures on|off.')
 
   const clear = run(['pref', '--clear'])
   expect(clear.stdout.toString()).toContain('Default cleared.')
-  expect(loadPrefSync()).toEqual({ version: PREF_VERSION, harness: null, model: null, share_failures: true })
+  expect(loadPrefSync()).toEqual({ version: PREF_VERSION, harness: null, model: null, share_failures: false })
 
   const badHarness = run(['pref', 'other', 'x'])
   expect(badHarness.exitCode).toBe(1)
@@ -81,6 +77,22 @@ test('fern pref sets, clears and shares without a terminal, and checks what it i
   expect(both.stderr.toString()).toContain('use one of')
   const badShare = run(['pref', '--share-failures', 'maybe'])
   expect(badShare.stderr.toString()).toContain('--share-failures takes on or off')
+})
+
+test('fern pref requires sign-in on the current data notice to change failure sharing', () => {
+  const share = (value: string) => run(['pref', '--share-failures', value])
+  const signedOut = share('on')
+  expect(signedOut.exitCode).toBe(1)
+  expect(signedOut.stderr.toString()).toContain('run fern login')
+  expect(loadPrefSync()).toBeNull()
+
+  saveSession({ access_token: 'token', refresh_token: 'refresh', expires_at: Date.now() / 1000 + 3600, user_id: 'user', email: 'user@example.com', notice_version: NOTICE_VERSION - 1 })
+  const legacy = JSON.stringify({ harness: 'codex', model: 'gpt-6.3-astra' })
+  writeFileSync(prefPath(), legacy)
+  const staleNotice = share('off')
+  expect(staleNotice.exitCode).toBe(1)
+  expect(staleNotice.stderr.toString()).toContain('run fern login')
+  expect(readFileSync(prefPath(), 'utf8')).toBe(legacy)
 })
 
 test('parse handles launch flags, -h and pass-through args after --', () => {

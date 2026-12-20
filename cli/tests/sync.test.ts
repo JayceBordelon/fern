@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HttpError, parseFailures } from '../../server/supabase/functions/api/validate'
-import { NOTICE_VERSION, pullAccount, saveSession, syncPref } from '../account'
+import { NOTICE_VERSION, SUPABASE, pullAccount, saveSession, syncPref } from '../account'
 import type { Supabase } from '../account'
 import { PREF_VERSION, loadPref, prefPath, savePref } from '../config'
 import type { Pref } from '../config'
@@ -11,6 +11,7 @@ import { Daemon } from '../daemon'
 import { failureUuid, gzipBase64, gzipOutput } from '../failures'
 import type { FailureRecord } from '../failures'
 import { HOST } from '../paths'
+import { pref } from '../status'
 import { Store } from '../store'
 import { Syncer } from '../sync'
 import { Usage } from '../usage'
@@ -213,6 +214,29 @@ test('preferences sync via GET and PUT /v1/preferences without overwriting newer
     expect((await syncer.pull()).preferences).toBe(true)
   } finally {
     await syncer.stop()
+  }
+})
+
+test('failure sharing saves locally only after the hosted PUT succeeds', async () => {
+  const { sb, requests } = stubApi({ onRequest: req =>
+    (req.body as Pref).share_failures ? undefined : new Response('fixture refused the update', { status: 503 }),
+  })
+  const hosted = SUPABASE.url
+  SUPABASE.url = sb.url
+  try {
+    writeSession()
+    await writePref(false)
+    const next: Pref = { version: PREF_VERSION, harness: 'claude', model: 'claude-opus-5-5', share_failures: true }
+    await pref({ args: [], share: 'on' })
+    expect(await loadPref()).toEqual(next)
+    await expect(pref({ args: [], share: 'off' })).rejects.toThrow('could not save your preferences (503): fixture refused the update')
+    expect(await loadPref()).toEqual(next)
+    expect(requests).toEqual([
+      { method: 'PUT', path: '/functions/v1/api/v1/preferences', query: '', auth: 'Bearer at1', body: next },
+      { method: 'PUT', path: '/functions/v1/api/v1/preferences', query: '', auth: 'Bearer at1', body: { ...next, share_failures: false } },
+    ])
+  } finally {
+    SUPABASE.url = hosted
   }
 })
 

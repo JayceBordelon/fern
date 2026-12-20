@@ -10,7 +10,7 @@ import { MILESTONES_TOOL } from './harness'
 import { report } from './draw/plans'
 import type { QuotaWindow } from './draw/types'
 import { GARDEN_URL } from './paths'
-import { failures, pref, status } from './status'
+import { PREF_USAGE, failures, pref, status } from './status'
 import { accent, bold, dim } from './style'
 import { garden } from './tui'
 
@@ -27,7 +27,7 @@ const COMMANDS = [
 export function help() {
   const width = Math.max(...COMMANDS.map(([cmd]) => cmd.length))
   const rows = COMMANDS.map(([cmd, desc]) => `  ${bold(cmd.padEnd(width))}   ${desc}`)
-  const pref = dim('  without a terminal: fern pref <harness> <model>, fern pref --clear, fern pref --share-failures on|off')
+  const pref = dim(`  without a terminal: ${PREF_USAGE.join(', ')}`)
   const flags = dim('  flags: --new, --continue, --resume, --no-garden, --version, -- <harness args>')
   return `${bold(accent('fern'))} ${dim(pkg.version)}\n\n${rows.join('\n')}\n\n${pref}\n${flags}`
 }

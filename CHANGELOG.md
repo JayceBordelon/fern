@@ -2,6 +2,13 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.7.2] - 2026-12-19
+
+### Fixed
+
+- Claude workspace workers can run sandboxed Bash, edit files and call garden tools. Claude workspace workers and Codex workers load only the garden MCP server, and Codex workers skip ChatGPT apps and plugins.
+- `fern pref --share-failures` requires sign-in on the current data notice and saves locally after the hosted update succeeds.
+
 ## [1.7.1] - 2026-12-19
 
 ### Added
