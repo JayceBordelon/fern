@@ -1,12 +1,13 @@
 // Read-only `fern status` and `fern pref` views, sharing account and default formatting.
 import pkg from '../package.json'
 import { quotaRows, readQuotas } from './draw/plans'
-import { CHOICES, INSTALL, accountOf, harnessRow, loadSession } from './account'
+import { CHOICES, INSTALL, accountOf, harnessRow, loadSession, syncPref } from './account'
 import type { Account, AuthSession } from './account'
-import { clearPref, loadPref, savePref } from './config'
+import { PREF_VERSION, loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
-import type { DaemonStatus, SyncStatus } from './daemon'
+import { ensureDaemon, type DaemonStatus, type SyncStatus } from './daemon'
 import { driverName, modelName, pickDefault } from './launch'
+import type { Syncer } from './sync'
 import { GARDEN_URL } from './paths'
 import { accent, alert, bold, dim, off, ok, select, tinted, warn } from './style'
 
@@ -25,19 +26,22 @@ function safeSession(): AuthSession | Error | null {
   try { return loadSession() } catch (error) { return error as Error }
 }
 
-function accountRows(session: AuthSession | Error | null): string[] {
+function shareLine(on: boolean | undefined, paused = false) {
+  const { name } = CHOICES[0]
+  if (on === undefined) return `${off()} ${name} ${dim('unset')}`
+  return `${on ? ok() : off()} ${name} ${on ? (paused ? alert('paused') : 'on') : 'off'}`
+}
+
+function accountRows(session: AuthSession | Error | null, pref: Pref | Error | null): string[] {
   if (session === null) return [`  ${off()} Not signed in  ${dim('run fern login')}`]
   if (session instanceof Error) return [`  ${warn()} ${alert('invalid session')}  ${dim('run fern logout, then fern login')}`]
-  const consent = CHOICES.map(({ purpose, name }) => {
-    const on = session.consent?.[purpose]
-    return on === undefined ? `${off()} ${name} ${dim('unset')}` : `${on ? ok() : off()} ${name} ${on ? 'on' : 'off'}`
-  }).join('   ')
-  return [`  ${ok()} ${bold(session.email)}`, `  ${consent}`]
+  const on = pref !== null && !(pref instanceof Error) ? pref.share_failures : undefined
+  return [`  ${ok()} ${bold(session.email)}`, `  ${shareLine(on)}`]
 }
 
 function prefRows(pref: Pref | Error | null): string[] {
-  if (pref === null) return [`  ${off()} Not set  ${dim('run fern or fern pref')}`]
   if (pref instanceof Error) return [`  ${warn()} ${alert('invalid preferences')}  ${dim('run fern pref')}`]
+  if (pref === null || pref.harness === null || pref.model === null) return [`  ${off()} Not set  ${dim('run fern or fern pref')}`]
   return [
     `  ${pad('harness')}${bold(driverName(pref.harness))}`,
     `  ${pad('model')}${modelName(pref.model)}  ${dim(pref.model)}`,
@@ -50,24 +54,30 @@ function labeled(label: string, rows: string[]) {
 }
 
 export function formatPref(current: Pref | Error | null, session: AuthSession | Error | null) {
-  return [`\n  ${bold(accent('fern'))} ${dim('preferences')}`, `\n  ${bold('Default')}`, ...prefRows(current), `\n  ${bold('Account')}`, ...accountRows(session), ''].join('\n')
+  return [`\n  ${bold(accent('fern'))} ${dim('preferences')}`, `\n  ${bold('Default')}`, ...prefRows(current), `\n  ${bold('Account')}`, ...accountRows(session, current), ''].join('\n')
 }
 
 export async function pref() {
   const current = await loadPref().catch(error => error as Error)
   console.log(formatPref(current, safeSession()))
   if (!process.stdin.isTTY) return
-  const has = current !== null && !(current instanceof Error)
+  const valid = current !== null && !(current instanceof Error)
+  const has = valid && current.harness !== null && current.model !== null
+  const share = valid ? current.share_failures : false
   const action = await select<'keep' | 'change' | 'clear'>('Default', has
     ? [{ value: 'keep', label: 'Keep current default' }, { value: 'change', label: 'Change default' }, { value: 'clear', label: 'Clear default' }]
     : [{ value: 'change', label: 'Set a default' }, { value: 'keep', label: 'Leave unset' }])
   if (action === 'clear') {
-    await clearPref()
+    const next: Pref = { version: PREF_VERSION, harness: null, model: null, share_failures: share }
+    await savePref(next)
+    await syncPref(next)
     console.log(`  ${ok()} Default cleared.\n`)
   } else if (action === 'change') {
     const picked = await pickDefault()
     if (picked === null) return
-    await savePref(picked)
+    const next: Pref = { version: PREF_VERSION, harness: picked.harness, model: picked.model, share_failures: share }
+    await savePref(next)
+    await syncPref(next)
     console.log(`  ${ok()} Default set to ${bold(driverName(picked.harness))} · ${modelName(picked.model)}.\n`)
   }
 }
@@ -89,24 +99,14 @@ function formatAgo(ms: number, now: number) {
 function syncRows(data: StatusData, now: number): string[] {
   if (data.health === null) {
     const out: string[] = []
-    if (data.session !== null && !(data.session instanceof Error) && data.session.consent !== undefined) {
-      out.push(`  ${CHOICES.map(({ purpose, name }) => {
-        const on = data.session instanceof Error ? false : Boolean(data.session?.consent?.[purpose])
-        return `${on ? ok() : off()} ${name} ${on ? 'on' : 'off'}`
-      }).join('   ')}`)
-    }
+    if (data.pref !== null && !(data.pref instanceof Error)) out.push(`  ${shareLine(data.pref.share_failures)}`)
     out.push(`  ${off()} ${dim('daemon stopped')}`)
     return out
   }
   if (!data.sync) return [`  ${dim('not reported by running daemon')}`]
   const sync = data.sync
-  const purposes = CHOICES.map(({ purpose, name }) => {
-    const on = sync.consent[purpose]
-    const paused = sync.blocked[purpose]
-    return `${on ? ok() : off()} ${name} ${on ? (paused ? alert('paused') : 'on') : 'off'}`
-  }).join('   ')
   return [
-    `  ${purposes}`,
+    `  ${shareLine(sync.share_failures, sync.blocked)}`,
     `  ${pad('uploaded')}${sync.last_upload_ms === null ? dim('never') : formatAgo(sync.last_upload_ms, now)}`,
     `  ${pad('waiting')}${sync.waiting}`,
     `  ${pad('local db')}${formatBytes(sync.db_bytes)}`,
@@ -115,7 +115,7 @@ function syncRows(data: StatusData, now: number): string[] {
 }
 
 export function formatStatus(data: StatusData, now = Date.now(), columns = 80) {
-  const lines = [`\n  ${bold(accent('fern'))} ${dim(data.version)}`, `\n  ${bold('Account')}`, ...accountRows(data.session), `\n  ${bold('Default')}`, ...prefRows(data.pref), `\n  ${bold('Daemon')}`]
+  const lines = [`\n  ${bold(accent('fern'))} ${dim(data.version)}`, `\n  ${bold('Account')}`, ...accountRows(data.session, data.pref), `\n  ${bold('Default')}`, ...prefRows(data.pref), `\n  ${bold('Daemon')}`]
   if (data.health === null) {
     lines.push(`  ${off()} stopped`)
   } else {
@@ -155,4 +155,22 @@ export async function status({ url = GARDEN_URL } = {}) {
   ])
   const health = typeof rawHealth?.fern === 'string' ? (rawHealth as Health) : null
   console.log(formatStatus({ version: pkg.version, session: safeSession(), pref: prefValue, health, daemon, usage, sync, harnesses }, Date.now(), process.stdout.columns || 80))
+}
+
+type Counts = Awaited<ReturnType<Syncer['counts']>>
+
+export function formatFailures({ days, workers, drivers }: Counts) {
+  const group = (label: string, counts: Record<string, number>) => {
+    const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([model, n]) => `  ${n}  ${model}`)
+    return [`\n  ${bold(label)}`, ...rows.length ? rows : [`  ${dim('none')}`]]
+  }
+  return [`\n  ${bold(accent('fern'))} failures  ${dim(`past ${days} days`)}`,
+    ...group('Worker models', workers), ...group('Driver models with bad briefs', drivers), ''].join('\n')
+}
+
+export async function failures() {
+  await ensureDaemon()
+  const res = await fetch(`${GARDEN_URL}/failures`, { redirect: 'error' })
+  if (!res.ok) throw new Error(`fern: could not read failures (${res.status}).`)
+  console.log(formatFailures(await res.json() as Counts))
 }

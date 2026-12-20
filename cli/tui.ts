@@ -7,14 +7,14 @@ import { MAIN } from './ingest'
 import { GARDEN_URL } from './paths'
 import { apply, empty, shown } from './reducer'
 import type { State } from './reducer'
-import type { Msg } from './types'
+import type { StreamMsg } from './types'
 import { ansi, badgeOf, board, note, planLines } from './view'
 import { matesOf } from './draw/crew'
 import { EASE_MS, FRAME_MS, GARDEN, act, easedTo, grownTo, pruneTo, regrounded, seeded } from './draw/garden'
 import type { Garden, Shot, Size } from './draw/garden'
 import { crewFor, paneLines, sceneFor } from './draw/pane'
 import type { Lines } from './draw/pane'
-import { POLL_MS, readQuotas } from './draw/plans'
+import { readQuotas } from './draw/plans'
 import type { Quotas } from './draw/types'
 import { DIM, display, fit, paint } from './draw/tokens'
 
@@ -95,7 +95,7 @@ function frame(state: State, scene: Scene, colors: Map<string, number>, attach: 
 }
 
 // Messages from a garden already running, until its daemon stops.
-async function follow(take: (msg: Msg) => void, update: (usage: Quotas) => void, attach?: string) {
+async function follow(take: (msg: StreamMsg) => void, update: (usage: Quotas) => void, attach?: string) {
   const filter = attach === undefined ? '' : '&run=' + encodeURIComponent(attach)
   const res = await fetch(`${GARDEN_URL}/stream?after=0&usage=1${filter}`).catch(() => {
     throw new Error('fern: could not open the garden stream.')
@@ -107,7 +107,7 @@ async function follow(take: (msg: Msg) => void, update: (usage: Quotas) => void,
     if (read.done) return
     lines.push(read.value, line => {
       if (!line) return
-      const msg = JSON.parse(line) as Msg | { usage: unknown }
+      const msg = JSON.parse(line) as StreamMsg | { usage: unknown }
       if ('usage' in msg) update(readQuotas(msg.usage))
       else take(msg)
     })
@@ -115,8 +115,8 @@ async function follow(take: (msg: Msg) => void, update: (usage: Quotas) => void,
 }
 
 // An exported run, played back with its own pauses (each cut to a second at most).
-async function replay(path: string, take: (msg: Msg) => void) {
-  const msgs = readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Msg)
+async function replay(path: string, take: (msg: StreamMsg) => void) {
+  const msgs = readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as StreamMsg)
   let last: number | undefined
   for (const msg of msgs) {
     if ('event' in msg) {
@@ -131,7 +131,7 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   readDisplay(process.env)
   const state = empty()
   let dirty = true
-  const take = (msg: Msg) => {
+  const take = (msg: StreamMsg) => {
     dirty = true
     apply(state, msg)
   }
@@ -145,12 +145,6 @@ export async function garden(opts: { attach?: string; replay?: string }) {
     dirty = true
     usage = next
     section = planLines(usage, out.columns ?? 80, (out.rows ?? 24) - 1, Date.now())
-  }
-  const poll = async () => {
-    const before = usage
-    const data = await fetch(`${GARDEN_URL}/usage`, { signal: AbortSignal.timeout(2000), redirect: 'error' })
-      .then(r => r.ok ? r.json().catch(() => null) : null, () => undefined)
-    if (before === usage) update(data === undefined ? { rows: [] } : readQuotas(data))
   }
   let drawn = ''
   let lastDraw = 0
@@ -175,10 +169,8 @@ export async function garden(opts: { attach?: string; replay?: string }) {
     out.write(`\x1b[H${screen}`)
   }
   let timer: ReturnType<typeof setInterval> | undefined
-  let refresh: ReturnType<typeof setInterval> | undefined
   const quit = (error?: Error) => {
     clearInterval(timer)
-    clearInterval(refresh)
     if (process.stdin.isTTY) process.stdin.setRawMode(false)
     out.write('\x1b[0m\x1b[?25h\x1b[?1049l')
     if (error !== undefined) {
@@ -190,8 +182,6 @@ export async function garden(opts: { attach?: string; replay?: string }) {
   if (opts.replay !== undefined) {
     void replay(opts.replay, take).then(() => (footer = `replayed ${opts.replay} · q to quit`), error => quit(error))
   } else {
-    void poll()
-    refresh = setInterval(poll, POLL_MS)
     void follow(take, update, opts.attach).then(() => quit(), error => quit(error))
   }
   out.write('\x1b[?1049h\x1b[?25l\x1b[2J')

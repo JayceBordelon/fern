@@ -1,16 +1,15 @@
 // `fern`: sign-in first, default or picked harness and model, telemetry and MCP wired in, and a confirmed
 // garden pane beside it in tmux or Ghostty.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { harnessLogins, signedIn } from './account'
-import { loadPref, savePref } from './config'
-import type { Harness, Pref } from './config'
+import { harnessLogins, signedIn, syncPref } from './account'
+import { PREF_VERSION, loadPref, savePref } from './config'
+import type { Harness } from './config'
 import { ensureDaemon } from './daemon'
-import { claudeMcp, claudeSettings, codexConfig, harnessEnv, need, self } from './harness'
+import { agyWorkspace, claudeMcp, claudeSettings, codexConfig, harnessEnv, need, self } from './harness'
 import catalog from './models.json'
 import { GARDEN_URL } from './paths'
 import { select } from './style'
+
+export { agyWorkspace }
 
 export type Session = 'new' | 'continue' | 'resume'
 export type StartOpts = { session?: Session; noGarden?: boolean; args: string[] }
@@ -61,7 +60,7 @@ export function modelsFor(harness: Harness) {
     .sort((a, b) => rank(a.id) - rank(b.id))
 }
 
-export async function pickDefault(): Promise<Pref | null> {
+export async function pickDefault(): Promise<{ harness: Harness; model: string } | null> {
   const harness = await select<Harness>('Harness', DRIVERS.map(d => ({ value: d.id, label: d.name })))
   if (harness === null) return null
   const model = await select<string>('Model', modelsFor(harness).map(m => ({ value: m.id, label: m.name, hint: m.recommended ? `${m.id} · recommended` : m.id })))
@@ -72,23 +71,6 @@ export function harnessCommand(harness: Harness, run: string, session: Session, 
   const driver = DRIVERS.find(d => d.id === harness)
   if (!driver) throw new Error(`fern: unknown harness ${harness}`)
   return driver.command(run, session, model, args)
-}
-
-// agy reads MCP definitions from workspace roots. Give each launch a private root
-// so concurrent drivers never share a run id or modify the user's configuration.
-export function agyWorkspace(run: string, root = tmpdir()) {
-  const dir = mkdtempSync(join(root, 'fern-agy-'))
-  const clean = () => rmSync(dir, { recursive: true, force: true })
-  try {
-    const [command, ...args] = self()
-    mkdirSync(join(dir, '.agents'))
-    const garden = { command, args: [...args, 'mcp', '--run', run] }
-    writeFileSync(join(dir, '.agents', 'mcp_config.json'), JSON.stringify({ mcpServers: { garden } }), { mode: 0o600 })
-    return { dir, clean }
-  } catch (error) {
-    clean()
-    throw error
-  }
 }
 
 // Only split when the daemon confirms that no viewer is connected. Inside tmux, the pane belongs to tmux.
@@ -139,18 +121,23 @@ export async function waitForGarden(terminal: 'tmux' | 'ghostty', { url = GARDEN
 export async function start(opts: StartOpts) {
   const { fresh } = await signedIn()
   if (fresh) await harnessLogins()
-  let pref = await loadPref()
-  if (pref === null) {
+  const saved = await loadPref()
+  let chosen = saved && saved.harness !== null && saved.model !== null ? { harness: saved.harness, model: saved.model } : null
+  if (chosen === null) {
     if (!process.stdin.isTTY) throw new Error('fern: no default set. Run fern in a terminal or fern pref.')
     console.log()
-    pref = await pickDefault()
-    if (pref === null) return
+    chosen = await pickDefault()
+    if (chosen === null) return
     const save = await select('Save as your default?', [
       { value: false, label: 'No', hint: 'this session only' },
       { value: true, label: 'Yes', hint: 'skip the picker next time' },
     ])
     if (save === null) return
-    if (save) await savePref(pref)
+    if (save) {
+      const next = { version: PREF_VERSION, harness: chosen.harness, model: chosen.model, share_failures: saved?.share_failures ?? false }
+      await savePref(next)
+      void syncPref(next)
+    }
   }
   let session = opts.session
   if (session === undefined) {
@@ -166,12 +153,10 @@ export async function start(opts: StartOpts) {
     }
   }
   const run = newRun()
-  const cmd = harnessCommand(pref.harness, run, session, pref.model, opts.args)
+  const cmd = harnessCommand(chosen.harness, run, session, chosen.model, opts.args)
   const { viewers } = await ensureDaemon()
   void fetch(`${GARDEN_URL}/sync/pull`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ cwd: process.cwd() }),
     redirect: 'error',
     signal: AbortSignal.timeout(5000),
   }).catch(() => {})
@@ -179,13 +164,13 @@ export async function start(opts: StartOpts) {
   if (action === 'hint') console.error('Open the garden beside this: fern garden')
   else {
     if (action !== 'skip') { splitGarden(action); await waitForGarden(action) }
-    console.error(`fern: ${driverName(pref.harness)} · ${modelName(pref.model)} · run ${run}`)
+    console.error(`fern: ${driverName(chosen.harness)} · ${modelName(chosen.model)} · run ${run}`)
   }
-  const workspace = pref.harness === 'agy' ? agyWorkspace(run) : undefined
+  const workspace = chosen.harness === 'agy' ? agyWorkspace(run) : undefined
   let code: number
   try {
     if (workspace) cmd.splice(1, 0, '--add-dir', workspace.dir)
-    const child = Bun.spawn(cmd, { env: harnessEnv(pref.harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
+    const child = Bun.spawn(cmd, { env: harnessEnv(chosen.harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
     process.on('SIGINT', () => {})
     code = await child.exited
   } finally {

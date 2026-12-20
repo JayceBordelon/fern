@@ -2,7 +2,6 @@ import { CROZIER, DIM, EMBER, FROND, MOSS, SECONDARY, SEPARATOR, contextBar, fit
 import type { Tone } from './tokens'
 import type { Quotas, QuotaWindow } from './types'
 
-export const POLL_MS = 60_000
 export const WINDOWS = ['5h', 'week'] as const
 const VERSION = 1
 
@@ -51,11 +50,12 @@ function toneOf(used: number) {
   return used >= 90 ? EMBER : used >= 75 ? CROZIER : used >= 60 ? SECONDARY : FROND
 }
 
-function resetOf(window: Window | undefined, tier: Tier, now: number) {
-  return tier.resets && window && Number.isFinite(window.reset) ? SEPARATOR + resetLabel(window.reset, now) : ''
+function closest(pools: Plan[]) {
+  const peak = (pool: Plan) => Math.max(0, ...WINDOWS.map(window => pool[window]?.used ?? 0))
+  return pools.reduce((best, pool) => peak(pool) > peak(best) ? pool : best)
 }
 
-function cell(window: Window | undefined, tier: Tier, bar: number, resets: number, width: number, now: number, last: boolean): Run[] {
+function cell(window: Window | undefined, reset: string, tier: Tier, bar: number, resets: number, width: number, last: boolean): Run[] {
   const runs: Run[] = []
   if (!window) {
     runs.push({ text: tier.right ? '--'.padStart(width) : '--', tone: DIM })
@@ -66,7 +66,6 @@ function cell(window: Window | undefined, tier: Tier, bar: number, resets: numbe
       runs.push({ text: fill, tone }, { text: track, tone: MOSS }, { text: ' ', tone })
     }
     runs.push({ text: (window.used + '%').padStart(FIGURE), tone })
-    const reset = resetOf(window, tier, now)
     if (reset) runs.push({ text: last ? reset : reset.padEnd(resets), tone: DIM })
     else if (!last && resets) runs.push({ text: ' '.repeat(resets), tone: DIM })
   }
@@ -80,40 +79,51 @@ export function quotaRows({ rows, mismatch }: Quotas, cells: number, now: number
   if (mismatch) lines.push([{ text: fit('update Fern', cells), tone: EMBER }])
   if (!rows.length || cells < 16) return lines
 
-  // A provider with several pools shows the one closest to its limit.
-  const plans = new Map<string, Plan>()
+  // A provider with several pools shows the whole pool closest to its limit.
+  const families = new Map<string, Map<string, Plan>>()
   for (const row of rows) {
     const name = familyOf(row.plan)
-    const plan: Plan = plans.get(name) ?? {}
+    const pools = families.get(name) ?? new Map<string, Plan>()
+    const pool = pools.get(row.plan) ?? {}
     const reset = row.resets_at ? Date.parse(row.resets_at) : Infinity
-    const before = plan[row.window]
-    if (!before || row.used > before.used) plan[row.window] = { used: row.used, reset: reset > now ? reset : Infinity }
-    plans.set(name, plan)
+    const before = pool[row.window]
+    if (!before || row.used > before.used) pool[row.window] = { used: row.used, reset: reset > now ? reset : Infinity }
+    pools.set(row.plan, pool)
+    families.set(name, pools)
   }
+  const plans = new Map(Array.from(families, ([name, pools]) => [name, closest(Array.from(pools.values()))]))
 
   const names = Math.min(Math.max(4, ...Array.from(plans.keys(), name => name.length)), cells - 2 * FIGURE - 4)
   const all = Array.from(plans.values())
+  const labels = new Map(all.map(plan => [plan, WINDOWS.map(window => {
+    const entry = plan[window]
+    return entry && Number.isFinite(entry.reset) ? SEPARATOR + resetLabel(entry.reset, now) : ''
+  })]))
   for (const tier of TIERS) {
-    const resets = WINDOWS.map(window => Math.max(0, ...all.map(plan => resetOf(plan[window], tier, now).length))) as [number, number]
+    const resets = (tier.resets
+      ? WINDOWS.map((_, i) => Math.max(0, ...all.map(plan => labels.get(plan)![i]!.length)))
+      : [0, 0]) as [number, number]
     const room = cells - names - 2 * tier.gap.length
-    let bar = 0
+    let bars: [number, number] = [0, 0]
     let columns = WINDOWS.map((_, i) => Math.max(tier.heads[i]!.length, FIGURE + resets[i]!)) as [number, number]
     if (tier.bars) {
       // Both bars share what is left of the width, so the table spans the pane.
-      bar = Math.floor((room - 2 * (FIGURE + 1) - resets[0] - resets[1]) / 2)
+      const bar = Math.floor((room - 2 * (FIGURE + 1) - resets[0] - resets[1]) / 2)
       columns = [bar + 1 + FIGURE + resets[0], room - (bar + 1 + FIGURE + resets[0])]
-      if (bar < MIN_BAR || columns[0] < tier.heads[0].length || columns[1] < tier.heads[1].length) continue
+      bars = [columns[0] - 1 - FIGURE - resets[0], columns[1] - 1 - FIGURE - resets[1]]
+      if (bars[0] < MIN_BAR || bars[1] < MIN_BAR || columns[0] < tier.heads[0].length || columns[1] < tier.heads[1].length) continue
     } else if (room < columns[0] + columns[1] && tier !== TIERS[TIERS.length - 1]) continue
     const { gap, heads, right } = tier
     const align = (text: string, width: number) => right ? text.padStart(width) : text.padEnd(width)
     lines.push([{ text: ['Plan'.padEnd(names), align(heads[0], columns[0]), align(heads[1], columns[1])].join(gap).trimEnd(), tone: DIM }])
     for (const [name, plan] of plans) {
+      const reset = tier.resets ? labels.get(plan)! : ['', '']
       lines.push([
         { text: fit(name, names).padEnd(names), tone: SECONDARY },
         { text: gap, tone: DIM },
-        ...cell(plan['5h'], tier, bar, resets[0], columns[0], now, false),
+        ...cell(plan['5h'], reset[0]!, tier, bars[0], resets[0], columns[0], false),
         { text: gap, tone: DIM },
-        ...cell(plan.week, tier, bar, resets[1], columns[1], now, true),
+        ...cell(plan.week, reset[1]!, tier, bars[1], resets[1], columns[1], true),
       ])
     }
     return lines

@@ -71,7 +71,9 @@ h1{margin:0;font-size:17px;font-weight:600;line-height:1.3;color:#c5c9c7;letter-
 @media (prefers-reduced-motion:reduce){.shell{animation:none}.card-title,.switch,.knob,.btn{transition:none}}
 @media (max-width:480px){body{padding:20px 12px 28px;align-items:flex-start}.card{gap:12px}.btn{width:100%}}
 .shell{max-width:680px}
-.top a{display:inline-flex;color:#a4a7a4}
+.top-links{display:flex;align-items:center;gap:16px}
+.top a{display:inline-flex;align-items:center;color:#a4a7a4;text-decoration:none}
+.top a.nav-link{font-size:13px}
 .top a:hover,.top a:focus-visible{color:#7bd88f;outline:none}
 h1{font-size:22px}
 .steps{display:flex;flex-direction:column;gap:18px;margin:0;padding:0;list-style:none}
@@ -85,7 +87,7 @@ h1{font-size:22px}
 </head>
 <body>
 <main class="shell">
-<header class="top"><svg class="mark" viewBox="4 0 208.5 64" role="img" aria-label="fern"><title>fern</title><g><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="#7bd88f"/><circle cx="39.82" cy="27.18" r="4.3" fill="#c8a66b"/></g><path d="M82 53.5V21.5A10 10 0 0 1 92 11.5H95M74 25.5H90M104 39.5H132A14 14 0 1 0 128.4 48.87M147 53.5V38.5A13 13 0 0 1 160 25.5H162M175 53.5V25.5M175 39.5A14 14 0 0 1 203 39.5V53.5" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg><a href="https://github.com/JayceBordelon/fern" aria-label="Fern on GitHub"><svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a></header>
+<header class="top"><a href="/" aria-label="Fern home"><svg class="mark" viewBox="4 0 208.5 64" role="img" aria-label="fern"><title>fern</title><g><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="#7bd88f"/><circle cx="39.82" cy="27.18" r="4.3" fill="#c8a66b"/></g><path d="M82 53.5V21.5A10 10 0 0 1 92 11.5H95M74 25.5H90M104 39.5H132A14 14 0 1 0 128.4 48.87M147 53.5V38.5A13 13 0 0 1 160 25.5H162M175 53.5V25.5M175 39.5A14 14 0 0 1 203 39.5V53.5" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg></a><nav class="top-links" aria-label="Primary"><a class="nav-link" href="/docs">Docs</a><a href="https://github.com/JayceBordelon/fern" aria-label="Fern on GitHub"><svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a></nav></header>
 <section class="pane" aria-label="Fern garden">
 <div class="stage"><pre id="garden" class="garden" role="img" aria-label="Animated braille garden where a little green gardener tends a fern"></pre></div>
 </section>
@@ -155,19 +157,18 @@ el.lastChild.textContent=name+(on?' on':' off')
 form.addEventListener('submit',async function(e){
 e.preventDefault()
 var btn=document.getElementById('submit'),err=document.getElementById('err')
-var memory=form.elements.memory.checked,traces=form.elements.traces.checked
+var share=form.elements.share_failures.checked
 btn.disabled=true
 btn.textContent='Saving…'
 err.hidden=true
 try{
-var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,memory:memory,traces:traces})})
+var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,share_failures:share})})
 var body=await res.json().catch(function(){return {}})
 if(!res.ok)throw new Error(body.error||'Could not finish sign-in. Run fern login in your terminal to try again.')
 document.getElementById('step-consent').hidden=true
 var done=document.getElementById('step-done')
 done.hidden=false
-setSum('sum-memory','Personalization',memory)
-setSum('sum-traces','Routing optimization',traces)
+setSum('sum-share_failures','Share failures',share)
 var top=document.getElementById('top-status')
 top.textContent='signed in'
 top.className='badge ok'

@@ -12,12 +12,11 @@
     "api_request": {
       "kind": "usage",
       "main_when": { "query_source": ["repl_main_thread", "sdk"] },
-      "tokens": { "in": "input_tokens", "out": "output_tokens", "cache_r": "cache_read_tokens", "cache_w": "cache_creation_tokens" },
+      "tokens": { "in": "input_tokens", "out": "output_tokens" },
       "fill": ["input_tokens", "cache_read_tokens", "cache_creation_tokens"],
-      "window": "context_window_size",
-      "dur": "duration_ms"
+      "window": "context_window_size"
     },
     "compaction": { "kind": "compaction", "fill": ["post_tokens"] },
-    "tool_result": { "kind": "tool", "tool": "tool_name", "ok": "success", "dur": "duration_ms", "ref": "tool_use_id" }
+    "tool_result": { "kind": "tool", "duration": "duration_ms", "tool": "tool_name", "ok": "success", "ref": "tool_use_id" }
   }
 }

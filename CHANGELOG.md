@@ -2,6 +2,36 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.7.0] - 2026-12-19
+
+### Added
+
+- Cheapest-first worker routing that skips models with a recent worker failure on the same task type within 14 days, enforces per-size quota headroom (doubled for hard implementation and long-horizon work), and leaves the final 1% available for small quick lookups.
+- Workers can commit through the garden MCP tool `commit(message)` without expanding Codex sandbox permissions.
+- `fern failures` separates worker failures from bad briefs by driver model. Set `FERN_FAILURE_WINDOW_DAYS` to change the routing window.
+- Failure capture across follow-up messages to idle workers, retries, failed or stopped workers, and the new `report_failure` MCP tool, including automatic orchestrator-blame detection when a retry goes to the same model with a rewritten brief.
+- Repo failure snapshots storing the normalized origin remote, base commit and either the last commit or a `git stash create` commit pinned at `refs/fern/<id>`, plus gzipped output and file diffs capped at 64 KB for non-git work.
+- Synced v2 `preferences.json` (`version`, `harness`, `model`, `share_failures`) backed by two hosted Postgres tables (`preferences` and `failures`) under notice version 4.
+
+### Changed
+
+- Built-in worker roles now ship inside Fern without creating a user `roles.json` file.
+- Local SQLite storage trims unused columns from `runs`, `agents` and `events`, drops `memory_sync` and `meta`, migrates existing databases cleanly and streams only the fields the reducer reads on replay.
+- `fern garden` receives current plan usage as the first line on its daemon stream instead of polling `/usage`.
+- OTLP ingest accepts protobuf logs on `/v1/logs` only.
+
+### Fixed
+
+- Antigravity workers load their own garden tools on start and resume. Early tool events stay with their worker.
+- Explicit model overrides ignore fit floors and quota headroom, and Claude models hosted by Antigravity use only supported efforts (`low`, `medium`, `high`).
+- A quota error blocks the affected pool until reset.
+- The AGY plan row shows one pool's own windows and resets, explicit launch run ids win over cached sessions, Claude side requests no longer overwrite driver model or fill, mid-replay milestones arrive once in order, direct subagent titles consume stale pending entries, and terminal cell width is measured consistently.
+
+### Removed
+
+- Hosted `consents`, `evaluations`, `memories`, old `failures`, analytics views, `/v1/evaluations`, `/v1/routing-profile` and `/v1/memories`.
+- `task_verdict`, `routing_profile`, memory sync, `cli/outbox.ts`, `cli/feedback.ts`, `docs/feedback.md`, `Store.snapshot`, `/v1/traces`, OTLP JSON decoding, the unbadged crew layout, the `isWaiting` state and duplicate milestone titles.
+
 ## [1.6.2] - 2026-12-19
 
 ### Changed

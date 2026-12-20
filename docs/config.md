@@ -1,44 +1,21 @@
-# Preferences and roles
+---
+title: Configuration
+description: Manage your default driver, local paths and worker roles.
+---
 
-Fern keeps your saved default and worker roles in its config dir. Neither file holds a secret.
+Run `fern pref` to set, change or clear your default harness and model. Fern saves the default and your [sharing setting](account.md#share-failures) in `preferences.json`.
 
-| OS | Config dir |
-| --- | --- |
-| macOS | `~/Library/Application Support/fern` (or `$XDG_CONFIG_HOME/fern` when set) |
-| Linux | `$XDG_CONFIG_HOME/fern`, else `~/.config/fern` |
-| Windows | `%APPDATA%\fern` |
+## Paths
 
-`FERN_HOME` puts the config and the log in one folder of your choosing.
+The config directory holds `preferences.json` and the private `session.json`. The state directory holds `fern.db` and `daemon.log`.
 
-## preferences.json
+| OS | Config default | State default |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/fern` | `~/Library/Application Support/fern` |
+| Linux | `~/.config/fern` | `~/.local/state/fern` |
 
-When you pick a harness and model on first launch and choose to save it, Fern writes `preferences.json`:
+Set `XDG_CONFIG_HOME` to use its `fern` subdirectory for config. On Linux, `XDG_STATE_HOME` works the same way for state. Set `FERN_HOME` to put both in one directory on a local disk.
 
-```json
-{
-  "harness": "claude",
-  "model": "claude-opus-5-5"
-}
-```
+## Worker roles
 
-`harness` is `claude`, `codex` or `agy` for Claude Code, Codex or Antigravity respectively. Run `fern pref` to inspect your saved default and account choices, pick a different default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
-
-## roles.json
-
-A role gives a worker a purpose and a prompt. Fern seeds this file from `cli/roles.default.json` on first use. Edit `roles.json` directly to change, add or remove roles. Existing files still work. Fern ignores old `candidates` entries, including their default models.
-
-```json
-{
-  "roles": [
-    {
-      "name": "reviewer",
-      "purpose": "Reviews a finished diff for bugs and broken rules.",
-      "preamble": "Read the diff and report correctness bugs with file and line references."
-    }
-  ]
-}
-```
-
-The driver can set `role` on [worker_start](multi-model.md) to prepend that role's `preamble`. Otherwise Fern uses the role for the task if it exists.
-
-Routing uses the task and size independently of the role, as [worker routing](garden.md#worker-routing) explains.
+Ask your driver to call `roles_list` to see the built-in roles. Fern adds the role's instructions to the worker's brief. To override the role chosen for the task type, pass `role` to [`worker_start`](multi-model.md#garden-tools).

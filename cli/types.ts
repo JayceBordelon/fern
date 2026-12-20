@@ -1,12 +1,11 @@
 export type Family = 'anthropic' | 'openai' | 'neutral'
 export type Kind = 'session' | 'usage' | 'compaction' | 'clear' | 'tool' | 'agent_start' | 'agent_end'
 
-export type Run = { run_id: string; harness: string; label: string | null; started_ms: number }
+export type Run = { run_id: string; harness: string; started_ms: number }
 
 export type Agent = {
   run_id: string
   agent_id: string
-  parent_id: string | null
   role: string | null
   title: string | null
   family: Family
@@ -28,18 +27,18 @@ export type Event = {
   dkey: string
   harness_version?: string | null
   error_code?: string | null
+  duration_ms?: number
   tool: string | null
   ok: number | null
-  dur_ms: number | null
   tok_in: number | null
   tok_out: number | null
-  tok_cache_r: number | null
-  tok_cache_w: number | null
-  tok_reason: number | null
   fill_pm: number | null
-  native_ref: string | null
 }
 
-export type Milestone = { run_id: string; agent_id: string; done: number; total: number; label: string; title?: string }
+// The nine event fields cli/reducer.ts reads during replay.
+export type ReplayEvent = Pick<Event, 'seq' | 'run_id' | 'agent_id' | 'harness' | 'kind' | 'ts_ms' | 'recv_ms' | 'ok' | 'fill_pm'>
+
+export type Milestone = { run_id: string; agent_id: string; done: number; total: number; label: string }
 
 export type Msg = { run: Run } | { agent: Agent } | { event: Event } | { milestone: Milestone }
+export type StreamMsg = { run: Run } | { agent: Agent } | { event: ReplayEvent } | { milestone: Milestone }

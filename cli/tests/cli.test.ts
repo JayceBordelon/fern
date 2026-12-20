@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NOTICE_VERSION, saveSession } from '../account'
-import { savePref } from '../config'
+import { PREF_VERSION, savePref } from '../config'
 import pkg from '../../package.json'
 import { help, parse } from '../fern'
-import { formatPref, formatStatus } from '../status'
+import { formatFailures, formatPref, formatStatus } from '../status'
 
 const CLI = join(import.meta.dir, '..', 'fern.ts')
 let home: string
@@ -38,12 +38,13 @@ function run(args: string[]) {
 
 test('help shows only the public commands and launch flags, aligned', () => {
   const out = help()
-  expect(out).toContain('  fern          start your default, or pick a harness and model')
-  expect(out).toContain('  fern pref     see and change your default')
-  expect(out).toContain('  fern status   what is running and who you are signed in as')
-  expect(out).toContain('  fern stop     bring everything down')
-  expect(out).toContain('  fern login    sign in')
-  expect(out).toContain('  fern logout   sign out')
+  expect(out).toContain('  fern            start your default, or pick a harness and model')
+  expect(out).toContain('  fern pref       see and change your default')
+  expect(out).toContain('  fern status     what is running and who you are signed in as')
+  expect(out).toContain('  fern stop       bring everything down')
+  expect(out).toContain('  fern login      sign in')
+  expect(out).toContain('  fern logout     sign out')
+  expect(out).toContain('  fern failures   recent failures by worker and driver model')
   expect(out).toContain('flags: --new, --continue, --resume, --no-garden, --version, -- <harness args>')
   for (const hidden of ['fern garden', 'fern daemon', 'fern hook', 'fern mcp', 'fern start', 'fern roles', 'fern log ']) {
     expect(out).not.toContain(hidden)
@@ -93,13 +94,13 @@ test('removed commands fail and non-TTY launch without a default explains what t
     expires_at: 2_000_000_000,
     user_id: 'u1',
     email: 'gardener@example.com',
-    consent: { notice_version: NOTICE_VERSION, memory: true, traces: false },
+    notice_version: NOTICE_VERSION,
   })
   const launch = run([])
   expect(launch.exitCode).toBe(1)
   expect(launch.stderr.toString()).toContain('Run fern in a terminal or fern pref')
 
-  await savePref({ harness: 'claude', model: 'claude-opus-5-5' })
+  await savePref({ version: PREF_VERSION, harness: 'claude', model: 'claude-opus-5-5', share_failures: true })
   const prefOut = run(['pref'])
   expect(prefOut.exitCode).toBe(0)
   expect(prefOut.stdout.toString()).toContain('Claude Code')
@@ -115,19 +116,19 @@ test('formatPref and formatStatus render aligned views including version mismatc
     expires_at: 2_000_000_000,
     user_id: 'u1',
     email: 'gardener@example.com',
-    consent: { notice_version: NOTICE_VERSION, memory: true, traces: false },
+    notice_version: NOTICE_VERSION,
   }
-  const prefText = formatPref({ harness: 'codex', model: 'gpt-6.3-astra' }, session)
+  const prefText = formatPref({ version: PREF_VERSION, harness: 'codex', model: 'gpt-6.3-astra', share_failures: true }, session)
   expect(prefText).toContain('Codex')
   expect(prefText).toContain('Astra 6.3  gpt-6.3-astra')
   expect(prefText).toContain('gardener@example.com')
-  expect(prefText).toContain('✓ Personalization on   ○ Routing optimization off')
+  expect(prefText).toContain('✓ Share failures on')
 
   const now = 1_800_000_000_000
   const statusText = formatStatus({
     version: '1.3.0',
     session,
-    pref: { harness: 'claude', model: 'claude-opus-5-5' },
+    pref: { version: PREF_VERSION, harness: 'claude', model: 'claude-opus-5-5', share_failures: false },
     health: { fern: '1.2.0', viewers: 2 },
     daemon: {
       runs: [{ run: 'r1', harness: 'claude-code', model: 'claude-opus-5-5', status: 'active' }],
@@ -138,8 +139,8 @@ test('formatPref and formatStatus render aligned views including version mismatc
       { plan: 'ChatGPT', window: 'week', used: 94, resets_at: null },
     ] },
     sync: {
-      consent: { memory: true, traces: false },
-      blocked: { memory: false, traces: false },
+      share_failures: true,
+      blocked: false,
       last_upload_ms: now - 120_000,
       waiting: 3,
       db_bytes: 51_200,
@@ -176,4 +177,11 @@ test('formatPref and formatStatus render aligned views including version mismatc
   expect(stoppedText).toContain('○ Not signed in')
   expect(stoppedText).toContain('○ Not set')
   expect(stoppedText).toContain('○ stopped')
+})
+
+test('fern failures separates worker failures from bad briefs', () => {
+  const out = formatFailures({ days: 7, workers: { 'gpt-6-luna': 1 }, drivers: { 'gpt-6-luna': 2 } })
+  expect(out).toContain('past 7 days')
+  expect(out).toContain('Worker models\n  1  gpt-6-luna')
+  expect(out).toContain('Driver models with bad briefs\n  2  gpt-6-luna')
 })

@@ -3,7 +3,7 @@
 import { MAIN } from './ingest'
 import type { Member, RunState } from './reducer'
 import { quotaRows } from './draw/plans'
-import { CREW, TEXT, paint } from './draw/tokens'
+import { CREW, TEXT, clip, paint } from './draw/tokens'
 import { sceneFor } from './draw/pane'
 import type { Lines } from './draw/pane'
 import type { Badge, Card, Plan, Quotas } from './draw/types'
@@ -108,14 +108,12 @@ export function ansi(lines: Lines, cells: number, rows: number) {
     for (const seg of line) {
       const room = cells - used
       if (room <= 0) break
-      if (seg.text.length <= room && !/[\uD800-\uDFFF]/.test(seg.text)) {
-        text += sgr(seg.color) + seg.text
-        used += seg.text.length
-        continue
+      const kept = clip(seg.text, room)
+      if (kept.cells > 0) {
+        text += sgr(seg.color) + kept.text
+        used += kept.cells
       }
-      const kept = Array.from(seg.text).slice(0, room)
-      text += sgr(seg.color) + kept.join('')
-      used += kept.length
+      if (kept.text !== seg.text) break
     }
     out.push(`${text}\x1b[39m${' '.repeat(Math.max(0, cells - used))}`)
   }

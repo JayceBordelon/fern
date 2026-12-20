@@ -1,5 +1,8 @@
 // How Fern launches a harness: on the user's own login, sending telemetry to the garden with every content flag
 // off, and with the garden's MCP server attached.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Harness } from './config'
 import { GARDEN_URL, HOST, OTLP_PORT } from './paths'
 
@@ -33,7 +36,8 @@ export function loginEnv() {
 
 export function harnessEnv(harness: Harness, run: string, agent?: string): NodeJS.ProcessEnv {
   const env = loginEnv()
-  Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: `fern.run=${run}` })
+  const resource = agent === undefined ? `fern.run=${run}` : `fern.run=${run},fern.agent=${agent}`
+  Object.assign(env, { FERN_RUN: run, FERN_GARDEN: '1', OTEL_RESOURCE_ATTRIBUTES: resource })
   if (agent !== undefined) env.FERN_AGENT = agent
   else delete env.FERN_AGENT
   if (harness === 'claude') {
@@ -48,7 +52,7 @@ export function harnessEnv(harness: Harness, run: string, agent?: string): NodeJ
     })
   }
   // agy reads OTEL_RESOURCE_ATTRIBUTES too. On agy 1.6.0 its logs carried ids, token counts and tool names, no text.
-  if (harness === 'agy' && agent === undefined) {
+  if (harness === 'agy') {
     Object.assign(env, CONTENT_OFF, {
       ANTIGRAVITY_OTEL_ENABLED: 'true',
       ANTIGRAVITY_OTEL_LOGS_EXPORTER: 'otlp',
@@ -66,8 +70,7 @@ export function claudeMcp(run: string, agent?: string) {
   return JSON.stringify({ mcpServers: { garden: { type: 'http', url: `${GARDEN_URL}/mcp`, headers } } })
 }
 
-// Claude Code hooks for a driver, through `fern hook`: subagents starting and stopping, their titles, the session
-// for memory, and a subagent's own id on its milestones. The status line reports Claude's plan windows to the garden.
+// Driver hooks name subagents and attach their ids to milestones. The status line reports plan windows.
 export function claudeSettings(run: string) {
   const [command, ...args] = self()
   const hooks = [{ type: 'command', command, args: [...args, 'hook', '--run', run], timeout: 2 }]
@@ -83,16 +86,35 @@ export function claudeSettings(run: string) {
   })
 }
 
-// Codex: telemetry and the garden's MCP server through config overrides, the server as Fern's own stdio shim, its
-// tools approved so a worker with no one to ask can still report milestones.
+// Codex and Antigravity start the same garden server over stdio.
+function gardenStdio(run: string, agent?: string) {
+  const [command, ...args] = self()
+  return { command, args: [...args, 'mcp', '--run', run, ...(agent === undefined ? [] : ['--agent', agent])] }
+}
+
 export function codexConfig(run: string, agent?: string): string[] {
-  const shim = self()
-  const args = [...shim.slice(1), 'mcp', '--run', run, ...(agent === undefined ? [] : ['--agent', agent])]
+  const { command, args } = gardenStdio(run, agent)
   return [
     '-c', `otel.exporter={otlp-http={endpoint=${JSON.stringify(`${OTLP}/v1/logs`)},protocol="binary"}}`,
     '-c', 'otel.log_user_prompt=false',
-    '-c', `mcp_servers.garden.command=${JSON.stringify(shim[0])}`,
+    '-c', `mcp_servers.garden.command=${JSON.stringify(command)}`,
     '-c', `mcp_servers.garden.args=${JSON.stringify(args)}`,
     '-c', 'mcp_servers.garden.default_tools_approval_mode="approve"',
   ]
+}
+
+// agy reads MCP definitions from workspace roots. Give each driver or worker a private root
+// so concurrent processes never share a run or agent id or modify the user's configuration.
+export function agyWorkspace(run: string, agent?: string, root = tmpdir()) {
+  const dir = mkdtempSync(join(root, 'fern-agy-'))
+  const clean = () => rmSync(dir, { recursive: true, force: true })
+  try {
+    mkdirSync(join(dir, '.agents'))
+    const garden = gardenStdio(run, agent)
+    writeFileSync(join(dir, '.agents', 'mcp_config.json'), JSON.stringify({ mcpServers: { garden } }), { mode: 0o600 })
+    return { dir, clean }
+  } catch (error) {
+    clean()
+    throw error
+  }
 }

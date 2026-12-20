@@ -97,8 +97,6 @@ export function contextBar(percent: number, cells: number) {
 
 // The coil: a braille fiddlehead that winds up from one dot to a full cell and unwinds again, one dot per step.
 export const SPINNER = ['⠈', '⠘', '⠸', '⢸', '⣸', '⣼', '⣾', '⣿', '⣷', '⣧', '⣇', '⡇', '⠇', '⠃']
-// The coil held still, for reduced motion: half wound.
-export const STILL_COIL = '⣸'
 // The gardener, small: the empty pane's big gardener shrunk to two braille cells, four dots by four. Its sprout
 // is the two dots on top, its round head the full row under them, its two low close eyes the gap in the row
 // below, and its feet the two dots at the bottom. It marks the pane header, and in a small pane each friend of the
@@ -110,11 +108,12 @@ export const WILT_MARK = '✗'
 export const DONE_MARK = '✓'
 export const STILL_DOT = '•'
 // The words of a frond's life, used for every state Fern names.
-export const WORDS = { running: 'unfurling', done: 'frond', failed: 'wilted', waiting: 'curled', idle: 'dormant', ended: 'unfurled' }
+export const WORDS = { running: 'unfurling', done: 'frond', failed: 'wilted', idle: 'dormant', ended: 'unfurled' }
 
 // Emoji past the basic plane draw two cells wide, everything Fern draws besides counts one.
 const WIDE_FROM = 0x1f300
 const WIDE_TO = 0x1faff
+const SURROGATE = /[\uD800-\uDFFF]/
 
 function cellOf(char: string) {
   const code = char.codePointAt(0) ?? 0
@@ -122,21 +121,32 @@ function cellOf(char: string) {
 }
 
 export function cellsOf(text: string) {
+  if (!SURROGATE.test(text)) return text.length
   let cells = 0
   for (const char of text) cells += cellOf(char)
   return cells
+}
+
+export function clip(text: string, width: number) {
+  if (width < 1) return { text: '', cells: 0 }
+  if (!SURROGATE.test(text)) {
+    const kept = text.length <= width ? text : text.slice(0, width)
+    return { text: kept, cells: kept.length }
+  }
+  let kept = ''
+  let cells = 0
+  for (const char of text) {
+    const next = cellOf(char)
+    if (cells + next > width) break
+    kept += char
+    cells += next
+  }
+  return { text: kept, cells }
 }
 
 // One row, never wrapped: anything past the width ends in an ellipsis.
 export function fit(text: string, width: number) {
   if (cellsOf(text) <= width) return text
   if (width < 1) return ''
-  let kept = ''
-  let cells = 0
-  for (const char of text) {
-    cells += cellOf(char)
-    if (cells > width - 1) break
-    kept += char
-  }
-  return kept.trimEnd() + ELLIPSIS
+  return clip(text, width - 1).text.trimEnd() + ELLIPSIS
 }

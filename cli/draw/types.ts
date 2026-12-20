@@ -7,12 +7,8 @@ export type Card = {
   description: string
   /** The agent type it was spawned as (`implementer`, `reviewer`), empty when the harness gave none. */
   type: string
-  /** The family the model id names, in lowercase (`opus`), absent when unknown. */
-  model?: string
   startTime: number
   outcome: Outcome
-  /** True while it runs but waits (pending, or waiting on the person), drawn with a still mark. */
-  isWaiting?: boolean
   /** When the pane first saw it finished, in ms since the epoch. */
   finishedAt?: number
   /** Its friend's color in the garden, an index into the crew tokens, kept for its whole run. */
@@ -40,8 +36,6 @@ export type Plan = {
   reached: boolean[]
   /** When a milestone was last newly reached, in ms since the epoch, so the tip can unroll the curl ahead. */
   grewAt?: number
-  /** Optional task title refined through the milestones tool. */
-  title?: string
 }
 
 export type QuotaWindow = { plan: string; window: '5h' | 'week'; used: number; resets_at: string | null }

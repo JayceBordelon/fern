@@ -1,27 +1,28 @@
-// Fern's own account: Google sign-in through Supabase with PKCE, the session in Fern's config dir, and the two
-// consent choices. Fern never reads a harness's or Google's credentials. It only asks each harness CLI whether it
-// is signed in.
+// Fern's own account: Google sign-in through Supabase with PKCE, the session in Fern's config dir, and the
+// failure-sharing choice in preferences.json. Fern never reads a harness's or Google's credentials. It only asks
+// each harness CLI whether it is signed in.
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { NOTICE_VERSION, type Arrival } from './callback'
+import { PREF_VERSION, loadPref, parsePref, savePref } from './config'
+import type { Pref } from './config'
 import { ensureDaemon } from './daemon'
 import { loginEnv } from './harness'
-import { CHOICES } from './pages'
+import { CHOICES, type Choices } from './pages'
 import { GARDEN_URL, configDir } from './paths'
 import { accent, bold, dim, off, ok, spin, warn } from './style'
 
 export { CHOICES, NOTICE_VERSION }
+export type { Choices }
 
 // The publishable key is public by design. Row level security and the API's own checks guard the data.
 export type Supabase = { url: string; key: string }
 export const SUPABASE: Supabase = { url: 'https://wslkrrkrytprygitaksv.supabase.co', key: 'sb_publishable_J2JvEhSMklJlMFRN8euUZA_L9DWzOuv' }
-export const PURPOSES = ['memory', 'traces'] as const
-export type Purpose = (typeof PURPOSES)[number]
 
-export type Consent = { notice_version: number } & Record<Purpose, boolean>
-export type AuthSession = { access_token: string; refresh_token: string; expires_at: number; user_id: string; email: string; consent?: Consent }
+export type AuthSession = { access_token: string; refresh_token: string; expires_at: number; user_id: string; email: string; notice_version?: number }
+export type RemotePref = { document: Pref; updated_at: string }
 
 const SIGN_IN_MS = 5 * 60_000
 const EARLY_S = 60
@@ -119,8 +120,15 @@ export function logout() {
 
 type TokenReply = { access_token: string; refresh_token: string; expires_at: number; user: { id: string; email?: string } }
 
-function fromReply(reply: TokenReply, consent?: Consent): AuthSession {
-  return { access_token: reply.access_token, refresh_token: reply.refresh_token, expires_at: reply.expires_at, user_id: reply.user.id, email: reply.user.email ?? '', ...(consent ? { consent } : {}) }
+function fromReply(reply: TokenReply, notice_version?: number): AuthSession {
+  return {
+    access_token: reply.access_token,
+    refresh_token: reply.refresh_token,
+    expires_at: reply.expires_at,
+    user_id: reply.user.id,
+    email: reply.user.email ?? '',
+    ...(notice_version === undefined ? {} : { notice_version }),
+  }
 }
 
 function token(grant: 'pkce' | 'refresh_token', body: object, sb: Supabase) {
@@ -145,20 +153,48 @@ export async function refresh(session: AuthSession, sb = SUPABASE): Promise<Auth
   if (res === undefined) return session
   if (res.status >= 400 && res.status < 500) return null
   if (!res.ok) throw new Error(`fern: could not refresh the sign-in (${res.status}): ${await res.text()}`)
-  return fromReply(await res.json() as TokenReply, session.consent)
+  return fromReply(await res.json() as TokenReply, session.notice_version)
 }
 
-// Turning a purpose on grants it under this notice. Turning it off revokes it, and 404 means it was never on. The
-// API reads the user's token alone, so the project key is not sent.
-export async function recordConsent(session: AuthSession, purpose: Purpose, on: boolean, sb = SUPABASE) {
-  const res = await fetch(`${sb.url}/functions/v1/api/v1/consents/${purpose}`, {
-    method: on ? 'PUT' : 'DELETE',
-    headers: { authorization: `Bearer ${session.access_token}`, ...(on ? { 'content-type': 'application/json' } : {}) },
-    body: on ? JSON.stringify({ notice_version: NOTICE_VERSION }) : undefined,
+// The API reads the user's bearer token alone, so the project key is never sent.
+export async function getRemotePref(session: AuthSession, sb = SUPABASE): Promise<RemotePref | null> {
+  const res = await fetch(`${sb.url}/functions/v1/api/v1/preferences`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${session.access_token}` },
     redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
   })
-  if (res.ok || (!on && res.status === 404)) return
-  throw new Error(`fern: could not record your ${purpose} choice (${res.status}): ${await res.text()}`)
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`fern: could not read your preferences (${res.status}): ${await res.text()}`)
+  return parseRemotePref(await res.json())
+}
+
+export function parseRemotePref(value: unknown): RemotePref {
+  const body = value as Partial<RemotePref> | null
+  if (!body || typeof body.updated_at !== 'string' || !Number.isFinite(Date.parse(body.updated_at))) {
+    throw new Error('fern: server returned malformed preferences.')
+  }
+  return { document: parsePref(body.document, 'remote preferences'), updated_at: body.updated_at }
+}
+
+export async function putRemotePref(session: AuthSession, pref: Pref, sb = SUPABASE): Promise<RemotePref> {
+  const clean = parsePref(pref)
+  const res = await fetch(`${sb.url}/functions/v1/api/v1/preferences`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${session.access_token}`, 'content-type': 'application/json' },
+    body: JSON.stringify(clean),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  })
+  if (!res.ok) throw new Error(`fern: could not save your preferences (${res.status}): ${await res.text()}`)
+  return parseRemotePref(await res.json())
+}
+
+// Best-effort async push of local preference edits when signed in. Offline edits stay local.
+export async function syncPref(pref: Pref, sb = SUPABASE): Promise<void> {
+  const session = await renewSession(EARLY_S, Date.now, sb).catch(() => null)
+  if (session?.notice_version !== NOTICE_VERSION) return
+  await putRemotePref(session, pref, sb).catch(() => undefined)
 }
 
 export type Ask = (question: string) => Promise<boolean>
@@ -201,6 +237,7 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
   console.log('  Sign in with your Google account. Your browser is opening.')
   console.log(`  If it does not, open this link:\n  ${dim(url)}\n`)
   open(url)
+  let shareFailures = false
   const session = await spin(
     'Waiting for sign-in in your browser…',
     async () => {
@@ -210,27 +247,36 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
       if (text.trim() === '') throw new Error('fern: the garden daemon stopped during sign-in. Run fern login to try again.')
       const arrival = JSON.parse(text.trim()) as Arrival
       if ('error' in arrival) throw new Error(`fern: Google sign-in did not finish: ${arrival.error}`)
-      if (typeof arrival.consent?.memory !== 'boolean' || typeof arrival.consent?.traces !== 'boolean') {
-        throw new Error('fern: the running garden daemon is older than this Fern and cannot record your choices. Run fern stop once its workers finish, then fern login.')
+      if (typeof arrival.consent?.share_failures !== 'boolean') {
+        throw new Error('fern: the running garden daemon is older than this Fern and cannot record your choice. Run fern stop once its workers finish, then fern login.')
       }
       const exchanged = await exchange(arrival.code, verifier, sb)
-      await recordConsent(exchanged, 'memory', arrival.consent.memory, sb)
-      await recordConsent(exchanged, 'traces', arrival.consent.traces, sb)
-      const next: AuthSession = { ...exchanged, consent: { notice_version: NOTICE_VERSION, memory: arrival.consent.memory, traces: arrival.consent.traces } }
+      const [local, remote] = await Promise.all([
+        loadPref().catch(() => null),
+        getRemotePref(exchanged, sb),
+      ])
+      const harness = local?.harness ?? remote?.document.harness ?? null
+      const model = harness === null ? null : (local?.model ?? remote?.document.model ?? null)
+      const pref: Pref = { version: PREF_VERSION, harness, model, share_failures: arrival.consent.share_failures }
+      await putRemotePref(exchanged, pref, sb)
+      await savePref(pref)
+      shareFailures = pref.share_failures
+      const next: AuthSession = { ...exchanged, notice_version: NOTICE_VERSION }
       saveSession(next)
       return next
     },
     signedInLine,
   )
-  console.log(consentSummary(session.consent!))
+  console.log(consentSummary({ share_failures: shareFailures }))
   return session
 }
 
 const signedInLine = (session: AuthSession) => `${ok()} Signed in as ${bold(session.email)}`
 
-export function consentSummary(consent: Record<Purpose, boolean>) {
-  const one = ({ purpose, name }: (typeof CHOICES)[number]) => `${consent[purpose] ? ok() : off()} ${name} ${consent[purpose] ? 'on' : 'off'}`
-  return `  ${CHOICES.map(one).join('   ')}\n  ${dim('Change either later: run fern logout, then fern login.')}\n`
+export function consentSummary(consent: Choices) {
+  const { purpose, name } = CHOICES[0]
+  const on = consent[purpose]
+  return `  ${on ? ok() : off()} ${name} ${on ? 'on' : 'off'}\n  ${dim('Change later: run fern logout, then fern login.')}\n`
 }
 
 // The gate before any harness runs. A valid saved session passes without touching the network. An expired one
@@ -241,7 +287,7 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
   let session = loadSession()
   let fresh = false
   let staleNotice = false
-  if (session !== null && session.consent?.notice_version !== NOTICE_VERSION) {
+  if (session !== null && session.notice_version !== NOTICE_VERSION) {
     staleNotice = true
     session = null
   }
@@ -253,24 +299,22 @@ export async function signedIn(opts: GateOpts = {}): Promise<{ session: AuthSess
     if (!process.stdin.isTTY && opts.open === undefined) {
       throw new Error(
         staleNotice
-          ? 'fern: Fern has updated its data choices. Run fern login in an interactive terminal to review them in your browser.'
+          ? 'fern: Fern has updated its data notice. Run fern login in an interactive terminal to review it in your browser.'
           : 'fern: sign in first. Run fern login in an interactive terminal.',
       )
     }
-    if (staleNotice) console.log('Fern has updated its data choices. Sign in again in your browser to review them.')
+    if (staleNotice) console.log('Fern has updated its data notice. Sign in again in your browser to review it.')
     session = await signIn(opts)
     fresh = true
   }
   return { session, fresh }
 }
 
-export async function pullAccountMemories(garden = GARDEN_URL, cwd = process.cwd()) {
+export async function pullAccount(garden = GARDEN_URL) {
   try {
     await ensureDaemon({ url: garden })
     await fetch(`${garden}/sync/pull`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ cwd }),
       redirect: 'error',
       signal: AbortSignal.timeout(10_000),
     })
@@ -282,7 +326,7 @@ export async function pullAccountMemories(garden = GARDEN_URL, cwd = process.cwd
 export async function login(opts: GateOpts = {}) {
   const { session, fresh } = await signedIn(opts)
   if (!fresh) console.log(`\n  ${signedInLine(session)}`)
-  if (session.consent?.memory) await pullAccountMemories(opts.garden ?? GARDEN_URL)
+  await pullAccount(opts.garden ?? GARDEN_URL)
   await harnessLogins()
 }
 

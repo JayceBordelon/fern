@@ -1,61 +1,40 @@
-# Many models, one garden
+---
+title: Workers and routing
+description: Delegate tasks, choose models and report failures.
+---
 
-Claude Code, Codex and Antigravity can each drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge that leads with its task title, followed by its exact model and effort in dim text.
+Ask the main agent, called the driver, to delegate a task. Give it the workspace, constraints and checks to include in the worker's brief. A worker can use a different harness from its driver.
 
-To drive with Antigravity, run `fern pref`, select Antigravity and choose a model. Fern launches `agy` with `--dangerously-skip-permissions` and a temporary workspace directory containing the [garden MCP configuration](https://antigravity.google/docs/cli/mcp/) for this run. Fern removes the directory on normal exit and leaves your project and global settings alone. Continue reopens the latest conversation and Resume opens Agent View.
+## Garden tools
 
-## Drivers and workers
-
-- **The driver** is the session you talk to, started with `fern`. It plans, splits the work and reads what comes back.
-- **A worker** is a separate Codex, Claude Code or Antigravity run the driver starts through the garden's MCP tools. It does one task and reports back.
-- Keep the driver for judgment and the workers for well-scoped tasks. A worker sees only the prompt it was given, so give it everything it needs.
-
-## The tools
-
-The garden serves these over MCP (as `garden` in the harnesses Fern launches):
-
-| Tool | What it does |
+| Tool | Use |
 | --- | --- |
-| `roles_list` | Optional roles and their purposes. |
-| `worker_start` | Takes `{task, title, prompt, size?, role?, model?, full_access?, cwd?}`. Returns `worker`, `status`, `harness`, `model`, `effort` and `reason`. |
-| `worker_status` | `title`, `working`, `idle`, `failed` or `stopped`, its last reply once idle, its error once failed. |
-| `worker_send` | A follow-up to an idle worker in the same session. |
-| `worker_stop` | Stops a working worker. |
-| `milestones` | `{agent?, done, total, label, title?}`: progress a track can show and an optional refined task title. |
+| `worker_start` | Give a task type, title and prompt. Fern returns a worker ID and explains its model and effort choice. |
+| `worker_status` | Check progress, the last reply or an error. |
+| `worker_send` | Send a follow-up in the same session once the worker has finished. |
+| `worker_stop` | Stop a running worker and its child processes. |
+| `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
 
-## Choosing a worker
+## Model selection
 
-Give the driver a task. It can call `worker_start` directly.
+Set the task type and size in `worker_start`. Size defaults to medium. Fern picks the highest supported effort up to the task's target, then compares estimated token costs.
 
-```json
-{ "task": "review", "title": "Review parser bounds", "size": "small", "prompt": "Review the parser change for off-by-one errors." }
-```
+Fern starts with the cheapest eligible model. On later starts of the same task type, it skips models with recent worker failures and steps up by cost. If all eligible models have failed, Fern returns an error. Set `FERN_FAILURE_WINDOW_DAYS` before starting the daemon to change the default 14-day window.
 
-Fern [chooses one route](garden.md#worker-routing) and explains it. Only pass `model` when the user names one. Use the exact id from the catalog in `cli/models.json`, such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. The same sign-in, quota and quality checks apply to an override.
+Small, medium and large tasks require 5%, 15% and 40% quota left in every reported window. `implement_hard` and `long_horizon` need twice as much. A small `quick` task needs 1%. A recognized quota error blocks the pool until reset, or until the failure window ends if no reset is known.
 
-A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`.
+To override cost, failure history and minimum headroom, pass an exact [model ID](../cli/models.json) in `model`. It still needs to be enabled, signed in and below its quota limit.
 
-The driver checks on a worker with `worker_status`, as [worker results](garden.md#worker-results) explains.
+## Failures
 
-## Access
+Fern records a failure when a running worker fails or is stopped. An idle follow-up or a retry in the same run with the same title and task type also counts if that turn has no failure yet. Fern blames the driver for a recorded retry with a rewritten brief on the same model.
 
-- Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--dangerously-skip-permissions`.
-- `full_access: true` lifts that for one task. Only set it when you asked for it. The garden marks those workers with `! full` in red so nobody misses it.
-- The driver runs on your own harness login, with whatever flags you passed after `--` to `fern`.
+Ask the driver to call `report_failure` after its worker finishes with a wrong, incomplete, broken, slow or costly result. Pass `worker`, `kind`, `explanation` and `blame`. Use `orchestrator` for a bad brief and `worker` for a worker error. Only worker blame affects model selection.
 
-## Milestones
+Run `fern failures` to see recent counts by worker model and by driver model. Review [failure sharing](account.md#share-failures) before sending reports to your account.
 
-- Claude Code and Codex workers receive the garden MCP tools and can leave out `agent`. Antigravity workers report start and finish through Fern. The driver can send milestones for them by id.
-- Report the plan first (`done: 0`, `total`, the first milestone as `label`), then again each time one is reached. Never save them for the end.
-- In a Claude Code driver, subagents call the same `milestones` tool and leave out `agent`: a hook Fern passes at launch fills in the subagent's own id.
+## Workspace access
 
-## Privacy
+Assign each worker a clean Git worktree with `cwd`. A running worker can use `commit` with a message to stage all changes in that worktree and commit with the configured Git identity. The tool returns the commit ID.
 
-- The garden listens on 127.0.0.1 only and keeps metadata: ids, model names, token counts, durations, outcomes.
-- Fern disables content logging for all three drivers and keeps Antigravity worker replies out of the log.
-- A worker's last reply is held in memory for its driver and never written down.
-- Accounts are read only through each CLI's own status command. Fern never opens a credential file.
-
-More in [garden.md](garden.md).
-
-See [Learning from checked work](feedback.md) for verdicts, context matching and the comparison tests.
+Codex workers can write in their workspace. Claude Code workers accept edits without prompting. Antigravity workers skip permission prompts. Authorize `full_access` per task to bypass Codex sandboxing and approvals or Claude Code permission checks. The garden marks those workers with `! full`.

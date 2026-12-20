@@ -30,6 +30,23 @@ test('AGY shows the pool closest to its limit, with that pool\'s reset', () => {
   expect(agy).not.toContain('6%')
 })
 
+test('AGY shows one pool whole, never the best window of each', () => {
+  const data: QuotaWindow[] = [
+    { plan: 'Antigravity Gemini', window: '5h', used: 95, resets_at: after(30) },
+    { plan: 'Antigravity Gemini', window: 'week', used: 10, resets_at: after(2 * DAY) },
+    { plan: 'Antigravity Claude/GPT', window: '5h', used: 5, resets_at: after(200) },
+    { plan: 'Antigravity Claude/GPT', window: 'week', used: 80, resets_at: after(4 * DAY) },
+  ]
+  const [, agy] = lines(data, 62)
+  expect(agy).toContain('95% · 30m')
+  expect(agy).toContain('10% · Sun')
+  expect(agy).not.toContain('80%')
+})
+
+test('wide rows fill every cell, odd widths included', () => {
+  for (let width = 49; width <= 100; width++) expect(cellsOf(table(width)[2]!)).toBe(width)
+})
+
 test('wide: bars stretch so the table spans every cell, -- for a missing window', () => {
   for (const width of [50, 62, 100]) {
     const [header, gpt, agy] = table(width) as [string, string, string]

@@ -1,6 +1,6 @@
 #!/bin/sh
 # What CI runs on every pull request and before a release: the CLI type-check, its tests, and a
-# rebuild of fern-agent.com that must match the committed site/index.html, which Vercel serves.
+# rebuild of fern-agent.com that must match the committed site/index.html and site/404.html, which Vercel serves.
 set -eu
 cd "$(dirname "$0")/.."
 bun=.tools/bun/bin/bun
@@ -8,6 +8,4 @@ bun=.tools/bun/bin/bun
 "$bun" node_modules/typescript/bin/tsc -p cli
 NO_COLOR=1 "$bun" test cli
 "$bun" site/build.ts
-git diff --exit-code -- site/index.html || { echo "check: site/index.html is stale, commit the rebuilt page." >&2 && exit 1; }
-
-"$bun" scripts/check-feedback.ts
+git diff --exit-code -- site/index.html site/404.html || { echo "check: site/index.html or site/404.html is stale, commit the rebuilt pages." >&2 && exit 1; }

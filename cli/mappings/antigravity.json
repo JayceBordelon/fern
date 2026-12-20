@@ -9,8 +9,8 @@
     "antigravity.gen_ai.usage": {
       "kind": "usage",
       "ref": "gen_ai.response.id",
-      "tokens": { "in": "gen_ai.usage.input_tokens", "out": "gen_ai.usage.output_tokens", "cache_r": "gen_ai.usage.cache_read.input_tokens", "cache_w": "gen_ai.usage.cache_creation.input_tokens", "reason": "antigravity.usage.thinking_output_tokens" }
+      "tokens": { "in": "gen_ai.usage.input_tokens", "out": "gen_ai.usage.output_tokens" }
     },
-    "antigravity.tool.execution": { "kind": "tool", "tool": "gen_ai.tool.name", "dur": "antigravity.duration_ms", "ref": "gen_ai.tool.call.id" }
+    "antigravity.tool.execution": { "kind": "tool", "duration": "antigravity.duration_ms", "tool": "gen_ai.tool.name", "ref": "gen_ai.tool.call.id" }
   }
 }
