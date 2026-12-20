@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HttpError, parseFailures } from '../../server/supabase/functions/api/validate'
-import { NOTICE_VERSION, pullAccount, saveSession } from '../account'
+import { NOTICE_VERSION, pullAccount, saveSession, syncPref } from '../account'
 import type { Supabase } from '../account'
 import { PREF_VERSION, loadPref, prefPath, savePref } from '../config'
 import type { Pref } from '../config'
@@ -129,7 +129,7 @@ function stubApi(opts: {
 
 function sampleFailure(over: Partial<FailureRecord> = {}): FailureRecord {
   return {
-    id: failureUuid('r1', 'w1', 1, 'follow_up'),
+    id: failureUuid('r1', 'w1'),
     occurred_at: new Date().toISOString(),
     harness: 'claude',
     harness_version: '2.1.352',
@@ -137,7 +137,8 @@ function sampleFailure(over: Partial<FailureRecord> = {}): FailureRecord {
     effort: 'low',
     role: 'quick-lookup',
     size: 'small',
-    task: 'quick',
+    task: 'Look up the port',
+    task_type: 'quick',
     prompt: gzipBase64('Look up the port.'),
     doing: [{ kind: 'tool', ms: 50, tool: 'Read', outcome: 'ok' }],
     blame: 'worker',
@@ -160,19 +161,19 @@ test('failures upload to POST /v1/failures (202) only when share_failures is tru
   const syncer = new Syncer(store, { sb })
   try {
     const rec = sampleFailure()
-    expect(await syncer.queueFailure(rec)).toBe(false)
+    expect(await syncer.queueFailure(rec, 'u1')).toBe(false)
     await syncer.flush()
     expect(requests.filter(r => r.path.endsWith('/v1/failures'))).toHaveLength(0)
 
     await writePref(true)
-    expect(await syncer.queueFailure(rec)).toBe(true)
+    expect(await syncer.queueFailure(rec, 'u1')).toBe(true)
     await syncer.flush()
     expect(storedFailures).toHaveLength(1)
     expect(await store.outboxCount('u1')).toBe(0)
     expect((await syncer.status()).last_upload_ms).not.toBeNull()
 
     // Re-queueing the same failure id gets 202 { accepted: 0 } and still clears outbox cleanly.
-    expect(await syncer.queueFailure(rec)).toBe(true)
+    expect(await syncer.queueFailure(rec, 'u1')).toBe(true)
     await syncer.flush()
     expect(await store.outboxCount('u1')).toBe(0)
     expect(storedFailures).toHaveLength(1)
@@ -203,7 +204,7 @@ test('preferences sync via GET and PUT /v1/preferences without overwriting newer
     expect(await loadPref()).toEqual(localNewer)
 
     // Pushing local preferences sends PUT /v1/preferences.
-    expect(await syncer.pushPreferences(localNewer)).toBe(true)
+    await syncPref(localNewer, sb)
     expect(requests.some(r => r.method === 'PUT' && r.path.endsWith('/v1/preferences'))).toBe(true)
 
     // Stale local file gets replaced by newer server preferences.
@@ -217,24 +218,26 @@ test('preferences sync via GET and PUT /v1/preferences without overwriting newer
 
 test('daemon loads GET /v1/failures at start and passes them to route() while ignoring orchestrator failures', async () => {
   const now = Date.now()
-  const { sb } = stubApi({
+  const { sb, requests } = stubApi({
     initialFailures: [
       {
-        id: failureUuid('old-run', 'w1', 1, 'follow_up'),
+        id: failureUuid('old-run', 'w1'),
         occurred_at: new Date(now - 60_000).toISOString(),
         harness: 'claude',
         model: 'claude-haiku-5-5',
-        task: 'quick',
-        role: 'quick-lookup',
+        task: 'Review port selection',
+        task_type: 'quick',
+        role: 'reviewer',
         blame: 'worker',
       },
       {
-        id: failureUuid('old-run', 'w2', 1, 'user'),
+        id: failureUuid('old-run', 'w2'),
         occurred_at: new Date(now - 30_000).toISOString(),
         harness: 'codex',
         model: 'gpt-6-luna',
-        task: 'quick',
-        role: 'quick-lookup',
+        task: 'Review port selection',
+        task_type: 'quick',
+        role: 'reviewer',
         blame: 'orchestrator',
       },
     ],
@@ -264,6 +267,8 @@ test('daemon loads GET /v1/failures at start and passes them to route() while ig
     const pick = JSON.parse(result.content[0].text)
     expect(pick.model).toBe('gpt-6-luna')
     expect(pick.reason).toContain('skipped claude-haiku-5-5')
+    expect(requests.filter(r => r.path.endsWith('/v1/failures'))).toHaveLength(1)
+    expect(await daemon.syncer.counts()).toMatchObject({ workers: { 'claude-haiku-5-5': 1 }, drivers: { 'gpt-6-luna': 1 } })
   } finally {
     which.mockRestore()
     await daemon.stop()
@@ -291,13 +296,13 @@ test('403 sharing_disabled blocks and clears outbox, 500 retries with backoff, 4
   const syncer = new Syncer(store, { sb, now: () => now, baseBackoffMs: 1000 })
   try {
     // 401 refreshes token and retries cleanly.
-    await syncer.queueFailure(sampleFailure({ id: failureUuid('r1', 'w1', 1, 'follow_up') }))
+    await syncer.queueFailure(sampleFailure({ id: failureUuid('r1', 'w1') }), 'u1')
     await syncer.flush()
     expect(storedFailures).toHaveLength(1)
 
     // 500 keeps outbox pending and applies backoff.
     mode = '500'
-    await syncer.queueFailure(sampleFailure({ id: failureUuid('r1', 'w2', 1, 'follow_up') }))
+    await syncer.queueFailure(sampleFailure({ id: failureUuid('r1', 'w2') }), 'u1')
     await syncer.flush()
     expect(await store.outboxCount('u1')).toBe(1)
     expect((await syncer.status()).last_error).toContain('500')
@@ -311,11 +316,45 @@ test('403 sharing_disabled blocks and clears outbox, 500 retries with backoff, 4
 
     // 403 sharing_disabled blocks further uploads and clears outbox.
     mode = '403'
-    await syncer.queueFailure(sampleFailure({ id: failureUuid('r1', 'w3', 1, 'follow_up') }))
+    await syncer.queueFailure(sampleFailure({ id: failureUuid('r1', 'w3') }), 'u1')
     await syncer.flush()
     expect(await store.outboxCount('u1')).toBe(0)
     expect((await syncer.status()).blocked).toBe(true)
   } finally {
     await syncer.stop()
   }
+})
+
+test('failure counts deduplicate, expire and stay with the signed-in user', async () => {
+  let now = Date.now()
+  const syncer = new Syncer(store, { now: () => now })
+  writeSession()
+  await writePref(true)
+  const failure = { model: 'gpt-6-luna', task: 'quick', at: now, blame: 'worker' } as const
+  syncer.noteFailure(failure, 'one')
+  syncer.noteFailure(failure, 'one')
+  const { workers, days } = await syncer.counts()
+  expect(workers).toEqual({ 'gpt-6-luna': 1 })
+  now += days * 86_400_000 + 1
+  expect(await syncer.failures()).toEqual([])
+  syncer.noteFailure({ ...failure, at: now }, 'two')
+  writeSession({ user_id: 'u2' })
+  expect(await syncer.queueFailure(sampleFailure(), 'u1')).toBe(false)
+  expect(await syncer.failures()).toEqual([])
+})
+
+test('a rejected batch is split without losing its valid failures', async () => {
+  writeSession()
+  await writePref(true)
+  const { sb, storedFailures } = stubApi({
+    onRequest: ({ body }) => Array.isArray(body) && body.length > 1 ? new Response(null, { status: 413 }) : undefined,
+  })
+  const syncer = new Syncer(store, { sb })
+  for (const worker of ['w1', 'w2']) {
+    const row = sampleFailure({ id: failureUuid('r1', worker) })
+    await store.enqueueOutbox('u1', row.id, JSON.stringify(row))
+  }
+  await syncer.flush()
+  expect(storedFailures).toHaveLength(2)
+  expect(await store.outboxCount('u1')).toBe(0)
 })

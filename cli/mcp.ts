@@ -52,6 +52,17 @@ const TOOLS = [
 ]
 
 const WORKER = /^w[1-9]\d*$/
+const COMMIT = {
+  name: 'commit',
+  description: 'Stage all changes in your assigned Git working tree and commit with the configured identity. Returns the new SHA.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { message: { type: 'string', minLength: 1 } },
+    required: ['message'],
+  },
+}
+
 const DRIVER_TOOLS = [
   {
     name: 'report_failure',
@@ -95,7 +106,7 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
   if (name === 'roles_list') return { roles: loadRoles().map(({ name, purpose }) => ({ name, purpose })) }
   if (run === null) throw new Error('No run: this harness was not launched by fern, so the garden does not know which run you are. Launch it with fern.')
   if (name === 'milestones') {
-    const who = typeof args.agent === 'string' && args.agent !== '' ? args.agent : agent
+    const who = agent ?? (typeof args.agent === 'string' && args.agent !== '' ? args.agent : null)
     if (who === null) throw new Error('Name the agent: a worker id or a subagent id.')
     const done = Number(args.done)
     const total = Number(args.total)
@@ -104,11 +115,18 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
     await milestones(run, who, done, total, String(args.label ?? ''), title ?? undefined)
     return `${who}: ${done}/${total}`
   }
+  if (name === 'commit') {
+    if (agent === null) throw new Error('Only a worker can commit.')
+    if (Object.keys(args).length !== 1 || typeof args.message !== 'string' || !args.message.trim() || args.message.includes('\0')) {
+      throw new Error('Supply only a nonempty commit message.')
+    }
+    return workers.commit(run, agent, args.message)
+  }
   if (name === 'report_failure') {
     if (agent !== null) throw new Error('Only the main driver can use this tool.')
     const report = parseReport(args)
-    const { record, shared } = await workers.reportFailure(run, report.worker, report.kind, report.explanation, report.blame)
-    return { recorded: true, shared, id: record.id }
+    const { id, shared } = await workers.reportFailure(run, report.worker, report.kind, report.explanation, report.blame)
+    return { recorded: true, shared, id }
   }
   if (name === 'worker_start') return workers.start(run, args as StartArgs, agent)
   const id = String(args.worker ?? '')
@@ -130,7 +148,10 @@ export async function handle(msg: Rpc, run: string | null, agent: string | null,
   const reply = (result: unknown) => ({ jsonrpc: '2.0', id: msg.id, result })
   if (msg.method === 'initialize') return reply({ protocolVersion: msg.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fern-garden', version } })
   if (msg.method === 'ping') return reply({})
-  if (msg.method === 'tools/list') return reply({ tools: run && agent === null ? [...TOOLS, ...DRIVER_TOOLS] : TOOLS })
+  if (msg.method === 'tools/list') {
+    const extra = !run ? [] : agent === null ? DRIVER_TOOLS : [COMMIT]
+    return reply({ tools: [...TOOLS, ...extra] })
+  }
   if (msg.method === 'tools/call') {
     try {
       return reply(text(await call(msg.params?.name ?? '', msg.params?.arguments ?? {}, run, agent, garden, milestones)))

@@ -1,22 +1,21 @@
 // Failure capture, normalization and router mapping for Fern's hosted failures table.
 import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
 import { open, readdir } from 'node:fs/promises'
-import { join, relative, resolve, sep } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import type { Harness } from './config'
+import { captureHeadSha } from './git'
 import { TASKS } from './router'
 import type { Failure as RouterFailure, Size, Task } from './router'
-import type { Kind } from './types'
+import type { Event, Kind } from './types'
 
 const NS_FAILURE = '9f3a6d10-4b2c-4e8f-9a1b-2c3d4e5f6a05'
-const SHA = /^[0-9a-f]{40}$/
 const MAX_DOING_BYTES = 4096
 const MAX_OUTPUT_BYTES = 65_536
 const SNAP_MAX_FILES = 200
 const SNAP_MAX_FILE_BYTES = 32 * 1024
 const SNAP_MAX_TOTAL_BYTES = 512 * 1024
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.tools'])
+const PRIVATE_FILE = /^(?:credentials?|secrets?|auth|session|id_rsa|id_ed25519)(?:\.|$)|\.(?:pem|key|p12|pfx)$/i
 
 export const IDENT = /^[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,127}$/
 export const FAILURE_KINDS = ['wrong_result', 'incomplete', 'broke_something', 'too_slow', 'too_costly'] as const
@@ -33,32 +32,16 @@ const ERROR_CODES = new Set([
 
 export const errorCode = (value: unknown) => typeof value === 'string' && ERROR_CODES.has(value) ? value : null
 
-export const ROLE_TO_TASK: Readonly<Record<string, Task>> = {
-  explorer: 'explore',
-  researcher: 'research',
-  implementer: 'implement',
-  'implementer-hard': 'implement_hard',
-  reviewer: 'review',
-  'long-horizon': 'long_horizon',
-  'quick-lookup': 'quick',
-}
-
 export type DoingStep = {
   kind: Kind
   ms: number
+  duration_ms?: number
   tool?: string
   outcome?: 'ok' | 'failed'
   error_code?: string
 }
 
-export type TraceEvent = {
-  ts_ms: number
-  kind: Kind
-  tool: string | null
-  ok: number | null
-  error_code?: string | null
-  harness_version?: string | null
-}
+type TraceEvent = Pick<Event, 'ts_ms' | 'kind' | 'tool' | 'ok' | 'error_code' | 'harness_version' | 'duration_ms'>
 
 export type FailureRecord = {
   id: string
@@ -69,7 +52,9 @@ export type FailureRecord = {
   effort: string | null
   role: string | null
   size: Size | null
-  task: Task | null
+  task: string
+  task_type: Task
+  quota_reset_at?: string | null
   prompt: string | null
   doing: DoingStep[]
   blame: Blame
@@ -82,12 +67,6 @@ export type FailureRecord = {
   output: string | null
 }
 
-export type GitInfo = {
-  repo: string | null
-  base_sha: string | null
-  common_dir: string | null
-}
-
 export type FileSnap = Map<string, string>
 
 export type DriverInfo = {
@@ -98,20 +77,15 @@ export type DriverInfo = {
 }
 
 export type CaptureInput = {
-  run: string
-  worker: string
-  turn: number
+  id: string
   at: number
   cwd: string
   task: Task
+  title: string
   size: Size
   role: string
   prompt: string
-  workerHarness: Harness
-  workerHarnessVersion: string | null
-  workerModel: string
-  workerEffort: string
-  driver: DriverInfo | null
+  source: DriverInfo
   doing: DoingStep[]
   blame: Blame
   detected_by: DetectedBy
@@ -121,6 +95,7 @@ export type CaptureInput = {
   base_sha: string | null
   reply: string | null
   error: string | null
+  head_sha: string | null
   beforeFiles: FileSnap | null
 }
 
@@ -134,8 +109,8 @@ function uuid5(namespace: string, name: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
-export function failureUuid(run: string, worker: string, turn: number, detectedBy: DetectedBy): string {
-  return uuid5(NS_FAILURE, `${run}/${worker}/${turn}/${detectedBy}`)
+export function failureUuid(run: string, worker: string) {
+  return uuid5(NS_FAILURE, `${run}/${worker}`)
 }
 
 export function normalizeHarness(source: string | null | undefined): Harness | null {
@@ -154,21 +129,25 @@ export function catalogModelId(harness: string | null | undefined, model: string
 export function toRouterFailure(row: {
   harness?: unknown
   model?: unknown
-  task?: unknown
-  role?: unknown
+  task_type?: unknown
+  kind?: unknown
+  detected_by?: unknown
+  quota_reset_at?: unknown
   occurred_at?: unknown
   blame?: unknown
 }): RouterFailure | null {
   if (row.blame !== 'worker' && row.blame !== 'orchestrator') return null
   const at = typeof row.occurred_at === 'string' ? Date.parse(row.occurred_at) : Number.NaN
   if (!Number.isFinite(at)) return null
-  let task: Task | undefined
-  if (typeof row.task === 'string' && TASKS.includes(row.task as Task)) task = row.task as Task
-  else if (typeof row.role === 'string' && row.role in ROLE_TO_TASK) task = ROLE_TO_TASK[row.role]
+  const task = TASKS.find(task => task === row.task_type)
   if (task === undefined) return null
   const model = catalogModelId(typeof row.harness === 'string' ? row.harness : null, typeof row.model === 'string' ? row.model : null)
-  if (model === null) return null
-  return { model, task, at, blame: row.blame }
+  if (model === null && row.blame === 'worker') return null
+  const failure: RouterFailure = { model: model ?? 'model not reported', task, at, blame: row.blame }
+  if (row.kind === 'too_costly' && row.detected_by === 'worker_failed') {
+    failure.quotaUntil = typeof row.quota_reset_at === 'string' ? Date.parse(row.quota_reset_at) : null
+  }
+  return failure
 }
 
 // Read newest first so the latest steps survive the size limit.
@@ -182,82 +161,12 @@ export function buildDoing(startMs: number, events: Iterable<TraceEvent>): { har
     const outcome = e.ok === 1 ? 'ok' : e.ok === 0 ? 'failed' : undefined
     const code = outcome === 'failed' ? errorCode(e.error_code) ?? undefined : undefined
     const ms = Math.max(0, Math.min(2_147_483_647, e.ts_ms - startMs))
-    const step: DoingStep = { kind: e.kind, ms, ...(tool ? { tool } : {}), ...(outcome ? { outcome } : {}), ...(code ? { error_code: code } : {}) }
+    const step: DoingStep = { kind: e.kind, ms, duration_ms: e.duration_ms, ...(tool ? { tool } : {}), ...(outcome ? { outcome } : {}), ...(code ? { error_code: code } : {}) }
     bytes += JSON.stringify(step).length + (steps.length ? 1 : 0)
     if (bytes > MAX_DOING_BYTES) break
     steps.push(step)
   }
   return { harness_version, doing: steps.reverse() }
-}
-
-export function normalizeRemote(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') return null
-  if (trimmed.includes('://')) {
-    try {
-      const url = new URL(trimmed)
-      const path = url.pathname.replace(/\/+$/, '').replace(/\.git$/, '')
-      if (url.protocol === 'file:') return path || null
-      const clean = `${url.host}${path}`
-      return clean || null
-    } catch {
-      return null
-    }
-  }
-  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(trimmed)
-  if (scp) {
-    const path = scp[2]!.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/, '')
-    return path ? `${scp[1]}/${path}` : scp[1]!
-  }
-  const clean = trimmed.replace(/\/+$/, '').replace(/\.git$/, '')
-  return clean || null
-}
-
-async function git(cwd: string, args: string[]): Promise<string | null> {
-  try {
-    const proc = Bun.spawn(['git', ...args], { cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
-    const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
-    return code === 0 ? out.trim() : null
-  } catch {
-    return null
-  }
-}
-
-function realOrResolved(cwd: string, target: string) {
-  const abs = resolve(cwd, target)
-  try { return realpathSync(abs) } catch { return abs }
-}
-
-// Inspect a workspace at worker_start for git repo metadata and worktree common dir.
-export async function inspectGit(cwd: string): Promise<GitInfo> {
-  const [head, remote, dirs] = await Promise.all([
-    git(cwd, ['rev-parse', 'HEAD']),
-    git(cwd, ['remote', 'get-url', 'origin']),
-    git(cwd, ['rev-parse', '--git-dir', '--git-common-dir']),
-  ])
-  const base_sha = head !== null && SHA.test(head) ? head : null
-  const repo = remote !== null ? normalizeRemote(remote) : null
-  let common_dir: string | null = null
-  if (dirs !== null) {
-    const [gitDir, commonDir] = dirs.split('\n').map(line => line.trim())
-    if (gitDir && commonDir) {
-      const absGit = realOrResolved(cwd, gitDir)
-      const absCommon = realOrResolved(cwd, commonDir)
-      if (absGit !== absCommon) common_dir = absCommon
-    }
-  }
-  return { repo, base_sha, common_dir }
-}
-
-// Capture uncommitted tracked changes via git stash create pinned at refs/fern/<id>, else HEAD.
-export async function captureHeadSha(cwd: string, id: string): Promise<string | null> {
-  const stash = await git(cwd, ['stash', 'create'])
-  if (stash !== null && SHA.test(stash)) {
-    const pinned = await git(cwd, ['update-ref', `refs/fern/${id}`, stash])
-    if (pinned !== null) return stash
-  }
-  const head = await git(cwd, ['rev-parse', 'HEAD'])
-  return head !== null && SHA.test(head) ? head : null
 }
 
 export async function snapshotFiles(cwd: string): Promise<FileSnap> {
@@ -270,7 +179,7 @@ export async function snapshotFiles(cwd: string): Promise<FileSnap> {
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
       if (snap.size >= SNAP_MAX_FILES || total >= SNAP_MAX_TOTAL_BYTES) break
-      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name) || entry.isSymbolicLink()) continue
+      if (entry.name.startsWith('.') || entry.name === 'node_modules' || PRIVATE_FILE.test(entry.name) || entry.isSymbolicLink()) continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
         await walk(full)
@@ -367,14 +276,8 @@ export function gzipOutput(text: string, maxBytes = MAX_OUTPUT_BYTES): string {
 }
 
 export async function buildFailure(input: CaptureInput): Promise<FailureRecord> {
-  const id = failureUuid(input.run, input.worker, input.turn, input.detected_by)
+  const { id, source } = input
   const occurred_at = new Date(input.at).toISOString()
-  const isOrchestrator = input.blame === 'orchestrator'
-  const harness = isOrchestrator ? (input.driver?.harness ?? null) : input.workerHarness
-  const harness_version = isOrchestrator ? (input.driver?.harness_version ?? null) : input.workerHarnessVersion
-  const rawModel = isOrchestrator ? (input.driver?.model ?? null) : input.workerModel
-  const model = catalogModelId(harness, rawModel)
-  const effort = isOrchestrator ? (input.driver?.effort ?? null) : input.workerEffort
   const prompt = input.prompt.length > 0 ? gzipBase64(input.prompt) : null
   const explanation = input.explanation !== null && input.explanation.trim() !== '' ? input.explanation : null
 
@@ -384,14 +287,10 @@ export async function buildFailure(input: CaptureInput): Promise<FailureRecord> 
   let output: string | null = null
 
   if (input.repo !== null && input.base_sha !== null) {
-    const head = await captureHeadSha(input.cwd, id)
-    if (head !== null) {
-      repo = input.repo
-      base_sha = input.base_sha
-      head_sha = head
-    }
-  }
-  if (repo === null) {
+    repo = input.repo
+    base_sha = input.base_sha
+    head_sha = input.head_sha ?? await captureHeadSha(input.cwd, id)
+  } else {
     const diff = input.beforeFiles !== null ? await diffFiles(input.cwd, input.beforeFiles) : ''
     const parts: string[] = []
     if (input.reply !== null && input.reply.length > 0) parts.push(input.reply)
@@ -403,13 +302,11 @@ export async function buildFailure(input: CaptureInput): Promise<FailureRecord> 
   return {
     id,
     occurred_at,
-    harness,
-    harness_version,
-    model,
-    effort,
+    ...source,
     role: input.role,
     size: input.size,
-    task: input.task,
+    task: input.title,
+    task_type: input.task,
     prompt,
     doing: input.doing,
     blame: input.blame,

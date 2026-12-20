@@ -2,13 +2,13 @@
 // loads recent failures from GET /v1/failures for the router, and flushes queued failures to POST /v1/failures
 // when share_failures is enabled.
 import { statSync, utimesSync } from 'node:fs'
-import { NOTICE_VERSION, SUPABASE, loadSession, renewSession, sessionPath } from './account'
+import { NOTICE_VERSION, SUPABASE, loadSession, parseRemotePref, renewSession, sessionPath } from './account'
 import type { AuthSession, Supabase } from './account'
-import { loadPrefSync, parsePref, prefPath, savePref } from './config'
+import { loadPrefSync, prefPath, savePref } from './config'
 import type { Pref } from './config'
 import { toRouterFailure } from './failures'
 import type { FailureRecord } from './failures'
-import { FAILURE_WINDOW_DAYS } from './router'
+import { FAILURE_WINDOW_DAYS, failureCutoff } from './router'
 import type { Failure as RouterFailure } from './router'
 import type { Store } from './store'
 
@@ -18,7 +18,6 @@ export const BASE_BACKOFF_MS = 2_000
 export const MAX_BACKOFF_MS = 10 * 60_000
 const REQUEST_TIMEOUT_MS = 15_000
 const SHUTDOWN_TIMEOUT_MS = 2_000
-const DAY_MS = 24 * 60 * 60 * 1000
 
 export type SyncStatus = {
   share_failures: boolean
@@ -73,8 +72,9 @@ export class Syncer {
   private lastUploadMs: number | null = null
   private lastError: string | null = null
 
-  private remoteFailures: RouterFailure[] = []
-  private localFailures: RouterFailure[] = []
+  private recent = new Map<string, RouterFailure>()
+  private loaded = false
+  private loading: Promise<unknown> = Promise.resolve()
   private flushTimer: ReturnType<typeof setInterval> | undefined
   private queue: Promise<void> = Promise.resolve()
   private stopped = false
@@ -121,9 +121,11 @@ export class Syncer {
     const changed = user !== this.lastUser || notice !== this.lastNotice || share !== this.lastShare
     if (changed) {
       this.blocked = false
-      if (this.lastUser !== null && user !== this.lastUser) {
-        this.remoteFailures = []
-        this.localFailures = []
+      if (user !== this.lastUser) {
+        this.recent.clear()
+        this.loaded = false
+        this.backoffCount = this.backoffUntil = 0
+        this.lastError = this.lastUploadMs = null
       }
     }
     this.lastUser = user
@@ -132,21 +134,37 @@ export class Syncer {
     return { session, pref, share }
   }
 
-  failures(): readonly RouterFailure[] {
-    if (this.localFailures.length === 0) return this.remoteFailures
-    if (this.remoteFailures.length === 0) return this.localFailures
-    return [...this.remoteFailures, ...this.localFailures]
+  async failures() {
+    await this.loading
+    this.sharingState()
+    const cutoff = failureCutoff(this.now())
+    for (const [id, f] of this.recent) if (f.at < cutoff && !(f.quotaUntil && f.quotaUntil > this.now())) this.recent.delete(id)
+    return [...this.recent.values()]
   }
 
-  noteFailure(failure: RouterFailure) {
-    this.localFailures.push(failure)
+  async counts() {
+    const failures = await this.failures()
+    const count = (blame: RouterFailure['blame']) => {
+      const totals = new Map<string, number>()
+      for (const f of failures) if (f.blame === blame) totals.set(f.model, (totals.get(f.model) ?? 0) + 1)
+      return Object.fromEntries(totals)
+    }
+    return { days: FAILURE_WINDOW_DAYS, workers: count('worker'), drivers: count('orchestrator') }
   }
 
-  async queueFailure(record: FailureRecord): Promise<boolean> {
-    const { session, share } = this.sharingState(true)
-    if (!session || !share || this.blocked) return false
-    const now = this.now()
-    await this.store.enqueueOutbox(session.user_id, record.id, JSON.stringify(record), now)
+  noteFailure(failure: RouterFailure, id: string) {
+    this.sharingState()
+    this.recent.set(id, failure)
+  }
+
+  sharingUser() {
+    const { session, share } = this.sharingState()
+    return session && share && !this.blocked ? session.user_id : null
+  }
+
+  async queueFailure(record: FailureRecord, user: string): Promise<boolean> {
+    if (this.sharingUser() !== user) return false
+    await this.store.enqueueOutbox(user, record.id, JSON.stringify(record), this.now())
     if (!this.stopped) void this.flush()
     return true
   }
@@ -155,33 +173,22 @@ export class Syncer {
     this.stopped = false
     this.flushTimer = setInterval(() => void this.tick(), this.flushMs)
     this.flushTimer.unref()
-    void this.enqueue(async () => {
-      await this.pullPreferencesLocked()
-      await this.loadFailuresLocked()
-      await this.flushOutboxLocked(REQUEST_TIMEOUT_MS)
-    })
+    void this.pull().then(() => this.flush()).catch(error => console.error('fern: sync failed', error))
   }
 
   pull(): Promise<{ preferences: boolean; failures: number }> {
     let result = { preferences: false, failures: 0 }
-    return this.enqueue(async () => {
-      const preferences = await this.pullPreferencesLocked()
-      const failures = await this.loadFailuresLocked()
+    const pull = this.enqueue(async () => {
+      this.sharingState(true)
+      const preferences = await this.pullPreferencesLocked().catch(error => {
+        console.error('fern: could not sync preferences', error)
+        return false
+      })
+      const failures = this.loaded ? 0 : await this.loadFailuresLocked()
       result = { preferences, failures }
-    }).then(() => result)
-  }
-
-  pushPreferences(pref: Pref): Promise<boolean> {
-    let ok = false
-    return this.enqueue(async () => {
-      const session = this.readSession(true)
-      if (!session) return
-      const res = await this.apiRequest(session, 'PUT', '/v1/preferences', { body: JSON.stringify(parsePref(pref)) })
-      if (res.kind === 'ok') {
-        this.lastUploadMs = this.now()
-        ok = true
-      }
-    }).then(() => ok)
+    })
+    this.loading = this.queue
+    return pull.then(() => result)
   }
 
   flush(opts: { shutdown?: boolean } = {}): Promise<void> {
@@ -229,7 +236,7 @@ export class Syncer {
 
   private async apiRequest(
     session: AuthSession,
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST',
     path: string,
     opts: { body?: string; timeoutMs?: number } = {},
   ): Promise<ApiResult> {
@@ -322,43 +329,44 @@ export class Syncer {
 
   private async pullPreferencesLocked(): Promise<boolean> {
     const session = this.readSession(true)
-    if (!session || this.now() < this.backoffUntil) return false
+    if (!session || session.notice_version !== NOTICE_VERSION || this.now() < this.backoffUntil) return false
     const res = await this.apiRequest(session, 'GET', '/v1/preferences')
     if (res.kind !== 'ok' || res.body === null) return false
-    const updatedAt = typeof res.body.updated_at === 'string' ? Date.parse(res.body.updated_at) : Number.NaN
-    let remote: Pref
-    try {
-      remote = parsePref(res.body.document, 'remote preferences')
-    } catch {
-      return false
-    }
+    const remote = parseRemotePref(res.body)
+    const updatedAt = Date.parse(remote.updated_at)
+    if (this.sharingState().session?.user_id !== session.user_id) return false
     const local = statSync(prefPath(), { throwIfNoEntry: false })
-    if (local !== undefined && Number.isFinite(updatedAt) && local.mtimeMs >= updatedAt) return false
-    await savePref(remote)
-    if (Number.isFinite(updatedAt) && updatedAt > 0) utimesSync(prefPath(), updatedAt / 1000, updatedAt / 1000)
+    if (local && local.mtimeMs >= updatedAt) return false
+    await savePref(remote.document)
+    utimesSync(prefPath(), updatedAt / 1000, updatedAt / 1000)
     this.prefCache = null
     return true
   }
 
   private async loadFailuresLocked(): Promise<number> {
     const session = this.readSession(true)
-    if (!session || this.now() < this.backoffUntil) return 0
-    const since = new Date(this.now() - FAILURE_WINDOW_DAYS * DAY_MS).toISOString()
+    if (!session || session.notice_version !== NOTICE_VERSION || this.now() < this.backoffUntil) return 0
+    const since = new Date(failureCutoff(this.now())).toISOString()
     const res = await this.apiRequest(session, 'GET', `/v1/failures?since=${encodeURIComponent(since)}`)
     if (res.kind !== 'ok' || !Array.isArray(res.body?.failures)) return 0
-    const loaded: RouterFailure[] = []
+    if (this.sharingState().session?.user_id !== session.user_id) return 0
+    let loaded = 0
     for (const row of res.body.failures) {
-      if (typeof row !== 'object' || row === null) continue
-      const mapped = toRouterFailure(row as Record<string, unknown>)
-      if (mapped !== null) loaded.push(mapped)
+      if (typeof row !== 'object' || row === null || typeof row.id !== 'string') continue
+      const mapped = toRouterFailure(row)
+      if (mapped !== null && !this.recent.has(row.id)) {
+        this.recent.set(row.id, mapped)
+        loaded++
+      }
     }
-    this.remoteFailures = loaded
-    return loaded.length
+    this.loaded = true
+    return loaded
   }
 
   private async flushOutboxLocked(timeoutMs: number) {
     const shutdown = timeoutMs === SHUTDOWN_TIMEOUT_MS
     const deadline = performance.now() + timeoutMs
+    let batch = this.flushRows
     for (;;) {
       if (this.stopped && !shutdown) return
       const { session, share } = this.sharingState(true)
@@ -369,7 +377,7 @@ export class Syncer {
         return
       }
       if (this.now() < this.backoffUntil) return
-      const rows = await this.store.outboxBatch(user, this.flushRows)
+      const rows = await this.store.outboxBatch(user, batch)
       if (!rows.length) return
       const body = `[${rows.map(row => row.payload).join(',')}]`
       const remaining = shutdown ? Math.ceil(deadline - performance.now()) : timeoutMs
@@ -382,9 +390,15 @@ export class Syncer {
         }
         this.lastUploadMs = this.now()
       } else if (res.kind === 'invalid') {
-        console.error(`fern: dropped ${rows.length} invalid failures`)
+        // Isolate an invalid row or split a batch over the API byte limit.
+        if (rows.length > 1) {
+          batch = Math.floor(rows.length / 2)
+          continue
+        }
+        console.error(`fern: dropped invalid failure (${res.status})`)
       } else return
       await this.store.clearOutbox(user, rows.at(-1)!.id)
+      batch = this.flushRows
     }
   }
 }

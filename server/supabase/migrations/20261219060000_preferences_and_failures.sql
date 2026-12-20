@@ -37,10 +37,12 @@ create table fern.preferences (
     and document->'version' = '2'::jsonb
     and document ? 'share_failures'
     and jsonb_typeof(document->'share_failures') = 'boolean'
-    and (not (document ? 'harness') or jsonb_typeof(document->'harness') = 'null'
-      or (jsonb_typeof(document->'harness') = 'string' and length(btrim(document->>'harness')) > 0))
-    and (not (document ? 'model') or jsonb_typeof(document->'model') = 'null'
-      or (jsonb_typeof(document->'model') = 'string' and length(btrim(document->>'model')) > 0))
+    and (
+      (document->>'harness' is null and document->>'model' is null)
+      or (document->>'harness' is not null and document->>'harness' in ('claude', 'codex', 'agy')
+        and document->>'model' is not null and jsonb_typeof(document->'model') = 'string'
+        and document->>'model' ~ '[^[:space:]]')
+    )
   )
 );
 
@@ -68,12 +70,14 @@ create table fern.failures (
   role text,
   size text,
   task text,
+  task_type text check (task_type in ('explore', 'research', 'implement', 'implement_hard', 'review', 'long_horizon', 'quick')),
   prompt bytea,
   doing jsonb,
   blame text,
   detected_by text,
   kind text,
   explanation text,
+  quota_reset_at timestamptz,
   repo text,
   base_sha text,
   head_sha text,
@@ -124,7 +128,7 @@ create policy own_delete on fern.failures for delete to authenticated
 
 grant select, insert (document), update (document), delete on fern.preferences to authenticated;
 grant select,
-  insert (id, occurred_at, harness, harness_version, model, effort, role, size, task, prompt, doing, blame, detected_by, kind, explanation, repo, base_sha, head_sha, output),
+  insert (id, occurred_at, harness, harness_version, model, effort, role, size, task, task_type, prompt, doing, blame, detected_by, kind, explanation, quota_reset_at, repo, base_sha, head_sha, output),
   delete
   on fern.failures to authenticated;
 

@@ -11,11 +11,11 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 export const MAX_FAILURES = 100
 
 const TEXT_FIELDS = new Set([
-  'harness', 'harness_version', 'model', 'effort', 'role', 'size', 'task',
+  'harness', 'harness_version', 'model', 'effort', 'role', 'size', 'task', 'task_type',
   'blame', 'detected_by', 'kind', 'explanation', 'repo', 'base_sha', 'head_sha',
 ])
 const BYTEA_FIELDS = new Set(['prompt', 'output'])
-const FAILURE_FIELDS = new Set(['id', 'occurred_at', 'doing', ...TEXT_FIELDS, ...BYTEA_FIELDS])
+const FAILURE_FIELDS = new Set(['id', 'occurred_at', 'quota_reset_at', 'doing', ...TEXT_FIELDS, ...BYTEA_FIELDS])
 
 type Row = Record<string, unknown>
 
@@ -55,6 +55,7 @@ function parseFailure(v: unknown, path: string): Row {
   const out: Row = {
     id: Object.hasOwn(row, 'id') ? text(row.id, `${path}.id`) : null,
     occurred_at: timestamp(row.occurred_at, `${path}.occurred_at`),
+    quota_reset_at: row.quota_reset_at == null ? null : timestamp(row.quota_reset_at, `${path}.quota_reset_at`),
     doing: row.doing === undefined ? null : row.doing,
   }
   for (const key of TEXT_FIELDS) {

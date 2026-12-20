@@ -27,6 +27,7 @@ Deno.test('parseFailures rejects unknown fields and bad transport types', () => 
     { ...base, id: 123 },
     { output: 'H4sI' },
     { ...base, occurred_at: 'today' },
+    { ...base, quota_reset_at: 'later' },
     { ...base, occurred_at: '2026-02-30T00:00:00Z' },
     { ...base, occurred_at: '2026-01-01T00:00:00+19:00' },
     { ...base, harness: 123 },

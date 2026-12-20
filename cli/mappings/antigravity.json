@@ -11,6 +11,6 @@
       "ref": "gen_ai.response.id",
       "tokens": { "in": "gen_ai.usage.input_tokens", "out": "gen_ai.usage.output_tokens" }
     },
-    "antigravity.tool.execution": { "kind": "tool", "tool": "gen_ai.tool.name", "ref": "gen_ai.tool.call.id" }
+    "antigravity.tool.execution": { "kind": "tool", "duration": "antigravity.duration_ms", "tool": "gen_ai.tool.name", "ref": "gen_ai.tool.call.id" }
   }
 }

@@ -11,7 +11,7 @@ export const CHOICES = [
     purpose: 'share_failures',
     name: 'Share failures',
     about: 'Fern saves worker failures so it routes around weak models.',
-    details: 'When a worker fails, gets a follow-up correction, is retried or is reported, Fern saves the task prompt, the correction, recent tool steps, model, effort and blame, plus either your repository URL and commit hashes or a compressed copy of the output (up to 64 KB). Failures stay in your account for 180 days and are off by default.',
+    details: 'When a worker fails, gets a follow-up correction, is retried or is reported, Fern saves the task title and type, task prompt, the correction or error, recent tool steps, model, effort and blame, plus either your repository URL and commit hashes or a compressed copy of the output and file changes (up to 64 KB). Failures stay in your account for 180 days and are off by default.',
   },
 ] as const
 
@@ -363,7 +363,7 @@ export function consentPage(state: string, opts: { seed?: number } = {}) {
   const body = `<section id="step-consent" class="panel">
 <div class="intro">
 <h1>Let Fern learn from failures</h1>
-<p class="lead">With this on, Fern saves worker failures to your account so it skips models that stumbled on the same kind of task. Failures include the task prompt, the correction and either repo commits or a compressed copy of the output. It is free and off by default. Leave it off and Fern works just the same.</p>
+<p class="lead">With this on, Fern saves worker failures to your account so it skips models that stumbled on the same kind of task. Failures include the task prompt, the correction and either the repository URL and commit hashes or compressed output and file changes. It is free and off by default. Leave it off and Fern works just the same.</p>
 </div>
 <form id="consent-form" data-state="${escapeHtml(state)}" class="panel">
 <fieldset class="choices"><legend class="sr-only">Optional data choice</legend>${cards}</fieldset>

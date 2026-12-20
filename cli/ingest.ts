@@ -7,7 +7,6 @@ import antigravity from './mappings/antigravity.json'
 import claudeCode from './mappings/claude-code.json'
 import codex from './mappings/codex.json'
 import type { Attrs, Record_, Value } from './otlp'
-import { runExpired } from './store'
 import type { Agent, Event, Family, Kind, Msg, Run } from './types'
 
 type Spec = {
@@ -18,6 +17,7 @@ type Spec = {
   fill?: string[]
   window?: string
   tool?: string
+  duration?: string
   ok?: string
   ref?: string
   effort?: string
@@ -39,7 +39,7 @@ export type Mapping = {
 
 export const MAPPINGS: readonly Mapping[] = [claudeCode as Mapping, codex as Mapping, antigravity as Mapping]
 export const MAIN = 'main'
-const COMMON_KEYS = ['service.name', 'service.version', 'fern.run', 'error_code']
+const COMMON_KEYS = ['service.name', 'service.version', 'fern.run', 'fern.agent', 'error_code']
 const AGENT_TOOLS = new Set(['Agent', 'Task'])
 const DEFAULT_SUBAGENT = 'general-purpose'
 const PENDING_TTL_MS = 30_000
@@ -56,7 +56,7 @@ export function allowlist(mappings: readonly Mapping[] = MAPPINGS) {
   for (const m of mappings) {
     for (const key of [m.event, m.time, m.session, m.agent, m.model, m.effort]) if (key !== undefined) keys.add(key)
     for (const spec of Object.values(m.events)) {
-      for (const key of [...Object.keys(spec.when ?? {}), ...Object.keys(spec.main_when ?? {}), ...Object.values(spec.tokens ?? {}), ...(spec.fill ?? []), spec.window, spec.tool, spec.ok, spec.ref, spec.effort]) {
+      for (const key of [...Object.keys(spec.when ?? {}), ...Object.keys(spec.main_when ?? {}), ...Object.values(spec.tokens ?? {}), ...(spec.fill ?? []), spec.window, spec.duration, spec.tool, spec.ok, spec.ref, spec.effort]) {
         if (key !== undefined) keys.add(key)
       }
     }
@@ -124,11 +124,8 @@ export class Ingest {
     if (prev === undefined || ts_ms > prev) this.lastEventMs.set(run_id, ts_ms)
   }
 
-  prune(now: number, cutoff: number, keep: Set<string>) {
-    const expired = new Set<string>()
-    for (const [run_id, run] of this.runs) {
-      if (keep.has(run_id) || !runExpired(run.started_ms, this.lastEventMs.get(run_id) ?? null, cutoff)) continue
-      expired.add(run_id)
+  prune(now: number, expired: Set<string>) {
+    for (const run_id of expired) {
       this.runs.delete(run_id)
       this.lastEventMs.delete(run_id)
       this.driverVersions.delete(run_id)
@@ -142,7 +139,6 @@ export class Ingest {
     for (const [session, list] of this.pending) {
       if (!list.some(entry => now - entry.at <= PENDING_TTL_MS)) this.pending.delete(session)
     }
-    return expired
   }
 
   liveRuns() {
@@ -200,14 +196,15 @@ export class Ingest {
     const session = str(rec.attrs[m.session])
     if (spec === undefined || session === null || !matches(rec.attrs, spec.when)) return out
     const sub = m.agent === undefined ? null : str(rec.attrs[m.agent])
-    // A session id outlives a launch. The launch's own run wins and the session's cached owner is the fallback.
+    // A session id can outlive a launch.
     const launch = str(rec.resource['fern.run'])
     const owner = this.sessions.get(session)
     const known = launch && launch !== owner?.run ? undefined : owner
     const run_id = known?.run ?? launch ?? session
-    const agent_id = sub ?? known?.agent ?? MAIN
+    const worker = str(rec.resource['fern.agent'])
+    const agent_id = sub ?? worker ?? known?.agent ?? MAIN
     if (agent_id === MAIN && spec.main_when !== undefined && !matches(rec.attrs, spec.main_when)) return out
-    if (known === undefined) this.sessions.set(session, { run: run_id, agent: MAIN })
+    if (!known || (worker && worker !== known.agent)) this.sessions.set(session, { run: run_id, agent: worker ?? MAIN })
     if (agent_id === MAIN) this.run(out, run_id, m.harness, recv)
     const model = str(rec.attrs[m.model])
     const effortKey = spec.effort ?? m.effort
@@ -224,12 +221,14 @@ export class Ingest {
       kind: spec.kind,
       ts_ms,
       recv_ms: recv,
-      dkey: hash([m.harness, session, name, stamp, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]),
+      dkey: hash([run_id, agent_id, m.harness, session, name, stamp, spec.ref === undefined ? null : (rec.attrs[spec.ref] ?? null), Object.entries(rec.attrs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]),
     })
     const tokens = spec.tokens ?? {}
     event.tok_in = num(rec.attrs[tokens.in ?? ''])
     event.tok_out = num(rec.attrs[tokens.out ?? ''])
     event.tool = str(rec.attrs[spec.tool ?? ''])
+    const duration = num(rec.attrs[spec.duration ?? ''])
+    if (duration !== null && duration >= 0 && Number.isFinite(duration)) event.duration_ms = duration
     event.ok = flag(rec.attrs[spec.ok ?? ''])
     const version = str(rec.resource['service.version'])
     event.harness_version = version && IDENT.test(version) ? version : null
@@ -266,7 +265,7 @@ export class Ingest {
     const sub = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
     const event = (kind: Kind, agent_id: string, ok: number | null = null) => {
       this.noteEvent(run_id, recv)
-      out.push({ event: { ...blank({ run_id, agent_id, session_id: session, harness: 'claude-code', kind, ts_ms: recv, recv_ms: recv, dkey: hash([session, name, agent_id, recv]) }), ok } })
+      out.push({ event: { ...blank({ run_id, agent_id, session_id: session, harness: 'claude-code', kind, ts_ms: recv, recv_ms: recv, dkey: hash([run_id, session, name, agent_id, recv]) }), ok } })
     }
     this.run(out, run_id, 'claude-code', recv)
     this.agent(out, { run_id, agent_id: MAIN, role: null, title: null, family: 'anthropic', model: null, effort: null, access: null, first_ms: recv })

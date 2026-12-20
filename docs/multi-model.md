@@ -1,88 +1,47 @@
-# Many models, one garden
+# Drivers and workers
 
-Claude Code, Codex and Antigravity can each drive Claude, GPT and Gemini workers. The driver is the big gardener. Each worker wears a badge that leads with its task title, followed by its exact model and effort in dim text.
+Your driver splits work into tasks and checks the results. Each worker sees its own brief. Include the workspace, constraints and checks it needs.
 
-To drive with Antigravity, run `fern pref`, select Antigravity and choose a model. Fern launches `agy` with `--dangerously-skip-permissions` and a temporary workspace directory containing the [garden MCP configuration](https://antigravity.google/docs/cli/mcp/) for this run. Fern removes the directory on exit and leaves your project and global settings alone. Continue reopens the latest conversation and Resume opens Agent View.
+## Garden tools
 
-## Drivers and workers
-
-- **The driver** is the session you talk to, started with `fern`. It plans, splits the work and reads what comes back.
-- **A worker** is a separate Codex, Claude Code or Antigravity run the driver starts through the garden's MCP tools. It does one task and reports back.
-- Keep the driver for judgment and the workers for well-scoped tasks. A worker sees only the prompt it was given, so give it everything it needs.
-
-## The tools
-
-The garden serves these over MCP (as `garden` in the harnesses Fern launches):
-
-| Tool | What it does |
+| MCP tool | Use |
 | --- | --- |
-| `roles_list` | Built-in worker roles and their purposes. |
-| `worker_start` | Takes `{task, title, prompt, size?, role?, model?, full_access?, cwd?}`. Returns `worker`, `status`, `harness`, `model`, `effort` and `reason`. |
-| `worker_status` | `title`, `working`, `idle`, `failed` or `stopped`, its last reply once idle, its error once failed. |
-| `worker_send` | A follow-up to an idle worker in the same session. |
-| `worker_stop` | Stops a working worker. |
-| `milestones` | `{agent?, done, total, label, title?}`: progress a track can show and an optional refined task title. |
-| `report_failure` | Main driver only. Takes `{worker, kind, explanation, blame}` to report a worker or orchestrator failure. |
+| `worker_start` | Supply `task`, `title` and `prompt`. Optionally set `size`, `role`, `model`, `cwd` or `full_access`. Fern returns a worker ID, harness, model, effort and reason. |
+| `worker_status` | Poll for the last reply or error. The driver receives no automatic notification. |
+| `worker_send` | Resume a worker's session with the same model and effort. |
+| `worker_stop` | Stop a running worker and its child processes. |
+| `roles_list` | See the [built-in roles](config.md). |
+| `milestones` | Start at zero with a total and first label. Update the count and next label at each step. An optional `title` renames the task. |
+| `commit` | A running worker can supply a message to stage all changes and commit with the configured Git identity. The tool returns the new commit ID. |
+| `report_failure` | The main driver supplies `worker`, `kind`, `explanation` and `blame`. |
 
-## Choosing a worker
+## How Fern chooses
 
-Give the driver a task. It can call `worker_start` directly.
+Fern estimates token cost at the highest effort the model supports up to the task's target. Medium is the default size.
 
-```json
-{ "task": "review", "title": "Review parser bounds", "size": "small", "prompt": "Review the parser change for off-by-one errors." }
-```
+| Task | Small | Medium | Large |
+| --- | --- | --- | --- |
+| `quick` | low | low | medium |
+| `explore` | low | medium | high |
+| `research`, `implement`, `review` | medium | high | xhigh |
+| `implement_hard`, `long_horizon` | high | xhigh | max |
 
-| Task | Default role | Effort for small / medium / large |
-| --- | --- | --- |
-| `explore` | explorer | low / medium / high |
-| `research` | researcher | medium / high / xhigh |
-| `implement` | implementer | medium / high / xhigh |
-| `implement_hard` | implementer-hard | high / xhigh / max |
-| `review` | reviewer | medium / high / xhigh |
-| `long_horizon` | long-horizon | high / xhigh / max |
-| `quick` | quick-lookup | low / low / medium |
+Small, medium and large tasks require 5%, 15% and 40% left in each reported quota window. Hard implementation and long tasks need twice as much. A small quick lookup can use the last 1%.
 
-Fern looks for quota left in every window of a signed-in pool. Small, medium and large tasks need at least 5%, 15% and 40% left, respectively. Hard implementation and long-horizon tasks need twice as much. A pool without reported limits counts as having enough quota. If none has enough, Fern picks from the pool with the most quota left in its tightest window and explains why. Exhausted pools are unavailable.
+A quota error blocks every model in that pool until reset. It does not count against the model afterward.
 
-Fern estimates token cost at the effort the task calls for, clamped to the highest effort the model accepts. Among the models that pass the quota check, the cheapest wins unless it had a worker failure on the same kind of task in the past 14 days. Failures blamed on the driver do not count. If every eligible model has a recent failure, Fern picks the one whose latest failure is oldest. The route reason gives the estimated cost, any models skipped for recent failures and the chosen pool's quota.
+The cheapest eligible model wins. Fern skips models that failed the same task type in the past 14 days. Set `FERN_FAILURE_WINDOW_DAYS` before starting the daemon to change this window. If nothing qualifies, the driver gets an error.
 
-Only pass `model` when the user names one. Use the exact id from the catalog in `cli/models.json`, such as `gpt-6.2-astra` or `agy:claude-opus-5-5` for a Claude model hosted by Antigravity. An override takes precedence over price, recent failures and minimum headroom. The model must still be enabled and eligible for the task, with a signed-in pool that has quota left. Light-only models are eligible for small and medium `quick` tasks.
+To request a model, use its exact [catalog ID](../cli/models.json), such as `gpt-6.2-sol` or `agy:claude-opus-5-5`. This overrides price, past failures and minimum headroom. The model must be enabled and its pool signed in with quota remaining.
 
-A follow-up resumes the original session with its model and effort. For [Antigravity headless runs](https://antigravity.google/docs/cli/headless/), Fern passes the conversation id back with `--conversation`.
+## What counts as a failure
 
-The driver checks on a worker with `worker_status`. Nothing wakes the driver when a worker finishes.
+Fern records a failure when a worker fails or stops, gets a follow-up while idle, or is retried with the same title and task type in one run. A rewritten brief sent to the same model counts against the driver. Driver mistakes never disqualify worker models.
 
-## Failure capture
-
-Fern tracks failures locally in daemon memory so the router steps up immediately on retries, and uploads them only when `share_failures` is enabled. A failure is captured in four ways:
-
-- `follow_up`: sending a follow-up with `worker_send` to an idle worker. The follow-up message is recorded as the explanation.
-- `retry`: starting a new worker with the same task type and title in the same run after an earlier worker finished.
-- `worker_failed`: a worker ending failed or stopped with `worker_stop`. Its error is the explanation.
-- `user`: the main driver calling `report_failure(worker, kind, explanation, blame)` with a kind from `wrong_result`, `incomplete`, `broke_something`, `too_slow` or `too_costly`.
-
-When the brief itself was under-specified or misleading, the failure has `blame: "orchestrator"` and records the driver's harness, model and effort from main-thread telemetry along with the brief it wrote. Orchestrator failures are reported through `report_failure` and are also detected automatically when a retry goes to the same model with a rewritten brief. They never count against a worker model.
-
-For git workspaces with an `origin` remote and a `HEAD` commit, capture records the normalized remote URL, `base_sha` from `worker_start` and `head_sha` from the latest commit or a `git stash create` snapshot pinned at `refs/fern/<id>`. Outside git, capture records a gzipped copy of the reply and changed files, capped at 64 KB. See [Your Fern account](account.md) for consent and cloud sync.
+Use `report_failure` for a wrong result, incomplete work, breakage, delay or excessive cost. Set `blame` to `orchestrator` if the brief was unclear or misleading, otherwise use `worker`. See [what gets shared](account.md).
 
 ## Access
 
-- Codex runs with `-s workspace-write`, Claude with `--permission-mode acceptEdits` and no prompts answered, and Antigravity with `--dangerously-skip-permissions`.
-- When a Codex worker starts in a git worktree, Fern adds `git rev-parse --git-common-dir` to `sandbox_workspace_write.writable_roots` so the worker can commit inside the sandbox.
-- `full_access: true` lifts sandboxing for one task. Only set it when you asked for it. The garden marks those workers with `! full` in red so nobody misses it.
-- The driver runs on your own harness login, with whatever flags you passed after `--` to `fern`.
+Give each worker a separate, clean Git worktree. Check the diff before requesting a commit.
 
-## Milestones
-
-- Claude Code, Codex and Antigravity workers all receive the garden MCP tools and can leave out `agent`. Antigravity workers mount them through a temporary `--add-dir` workspace that Fern removes when the turn ends.
-- Report the plan first (`done: 0`, `total`, the first milestone as `label`), then again each time one is reached. Never save them for the end.
-- In a Claude Code driver, subagents call the same `milestones` tool and leave out `agent`: a hook Fern passes at launch fills in the subagent's own id.
-
-## Privacy
-
-- The garden listens on `127.0.0.1` only and keeps metadata locally: ids, model names, token counts and outcomes.
-- Fern disables content logging for all three drivers and keeps worker replies out of the local event log.
-- Failure reports upload task content only when `share_failures` is turned on.
-- Accounts are read only through each CLI's own status command. Fern never opens a credential file.
-
-More runtime details live in [garden.md](garden.md).
+Codex workers can write in the workspace. Claude Code accepts edits without interactive prompts. Antigravity skips permission prompts. Use `full_access` only when you authorize it for that task. The garden marks those workers with `! full`.

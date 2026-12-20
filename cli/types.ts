@@ -27,6 +27,7 @@ export type Event = {
   dkey: string
   harness_version?: string | null
   error_code?: string | null
+  duration_ms?: number
   tool: string | null
   ok: number | null
   tok_in: number | null

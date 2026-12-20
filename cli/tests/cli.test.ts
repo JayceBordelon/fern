@@ -6,7 +6,7 @@ import { NOTICE_VERSION, saveSession } from '../account'
 import { PREF_VERSION, savePref } from '../config'
 import pkg from '../../package.json'
 import { help, parse } from '../fern'
-import { formatPref, formatStatus } from '../status'
+import { formatFailures, formatPref, formatStatus } from '../status'
 
 const CLI = join(import.meta.dir, '..', 'fern.ts')
 let home: string
@@ -38,12 +38,13 @@ function run(args: string[]) {
 
 test('help shows only the public commands and launch flags, aligned', () => {
   const out = help()
-  expect(out).toContain('  fern          start your default, or pick a harness and model')
-  expect(out).toContain('  fern pref     see and change your default')
-  expect(out).toContain('  fern status   what is running and who you are signed in as')
-  expect(out).toContain('  fern stop     bring everything down')
-  expect(out).toContain('  fern login    sign in')
-  expect(out).toContain('  fern logout   sign out')
+  expect(out).toContain('  fern            start your default, or pick a harness and model')
+  expect(out).toContain('  fern pref       see and change your default')
+  expect(out).toContain('  fern status     what is running and who you are signed in as')
+  expect(out).toContain('  fern stop       bring everything down')
+  expect(out).toContain('  fern login      sign in')
+  expect(out).toContain('  fern logout     sign out')
+  expect(out).toContain('  fern failures   recent failures by worker and driver model')
   expect(out).toContain('flags: --new, --continue, --resume, --no-garden, --version, -- <harness args>')
   for (const hidden of ['fern garden', 'fern daemon', 'fern hook', 'fern mcp', 'fern start', 'fern roles', 'fern log ']) {
     expect(out).not.toContain(hidden)
@@ -176,4 +177,11 @@ test('formatPref and formatStatus render aligned views including version mismatc
   expect(stoppedText).toContain('○ Not signed in')
   expect(stoppedText).toContain('○ Not set')
   expect(stoppedText).toContain('○ stopped')
+})
+
+test('fern failures separates worker failures from bad briefs', () => {
+  const out = formatFailures({ days: 7, workers: { 'gpt-6-luna': 1 }, drivers: { 'gpt-6-luna': 2 } })
+  expect(out).toContain('past 7 days')
+  expect(out).toContain('Worker models\n  1  gpt-6-luna')
+  expect(out).toContain('Driver models with bad briefs\n  2  gpt-6-luna')
 })

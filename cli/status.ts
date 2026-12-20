@@ -5,8 +5,9 @@ import { CHOICES, INSTALL, accountOf, harnessRow, loadSession, syncPref } from '
 import type { Account, AuthSession } from './account'
 import { PREF_VERSION, loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
-import type { DaemonStatus, SyncStatus } from './daemon'
+import { ensureDaemon, type DaemonStatus, type SyncStatus } from './daemon'
 import { driverName, modelName, pickDefault } from './launch'
+import type { Syncer } from './sync'
 import { GARDEN_URL } from './paths'
 import { accent, alert, bold, dim, off, ok, select, tinted, warn } from './style'
 
@@ -154,4 +155,22 @@ export async function status({ url = GARDEN_URL } = {}) {
   ])
   const health = typeof rawHealth?.fern === 'string' ? (rawHealth as Health) : null
   console.log(formatStatus({ version: pkg.version, session: safeSession(), pref: prefValue, health, daemon, usage, sync, harnesses }, Date.now(), process.stdout.columns || 80))
+}
+
+type Counts = Awaited<ReturnType<Syncer['counts']>>
+
+export function formatFailures({ days, workers, drivers }: Counts) {
+  const group = (label: string, counts: Record<string, number>) => {
+    const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([model, n]) => `  ${n}  ${model}`)
+    return [`\n  ${bold(label)}`, ...rows.length ? rows : [`  ${dim('none')}`]]
+  }
+  return [`\n  ${bold(accent('fern'))} failures  ${dim(`past ${days} days`)}`,
+    ...group('Worker models', workers), ...group('Driver models with bad briefs', drivers), ''].join('\n')
+}
+
+export async function failures() {
+  await ensureDaemon()
+  const res = await fetch(`${GARDEN_URL}/failures`, { redirect: 'error' })
+  if (!res.ok) throw new Error(`fern: could not read failures (${res.status}).`)
+  console.log(formatFailures(await res.json() as Counts))
 }

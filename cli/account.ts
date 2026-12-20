@@ -166,8 +166,14 @@ export async function getRemotePref(session: AuthSession, sb = SUPABASE): Promis
   })
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`fern: could not read your preferences (${res.status}): ${await res.text()}`)
-  const body = await res.json() as { document?: unknown; updated_at?: unknown }
-  if (typeof body.updated_at !== 'string') throw new Error('fern: server returned malformed preferences.')
+  return parseRemotePref(await res.json())
+}
+
+export function parseRemotePref(value: unknown): RemotePref {
+  const body = value as Partial<RemotePref> | null
+  if (!body || typeof body.updated_at !== 'string' || !Number.isFinite(Date.parse(body.updated_at))) {
+    throw new Error('fern: server returned malformed preferences.')
+  }
   return { document: parsePref(body.document, 'remote preferences'), updated_at: body.updated_at }
 }
 
@@ -181,17 +187,13 @@ export async function putRemotePref(session: AuthSession, pref: Pref, sb = SUPAB
     signal: AbortSignal.timeout(10_000),
   })
   if (!res.ok) throw new Error(`fern: could not save your preferences (${res.status}): ${await res.text()}`)
-  const body = await res.json().catch(() => null) as { document?: unknown; updated_at?: unknown } | null
-  if (body && typeof body.updated_at === 'string') {
-    return { document: parsePref(body.document ?? clean, 'remote preferences'), updated_at: body.updated_at }
-  }
-  return { document: clean, updated_at: new Date().toISOString() }
+  return parseRemotePref(await res.json())
 }
 
 // Best-effort async push of local preference edits when signed in. Offline edits stay local.
 export async function syncPref(pref: Pref, sb = SUPABASE): Promise<void> {
   const session = await renewSession(EARLY_S, Date.now, sb).catch(() => null)
-  if (session === null) return
+  if (session?.notice_version !== NOTICE_VERSION) return
   await putRemotePref(session, pref, sb).catch(() => undefined)
 }
 
@@ -251,7 +253,7 @@ async function signIn({ sb = SUPABASE, garden = GARDEN_URL, open = openBrowser }
       const exchanged = await exchange(arrival.code, verifier, sb)
       const [local, remote] = await Promise.all([
         loadPref().catch(() => null),
-        getRemotePref(exchanged, sb).catch(() => null),
+        getRemotePref(exchanged, sb),
       ])
       const harness = local?.harness ?? remote?.document.harness ?? null
       const model = harness === null ? null : (local?.model ?? remote?.document.model ?? null)

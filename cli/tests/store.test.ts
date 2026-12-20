@@ -116,7 +116,7 @@ test('events and finished runs past twenty-four hours are pruned while current-d
       { agent: agent({ run_id: 'r-stale', agent_id: 'main', first_ms: old }) },
       event('old-stale', old, 'r-stale'),
     ])
-    await store.prune(now, ['r-kept'])
+    expect(await store.prune(now, ['r-kept'])).toEqual(['r-stale'])
     expect((await store.eventsAfter(0)).map(e => e.dkey)).toEqual(['new-live'])
     expect((await store.runs()).map(r => r.run_id)).toEqual(['r-live', 'r-kept'])
     expect((await store.agents()).map(a => a.run_id)).toEqual(['r-live', 'r-kept'])
@@ -127,11 +127,11 @@ test('events and finished runs past twenty-four hours are pruned while current-d
 
 test('the outbox deduplicates per account and failure id and expires old rows', async () => {
   const store = new Store(':memory:')
-  const id = failureUuid('r', 'w1', 1, 'follow_up')
+  const id = failureUuid('r', 'w1')
   try {
     expect(id).toMatch(/^[a-f0-9-]{14}5[a-f0-9-]{21}$/)
-    expect(id).not.toBe(failureUuid('r', 'w1', 2, 'follow_up'))
-    expect(id).not.toBe(failureUuid('another', 'w1', 1, 'follow_up'))
+    expect(id).not.toBe(failureUuid('r', 'w2'))
+    expect(id).not.toBe(failureUuid('another', 'w1'))
     await store.enqueueOutbox('u1', id, JSON.stringify({ id, v: 1 }))
     await store.enqueueOutbox('u2', id, JSON.stringify({ id, v: 1 }))
     const first = await store.outboxBatch('u1', 100)
@@ -145,25 +145,6 @@ test('the outbox deduplicates per account and failure id and expires old rows', 
     expect(await store.outboxCount('u2')).toBe(1)
     await store.prune(Date.now() + 31 * 86_400_000)
     expect(await store.outboxCount('u2')).toBe(0)
-  } finally {
-    await store.close()
-  }
-})
-
-test('agentTrace builds recent doing steps and harness_version for an agent', async () => {
-  const store = new Store(':memory:')
-  try {
-    await store.write([
-      run('r', 1000),
-      event('e1', 1100, 'r', { agent_id: 'w1', kind: 'tool', tool: 'Read', ok: 1, harness_version: '0.178.0' }),
-      event('e2', 1250, 'r', { agent_id: 'w1', kind: 'tool', tool: 'Bash', ok: 0, error_code: 'timeout', harness_version: '0.178.0' }),
-    ])
-    const trace = await store.agentTrace('r', 'w1', 1000)
-    expect(trace.harness_version).toBe('0.178.0')
-    expect(trace.doing).toEqual([
-      { kind: 'tool', ms: 100, tool: 'Read', outcome: 'ok' },
-      { kind: 'tool', ms: 250, tool: 'Bash', outcome: 'failed', error_code: 'timeout' },
-    ])
   } finally {
     await store.close()
   }

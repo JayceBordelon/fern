@@ -9,8 +9,8 @@ insert into auth.users (id, email) values
 select tables_are('fern', array['preferences', 'failures'], 'only preferences and failures exist in fern');
 select columns_are('fern', 'preferences', array['user_id', 'document', 'updated_at']);
 select columns_are('fern', 'failures', array[
-  'id', 'user_id', 'occurred_at', 'harness', 'harness_version', 'model', 'effort', 'role', 'size', 'task',
-  'prompt', 'doing', 'blame', 'detected_by', 'kind', 'explanation', 'repo', 'base_sha', 'head_sha', 'output'
+  'id', 'user_id', 'occurred_at', 'harness', 'harness_version', 'model', 'effort', 'role', 'size', 'task', 'task_type',
+  'prompt', 'doing', 'blame', 'detected_by', 'kind', 'explanation', 'quota_reset_at', 'repo', 'base_sha', 'head_sha', 'output'
 ]);
 select ok(
   not exists (select 1 from pg_namespace where nspname = 'fern_analytics')

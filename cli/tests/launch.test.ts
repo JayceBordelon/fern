@@ -196,10 +196,13 @@ test('each Antigravity driver has a private garden and removes only its own conf
   }
 })
 
-test('Antigravity exports driver usage to the local garden without enabling worker logs', () => {
+test('Antigravity sends local metadata with separate driver and worker identities', () => {
   expect(harnessEnv('agy', 'r3')).toMatchObject({
     ANTIGRAVITY_OTEL_ENABLED: 'true', ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
     OTEL_RESOURCE_ATTRIBUTES: 'fern.run=r3', OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_TOOL_CONTENT: '0',
   })
-  expect([harnessEnv('agy', 'r3', 'w1').ANTIGRAVITY_OTEL_ENABLED]).toEqual([process.env.ANTIGRAVITY_OTEL_ENABLED])
+  expect(harnessEnv('agy', 'r3', 'w1')).toMatchObject({
+    ANTIGRAVITY_OTEL_ENABLED: 'true', ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+    OTEL_RESOURCE_ATTRIBUTES: 'fern.run=r3,fern.agent=w1', OTEL_LOG_USER_PROMPTS: '0', OTEL_LOG_TOOL_CONTENT: '0',
+  })
 })

@@ -105,6 +105,9 @@ Deno.test('preferences round-trip per user and map check violations to 400', asy
     { version: 2 },
     { version: 2, share_failures: 'true' },
     { version: 2, share_failures: true, extra: 1 },
+    { version: 2, harness: 'codex', share_failures: false },
+    { version: 2, model: 'gpt-6-luna', share_failures: false },
+    { version: 2, harness: 'unknown', model: 'gpt-6-luna', share_failures: false },
     { version: 2, harness: '', model: 'claude-opus-5-5', share_failures: false },
     { version: 2, harness: 'claude', model: '  ', share_failures: false },
   ]) {
@@ -151,7 +154,9 @@ Deno.test('failures require share_failures, support single and batch writes, fil
     effort: 'high',
     role: 'implementer',
     size: 'medium',
-    task: 'implement',
+    task: 'Implement the parser',
+    task_type: 'implement',
+    quota_reset_at: tMid,
     prompt: promptB64,
     doing: ['read files', 'edit migration'],
     blame: 'worker',
@@ -245,6 +250,9 @@ Deno.test('failures require share_failures, support single and batch writes, fil
   assertEquals(exportedOutput.prompt, null)
 
   const exportedRepo = exp.body.failures[2]
+  assertEquals(exportedRepo.task, repoFailure.task)
+  assertEquals(exportedRepo.task_type, repoFailure.task_type)
+  assertEquals(Date.parse(exportedRepo.quota_reset_at), Date.parse(tMid))
   assertEquals(exportedRepo.prompt, promptB64)
   assertEquals(await gunzip(exportedRepo.prompt), 'Implement the parser for preferences and failures.')
   assertEquals(exportedRepo.output, null)
@@ -277,6 +285,7 @@ Deno.test('failures map Postgres constraint violations and size limits to 400', 
     { occurred_at: now, doing: { step: 1 }, output: okOutput },
     { occurred_at: now, blame: 'user', output: okOutput },
     { occurred_at: now, detected_by: 'other', output: okOutput },
+    { occurred_at: now, task_type: 'other', output: okOutput },
     { occurred_at: now, kind: 'other', output: okOutput },
     { occurred_at: now, id: 'not-a-uuid', output: okOutput },
     { occurred_at: now, user_id: crypto.randomUUID(), output: okOutput },

@@ -13,16 +13,18 @@ The `fern` schema stays outside the Data API. Every query runs as the signed-in 
 | Table | Columns |
 | --- | --- |
 | `fern.preferences` | `user_id`, `document`, `updated_at` |
-| `fern.failures` | `id`, `user_id`, `occurred_at`, `harness`, `harness_version`, `model`, `effort`, `role`, `size`, `task`, `prompt`, `doing`, `blame`, `detected_by`, `kind`, `explanation`, `repo`, `base_sha`, `head_sha`, `output` |
+| `fern.failures` | `id`, `user_id`, `occurred_at`, `harness`, `harness_version`, `model`, `effort`, `role`, `size`, `task`, `task_type`, `prompt`, `doing`, `blame`, `detected_by`, `kind`, `explanation`, `quota_reset_at`, `repo`, `base_sha`, `head_sha`, `output` |
 
-`fern.preferences` holds one row per user. `document` is the user's `preferences.json`: `{version: 2, harness, model, share_failures}`. A check constraint enforces version `2`, a boolean `share_failures`, optional non-empty `harness` and `model` strings (or `null`), and no unknown keys. Updating a row refreshes `updated_at`.
+`fern.preferences` holds one row per user. `document` is the user's `preferences.json`: `{version: 2, harness, model, share_failures}`. A check constraint enforces version `2`, a boolean `share_failures`, a supported harness and non-empty model together or neither, and no unknown keys. Updating a row refreshes `updated_at`.
 
 `fern.failures` holds failure reports indexed by `(user_id, occurred_at desc)` with no derived columns.
 
+- `task` holds the worker title. `task_type` drives routing independently of the chosen role.
 - `prompt` stores the gzipped brief as `bytea`.
 - `doing` is a JSON array of recent steps.
 - `blame` is `worker` or `orchestrator`.
 - `detected_by` is `follow_up`, `retry`, `worker_failed` or `user`.
+- `quota_reset_at` records the reported reset for a harness quota error.
 - `kind` is `wrong_result`, `incomplete`, `broke_something`, `too_slow` or `too_costly`.
 - Every row carries either `repo` work or `output` bytes, never both and never neither. Repo work requires a non-empty `repo` plus `base_sha` and `head_sha` as 40 lowercase hex characters. Non-repo work requires `output` as gzipped bytes of at most 65,536 bytes and leaves `base_sha` and `head_sha` null.
 
@@ -56,6 +58,7 @@ cd server
 export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=local
 export SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=local
 bunx supabase start
+bunx supabase db reset
 bunx supabase test db
 bunx supabase functions serve
 ```

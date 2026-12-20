@@ -6,7 +6,9 @@ Every release of Fern, newest first. The format follows Keep a Changelog, and ve
 
 ### Added
 
-- Cheapest-first worker routing that skips models with a recent worker failure on the same task type within 14 days, enforces per-size quota headroom (doubled for hard implementation and long-horizon work), and falls back to the pool with the most quota left when none meets headroom.
+- Cheapest-first worker routing that skips models with a recent worker failure on the same task type within 14 days, enforces per-size quota headroom (doubled for hard implementation and long-horizon work), and leaves the final 1% available for small quick lookups.
+- Workers can commit through the garden MCP tool `commit(message)` without expanding Codex sandbox permissions.
+- `fern failures` separates worker failures from bad briefs by driver model. Set `FERN_FAILURE_WINDOW_DAYS` to change the routing window.
 - Failure capture across follow-up messages to idle workers, retries, failed or stopped workers, and the new `report_failure` MCP tool, including automatic orchestrator-blame detection when a retry goes to the same model with a rewritten brief.
 - Repo failure snapshots storing the normalized origin remote, base commit and either the last commit or a `git stash create` commit pinned at `refs/fern/<id>`, plus gzipped output and file diffs capped at 64 KB for non-git work.
 - Synced v2 `preferences.json` (`version`, `harness`, `model`, `share_failures`) backed by two hosted Postgres tables (`preferences` and `failures`) under notice version 4.
@@ -20,9 +22,9 @@ Every release of Fern, newest first. The format follows Keep a Changelog, and ve
 
 ### Fixed
 
-- Antigravity workers now mount the garden MCP server through a temporary `--add-dir` workspace so they can report milestones.
-- Codex workers started inside a git worktree add the repo's common `.git` directory as a writable sandbox root so they can commit.
-- Explicit model overrides ignore fit floors and quota headroom, and Antigravity routes clamp to the efforts the CLI accepts (`low`, `medium`, `high`).
+- Antigravity workers load their own garden tools on start and resume. Early tool events stay with their worker.
+- Explicit model overrides ignore fit floors and quota headroom, and Claude models hosted by Antigravity use only supported efforts (`low`, `medium`, `high`).
+- A quota error blocks the affected pool until reset.
 - The AGY plan row shows one pool's own windows and resets, explicit launch run ids win over cached sessions, Claude side requests no longer overwrite driver model or fill, mid-replay milestones arrive once in order, direct subagent titles consume stale pending entries, and terminal cell width is measured consistently.
 
 ### Removed

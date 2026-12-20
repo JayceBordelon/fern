@@ -17,6 +17,6 @@
       "fill": ["input_token_count"],
       "effort": "model_reasoning_effort"
     },
-    "codex.tool_result": { "kind": "tool", "tool": "tool_name", "ok": "success", "ref": "call_id" }
+    "codex.tool_result": { "kind": "tool", "duration": "duration_ms", "tool": "tool_name", "ok": "success", "ref": "call_id" }
   }
 }

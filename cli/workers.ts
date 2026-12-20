@@ -4,14 +4,15 @@ import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { loadRoles } from './config'
-import { buildFailure, catalogModelId, inspectGit, snapshotFiles } from './failures'
-import type { Blame, DetectedBy, DoingStep, DriverInfo, FailureKind, FailureRecord, FileSnap } from './failures'
+import { buildDoing, buildFailure, catalogModelId, failureUuid, snapshotFiles } from './failures'
+import type { Blame, DetectedBy, DriverInfo, FailureKind, FailureRecord, FileSnap } from './failures'
+import { commit, inspectGit } from './git'
 import { agyWorkspace, claudeMcp, codexConfig, harnessEnv, need } from './harness'
 import { cleanTitle } from './ingest'
 import { Lines } from './lines'
-import { route } from './router'
-import type { Failure as RouterFailure, Route, Size, Task } from './router'
-import type { Agent, Family } from './types'
+import { quotaReset, route } from './router'
+import type { Availability, Failure as RouterFailure, Route, Size, Task } from './router'
+import type { Agent, Event, Family } from './types'
 import type { Usage } from './usage'
 
 export type WorkerStatus = 'working' | 'idle' | 'failed' | 'stopped'
@@ -47,15 +48,20 @@ type Worker = {
   size: Size
   role: string
   title: string
+  startTitle: string
+  sharingUser: string | null
   prompt: string
   route: Route
+  available: Availability
   full: boolean
   cwd: string
   repo: string | null
   baseSha: string | null
-  gitCommonDir: string | null
+  headSha: string | null
+  committing: boolean
   beforeFiles: FileSnap | null
   startedMs: number
+  events: Event[]
   turn: number
   capturedTurn: number
   retried: boolean
@@ -74,16 +80,18 @@ export type Sink = {
   started(agent: Agent, harness: string): void | Promise<void>
   session(run: string, agent: string, native: string): void
   ended(run: string, owner: string | null, harness: string, result: Finish): void
-  failures?(): readonly RouterFailure[]
-  trace?(run: string, agent: string, startMs: number): Promise<{ harness_version: string | null; doing: DoingStep[] }>
-  driver?(run: string): Promise<DriverInfo | null>
-  noteFailure?(failure: RouterFailure): void
-  failed?(record: FailureRecord): boolean | void | Promise<boolean | void>
+  failures?(): readonly RouterFailure[] | Promise<readonly RouterFailure[]>
+  sharingUser(): string | null
+  driver?(run: string): DriverInfo | null
+  noteFailure?(failure: RouterFailure, id: string): void
+  failed?(record: FailureRecord, user: string): boolean | void | Promise<boolean | void>
 }
 
-const MILESTONE_NOTE = (id: string) =>
+const WORKER_NOTE = (id: string) =>
   [
     '',
+    '',
+    'When asked to commit, use the garden MCP tool "commit" with a message. It stages all changes in this working tree. Check the diff first.',
     '',
     'Progress milestones (required):',
     `1. Before starting work, plan 3 to 7 short milestones covering this task and call the garden MCP tool "milestones" with agent "${id}", done 0, total set to your milestone count, and label set to the first milestone.`,
@@ -98,6 +106,20 @@ const ROLE: Record<Task, string> = {
 
 function source(harness: Route['harness']) {
   return harness === 'claude' ? 'claude-code' : harness
+}
+
+const QUOTA = /\b(?:quota (?:has been |is )?(?:reached|exceeded|exhausted|depleted)|(?:usage|rate) limit (?:reached|exceeded)|hit your usage limit|out of quota|quota_exceeded|insufficient_quota)\b/i
+
+function errorText(error: string | { message?: string } | undefined) {
+  return typeof error === 'string' ? error : error?.message
+}
+
+function captureFailed() {
+  console.error('fern: could not save a worker failure for sharing')
+}
+
+function workerFailure(w: Worker, at: number): RouterFailure {
+  return { model: catalogModelId(w.route.harness, w.route.model)!, task: w.task, at, blame: 'worker' }
 }
 
 export class Workers {
@@ -116,65 +138,66 @@ export class Workers {
 
     const size: Size = args.size ?? 'medium'
     const available = await this.usage.available()
-    const currentFailures = this.sink.failures?.() ?? []
+    const currentFailures = await this.sink.failures?.() ?? []
     const prev = this.retryCandidate(run, args.task, title)
     const rewritten = prev !== undefined && args.prompt.trim() !== prev.prompt.trim()
 
-    let choice: Route
-    let retryBlame: Blame | null = null
-    if (prev !== undefined && !rewritten) {
-      const shouldRecord = prev.capturedTurn !== prev.turn
-      const prospective: RouterFailure[] = shouldRecord
-        ? [...currentFailures, { model: catalogModelId(prev.route.harness, prev.route.model) ?? prev.route.model, task: prev.task, at: Date.now(), blame: 'worker' }]
-        : [...currentFailures]
-      choice = route(args.task, size, available, prospective, args.model)
-      if (shouldRecord) retryBlame = 'worker'
-    } else {
-      choice = route(args.task, size, available, currentFailures, args.model)
-      if (prev !== undefined) {
-        const sameModel = choice.harness === prev.route.harness && choice.model === prev.route.model
-        if (sameModel) retryBlame = 'orchestrator'
-        else if (prev.capturedTurn !== prev.turn) retryBlame = 'worker'
-      }
-    }
-
-    if (prev !== undefined) {
-      prev.retried = true
-      if (retryBlame !== null) {
-        prev.capturedTurn = prev.turn
-        await this.recordFailure(prev, {
-          detected_by: 'retry',
-          blame: retryBlame,
-          kind: retryBlame === 'orchestrator' ? 'incomplete' : 'wrong_result',
-          explanation: retryBlame === 'orchestrator' ? 'retried with rewritten brief' : 'retried task',
-        })
-      }
+    const retry = prev && prev.capturedTurn !== prev.turn
+    const failures = retry && !rewritten ? [...currentFailures, workerFailure(prev, Date.now())] : currentFailures
+    const choice = route(args.task, size, available, failures, args.model)
+    if (prev) prev.retried = true
+    if (retry) {
+      const badBrief = rewritten && choice.harness === prev.route.harness && choice.model === prev.route.model
+      await this.recordFailure(prev, {
+        detected_by: 'retry',
+        blame: badBrief ? 'orchestrator' : 'worker',
+        kind: badBrief ? 'incomplete' : 'wrong_result',
+        explanation: badBrief ? 'retried with rewritten brief' : 'retried task',
+      }).catch(captureFailed)
     }
 
     const cwd = args.cwd ?? process.cwd()
     const git = await inspectGit(cwd)
-    const beforeFiles = git.repo !== null && git.base_sha !== null ? null : await snapshotFiles(cwd)
+    const sharingUser = this.sink.sharingUser()
+    const beforeFiles = sharingUser && git.base_sha === null ? await snapshotFiles(cwd) : null
     const id = `w${this.next++}`
     const worker: Worker = {
-      id, run, owner, task: args.task, size, role: role?.name ?? args.task, title, prompt: args.prompt, route: choice,
-      full: args.full_access === true, cwd,
-      repo: git.repo, baseSha: git.base_sha, gitCommonDir: git.common_dir, beforeFiles,
-      startedMs: Date.now(), turn: 0, capturedTurn: 0, retried: false,
+      id, run, owner, task: args.task, size, role: role?.name ?? args.task, title, prompt: args.prompt, route: choice, available,
+      full: args.full_access === true, cwd, startTitle: title, sharingUser,
+      repo: git.repo, baseSha: git.base_sha, headSha: null, committing: false, beforeFiles,
+      startedMs: Date.now(), events: [], turn: 0, capturedTurn: 0, retried: false,
       native: null, status: 'working', reply: null, error: null, proc: null, pid: null, cleanDir: null,
     }
     const prompt = role ? `${role.preamble}\n\n${args.prompt}` : args.prompt
-    await this.spawn(worker, prompt + MILESTONE_NOTE(id))
     this.all.set(id, worker)
+    try {
+      await this.spawn(worker, prompt + WORKER_NOTE(id))
+    } catch (error) {
+      this.all.delete(id)
+      throw error
+    }
     return { worker: id, status: 'working', ...choice }
+  }
+
+  async commit(run: string, id: string, message: string) {
+    const worker = this.get(run, id)
+    if (worker.status !== 'working' || !worker.proc) throw new Error('Only a running worker can commit.')
+    if (worker.committing) throw new Error('A commit is already in progress.')
+    worker.committing = true
+    try {
+      worker.headSha = await commit(worker.cwd, message)
+      return { sha: worker.headSha }
+    } finally {
+      worker.committing = false
+    }
   }
 
   async send(run: string, id: string, message: string) {
     const worker = this.get(run, id)
     if (worker.status === 'working') throw new Error(`${id} is still working. Wait for it to finish.`)
     if (worker.native === null) throw new Error(`${id} never started a session, so there is nothing to resume.`)
-    if (worker.status === 'idle') {
-      worker.capturedTurn = worker.turn
-      await this.recordFailure(worker, { detected_by: 'follow_up', blame: 'worker', kind: 'incomplete', explanation: message })
+    if (worker.status === 'idle' && worker.capturedTurn !== worker.turn) {
+      await this.recordFailure(worker, { detected_by: 'follow_up', blame: 'worker', kind: 'incomplete', explanation: message }).catch(captureFailed)
     }
     await this.spawn(worker, message)
   }
@@ -183,13 +206,20 @@ export class Workers {
     const worker = this.get(run, id)
     if (worker.owner !== null) throw new Error('Only the main driver can report a worker failure.')
     if (worker.status === 'working') throw new Error('Wait for the worker to finish before reporting a failure.')
-    worker.capturedTurn = worker.turn
     return this.recordFailure(worker, { detected_by: 'user', blame, kind, explanation })
   }
 
   status(run: string, id: string) {
     const w = this.get(run, id)
     return { worker: id, title: w.title, status: w.status, role: w.role, ...w.route, access: w.full ? 'full' : 'workspace', session: w.native, reply: w.reply, error: w.error }
+  }
+
+  // Keep only recent, deduplicated events. Tool durations never need a SQLite column.
+  observe(event: Event) {
+    const worker = this.all.get(event.agent_id)
+    if (worker?.run !== event.run_id || !worker.sharingUser) return
+    worker.events.unshift(event)
+    if (worker.events.length > 128) worker.events.pop()
   }
 
   retitle(run: string, id: string, title: string) {
@@ -231,7 +261,7 @@ export class Workers {
     const pids: number[] = []
     for (const w of this.all.values()) {
       if (w.pid !== null && (w.status === 'working' || groupAlive(w.pid))) pids.push(w.pid)
-      if (w.status === 'working') this.finish(w, 'stopped', false)
+      if (w.status === 'working') this.finish(w, 'stopped')
     }
     await Promise.all(pids.map(pid => killTree(pid)))
     for (const w of this.all.values()) {
@@ -248,7 +278,7 @@ export class Workers {
   private retryCandidate(run: string, task: Task, title: string): Worker | undefined {
     let match: Worker | undefined
     for (const w of this.all.values()) {
-      if (w.run === run && w.task === task && w.title === title && w.status !== 'working' && !w.retried) match = w
+      if (w.run === run && w.task === task && (w.startTitle === title || w.title === title) && w.status !== 'working' && !w.retried) match = w
     }
     return match
   }
@@ -256,49 +286,46 @@ export class Workers {
   private async recordFailure(
     w: Worker,
     opts: { detected_by: DetectedBy; blame: Blame; kind: FailureKind; explanation: string | null },
-  ): Promise<{ record: FailureRecord; shared: boolean }> {
+  ) {
+    w.capturedTurn = w.turn
     const at = Date.now()
-    const snap = { turn: w.turn, prompt: w.prompt, reply: w.reply, error: w.error }
-    if (opts.blame === 'worker') {
-      this.sink.noteFailure?.({
-        model: catalogModelId(w.route.harness, w.route.model) ?? w.route.model,
-        task: w.task,
-        at,
-        blame: 'worker',
-      })
+    const id = failureUuid(w.run, w.id)
+    const driver = opts.blame === 'orchestrator' ? this.sink.driver?.(w.run) : null
+    const model = catalogModelId(driver?.harness, driver?.model)
+    const failure: RouterFailure = opts.blame === 'worker' ? workerFailure(w, at) : {
+      model: model ?? 'model not reported', task: w.task, at, blame: opts.blame,
     }
-    const [trace, driver] = await Promise.all([
-      this.sink.trace?.(w.run, w.id, w.startedMs) ?? Promise.resolve({ harness_version: null, doing: [] }),
-      opts.blame === 'orchestrator' ? (this.sink.driver?.(w.run) ?? Promise.resolve(null)) : Promise.resolve(null),
-    ])
+    if (opts.detected_by === 'worker_failed' && opts.kind === 'too_costly') {
+      failure.quotaUntil = quotaReset(failure.model, w.available, opts.explanation!, at)
+    }
+    this.sink.noteFailure?.(failure, id)
+    const user = w.sharingUser
+    if (!user || this.sink.sharingUser() !== user) return { id, shared: false }
+
+    const { reply, error, title } = w
+    const trace = buildDoing(w.startedMs, w.events)
     const record = await buildFailure({
-      run: w.run,
-      worker: w.id,
-      turn: snap.turn,
-      at,
+      id, at, title, reply, error, ...opts,
       cwd: w.cwd,
       task: w.task,
       size: w.size,
       role: w.role,
-      prompt: snap.prompt,
-      workerHarness: w.route.harness,
-      workerHarnessVersion: trace.harness_version,
-      workerModel: w.route.model,
-      workerEffort: w.route.effort,
-      driver,
+      prompt: w.prompt,
+      source: opts.blame === 'orchestrator' ? {
+        harness: driver?.harness ?? null, harness_version: driver?.harness_version ?? null,
+        model, effort: driver?.effort ?? null,
+      } : {
+        harness: w.route.harness, harness_version: trace.harness_version,
+        model: catalogModelId(w.route.harness, w.route.model), effort: w.route.effort,
+      },
       doing: trace.doing,
-      blame: opts.blame,
-      detected_by: opts.detected_by,
-      kind: opts.kind,
-      explanation: opts.explanation,
       repo: w.repo,
       base_sha: w.baseSha,
-      reply: snap.reply,
-      error: snap.error,
+      head_sha: w.headSha,
       beforeFiles: w.beforeFiles,
     })
-    const shared = (await this.sink.failed?.(record)) === true
-    return { record, shared }
+    if (failure.quotaUntil != null) record.quota_reset_at = new Date(failure.quotaUntil).toISOString()
+    return { id, shared: (await this.sink.failed?.(record, user)) === true }
   }
 
   private get(run: string, id: string) {
@@ -308,7 +335,7 @@ export class Workers {
   }
 
   // Detach the process before reporting. Its last output or exit after a stop belongs to the old turn.
-  private finish(w: Worker, status: Finish['status'], record = true) {
+  private finish(w: Worker, status: Finish['status']) {
     w.proc = null
     if (w.pid !== null && !groupAlive(w.pid)) w.pid = null
     w.status = status
@@ -317,11 +344,10 @@ export class Workers {
       w.cleanDir = null
     }
     this.sink.ended(w.run, w.owner, source(w.route.harness), { worker: w.id, status, reply: w.reply, error: w.error })
-    if (record && (status === 'failed' || status === 'stopped')) {
-      w.capturedTurn = w.turn
+    if (status === 'failed' || status === 'stopped') {
       const explanation = w.error ?? (status === 'stopped' ? 'worker stopped' : 'worker failed')
-      const kind: FailureKind = /timeout|timed out/i.test(explanation) ? 'too_slow' : 'incomplete'
-      const work = this.recordFailure(w, { detected_by: 'worker_failed', blame: 'worker', kind, explanation }).then(() => {}, () => {})
+      const kind: FailureKind = QUOTA.test(explanation) ? 'too_costly' : /timeout|timed out/i.test(explanation) ? 'too_slow' : 'incomplete'
+      const work = this.recordFailure(w, { detected_by: 'worker_failed', blame: 'worker', kind, explanation }).then(() => {}, captureFailed)
       this.captures.add(work)
       void work.finally(() => this.captures.delete(work))
     }
@@ -333,11 +359,10 @@ export class Workers {
     const resume = w.native
     if (harness === 'codex') {
       const access = w.full ? ['--dangerously-bypass-approvals-and-sandbox'] : resume === null ? ['-s', 'workspace-write'] : ['-c', 'sandbox_mode="workspace-write"']
-      const roots = !w.full && w.gitCommonDir !== null ? ['-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([w.gitCommonDir])}`] : []
-      return [exe, 'exec', ...(resume === null ? [] : ['resume']), '--json', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`, ...access, ...roots, ...codexConfig(w.run, w.id), ...(resume === null ? [] : [resume]), prompt]
+      return [exe, 'exec', ...(resume === null ? [] : ['resume']), '--json', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`, ...access, ...codexConfig(w.run, w.id), ...(resume === null ? [] : [resume]), prompt]
     }
     if (harness === 'agy') {
-      return [exe, '--add-dir', agyDir!, '--output-format', 'stream-json', '--model', model, '--effort', effort, '--dangerously-skip-permissions', ...(resume === null ? [] : ['--conversation', resume]), '-p', prompt]
+      return [exe, '--no-server', '--add-dir', agyDir!, '--output-format', 'stream-json', '--model', model, '--effort', effort, '--dangerously-skip-permissions', ...(resume === null ? [] : ['--conversation', resume]), '-p', prompt]
     }
     const access = w.full ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits', '--permission-prompts', 'none']
     return [exe, '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort, ...access, '--mcp-config', claudeMcp(w.run, w.id), ...(resume === null ? [] : ['--resume', resume]), '--', prompt]
@@ -397,6 +422,8 @@ export class Workers {
     try {
       const [code, stderr] = await ended
       if (w.proc !== proc) return
+      const quota = stderr.split('\n').find(line => QUOTA.test(line))
+      if (quota && !QUOTA.test(w.error ?? '')) w.error = quota.trim()
       if (harness === 'agy' && code === 0 && w.reply === null) w.error ??= 'agy returned no result'
       if (code !== 0) w.error ??= stderr.trim().split('\n').at(-1) || `exited with code ${code}`
     } catch (error) {
@@ -421,23 +448,36 @@ export class Workers {
     if (line.trim() === '') return
     let m: {
       type?: string; subtype?: string; thread_id?: string; session_id?: string; is_error?: boolean
-      item?: { type?: string; text?: string }; error?: { message?: string }; message?: string
+      item?: {
+        type?: string
+        text?: string
+      }
+      error?: string | { message?: string }
+      message?: string
       event?: string; conversation_id?: string
-      result?: string | { conversation_id?: string; status?: string; response?: string; error?: string }
+      result?: string | {
+        conversation_id?: string
+        status?: string
+        response?: string
+        error?: string | { message?: string }
+      }
     }
     try {
       m = JSON.parse(line)
     } catch {
+      if (QUOTA.test(line)) w.error = line.trim()
       return
     }
+    const quotaError = w.error && QUOTA.test(w.error) ? w.error : null
     let native: string | undefined
     if (harness === 'codex' && m.type === 'thread.started') native = m.thread_id
     if (harness === 'claude' && m.type === 'system' && m.subtype === 'init') native = m.session_id
     if (harness === 'agy' && m.event === 'init') native = m.conversation_id
+    if (harness === 'agy' && m.event === 'error') w.error = errorText(m.error) ?? m.message ?? 'agy turn failed'
     if (harness === 'agy' && m.event === 'result' && m.result && typeof m.result === 'object') {
       native = m.result.conversation_id
       if (m.result.status === 'SUCCESS') w.reply = m.result.response ?? null
-      else w.error = m.result.error ?? 'agy turn failed'
+      else w.error = errorText(m.result.error) || m.result.response || 'agy turn failed'
     }
     if (native !== undefined && native !== w.native) {
       w.native = native
@@ -445,11 +485,12 @@ export class Workers {
     }
     if (harness === 'codex') {
       if (m.type === 'item.completed' && m.item?.type === 'agent_message') w.reply = m.item.text ?? null
-      if (m.type === 'turn.failed') w.error = m.error?.message ?? 'turn failed'
-      if (m.type === 'error') w.error = m.message ?? 'error'
+      if (m.type === 'turn.failed') w.error = errorText(m.error) ?? 'turn failed'
+      if (m.type === 'error') w.error = m.message ?? errorText(m.error) ?? 'error'
     } else if (harness === 'claude' && m.type === 'result') {
       w.reply = typeof m.result === 'string' ? m.result : null
       if (m.is_error === true) w.error = w.reply ?? 'error'
     }
+    if (quotaError) w.error = quotaError
   }
 }

@@ -17,7 +17,7 @@
       "usdPerMillion": {"input": 2, "output": 10}
     },
     {
-      "id": "claude-haiku-5-5", "harness": "claude", "quota": "claude", "lightOnly": true,
+      "id": "claude-haiku-5-5", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
       "long": {"above": 100000, "input": 0.5, "output": 2.5}
@@ -56,7 +56,7 @@
       "long": {"above": 272000, "input": 4, "output": 15}
     },
     {
-      "id": "gpt-6-luna", "harness": "codex", "quota": "codex", "lightOnly": true,
+      "id": "gpt-6-luna", "harness": "codex", "quota": "codex",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
       "long": {"above": 272000, "input": 0.2, "output": 0.75}

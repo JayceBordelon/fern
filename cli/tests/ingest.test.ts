@@ -189,7 +189,7 @@ test('prune forgets stale sessions but keeps runs with live workers', () => {
   const start = { session_id: 'first', hook_event_name: 'SessionStart' }
   ingest.hook(start, 'old', NOW)
   ingest.hook({ ...start, session_id: 'second' }, 'busy', NOW)
-  expect([...ingest.prune(NOW + 100, NOW + 10, new Set(['busy']))]).toEqual(['old'])
+  ingest.prune(NOW + 100, new Set(['old']))
   expect(ingest.hasAgent('old', MAIN)).toBe(false)
   expect(ingest.hasAgent('busy', MAIN)).toBe(true)
   ingest.hook(start, 'new', NOW + 101)
@@ -225,6 +225,21 @@ test('Antigravity: two answers with the same counts stay two events, and a tool 
   expect(events(ingest.record(a!, NOW))[0]!.dkey).not.toBe(events(ingest.record(b!, NOW))[0]!.dkey)
   const tool = decode(logsProto(AGY, [{ 'event.name': 'antigravity.tool.execution', 'gen_ai.conversation.id': 'g1', 'gen_ai.tool.name': 'read_file', 'gen_ai.tool.call.id': 'call_1', 'antigravity.step.status': 'CORTEX_STEP_STATUS_DONE' }]), '', KEEP)[0]!
   expect(events(ingest.record(tool, NOW))[0]).toMatchObject({ kind: 'tool', tool: 'read_file', ok: null })
+})
+
+test('early Antigravity events belong to the worker before the session ID arrives', () => {
+  const ingest = new Ingest()
+  const usage = (resource: Record<string, string>) => {
+    const [record] = decode(logsProto(resource, [agyUsage()]), '', KEEP)
+    return events(ingest.record(record!, NOW))[0]!
+  }
+  const first = usage({ ...AGY, 'fern.agent': 'w1' })
+  expect(first.agent_id).toBe('w1')
+  expect(usage(AGY).agent_id).toBe('w1')
+  expect(ingest.driverOf('r3')).toBeNull()
+  const next = usage({ ...AGY, 'fern.run': 'r4' })
+  expect(next.agent_id).toBe(MAIN)
+  expect(next.dkey).not.toBe(first.dkey)
 })
 
 test('continuing an Antigravity conversation reports usage to the new garden', () => {

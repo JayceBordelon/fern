@@ -206,7 +206,7 @@ test('sign-in pages embed live garden frames, describe the new notice and make n
   expect(scene.d?.length).toBeGreaterThan(5)
   expect(NOTICE_VERSION).toBe(4)
   expect(consent).toContain('task prompt, the correction')
-  expect(consent).toContain('compressed copy of the output')
+  expect(consent).toContain('compressed copy of the output and file changes')
   expect(consent).toContain('name="share_failures"')
   expect(consent).not.toMatch(/name="share_failures"[^>]*\bchecked\b/)
   expect(done).toContain("You're signed in.")
@@ -273,10 +273,14 @@ test('remote preferences round-trip through PUT and GET /v1/preferences', async 
   }
 })
 
-test('a refused preferences write fails loudly', async () => {
-  const { server, sb } = stub(() => Response.json({ error: 'unauthorized' }, { status: 401 }))
+test('refused and malformed preference writes fail loudly', async () => {
+  const doc = { version: PREF_VERSION, harness: null, model: null, share_failures: true }
+  let status = 401
+  const { server, sb } = stub(() => Response.json({ document: doc, updated_at: 'yesterday' }, { status }))
   try {
-    await expect(putRemotePref(SESSION, { version: PREF_VERSION, harness: null, model: null, share_failures: true }, sb)).rejects.toThrow('could not save your preferences (401)')
+    await expect(putRemotePref(SESSION, doc, sb)).rejects.toThrow('could not save your preferences (401)')
+    status = 200
+    await expect(putRemotePref(SESSION, doc, sb)).rejects.toThrow('malformed preferences')
   } finally {
     server.stop(true)
   }

@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { Daemon } from '../daemon'
-import { gzipOutput, normalizeRemote } from '../failures'
+import { normalizeRemote } from '../git'
+import { gzipOutput, toRouterFailure } from '../failures'
 import type { FailureRecord } from '../failures'
 import { handle } from '../mcp'
 import { decode } from '../otlp'
 import { allowlist } from '../ingest'
 import { GARDEN_URL } from '../paths'
-import { TASKS } from '../router'
+import { route, TASKS } from '../router'
 import type { Availability, Failure as RouterFailure } from '../router'
 import { Usage } from '../usage'
 import { Workers } from '../workers'
@@ -37,6 +38,7 @@ beforeEach(() => {
     session() {},
     ended() {},
     failures: () => routerFailures,
+    sharingUser: () => 'u1',
     noteFailure: f => routerFailures.push(f),
     failed: rec => { captured.push(rec); return true },
   }, { available: async () => available }, name => join(home, name))
@@ -130,6 +132,7 @@ test('automatic Codex choice reports the model, stores title and requires milest
   expect(st).not.toHaveProperty('review')
   expect(args()).toContain('gpt-6-luna\n-c\nmodel_reasoning_effort="low"')
   expect(args()).toContain('Answer briefly.\n\nLook it up.')
+  expect(args()).toContain('use the garden MCP tool "commit"')
   expect(args()).toContain('Progress milestones (required):')
   expect(args()).toContain('plan 3 to 7 short milestones')
   expect(args()).toContain('done 0')
@@ -139,7 +142,7 @@ test('automatic Codex choice reports the model, stores title and requires milest
 test('explicit Claude override uses the shipped role prompt and rejects ineligible models', async () => {
   fake('claude', { type: 'system', subtype: 'init', session_id: 'session' }, { type: 'result', result: 'done' })
   const request = { role: 'reviewer', task: 'implement_hard', title: 'Refine worker titles', prompt: 'Change it.', cwd: home }
-  expect(await call('worker_start', { ...request, model: 'claude-haiku-5-5' })).toContain('No available route')
+  expect(await call('worker_start', { ...request, model: 'gemini-4-argon' })).toContain('No available route')
   const pick = await call('worker_start', { ...request, model: 'claude-opus-5-5' })
   expect(pick.reason).toContain('User override')
   expect(await finished(pick.worker)).toMatchObject({ title: 'Refine worker titles', harness: 'claude', status: 'idle', session: 'session' })
@@ -167,40 +170,43 @@ if (process.argv.includes('--conversation')) {
 }
 `, { mode: 0o755 })
 
-  const pick = await call('worker_start', { task: 'implement_hard', size: 'large', title: 'Refactor daemon stream', prompt: 'Change it.', cwd: home })
+  const pick = await call('worker_start', { task: 'implement_hard', size: 'large', model: 'gemini-4-hydrogen', title: 'Refactor daemon stream', prompt: 'Change it.', cwd: home })
   expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-hydrogen', effort: 'xhigh' })
   expect(await finished(pick.worker)).toMatchObject({ title: 'Refactor daemon stream', status: 'idle', reply: 'done', session: 'chat' })
   const mcpDir = readFileSync(join(home, 'mcp-dir'), 'utf8')
   const { garden } = JSON.parse(readFileSync(join(home, 'mcp.json'), 'utf8')).mcpServers
   expect(garden.args.slice(-5)).toEqual(['mcp', '--run', 'r1', '--agent', 'w1'])
   expect(existsSync(mcpDir)).toBe(false)
-  expect(args()).toContain(`--add-dir\n${mcpDir}\n--output-format\nstream-json\n--model\ngemini-4-hydrogen\n--effort\nxhigh\n--dangerously-skip-permissions`)
+  expect(args()).toContain(`--no-server\n--add-dir\n${mcpDir}\n--output-format\nstream-json\n--model\ngemini-4-hydrogen\n--effort\nxhigh\n--dangerously-skip-permissions`)
   expect(args()).toContain('Progress milestones (required):')
 
   available = {}
   await call('worker_send', { worker: pick.worker, message: 'Continue.' })
   expect(await finished(pick.worker)).toMatchObject({ status: 'failed', error: 'turn failed' })
   expect(args()).toContain('--conversation\nchat\n-p\nContinue.')
+  const resumed = readFileSync(join(home, 'mcp-dir'), 'utf8')
+  expect(resumed).not.toBe(mcpDir)
+  expect(existsSync(resumed)).toBe(false)
+  expect(JSON.parse(readFileSync(join(home, 'mcp.json'), 'utf8')).mcpServers.garden).toEqual(garden)
 })
 
-test('Codex workers in a git worktree add the common git dir as a writable root on start and resume', async () => {
+test('Codex workers keep workspace access on start and resume without writable Git paths', async () => {
   const { dir } = makeRepo('main-repo')
   const wt = join(home, 'wt')
   gitSync(dir, 'worktree', 'add', '-q', wt, '-b', 'wt-branch')
-  const commonGit = realpathSync(join(dir, '.git'))
 
   available = { codex: [] }
   fake('codex', { type: 'thread.started', thread_id: 't-wt' }, { type: 'item.completed', item: { type: 'agent_message', text: 'ok' } })
   const pick = await call('worker_start', { task: 'implement', title: 'Commit in worktree', prompt: 'Edit and commit.', cwd: wt })
   expect(await finished(pick.worker)).toMatchObject({ status: 'idle' })
-  expect(args()).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([commonGit])}`)
+  expect(args()).not.toMatch(/writable_roots|--add-dir/)
 
   await call('worker_send', { worker: pick.worker, message: 'Commit the rest.' })
   expect(await finished(pick.worker)).toMatchObject({ status: 'idle' })
   expect(args()).toContain('resume')
-  expect(args()).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([commonGit])}`)
+  expect(args()).toContain('sandbox_mode="workspace-write"')
+  expect(args()).not.toMatch(/writable_roots|--add-dir/)
 
-  // Outside a worktree (main repo) or with full_access, writable_roots is not passed.
   const mainPick = await call('worker_start', { task: 'implement', title: 'Main checkout', prompt: 'Work.', cwd: dir })
   expect(await finished(mainPick.worker)).toMatchObject({ status: 'idle' })
   expect(args()).not.toContain('writable_roots')
@@ -290,12 +296,30 @@ test('each worker answers only its run, including a failure and a second turn', 
 
 test('a routed Antigravity worker ends once per turn, including after worker_send', async () => {
   scripted()
+  available = { gemini: [] }
   const pick = await drive('a', 'worker_start', { task: 'implement_hard', size: 'large', title: 'Long task', prompt: 'work', cwd: home })
   expect(pick).toMatchObject({ harness: 'agy', model: 'gemini-4-hydrogen' })
   expect(await settled('a', pick.worker)).toEqual({ worker: pick.worker, status: 'idle', reply: 'first', error: null })
   await drive('a', 'worker_send', { worker: pick.worker, message: 'again' })
   expect(await settled('a', pick.worker)).toEqual({ worker: pick.worker, status: 'idle', reply: 'second', error: null })
   expect(await ends()).toHaveLength(2)
+})
+
+test('a rejected upload queue write leaves the follow-up and local routing intact', async () => {
+  scripted()
+  spyOn(daemon.syncer, 'sharingUser').mockReturnValue('u1')
+  spyOn(daemon.syncer, 'queueFailure').mockRejectedValue(new Error('disk full'))
+  const log = spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const { worker } = await drive('a', 'worker_start', { ...task, cwd: home })
+    await settled('a', worker)
+    await drive('a', 'worker_send', { worker, message: 'again' })
+    expect(await settled('a', worker)).toMatchObject({ status: 'idle', reply: 'second' })
+    expect((await daemon.syncer.counts()).workers).toEqual({ 'gpt-6-luna': 1 })
+    expect(log).toHaveBeenCalledTimes(1)
+  } finally {
+    log.mockRestore()
+  }
 })
 
 test('a stopped worker stays stopped and the killed process cannot finish a new turn', async () => {
@@ -359,12 +383,13 @@ test('failure capture: follow_up, retry, worker_failed and stopped each produce 
   expect(first.model).toBe('claude-haiku-5-5')
   await finished(first.worker)
   expect(captured).toHaveLength(0)
+  workers.retitle('r1', first.worker, 'Read the configuration')
   await call('worker_send', { worker: first.worker, message: 'You missed the default port.' })
   await finished(first.worker)
   expect(captured).toHaveLength(1)
   expect(captured[0]).toMatchObject({
     detected_by: 'follow_up', blame: 'worker', kind: 'incomplete',
-    explanation: 'You missed the default port.', harness: 'claude', model: 'claude-haiku-5-5', task: 'quick',
+    explanation: 'You missed the default port.', harness: 'claude', model: 'claude-haiku-5-5', task: 'Read the configuration', task_type: 'quick',
   })
   expect(gunzip(captured[0]!.prompt!)).toBe('Read config.')
   expect(gunzip(captured[0]!.output!)).toContain('haiku answer')
@@ -405,11 +430,11 @@ test('retry with a rewritten brief to the same model records an orchestrator fai
   ), '', allowlist())
   await daemon.take(driverRecords.flatMap(rec => daemon.ingest.record(rec, Date.now())))
 
+  spyOn(daemon.syncer, 'sharingUser').mockReturnValue('u1')
   const seen: FailureRecord[] = []
-  const origQueue = daemon.syncer.queueFailure.bind(daemon.syncer)
   spyOn(daemon.syncer, 'queueFailure').mockImplementation(async rec => {
     seen.push(rec)
-    return origQueue(rec)
+    return true
   })
 
   available = { claude: [], codex: [] }
@@ -417,6 +442,13 @@ test('retry with a rewritten brief to the same model records an orchestrator fai
   const first = await drive('r1', 'worker_start', { task: 'quick', title: 'Explain auth', prompt: 'Explain auth.', cwd: home })
   expect(first.model).toBe('claude-haiku-5-5')
   await settled('r1', first.worker)
+
+  const tool = decode(logsProto({ 'service.name': 'claude-code', 'fern.run': 'r1' }, [{
+    'event.name': 'tool_result', 'session.id': 's-w1', tool_name: 'Read', success: false,
+    error_code: 'timeout', duration_ms: 530,
+  }]), '', allowlist())[0]!
+  await daemon.take(daemon.ingest.record(tool, Date.now()))
+  await daemon.take(daemon.ingest.record(tool, Date.now()))
 
   // Retry with a rewritten brief goes to the same model -> blame orchestrator, carries driver's harness/model/effort.
   const retry = await drive('r1', 'worker_start', { task: 'quick', title: 'Explain auth', prompt: 'Explain PKCE auth in cli/account.ts.', cwd: home })
@@ -430,9 +462,14 @@ test('retry with a rewritten brief to the same model records an orchestrator fai
     harness_version: '2.1.352',
     model: 'claude-opus-5-5',
     effort: 'high',
-    task: 'quick',
+    task: 'Explain auth', task_type: 'quick',
   })
   expect(gunzip(seen[0]!.prompt!)).toBe('Explain auth.')
+  expect(seen[0]!.doing.filter(step => step.kind === 'tool')).toEqual([
+    expect.objectContaining({ tool: 'Read', duration_ms: 530, error_code: 'timeout', outcome: 'failed' }),
+  ])
+  const counts = await daemon.http(new Request(GARDEN_URL + '/failures'))
+  expect(await counts.json()).toMatchObject({ workers: {}, drivers: { 'claude-opus-5-5': 1 } })
 
   // Orchestrator failure does not count against claude-haiku-5-5 on the next task.
   const next = await drive('r1', 'worker_start', { task: 'quick', title: 'Another lookup', prompt: 'Look up X.', cwd: home })
@@ -529,4 +566,148 @@ test('git repo capture records normalized remote, base_sha and pinned stash head
   const capped = gzipOutput(noisy)
   expect(Buffer.from(capped, 'base64').byteLength).toBeLessThanOrEqual(65_536)
   expect(gunzip(capped)).toContain('...[truncated]')
+})
+
+test('a running worker can commit only its own worktree and capture uses the returned SHA', async () => {
+  const { dir, sha: base } = makeRepo()
+  const cwd = join(home, 'worker')
+  gitSync(dir, 'worktree', 'add', '-q', cwd, '-b', 'worker')
+  script('codex', 'await Bun.sleep(60000)')
+  spyOn(daemon.syncer, 'sharingUser').mockReturnValue('u1')
+  spyOn(daemon.syncer, 'queueFailure').mockImplementation(async row => {
+    captured.push(row)
+    return true
+  })
+  const { worker } = await drive('run', 'worker_start', { ...task, model: 'gpt-6.2-sol', cwd })
+  const message = 'fern: add notes and remove file'
+  rmSync(join(cwd, 'file.txt'))
+  writeFileSync(join(cwd, 'notes.txt'), 'notes\n')
+
+  await expect(drive('run', 'commit', { message })).rejects.toThrow('Only a worker')
+  await expect(drive('other', 'commit', { message }, worker)).rejects.toThrow('this run')
+  await expect(drive('run', 'commit', { message, cwd: dir }, worker)).rejects.toThrow('only')
+  await expect(drive('run', 'commit', { message: '  ' }, worker)).rejects.toThrow('nonempty')
+  expect(gitSync(cwd, 'rev-parse', 'HEAD')).toBe(base)
+
+  const { sha } = await drive('run', 'commit', { message }, worker)
+  expect(sha).toBe(gitSync(cwd, 'rev-parse', 'HEAD'))
+  expect(gitSync(dir, 'rev-parse', 'HEAD')).toBe(base)
+  expect(gitSync(cwd, 'status', '--porcelain')).toBe('')
+  expect(gitSync(cwd, 'log', '-1', '--format=%an <%ae>%n%cn <%ce>%n%B')).toBe(
+    `Test <test@example.com>\nTest <test@example.com>\n${message}`,
+  )
+  await expect(drive('run', 'commit', { message }, worker)).rejects.toThrow()
+  writeFileSync(join(cwd, 'notes.txt'), 'later changes\n')
+  await drive('run', 'worker_stop', { worker })
+  await daemon.workers.flushCaptures()
+  expect(captured).toHaveLength(1)
+  expect(captured[0]).toMatchObject({ base_sha: base, head_sha: sha, repo: 'github.com/example/demo', output: null })
+  await expect(drive('run', 'commit', { message }, worker)).rejects.toThrow('running worker')
+})
+
+test('commit refuses a non-Git workspace and never creates a repository', async () => {
+  script('codex', 'await Bun.sleep(60000)')
+  const { worker } = await drive('run', 'worker_start', { ...task, model: 'gpt-6.2-sol', cwd: home })
+  await expect(drive('run', 'commit', { message: 'fern: change' }, worker)).rejects.toThrow('outside a Git working tree')
+  expect(existsSync(join(home, '.git'))).toBe(false)
+})
+
+test('Antigravity workspace tools bind milestones and commit to the running worker', async () => {
+  const { dir } = makeRepo()
+  available = { '3p': [] }
+  script('agy', `
+    const dir = process.argv[process.argv.indexOf('--add-dir') + 1]
+    const { garden } = (await Bun.file(dir + '/.agents/mcp_config.json').json()).mcpServers
+    if (!process.argv.includes('--no-server') || process.argv[process.argv.indexOf('--effort') + 1] !== 'high') process.exit(1)
+    console.log(JSON.stringify({ event: 'init', conversation_id: JSON.stringify(garden.args.slice(-5)) }))
+    await Bun.sleep(60000)
+  `)
+  const { worker, effort } = await drive('r', 'worker_start', {
+    ...task, cwd: dir, task: 'implement_hard', size: 'large', model: 'agy:claude-opus-5-5',
+  })
+  expect(effort).toBe('high')
+  const deadline = Date.now() + 2000
+  const session = () => daemon.workers.status('r', worker).session
+  while (!session() && Date.now() < deadline) await Bun.sleep(5)
+  const args = JSON.parse(session()!)
+  expect(args).toEqual(['mcp', '--run', 'r', '--agent', worker])
+  const [, , run, , agent] = args
+  const list = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, run, agent, daemon, () => {}, '1') as {
+    result: { tools: { name: string }[] }
+  }
+  const names = list.result.tools.map(t => t.name)
+  expect(names).toContain('milestones')
+  expect(names).toContain('commit')
+  expect(names).not.toContain('report_failure')
+  const res = await daemon.http(new Request(GARDEN_URL + '/mcp', {
+    method: 'POST', headers: { 'x-fern-run': run, 'x-fern-agent': agent },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+      name: 'milestones', arguments: { done: 0, total: 3, label: 'Plan', title: 'Add a note' },
+    } }),
+  }))
+  expect(await res.json()).toMatchObject({ result: { content: [{ text: `${worker}: 0/3` }] } })
+  expect(daemon.workers.status(run, worker).title).toBe('Add a note')
+  writeFileSync(join(dir, 'note'), 'new')
+  const { sha } = await drive(run, 'commit', { message: 'fern: add a note' }, agent)
+  expect(sha).toBe(gitSync(dir, 'rev-parse', 'HEAD'))
+})
+
+test('worker_start honors explicit Sol and Neon on hard and long work with 1% left', async () => {
+  const low = [{ plan: 'plan', window: 'week' as const, used: 99, resets_at: null }]
+  available = { codex: low, gemini: low }
+  fake('codex', { type: 'thread.started', thread_id: 't' })
+  fake('agy', { event: 'result', result: { status: 'SUCCESS', response: 'done' } })
+  for (const [task, model, effort] of [
+    ['implement_hard', 'gpt-6.2-sol', 'max'],
+    ['long_horizon', 'gemini-4-neon', 'xhigh'],
+  ] as const) {
+    const pick = await call('worker_start', { task, model, size: 'large', title: task, prompt: 'Work.', cwd: home })
+    expect(pick).toMatchObject({ model, effort, reason: expect.stringContaining('User override') })
+    expect((await finished(pick.worker)).status).toBe('idle')
+    expect(args()).toContain(model)
+    expect(args()).toContain(effort)
+  }
+})
+
+test('a quota error blocks the whole pool until reset, including after a failure reload', async () => {
+  const reset = Date.now() + 60_000
+  const resets_at = new Date(reset).toISOString()
+  available = { gemini: [
+    { plan: 'Gemini', window: 'week', used: 20, resets_at: new Date(reset + 86400_000).toISOString() },
+    { plan: 'Gemini', window: '5h', used: 80, resets_at },
+  ], '3p': [] }
+  fake('agy', { event: 'result', result: { status: 'ERROR', error: 'Individual quota reached' } })
+  const pick = await call('worker_start', { ...task, model: 'gemini-4-neon', cwd: home })
+  expect(await finished(pick.worker)).toMatchObject({ status: 'failed', error: 'Individual quota reached' })
+  expect(captured).toHaveLength(1)
+  expect(captured[0]).toMatchObject({
+    detected_by: 'worker_failed', kind: 'too_costly', explanation: 'Individual quota reached', quota_reset_at: resets_at,
+  })
+  expect(await call('worker_start', { ...task, task: 'review', model: 'gemini-4-hydrogen', cwd: home })).toContain('No available route')
+  expect(captured).toHaveLength(1)
+  for (const failure of [routerFailures[0]!, toRouterFailure(captured[0]!)!]) {
+    expect(route('review', 'small', available, [failure], undefined, reset - 1).model).toBe('claude-sonnet-5-5')
+    expect(route('quick', 'medium', available, [failure], 'gemini-4-neon', reset).model).toBe('gemini-4-neon')
+    expect(route('quick', 'medium', available, [failure], undefined, reset).model).toBe('gemini-4-hydrogen')
+  }
+})
+
+test('quota signals survive stderr noise and structured errors without classifying successful replies', async () => {
+  const cases = [
+    ['codex', 'gpt-6.2-sol', 'console.error("Individual quota reached. Retry in 30 seconds\\nexiting")\nprocess.exit(1)'],
+    ['claude', 'claude-opus-5-5', 'console.log(JSON.stringify({ type: "result", is_error: true, result: "Individual quota reached" }))'],
+    ['agy', 'agy:claude-opus-5-5', 'console.log(JSON.stringify({ event: "error", error: { message: "Individual quota reached" } }))'],
+  ] as const
+  available = { ...available, '3p': [] }
+  for (const [harness, model, code] of cases) {
+    script(harness, code)
+    const pick = await call('worker_start', { ...task, title: harness, model, cwd: home })
+    expect((await finished(pick.worker)).error).toContain('Individual quota reached')
+    expect(captured.at(-1)?.kind).toBe('too_costly')
+    expect(routerFailures.at(-1)).toHaveProperty('quotaUntil')
+  }
+  fake('agy', { event: 'result', result: { status: 'SUCCESS', response: 'The error says Individual quota reached.' } })
+  const next = await call('worker_start', { ...task, title: 'Docs', model: 'gemini-4-neon', cwd: home })
+  expect((await finished(next.worker)).status).toBe('idle')
+  expect(captured).toHaveLength(3)
 })

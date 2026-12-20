@@ -1,6 +1,6 @@
 # Configuration and paths
 
-Fern stores one user configuration file (`preferences.json`) and one private sign-in session (`session.json`, mode 0600) in its config directory, and its local log (`fern.db` and `daemon.log`) in its state directory.
+The config directory holds `preferences.json` and your private `session.json`. The state directory holds `fern.db` and `daemon.log`.
 
 | OS | Config dir | State dir |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Fern stores one user configuration file (`preferences.json`) and one private sig
 
 ## preferences.json
 
-`preferences.json` holds your default driver and whether you share worker failures. It holds no secrets and syncs to your account through `PUT /v1/preferences` and `GET /v1/preferences`.
+Fern saves your default driver and [sharing choice](account.md) together.
 
 ```json
 {
@@ -23,13 +23,8 @@ Fern stores one user configuration file (`preferences.json`) and one private sig
 }
 ```
 
-- `version` is `2`.
-- `harness` is `claude`, `codex`, `agy` or `null` when no default is set.
-- `model` is a catalog model id from `cli/models.json` or `null` when `harness` is `null`.
-- `share_failures` is `true` or `false`, set on the sign-in consent page.
-
-Run `fern pref` to inspect your default and sharing setting, change the default or clear it. Outside an interactive terminal, `fern pref` prints the view read-only.
+Use `claude`, `codex` or `agy` for `harness` and the exact model ID for `model`. Clear both to `null` to pick a driver on each launch.
 
 ## Worker roles
 
-Worker roles (`researcher`, `explorer`, `implementer`, `implementer-hard`, `reviewer`, `long-horizon`, `quick-lookup`) ship inside Fern from `cli/roles.default.json`. There is no user `roles.json` file to edit or sync. Call `roles_list` to list them, or pass `role` on [worker_start](multi-model.md) to pick a preamble explicitly.
+Fern ships seven roles. Each supplies a short instruction before the worker's brief. The task selects the role unless you specify one in [worker_start](multi-model.md).

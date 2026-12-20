@@ -10,7 +10,7 @@ import { MILESTONES_TOOL } from './harness'
 import { report } from './draw/plans'
 import type { QuotaWindow } from './draw/types'
 import { GARDEN_URL } from './paths'
-import { pref, status } from './status'
+import { failures, pref, status } from './status'
 import { accent, bold, dim } from './style'
 import { garden } from './tui'
 
@@ -18,6 +18,7 @@ const COMMANDS = [
   ['fern', 'start your default, or pick a harness and model'],
   ['fern pref', 'see and change your default'],
   ['fern status', 'what is running and who you are signed in as'],
+  ['fern failures', 'recent failures by worker and driver model'],
   ['fern stop', 'bring everything down'],
   ['fern login', 'sign in'],
   ['fern logout', 'sign out'],
@@ -90,7 +91,7 @@ async function statusLine(body: string) {
   console.log(line.model?.display_name ?? '')
 }
 
-// Codex starts MCP servers over stdio: each line in is posted to the garden, each answer written back.
+// Relay Codex and Antigravity MCP messages between stdio and the garden.
 function mcpShim(p: Parsed) {
   const run = flag(p, 'run')
   if (run === undefined) throw new Error('fern: fern mcp --run <run>')
@@ -118,6 +119,7 @@ async function main() {
   }
   if (command === 'pref') return pref()
   if (command === 'status') return status()
+  if (command === 'failures') return failures()
   if (command === 'stop') return console.log(formatStop(await stopDaemon()))
   if (command === 'login') return login()
   if (command === 'logout') return logout()

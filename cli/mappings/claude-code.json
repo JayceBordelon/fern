@@ -17,6 +17,6 @@
       "window": "context_window_size"
     },
     "compaction": { "kind": "compaction", "fill": ["post_tokens"] },
-    "tool_result": { "kind": "tool", "tool": "tool_name", "ok": "success", "ref": "tool_use_id" }
+    "tool_result": { "kind": "tool", "duration": "duration_ms", "tool": "tool_name", "ok": "success", "ref": "tool_use_id" }
   }
 }

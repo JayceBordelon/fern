@@ -73,19 +73,19 @@ async function postFailures(req: Request, url: URL, ctx: Ctx) {
   const [row] = await ctx.postgres.query<{ accepted: number }>`
     with inserted as (
       insert into fern.failures (
-        id, occurred_at, harness, harness_version, model, effort, role, size, task,
-        prompt, doing, blame, detected_by, kind, explanation, repo, base_sha, head_sha, output
+        id, occurred_at, harness, harness_version, model, effort, role, size, task, task_type,
+        prompt, doing, blame, detected_by, kind, explanation, quota_reset_at, repo, base_sha, head_sha, output
       )
       select
         coalesce(r.id, gen_random_uuid()),
-        r.occurred_at, r.harness, r.harness_version, r.model, r.effort, r.role, r.size, r.task,
+        r.occurred_at, r.harness, r.harness_version, r.model, r.effort, r.role, r.size, r.task, r.task_type,
         decode(r.prompt, 'base64'),
-        r.doing, r.blame, r.detected_by, r.kind, r.explanation, r.repo, r.base_sha, r.head_sha,
+        r.doing, r.blame, r.detected_by, r.kind, r.explanation, r.quota_reset_at, r.repo, r.base_sha, r.head_sha,
         decode(r.output, 'base64')
       from jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) as r (
         id uuid, occurred_at timestamptz, harness text, harness_version text, model text,
-        effort text, role text, size text, task text, prompt text, doing jsonb,
-        blame text, detected_by text, kind text, explanation text,
+        effort text, role text, size text, task text, task_type text, prompt text, doing jsonb,
+        blame text, detected_by text, kind text, explanation text, quota_reset_at timestamptz,
         repo text, base_sha text, head_sha text, output text
       )
       on conflict (id) do nothing

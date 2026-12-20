@@ -11,7 +11,7 @@ import { Ingest, allowlist } from './ingest'
 import { handle } from './mcp'
 import { decode } from './otlp'
 import { GARDEN_URL, HOST, MCP_PORT, OTLP_PORT, stateDir } from './paths'
-import { RETENTION_MS, Store } from './store'
+import { Store } from './store'
 import { off, ok } from './style'
 import { Syncer } from './sync'
 import type { SyncOpts, SyncStatus } from './sync'
@@ -213,10 +213,10 @@ export class Daemon {
         void this.take(this.ingest.workerEnd(run, result.worker, harness, result.status === 'idle', Date.now())).catch(() => {})
       },
       failures: () => this.syncer.failures(),
-      trace: (run, agent, startMs) => this.store.agentTrace(run, agent, startMs),
-      driver: async run => this.ingest.driverOf(run),
-      noteFailure: failure => this.syncer.noteFailure(failure),
-      failed: record => this.syncer.queueFailure(record),
+      driver: run => this.ingest.driverOf(run),
+      sharingUser: () => this.syncer.sharingUser(),
+      noteFailure: (failure, id) => this.syncer.noteFailure(failure, id),
+      failed: (record, user) => this.syncer.queueFailure(record, user),
     }, usage)
   }
 
@@ -226,6 +226,7 @@ export class Daemon {
     const work = (async () => {
       const written = await this.store.write(msgs)
       for (const msg of written) {
+        if ('event' in msg) this.workers.observe(msg.event)
         if ('milestone' in msg) this.milestones.set(`${msg.milestone.run_id}/${msg.milestone.agent_id}`, msg.milestone)
         for (const listen of this.listeners) listen(msg)
       }
@@ -305,15 +306,17 @@ export class Daemon {
     this.servers.push(Bun.serve({ hostname: HOST, port: ports.mcp, idleTimeout: 0, fetch: req => this.http(req, note) }))
     this.usage.start()
     this.syncer.start()
-    void this.store.prune(Date.now()).catch(() => {})
-    this.timer = setInterval(() => {
+    const prune = async () => {
       const now = Date.now()
-      const keep = new Set(this.workers.list().filter(w => w.status === 'working' || w.pid !== null).map(w => w.run))
-      const expired = this.ingest.prune(now, now - RETENTION_MS, keep)
+      const keep = this.workers.list().filter(w => w.status === 'working' || w.pid !== null).map(w => w.run)
+      const expired = new Set(await this.store.prune(now, keep))
+      this.ingest.prune(now, expired)
       this.workers.prune(expired)
       for (const [key, value] of this.milestones) if (expired.has(value.run_id)) this.milestones.delete(key)
-      void this.store.prune(now, [...keep]).catch(() => {})
-    }, PRUNE_EVERY_MS)
+    }
+    const sweep = () => void prune().catch(error => console.error('fern: pruning failed', error))
+    sweep()
+    this.timer = setInterval(sweep, PRUNE_EVERY_MS)
     return this.servers
   }
 
@@ -382,6 +385,9 @@ export class Daemon {
     if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
       const ok = this.usage.noteClaude(await req.json().catch(() => null))
       return new Response(null, { status: ok ? 204 : 400 })
+    }
+    if (url.pathname === '/failures' && req.method === 'GET') {
+      return Response.json(await this.syncer.counts(), { headers: { 'cache-control': 'no-store' } })
     }
     if (url.pathname === '/sync' && req.method === 'GET') {
       return Response.json(await this.syncer.status(), { headers: { 'cache-control': 'no-store' } })

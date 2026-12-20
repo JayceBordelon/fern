@@ -2,11 +2,9 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { buildDoing } from './failures'
-import type { DoingStep, TraceEvent } from './failures'
 import type { Agent, Event, Msg, ReplayEvent, Run } from './types'
+import { RETENTION_MS } from './store'
 
-export const RETENTION_MS = 24 * 60 * 60 * 1000
 const OUTBOX_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
 const SCHEMA = `
@@ -14,7 +12,6 @@ CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, started_
 CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
-CREATE INDEX IF NOT EXISTS events_task ON events (run_id, agent_id, ts_ms, seq);
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id));
 CREATE INDEX IF NOT EXISTS outbox_created ON outbox (created_ms);
@@ -146,27 +143,21 @@ class StoreDb {
 
   prune(now: number, keep: readonly string[] = []) {
     const cutoff = now - RETENTION_MS
-    this.db.transaction(() => {
+    const removed = this.db.transaction(() => {
       this.db.query('DELETE FROM events WHERE ts_ms < ?').run(cutoff)
-      if (keep.length === 0) {
-        this.db.query('DELETE FROM runs WHERE started_ms < ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run_id = runs.run_id)').run(cutoff)
-      } else {
-        const placeholders = keep.map(() => '?').join(', ')
-        this.db.query(`DELETE FROM runs WHERE started_ms < ? AND run_id NOT IN (${placeholders}) AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run_id = runs.run_id)`).run(cutoff, ...keep)
-      }
+      const expired = this.db.query<{ run_id: string }, [number, string]>(`
+        DELETE FROM runs WHERE started_ms < ?
+        AND run_id NOT IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM events WHERE events.run_id = runs.run_id)
+        RETURNING run_id
+      `).all(cutoff, JSON.stringify(keep))
       this.db.query('DELETE FROM agents WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.run_id = agents.run_id)').run()
       this.db.query('DELETE FROM outbox WHERE created_ms < ?').run(now - OUTBOX_RETENTION_MS)
+      return expired.map(row => row.run_id)
     })()
     this.db.exec('PRAGMA incremental_vacuum')
     if (this.path !== ':memory:') this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-  }
-
-  agentTrace(run: string, agent: string, startMs: number): { harness_version: string | null; doing: DoingStep[] } {
-    const events = this.db.query<TraceEvent, [string, string]>(`
-      SELECT ts_ms, kind, tool, ok, error_code, harness_version FROM events
-      WHERE run_id = ? AND agent_id = ? ORDER BY ts_ms DESC, seq DESC
-    `)
-    return buildDoing(startMs, events.iterate(run, agent))
+    return removed
   }
 
   enqueueOutbox(user: string, id: string, payload: string, createdMs: number): number {
@@ -223,7 +214,6 @@ function dispatch(op: string, args: unknown[]): unknown {
     case 'replayStart': return db.replayStart(args[0] as string | null)
     case 'replayPage': return db.replayPage(args[0] as number, args[1] as number, args[2] as string | null)
     case 'prune': return db.prune(args[0] as number, args[1] as readonly string[])
-    case 'agentTrace': return db.agentTrace(args[0] as string, args[1] as string, args[2] as number)
     case 'enqueueOutbox': return db.enqueueOutbox(args[0] as string, args[1] as string, args[2] as string, args[3] as number)
     case 'outboxBatch': return db.outboxBatch(args[0] as string, args[1] as number)
     case 'clearOutbox': return db.clearOutbox(args[0] as string, args[1] as number)

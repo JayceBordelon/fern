@@ -14,7 +14,7 @@ A braille gardener tends a fern that grows with your agent's context window. Eve
 ## What it is
 
 - `fern`: picks a harness and model (or launches your saved default), wired to the garden. Choose Claude Code, Codex or Antigravity as the driver.
-- `fern pref`: shows and changes your default harness and model, plus your failure sharing setting.
+- `fern pref` changes your default harness and model and shows your failure sharing setting.
 - `fern status`: shows your sign-in, default, daemon, live runs, workers, quota, cloud sync and harness logins.
 - `fern stop`: stops every worker, closes viewers and brings the daemon down.
 - Worker tools let any driver hand work to Claude, GPT or Gemini. Fern chooses the model and effort for each task unless you name a model.
@@ -27,7 +27,7 @@ curl -fsSL https://fern-agent.com/install | sh
 
 That is all it needs on macOS or Linux. It puts `fern` in `~/.local/bin`, and running it again upgrades. With Homebrew, `brew install JayceBordelon/fern/fern` does the same.
 
-Working on Fern itself? Run `./scripts/setup`, then `./scripts/check`. [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
+For development setup and checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Quick start
 
@@ -35,7 +35,7 @@ Working on Fern itself? Run `./scripts/setup`, then `./scripts/check`. [CONTRIBU
 fern
 ```
 
-The first `fern` signs you in with Google and lets you set one optional switch in your browser: Share failures (saves worker failures, including the task prompt, the correction and either repo commits or a compressed copy of the output, so Fern routes around models that stumble on your tasks). It is free and off by default. Then it lets you pick a harness, a model and whether to save them as your default. `fern login` signs you in without launching anything, `fern logout` signs you out. [docs/account.md](docs/account.md) has the details.
+The first `fern` opens [sign-in and failure sharing](docs/account.md) in your browser. Then choose a harness and model, and decide whether to save them as your default.
 
 In tmux, or in Ghostty on macOS, Fern opens the garden on the right and confirms it connected before starting the session. The chat keeps the keyboard.
 
@@ -49,6 +49,7 @@ Pass `--new`, `--continue` or `--resume` to skip the session prompt, `--no-garde
 fern          # start your default, or pick a harness and model
 fern pref     # see and change your default
 fern status   # what is running and who you are signed in as
+fern failures # recent failures by worker and driver model
 fern stop     # bring everything down
 fern login    # sign in
 fern logout   # sign out

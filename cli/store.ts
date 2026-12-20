@@ -1,16 +1,10 @@
 // Async SQLite client backed by a dedicated Bun Worker. Every read and write crosses a message channel
 // so the daemon's event loop never waits on SQLite I/O.
-import type { DoingStep } from './failures'
 import type { OutboxRow, WorkerReq, WorkerRes } from './store-worker'
 import type { Agent, Event, Msg, ReplayEvent, Run } from './types'
 
 export const RETENTION_MS = 24 * 60 * 60 * 1000
 export type { OutboxRow }
-
-// Shared by SQLite pruning and the daemon's in-memory pruning.
-export function runExpired(startedMs: number, latestEventMs: number | null, cutoff: number) {
-  return startedMs < cutoff && (latestEventMs === null || latestEventMs < cutoff)
-}
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
 
@@ -77,12 +71,8 @@ export class Store {
     return this.call<ReplayEvent[]>('replayPage', after, last, run)
   }
 
-  prune(now: number, keep: readonly string[] = []): Promise<void> {
-    return this.call<void>('prune', now, keep)
-  }
-
-  agentTrace(run: string, agent: string, startMs: number): Promise<{ harness_version: string | null; doing: DoingStep[] }> {
-    return this.call<{ harness_version: string | null; doing: DoingStep[] }>('agentTrace', run, agent, startMs)
+  prune(now: number, keep: readonly string[] = []): Promise<string[]> {
+    return this.call<string[]>('prune', now, keep)
   }
 
   enqueueOutbox(user: string, id: string, payload: string, createdMs = Date.now()): Promise<number> {
