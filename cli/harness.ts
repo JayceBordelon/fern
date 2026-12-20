@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Harness } from './config'
+import { ORCHESTRATOR_PROMPT } from './orchestrator'
 import { GARDEN_URL, HOST, OTLP_PORT } from './paths'
 
 const OTLP = `http://${HOST}:${OTLP_PORT}`
@@ -105,11 +106,12 @@ export function codexConfig(run: string, agent?: string): string[] {
 
 // agy reads MCP definitions from workspace roots. Give each driver or worker a private root
 // so concurrent processes never share a run or agent id or modify the user's configuration.
-export function agyWorkspace(run: string, agent?: string, root = tmpdir()) {
-  const dir = mkdtempSync(join(root, 'fern-agy-'))
+export function agyWorkspace(run: string, agent?: string, orchestrate = true) {
+  const dir = mkdtempSync(join(tmpdir(), 'fern-agy-'))
   const clean = () => rmSync(dir, { recursive: true, force: true })
   try {
     mkdirSync(join(dir, '.agents'))
+    if (agent === undefined && orchestrate) writeFileSync(join(dir, 'AGENTS.md'), ORCHESTRATOR_PROMPT, { mode: 0o600 })
     const garden = gardenStdio(run, agent)
     writeFileSync(join(dir, '.agents', 'mcp_config.json'), JSON.stringify({ mcpServers: { garden } }), { mode: 0o600 })
     return { dir, clean }
