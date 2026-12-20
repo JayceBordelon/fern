@@ -1,0 +1,287 @@
+//! Clients for the two loopback listeners. No redirects or proxies for local requests.
+use crate::{GARDEN_URL, VERSION, client, state_dir};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    time::{Instant, sleep},
+};
+
+async fn get(base: &str, path: &str) -> Result<Value> {
+    Ok(client()
+        .get(format!("{base}/{path}"))
+        .timeout(Duration::from_millis(800))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+fn launch() -> Result<()> {
+    let dir = state_dir();
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("daemon.log");
+    if path.metadata().is_ok_and(|m| m.len() > 1024 * 1024) {
+        fs::rename(&path, dir.join("daemon.log.1"))?
+    }
+    let log = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?;
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log);
+    // SAFETY: setsid is async-signal-safe and runs in the new child just before exec.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut child = command
+        .spawn()
+        .context("could not start the garden daemon")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+fn version(v: &str) -> Option<[u64; 3]> {
+    v.split('.')
+        .map(|s| s.parse().ok())
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()
+}
+async fn retire(base: &str, v: &str) -> bool {
+    let Ok(s) = get(base, "status").await else {
+        return false;
+    };
+    let Some(workers) = s["workers"].as_array() else {
+        return false;
+    };
+    if !workers.iter().all(|w| {
+        w.get("pid") == Some(&Value::Null)
+            && matches!(w["status"].as_str(), Some("idle" | "failed" | "stopped"))
+    }) {
+        return false;
+    }
+    client()
+        .post(format!("{base}/stop"))
+        .timeout(Duration::from_secs(1))
+        .header("x-fern-stop", "1")
+        .header("x-fern-if-idle", v)
+        .send()
+        .await
+        .is_ok_and(|r| r.status() == 204)
+}
+pub async fn ensure_daemon() -> Result<Value> {
+    let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
+    ensure!(
+        (1..=9_007_199_254_740_991).contains(&ms),
+        "FERN_DAEMON_TIMEOUT_MS must be a positive integer."
+    );
+    tokio::time::timeout(Duration::from_millis(ms), async {
+        let mut launched = false;
+        let mut retiring = false;
+        loop {
+            if let Ok(health) = get(GARDEN_URL, "health").await {
+                if let Some(v) = health["fern"].as_str() {
+                    if version(v).zip(version(VERSION)).is_none_or(|(a, b)| a >= b) {
+                        return Ok(health);
+                    }
+                    if !retiring {
+                        retiring = retire(GARDEN_URL, v).await;
+                        if !retiring {
+                            return Ok(health);
+                        }
+                    }
+                }
+            } else if !launched {
+                launch()?;
+                launched = true;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("the garden daemon did not answer. Check ports 4318 and 4319.")?
+}
+pub async fn stop() -> Result<()> {
+    let Some(health) = get(GARDEN_URL, "health")
+        .await
+        .ok()
+        .filter(|h| h["fern"].is_string())
+    else {
+        println!("  Nothing running.");
+        return Ok(());
+    };
+    let state = get(GARDEN_URL, "status").await.unwrap_or_default();
+    let working = state["workers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["status"] == "working" || w["pid"].is_number())
+        .count();
+    let response = client()
+        .post(format!("{GARDEN_URL}/stop"))
+        .header("x-fern-stop", "1")
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await?;
+    ensure!(response.status() == 204, "the daemon refused to stop");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while get(GARDEN_URL, "health").await.is_ok() {
+        if Instant::now() > deadline {
+            bail!("the daemon is still running")
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    println!(
+        "  Stopped daemon, {working} workers and {} viewers.",
+        health["viewers"].as_u64().unwrap_or(0)
+    );
+    Ok(())
+}
+
+pub async fn hook(run: &str) -> Result<()> {
+    let mut body = String::new();
+    tokio::io::stdin().read_to_string(&mut body).await?;
+    let msg: Value = serde_json::from_str(&body)?;
+    if msg["tool_name"] == "mcp__garden__milestones" {
+        if msg["agent_id"].is_string() && msg["tool_input"].get("agent").is_none() {
+            let mut input = msg["tool_input"].as_object().cloned().unwrap_or_default();
+            input.insert("agent".into(), msg["agent_id"].clone());
+            println!(
+                "{}",
+                json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":input}})
+            );
+        }
+    } else {
+        client()
+            .post(format!("{GARDEN_URL}/hook"))
+            .header("x-fern-run", run)
+            .header("content-type", "application/json")
+            .body(body)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    Ok(())
+}
+pub async fn statusline() -> Result<()> {
+    let mut data = String::new();
+    tokio::io::stdin().read_to_string(&mut data).await?;
+    let msg: Value = serde_json::from_str(&data)?;
+    let mut rows = Vec::new();
+    for (key, window) in [("five_hour", "5h"), ("seven_day", "week")] {
+        let limit = &msg["rate_limits"][key];
+        if let Some(used) = limit["used_percentage"].as_f64() {
+            let resets = limit["resets_at"]
+                .as_f64()
+                .and_then(|s| chrono::DateTime::from_timestamp_millis((s * 1000.) as i64))
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            rows.push(json!({"plan":"Claude","window":window,"used":used.round().clamp(0.,100.) as i64,"resets_at":resets}));
+        }
+    }
+    if !rows.is_empty() {
+        let _ = client()
+            .post(format!("{GARDEN_URL}/usage"))
+            .header("x-fern-claude", "1")
+            .timeout(Duration::from_secs(2))
+            .json(&json!({"version":1,"rows":rows}))
+            .send()
+            .await;
+    }
+    println!(
+        "{}",
+        msg["model"]["display_name"].as_str().unwrap_or_default()
+    );
+    Ok(())
+}
+
+async fn send_rpc(url: &str, run: &str, agent: Option<&str>, line: String) -> Option<Value> {
+    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        return Some(
+            json!({"id":null,"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}),
+        );
+    };
+    let mut request = client()
+        .post(format!("{url}/mcp"))
+        .header("content-type", "application/json")
+        .header("x-fern-run", run);
+    if let Some(w) = agent {
+        request = request.header("x-fern-agent", w)
+    }
+    let response = request.body(line).send().await;
+    let id = msg.get("id")?;
+    if let Ok(response) = response.and_then(reqwest::Response::error_for_status)
+        && let Ok(answer) = response.json::<Value>().await
+    {
+        return Some(answer);
+    }
+    Some(
+        json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the garden daemon is not running"}}),
+    )
+}
+pub async fn relay(run: &str, agent: Option<&str>) -> Result<()> {
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut requests = FuturesUnordered::new();
+    let mut open = true;
+    while open || !requests.is_empty() {
+        tokio::select! {
+            line=lines.next_line(),if open && requests.len()<64=>match line?{
+                Some(line) if !line.trim().is_empty()=>requests.push(send_rpc(GARDEN_URL,run,agent,line)),
+                Some(_)=>(),
+                None=>open=false,
+            },
+            Some(reply)=requests.next(),if !requests.is_empty()=>if let Some(v)=reply{println!("{v}")},
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn relay_attaches_scope_and_handles_notifications() {
+        use axum::{Json, Router, http::HeaderMap, routing::post};
+        let app = Router::new().route(
+            "/mcp",
+            post(|h: HeaderMap, Json(msg): Json<Value>| async move {
+                assert_eq!(h["x-fern-run"], "r1");
+                assert_eq!(h["x-fern-agent"], "w2");
+                Json(json!({"id":msg["id"],"result":{}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert_eq!(
+            send_rpc(&url, "r1", Some("w2"), json!({"id":"a"}).to_string())
+                .await
+                .unwrap()["id"],
+            "a"
+        );
+        assert!(
+            send_rpc(&url, "r1", Some("w2"), "{}".into())
+                .await
+                .is_none()
+        );
+        server.abort();
+    }
+}

@@ -87,7 +87,7 @@ export type Sink = {
   failed?(record: FailureRecord, user: string): boolean | void | Promise<boolean | void>
 }
 
-const WORKER_NOTE = (id: string) =>
+export const WORKER_NOTE = (id: string) =>
   [
     '',
     '',

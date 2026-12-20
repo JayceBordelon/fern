@@ -1,0 +1,621 @@
+//! A single serialized log boundary between ingestion, replay and live publication.
+use crate::{
+    VERSION, account, callback::Callbacks, ingest::Ingest, now_ms, store::Store, sync::Syncer,
+    usage::Usage, workers::Workers,
+};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    sync::{Mutex, broadcast},
+};
+use tokio_util::sync::CancellationToken;
+
+type App = Arc<Daemon>;
+type Params = HashMap<String, String>;
+type Reply = std::result::Result<Response, (StatusCode, String)>;
+fn bad(e: impl ToString) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, e.to_string())
+}
+fn header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
+    headers.get(key)?.to_str().ok().filter(|s| !s.is_empty())
+}
+fn reply(v: Value) -> Response {
+    ([("cache-control", "no-store")], Json(v)).into_response()
+}
+
+struct Log {
+    ingest: Ingest,
+    milestones: BTreeMap<(String, String), Value>,
+}
+pub(crate) struct Daemon {
+    log: Mutex<Log>,
+    store: Store,
+    publish: broadcast::Sender<Arc<Value>>,
+    callbacks: Callbacks,
+    pub(crate) workers: Workers,
+    pub(crate) usage: Usage,
+    pub(crate) sync: Syncer,
+    requests: AtomicUsize,
+    note: Option<String>,
+    pub(crate) stop: CancellationToken,
+}
+
+impl Daemon {
+    fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
+        Arc::new(Self {
+            log: Mutex::new(Log {
+                ingest: Ingest::new(windows),
+                milestones: BTreeMap::new(),
+            }),
+            publish: broadcast::channel(8192).0,
+            callbacks: Callbacks::default(),
+            workers: Workers::default(),
+            usage: Usage::default(),
+            sync: Syncer::new(store.clone()),
+            store,
+            requests: AtomicUsize::new(0),
+            note,
+            stop: CancellationToken::new(),
+        })
+    }
+    pub(crate) async fn record(
+        &self,
+        make: impl FnOnce(&mut Ingest) -> Result<Vec<Value>>,
+    ) -> Result<()> {
+        let mut log = self.log.lock().await;
+        let messages = make(&mut log.ingest)?;
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let written = self.store.write(messages).await?;
+        for m in written {
+            if let Some(step) = m.get("milestone") {
+                log.milestones.insert(
+                    (
+                        step["run_id"].as_str().unwrap_or_default().into(),
+                        step["agent_id"].as_str().unwrap_or_default().into(),
+                    ),
+                    m.clone(),
+                );
+            }
+            if let Some(event) = m.get("event") {
+                self.workers.observe(event);
+            }
+            let _ = self.publish.send(Arc::new(m));
+        }
+        Ok(())
+    }
+    pub(crate) async fn driver(&self, run: &str) -> Value {
+        self.log.lock().await.ingest.driver_of(run)
+    }
+    async fn sweep(&self) -> Result<()> {
+        let keep = self
+            .workers
+            .list()
+            .into_iter()
+            .filter(|w| w["status"] == "working" || !w["pid"].is_null())
+            .filter_map(|w| w["run"].as_str().map(String::from))
+            .collect();
+        let mut log = self.log.lock().await;
+        let now = now_ms();
+        let expired: HashSet<_> = self.store.prune(now, keep).await?.into_iter().collect();
+        log.ingest.prune(now, &expired);
+        self.workers.prune(&expired);
+        log.milestones.retain(|(id, _), _| !expired.contains(id));
+        Ok(())
+    }
+    async fn status(&self) -> Value {
+        let workers = self.workers.list();
+        let mut runs = self.log.lock().await.ingest.live_runs();
+        for r in &mut runs {
+            let active = r["last_ms"].as_i64().unwrap_or_default() >= now_ms() - 300_000
+                || workers
+                    .iter()
+                    .any(|w| w["run"] == r["run_id"] && w["status"] == "working");
+            *r = json!({"run":r["run_id"],"model":r["model"],"harness":r["harness"],"status":if active{"active"}else{"idle"}});
+        }
+        json!({"runs":runs,"workers":workers})
+    }
+    async fn refresh(&self) -> Result<Value> {
+        self.usage.refresh().await?;
+        let current = self.usage.current().await;
+        let _ = self.publish.send(Arc::new(json!({"usage":current})));
+        Ok(current)
+    }
+}
+
+async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
+    let run = params.get("run").cloned();
+    let after = params
+        .get("after")
+        .map(|s| s.parse::<i64>())
+        .transpose()
+        .map_err(bad)?
+        .unwrap_or(0);
+    let plans = params.contains_key("usage");
+    // Register the receiver and establish a high water mark under the same lock as writes.
+    let log = app.log.lock().await;
+    let mut live = app.publish.subscribe();
+    let (runs, agents, last) = app.store.replay_start(run.clone()).await.map_err(bad)?;
+    let milestones: Vec<_> = log
+        .milestones
+        .iter()
+        .filter(|((id, _), _)| run.as_ref().is_none_or(|r| r == id))
+        .map(|(_, m)| m.clone())
+        .collect();
+    drop(log);
+    let mut usage = if plans {
+        app.usage.current().await
+    } else {
+        Value::Null
+    };
+    let stream = async_stream::stream! {
+        let initial=if plans{json!({"usage":usage}).to_string()}else{String::new()};
+        yield Ok::<_,std::io::Error>(format!("{initial}\n"));
+        let mut refresh=tokio::time::interval(Duration::from_secs(300));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        for row in runs {yield Ok(format!("{}\n",json!({"run":row})))}
+        for row in agents {yield Ok(format!("{}\n",json!({"agent":row})))}
+        let mut seq=after;
+        while seq<last && !app.stop.is_cancelled(){
+            match app.store.replay_page(seq,last,run.clone()).await {
+                Ok(page) if page.is_empty()=>break,
+                Ok(page)=>for row in page{seq=row["seq"].as_i64().unwrap_or(last);yield Ok(format!("{}\n",json!({"event":row})))},
+                Err(e)=>{yield Err(std::io::Error::other(e));return}
+            }
+        }
+        for m in milestones {yield Ok(format!("{m}\n"))}
+        loop{
+            tokio::select!{
+                _=app.stop.cancelled()=>break,
+                _=refresh.tick(),if plans=>{
+                    let server=app.clone();
+                    tokio::spawn(async move{let _=server.refresh().await;});
+                },
+                msg=live.recv()=>match msg{
+                    Ok(msg)=>{
+                        if let Some(v)=msg.get("usage"){
+                            if !plans || usage==*v {continue}
+                            usage=v.clone();
+                        } else {
+                            if run.as_ref().is_some_and(|r|msg.as_object().and_then(|o|o.values().next()).is_none_or(|m|m["run_id"]!=*r)){continue}
+                            if msg["event"]["seq"].as_i64().is_some_and(|n|n<=seq){continue}
+                        }
+                        yield Ok(format!("{msg}\n"));
+                    },
+                    Err(e)=>{yield Err(std::io::Error::other(e));break}
+                }
+            }
+        }
+    };
+    Ok((
+        [
+            ("content-type", "application/x-ndjson"),
+            ("cache-control", "no-store"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+async fn otlp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply {
+    let encoding = header(&headers, "content-encoding").unwrap_or("");
+    app.record(|ingest| ingest.logs(&body, encoding, now_ms()))
+        .await
+        .map_err(bad)?;
+    Ok(reply(json!({})))
+}
+async fn hook(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> Reply {
+    app.record(|i| i.hook(&body, header(&headers, "x-fern-run"), now_ms()))
+        .await
+        .map_err(bad)?;
+    Ok(reply(json!({})))
+}
+async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+    // A disconnected client must not strand a child between spawn and monitor registration.
+    tokio::spawn(dispatch(app, headers, msg))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
+    struct Running<'a>(&'a AtomicUsize);
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, SeqCst);
+        }
+    }
+    if app.stop.is_cancelled() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    app.requests.fetch_add(1, SeqCst);
+    let _guard = Running(&app.requests);
+    let Some(id) = msg.get("id") else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let run = header(&headers, "x-fern-run");
+    let agent = header(&headers, "x-fern-agent");
+    let params = &msg["params"];
+    let result = match msg["method"].as_str() {
+        Some("initialize") => {
+            json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern-garden","version":VERSION}})
+        }
+        Some("ping") => json!({}),
+        Some("tools/list") => {
+            let catalog: Value =
+                serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/tools.json")))
+                    .unwrap();
+            let mut tools = catalog[if agent.is_some() { "worker" } else { "driver" }].clone();
+            if run.is_none() {
+                tools.as_array_mut().unwrap().retain(|t| {
+                    !matches!(
+                        t["name"].as_str(),
+                        Some("commit" | "routing_guide" | "report_failure")
+                    )
+                })
+            }
+            json!({"tools":tools})
+        }
+        Some("tools/call") => {
+            let args = &params["arguments"];
+            let name = params["name"].as_str().unwrap_or_default();
+            let result = call(&app, run, agent, name, args).await;
+            let failed = result.is_err();
+            let text = match result {
+                Ok(Value::String(s)) => s,
+                Ok(v) => serde_json::to_string_pretty(&v).unwrap(),
+                Err(e) => e.to_string(),
+            };
+            let mut response = json!({"content":[{"type":"text","text":text}]});
+            if failed {
+                response["isError"] = true.into()
+            }
+            response
+        }
+        _ => {
+            return reply(
+                json!({"id":id,"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}),
+            );
+        }
+    };
+    reply(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+async fn call(
+    app: &App,
+    run: Option<&str>,
+    agent: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    if name == "roles_list" {
+        let roles: Value = serde_json::from_str(include_str!("../../cli/roles.default.json"))?;
+        let roles: Vec<_> = roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| json!({"name":r["name"],"purpose":r["purpose"]}))
+            .collect();
+        return Ok(json!({"roles":roles}));
+    }
+    let run = run.context("No run. Launch the harness with fern.")?;
+    if name == "milestones" {
+        let who = agent
+            .or_else(|| args["agent"].as_str())
+            .context("Name the agent.")?;
+        let (Some(done), Some(total)) = (args["done"].as_u64(), args["total"].as_u64()) else {
+            anyhow::bail!("Invalid milestone counts")
+        };
+        ensure!(total > 0 && done <= total, "Invalid milestone counts");
+        let label = args["label"].as_str().unwrap_or("");
+        let title = args["title"]
+            .as_str()
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|s| !s.is_empty());
+        app.record(|i|{
+            ensure!(i.has_agent(run,who),"No agent in this run. Use a worker id from worker_start.");
+            let mut msgs=if let Some(title)=title.as_deref(){
+                app.workers.retitle(run,who,title);
+                i.retitle(run,who,title)
+            }else{Vec::new()};
+            msgs.push(json!({"milestone":{"run_id":run,"agent_id":who,"done":done,"total":total,"label":label}}));
+            Ok(msgs)
+        }).await?;
+        return Ok(format!("{who}: {done}/{total}").into());
+    }
+    if name == "commit" {
+        let who = agent.context("Only a worker can commit.")?;
+        let message = args["message"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
+            .context("Supply a nonempty commit message.")?;
+        ensure!(
+            args.as_object().is_some_and(|o| o.len() == 1),
+            "Supply only a commit message."
+        );
+        return app.workers.commit(run, who, message).await;
+    }
+    ensure!(
+        agent.is_none(),
+        "Workers cannot delegate or manage other workers."
+    );
+    if name == "routing_guide" {
+        ensure!(
+            args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
+            "routing_guide takes no arguments."
+        );
+        return Ok(serde_json::from_str(include_str!(
+            "../../cli/routing-guide.json"
+        ))?);
+    }
+    app.worker_call(run, name, args).await
+}
+async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
+    if header(&headers, "x-fern-stop") != Some("1") {
+        return StatusCode::NOT_FOUND;
+    }
+    if let Some(wanted) = header(&headers, "x-fern-if-idle")
+        && (wanted != VERSION
+            || app.requests.load(SeqCst) != 0
+            || app
+                .workers
+                .list()
+                .iter()
+                .any(|w| w["status"] == "working" || !w["pid"].is_null()))
+    {
+        return StatusCode::CONFLICT;
+    }
+    app.stop.cancel();
+    StatusCode::NO_CONTENT
+}
+async fn note_usage(State(app): State<App>, headers: HeaderMap, body: Bytes) -> StatusCode {
+    // Older status lines send JSON as plain text.
+    let Ok(value) = serde_json::from_slice(&body) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    if header(&headers, "x-fern-claude") != Some("1") || !app.usage.note_claude(&value).await {
+        return StatusCode::BAD_REQUEST;
+    }
+    let _ = app
+        .publish
+        .send(Arc::new(json!({"usage":app.usage.current().await})));
+    StatusCode::NO_CONTENT
+}
+async fn refresh_usage(State(app): State<App>, headers: HeaderMap) -> Response {
+    if header(&headers, "x-fern-refresh") != Some("1") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match app.refresh().await {
+        Ok(value) => reply(value),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+async fn consent(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
+    let content = header(&headers, "content-type").and_then(|s| s.split(';').next());
+    if content.is_none_or(|s| !s.trim().eq_ignore_ascii_case("application/json")) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    app.callbacks
+        .consent(&body)
+        .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response())
+}
+async fn health(State(app): State<App>) -> Response {
+    reply(json!({"fern":VERSION,"note":app.note,"viewers":app.publish.receiver_count()}))
+}
+fn routes(app: App) -> Router {
+    Router::new()
+        .route("/health",get(health))
+        .route("/status",get(|State(a):State<App>|async move{reply(a.status().await)}))
+        .route("/stop",post(stop))
+        .route("/stream",get(stream))
+        .route("/mcp",post(rpc))
+        .route("/hook",post(hook))
+        .route("/usage",get(|State(a):State<App>|async move{reply(a.usage.current().await)}).post(note_usage))
+        .route("/usage/refresh",post(refresh_usage))
+        .route("/failures",get(|State(a):State<App>|async move{reply(a.sync.counts().await)}))
+        .route("/sync",get(|State(a):State<App>|async move{a.sync.status().await.map(reply).map_err(bad)}))
+        .route("/sync/pull",post(|State(a):State<App>|async move{a.sync.pull().await.map(reply).map_err(bad)}))
+        .route("/auth/wait",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.wait(&q)}))
+        .route("/auth/callback",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.arrive(&q)}))
+        .route("/auth/consent",post(consent).layer(DefaultBodyLimit::max(1024)))
+        .with_state(app)
+}
+
+async fn windows() -> (HashMap<String, i64>, Option<String>) {
+    let mut cmd = tokio::process::Command::new("codex");
+    cmd.args(["debug", "models"])
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null());
+    let failed = || {
+        (
+            HashMap::new(),
+            Some("codex debug models failed, so Codex fill is not shown".into()),
+        )
+    };
+    let output = match tokio::time::timeout(Duration::from_millis(1500), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return (HashMap::new(), None),
+        _ => return failed(),
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return failed();
+    };
+    (
+        v["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                Some((
+                    m["slug"].as_str()?.to_string(),
+                    m["context_window"].as_i64()?,
+                ))
+            })
+            .collect(),
+        None,
+    )
+}
+pub async fn run() -> Result<()> {
+    // Bind before opening SQLite. The listeners form the single-instance lock.
+    let logs = TcpListener::bind(("127.0.0.1", 4318)).await?;
+    let http = TcpListener::bind(("127.0.0.1", 4319)).await?;
+    let (catalog, note) = windows().await;
+    let store = Store::open(&crate::state_dir().join("fern.db")).await?;
+    let app = Daemon::new(store, catalog, note);
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut term = signal(SignalKind::terminate())?;
+    let result = serve(app.clone(), logs, http);
+    let signal = async {
+        tokio::select! {_=term.recv()=>{},_=interrupt.recv()=>{},_=app.stop.cancelled()=>{}}
+        app.stop.cancel();
+    };
+    let (result, _) = tokio::join!(result, signal);
+    result
+}
+async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
+    let service = Router::new()
+        .route("/v1/logs", post(otlp))
+        .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
+        .with_state(app.clone());
+    let mut servers = tokio::task::JoinSet::new();
+    for (socket, router) in [(http, routes(app.clone())), (logs, service)] {
+        let stop = app.stop.clone();
+        servers.spawn(async move {
+            let result = axum::serve(socket, router)
+                .with_graceful_shutdown(stop.clone().cancelled_owned())
+                .await;
+            stop.cancel();
+            result
+        });
+    }
+    let s = app.clone();
+    let sync = tokio::spawn(async move {
+        let _ = s.sync.pull().await;
+        let mut flush = tokio::time::interval(Duration::from_secs(60));
+        let mut refresh = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            tokio::select! {
+                _=s.stop.cancelled()=>break,
+                _=flush.tick()=>{let _=s.sync.flush().await;},
+                _=refresh.tick()=>{let _=account::renew_session(600).await;},
+            }
+        }
+    });
+    let mut sweep = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tokio::select! {
+            _=app.stop.cancelled()=>break,
+            _=sweep.tick()=>if let Err(e)=app.sweep().await{eprintln!("fern: pruning failed: {e}")},
+        }
+    }
+    sync.abort();
+    let _ = sync.await;
+    app.usage.stop().await;
+    app.shutdown_workers().await;
+    let _ = tokio::time::timeout(Duration::from_millis(400), async {
+        while let Some(server) = servers.join_next().await {
+            if let Ok(Err(e)) = server {
+                eprintln!("fern: listener failed: {e}")
+            }
+        }
+    })
+    .await;
+    servers.shutdown().await;
+    app.sync.stop().await?;
+    app.store.close().await
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    async fn fixture() -> App {
+        Daemon::new(
+            Store::open(":memory:".as_ref()).await.unwrap(),
+            HashMap::new(),
+            None,
+        )
+    }
+    #[tokio::test]
+    async fn replay_boundary_and_worker_scoping() {
+        let app = fixture().await;
+        let rows: Vec<Value> = include_str!("../../cli/tests/fixtures/run.jsonl")
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        app.record(|_| Ok(rows)).await.unwrap();
+        let stream = stream(
+            State(app.clone()),
+            Query(HashMap::from([("run".into(), "rfixture".into())])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.publish.receiver_count(), 1);
+        let update = json!({"milestone":{"run_id":"rfixture","agent_id":"w1","done":1,"total":2,"label":"new"}});
+        app.record(|_| Ok(vec![update.clone()])).await.unwrap();
+        let mut body = stream.into_body().into_data_stream();
+        use futures_util::StreamExt;
+        let mut seq = Vec::new();
+        loop {
+            let buf = tokio::time::timeout(Duration::from_secs(1), body.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if buf.as_ref() == b"\n" {
+                continue;
+            }
+            let v: Value = serde_json::from_slice(&buf).unwrap();
+            if v == update {
+                break;
+            }
+            if let Some(n) = v["event"]["seq"].as_i64() {
+                seq.push(n)
+            }
+        }
+        assert_eq!(seq, (1..=11).collect::<Vec<_>>());
+        drop(body);
+        assert_eq!(app.publish.receiver_count(), 0);
+        for tool in [
+            "worker_start",
+            "worker_status",
+            "worker_send",
+            "worker_stop",
+            "report_failure",
+            "routing_guide",
+        ] {
+            assert!(
+                call(&app, Some("rfixture"), Some("w1"), tool, &json!({}))
+                    .await
+                    .is_err()
+            )
+        }
+        assert!(
+            call(
+                &app,
+                Some("rfixture"),
+                None,
+                "commit",
+                &json!({"message":"bad"})
+            )
+            .await
+            .is_err()
+        );
+        app.store.close().await.unwrap();
+    }
+}
+#[cfg(test)]
+mod integration;
