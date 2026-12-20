@@ -18,12 +18,7 @@ h1{font-size:22px}
 .cmd code{white-space:nowrap}
 .cmd code.sh::before{content:'$ ';color:${DIM.hex}}
 .copy{appearance:none;flex:0 0 auto;border:0;background:none;padding:0;color:${SECONDARY.hex};font:inherit;font-size:12px;cursor:pointer}
-.copy:hover,.copy:focus-visible{color:${FROND.hex};outline:none}
-.links{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
-.links a.btn{text-decoration:none}
-.links a.plain{color:${SECONDARY.hex};font-size:13px}
-.links a.plain:hover{color:${FROND.hex}}
-footer{font-size:12px;color:${DIM.hex}}`
+.copy:hover,.copy:focus-visible{color:${FROND.hex};outline:none}`
 
 const COPY = `document.querySelectorAll('.copy').forEach(function(b){b.addEventListener('click',function(){
 navigator.clipboard.writeText(b.dataset.cmd).then(function(){b.textContent='copied';setTimeout(function(){b.textContent='copy'},1400)})})})`
@@ -59,10 +54,7 @@ ${SITE_CSS}</style>
 ${step('1. Install', 'curl -fsSL https://fern-agent.com/install | sh')}
 ${step('2. Start a session', 'fern')}
 </ol>
-<p class="note">Choose Claude Code, Codex or Antigravity to lead your workers. The worker tools are wired into each one for you, and the garden opens in a pane beside it.</p>
-<div class="links"><a class="btn" href="${REPO}">View on GitHub</a></div>
 </section>
-<footer>Open source under the MIT license.</footer>
 </main>
 <script id="scene" type="application/json">${safeJson(packScene(consentShots(SEED)))}</script>
 <script>${SCRIPT}</script>
