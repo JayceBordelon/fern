@@ -1,7 +1,7 @@
 // Read-only `fern status` and `fern pref` views, sharing account and default formatting.
 import pkg from '../package.json'
 import { quotaRows, readQuotas } from './draw/plans'
-import { CHOICES, INSTALL, accountOf, harnessRow, loadSession, syncPref } from './account'
+import { CHOICES, INSTALL, accountOf, harnessRow, loadSession, pushPref, syncPref } from './account'
 import type { Account, AuthSession } from './account'
 import { HARNESSES, PREF_VERSION, loadPref, savePref } from './config'
 import type { Harness, Pref } from './config'
@@ -39,11 +39,11 @@ function accountRows(session: AuthSession | Error | null, pref: Pref | Error | n
   return [`  ${ok()} ${bold(session.email)}`, `  ${shareLine(on)}`]
 }
 
-const SET_HINT = 'fern pref <harness> <model>'
+export const PREF_USAGE = ['fern pref <harness> <model>', 'fern pref --clear', 'fern pref --share-failures on|off'] as const
 
 function prefRows(pref: Pref | Error | null): string[] {
-  if (pref instanceof Error) return [`  ${warn()} ${alert('invalid preferences')}  ${dim(`run ${SET_HINT}`)}`]
-  if (pref === null || pref.harness === null || pref.model === null) return [`  ${off()} Not set  ${dim(`run fern or ${SET_HINT}`)}`]
+  if (pref instanceof Error) return [`  ${warn()} ${alert('invalid preferences')}  ${dim(`run ${PREF_USAGE[0]}`)}`]
+  if (pref === null || pref.harness === null || pref.model === null) return [`  ${off()} Not set  ${dim(`run fern or ${PREF_USAGE[0]}`)}`]
   return [
     `  ${pad('harness')}${bold(driverName(pref.harness))}`,
     `  ${pad('model')}${modelName(pref.model)}  ${dim(pref.model)}`,
@@ -61,20 +61,18 @@ export function formatPref(current: Pref | Error | null, session: AuthSession | 
 
 export type PrefOpts = { args: string[]; clear?: boolean; share?: string }
 
-const USAGE = 'fern pref <harness> <model>, fern pref --clear, or fern pref --share-failures on|off'
-
 async function savePrefEverywhere(next: Pref) {
   await savePref(next)
   await syncPref(next)
 }
 
-// The picker's choices as arguments: the same harness and model checks, with no prompts.
 async function setPref(opts: PrefOpts, current: Pref | Error | null) {
   if (opts.share !== undefined) {
     if (current instanceof Error) throw current
     if (opts.share !== 'on' && opts.share !== 'off') throw new Error('fern: --share-failures takes on or off')
     const next: Pref = { version: PREF_VERSION, harness: current?.harness ?? null, model: current?.model ?? null, share_failures: opts.share === 'on' }
-    await savePrefEverywhere(next)
+    await pushPref(next)
+    await savePref(next)
     return console.log(`  ${ok()} Failure sharing ${opts.share}.\n`)
   }
   const share_failures = current === null || current instanceof Error ? false : current.share_failures
@@ -82,7 +80,7 @@ async function setPref(opts: PrefOpts, current: Pref | Error | null) {
     await savePrefEverywhere({ version: PREF_VERSION, harness: null, model: null, share_failures })
     return console.log(`  ${ok()} Default cleared.\n`)
   }
-  if (opts.args.length !== 2) throw new Error(`fern: use ${USAGE}`)
+  if (opts.args.length !== 2) throw new Error(`fern: use ${PREF_USAGE.join(', ')}`)
   const [harness, model] = opts.args as [string, string]
   if (!HARNESSES.includes(harness as Harness)) throw new Error(`fern: harness must be one of ${HARNESSES.join(', ')}`)
   const models = modelsFor(harness as Harness)
@@ -94,11 +92,11 @@ async function setPref(opts: PrefOpts, current: Pref | Error | null) {
 
 export async function pref(opts: PrefOpts = { args: [] }) {
   const modes = [opts.args.length > 0, opts.clear === true, opts.share !== undefined].filter(Boolean).length
-  if (modes > 1) throw new Error(`fern: use one of ${USAGE}`)
-  const current = await loadPref().catch(error => error as Error)
+  if (modes > 1) throw new Error(`fern: use one of ${PREF_USAGE.join(', ')}`)
+  const current = await loadPref({ persistUpgrade: opts.share === undefined }).catch(error => error as Error)
   if (modes === 1) return setPref(opts, current)
   console.log(formatPref(current, safeSession()))
-  if (!process.stdin.isTTY) return console.log(`  ${dim(`Set it without a terminal with ${USAGE}.`)}\n`)
+  if (!process.stdin.isTTY) return console.log(`  ${dim(`Set it without a terminal with ${PREF_USAGE.join(', ')}.`)}\n`)
   const valid = current !== null && !(current instanceof Error)
   const has = valid && current.harness !== null && current.model !== null
   const share = valid ? current.share_failures : false

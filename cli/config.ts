@@ -67,7 +67,7 @@ export function loadPrefSync(): Pref | null {
   return parsePref(upgradePref(raw), path)
 }
 
-export async function loadPref(): Promise<Pref | null> {
+export async function loadPref({ persistUpgrade = true } = {}): Promise<Pref | null> {
   const path = prefPath()
   const f = Bun.file(path)
   if (!(await f.exists())) return null
@@ -79,7 +79,7 @@ export async function loadPref(): Promise<Pref | null> {
   }
   if (!isLegacyPref(raw)) return parsePref(raw, path)
   const upgraded = parsePref(upgradePref(raw), path)
-  await savePref(upgraded)
+  if (persistUpgrade) await savePref(upgraded)
   return upgraded
 }
 
