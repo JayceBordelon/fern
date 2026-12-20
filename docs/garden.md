@@ -1,26 +1,18 @@
 ---
-title: How the garden works
-description: Shared daemon, worker routing, plan usage, local SQLite log and privacy boundaries.
+title: Garden
+description: Follow runs, read plan usage and find out what Fern keeps locally.
 ---
 
-# The garden
+Watch the fern grow as your session fills its context window. The gardener prunes it when Fern detects compaction. Subagents and [workers](multi-model.md) have their own model badges and milestone tracks.
 
-Each launch gets a run ID. The garden follows the driver, its subagents and its [workers](multi-model.md) together. Use `fern garden --attach <run>` to follow one run or `fern garden --replay <file>` to play a saved recording offline.
+Find a run ID in the Daemon section of [`fern status`](../README.md#flags-and-commands). Run `fern garden --attach <run>` to follow that run or `fern garden --replay <file>` to view a recording offline.
 
-Closing a pane leaves the local daemon running. All sessions share it, even with different `FERN_HOME` directories. If startup times out, check that ports 4318 and 4319 are free. Set `FERN_DAEMON_TIMEOUT_MS` to allow more startup time.
+Closing the pane leaves the shared daemon running between sessions.
 
-## What the harness reports
+## Plan usage
 
-| Harness | Context and pruning | Plan usage |
-| --- | --- | --- |
-| Claude Code | Reports its context window, compaction and clears. Hooks identify subagents. | The status line supplies usage. The row disappears after five minutes without an update. |
-| Codex | Fern looks up the model's context window at startup. A drop in fill over 40% signals pruning. | Some plans report only a weekly limit. |
-| Antigravity | Reports token counts without a window size. | Gemini and hosted Claude have separate limits. The garden shows the pool closest to its limit. |
-
-Plan figures show the percentage used over five hours and a week. A missing figure means the provider has yet to report it. The live pane receives updates as they arrive. Offline recordings omit plan usage.
+The live garden shows the percentage used for each reported five-hour or weekly limit. If a provider has multiple quota pools, the garden shows the pool closest to its limit. Recordings omit plan usage.
 
 ## Local data
 
-Fern listens on this machine only. Local clients can see run IDs, worker status, model names and usage. Fern turns off content logging in each harness. It keeps event metadata, including task titles, token counts and tool outcomes, in [local storage](config.md). Each harness manages its own history.
-
-Fern removes events older than a day and drops old runs with no remaining events or active workers. The separate upload queue follows your [sharing choice](account.md).
+Fern keeps a day of garden events in [local storage](config.md#paths). Events include token counts and tool outcomes. Run and worker records include model names and task titles. The garden log omits prompts, replies and tool contents. See [what shared failure reports contain](account.md#share-failures).

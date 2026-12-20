@@ -1,35 +1,21 @@
 ---
-title: Preferences and roles
-description: Saved harness defaults in preferences.json and worker roles in roles.json.
+title: Configuration
+description: Manage your default driver, local paths and worker roles.
 ---
 
-# Configuration and paths
+Run `fern pref` to set, change or clear your default harness and model. Fern saves the default and your [sharing setting](account.md#share-failures) in `preferences.json`.
 
-The config directory holds `preferences.json` and your private `session.json`. The state directory holds `fern.db` and `daemon.log`.
+## Paths
 
-| OS | Config dir | State dir |
+The config directory holds `preferences.json` and the private `session.json`. The state directory holds `fern.db` and `daemon.log`.
+
+| OS | Config default | State default |
 | --- | --- | --- |
-| macOS | `$XDG_CONFIG_HOME/fern` when set, else `~/Library/Application Support/fern` | `~/Library/Application Support/fern` |
-| Linux | `$XDG_CONFIG_HOME/fern`, else `~/.config/fern` | `$XDG_STATE_HOME/fern`, else `~/.local/state/fern` |
-| Windows | `%APPDATA%\fern` | `%LOCALAPPDATA%\fern` |
+| macOS | `~/Library/Application Support/fern` | `~/Library/Application Support/fern` |
+| Linux | `~/.config/fern` | `~/.local/state/fern` |
 
-`FERN_HOME` puts both config and state files in one folder and must be on a local disk.
-
-## preferences.json
-
-Fern saves your default driver and [sharing choice](account.md) together.
-
-```json
-{
-  "version": 2,
-  "harness": "claude",
-  "model": "claude-opus-5-5",
-  "share_failures": false
-}
-```
-
-Use `claude`, `codex` or `agy` for `harness` and the exact model ID for `model`. Clear both to `null` to pick a driver on each launch.
+Set `XDG_CONFIG_HOME` to use its `fern` subdirectory for config. On Linux, `XDG_STATE_HOME` works the same way for state. Set `FERN_HOME` to put both in one directory on a local disk.
 
 ## Worker roles
 
-Fern ships seven roles. Each supplies a short instruction before the worker's brief. The task selects the role unless you specify one in [worker_start](multi-model.md).
+Ask your driver to call `roles_list` to see the built-in roles. Fern adds the role's instructions to the worker's brief. To override the role chosen for the task type, pass `role` to [`worker_start`](multi-model.md#garden-tools).

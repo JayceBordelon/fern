@@ -1,52 +1,40 @@
 ---
-title: Many models, one garden
-description: Drivers, workers, garden MCP tools, access levels and milestones across Claude, GPT and Gemini.
+title: Workers and routing
+description: Delegate tasks, choose models and report failures.
 ---
 
-# Drivers and workers
-
-Your driver splits work into tasks and checks the results. Each worker sees its own brief. Include the workspace, constraints and checks it needs.
+Ask the main agent, called the driver, to delegate a task. Give it the workspace, constraints and checks to include in the worker's brief. A worker can use a different harness from its driver.
 
 ## Garden tools
 
-| MCP tool | Use |
+| Tool | Use |
 | --- | --- |
-| `worker_start` | Supply `task`, `title` and `prompt`. Optionally set `size`, `role`, `model`, `cwd` or `full_access`. Fern returns a worker ID, harness, model, effort and reason. |
-| `worker_status` | Poll for the last reply or error. The driver receives no automatic notification. |
-| `worker_send` | Resume a worker's session with the same model and effort. |
+| `worker_start` | Give a task type, title and prompt. Fern returns a worker ID and explains its model and effort choice. |
+| `worker_status` | Check progress, the last reply or an error. |
+| `worker_send` | Send a follow-up in the same session once the worker has finished. |
 | `worker_stop` | Stop a running worker and its child processes. |
-| `roles_list` | See the [built-in roles](config.md). |
-| `milestones` | Start at zero with a total and first label. Update the count and next label at each step. An optional `title` renames the task. |
-| `commit` | A running worker can supply a message to stage all changes and commit with the configured Git identity. The tool returns the new commit ID. |
-| `report_failure` | The main driver supplies `worker`, `kind`, `explanation` and `blame`. |
+| `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
 
-## How Fern chooses
+## Model selection
 
-Fern estimates token cost at the highest effort the model supports up to the task's target. Medium is the default size.
+Set the task type and size in `worker_start`. Size defaults to medium. Fern picks the highest supported effort up to the task's target, then compares estimated token costs.
 
-| Task | Small | Medium | Large |
-| --- | --- | --- | --- |
-| `quick` | low | low | medium |
-| `explore` | low | medium | high |
-| `research`, `implement`, `review` | medium | high | xhigh |
-| `implement_hard`, `long_horizon` | high | xhigh | max |
+Fern starts with the cheapest eligible model. On later starts of the same task type, it skips models with recent worker failures and steps up by cost. If all eligible models have failed, Fern returns an error. Set `FERN_FAILURE_WINDOW_DAYS` before starting the daemon to change the default 14-day window.
 
-Small, medium and large tasks require 5%, 15% and 40% left in each reported quota window. Hard implementation and long tasks need twice as much. A small quick lookup can use the last 1%.
+Small, medium and large tasks require 5%, 15% and 40% quota left in every reported window. `implement_hard` and `long_horizon` need twice as much. A small `quick` task needs 1%. A recognized quota error blocks the pool until reset, or until the failure window ends if no reset is known.
 
-A quota error blocks every model in that pool until reset. It does not count against the model afterward.
+To override cost, failure history and minimum headroom, pass an exact [model ID](../cli/models.json) in `model`. It still needs to be enabled, signed in and below its quota limit.
 
-The cheapest eligible model wins. Fern skips models that failed the same task type in the past 14 days. Set `FERN_FAILURE_WINDOW_DAYS` before starting the daemon to change this window. If nothing qualifies, the driver gets an error.
+## Failures
 
-To request a model, use its exact [catalog ID](../cli/models.json), such as `gpt-6.2-sol` or `agy:claude-opus-5-5`. This overrides price, past failures and minimum headroom. The model must be enabled and its pool signed in with quota remaining.
+Fern records a failure when a running worker fails or is stopped. An idle follow-up or a retry in the same run with the same title and task type also counts if that turn has no failure yet. Fern blames the driver for a recorded retry with a rewritten brief on the same model.
 
-## What counts as a failure
+Ask the driver to call `report_failure` after its worker finishes with a wrong, incomplete, broken, slow or costly result. Pass `worker`, `kind`, `explanation` and `blame`. Use `orchestrator` for a bad brief and `worker` for a worker error. Only worker blame affects model selection.
 
-Fern records a failure when a worker fails or stops, gets a follow-up while idle, or is retried with the same title and task type in one run. A rewritten brief sent to the same model counts against the driver. Driver mistakes never disqualify worker models.
+Run `fern failures` to see recent counts by worker model and by driver model. Review [failure sharing](account.md#share-failures) before sending reports to your account.
 
-Use `report_failure` for a wrong result, incomplete work, breakage, delay or excessive cost. Set `blame` to `orchestrator` if the brief was unclear or misleading, otherwise use `worker`. See [what gets shared](account.md).
+## Workspace access
 
-## Access
+Assign each worker a clean Git worktree with `cwd`. A running worker can use `commit` with a message to stage all changes in that worktree and commit with the configured Git identity. The tool returns the commit ID.
 
-Give each worker a separate, clean Git worktree. Check the diff before requesting a commit.
-
-Codex workers can write in the workspace. Claude Code accepts edits without interactive prompts. Antigravity skips permission prompts. Use `full_access` only when you authorize it for that task. The garden marks those workers with `! full`.
+Codex workers can write in their workspace. Claude Code workers accept edits without prompting. Antigravity workers skip permission prompts. Authorize `full_access` per task to bypass Codex sandboxing and approvals or Claude Code permission checks. The garden marks those workers with `! full`.

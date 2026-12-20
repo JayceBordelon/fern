@@ -1,34 +1,37 @@
 ---
 title: Fern
-description: A terminal garden for Claude Code, Codex and Antigravity, with automatic worker routing.
+description: Install Fern, start a session and find the user guides.
 ---
 
-# Fern
-
-Fern wraps Claude Code, Codex and Antigravity in one command and opens a live braille garden beside your session. The big gardener tends a fern that grows with the driver's context window and prunes it on compaction, while each subagent and worker joins as a friend in its own color with a milestone track and model badge.
+Fern connects your coding agent to a live terminal garden.
 
 ## Install
+
+Install on macOS or Linux. The script puts `fern` in `~/.local/bin`. Run it again to upgrade.
 
 ```sh
 curl -fsSL https://fern-agent.com/install | sh
 ```
 
-This installs `fern` into `~/.local/bin` on macOS or Linux and upgrades an existing install. Homebrew users can run `brew install JayceBordelon/fern/fern`.
+With Homebrew, run `brew install JayceBordelon/fern/fern`.
 
 ## First run
+
+Run this in an interactive terminal.
 
 ```sh
 fern
 ```
 
-On first launch, Fern signs you in with Google in your browser and presents two optional data switches (both off by default), then asks which harness and model to start with. In tmux or Ghostty on macOS it opens the garden pane on the right automatically, and elsewhere you can run `fern garden` in another pane.
+Follow the [sign-in prompt](account.md) if it appears.
 
-See the [README](../README.md) for the full list of commands and flags.
+Choose Claude Code, Codex or Antigravity and a model if you have no saved default. Fern uses your harness login. Choose whether to save your selection, then start or resume a session.
+
+In tmux or in Ghostty on macOS, Fern opens the garden on the right and leaves focus in the chat. Elsewhere, run `fern garden` in another pane. Fern skips opening a pane if a garden is already open or you pass `--no-garden`.
 
 ## Guides
 
-- [How the garden works](garden.md): the shared daemon, worker routing, plan usage, local SQLite log and privacy boundaries.
-- [Many models, one garden](multi-model.md): drivers, workers, garden MCP tools, access levels and milestones.
-- [Preferences and roles](config.md): saved defaults in `preferences.json` and worker prompts in `roles.json`.
-- [Your Fern account](account.md): Google sign-in, local session storage, optional data choices, cloud sync and harness logins.
-- [Design tokens and layout](../DESIGN.md): colors, glyphs, motion and pane rules.
+- [Garden](garden.md)
+- [Workers and routing](multi-model.md)
+- [Configuration](config.md)
+- [Account and data](account.md)

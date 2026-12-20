@@ -49,7 +49,6 @@ export default defineConfig({
     starlight({
       title: 'fern',
       disable404Route: true, // Vercel serves site/404.html for the whole domain.
-      description: 'A terminal garden for Claude Code, Codex and Antigravity, with automatic worker routing.',
       favicon: '/fern-mark.svg',
       logo: {
         dark: '../site/fern-mark.svg',
@@ -102,28 +101,9 @@ export default defineConfig({
         },
       },
       sidebar: [
-        {
-          label: 'Getting started',
-          items: [{ label: 'Overview', slug: 'index' }],
-        },
-        {
-          label: 'The garden',
-          items: [{ label: 'How the garden works', slug: 'garden' }],
-        },
-        {
-          label: 'Workers and routing',
-          items: [
-            { label: 'Many models, one garden', slug: 'multi-model' },
-          ],
-        },
-        {
-          label: 'Configuration',
-          items: [{ label: 'Preferences and roles', slug: 'config' }],
-        },
-        {
-          label: 'Account and data',
-          items: [{ label: 'Your Fern account', slug: 'account' }],
-        },
+        'index',
+        { label: 'Guides', items: ['garden', 'multi-model'] },
+        { label: 'Settings', items: ['config', 'account'] },
       ],
     }),
     fernAssets(),
