@@ -2,6 +2,24 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.8.1] - 2026-12-20
+
+### Added
+
+- Choose from 15 worker specialties. Each adds task guidance and a matching character without changing model routing or access.
+- Workers can report a wait and show a short speech bubble for four seconds. Bubbles stay out of Garden recordings.
+- Select a worker with the keyboard or mouse, press Enter for details and press P for plan usage.
+
+### Changed
+
+- Fern runs as one Rust executable. The launcher, local daemon, worker tools and Garden share the same binary. Existing preferences and Garden data carry over.
+- The Garden fills its pane with full-width crew rows. The initial tmux split is 40%. Ghostty uses its default split.
+- The driver prompt assigns one writer per change and keeps independent reviews separate.
+
+### Removed
+
+- The full Garden is now the default for both `fern` and `fern garden`. Remove `--full` from existing commands. Use `--no-garden` to skip opening the pane.
+
 ## [1.7.5] - 2026-12-19
 
 ### Added

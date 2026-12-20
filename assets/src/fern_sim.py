@@ -1,8 +1,8 @@
-"""The garden pane through a run, drawn by Fern's own paneLines (through bun), so the demos show its real frames."""
+"""The garden pane through a run, drawn by the Rust viewer, so the demos show its real frames."""
 import json, os, subprocess
 from brand import SEC, TOKENS
 
-# Every token by its name in cli/draw/tokens.ts, the crew's colors among them.
+# Every token by its name in cli/assets/palette.json, the crew's colors among them.
 TONES = {**{name.lower(): hex_ for name, hex_ in TOKENS.items()}, "secondary": SEC, None: None}
 
 
@@ -11,7 +11,7 @@ def pane(columns, rows, at=None):
     `at` seconds only the frame at that moment."""
     here = os.path.dirname(os.path.abspath(__file__))
     args = [str(columns), str(rows)] + ([] if at is None else [str(at)])
-    out = subprocess.run(["bun", os.path.join(here, "pane_frames.ts")] + args, check=True, capture_output=True, text=True, cwd=here).stdout
+    out = subprocess.run(["cargo", "run", "--quiet", "--release", "--locked", "--features", "art", "--example", "pane_frames", "--"] + args, check=True, capture_output=True, text=True, cwd=here).stdout
     data = json.loads(out)
     return data["tick"], [[[(t, TONES[tone]) for t, tone in row] for row in frame] for frame in data["frames"]]
 

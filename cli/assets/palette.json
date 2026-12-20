@@ -1,0 +1,134 @@
+{
+  "tones": {
+    "frond": {
+      "hex": "#7bd88f",
+      "ansi": 114
+    },
+    "sprout": {
+      "hex": "#b8f2c2",
+      "ansi": 157
+    },
+    "moss": {
+      "hex": "#2f6b3f",
+      "ansi": 65
+    },
+    "crozier": {
+      "hex": "#c8a66b",
+      "ansi": 179
+    },
+    "straw": {
+      "hex": "#a68b62",
+      "ansi": 137
+    },
+    "ash": {
+      "hex": "#8b8f88",
+      "ansi": 245
+    },
+    "buddy": {
+      "hex": "#f2924c",
+      "ansi": 208
+    },
+    "background": {
+      "hex": "#090e13",
+      "ansi": 233
+    },
+    "text": {
+      "hex": "#c5c9c7",
+      "ansi": 251
+    },
+    "secondary": {
+      "hex": "#a4a7a4",
+      "ansi": 248
+    },
+    "dim": {
+      "hex": "#6f7472",
+      "ansi": 243
+    },
+    "line": {
+      "hex": "#1f262d",
+      "ansi": 235
+    },
+    "ember": {
+      "hex": "#e06c75",
+      "ansi": 167
+    },
+    "chicory": {
+      "hex": "#56bff5",
+      "ansi": 74
+    },
+    "foxglove": {
+      "hex": "#f59ad0",
+      "ansi": 218
+    },
+    "buttercup": {
+      "hex": "#e8d45a",
+      "ansi": 185
+    },
+    "violet": {
+      "hex": "#a582f5",
+      "ansi": 141
+    },
+    "dewdrop": {
+      "hex": "#3fd6c0",
+      "ansi": 80
+    },
+    "fuchsia": {
+      "hex": "#ea5fd2",
+      "ansi": 170
+    },
+    "snowdrop": {
+      "hex": "#ece6d6",
+      "ansi": 254
+    },
+    "cornflower": {
+      "hex": "#6f9cf7",
+      "ansi": 69
+    }
+  },
+  "crew": [
+    "chicory",
+    "foxglove",
+    "buttercup",
+    "violet",
+    "dewdrop",
+    "fuchsia",
+    "snowdrop",
+    "cornflower"
+  ],
+  "order": [
+    "frond",
+    "secondary",
+    "dim",
+    "ember",
+    "sprout",
+    "chicory",
+    "foxglove",
+    "buttercup",
+    "violet",
+    "dewdrop",
+    "fuchsia",
+    "snowdrop",
+    "cornflower",
+    "frond",
+    "sprout",
+    "moss",
+    "crozier",
+    "straw",
+    "ash",
+    "buddy",
+    "background",
+    "text",
+    "secondary",
+    "dim",
+    "line",
+    "ember",
+    "chicory",
+    "foxglove",
+    "buttercup",
+    "violet",
+    "dewdrop",
+    "fuchsia",
+    "snowdrop",
+    "cornflower"
+  ]
+}

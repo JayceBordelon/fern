@@ -1,11 +1,10 @@
+import json
 import math
-import os, re
+import os
 
-# Every color comes from Fern's own tokens, read from cli/draw/tokens.ts at build time.
-_TOKENS_TS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cli", "draw", "tokens.ts")
-with open(_TOKENS_TS, encoding="utf-8") as _f:
-    _src = _f.read()
-TOKENS = {name: hex_.upper() for name, hex_ in re.findall(r"export const (\w+): Tone = \{ hex: '(#[0-9a-fA-F]{6})'", _src)}
+_PALETTE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cli", "assets", "palette.json")
+with open(_PALETTE, encoding="utf-8") as _f:
+    TOKENS = {name.upper(): tone["hex"].upper() for name, tone in json.load(_f)["tones"].items()}
 FROND, SPROUT, MOSS, CROZIER = TOKENS["FROND"], TOKENS["SPROUT"], TOKENS["MOSS"], TOKENS["CROZIER"]
 BG, TEXT, SEC, DIM, LINE = TOKENS["BACKGROUND"], TOKENS["TEXT"], TOKENS["SECONDARY"], TOKENS["DIM"], TOKENS["LINE"]
 

@@ -1,0 +1,294 @@
+[
+  {
+    "name": "milestones",
+    "description": "Report progress as milestones so the person watching the garden sees a track fill. Call it with done 0, total and the first milestone as label before starting, then again each time one is reached. Pass optional title to set or refine the task title. Workers started by Fern are known by their own id, so agent can be left out there.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The worker or subagent id"
+        },
+        "done": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "label": {
+          "type": "string",
+          "description": "The milestone being worked on"
+        },
+        "title": {
+          "type": "string",
+          "description": "Optional short plain-language task title to set or refine"
+        }
+      },
+      "required": [
+        "done",
+        "total",
+        "label"
+      ]
+    }
+  },
+  {
+    "name": "roles_list",
+    "description": "List optional worker roles and their purposes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "worker_start",
+    "description": "Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. Check on it with worker_status. Set full_access only when the user asked for it for this task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "enum": [
+            "explore",
+            "research",
+            "implement",
+            "implement_hard",
+            "review",
+            "long_horizon",
+            "quick"
+          ],
+          "description": "The kind of work"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short plain-language name for the work, at most about 40 characters (e.g. \"CLI picker and fern pref\")"
+        },
+        "size": {
+          "type": "string",
+          "enum": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "description": "Expected scope of work, medium by default"
+        },
+        "role": {
+          "type": "string",
+          "description": "Optional prompt from roles_list"
+        },
+        "specialist": {
+          "type": "string",
+          "enum": [
+            "researcher",
+            "coder",
+            "reviewer",
+            "debugger",
+            "tester",
+            "profiler",
+            "designer",
+            "writer",
+            "animator",
+            "planner",
+            "explorer",
+            "architect",
+            "analyst",
+            "operator",
+            "librarian"
+          ],
+          "description": "Optional specialty that adds a focused brief and picks the worker's character in the garden. It never changes the role, model or access"
+        },
+        "model": {
+          "type": "string",
+          "description": "Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The task"
+        },
+        "full_access": {
+          "type": "boolean",
+          "description": "Only when the user asked for full access for this task"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "The workspace, default the garden's working directory"
+        }
+      },
+      "required": [
+        "task",
+        "title",
+        "prompt"
+      ]
+    }
+  },
+  {
+    "name": "worker_status",
+    "description": "A worker's status (working, idle, failed or stopped), its last reply once idle, and its error once failed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "worker": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker"
+      ]
+    }
+  },
+  {
+    "name": "worker_send",
+    "description": "Send an idle worker a follow-up message in the same session. Check on it with worker_status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "worker": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker",
+        "message"
+      ]
+    }
+  },
+  {
+    "name": "worker_stop",
+    "description": "Stop a working worker.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "worker": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker"
+      ]
+    }
+  },
+  {
+    "name": "report_failure",
+    "description": "Report a worker failure so Fern routes around weak models and tracks bad briefs. Call this when a finished worker produced a wrong, incomplete, broken, slow or costly result. Blame yourself honestly by setting blame to \"orchestrator\" when your brief was under-specified, missing context or misleading.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "worker": {
+          "type": "string",
+          "pattern": "^w[1-9]\\d*$",
+          "description": "The id from worker_start"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "wrong_result",
+            "incomplete",
+            "broke_something",
+            "too_slow",
+            "too_costly"
+          ],
+          "description": "What went wrong"
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What went wrong or what the brief missed"
+        },
+        "blame": {
+          "type": "string",
+          "enum": [
+            "worker",
+            "orchestrator"
+          ],
+          "description": "worker if the model fell short, orchestrator if the brief was bad or under-specified"
+        }
+      },
+      "required": [
+        "worker",
+        "kind",
+        "explanation",
+        "blame"
+      ]
+    }
+  },
+  {
+    "name": "routing_guide",
+    "description": "Read optional model recommendations by domain. This does not start a worker or change routing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "commit",
+    "description": "Stage all changes in your assigned Git working tree and commit with the configured identity. Returns the new SHA.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "message"
+      ]
+    }
+  },
+  {
+    "name": "say",
+    "description": "Show one short sentence over your character for four seconds. Fern leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "One plain sentence of at most 44 characters"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "worker_state",
+    "description": "Tell the garden whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Fern keeps your latest state for viewers who connect later and clears it when your turn ends. Fern knows which worker you are, so there is no worker argument.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "waiting",
+            "working"
+          ],
+          "description": "waiting when blocked, working when you carry on"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional few words on what you are waiting for"
+        }
+      },
+      "required": [
+        "state"
+      ]
+    }
+  }
+]

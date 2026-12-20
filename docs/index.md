@@ -27,7 +27,7 @@ Follow the [sign-in prompt](account.md) if it appears.
 
 Choose Claude Code, Codex or Antigravity and a model if you have no saved default. Fern uses your harness login. Choose whether to save your selection, then start or resume a session.
 
-In tmux or in Ghostty on macOS, Fern opens the garden on the right and leaves focus in the chat. Elsewhere, run `fern garden` in another pane. Fern skips opening a pane if a garden is already open or you pass `--no-garden`.
+In tmux and in Ghostty on macOS, Fern opens the garden on the right and leaves focus in the chat. In other terminals, run `fern garden` in a separate pane. Fern skips opening a pane if a garden is already open or you pass `--no-garden`.
 
 ## Guides
 
