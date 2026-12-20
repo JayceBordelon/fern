@@ -41,9 +41,13 @@ fn reply(v: Value) -> Response {
     ([("cache-control", "no-store")], Json(v)).into_response()
 }
 
+mod signals;
+use signals::Turn;
+
 struct Log {
     ingest: Ingest,
     milestones: BTreeMap<(String, String), Value>,
+    turns: BTreeMap<(String, String), Turn>,
 }
 pub(crate) struct Daemon {
     log: Mutex<Log>,
@@ -66,6 +70,7 @@ impl Daemon {
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
                 milestones: BTreeMap::new(),
+                turns: BTreeMap::new(),
             }),
             publish: broadcast::channel(8192).0,
             callbacks: Callbacks::default(),
@@ -100,6 +105,7 @@ impl Daemon {
             }
             if let Some(event) = m.get("event") {
                 self.workers.observe(event);
+                log.turn(event);
             }
             let _ = self.publish.send(Arc::new(m));
         }
@@ -122,6 +128,7 @@ impl Daemon {
         log.ingest.prune(now, &expired);
         self.workers.prune(&expired);
         log.milestones.retain(|(id, _), _| !expired.contains(id));
+        log.turns.retain(|(id, _), _| !expired.contains(id));
         Ok(())
     }
     async fn status(&self) -> Value {
@@ -163,6 +170,12 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .filter(|((id, _), _)| run.as_ref().is_none_or(|r| r == id))
         .map(|(_, m)| m.clone())
         .collect();
+    let states: Vec<_> = log
+        .turns
+        .iter()
+        .filter(|((id, _), _)| run.as_ref().is_none_or(|r| r == id))
+        .filter_map(|(_, turn)| turn.state().cloned())
+        .collect();
     drop(log);
     let mut usage = if plans {
         app.usage.current().await
@@ -184,7 +197,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                 Err(e)=>{yield Err(std::io::Error::other(e));return}
             }
         }
-        for m in milestones {yield Ok(format!("{m}\n"))}
+        for m in milestones.into_iter().chain(states) {yield Ok(format!("{m}\n"))}
         loop{
             tokio::select!{
                 _=app.stop.cancelled()=>break,
@@ -277,7 +290,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                 .iter()
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
-                    Some("commit") => agent.is_some() && run.is_some(),
+                    Some("commit" | "say" | "worker_state") => agent.is_some() && run.is_some(),
                     Some("routing_guide" | "report_failure") => agent.is_none() && run.is_some(),
                     _ => agent.is_none(),
                 })
@@ -361,6 +374,10 @@ async fn call(
             "Supply only a commit message."
         );
         return app.workers.commit(run, who, message).await;
+    }
+    if name == "say" || name == "worker_state" {
+        let who = agent.with_context(|| format!("Only a worker can use {name}."))?;
+        return app.signal(run, who, name, args).await;
     }
     ensure!(
         agent.is_none(),

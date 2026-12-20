@@ -17,14 +17,13 @@ use tokio::{
 };
 
 const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help.txt"));
-// Flags that take no value. Every other --name takes the next argument.
-const BOOLEAN: [&str; 9] = [
+// Flags that take no value. Other supported options take the next argument.
+const BOOLEAN: [&str; 8] = [
     "no-garden",
     "no-orchestrator",
     "new",
     "continue",
     "resume",
-    "full",
     "help",
     "version",
     "clear",
@@ -53,6 +52,7 @@ impl Args {
             let key = match arg.as_str() {
                 "-v" => "version",
                 "-h" => "help",
+                "--full" => bail!("unknown option --full. The full garden opens by default."),
                 s if s.starts_with("--") => &s[2..],
                 _ => {
                     parsed.positional.push(arg);
@@ -68,13 +68,6 @@ impl Args {
             parsed.flags.insert(key.into(), value);
         }
         Ok(parsed)
-    }
-}
-fn columns(width: u16) -> Option<u16> {
-    match width {
-        0..=80 => None,
-        81..=84 => Some(20),
-        _ => Some(24),
     }
 }
 fn pane_target(value: Option<String>) -> Vec<String> {
@@ -95,42 +88,16 @@ enum GardenAction {
     Tmux,
     Ghostty,
 }
-// Only a --full Ghostty launch splits on its own. A compact
-// Ghostty split would leave a half window pane, so compact Ghostty only hints.
-fn garden_action(
-    ghostty: bool,
-    tmux: bool,
-    viewers: Option<u64>,
-    no_garden: bool,
-    full: bool,
-    pane_width: Option<u16>,
-) -> GardenAction {
+fn garden_action(ghostty: bool, tmux: bool, viewers: Option<u64>, no_garden: bool) -> GardenAction {
     if no_garden || viewers != Some(0) {
         GardenAction::Skip
     } else if tmux {
-        if full || pane_width.and_then(columns).is_some() {
-            GardenAction::Tmux
-        } else {
-            GardenAction::Hint
-        }
-    } else if ghostty && full {
+        GardenAction::Tmux
+    } else if ghostty {
         GardenAction::Ghostty
     } else {
         GardenAction::Hint
     }
-}
-async fn pane_width() -> Option<u16> {
-    let out = Command::new("tmux")
-        .args(["display-message", "-p"])
-        .args(pane_target(env::var("TMUX_PANE").ok()))
-        .arg("#{pane_width}")
-        .output()
-        .await
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok())
-        .flatten()
 }
 // Ghostty runs the command in a fresh login shell whose PATH may not reach fern, so the arguments are absolute paths.
 fn ghostty_script(command: &[String]) -> String {
@@ -151,16 +118,9 @@ fn ghostty_script(command: &[String]) -> String {
 end tell"#
     )
 }
-// The new pane runs this binary's garden command. Without cols, tmux makes its default half split.
-async fn split_garden(
-    action: &GardenAction,
-    full: bool,
-    cols: Option<u16>,
-) -> Result<&'static str> {
-    let mut garden = vec![env::current_exe()?.display().to_string(), "garden".into()];
-    if full {
-        garden.push("--full".into());
-    }
+// The new pane runs this binary's garden command in a new right pane. Ghostty chooses its own split size.
+async fn split_garden(action: &GardenAction) -> Result<&'static str> {
+    let garden = [env::current_exe()?.display().to_string(), "garden".into()];
     let out = if *action == GardenAction::Ghostty {
         let script = ghostty_script(&garden);
         Command::new("osascript")
@@ -168,13 +128,12 @@ async fn split_garden(
             .output()
             .await?
     } else {
-        let mut cmd = Command::new("tmux");
-        cmd.args(["split-window", "-h", "-d"])
-            .args(pane_target(env::var("TMUX_PANE").ok()));
-        if let Some(cols) = cols {
-            cmd.args(["-l", &cols.to_string()]);
-        }
-        cmd.args(&garden).output().await?
+        Command::new("tmux")
+            .args(["split-window", "-h", "-d", "-l", "40%"])
+            .args(pane_target(env::var("TMUX_PANE").ok()))
+            .args(&garden)
+            .output()
+            .await?
     };
     let terminal = if *action == GardenAction::Ghostty {
         "ghostty"
@@ -211,21 +170,16 @@ async fn wait_for_garden(terminal: &str) -> Result<()> {
     bail!("garden did not connect within 5000 ms ({cause}). Pass --no-garden to launch without it.")
 }
 // Opens the garden beside a launch when the daemon shows no viewer. Otherwise it prints the manual hint.
-async fn garden_beside(full: bool, no_garden: bool, viewers: Option<u64>) -> Result<()> {
+async fn garden_beside(no_garden: bool, viewers: Option<u64>) -> Result<()> {
     let tmux = env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let ghostty =
         cfg!(target_os = "macos") && env::var_os("TERM_PROGRAM").is_some_and(|v| v == "ghostty");
-    let width = if tmux && !full && !no_garden && viewers == Some(0) {
-        pane_width().await
-    } else {
-        None
-    };
-    let action = garden_action(ghostty, tmux, viewers, no_garden, full, width);
+    let action = garden_action(ghostty, tmux, viewers, no_garden);
     match action {
         GardenAction::Skip => {}
         GardenAction::Hint => eprintln!("Open the garden beside this: fern garden"),
         GardenAction::Tmux | GardenAction::Ghostty => {
-            let terminal = split_garden(&action, full, width.and_then(columns)).await?;
+            let terminal = split_garden(&action).await?;
             wait_for_garden(terminal).await?;
         }
     }
@@ -311,12 +265,7 @@ async fn start(args: &Args) -> Result<i32> {
     .await?;
     let health = ensure_daemon().await?;
     let refresh = tokio::spawn(pull());
-    garden_beside(
-        args.has("full"),
-        args.has("no-garden"),
-        health["viewers"].as_u64(),
-    )
-    .await?;
+    garden_beside(args.has("no-garden"), health["viewers"].as_u64()).await?;
     eprintln!(
         "fern: {} · {} · run {run}",
         commands::driver_name(&driver),
@@ -388,11 +337,7 @@ async fn run() -> Result<i32> {
                     .to_owned()
             };
             let attach = args.get("attach").map(str::to_owned);
-            if args.has("full") {
-                garden::full_garden(attach, replay, note).await?
-            } else {
-                garden::garden(attach, replay, note).await?
-            }
+            garden::garden(attach, replay, note).await?
         }
         Some("login") => {
             let (session, fresh) = account::signed_in().await?;
@@ -439,73 +384,44 @@ mod tests {
     use super::*;
     #[test]
     fn preserve_harness_flags_and_explicit_session() {
-        let args =
-            Args::parse(["--continue", "--no-garden", "--", "--version", "a b"].map(str::to_owned))
-                .unwrap();
+        let args = Args::parse(
+            [
+                "--continue",
+                "--no-garden",
+                "--",
+                "--version",
+                "--full",
+                "a b",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
         assert!(args.has("continue") && args.has("no-garden") && !args.has("version"));
-        assert_eq!(args.rest, ["--version", "a b"]);
+        assert_eq!(args.rest, ["--version", "--full", "a b"]);
     }
     #[test]
-    fn always_leave_sixty_columns_for_chat() {
-        assert_eq!(columns(80), None);
-        assert_eq!(columns(81), Some(20));
-        assert_eq!(columns(84), Some(20));
-        assert_eq!(columns(85), Some(24));
+    fn target_only_valid_tmux_pane_ids() {
         assert_eq!(pane_target(Some("%13".into())), ["-t", "%13"]);
         assert!(pane_target(Some("%3 ;".into())).is_empty());
     }
     #[test]
-    fn split_only_when_no_viewer_and_the_pane_fits() {
+    fn split_by_default_only_when_no_viewer() {
         use GardenAction::*;
-        assert_eq!(
-            garden_action(false, true, Some(0), false, false, Some(120)),
-            Tmux
-        );
-        assert_eq!(
-            garden_action(false, true, Some(0), false, false, Some(80)),
-            Hint
-        );
-        assert_eq!(
-            garden_action(false, true, Some(0), false, true, Some(80)),
-            Tmux
-        );
-        assert_eq!(garden_action(false, true, Some(0), false, true, None), Tmux);
-        assert_eq!(
-            garden_action(false, true, Some(0), true, true, Some(120)),
-            Skip
-        );
-        assert_eq!(garden_action(false, true, Some(1), false, true, None), Skip);
-        assert_eq!(
-            garden_action(false, true, None, false, false, Some(120)),
-            Skip
-        );
-        assert_eq!(
-            garden_action(true, false, Some(0), false, false, None),
-            Hint
-        );
-        assert_eq!(
-            garden_action(true, false, Some(0), false, true, None),
-            Ghostty
-        );
-        assert_eq!(garden_action(true, false, Some(0), true, true, None), Skip);
-        assert_eq!(
-            garden_action(false, false, Some(0), false, true, None),
-            Hint
-        );
+        assert_eq!(garden_action(false, true, Some(0), false), Tmux);
+        assert_eq!(garden_action(true, true, Some(0), false), Tmux);
+        assert_eq!(garden_action(true, false, Some(0), false), Ghostty);
+        assert_eq!(garden_action(false, false, Some(0), false), Hint);
+        for (ghostty, tmux) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(garden_action(ghostty, tmux, Some(0), true), Skip);
+            assert_eq!(garden_action(ghostty, tmux, Some(1), false), Skip);
+            assert_eq!(garden_action(ghostty, tmux, None, false), Skip);
+        }
     }
     #[test]
     fn ghostty_script_quotes_each_argument_as_text() {
-        let script = ghostty_script(&[
-            "/opt/tools/it's fern".into(),
-            "garden".into(),
-            "--full".into(),
-        ]);
+        let script = ghostty_script(&["/opt/tools/it's fern".into(), "garden".into()]);
         assert!(script.starts_with("tell application \"Ghostty\""));
-        assert!(
-            script.contains(
-                r#"set command of cfg to "'/opt/tools/it'\\''s fern' 'garden' '--full'""#
-            )
-        );
+        assert!(script.contains(r#"set command of cfg to "'/opt/tools/it'\\''s fern' 'garden'""#));
         assert!(script.contains("split chatTerminal direction right with configuration cfg"));
         assert!(script.ends_with("end tell"));
         let quoted = ghostty_script(&["a\"b".into()]);
@@ -514,10 +430,8 @@ mod tests {
     #[test]
     fn unknown_flags_take_a_value() {
         let args =
-            Args::parse(["--widget", "x", "garden", "--full", "--attach", "s1"].map(str::to_owned))
-                .unwrap();
+            Args::parse(["--widget", "x", "garden", "--attach", "s1"].map(str::to_owned)).unwrap();
         assert_eq!(args.get("widget"), Some("x"));
-        assert!(args.has("full"));
         assert_eq!(args.get("attach"), Some("s1"));
         assert_eq!(args.positional, ["garden"]);
         assert!(Args::parse(["--widget"].map(str::to_owned)).is_err());

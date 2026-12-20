@@ -3,43 +3,168 @@ use super::*;
 use crate::client;
 use std::{env, fs, os::unix::fs::PermissionsExt};
 
-#[test]
-fn isolated_worker_lifecycle() {
-    let home = tempfile::tempdir().unwrap();
-    let bin = home.path().join("claude");
-    fs::write(
-        &bin,
-        r#"#!/bin/sh
+/// A stand-in for the claude executable. Only the text before the worker note picks what it does,
+/// so editing the note can never trigger a case.
+const STUB: &str = r#"#!/bin/sh
 if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 echo '{"type":"system","subtype":"init","session_id":"test-session"}'
-case "$*" in
-  *--resume*) echo '{"type":"result","result":"corrected"}' ;;
+resumed=
+for last; do [ "$last" = --resume ] && resumed=1; done
+task=${last%%"Do the work yourself"*}
+case "$resumed:$task" in
+  1:*linger*) exec /bin/sleep 30 ;;
+  1:*) echo '{"type":"result","result":"corrected"}' ;;
   *orphan*) /bin/sleep 6 & echo '{"type":"result","result":"child exited"}' ;;
   *linger*) exec /bin/sleep 30 ;;
   *reject*) echo '{"type":"result","result":"permission denied","is_error":true}'; exit 1 ;;
   *) echo '{"type":"result","result":"first"}' ;;
 esac
-"#,
-    )
-    .unwrap();
+"#;
+/// What a worker says in the signals test. No output of the test process may ever contain it.
+const CANARY: &str = "canary-9d41f7";
+
+#[test]
+fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("claude");
+    // Waiting becomes a printed line, so every case ends at once.
+    fs::write(&script, STUB.replace("/bin/sleep", "/bin/echo slept")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |resumed: bool, prompt: &str| {
+        let mut command = std::process::Command::new(&script);
+        command.args(["-p", "--model", "m", "--effort", "low"]);
+        if resumed {
+            command.args(["--resume", "test-session"]);
+        }
+        // The note trails the prompt, and here it holds every word the stub reacts to.
+        let note = "\n\nDo the work yourself. linger orphan reject --resume";
+        command.args(["--", &format!("Preamble.\n\n{prompt}{note}")]);
+        String::from_utf8(command.output().unwrap().stdout).unwrap()
+    };
+    for (resumed, prompt, expected) in [
+        (false, "edit", r#""result":"first""#),
+        (false, "reject", "permission denied"),
+        (false, "orphan", "child exited"),
+        (false, "linger", "slept 30"),
+        (true, "correction", r#""result":"corrected""#),
+        (true, "linger again", "slept 30"),
+    ] {
+        let out = run(resumed, prompt);
+        assert!(out.contains("test-session"), "{prompt}: {out}");
+        assert!(out.contains(expected), "{prompt}: {out}");
+    }
+    assert!(!run(false, "edit").contains("slept"));
+    assert!(!run(true, "correction").contains("slept"));
+}
+/// Runs one test of this module in a clean subprocess and returns what it printed.
+fn isolated(test: &str) -> String {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("claude");
+    fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
     let output = std::process::Command::new(env::current_exe().unwrap())
-        .args(["--exact", "daemon::integration::loopback", "--nocapture"])
+        .args(["--exact", test, "--nocapture"])
         .current_dir(home.path())
         .env_clear()
         .env("PATH", home.path())
         .env("HOME", home.path())
         .env("FERN_HOME", home.path())
+        // The subprocess makes temporary directories where this process does.
+        .env("TMPDIR", env::temp_dir())
         .env("FERN_ISOLATED", "1")
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
+    let printed = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(output.status.success(), "{printed}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    printed
+}
+#[test]
+fn isolated_worker_lifecycle() {
+    isolated("daemon::integration::loopback");
+}
+#[test]
+fn isolated_worker_signals() {
+    // Neither the daemon nor the test may print a word a worker said.
+    assert!(!isolated("daemon::integration::signals").contains(CANARY));
+}
+#[test]
+fn isolated_crew_list() {
+    isolated("daemon::integration::crew_list");
+}
+
+/// Run three fixture processes through the tools, stream, board and terminal renderer.
+#[tokio::test]
+async fn crew_list() {
+    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
+        return;
+    }
+    let app = Daemon::new(
+        Store::open(":memory:".as_ref()).await.unwrap(),
+        HashMap::new(),
+        None,
+    );
+    let mut viewer = Viewer::open(&app, Some("crew")).await;
+    for (specialist, prompt) in [
+        ("researcher", "linger on research"),
+        ("coder", "linger on coding"),
+        ("reviewer", "review"),
+    ] {
+        let request = json!({"task":"implement","specialist":specialist,
+            "title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
+        invoke(&app, Some("crew"), None, "worker_start", &request)
+            .await
+            .unwrap();
+    }
+    invoke(
+        &app,
+        Some("crew"),
+        Some("w2"),
+        "worker_state",
+        &json!({"state":"waiting","reason":"Waiting for logs"}),
+    )
+    .await
+    .unwrap();
+    let mut rows = viewer
+        .until(|r| r["event"]["agent_id"] == "w3" && r["event"]["kind"] == "agent_end")
+        .await;
+    invoke(
+        &app,
+        Some("crew"),
+        Some("w1"),
+        "say",
+        &json!({"text":"I found the bug."}),
+    )
+    .await
+    .unwrap();
+    rows.extend(viewer.until(spoke("I found the bug.")).await);
+    let screen = crate::garden::fixture_frame(&rows, "crew");
+    for who in ["w1", "w2"] {
+        invoke(
+            &app,
+            Some("crew"),
+            None,
+            "worker_stop",
+            &json!({"worker":who}),
+        )
+        .await
+        .unwrap();
+    }
+    for text in [
+        "1 working · 1 waiting · 1 done",
+        "Researcher",
+        "╭ I found the bug. ╮",
+        "Coder",
+        "Waiting for logs",
+        "Reviewer",
+        "Done",
+    ] {
+        assert!(screen.contains(text), "missing {text}");
+    }
 }
 async fn rpc_at(base: &str, name: &str, args: Value) -> Value {
     let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1")
@@ -121,7 +246,10 @@ async fn check_protocol(base: &str) {
                 "worker_stop",
             ],
         ),
-        (true, vec!["commit", "milestones", "roles_list"]),
+        (
+            true,
+            vec!["commit", "milestones", "roles_list", "say", "worker_state"],
+        ),
     ] {
         let mut req = client()
             .post(format!("{base}/mcp"))
@@ -183,4 +311,240 @@ async fn check_protocol(base: &str) {
         .await
         .unwrap();
     assert_eq!(value, quota);
+}
+
+/// A garden viewer reading the stream the daemon sends it.
+struct Viewer(axum::body::BodyDataStream);
+impl Viewer {
+    async fn open(app: &App, run: Option<&str>) -> Self {
+        let query = run.map(|r| Params::from([("run".to_owned(), r.to_owned())]));
+        let response = stream(State(app.clone()), Query(query.unwrap_or_default()))
+            .await
+            .unwrap();
+        Self(response.into_body().into_data_stream())
+    }
+    async fn next(&mut self) -> Value {
+        use futures_util::StreamExt;
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), self.0.next())
+                .await
+                .expect("the viewer went quiet")
+                .expect("the stream ended")
+                .unwrap();
+            if chunk.as_ref() != b"\n" {
+                return serde_json::from_slice(&chunk).unwrap();
+            }
+        }
+    }
+    /// Every record up to and including the first one that `last` accepts.
+    async fn until(&mut self, last: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let mut rows = Vec::new();
+        loop {
+            let row = self.next().await;
+            let done = last(&row);
+            rows.push(row);
+            if done {
+                return rows;
+            }
+        }
+    }
+}
+fn said(rows: &[Value]) -> Vec<&str> {
+    rows.iter()
+        .filter_map(|r| r["speech"]["text"].as_str())
+        .collect()
+}
+fn reports(rows: &[Value]) -> Vec<&Value> {
+    rows.iter().filter_map(|r| r.get("worker_state")).collect()
+}
+fn spoke(text: &'static str) -> impl Fn(&Value) -> bool {
+    move |row| row["speech"]["text"] == text
+}
+
+/// Calls a tool the way the request handler does, in a task of its own. In a debug build the call
+/// is a large future, which would crowd the test thread's stack if awaited inline.
+async fn invoke(
+    app: &App,
+    run: Option<&str>,
+    agent: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    let (app, run, agent) = (
+        app.clone(),
+        run.map(str::to_owned),
+        agent.map(str::to_owned),
+    );
+    let (name, args) = (name.to_owned(), args.clone());
+    tokio::spawn(async move { call(&app, run.as_deref(), agent.as_deref(), &name, &args).await })
+        .await
+        .unwrap()
+}
+
+/// Real workers on a stub harness say and report through the tool call path while viewers watch.
+/// Nothing needs a socket, so the only processes are the stub workers.
+#[tokio::test]
+async fn signals() {
+    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
+        return;
+    }
+    assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await.unwrap(),
+            HashMap::new(),
+            None,
+        );
+        let say = |run: &'static str, who: &'static str, text: String| {
+            let app = app.clone();
+            async move { invoke(&app, Some(run), Some(who), "say", &json!({"text":text})).await }
+        };
+        let report = |run: &'static str, who: &'static str, args: Value| {
+            let app = app.clone();
+            async move { invoke(&app, Some(run), Some(who), "worker_state", &args).await }
+        };
+        // One worker that stays running in each of two runs.
+        let request = json!({"task":"implement","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
+        for (run, id) in [("r1", "w1"), ("r2", "w2")] {
+            let started = invoke(&app, Some(run), None, "worker_start", &request).await.unwrap();
+            assert_eq!(started["worker"], id);
+        }
+        let mut one = Viewer::open(&app, Some("r1")).await;
+        let mut two = Viewer::open(&app, Some("r2")).await;
+        let mut all = Viewer::open(&app, None).await;
+
+        // Speech reaches the viewers of its own run, in order, and nobody else.
+        let first = format!("{CANARY} one");
+        assert_eq!(say("r1", "w1", first.clone()).await.unwrap(), "w1: said");
+        // Each of these is refused and publishes nothing: a target in the arguments, a bad line,
+        // another run, another worker, a worker nobody started and the driver.
+        for args in [
+            json!({"text":"x","agent":"w2"}),
+            json!({"text":"x","worker":"w2"}),
+            json!({"text":"x","run":"r2"}),
+            json!({"text":"x","run_id":"r2"}),
+            json!({"text":""}),
+            json!({"text":"x".repeat(45)}),
+            json!({}),
+        ] {
+            assert!(invoke(&app, Some("r1"), Some("w1"), "say", &args).await.is_err(), "{args}");
+        }
+        for (run, who) in [("r2", "w1"), ("r1", "w2"), ("r1", "w9")] {
+            assert!(say(run, who, "x".into()).await.is_err(), "{run} {who}");
+            assert!(report(run, who, json!({"state":"waiting"})).await.is_err());
+        }
+        for (name, args) in [
+            ("say", json!({"text":"x"})),
+            ("worker_state", json!({"state":"waiting"})),
+        ] {
+            assert!(invoke(&app, Some("r1"), None, name, &args).await.is_err());
+        }
+        for args in [
+            json!({"state":"idle"}),
+            json!({}),
+            json!({"state":"waiting","reason":"x".repeat(121)}),
+            json!({"state":"waiting","agent":"w2"}),
+        ] {
+            assert!(report("r1", "w1", args.clone()).await.is_err(), "{args}");
+        }
+        for (run, who, text) in [("r2", "w2", "two"), ("r1", "w1", "three"), ("r2", "w2", "four"), ("r1", "w1", "five"), ("r2", "w2", "six")] {
+            say(run, who, text.into()).await.unwrap();
+        }
+        let rows = one.until(spoke("five")).await;
+        assert_eq!(said(&rows), [first.as_str(), "three", "five"]);
+        let line = rows.iter().find(|r| r.get("speech").is_some()).unwrap();
+        assert_eq!(line.as_object().unwrap().len(), 1);
+        let body = line["speech"].as_object().unwrap();
+        assert_eq!(body.len(), 4, "{body:?}");
+        assert_eq!((&body["run_id"], &body["agent_id"]), (&json!("r1"), &json!("w1")));
+        assert!(body["ts_ms"].as_i64().unwrap() > 0);
+        assert_eq!(said(&two.until(spoke("six")).await), ["two", "four", "six"]);
+        let rows = all.until(spoke("six")).await;
+        assert_eq!(said(&rows), [first.as_str(), "two", "three", "four", "five", "six"]);
+
+        // A state reaches the same viewers and never another run's.
+        let build = format!("{CANARY} build");
+        let again = format!("{CANARY} again");
+        assert_eq!(report("r1", "w1", json!({"state":"waiting","reason":build})).await.unwrap(), "w1: waiting");
+        assert_eq!(report("r1", "w1", json!({"state":"working"})).await.unwrap(), "w1: working");
+        report("r1", "w1", json!({"state":"waiting","reason":again})).await.unwrap();
+        say("r2", "w2", "seven".into()).await.unwrap();
+        say("r1", "w1", "eight".into()).await.unwrap();
+        let rows = one.until(spoke("eight")).await;
+        let seen: Vec<_> = reports(&rows)
+            .iter()
+            .map(|s| (s["state"].as_str().unwrap(), s["reason"].as_str()))
+            .collect();
+        assert_eq!(seen, [("waiting", Some(build.as_str())), ("working", None), ("waiting", Some(again.as_str()))]);
+        let shape = reports(&rows)[0].as_object().unwrap();
+        assert_eq!(shape.len(), 5, "{shape:?}");
+        assert_eq!((&shape["run_id"], &shape["agent_id"]), (&json!("r1"), &json!("w1")));
+        assert!(reports(&two.until(spoke("seven")).await).is_empty());
+        assert_eq!(reports(&all.until(spoke("eight")).await).len(), 3);
+
+        // A viewer arriving later is sent the latest state of its run and none of the speech.
+        let mut late = Viewer::open(&app, Some("r1")).await;
+        say("r1", "w1", "nine".into()).await.unwrap();
+        let rows = late.until(spoke("nine")).await;
+        assert_eq!(said(&rows), ["nine"]);
+        let latest = reports(&rows);
+        assert_eq!(latest.len(), 1, "{rows:?}");
+        assert_eq!((latest[0]["state"].as_str(), latest[0]["reason"].as_str()), (Some("waiting"), Some(again.as_str())));
+        let mut other = Viewer::open(&app, Some("r2")).await;
+        say("r2", "w2", "ten".into()).await.unwrap();
+        let rows = other.until(spoke("ten")).await;
+        assert!(reports(&rows).is_empty() && said(&rows) == ["ten"]);
+
+        // The end of a turn drops the state and refuses anything later. A worker needs its
+        // session before it can be resumed, so wait for it.
+        loop {
+            let status = invoke(&app, Some("r1"), None, "worker_status", &json!({"worker":"w1"})).await.unwrap();
+            if status["session"].is_string() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let stopped = invoke(&app, Some("r1"), None, "worker_stop", &json!({"worker":"w1"})).await.unwrap();
+        assert_eq!(stopped["status"], "stopped");
+        assert!(say("r1", "w1", "late".into()).await.is_err());
+        assert!(report("r1", "w1", json!({"state":"waiting"})).await.is_err());
+        let mut after = Viewer::open(&app, Some("r1")).await;
+        let marker = json!({"done":1,"total":2,"label":"marker"});
+        invoke(&app, Some("r1"), Some("w1"), "milestones", &marker).await.unwrap();
+        let rows = after.until(|r| r["milestone"]["label"] == "marker").await;
+        assert!(rows.iter().any(|r| r["event"]["kind"] == "agent_end"));
+        assert!(reports(&rows).is_empty() && said(&rows).is_empty(), "{rows:?}");
+
+        // Resuming opens a fresh turn, so the worker can signal again and the old state stays gone.
+        let sent = invoke(&app, Some("r1"), None, "worker_send", &json!({"worker":"w1","message":"linger again"})).await.unwrap();
+        assert_eq!(sent["status"], "working");
+        let mut resumed = Viewer::open(&app, Some("r1")).await;
+        assert_eq!(say("r1", "w1", "back".into()).await.unwrap(), "w1: said");
+        let second = format!("{CANARY} second turn");
+        report("r1", "w1", json!({"state":"waiting","reason":second})).await.unwrap();
+        let rows = resumed.until(|r| r["worker_state"]["reason"] == second).await;
+        assert_eq!(said(&rows), ["back"]);
+        assert_eq!(reports(&rows).len(), 1, "{rows:?}");
+
+        // The turn's end alone refuses signals, even while the process is not yet reaped.
+        let agent = json!({"run_id":"r2","agent_id":"w2","role":"implementer","title":"linger","family":"anthropic","model":"claude-sonnet-5-5","effort":"low","access":null,"first_ms":1});
+        app.record(|i| Ok(i.worker_end("r2", "w2", "claude-code", None, now_ms()))).await.unwrap();
+        assert!(say("r2", "w2", "late".into()).await.is_err());
+        assert!(report("r2", "w2", json!({"state":"waiting"})).await.is_err());
+        app.record(|i| Ok(i.worker_start(agent, "claude-code", now_ms()))).await.unwrap();
+        assert_eq!(say("r2", "w2", "again".into()).await.unwrap(), "w2: said");
+
+        // Nothing a worker said or gave as a reason was stored.
+        let (runs, agents, last) = app.store.replay_start(None).await.unwrap();
+        let events = app.store.replay_page(0, last, None).await.unwrap();
+        assert!(!json!([runs, agents, events]).to_string().contains(CANARY));
+        for (run, id) in [("r1", "w1"), ("r2", "w2")] {
+            invoke(&app, Some(run), None, "worker_stop", &json!({"worker":id})).await.unwrap();
+        }
+        assert!(app.workers.list().iter().all(|w| w["pid"].is_null()));
+        drop((one, two, all, late, other, after, resumed));
+        app.store.close().await.unwrap();
+    })
+    .await
+    .unwrap();
 }

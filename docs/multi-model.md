@@ -21,6 +21,20 @@ Codex receives the combined developer instructions in a `-c` argument. Anyone wh
 | `worker_send` | Correct a finished worker in the same session. Start a new worker for unrelated work. |
 | `worker_stop` | Stop a running worker and its child processes. |
 | `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
+| `say` | A running worker can show a short sentence above its character for four seconds. |
+| `worker_state` | A running worker can report `waiting` with an optional reason, then return to `working`. |
+
+### Specialists and speech
+
+Set the optional `specialist` on `worker_start` to give the worker a focused brief and matching character. Its role, model routing and permissions still apply. With no specialty, the garden uses the existing role to choose a character.
+
+- Build with `researcher`, `coder` or `reviewer`.
+- Check quality with `debugger`, `tester` or `profiler`.
+- Create with `designer`, `writer` or `animator`.
+- Plan with `planner`, `explorer` or `architect`.
+- Operate with `analyst`, `operator` or `librarian`.
+
+Workers can call `say({"text":"I found the resize bug."})` independently of milestones. Keep it to one sentence of at most 44 characters. Use plain language that is safe for anyone watching. A new line replaces only that worker's previous bubble. Leave secrets, code and private inputs out. Neither tool accepts a target worker.
 
 ## Model selection
 

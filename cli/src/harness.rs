@@ -1094,6 +1094,87 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn signal_tools_need_no_permission_beyond_the_garden_ones() {
+        let flag = |args: &[String], name: &str| {
+            let at = args.iter().position(|arg| arg == name)?;
+            args.get(at + 1).cloned()
+        };
+        let claude = |full| {
+            let exe = Path::new("/stub/claude");
+            let worker = worker_at(
+                exe, "claude", "r1", "w1", "opus", "high", "task", None, full,
+            );
+            strings(&worker.unwrap().cmd)
+        };
+        // The wildcard already lets a sandboxed worker call every tool of the garden server.
+        let sandboxed = claude(false);
+        assert_eq!(
+            flag(&sandboxed, "--allowedTools").as_deref(),
+            Some("Edit,Write,NotebookEdit,mcp__garden__*")
+        );
+        let full = claude(true);
+        assert!(full.contains(&"--dangerously-skip-permissions".to_owned()));
+        assert!(flag(&full, "--allowedTools").is_none());
+        // The driver is given no permission flags, and its tool list never shows the signal tools.
+        let driver = driver_at(
+            Path::new("/stub/claude"),
+            "claude",
+            "r1",
+            "new",
+            "opus",
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+        let driver = strings(&driver.cmd);
+        for name in [
+            "--allowedTools",
+            "--permission-mode",
+            "--dangerously-skip-permissions",
+        ] {
+            assert!(!driver.contains(&name.to_owned()), "{name}");
+        }
+        let other = |harness: &str| {
+            let exe = Path::new("/stub").join(harness);
+            let worker = worker_at(&exe, harness, "r1", "w1", "m", "low", "task", None, false);
+            strings(&worker.unwrap().cmd)
+        };
+        // Codex approves the whole garden server and Antigravity skips every prompt.
+        let codex = other("codex");
+        assert!(
+            codex
+                .contains(&"mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned())
+        );
+        let agy = other("agy");
+        assert!(agy.contains(&"--dangerously-skip-permissions".to_owned()));
+        // No harness names either tool, so none was given more than it had.
+        for args in [&sandboxed, &full, &driver, &codex, &agy] {
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg.contains("garden__say") || arg.contains("garden__worker_state"))
+            );
+        }
+    }
+
+    #[test]
+    fn the_worker_note_keeps_its_start_and_names_the_signal_tools_without_a_worker_argument() {
+        let note = worker_note("w7");
+        assert!(note.starts_with(
+            "\n\nDo the work yourself. Never delegate to subagents or start other workers."
+        ));
+        assert!(note.contains("with agent \"w7\"") && !note.contains("FERN_AGENT_ID"));
+        let signals: Vec<_> = note
+            .lines()
+            .filter(|line| line.contains("\"say\"") || line.contains("\"worker_state\""))
+            .collect();
+        assert_eq!(signals.len(), 2, "{note}");
+        // Fern knows which worker is calling, so the note never tells it to pass an agent.
+        assert!(signals.iter().all(|line| !line.contains("agent")));
+    }
+
     #[test]
     fn agy_workspace_is_private_and_prompt_is_one_argument() {
         let prepared = worker_at(

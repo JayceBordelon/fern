@@ -1,11 +1,11 @@
 //! Text for the full pane: colored runs, model badges and the two-row track each friend wears over the garden.
 //! Everything here is a pure function of a friend, a width and the clock, so a test can draw any moment.
+pub(super) use super::lines::{Span, cells, clean, width};
 use super::{
     CREW, DIM, EMBER, Family, MOSS, SPROUT,
     crew::{CREW_MS, Mate, State},
     fit,
 };
-use unicode_width::UnicodeWidthStr;
 
 pub(super) const SEPARATOR: &str = " · ";
 pub(super) const FULL_MARK: &str = "! full";
@@ -26,52 +26,6 @@ const SPARKLE: [&str; 2] = ["⡪", "⢕"];
 const BAR_FULL: &str = "⠶";
 const BAR_HALF: &str = "⠖";
 const BAR_TRACK: &str = "⠒";
-
-/// Text in one palette slot. `None` is blank space and takes no color.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Span {
-    pub text: String,
-    pub ink: Option<usize>,
-}
-impl Span {
-    pub(super) fn new(text: impl Into<String>, ink: usize) -> Self {
-        Self {
-            text: text.into(),
-            ink: Some(ink),
-        }
-    }
-    pub(super) fn gap(cells: usize) -> Self {
-        Self {
-            text: " ".repeat(cells),
-            ink: None,
-        }
-    }
-}
-
-pub(super) fn cells(text: &str) -> usize {
-    text.width()
-}
-pub(super) fn width(runs: &[Span]) -> usize {
-    runs.iter().map(|run| cells(&run.text)).sum()
-}
-
-/// Characters that draw nothing, or draw backwards: soft hyphens, zero width and bidi marks, and the tag block.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
-}
-
-/// Wire text made safe to draw: controls become spaces, invisible marks go, and runs of whitespace collapse.
-pub(super) fn clean(text: &str) -> String {
-    text.chars()
-        .filter(|c| !is_invisible(*c))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
 /// Who an agent runs on, as its badge draws it. A driver has neither title nor role.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

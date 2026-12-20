@@ -31,7 +31,7 @@ cargo run -- --help
 cargo run -- garden --replay cli/tests/fixtures/run.jsonl
 ```
 
-Replay works offline. Resize to 24 columns to preview the sidebar, or add `--full` for the crew view. Press `q` to quit.
+Replay works offline. Resize the terminal to see how the crew fits in smaller panes. Press `q` to quit.
 
 ## Before you open a pull request
 

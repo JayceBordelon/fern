@@ -324,7 +324,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fern"
-version = "1.8.0"
+version = "1.8.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -348,6 +348,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "unicode-segmentation",
  "unicode-width",
  "url",
  "uuid",
@@ -1695,6 +1696,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "unicode-width"

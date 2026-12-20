@@ -1,5 +1,5 @@
-//! Feed a synthetic work session into the same renderer as a real garden.
-use super::{Board, Duration, Surface, full::Full};
+//! Feed a synthetic session into the original miniature scene for the README artwork.
+use super::{Board, Duration, full::Full};
 use serde_json::{Value, json};
 
 const TICK: i64 = 125;

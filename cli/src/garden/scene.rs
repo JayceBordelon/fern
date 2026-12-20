@@ -159,7 +159,7 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
     #[test]
     fn every_animation_fits_and_begins_with_a_complete_frame() {
-        let palette = super::super::View::new(true, true).palette;
+        let palette = super::super::palette(true);
         for size in 0..SIZES.len() {
             for level in 0..=20 {
                 let mut names = std::collections::HashSet::new();

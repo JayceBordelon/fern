@@ -20,6 +20,8 @@ const COMMON_KEYS: [&str; 5] = [
     "error_code",
 ];
 const MAIN: &str = "main";
+/// What a later record for a known agent can fill in. A field it omits or sets to null keeps its value.
+const LATER_FIELDS: [&str; 6] = ["model", "effort", "role", "title", "specialist", "access"];
 const DEFAULT_SUBAGENT: &str = "general-purpose";
 const PENDING_TTL_MS: i64 = 30_000;
 const MAX_GZIP_BYTES: usize = 64 * 1024 * 1024;
@@ -680,12 +682,12 @@ impl Ingest {
             return;
         };
         let mut merged = was.clone();
-        for field in ["model", "effort", "role", "title"] {
+        for field in LATER_FIELDS {
             if let Some(value) = next.get(field).filter(|value| !value.is_null()) {
                 merged[field] = value.clone();
             }
         }
-        if ["model", "effort", "role", "title"]
+        if LATER_FIELDS
             .iter()
             .all(|field| was.get(*field) == merged.get(*field))
         {
@@ -1135,7 +1137,7 @@ impl Ingest {
         run: &str,
         id: &str,
         harness: &str,
-        ok: bool,
+        error_code: Option<&'static str>,
         now: i64,
     ) -> Vec<Value> {
         self.note_event(run, now);
@@ -1143,7 +1145,8 @@ impl Ingest {
         self.worker_events += 1;
         let dkey = hash(&json!(["worker-end", run, id, now, event_id]));
         let mut event = blank_event(run, id, "", harness, "agent_end", now, now, dkey);
-        event["ok"] = json!(i64::from(ok));
+        event["ok"] = json!(i64::from(error_code.is_none()));
+        event["error_code"] = json!(error_code);
         vec![json!({"event": event})]
     }
 
@@ -1529,10 +1532,9 @@ mod tests {
             "Fixed title"
         );
         assert_eq!(ingest.retitle("r", "a1", "Fixed title").len(), 0);
-        assert_eq!(
-            ingest.worker_end("r", "a1", "claude-code", false, 200)[0]["event"]["ok"],
-            0
-        );
+        let end = ingest.worker_end("r", "a1", "claude-code", Some("timeout"), 200);
+        assert_eq!(end[0]["event"]["ok"], 0);
+        assert_eq!(end[0]["event"]["error_code"], "timeout");
         assert_eq!(ingest.live_runs()[0]["last_ms"], 200);
         ingest.prune(201, &HashSet::from(["r".to_owned()]));
         assert!(!ingest.has_agent("r", "a1"));
@@ -1759,6 +1761,90 @@ mod tests {
             .logs(&claude_main_request("r1", "s1"), "", 91)
             .unwrap();
         assert_eq!(driver[0]["run"]["harness"], "claude-code");
+    }
+
+    #[test]
+    fn a_worker_keeps_the_specialist_it_started_with() {
+        let worker = json!({
+            "run_id": "r3", "agent_id": "w1", "role": "implementer", "title": "Edit the parser",
+            "family": "neutral", "model": "gemini-4-carbon", "effort": "high", "access": "full",
+            "specialist": "tester", "first_ms": 59
+        });
+        let mut ingest = Ingest::new(HashMap::new());
+        // Telemetry can arrive before the record that starts the worker, and it names no specialist.
+        let heard = ingest
+            .logs(
+                &request(agy_resource("r3", Some("w1")), vec![agy_usage("resp-1")]),
+                "",
+                60,
+            )
+            .unwrap();
+        assert_eq!(agents(&heard)[0]["specialist"], Value::Null);
+        let started = ingest.worker_start(worker.clone(), "agy", 61);
+        assert_eq!(agents(&started)[0]["specialist"], "tester");
+        assert_eq!(agents(&started)[0]["access"], "full");
+        assert_eq!(agents(&started)[0]["role"], "implementer");
+        assert_eq!(agents(&started)[0]["title"], "Edit the parser");
+        // Later telemetry changes nothing.
+        let later = ingest
+            .logs(
+                &request(agy_resource("r3", Some("w1")), vec![agy_usage("resp-2")]),
+                "",
+                62,
+            )
+            .unwrap();
+        assert!(agents(&later).is_empty());
+        // A resumed turn sends the same record again. It starts a turn and updates nothing.
+        let resumed = ingest.worker_start(worker, "agy", 70);
+        assert!(agents(&resumed).is_empty());
+        assert_eq!(events(&resumed)[0]["kind"], "agent_start");
+        // A record that omits the field or sends null keeps it, and one that names another replaces it.
+        let mut out = Vec::new();
+        ingest.agent(
+            &mut out,
+            json!({"run_id": "r3", "agent_id": "w1", "model": "gemini-4-neon"}),
+        );
+        ingest.agent(
+            &mut out,
+            json!({"run_id": "r3", "agent_id": "w1", "specialist": null, "effort": "low"}),
+        );
+        assert_eq!(agents(&out).len(), 2);
+        for record in agents(&out) {
+            assert_eq!(record["specialist"], "tester");
+        }
+        ingest.agent(
+            &mut out,
+            json!({"run_id": "r3", "agent_id": "w1", "specialist": "planner"}),
+        );
+        assert_eq!(agents(&out)[2]["specialist"], "planner");
+        assert_eq!(agents(&out)[2]["model"], "gemini-4-neon");
+        assert_eq!(agents(&out)[2]["role"], "implementer");
+    }
+
+    #[test]
+    fn a_worker_started_without_a_specialist_has_none() {
+        let mut ingest = Ingest::new(HashMap::new());
+        let started = ingest.worker_start(
+            json!({
+                "run_id": "r1", "agent_id": "w1", "role": "reviewer", "title": "Review diff",
+                "family": "openai", "model": "gpt-6-luna", "effort": "low", "access": null,
+                "specialist": null, "first_ms": 90
+            }),
+            "codex",
+            90,
+        );
+        assert_eq!(agents(&started)[0]["specialist"], Value::Null);
+        assert_eq!(agents(&started)[0]["role"], "reviewer");
+        let again = ingest.worker_start(
+            json!({
+                "run_id": "r1", "agent_id": "w1", "role": "reviewer", "title": "Review diff",
+                "family": "openai", "model": "gpt-6-luna", "effort": "low", "access": null,
+                "first_ms": 91
+            }),
+            "codex",
+            91,
+        );
+        assert!(agents(&again).is_empty());
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const RESTORE: &[u8] = b"\x1b[0m\x1b[?25h\x1b[?1049l";
+const RESTORE: &[u8] = b"\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
 
 pub(super) struct Screen {
     terminal: Option<File>,

@@ -1,5 +1,4 @@
-//! The garden viewer. The compact sidebar is the default and `--full` keeps the whole pane. Both follow the wire
-//! through one board, independently of animation and terminal speed.
+//! The garden viewer follows the event stream independently of animation and terminal speed.
 use anyhow::{Context, Result};
 use crossterm::{
     event::{Event, EventStream, KeyCode, KeyModifiers},
@@ -18,18 +17,26 @@ use tokio::{
     sync::{mpsc, watch},
     time::Instant,
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
+// The original miniature garden remains available to the README art exporter.
+#[cfg(any(test, feature = "art"))]
 mod crew;
+#[cfg(any(test, feature = "art"))]
 mod full;
+#[cfg(any(test, feature = "art"))]
 mod legend;
+mod lines;
+mod portraits;
+mod roster;
 
 const DAY: i64 = 86_400_000;
+#[cfg(any(test, feature = "art"))]
 const LINGER: i64 = 180_000;
 /// The most friends one run keeps. Past it the oldest finished ones are dropped.
 const MAX_CREW: usize = 512;
 /// Wire text kept per field, which is more than any pane draws.
-const MAX_TEXT: usize = 256;
+pub(crate) const MAX_TEXT: usize = 256;
 
 // Slots in the palette that comes with the sprites: Fern's own tones first, then the eight crew colors, then
 // every token in DESIGN.md order. The sprites and the tests below pin the order.
@@ -42,7 +49,7 @@ const CREW: usize = 5;
 const MOSS: usize = 15;
 const TEXT: usize = 21;
 const LINE: usize = 24;
-/// Use the largest artwork that fits. Compact panes reserve the remaining rows for workers.
+/// Use the largest artwork that fits.
 fn scene_size(room: usize, height: usize) -> Option<usize> {
     scene::SIZES
         .iter()
@@ -78,12 +85,17 @@ impl Family {
 struct Member {
     title: Option<String>,
     role: Option<String>,
+    specialist: Option<String>,
+    first_start: Option<i64>,
+    waiting: Option<String>,
+    speech: Option<(String, Instant)>,
+    changed: i64,
     full: bool,
     started: Option<i64>,
     end: Option<i64>,
     failed: bool,
+    problem: Option<&'static str>,
     progress: Option<(u64, u64)>,
-    color: usize,
     family: Family,
     model: Option<String>,
     effort: Option<String>,
@@ -97,6 +109,9 @@ impl Member {
         let text = |key: &str| item[key].as_str().map(short);
         if let Some(title) = text("title") {
             self.title = Some(title);
+        }
+        if let Some(specialist) = text("specialist") {
+            self.specialist = Some(specialist);
         }
         if let Some(role) = text("role") {
             self.role = Some(role);
@@ -159,6 +174,49 @@ impl Board {
         let Some(id) = item["run_id"].as_str() else {
             return;
         };
+        // Transient updates cannot create a run, move focus or resurrect a finished worker.
+        if matches!(kind.as_str(), "speech" | "worker_state") {
+            let Some(m) = item["agent_id"]
+                .as_str()
+                .and_then(|who| self.runs.get_mut(id)?.crew.get_mut(who))
+            else {
+                return;
+            };
+            let Some(started) = m.started.filter(|_| m.end.is_none()) else {
+                return;
+            };
+            let ts = item["ts_ms"].as_i64().unwrap_or(clock);
+            if ts < started {
+                return;
+            }
+            if kind == "worker_state" {
+                if ts < m.changed {
+                    return;
+                }
+                m.waiting = match item["state"].as_str() {
+                    Some("waiting") => Some(lines::clean(&short(
+                        item["reason"].as_str().unwrap_or_default(),
+                    ))),
+                    Some("working") => None,
+                    _ => return,
+                };
+                m.changed = ts;
+            } else if let Some(raw) = item["text"].as_str() {
+                let text = lines::clean(&short(raw));
+                let now = Instant::now();
+                let ttl = 4000 - clock.saturating_sub(ts).clamp(0, 4000);
+                if ttl > 0
+                    && !text.is_empty()
+                    && !m
+                        .speech
+                        .as_ref()
+                        .is_some_and(|(old, until)| old == &text && *until > now)
+                {
+                    m.speech = Some((text, now + Duration::from_millis(ttl as u64)));
+                }
+            }
+            return;
+        }
         let prev = self.runs.get(&self.current).map(|r| r.last);
         let run = self.runs.entry(id.to_owned()).or_default();
         if run.last == 0 {
@@ -210,14 +268,7 @@ impl Board {
         }
         let agent = short(agent);
         if kind == "agent" {
-            let next = run.crew.len() % 8;
-            run.crew
-                .entry(agent)
-                .or_insert_with(|| Member {
-                    color: next,
-                    ..Member::default()
-                })
-                .describe(item);
+            run.crew.entry(agent).or_default().describe(item);
             run.shed();
             return;
         }
@@ -239,13 +290,37 @@ impl Board {
                 m.label = item["label"].as_str().map(short).unwrap_or_default();
             }
             "event" if item["kind"] == "agent_start" => {
+                if m.end.is_some() {
+                    m.progress = None;
+                    m.label.clear();
+                    m.grew = None;
+                }
                 m.started = item["ts_ms"].as_i64();
+                m.first_start = m.first_start.or(m.started);
+                m.changed = m.started.unwrap_or(clock);
+                m.waiting = None;
+                m.speech = None;
                 m.end = None;
                 m.failed = false;
+                m.problem = None;
             }
             "event" if item["kind"] == "agent_end" => {
                 m.end = item["ts_ms"].as_i64();
-                m.failed = item["ok"] == 0;
+                m.failed = item["ok"] == 0 || item["ok"] == false;
+                m.problem = m.failed.then(|| match item["error_code"].as_str() {
+                    Some("rate_limited") => "Usage limit reached",
+                    Some("permission_denied") => "Permission denied",
+                    Some("timeout") => "Timed out",
+                    Some("missing_dependency") => "Missing dependency",
+                    Some("context_exhausted") => "Context window full",
+                    Some("test_failed") => "Test failed",
+                    Some("invalid_arguments") => "Invalid arguments",
+                    Some("provider_error") => "Provider error",
+                    _ => "Worker ended without completing the task",
+                });
+                m.changed = m.end.unwrap_or(clock);
+                m.waiting = None;
+                m.speech = None;
             }
             _ => (),
         }
@@ -257,22 +332,26 @@ pub mod demo;
 mod scene;
 use scene::Scene;
 
+/// Render the daemon integration test's stream through the same board as a live viewer.
+#[cfg(test)]
+pub(crate) fn fixture_frame(rows: &[Value], run: &str) -> String {
+    let mut board = Board::default();
+    let mut view = roster::View::new(true, false);
+    for row in rows {
+        board.apply(row);
+        view.learn(row);
+    }
+    view.render(&board, Some(run), 82, 40, "", crate::now_ms())
+        .0
+        .join("\n")
+}
+
 fn fit(s: &str, width: usize) -> String {
     let clean: String = s.chars().filter(|c| !c.is_control()).collect();
     if clean.width() <= width {
         return clean;
     }
-    let mut left = width.saturating_sub(1);
-    let mut t = String::new();
-    for c in clean.chars() {
-        let Some(rest) = left.checked_sub(c.width().unwrap_or(0)) else {
-            break;
-        };
-        t.push(c);
-        left = rest;
-    }
-    // Marks that join the cell before them can leave the cut text wider than its parts.
-    while t.width() > width.saturating_sub(1) && t.pop().is_some() {}
+    let (mut t, _) = lines::cut(&clean, width.saturating_sub(1));
     t.truncate(t.trim_end().len());
     if width > 0 {
         t.push('…')
@@ -289,226 +368,6 @@ fn palette(rgb: bool) -> Vec<String> {
         .into_iter()
         .map(|pair| pair[usize::from(rgb)].clone())
         .collect()
-}
-
-/// What a viewer draws: the rows for a screen from the board, and when it next has something due.
-trait Surface {
-    fn render(
-        &mut self,
-        board: &Board,
-        attach: Option<&str>,
-        cols: usize,
-        rows: usize,
-        note: &str,
-        ms: i64,
-    ) -> (Vec<String>, Option<Instant>);
-    /// Whether the stream should carry plan usage too.
-    fn plans(&self) -> bool {
-        false
-    }
-    /// Takes in a record of the stream that is not the board's.
-    fn learn(&mut self, _msg: &Value) {}
-    /// What the bottom line says while a replay plays, and once it has played through.
-    fn replaying(&self, _file: &str) -> String {
-        String::new()
-    }
-    fn replayed(&self, _file: &str) -> String {
-        "replayed · q to quit".into()
-    }
-}
-
-struct View {
-    palette: Vec<String>,
-    scene: Scene,
-    still: bool,
-}
-impl View {
-    fn new(still: bool, rgb: bool) -> Self {
-        Self {
-            palette: palette(rgb),
-            scene: Scene::default(),
-            still,
-        }
-    }
-}
-impl Surface for View {
-    fn render(
-        &mut self,
-        board: &Board,
-        attach: Option<&str>,
-        cols: usize,
-        rows: usize,
-        note: &str,
-        ms: i64,
-    ) -> (Vec<String>, Option<Instant>) {
-        let mut out = Vec::new();
-        if cols == 0 || rows == 0 {
-            return (out, None);
-        }
-        let now = Instant::now();
-        let id = attach.unwrap_or(&board.current);
-        let empty = Run::default();
-        let run = board.runs.get(id).unwrap_or(&empty);
-        let mut crew: Vec<_> = run
-            .crew
-            .iter()
-            .filter(|(_, m)| {
-                m.started.is_some() && m.end.is_none_or(|end| ms < end.saturating_add(LINGER))
-            })
-            .collect();
-        crew.sort_by_key(|(_, m)| m.started);
-        let mut wake = crew.iter().filter_map(|(_, m)| m.end).min().map(|end| {
-            now + Duration::from_millis(
-                end.saturating_add(LINGER).saturating_sub(ms).clamp(0, DAY) as u64
-            )
-        });
-        let gutter = usize::from(cols >= 10);
-        let room = cols - 2 * gutter;
-        let indent = " ".repeat(gutter);
-        let ink = &self.palette;
-        let fill = run
-            .fill
-            .map(|x| format!("{}%", (x + 5) / 10))
-            .unwrap_or("--".into());
-        let context = if room >= 17 {
-            format!("{fill} context")
-        } else {
-            fill
-        };
-        let label = if room >= context.len() + 5 {
-            "fern"
-        } else {
-            ""
-        };
-        let remaining = room.saturating_sub(label.len());
-        if rows > 1 || crew.is_empty() {
-            out.push(format!(
-                "{indent}{}{label}{}{:>remaining$}",
-                ink[0],
-                ink[1],
-                fit(&context, remaining)
-            ));
-        }
-        let footer =
-            usize::from(!note.is_empty() && rows > out.len() + usize::from(!crew.is_empty()));
-        let available = rows - out.len() - footer;
-        let height = available.saturating_sub(crew.len().min(4));
-        let size = scene_size(room.min(26), height.min(8));
-        if let Some(size) = size {
-            let width = scene::SIZES[size].0;
-            let art = self.scene.show(id, run, size, self.still, now);
-            for row in art {
-                let mut line = " ".repeat((cols - width) / 2);
-                for (color, text) in row {
-                    line += &ink[*color];
-                    line += text
-                }
-                out.push(line);
-            }
-            if let Some(due) = self.scene.due {
-                wake = Some(wake.map_or(due, |w| w.min(due)))
-            }
-        } else if height > 0 && room >= 2 {
-            out.push(format!("{indent}{}⢞⡳", ink[0]));
-        }
-        if rows - out.len() - footer > crew.len() && !crew.is_empty() && size.is_some() {
-            out.push(String::new())
-        }
-        let slots = rows - out.len() - footer;
-        // Keep warnings on screen first. Preserve start order among the
-        // workers that make the cut, so names don't jump as statuses change.
-        let count = if slots < crew.len() && slots > 0 {
-            crew.sort_by_key(|(_, m)| match (m.full, m.failed, m.end) {
-                (true, _, _) => 0,
-                (_, true, _) => 1,
-                (_, _, None) => 2,
-                _ => 3,
-            });
-            let kept = slots.saturating_sub(1).max(1);
-            crew[..kept].sort_by_key(|(_, m)| m.started);
-            kept
-        } else {
-            slots.min(crew.len())
-        };
-        for (key, m) in &crew[..count] {
-            let mark = if m.failed {
-                "✗"
-            } else if m.end.is_some() {
-                "✓"
-            } else {
-                "•"
-            };
-            let color = if m.failed { 3 } else { 5 + m.color };
-            let name = m
-                .title
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .or(m.role.as_deref())
-                .unwrap_or(key);
-            let name = legend::clean(name);
-            let mut suffix = if m.full {
-                "! full".to_string()
-            } else {
-                String::new()
-            };
-            if m.end.is_none()
-                && let Some((n, t)) = m.progress
-            {
-                let ratio = format!("{n}/{t}");
-                let reserved = suffix.len() + usize::from(!suffix.is_empty());
-                if name.width() + ratio.len() + reserved + 3 <= room {
-                    suffix = if m.full {
-                        format!("{ratio} {suffix}")
-                    } else {
-                        ratio
-                    };
-                }
-            }
-            if room < 3 + suffix.len() {
-                out.push(format!(
-                    "{indent}{}{}",
-                    ink[3],
-                    fit(if m.full { "! full" } else { mark }, room)
-                ));
-                continue;
-            }
-            let name = fit(
-                &name,
-                room - 2 - suffix.len() - usize::from(!suffix.is_empty()),
-            );
-            let pad = if suffix.is_empty() {
-                0
-            } else {
-                room - name.width() - 2 - suffix.len()
-            };
-            out.push(format!(
-                "{indent}{}{mark} {name}{}{}{suffix}",
-                ink[color],
-                " ".repeat(pad),
-                ink[if m.full { 3 } else { 1 }]
-            ));
-        }
-        if count < crew.len() && count < slots {
-            let hidden = &crew[count..];
-            let failed = hidden.iter().any(|(_, m)| m.failed);
-            let full = hidden.iter().any(|(_, m)| m.full);
-            let extra = format!(
-                "{}{}+{} more",
-                if failed { "✗ " } else { "" },
-                if full { "! full " } else { "" },
-                hidden.len()
-            );
-            out.push(format!(
-                "{indent}{}{}",
-                ink[if failed || full { 3 } else { 1 }],
-                fit(&extra, room)
-            ));
-        }
-        if footer != 0 {
-            out.push(format!("{indent}{}{}", ink[1], fit(note, room)))
-        }
-        (out, wake)
-    }
 }
 
 mod output;
@@ -546,13 +405,9 @@ enum Update {
     Msg(Value),
     Done(Result<()>),
 }
-/// The daemon's stream from the start of its log. `usage=1` adds the plan usage a viewer draws, and `run` follows
-/// just one run.
-fn stream_url(attach: Option<&str>, plans: bool) -> Result<url::Url> {
-    let mut url = url::Url::parse(&format!("{}/stream?after=0", crate::GARDEN_URL))?;
-    if plans {
-        url.query_pairs_mut().append_pair("usage", "1");
-    }
+/// Ask the daemon for plan usage and optionally follow just one run.
+fn stream_url(attach: Option<&str>) -> Result<url::Url> {
+    let mut url = url::Url::parse(&format!("{}/stream?after=0&usage=1", crate::GARDEN_URL))?;
     if let Some(run) = attach {
         url.query_pairs_mut().append_pair("run", run);
     }
@@ -561,7 +416,6 @@ fn stream_url(attach: Option<&str>, plans: bool) -> Result<url::Url> {
 async fn read_stream(
     attach: Option<String>,
     file: Option<String>,
-    plans: bool,
     tx: &mpsc::Sender<Update>,
 ) -> Result<()> {
     let replay = file.is_some();
@@ -573,7 +427,7 @@ async fn read_stream(
         )
     } else {
         let body = crate::client()
-            .get(stream_url(attach.as_deref(), plans)?)
+            .get(stream_url(attach.as_deref())?)
             .send()
             .await?
             .error_for_status()?
@@ -634,39 +488,21 @@ fn truecolor() -> bool {
 fn reduced_motion() -> bool {
     std::env::var("FERN_REDUCED_MOTION").as_deref() == Ok("1")
 }
-/// The compact sidebar: the context fill, the gardener's scene and a line for each agent.
-pub async fn garden(attach: Option<String>, file: Option<String>, note: String) -> Result<()> {
-    drive(View::new(reduced_motion(), truecolor()), attach, file, note).await
-}
-/// The whole pane: the driver's badge and the life of every agent in the header, a friend for each agent in the
-/// garden with its badge and milestones over it, the plan usage table and a footer.
-pub async fn full_garden(
-    attach: Option<String>,
-    file: Option<String>,
-    mut note: String,
-) -> Result<()> {
-    let full = full::Full::new(reduced_motion(), truecolor());
+/// Follow one run in a live, pane-sized crew list.
+pub async fn garden(attach: Option<String>, file: Option<String>, mut note: String) -> Result<()> {
+    let mut view = roster::View::new(reduced_motion(), truecolor());
     if note.is_empty()
         && let Some(path) = &file
     {
-        note = full.replaying(path);
+        note = format!("replaying {path}");
     }
-    drive(full, attach, file, note).await
-}
-async fn drive<S: Surface>(
-    mut view: S,
-    attach: Option<String>,
-    file: Option<String>,
-    mut note: String,
-) -> Result<()> {
     let replay = file.is_some();
     let path = file.clone().unwrap_or_default();
     const BATCH_SIZE: usize = 256;
     let (tx, mut rx) = mpsc::channel(BATCH_SIZE);
     let filter = attach.clone();
-    let plans = view.plans();
     let source = tokio::spawn(async move {
-        let result = read_stream(filter, file, plans, &tx).await;
+        let result = read_stream(filter, file, &tx).await;
         let _ = tx.send(Update::Done(result)).await;
     });
     let tty = io::stdin().is_terminal();
@@ -683,6 +519,10 @@ async fn drive<S: Surface>(
     let (frames, mut writer) = watch::channel((0u64, Arc::new(Vec::<String>::new())));
     let mut output = tokio::spawn(async move {
         out.write(b"\x1b[?1049h\x1b[?25l").await?;
+        if tty && io::stdout().is_terminal() {
+            // Report click and wheel only. Holding Shift keeps native terminal selection.
+            out.write(b"\x1b[?1000h\x1b[?1006h").await?;
+        }
         let mut last = (0, Arc::new(Vec::new()));
         let mut bytes = String::new();
         while writer.changed().await.is_ok() {
@@ -723,22 +563,28 @@ async fn drive<S: Surface>(
                     }
                     Some(Ok(Event::Key(k))) if k.code == KeyCode::Char('q')
                         || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)) => break,
+                    Some(Ok(e)) => view.input(e),
                     Some(Err(e)) => return Err(e.into()),
                     None => break,
-                    _ => {}
                 },
                 n = rx.recv_many(&mut batch, BATCH_SIZE), if !ended => {
                     if n == 0 {break;}
                     for update in batch.drain(..) {
                         match update {
                             Update::Msg(row) => {
+                                if replay && row.get("speech").is_some() { continue; }
                                 board.apply(&row);
                                 view.learn(&row);
                             }
                             Update::Done(r) => {
+                                if !replay && r.is_err() && tty && !board.runs.is_empty() {
+                                    note="Disconnected · q quit".to_owned();
+                                    ended=true;
+                                    continue;
+                                }
                                 r?;
                                 if !replay {return Ok(());}
-                                note = view.replayed(&path);
+                                note = format!("replayed {path}");
                                 ended = true;
                             }
                         }
@@ -843,7 +689,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The run the compact viewer has always been checked against: a driver, two agents, a compaction.
+    /// A driver, two agents and a compaction.
     fn rfixture() -> Vec<Value> {
         let ev = |agent: &str, kind: &str, ts: i64, harness: &str| json!({"event":{"run_id":"rfixture","agent_id":agent,"kind":kind,"harness":harness,"ts_ms":ts,"recv_ms":ts}});
         let with = |mut event: Value, key: &str, value: Value| {
@@ -910,9 +756,12 @@ mod tests {
         assert_eq!(r.crew.len(), 2);
         assert!(r.crew.values().all(|m| m.end.is_some() && !m.failed));
         for w in [16, 20, 24, 28, 120] {
-            let mut v = View::new(true, true);
+            let mut v = roster::View::new(true, true);
             let (s, _) = v.render(&b, None, w, 24, "", 1800000015000);
-            assert!(s.iter().any(|r| r.contains("reviewer")));
+            assert_eq!(s.len(), 24);
+            if w >= 24 {
+                assert!(s.iter().any(|r| r.contains("Reviewer")));
+            }
             assert!(patch(&s, &s, false).is_empty());
             assert!(patch(&s, &s[..1], false).contains("\x1b[2K"));
         }
@@ -924,30 +773,21 @@ mod tests {
             b.apply(&json!({"agent":{"run_id":"a","agent_id":i.to_string(),"title":"a\u{1b}[0ma long worker","access":"full"}}));
             b.apply(&json!({"event":{"run_id":"a","agent_id":i.to_string(),"ts_ms":10,"kind":"agent_start"}}))
         }
-        let (s, _) = View::new(true, false).render(&b, None, 20, 3, "", 10);
+        let (s, _) = roster::View::new(true, false).render(&b, None, 64, 32, "", 10);
         assert!(s.iter().any(|r| r.contains("! full")));
         assert!(s.iter().all(|r| !r.contains("a\x1b")));
-        assert!(s.last().unwrap().contains("more"))
     }
 
     #[test]
-    fn a_short_sidebar_keeps_the_full_access_name_and_warning() {
-        let mut b = board(6);
-        b.apply(&json!({"agent":{"run_id":"r","agent_id":"a5","access":"full"}}));
-        b.apply(&json!({"agent":{"run_id":"r","agent_id":"a5","title":"Au\u{202e}dit"}}));
-        milestone(&mut b, "a5", 2, 3, "Check", T0 + 10_000);
-        let mut view = View::new(true, true);
-        for rows in 1..=4 {
-            let (screen, _) = view.render(&b, None, 24, rows, "", T0 + 10_000);
-            assert_eq!(screen.len(), rows);
-            assert!(
-                screen
-                    .iter()
-                    .any(|line| line.contains("Audit") && line.contains("2/3 ! full"))
-            );
-            if rows > 2 {
-                assert!(screen.last().unwrap().contains("more"));
-            }
+    fn a_narrow_pane_keeps_the_worker_name_progress_and_access_warning() {
+        let mut b = board(1);
+        b.apply(&json!({"agent":{"run_id":"r","agent_id":"a0","access":"full","title":"Au\u{202e}dit"}}));
+        milestone(&mut b, "a0", 2, 3, "Check", T0 + 10_000);
+        let mut view = roster::View::new(true, true);
+        let (screen, _) = view.render(&b, None, 24, 21, "", T0 + 10_000);
+        let drawn = screen.join("\n");
+        for expected in ["Audit", "! full", "2/3"] {
+            assert!(drawn.contains(expected));
         }
     }
 
@@ -991,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_keeps_the_compact_breakpoints() {
+    fn the_scene_uses_the_largest_art_that_fits() {
         for (room, height, size) in [
             (15, 30, None),
             (40, 6, None),
@@ -1004,13 +844,9 @@ mod tests {
             (25, 8, Some(2)),
             (26, 8, Some(3)),
             (200, 7, Some(0)),
-            (200, 50, Some(3)),
+            (200, 50, Some(8)),
         ] {
-            assert_eq!(
-                scene_size(room.min(26), height.min(8)),
-                size,
-                "{room}x{height}"
-            );
+            assert_eq!(scene_size(room, height), size, "{room}x{height}");
             if let Some(size) = size {
                 assert!(scene::SIZES[size].0 <= room);
             }
@@ -1031,6 +867,8 @@ mod tests {
             assert!(!cut.chars().any(char::is_control));
         }
         assert_eq!(fit("日本語", 5), "日本…");
+        assert_eq!(fit(&lines::clean("👩‍💻 worked"), 3), "👩‍💻…");
+        assert_eq!(fit("e\u{301} worked", 2), "e\u{301}…");
         // Marks that join the letter before them are counted with it.
         let flag = fit("❤\u{fe0f}❤\u{fe0f}❤\u{fe0f}❤\u{fe0f}", 5);
         assert!(flag.width() <= 5, "{flag}");
@@ -1136,7 +974,7 @@ mod tests {
         let lines: Vec<String> = replay_lines().iter().map(Value::to_string).collect();
         std::fs::write(&path, lines.join("\n") + "\n\n").unwrap();
         let (tx, mut rx) = mpsc::channel(64);
-        read_stream(None, path.to_str().map(str::to_owned), true, &tx)
+        read_stream(None, path.to_str().map(str::to_owned), &tx)
             .await
             .unwrap();
         drop(tx);
@@ -1148,11 +986,11 @@ mod tests {
         assert_eq!(b.runs["r"].fill, Some(500));
         std::fs::write(&path, "{\"run\":\n").unwrap();
         let (tx, _rx) = mpsc::channel(1);
-        let err = read_stream(None, path.to_str().map(str::to_owned), false, &tx)
+        let err = read_stream(None, path.to_str().map(str::to_owned), &tx)
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("invalid garden record"));
-        let missing = read_stream(None, Some("/nonexistent/fern.jsonl".into()), false, &tx).await;
+        let missing = read_stream(None, Some("/nonexistent/fern.jsonl".into()), &tx).await;
         assert!(format!("{:#}", missing.unwrap_err()).contains("cannot open replay"));
     }
     fn replay_lines() -> Vec<Value> {
@@ -1165,31 +1003,22 @@ mod tests {
     }
 
     #[test]
-    fn the_stream_asks_for_plan_usage_only_for_a_viewer_that_draws_it() {
-        let base = format!("{}/stream?after=0", crate::GARDEN_URL);
-        assert_eq!(stream_url(None, false).unwrap().as_str(), base);
-        assert_eq!(
-            stream_url(None, true).unwrap().as_str(),
-            format!("{base}&usage=1")
-        );
+    fn the_garden_requests_plan_usage_with_or_without_an_attached_run() {
+        let base = format!("{}/stream?after=0&usage=1", crate::GARDEN_URL);
+        assert_eq!(stream_url(None).unwrap().as_str(), base);
         // A run to follow is asked for last, and whatever its id holds stays inside its own value.
         assert_eq!(
-            stream_url(Some("r1"), false).unwrap().as_str(),
+            stream_url(Some("r1")).unwrap().as_str(),
             format!("{base}&run=r1")
         );
-        let tricky = stream_url(Some("a b&usage=0#x"), true).unwrap();
-        assert_eq!(
-            tricky.as_str(),
-            format!("{base}&usage=1&run=a+b%26usage%3D0%23x")
-        );
+        let tricky = stream_url(Some("a b&usage=0#x")).unwrap();
+        assert_eq!(tricky.as_str(), format!("{base}&run=a+b%26usage%3D0%23x"));
         assert_eq!(tricky.query_pairs().count(), 3);
-        assert!(!View::new(true, true).plans() && full::Full::new(true, true).plans());
     }
 
     #[test]
-    fn both_viewers_can_run_in_a_spawned_task() {
+    fn the_garden_can_run_in_a_spawned_task() {
         fn is_send<T: Send>(_: T) {}
         is_send(garden(None, None, String::new()));
-        is_send(full_garden(None, None, String::new()));
     }
 }

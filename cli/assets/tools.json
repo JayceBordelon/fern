@@ -77,6 +77,27 @@
           "type": "string",
           "description": "Optional prompt from roles_list"
         },
+        "specialist": {
+          "type": "string",
+          "enum": [
+            "researcher",
+            "coder",
+            "reviewer",
+            "debugger",
+            "tester",
+            "profiler",
+            "designer",
+            "writer",
+            "animator",
+            "planner",
+            "explorer",
+            "architect",
+            "analyst",
+            "operator",
+            "librarian"
+          ],
+          "description": "Optional specialty that adds a focused brief and picks the worker's character in the garden. It never changes the role, model or access"
+        },
         "model": {
           "type": "string",
           "description": "Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus."
@@ -222,6 +243,51 @@
       },
       "required": [
         "message"
+      ]
+    }
+  },
+  {
+    "name": "say",
+    "description": "Show one short sentence over your character for four seconds. Fern leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "One plain sentence of at most 44 characters"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "worker_state",
+    "description": "Tell the garden whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Fern keeps your latest state for viewers who connect later and clears it when your turn ends. Fern knows which worker you are, so there is no worker argument.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "waiting",
+            "working"
+          ],
+          "description": "waiting when blocked, working when you carry on"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional few words on what you are waiting for"
+        }
+      },
+      "required": [
+        "state"
       ]
     }
   }

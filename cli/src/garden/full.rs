@@ -1,8 +1,8 @@
-//! The full pane: the header and its rule, the crew's tracks over the garden, the plan usage table and a footer.
+//! The original README artwork (art feature only): the header and its rule, the crew's tracks over the garden, the plan usage table and a footer.
 //! The scene grows with the pane. Each agent has a station and a track.
+use super::lines::{clip_ansi, paint, paint_cells, spread};
 use super::{
-    Board, DAY, DIM, EMBER, FROND, LINE, LINGER, MOSS, Run, SECONDARY, SPROUT, Scene, Surface,
-    TEXT,
+    Board, DAY, DIM, EMBER, FROND, LINE, LINGER, MOSS, Run, SECONDARY, SPROUT, Scene, TEXT,
     crew::{self, CREW_MS, Mate, Need, State, Station, Yard},
     fit,
     legend::{Badge, SEPARATOR, Span, badge_runs, cells, clean, legend_of, width},
@@ -11,7 +11,6 @@ use super::{
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::Instant;
-use unicode_width::UnicodeWidthChar;
 
 /// A cell of gutter either side of the header, its rule, the plan table and the footer.
 const GUTTER: usize = 1;
@@ -20,7 +19,9 @@ const HEADER_ROWS: usize = 2;
 /// How often the plan table's reset times are looked at again.
 const PLANS_MS: i64 = 15_000;
 /// The most plan usage taken in, in rows and in bytes. A provider reports a few rows of a few words.
+#[cfg(test)]
 const MAX_USAGE_ROWS: usize = 256;
+#[cfg(test)]
 const MAX_USAGE_BYTES: usize = 64 * 1024;
 /// The ground the scene stands on, drawn out to the sides of the pane for the friends to stand on.
 const GROUND: char = '⠉';
@@ -43,12 +44,8 @@ impl Full {
             usage: None,
         }
     }
-}
-impl Surface for Full {
-    fn plans(&self) -> bool {
-        true
-    }
-    fn learn(&mut self, msg: &Value) {
+    #[cfg(test)]
+    pub(super) fn learn(&mut self, msg: &Value) {
         if let Some(usage) = msg.get("usage").filter(|u| u.is_object())
             && usage["rows"]
                 .as_array()
@@ -58,22 +55,13 @@ impl Surface for Full {
             self.usage = Some(usage.clone());
         }
     }
-    fn replaying(&self, file: &str) -> String {
+    #[cfg(test)]
+    pub(super) fn replaying(&self, file: &str) -> String {
         format!("replaying {file}")
     }
-    fn replayed(&self, file: &str) -> String {
+    #[cfg(test)]
+    pub(super) fn replayed(&self, file: &str) -> String {
         format!("replayed {file} · q to quit")
-    }
-    fn render(
-        &mut self,
-        board: &Board,
-        attach: Option<&str>,
-        cols: usize,
-        rows: usize,
-        note: &str,
-        ms: i64,
-    ) -> (Vec<String>, Option<Instant>) {
-        self.frame(board, attach, cols, rows, note, ms)
     }
 }
 
@@ -98,135 +86,6 @@ impl Wake {
     fn by(&mut self, at: Instant) {
         self.at = Some(self.at.map_or(at, |soonest| soonest.min(at)));
     }
-}
-
-/// The text of `text` that fits `room` cells, and whether any was left out for want of room.
-fn cut(text: &str, room: usize) -> (String, bool) {
-    let mut out = String::new();
-    let mut used = 0;
-    let mut clipped = false;
-    for c in text.chars().filter(|c| !c.is_control()) {
-        let w = c.width().unwrap_or(0);
-        if used + w > room {
-            clipped = true;
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    // Marks that join the cell before them can make the whole wider than its letters.
-    while cells(&out) > room && out.pop().is_some() {
-        clipped = true;
-    }
-    (out, clipped)
-}
-
-/// A line of spans as one row of ANSI, cut at `cols`. Each span is its own color, and blanks need none.
-fn paint(spans: &[Span], ink: &[String], cols: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0;
-    let mut last = None;
-    for span in spans {
-        let room = cols.saturating_sub(used);
-        if room == 0 {
-            break;
-        }
-        let (kept, clipped) = cut(&span.text, room);
-        let shown = cells(&kept);
-        if shown > 0 {
-            if let Some(i) = span.ink.filter(|i| last != Some(*i))
-                && let Some(code) = ink.get(i)
-            {
-                out.push_str(code);
-                last = Some(i);
-            }
-            out.push_str(&kept);
-            used += shown;
-        }
-        if clipped {
-            break;
-        }
-    }
-    out
-}
-
-/// A row of scene cells as ANSI, its trailing blanks dropped.
-fn paint_cells(row: &[(usize, char)], ink: &[String]) -> String {
-    let end = row
-        .iter()
-        .rposition(|(_, c)| *c != ' ')
-        .map_or(0, |i| i + 1);
-    let mut out = String::new();
-    let mut last = usize::MAX;
-    for &(i, c) in &row[..end] {
-        if c != ' ' && i != last {
-            out.push_str(ink.get(i).map_or("", String::as_str));
-            last = i;
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Text that already carries SGR escapes, cut at `room` cells. Anything else that is not text goes.
-fn clip_ansi(text: &str, room: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            let mut params = String::new();
-            let mut last = None;
-            for n in chars.by_ref() {
-                last = Some(n);
-                if ('@'..='~').contains(&n) {
-                    break;
-                }
-                params.push(n);
-            }
-            if last == Some('m') && params.chars().all(|d| d.is_ascii_digit() || d == ';') {
-                out.push_str(&format!("\x1b[{params}m"));
-            }
-            continue;
-        }
-        if c.is_control() {
-            continue;
-        }
-        let w = c.width().unwrap_or(0);
-        if used + w > room {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out
-}
-
-/// `left` and `right` on one line of `room` cells, `right` against the edge and `left` cut to leave a cell
-/// between them.
-fn spread(left: &[Span], right: &[Span], room: usize) -> Vec<Span> {
-    let space = room.saturating_sub(width(right) + usize::from(!right.is_empty()));
-    let mut out = Vec::new();
-    let mut used = 0;
-    for span in left {
-        let text = fit(&span.text, space.saturating_sub(used));
-        if text.is_empty() {
-            break;
-        }
-        used += cells(&text);
-        let cut = text != span.text;
-        out.push(Span {
-            text,
-            ink: span.ink,
-        });
-        if cut {
-            break;
-        }
-    }
-    out.push(Span::gap(room.saturating_sub(used + width(right))));
-    out.extend_from_slice(right);
-    out
 }
 
 /// What the footer says about the signals this run does not send.
@@ -299,7 +158,6 @@ fn header(run: &Run, cards: &[Mate], cols: usize) -> Vec<Span> {
 }
 
 /// How full the driver's context window is, after its badge, once the whole badge and this fit in `room` cells.
-/// The compact header says it, and here the fern does too, so it only comes when there is room to spare.
 fn context_of(fill: Option<u64>, driver: &Badge, room: usize) -> Vec<Span> {
     let Some(fill) = fill else {
         return Vec::new();
@@ -372,7 +230,7 @@ impl Full {
     }
 
     /// The pane for a board, `rows` rows of `cols` cells and when it next has something due.
-    fn frame(
+    pub(super) fn render(
         &mut self,
         board: &Board,
         attach: Option<&str>,
@@ -1268,7 +1126,6 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("42%"))
         );
-        assert!(full.plans() && !crate::garden::View::new(true, true).plans());
     }
 
     #[test]

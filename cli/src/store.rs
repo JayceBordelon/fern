@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -22,7 +22,7 @@ PRAGMA synchronous = NORMAL;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
-CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
+CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, specialist TEXT, PRIMARY KEY (run_id, agent_id));
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id);
 ";
 
 const UPSERT_RUN: &str = "INSERT INTO runs (run_id, harness, started_ms) VALUES (?1, ?2, ?3) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness";
-const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort)";
+const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), specialist = COALESCE(excluded.specialist, agents.specialist), access = COALESCE(excluded.access, agents.access)";
 const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) RETURNING seq";
 const EVENT_FIELDS: [&str; 15] = [
     "run_id",
@@ -53,9 +53,8 @@ const EVENT_FIELDS: [&str; 15] = [
 ];
 const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY started_ms";
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
-const AGENTS: &str =
-    "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms FROM agents";
-const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms FROM agents WHERE run_id = ?1";
+const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents";
+const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents WHERE run_id = ?1";
 const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm FROM events WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT 512";
 const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT 512";
 
@@ -395,17 +394,17 @@ fn user_version(conn: &Connection) -> Result<i64> {
 
 fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
     let tx = conn.transaction()?;
-    if from == 0 {
-        tx.execute_batch(SCHEMA)?;
-    } else {
-        upgrade(&tx)?;
+    match from {
+        0 => tx.execute_batch(SCHEMA)?,
+        7 => tx.execute_batch("ALTER TABLE agents ADD COLUMN specialist TEXT")?,
+        _ => upgrade(&tx)?,
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
 }
 
-/// Rebuilds the v1 to v6 tables into the v7 shape, keeping rows and any columns both versions share.
+/// Rebuilds the v1 to v6 tables into the current shape, keeping rows and any columns both versions share.
 fn upgrade(tx: &Transaction<'_>) -> Result<()> {
     // Drop removed tables and old evaluation outbox rows so they can never be posted to /v1/failures.
     tx.execute_batch(
@@ -429,7 +428,7 @@ fn upgrade(tx: &Transaction<'_>) -> Result<()> {
             "NULL"
         };
         tx.execute_batch(&format!(
-            "CREATE TABLE agents_new (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
+            "CREATE TABLE agents_new (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, specialist TEXT, PRIMARY KEY (run_id, agent_id));
              INSERT INTO agents_new (run_id, agent_id, role, title, family, model, effort, access, first_ms) SELECT run_id, agent_id, role, {title}, family, model, effort, access, first_ms FROM agents;
              DROP TABLE agents;
              ALTER TABLE agents_new RENAME TO agents;"
@@ -496,6 +495,7 @@ fn upsert_agent(tx: &Transaction<'_>, agent: &Value) -> Result<()> {
         field(agent, "effort"),
         field(agent, "access"),
         field(agent, "first_ms"),
+        field(agent, "specialist"),
     ])?;
     Ok(())
 }
@@ -602,6 +602,24 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 PRAGMA user_version = 6;
 ";
 
+    /// A v7 database, the last one before agents had a specialist column. Its outbox holds a pending report.
+    const V7: &str = "
+CREATE TABLE runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
+INSERT INTO runs VALUES ('r7', 'claude', 700);
+CREATE TABLE agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
+INSERT INTO agents VALUES ('r7', 'main', NULL, NULL, 'anthropic', 'claude-opus-5-5', 'high', NULL, 700);
+INSERT INTO agents VALUES ('r7', 'w1', 'implementer', 'Wire the tool', 'openai', 'gpt-6.3-astra', 'xhigh', 'full', 710);
+CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT);
+INSERT INTO events (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code) VALUES (4, 'r7', 'w1', 's7', 'codex', 'tool', 720, 720, 'dk7', 'Edit', 1, NULL, NULL, 300, '0.178.0', NULL);
+CREATE INDEX events_run ON events (run_id, seq);
+CREATE INDEX events_ts ON events (ts_ms);
+CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id));
+INSERT INTO outbox (user_id, task_id, payload, created_ms) VALUES ('u7', 'f-7', '{\"v\":7}', 730);
+CREATE INDEX outbox_created ON outbox (created_ms);
+CREATE INDEX outbox_batch ON outbox (user_id, id);
+PRAGMA user_version = 7;
+";
+
     fn run(run_id: &str, started_ms: i64) -> Value {
         json!({"run": {"run_id": run_id, "harness": "codex", "started_ms": started_ms}})
     }
@@ -670,11 +688,11 @@ PRAGMA user_version = 6;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn open_creates_v7_schema_in_wal_mode() -> Result<()> {
+    async fn open_creates_v8_schema_in_wal_mode() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 7);
+        assert_eq!(schema_version(&path)?, 8);
         let names = table_names(&path)?;
         for table in ["runs", "agents", "events", "outbox"] {
             assert!(
@@ -682,6 +700,10 @@ PRAGMA user_version = 6;
                 "missing table {table}"
             );
         }
+        assert_eq!(
+            column_names_of(&path, "agents")?.last().map(String::as_str),
+            Some("specialist")
+        );
         let conn = Connection::open(&path)?;
         let mode = conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?;
         assert_eq!(mode, "wal");
@@ -889,13 +911,28 @@ PRAGMA user_version = 6;
         assert!(store.db_size().await? > 0);
         store.close().await?;
 
-        assert_eq!(schema_version(&path)?, 7);
+        assert_eq!(schema_version(&path)?, 8);
         let names = table_names(&path)?;
         assert!(!names.iter().any(|name| name == "memory_sync"));
         assert!(!names.iter().any(|name| name == "meta"));
         assert_eq!(
             column_names_of(&path, "runs")?,
             ["run_id", "harness", "started_ms"]
+        );
+        assert_eq!(
+            column_names_of(&path, "agents")?,
+            [
+                "run_id",
+                "agent_id",
+                "role",
+                "title",
+                "family",
+                "model",
+                "effort",
+                "access",
+                "first_ms",
+                "specialist"
+            ]
         );
         assert!(
             !column_names_of(&path, "agents")?
@@ -936,6 +973,7 @@ PRAGMA user_version = 6;
             vec![json!({"run_id": "r6", "harness": "claude", "started_ms": 500})]
         );
         assert_eq!(agents[0]["title"], "Ship the store");
+        assert_eq!(agents[0]["specialist"], Value::Null);
         assert_eq!(last, 3);
         let page = store.replay_page(0, last, Some("r6".to_owned())).await?;
         assert_eq!(page[0]["seq"], 3);
@@ -949,7 +987,7 @@ PRAGMA user_version = 6;
         assert!(new_seq > 3);
         store.close().await?;
 
-        assert_eq!(schema_version(&path)?, 7);
+        assert_eq!(schema_version(&path)?, 8);
         let conn = Connection::open(&path)?;
         let old_row = conn.query_row(
             "SELECT harness_version, error_code FROM events WHERE seq = 3",
@@ -987,20 +1025,129 @@ PRAGMA user_version = 6;
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn v7_database_gains_the_specialist_column_and_keeps_every_row() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        Connection::open(&path)?.execute_batch(V7)?;
+
+        let store = Store::open(&path).await?;
+        let (runs, agents, last) = store.replay_start(Some("r7".to_owned())).await?;
+        assert_eq!(
+            runs,
+            vec![json!({"run_id": "r7", "harness": "claude", "started_ms": 700})]
+        );
+        assert_eq!(sorted_ids(&agents, "agent_id"), ["main", "w1"]);
+        let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
+        assert_eq!(
+            worker.clone(),
+            json!({
+                "run_id": "r7", "agent_id": "w1", "role": "implementer", "title": "Wire the tool",
+                "family": "openai", "model": "gpt-6.3-astra", "effort": "xhigh", "access": "full",
+                "first_ms": 710, "specialist": null
+            })
+        );
+        assert_eq!(last, 4);
+        assert_eq!(
+            store
+                .replay_page(0, last, Some("r7".to_owned()))
+                .await?
+                .len(),
+            1
+        );
+        assert_eq!(store.outbox_count("u7").await?, 1);
+
+        // A record in the shape the previous version wrote still stores, and later ones fill the field in.
+        store
+            .write(vec![agent("r7", "w1", json!("Wire the tool"), 710)])
+            .await?;
+        let mut named = agent("r7", "w1", Value::Null, 710);
+        named["agent"]["specialist"] = json!("tester");
+        store.write(vec![named]).await?;
+        let (_, agents, _) = store.replay_start(Some("r7".to_owned())).await?;
+        let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
+        assert_eq!(worker["specialist"], "tester");
+        assert_eq!(worker["title"], "Wire the tool");
+        let main = agents.iter().find(|a| a["agent_id"] == "main").unwrap();
+        assert_eq!(main["specialist"], Value::Null);
+        store.close().await?;
+
+        assert_eq!(schema_version(&path)?, 8);
+        assert_eq!(
+            column_names_of(&path, "agents")?.last().map(String::as_str),
+            Some("specialist")
+        );
+        // Opening the migrated database again changes nothing.
+        let store = Store::open(&path).await?;
+        let (_, agents, _) = store.replay_start(None).await?;
+        let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
+        assert_eq!(worker["specialist"], "tester");
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_specialist_stays_in_snapshots_and_survives_records_that_omit_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("fern.db")).await?;
+        let named = |run_id: &str, specialist: Value| {
+            let mut record = agent(run_id, "w1", json!("Edit"), 1);
+            record["agent"]["specialist"] = specialist;
+            record["agent"]["access"] = json!("full");
+            record
+        };
+        store
+            .write(vec![
+                run("r", 1),
+                run("other", 1),
+                agent("r", "w1", Value::Null, 1),
+                named("r", json!("tester")),
+                agent("other", "w1", json!("Edit"), 1),
+            ])
+            .await?;
+        let specialist_of = |agents: &[Value], run_id: &str| {
+            agents
+                .iter()
+                .find(|a| a["run_id"] == run_id)
+                .map(|a| a["specialist"].clone())
+        };
+        let (_, agents, _) = store.replay_start(None).await?;
+        assert_eq!(specialist_of(&agents, "r"), Some(json!("tester")));
+        assert_eq!(specialist_of(&agents, "other"), Some(Value::Null));
+        let (_, one, _) = store.replay_start(Some("r".to_owned())).await?;
+        assert_eq!(specialist_of(&one, "r"), Some(json!("tester")));
+
+        // A resumed turn sends the same record. Telemetry sends none, and a null never erases it.
+        for record in [
+            named("r", json!("tester")),
+            agent("r", "w1", Value::Null, 1),
+            named("r", Value::Null),
+        ] {
+            store.write(vec![record]).await?;
+            let (_, agents, _) = store.replay_start(Some("r".to_owned())).await?;
+            assert_eq!(specialist_of(&agents, "r"), Some(json!("tester")));
+            assert_eq!(agents[0]["access"], "full");
+        }
+        store.write(vec![named("r", json!("planner"))]).await?;
+        let (_, agents, _) = store.replay_start(None).await?;
+        assert_eq!(specialist_of(&agents, "r"), Some(json!("planner")));
+        assert_eq!(specialist_of(&agents, "other"), Some(Value::Null));
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn newer_schema_is_refused_without_edits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 8;")?;
+            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 9;")?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 8"), "{error}");
+        assert!(error.to_string().contains("schema version 9"), "{error}");
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 8);
+        assert_eq!(schema_version(&path)?, 9);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
     }

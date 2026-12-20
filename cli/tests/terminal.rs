@@ -36,7 +36,15 @@ fn standalone_commands() {
     };
     assert_eq!(cli(&["--version"], true).trim(), env!("CARGO_PKG_VERSION"));
     let help = cli(&["help"], true);
-    assert!(help.contains("--full") && help.contains("--no-orchestrator"));
+    assert!(help.contains("fern garden") && help.contains("--no-orchestrator"));
+    assert!(!help.contains("--full"));
+    for args in [
+        &["--full", "--help"][..],
+        &["garden", "--full"],
+        &["garden", "--full", "--replay", "recording"],
+    ] {
+        assert!(cli(args, false).contains("unknown option --full"));
+    }
     assert!(cli(&["removed"], false).contains("no command"));
     cli(&["pref", "codex", "gpt-6.3-astra"], true);
     assert!(cli(&["pref"], true).contains("gpt-6.3-astra"));
@@ -148,7 +156,7 @@ impl Drop for Viewer {
     }
 }
 
-fn screen(still: bool, full: bool) {
+fn screen(still: bool, attach: bool) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let mut lines = Vec::new();
@@ -162,15 +170,11 @@ fn screen(still: bool, full: bool) {
     fs::write(home.join("activity.jsonl"), lines.join("\n")).unwrap();
     let mut tty = Terminal::open();
     let original = tty.mode();
-    if full {
-        tty.resize(64, 32)
-    } else {
-        tty.resize(24, 21)
-    }
+    tty.resize(64, 32);
     let mut cmd = fern(home);
     cmd.args(["garden", "--replay", "activity.jsonl"]);
-    if full {
-        cmd.arg("--full");
+    if attach {
+        cmd.args(["--attach", "fixture"]);
     }
     let fd = || tty.slave.try_clone().unwrap();
     let mut viewer = Viewer(
@@ -183,6 +187,8 @@ fn screen(still: bool, full: bool) {
     );
     let screen = tty.until("replayed");
     for marker in [
+        "Working",
+        "gpt-6.3-astra",
         "Trace startup",
         "! full",
         "2/4",
@@ -190,12 +196,6 @@ fn screen(still: bool, full: bool) {
         "\x1b[38;2;",
     ] {
         assert!(screen.contains(marker), "missing {marker:?} in {screen:?}");
-    }
-    if full {
-        assert!(
-            screen.contains("unfurling") && screen.contains("gpt-6.3-astra"),
-            "{screen:?}"
-        );
     }
     if still {
         assert!(
@@ -205,20 +205,26 @@ fn screen(still: bool, full: bool) {
     } else {
         tty.until("\x1b[");
     }
-    if !full {
-        for (w, h, expected) in [
-            (20, 18, "Trace startup"),
-            (12, 6, "! full"),
-            (24, 21, "2/4"),
-        ] {
-            tty.resize(w, h);
-            // SAFETY: signal our own child while the handle is held.
-            assert_eq!(
-                unsafe { libc::kill(viewer.0.id() as i32, libc::SIGWINCH) },
-                0
-            );
-            tty.until(expected);
-        }
+    tty.master.write_all(b"2\r").unwrap();
+    tty.until("Worker details");
+    tty.master.write_all(b"p").unwrap();
+    tty.until("Plans");
+    tty.master.write_all(b"p").unwrap();
+    tty.until("Worker details");
+    tty.master.write_all(b"\r").unwrap();
+    tty.until("2 working");
+    for (w, h, expected) in [
+        (24, 21, "2/4"),
+        (12, 6, "! full"),
+        (64, 32, "gpt-6.3-astra"),
+    ] {
+        tty.resize(w, h);
+        // SAFETY: signal our own child while the handle is held.
+        assert_eq!(
+            unsafe { libc::kill(viewer.0.id() as i32, libc::SIGWINCH) },
+            0
+        );
+        tty.until(expected);
     }
     tty.master
         .write_all(if still { b"q" } else { b"\x03" })
@@ -262,7 +268,7 @@ fn animation_and_interrupt() {
     screen(false, false);
 }
 #[test]
-fn full_garden() {
+fn attached_replay_shows_the_crew() {
     screen(true, true);
 }
 
@@ -324,7 +330,7 @@ fn stalled_terminal_does_not_block_exit_or_change_shell_flags() {
     tty.resize(220, 50);
     let mut viewer = Viewer(
         fern(temp.path())
-            .args(["garden", "--full", "--replay"])
+            .args(["garden", "--replay"])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run.jsonl"))
             .stdin(fd())
             .stdout(fd())

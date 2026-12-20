@@ -3,11 +3,20 @@ title: Garden
 description: Follow runs, read plan usage and find out what Fern keeps locally.
 ---
 
-Watch the fern grow as your session fills its context window. The gardener prunes it when Fern detects compaction. Each [worker](multi-model.md) gets one line with a name and a status mark. A fraction shows completed milestones when there is room. `! full` means the worker has full access.
+When you work alone, the gardener tends a fern that grows with the session's context window. As soon as a [worker](multi-model.md) starts, its character, task and state appear in the crew list. Each row uses the available width. A track shows reported milestones. Without a total, Fern leaves out the track.
 
-The default sidebar takes 24 columns in tmux. At 81 to 84 columns it takes 20. Below that, Fern leaves the chat alone. Open a small pane and run `fern garden` to attach manually. Press `q` to close it.
+Working, Waiting, Done and Failed are separate states. A quiet worker is still working until it reports a wait. Completed rows remain available for review. The selected row shows the model when there is room. The red `! full` warning means the worker has full access. The header counts full-access workers even when you scroll past them.
 
-Run `fern garden --full` to see the crew, model badges and plan table. Launch with `fern --full` for the larger automatic split in tmux or Ghostty on macOS.
+Fern opens a right pane in tmux (initially 40%) and in Ghostty on macOS (the terminal's default split). Drag the divider to resize it or run `fern garden` in a pane of your own. Small panes switch to text.
+
+| Key | Action |
+| --- | --- |
+| ↑ / ↓ or mouse wheel | Move through the list or scroll a page |
+| 1–9 or click | Select a visible worker |
+| Enter | Open or close worker details |
+| P | Show or hide plan usage |
+| Esc | Go back |
+| q | Close just the viewer |
 
 Find a run ID in the Daemon section of [`fern status`](../README.md#flags-and-commands). Run `fern garden --attach <run>` to follow that run or `fern garden --replay <file>` to view a recording offline.
 
@@ -17,8 +26,8 @@ Closing the pane leaves the shared daemon running between sessions.
 
 ## Plan usage
 
-Run `fern status` to check plan usage. The full garden also shows the percentage used for each reported five-hour or weekly limit. If a provider has multiple quota pools, the garden shows the pool closest to its limit. Recordings omit plan usage. The compact viewer never requests a quota refresh. The daemon reads quotas for routing, status and full viewers.
+Press `p` to see the same plan usage as `fern status`, including the percentage used for each reported five-hour or weekly limit. If a provider has multiple quota pools, the garden shows the pool closest to its limit. Recordings omit plan usage.
 
 ## Local data
 
-Fern keeps a day of garden events in [local storage](config.md#paths). Events include token counts and tool outcomes. Run and worker records include model names and task titles. The garden log omits prompts, replies and tool contents. See [what shared failure reports contain](account.md#share-failures).
+Fern keeps a day of garden events in [local storage](config.md#paths). Events include token counts and tool outcomes. Run and worker records include model names, task titles and optional specialties. Speech bubbles only go to live viewers. The latest waiting state stays in the daemon until the next state change or end of the turn. A provider may still retain its own tool transcript. The garden log omits prompts, replies and tool contents. See [what shared failure reports contain](account.md#share-failures).

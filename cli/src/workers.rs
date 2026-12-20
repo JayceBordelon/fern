@@ -21,9 +21,34 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod specialists;
+use specialists::Specialist;
+
+/// Resolve a display name against the same catalog used for the worker brief.
+pub(crate) fn specialist_name(name: &str) -> Option<&'static str> {
+    specialists::SPECIALISTS
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.name)
+}
+
 static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:quota (?:has been |is )?(?:reached|exceeded|exhausted|depleted)|(?:usage|rate) limit (?:reached|exceeded)|hit your usage limit|out of quota|quota_exceeded|insufficient_quota)\b").unwrap()
 });
+
+/// Only a fixed, public failure category can reach the Garden. Harness errors may contain secrets.
+fn failure_code(reason: &str) -> &'static str {
+    let lower = reason.to_ascii_lowercase();
+    if QUOTA.is_match(reason) {
+        "rate_limited"
+    } else if lower.contains("permission denied") {
+        "permission_denied"
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        "timeout"
+    } else {
+        "unknown"
+    }
+}
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
@@ -54,6 +79,7 @@ pub(crate) struct Workers {
     changes: tokio::sync::Mutex<()>,
 }
 #[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 struct Worker {
     id: String,
     run: String,
@@ -61,6 +87,8 @@ struct Worker {
     start_title: String,
     task: String,
     role: String,
+    /// What the driver asked it to be good at. It never changes the role, the access or the route.
+    specialist: Option<&'static Specialist>,
     size: String,
     prompt: String,
     full: bool,
@@ -107,10 +135,25 @@ impl Worker {
         if let (Value::Object(route), Value::Object(fields)) = (&mut v, fields) {
             route.extend(fields);
         }
+        if let Some(s) = self.specialist {
+            v["specialist"] = s.name.into();
+        }
         v
     }
     fn failure(&self, at: i64) -> Value {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
+    }
+    /// The agent record the garden and the store keep for this worker. Each start and resume sends it again.
+    fn agent(&self) -> Value {
+        let family = if self.model().starts_with("claude-") {
+            "anthropic"
+        } else if self.harness() == "codex" {
+            "openai"
+        } else {
+            "neutral"
+        };
+        json!({"run_id":self.run,"agent_id":self.id,"role":self.role,"title":self.title,"family":family,"model":self.model(),
+            "effort":self.route["effort"],"access":self.full.then_some("full"),"specialist":self.specialist.map(|s|s.name),"first_ms":now_ms()})
     }
 }
 impl Workers {
@@ -268,6 +311,7 @@ impl Daemon {
             .iter()
             .find(|r| r["name"] == role)
             .context("Unknown role. Call roles_list to see them.")?;
+        let specialist = specialists::named(args)?;
         let size = args["size"].as_str().unwrap_or("medium");
         let available = self.usage.available().await?;
         let mut past = self.sync.failures().await;
@@ -336,7 +380,7 @@ impl Daemon {
             Value::Null
         };
         let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
-        let request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
+        let request = specialists::brief(text(&spec["preamble"]), specialist, prompt);
         let w = Worker {
             id: id.clone(),
             run: run.into(),
@@ -345,6 +389,7 @@ impl Daemon {
             task: task.into(),
             size: size.into(),
             role: role.into(),
+            specialist,
             prompt: prompt.into(),
             full: args["full_access"] == true,
             cwd,
@@ -460,15 +505,7 @@ impl Daemon {
         w.captured = false;
         w.done = CancellationToken::new();
         w.cancel = CancellationToken::new();
-        let family = if w.model().starts_with("claude-") {
-            "anthropic"
-        } else if w.harness() == "codex" {
-            "openai"
-        } else {
-            "neutral"
-        };
-        let agent = json!({"run_id":w.run,"agent_id":w.id,"role":w.role,"title":w.title,"family":family,"model":w.model(),
-            "effort":w.route["effort"],"access":w.full.then_some("full"),"first_ms":now_ms()});
+        let agent = w.agent();
         let (run, id, harness, cancel, done) = (
             w.run.clone(),
             w.id.clone(),
@@ -504,10 +541,12 @@ impl Daemon {
             } else {
                 "idle"
             };
+            let error = match status {
+                "stopped" => Some("unknown"),
+                _ => outcome.as_ref().err().map(|e| failure_code(&e.to_string())),
+            };
             let _ = app
-                .record(|i| {
-                    Ok(i.worker_end(&run, &id, source(&harness), status == "idle", now_ms()))
-                })
+                .record(|i| Ok(i.worker_end(&run, &id, source(&harness), error, now_ms())))
                 .await;
             let Ok(snapshot) = app.workers.with(&run, &id, |w| {
                 w.pid = None;
@@ -520,15 +559,10 @@ impl Daemon {
             };
             if let Some(w) = snapshot {
                 let why = w.output.error.as_deref().unwrap_or("worker stopped");
-                let kind = if QUOTA.is_match(why) {
-                    "too_costly"
-                } else if ["timeout", "timed out"]
-                    .iter()
-                    .any(|s| why.to_lowercase().contains(s))
-                {
-                    "too_slow"
-                } else {
-                    "incomplete"
+                let kind = match failure_code(why) {
+                    "rate_limited" => "too_costly",
+                    "timeout" => "too_slow",
+                    _ => "incomplete",
                 };
                 app.capture_auto(&w, "worker_failed", "worker", kind, why)
                     .await;
@@ -743,5 +777,54 @@ mod tests {
             r#"{"type":"turn.failed","error":{"message":"generic"}}"#,
         );
         assert_eq!(out.error.as_deref(), Some("quota exceeded"));
+    }
+
+    fn started(harness: &str, model: &str, full: bool) -> Worker {
+        Worker {
+            id: "w1".into(),
+            run: "r".into(),
+            title: "Edit".into(),
+            role: "implementer".into(),
+            full,
+            route: json!({"harness":harness,"model":model,"effort":"high"}),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_specialist_changes_only_its_own_field_of_the_agent_record() {
+        for (harness, model, family, full) in [
+            ("claude", "claude-sonnet-5-5", "anthropic", true),
+            ("codex", "gpt-6.3-astra", "openai", false),
+            ("agy", "gemini-4-neon", "neutral", false),
+        ] {
+            let plain = started(harness, model, full);
+            let before = plain.agent();
+            assert_eq!(before["specialist"], Value::Null);
+            assert_eq!(before["family"], family);
+            assert_eq!(
+                before["access"],
+                if full { json!("full") } else { Value::Null }
+            );
+            for s in &specialists::SPECIALISTS {
+                let tagged = Worker {
+                    specialist: Some(s),
+                    ..plain.clone()
+                };
+                let after = tagged.agent();
+                assert_eq!(after["specialist"], s.name);
+                assert_eq!(tagged.status()["specialist"], s.name);
+                for key in [
+                    "run_id", "agent_id", "role", "title", "family", "model", "effort", "access",
+                ] {
+                    assert_eq!(before[key], after[key], "{} changed {key}", s.name);
+                }
+                assert_eq!(after["role"], "implementer");
+                assert_eq!(after["model"], model);
+                // A resumed turn rebuilds the record from the same worker.
+                let again = tagged.clone().agent();
+                assert_eq!(again["specialist"], after["specialist"]);
+            }
+        }
     }
 }
