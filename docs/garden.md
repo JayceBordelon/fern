@@ -1,3 +1,8 @@
+---
+title: How the garden works
+description: Shared daemon, worker routing, plan usage, local SQLite log and privacy boundaries.
+---
+
 # The garden
 
 Each launch gets a run ID. The garden follows the driver, its subagents and its [workers](multi-model.md) together. Use `fern garden --attach <run>` to follow one run or `fern garden --replay <file>` to play a saved recording offline.

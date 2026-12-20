@@ -1,3 +1,8 @@
+---
+title: Preferences and roles
+description: Saved harness defaults in preferences.json and worker roles in roles.json.
+---
+
 # Configuration and paths
 
 The config directory holds `preferences.json` and your private `session.json`. The state directory holds `fern.db` and `daemon.log`.

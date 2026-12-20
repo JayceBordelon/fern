@@ -1,3 +1,8 @@
+---
+title: Your Fern account
+description: Google sign-in, local session storage, optional data choices, cloud sync and harness logins.
+---
+
 # Your Fern account
 
 ## Sign-in

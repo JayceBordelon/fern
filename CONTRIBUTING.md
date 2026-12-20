@@ -29,6 +29,8 @@ There is no promise of review, approval or merge. The maintainer merges what fit
 
 It fetches the build tools this checkout pins into `.tools/` and installs the dependencies, so there is nothing to install first. Try the CLI from the checkout with `.tools/bun/bin/bun cli/fern.ts`.
 
+Preview the docs site locally with `.tools/bun/bin/bun install --cwd docs-site --frozen-lockfile && .tools/bun/bin/bun run --cwd docs-site dev`.
+
 ## Before you open a pull request
 
 1. Run `./scripts/check`, the same checks a release runs. A change to `server/` also runs its tests, which need Docker (see [server/README.md](server/README.md)).

@@ -1,3 +1,8 @@
+---
+title: Many models, one garden
+description: Drivers, workers, garden MCP tools, access levels and milestones across Claude, GPT and Gemini.
+---
+
 # Drivers and workers
 
 Your driver splits work into tasks and checks the results. Each worker sees its own brief. Include the workspace, constraints and checks it needs.
