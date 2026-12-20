@@ -228,3 +228,22 @@ test('a viewer attaching mid-replay gets each milestone update once, in order', 
     await daemon.stop()
   }
 })
+
+test('listening starts no quota helper until something asks for quotas', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'fern-listen-'))
+  const before = process.env.FERN_HOME
+  process.env.FERN_HOME = home
+  const find = mock(() => null)
+  const daemon = new Daemon({}, ':memory:', new Usage(find), () => {})
+  const [, mcp] = daemon.listen(null, { otlp: 0, mcp: 0 })
+  try {
+    await Bun.sleep(50)
+    expect(find).not.toHaveBeenCalled()
+    expect(await (await fetch(`${mcp!.url.origin}/usage`)).json()).toEqual({ version: 1, rows: [] })
+  } finally {
+    await daemon.stop()
+    if (before === undefined) delete process.env.FERN_HOME
+    else process.env.FERN_HOME = before
+    rmSync(home, { recursive: true, force: true })
+  }
+})

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { QuotaWindow } from '../draw/types'
@@ -10,11 +10,14 @@ import { Usage } from '../usage'
 let dir: string
 let usage: Usage
 const mode = (name: string) => writeFileSync(join(dir, 'mode'), name)
-const calls = () => readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n')
+const calls = () => existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : []
+const count = (line: string) => calls().filter(call => call === line).length
+// Timing is injected so idle and periodic behavior runs in milliseconds. The default matches production.
+const fixture = (timing = { check: 5 * 60_000, idle: 60_000 }) => new Usage(name => [process.execPath, join(import.meta.dir, 'fixtures/usage.ts'), dir, name], timing)
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'fern-usage-'))
-  usage = new Usage(name => [process.execPath, join(import.meta.dir, 'fixtures/usage.ts'), dir, name])
+  usage = fixture()
   mode('in')
 })
 
@@ -53,7 +56,7 @@ test('a read keeps both Codex windows even when only the per-limit snapshot repo
 })
 
 test('one server answers split lines, merges sparse updates and replaces them on the next full read', async () => {
-  usage.start()
+  await usage.refresh()
   await until(() => hasCodex() && usage.current.rows.length === 5)
   expect(usage.current).toEqual(snapshot)
   mode('update')
@@ -91,9 +94,10 @@ test('login starts the providers, logout clears both rows and closes stdin', asy
 
 test('shutdown cancels an in-flight Antigravity command and waits for Codex to close', async () => {
   mode('busy')
-  usage.start()
+  const pass = usage.refresh()
   await until(() => hasCodex() && calls().includes('agy usage --json'))
   await usage.stop()
+  await pass
   expect(usage.current).toEqual(empty)
   expect(calls()).toContain('closed')
 })
@@ -126,6 +130,7 @@ test('GET /usage returns the versioned snapshot and never starts a provider', as
   const url = GARDEN_URL + '/usage'
   try {
     expect(await (await daemon.http(new Request(url))).json()).toEqual(empty)
+    expect(calls()).toEqual([])
     await usage.refresh()
     await until(hasCodex)
     const before = calls()
@@ -141,8 +146,7 @@ test('GET /usage returns the versioned snapshot and never starts a provider', as
   expect(calls()).toContain('closed')
 })
 
-test('routing checks logins, waits for limits and keeps the two Antigravity pools separate', async () => {
-  usage.start()
+test('routing checks logins, reads limits and keeps the two Antigravity pools separate', async () => {
   expect(await usage.available()).toEqual({
     claude: [], codex: [codex], gemini, '3p': hosted,
   })
@@ -169,7 +173,7 @@ test('Claude reports only plan windows and a report cannot establish login', asy
     expect(usage.current.rows).toEqual([row])
     const named = { ...row, plan: 'Claude Max 20x' }
     expect((await usage.available()).claude).toEqual([named])
-    expect(usage.current.rows).toEqual([named])
+    expect(usage.current.rows.filter(one => one.plan.startsWith('Claude'))).toEqual([named])
     mode('out')
     expect((await usage.available()).claude).toBeUndefined()
   } finally {
@@ -178,14 +182,15 @@ test('Claude reports only plan windows and a report cannot establish login', asy
 })
 
 test('live viewers asking for plans get the current usage first and each change once', async () => {
-  const daemon = new Daemon({}, ':memory:', usage)
+  const quiet = new Usage(() => null)
+  const daemon = new Daemon({}, ':memory:', quiet)
   const stream = (query: string) => daemon.http(new Request(GARDEN_URL + '/stream' + query))
   const viewer = (await stream('?usage=1')).text()
   const legacy = (await stream('')).text()
   const report = { version: 1, rows: [{ plan: 'Claude', window: 'week', used: 35, resets_at: null }] }
   try {
-    usage.noteClaude(report)
-    usage.noteClaude(report)
+    quiet.noteClaude(report)
+    quiet.noteClaude(report)
     expect(await daemon.store.eventsAfter(0)).toEqual([])
   } finally {
     await daemon.stop()
@@ -195,8 +200,109 @@ test('live viewers asking for plans get the current usage first and each change 
   expect((await legacy).trim()).toBe('')
 })
 
-test('concurrent worker starts share one login check per provider', async () => {
+test('concurrent routing reads share one login check per provider, one server and one read', async () => {
   const results = await Promise.all(Array.from({ length: 8 }, () => usage.available()))
-  expect(calls()).toHaveLength(3)
+  for (const cmd of ['claude auth status --json', 'codex login status', 'agy login --status']) expect(count(cmd)).toBe(1)
+  expect(count('codex app-server')).toBe(1)
+  expect(count('account/rateLimits/read')).toBe(1)
+  expect(count('agy usage --json')).toBe(1)
   for (const result of results) expect(result).toEqual(results[0]!)
+  expect(results[0]).toEqual({ claude: [], codex: [codex], gemini, '3p': hosted })
+})
+
+test('the Codex server closes after the idle window and no timer reopens it', async () => {
+  usage = fixture({ check: 20, idle: 30 })
+  expect(await usage.available()).toMatchObject({ codex: [codex] })
+  await until(() => calls().includes('closed'))
+  expect(usage.current).toEqual(empty)
+  await Bun.sleep(120)
+  expect(count('codex app-server')).toBe(1)
+  expect(count('agy usage --json')).toBe(1)
+  expect(count('codex login status')).toBe(1)
+})
+
+test('a viewer asking for plan usage holds the helper until it disconnects', async () => {
+  usage = fixture({ check: 60_000, idle: 30 })
+  const daemon = new Daemon({}, ':memory:', usage)
+  try {
+    const viewer = await daemon.http(new Request(GARDEN_URL + '/stream?usage=1'))
+    await until(hasCodex)
+    await Bun.sleep(120)
+    expect(calls()).not.toContain('closed')
+    expect(hasCodex()).toBe(true)
+    await viewer.body!.cancel()
+    await until(() => calls().includes('closed'))
+    expect(usage.current).toEqual(empty)
+  } finally {
+    await daemon.stop()
+  }
+})
+
+test('a compact viewer without usage=1 starts no quota helper', async () => {
+  usage = fixture({ check: 20, idle: 30 })
+  const daemon = new Daemon({}, ':memory:', usage)
+  try {
+    const viewer = await daemon.http(new Request(GARDEN_URL + '/stream'))
+    await Bun.sleep(60)
+    expect(calls()).toEqual([])
+    await viewer.body!.cancel()
+  } finally {
+    await daemon.stop()
+  }
+})
+
+test('an explicit refresh answers with fresh quotas and then lets the helper idle out', async () => {
+  usage = fixture({ check: 60_000, idle: 30 })
+  const daemon = new Daemon({}, ':memory:', usage)
+  try {
+    const refresh = GARDEN_URL + '/usage/refresh'
+    expect((await daemon.http(new Request(refresh, { method: 'POST' }))).ok).toBe(false)
+    expect(calls()).toEqual([])
+    const response = await daemon.http(new Request(refresh, { method: 'POST', headers: { 'x-fern-refresh': '1' } }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual(snapshot)
+    await until(() => calls().includes('closed'))
+  } finally {
+    await daemon.stop()
+  }
+})
+
+test('the periodic refresh runs only while a viewer holds demand', async () => {
+  usage = fixture({ check: 20, idle: 30 })
+  const daemon = new Daemon({}, ':memory:', usage)
+  try {
+    const viewer = await daemon.http(new Request(GARDEN_URL + '/stream?usage=1'))
+    await until(() => count('agy usage --json') >= 3)
+    await viewer.body!.cancel()
+    await until(() => calls().includes('closed'))
+    const after = count('agy usage --json')
+    await Bun.sleep(120)
+    expect(count('agy usage --json')).toBe(after)
+  } finally {
+    await daemon.stop()
+  }
+})
+
+test('the idle timer never closes the helper while a read is pending', async () => {
+  usage = fixture({ check: 60_000, idle: 10 })
+  mode('busy')
+  const release = usage.hold()
+  await until(() => hasCodex() && calls().includes('agy usage --json'))
+  release()
+  await Bun.sleep(100)
+  expect(calls()).not.toContain('closed')
+  expect(hasCodex()).toBe(true)
+  await usage.stop()
+  expect(calls()).toContain('closed')
+})
+
+test('routing leaves out a provider whose read failed instead of counting it as spare', async () => {
+  const log = spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    mode('error')
+    expect(await usage.available()).toEqual({ claude: [] })
+  } finally {
+    log.mockRestore()
+  }
 })

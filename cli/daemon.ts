@@ -304,7 +304,6 @@ export class Daemon {
   listen(note: string | null = null, ports = { otlp: OTLP_PORT, mcp: MCP_PORT }) {
     this.servers.push(Bun.serve({ hostname: HOST, port: ports.otlp, fetch: req => this.otlp(req) }))
     this.servers.push(Bun.serve({ hostname: HOST, port: ports.mcp, idleTimeout: 0, fetch: req => this.http(req, note) }))
-    this.usage.start()
     this.syncer.start()
     const prune = async () => {
       const now = Date.now()
@@ -382,6 +381,10 @@ export class Daemon {
     }
     if (url.pathname === '/stream') return this.stream(Number(url.searchParams.get('after') ?? 0), url.searchParams.has('usage'), url.searchParams.get('run'))
     if (url.pathname === '/usage' && req.method === 'GET') return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
+    if (url.pathname === '/usage/refresh' && req.method === 'POST' && req.headers.get('x-fern-refresh') === '1') {
+      await this.usage.refreshNow()
+      return Response.json(this.usage.current, { headers: { 'cache-control': 'no-store' } })
+    }
     if (url.pathname === '/usage' && req.method === 'POST' && req.headers.get('x-fern-claude') === '1') {
       const ok = this.usage.noteClaude(await req.json().catch(() => null))
       return new Response(null, { status: ok ? 204 : 400 })
@@ -416,9 +419,12 @@ export class Daemon {
     let close: () => void
     const body = new ReadableStream<string>({
       start: controller => {
+        // A viewer that asked for plan usage holds demand until it disconnects.
+        const release = plans ? this.usage.hold() : () => {}
         close = () => {
           this.viewers.delete(controller)
           stop()
+          release()
           resume?.()
         }
         const fail = (error: unknown) => {

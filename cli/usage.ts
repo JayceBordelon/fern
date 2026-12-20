@@ -1,5 +1,7 @@
-// One app server for the daemon's lifetime while logged in. Its rolling updates are sparse and
-// it runs no turns itself, so refresh the snapshot when checking logins.
+// Quota helpers run only on demand. A routing read, a viewer that asked for plan usage or an explicit
+// status refresh holds demand. Once nothing has held it for IDLE_MS, the Codex app server stops and the
+// rows fetched on demand are dropped. Claude rows come from the status line and expire on their own.
+// The app server's rolling updates are sparse, so every demand also reads the limits once.
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import { WINDOWS, readQuotas, report } from './draw/plans'
@@ -9,6 +11,7 @@ import { loginEnv } from './harness'
 import type { Availability } from './router'
 
 const CHECK_MS = 5 * 60_000
+const IDLE_MS = 60_000
 const TIMEOUT_MS = 20_000
 const POOLS = ['claude', 'codex', 'gemini', '3p'] as const
 
@@ -18,6 +21,7 @@ type Limits = { limitId?: string | null; planType?: string | null; primary?: Cod
 type Snapshot = { rateLimits: Limits; rateLimitsByLimitId?: { codex?: Limits } }
 type Message = { id?: number; method?: string; result?: Snapshot; params?: Snapshot; error?: { code: number } }
 type Server = Bun.Subprocess<'pipe', 'pipe', 'ignore'>
+type Reading = ReturnType<typeof Promise.withResolvers<QuotaWindow[] | null>>
 
 function codexWindows({ rateLimits, rateLimitsByLimitId }: Snapshot, before: QuotaWindow[] = []): QuotaWindow[] {
   const codex = rateLimitsByLimitId?.codex
@@ -60,17 +64,19 @@ export class Usage {
   private claudePlan = 'Claude'
   private claudeExpiry?: ReturnType<typeof setTimeout>
   private pools: Availability = {}
-  private timer?: ReturnType<typeof setInterval>
+  private demand = 0
+  private tick?: ReturnType<typeof setInterval>
+  private idle?: ReturnType<typeof setTimeout>
+  private pending?: Promise<Availability>
   private checks = new Map<keyof typeof STATUS, Promise<string[] | null>>()
-  private pending?: Promise<void>
   private readonly stopSignal = new AbortController()
   private server?: Server
-  private reading?: ReturnType<typeof Promise.withResolvers<void>>
+  private reading?: Reading
   private closing?: Promise<number>
   private request = 0
   private deadline?: ReturnType<typeof setTimeout>
 
-  constructor(private readonly find = command) {}
+  constructor(private readonly find = command, private readonly timing = { check: CHECK_MS, idle: IDLE_MS }) {}
 
   get current() {
     return report(POOLS.flatMap(pool => this.pools[pool] ?? []))
@@ -91,50 +97,105 @@ export class Usage {
     return true
   }
 
-  // Check the login in the same environment as the worker.
+  // Routing reads fresh quotas. A provider whose read did not answer is left out, never counted as spare.
   async available(): Promise<Availability> {
-    const check = (name: keyof typeof STATUS) => this.loggedIn(name).catch(() => null)
-    const [claude, codex, agy] = await Promise.all([check('claude'), check('codex'), check('agy'), this.pending])
-    if (codex) await this.reading?.promise
-    if (this.stopSignal.signal.aborted) return {}
-    const available: Availability = {}
-    if (claude) available.claude = this.pools.claude ?? []
-    if (codex) available.codex = this.pools.codex ?? []
-    if (agy) {
-      available.gemini = this.pools.gemini ?? []
-      available['3p'] = this.pools['3p'] ?? []
+    const release = this.hold()
+    try {
+      return await this.refresh()
+    } finally {
+      release()
     }
-    return available
   }
 
-  start() {
+  // An explicit refresh, such as fern status, answers once the reads it waited for have finished.
+  async refreshNow() {
+    const release = this.hold()
+    try {
+      await this.refresh()
+    } finally {
+      release()
+    }
+  }
+
+  // Holding demand keeps the helpers up. Taking it refreshes now and again every check interval until released.
+  hold(): () => void {
+    if (this.stopSignal.signal.aborted) return () => {}
+    this.demand++
+    clearTimeout(this.idle)
+    this.idle = undefined
+    this.tick ??= setInterval(() => void this.refresh(), this.timing.check)
     void this.refresh()
-    this.timer = setInterval(() => void this.refresh(), CHECK_MS)
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      if (--this.demand > 0) return
+      clearInterval(this.tick)
+      this.tick = undefined
+      this.arm()
+    }
   }
 
-  refresh() {
-    return this.pending ??= Promise.all([
-      this.loggedIn('claude').catch(() => console.error('fern: Claude plan check failed')),
-      this.codex().catch(() => {
-        if (!this.stopSignal.signal.aborted) console.error('fern: Codex usage check failed')
-        return this.closeServer()
-      }),
-      this.antigravity().catch(() => {
-        if (!this.stopSignal.signal.aborted) console.error('fern: Antigravity usage check failed')
-        this.set('gemini', [])
-        this.set('3p', [])
-      }),
-    ]).then(() => { this.pending = undefined })
+  // One pass runs at a time. Callers that arrive while it runs share its result.
+  refresh(): Promise<Availability> {
+    return this.pending ??= this.pass().finally(() => {
+      this.pending = undefined
+      this.arm()
+    })
+  }
+
+  // The idle clock runs only when nobody holds demand and no pass is in flight.
+  private arm() {
+    clearTimeout(this.idle)
+    this.idle = undefined
+    if (this.demand > 0 || this.pending || this.stopSignal.signal.aborted) return
+    this.idle = setTimeout(() => {
+      this.idle = undefined
+      if (this.demand === 0 && !this.pending) void this.retire()
+    }, this.timing.idle)
+  }
+
+  // Nobody asked for quotas for the whole idle window. The rows fetched on demand would be stale now, so they go.
+  private async retire() {
+    this.set('gemini', [])
+    this.set('3p', [])
+    await this.closeServer()
   }
 
   async stop() {
-    clearInterval(this.timer)
-    clearTimeout(this.claudeExpiry)
-    this.onChange = undefined
     this.stopSignal.abort()
-    await this.pending
+    clearInterval(this.tick)
+    clearTimeout(this.idle)
+    clearTimeout(this.claudeExpiry)
+    this.tick = undefined
+    this.idle = undefined
+    this.onChange = undefined
+    // Closing first answers a read that waits on the server, so shutdown never waits out its timeout.
     await this.closeServer()
+    await this.pending
     this.pools = {}
+  }
+
+  // Each signed-in provider is read once. Codex and Antigravity are listed only when their read answered in this pass.
+  private async pass(): Promise<Availability> {
+    if (this.stopSignal.signal.aborted) return {}
+    const [claude, codex, agy] = await Promise.all([
+      this.loggedIn('claude').catch(() => {
+        console.error('fern: Claude plan check failed')
+        return null
+      }),
+      this.codex(),
+      this.antigravity(),
+    ])
+    if (this.stopSignal.signal.aborted) return {}
+    const available: Availability = {}
+    if (claude) available.claude = this.pools.claude ?? []
+    if (codex) available.codex = codex
+    if (agy) {
+      available.gemini = agy.gemini
+      available['3p'] = agy['3p']
+    }
+    return available
   }
 
   private loggedIn(name: keyof typeof STATUS) {
@@ -164,32 +225,62 @@ export class Usage {
     return code === 0 ? cmd : null
   }
 
-  private async antigravity() {
-    const agy = await this.loggedIn('agy')
-    if (!agy) {
+  // Antigravity rows are listed only when `agy usage` answered in this pass.
+  private async antigravity(): Promise<Record<'gemini' | '3p', QuotaWindow[]> | null> {
+    try {
+      const agy = await this.loggedIn('agy')
+      if (!agy) {
+        this.set('gemini', [])
+        this.set('3p', [])
+        return null
+      }
+      const proc = Bun.spawn([...agy, 'usage', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal })
+      const [code, text] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+      if (code !== 0) throw new Error('agy usage failed')
+      const { groups } = JSON.parse(text).command.data as { groups: { buckets: Bucket[] }[] }
+      const buckets = groups.flatMap(group => group.buckets)
+      const gemini = antigravityWindows(buckets, 'gemini')
+      const hosted = antigravityWindows(buckets, '3p')
+      this.set('gemini', gemini)
+      this.set('3p', hosted)
+      return { gemini, '3p': hosted }
+    } catch {
+      if (!this.stopSignal.signal.aborted) console.error('fern: Antigravity usage check failed')
       this.set('gemini', [])
       this.set('3p', [])
-      return
+      return null
     }
-    const proc = Bun.spawn([...agy, 'usage', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: TIMEOUT_MS, signal: this.stopSignal.signal })
-    const [code, text] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
-    if (code !== 0) throw new Error('agy usage failed')
-    const { groups } = JSON.parse(text).command.data as { groups: { buckets: Bucket[] }[] }
-    const buckets = groups.flatMap(group => group.buckets)
-    this.set('gemini', antigravityWindows(buckets, 'gemini'))
-    this.set('3p', antigravityWindows(buckets, '3p'))
   }
 
-  private async codex() {
-    const codex = await this.loggedIn('codex')
-    if (!codex) return this.closeServer()
+  // Codex rows for this pass, or null when Codex is signed out or its read did not answer.
+  private async codex(): Promise<QuotaWindow[] | null> {
+    try {
+      const codex = await this.loggedIn('codex')
+      if (!codex) {
+        await this.closeServer()
+        return null
+      }
+      return await this.read(codex)
+    } catch {
+      if (!this.stopSignal.signal.aborted) console.error('fern: Codex usage check failed')
+      await this.closeServer()
+      return null
+    }
+  }
+
+  // A running server gets one read, shared with a read already in flight. Otherwise a server starts first.
+  private async read(codex: string[]): Promise<QuotaWindow[] | null> {
     if (this.server) {
       if (!this.deadline) this.readLimits(this.server)
-      return
+    } else {
+      await this.closing
+      if (this.stopSignal.signal.aborted) return null
+      this.start(codex)
     }
+    return this.reading?.promise ?? null
+  }
 
-    await this.closing
-    if (this.stopSignal.signal.aborted) return
+  private start(codex: string[]) {
     const server = Bun.spawn([...codex, 'app-server'], { env: loginEnv(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
     this.server = server
     this.reading = Promise.withResolvers()
@@ -217,6 +308,11 @@ export class Usage {
     this.send(server, { id: ++this.request, method: 'account/rateLimits/read', params: { excludeResetCreditDetails: true } })
   }
 
+  private answer(rows: QuotaWindow[] | null) {
+    this.reading?.resolve(rows)
+    this.reading = undefined
+  }
+
   private async listen(server: Server) {
     try {
       const lines = createInterface({ input: Readable.from(server.stdout) })
@@ -235,15 +331,14 @@ export class Usage {
           console.error(`fern: codex app-server request ${msg.id} failed (${msg.error.code})`)
           this.set('codex', [])
           if (msg.id === 1) return this.closeServer()
+          this.answer(null)
         } else if (msg.id === 1) {
           this.send(server, { method: 'initialized' })
           this.readLimits(server)
         } else {
-          this.set('codex', codexWindows(msg.result!))
-        }
-        if (msg.id !== 1) {
-          this.reading?.resolve()
-          this.reading = undefined
+          const rows = codexWindows(msg.result!)
+          this.set('codex', rows)
+          this.answer(rows)
         }
       }
     } catch {
@@ -255,7 +350,7 @@ export class Usage {
 
   private async closeServer() {
     const server = this.server
-    this.reading?.resolve()
+    this.reading?.resolve(null)
     this.reading = undefined
     this.server = undefined
     clearTimeout(this.deadline)

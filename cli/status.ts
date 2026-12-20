@@ -173,12 +173,22 @@ export function formatStatus(data: StatusData, now = Date.now(), columns = 80) {
 const fetchJson = <T>(url: string) =>
   fetch(url, { signal: AbortSignal.timeout(1500), redirect: 'error' }).then(r => (r.ok ? (r.json() as Promise<T>) : null)).catch(() => null)
 
+// Only an explicit status request spends time starting provider tools. An older daemon
+// without the refresh route already has its rolling snapshot.
+async function statusUsage(url: string): Promise<unknown> {
+  const response = await fetch(`${url}/usage/refresh`, {
+    method: 'POST', headers: { 'x-fern-refresh': '1' }, signal: AbortSignal.timeout(5000), redirect: 'error',
+  }).catch(() => null)
+  if (response?.ok) return response.json().catch(() => null)
+  return response?.status === 404 ? fetchJson(`${url}/usage`) : null
+}
+
 export async function status({ url = GARDEN_URL } = {}) {
   const [prefValue, rawHealth, daemon, usage, sync, harnesses] = await Promise.all([
     loadPref().catch(error => error as Error),
     fetchJson<Partial<Health>>(`${url}/health`),
     fetchJson<DaemonStatus>(`${url}/status`),
-    fetchJson<unknown>(`${url}/usage`),
+    statusUsage(url),
     fetchJson<SyncStatus>(`${url}/sync`),
     Promise.all(HARNESS_NAMES.map(async (name): Promise<HarnessEntry> => {
       const exe = Bun.which(name)
