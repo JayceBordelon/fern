@@ -1,7 +1,7 @@
 {
   "cleanUrls": true,
-  "installCommand": "bun install --cwd ../docs-site --frozen-lockfile",
-  "buildCommand": "bun run --cwd ../docs-site build",
+  "installCommand": "npx --yes bun@$(cat ../docs-site/.bun-version) install --cwd ../docs-site --frozen-lockfile",
+  "buildCommand": "npx --yes bun@$(cat ../docs-site/.bun-version) run --cwd ../docs-site build",
   "outputDirectory": ".",
   "headers": [
     { "source": "/(.*)", "headers": [{ "key": "X-Content-Type-Options", "value": "nosniff" }] },
