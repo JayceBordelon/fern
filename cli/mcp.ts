@@ -6,7 +6,7 @@ import { cleanTitle } from './ingest'
 import { SIZES, TASKS } from './router'
 import type { StartArgs, Workers } from './workers'
 
-const TOOLS = [
+const SHARED_TOOLS = [
   {
     name: 'milestones',
     description:
@@ -28,6 +28,9 @@ const TOOLS = [
     description: 'List optional worker roles and their purposes.',
     inputSchema: { type: 'object', properties: {} },
   },
+]
+
+const WORKER_TOOLS = [
   {
     name: 'worker_start',
     description: 'Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. Check on it with worker_status. Set full_access only when the user asked for it for this task.',
@@ -50,6 +53,8 @@ const TOOLS = [
   { name: 'worker_send', description: 'Send an idle worker a follow-up message in the same session. Check on it with worker_status.', inputSchema: { type: 'object', properties: { worker: { type: 'string' }, message: { type: 'string' } }, required: ['worker', 'message'] } },
   { name: 'worker_stop', description: 'Stop a working worker.', inputSchema: { type: 'object', properties: { worker: { type: 'string' } }, required: ['worker'] } },
 ]
+
+const WORKER_TOOL_NAMES = new Set(WORKER_TOOLS.map(tool => tool.name))
 
 const WORKER = /^w[1-9]\d*$/
 const COMMIT = {
@@ -104,6 +109,7 @@ const text = (value: unknown, isError = false) => ({ content: [{ type: 'text', t
 
 async function call(name: string, args: Record<string, unknown>, run: string | null, agent: string | null, { workers }: Garden, milestones: Milestones) {
   if (name === 'roles_list') return { roles: loadRoles().map(({ name, purpose }) => ({ name, purpose })) }
+  if (agent !== null && WORKER_TOOL_NAMES.has(name)) throw new Error('Workers cannot delegate or manage other workers.')
   if (run === null) throw new Error('No run: this harness was not launched by fern, so the garden does not know which run you are. Launch it with fern.')
   if (name === 'milestones') {
     const who = agent ?? (typeof args.agent === 'string' && args.agent !== '' ? args.agent : null)
@@ -149,8 +155,9 @@ export async function handle(msg: Rpc, run: string | null, agent: string | null,
   if (msg.method === 'initialize') return reply({ protocolVersion: msg.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fern-garden', version } })
   if (msg.method === 'ping') return reply({})
   if (msg.method === 'tools/list') {
+    const base = agent === null ? [...SHARED_TOOLS, ...WORKER_TOOLS] : SHARED_TOOLS
     const extra = !run ? [] : agent === null ? DRIVER_TOOLS : [COMMIT]
-    return reply({ tools: [...TOOLS, ...extra] })
+    return reply({ tools: [...base, ...extra] })
   }
   if (msg.method === 'tools/call') {
     try {

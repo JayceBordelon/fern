@@ -3,7 +3,11 @@ title: Workers and routing
 description: Delegate tasks, choose models and report failures.
 ---
 
-Ask the main agent, called the driver, to delegate a task. Give it the workspace, constraints and checks to include in the worker's brief. A worker can use a different harness from its driver.
+Fern asks the main agent, called the driver, to start a worker early for substantive tasks and handle simple requests directly. To work alone, ask the driver to stay solo or pass `--no-orchestrator` to skip the prompt for this launch. Workers can use a different harness and cannot start or manage other Fern workers.
+
+New, continued and resumed sessions get the [same prompt](../cli/orchestrator.ts). Fern appends it to Claude Code's system prompt or Codex's developer instructions. Antigravity gets an `AGENTS.md` in a temporary workspace removed on exit. Fern leaves your project files and harness settings unchanged.
+
+Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
 ## Garden tools
 
@@ -11,7 +15,7 @@ Ask the main agent, called the driver, to delegate a task. Give it the workspace
 | --- | --- |
 | `worker_start` | Give a task type, title and prompt. Fern returns a worker ID and explains its model and effort choice. |
 | `worker_status` | Check progress, the last reply or an error. |
-| `worker_send` | Send a follow-up in the same session once the worker has finished. |
+| `worker_send` | Correct a finished worker in the same session. Start a new worker for unrelated work. |
 | `worker_stop` | Stop a running worker and its child processes. |
 | `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
 
@@ -29,7 +33,7 @@ To override cost, failure history and minimum headroom, pass an exact [model ID]
 
 Fern records a failure when a running worker fails or is stopped. An idle follow-up or a retry in the same run with the same title and task type also counts if that turn has no failure yet. Fern blames the driver for a recorded retry with a rewritten brief on the same model.
 
-Ask the driver to call `report_failure` after its worker finishes with a wrong, incomplete, broken, slow or costly result. Pass `worker`, `kind`, `explanation` and `blame`. Use `orchestrator` for a bad brief and `worker` for a worker error. Only worker blame affects model selection.
+Before retrying a wrong, incomplete, broken, slow or costly result, the driver should call `report_failure` once if Fern has not already recorded it. Pass `worker`, `kind`, `explanation` and `blame`. Use `orchestrator` for a bad brief and `worker` for a worker error. Only worker blame affects model selection.
 
 Run `fern failures` to see recent counts by worker model and by driver model. Review [failure sharing](account.md#share-failures) before sending reports to your account.
 

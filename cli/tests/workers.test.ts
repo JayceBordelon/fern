@@ -131,6 +131,7 @@ test('automatic Codex choice reports the model, stores title and requires milest
   expect(st).toMatchObject({ title: 'CLI picker and fern pref', role: 'quick-lookup', status: 'idle', reply: 'answer', session: 'thread' })
   expect(st).not.toHaveProperty('review')
   expect(args()).toContain('gpt-6-luna\n-c\nmodel_reasoning_effort="low"')
+  expect(args()).not.toContain('developer_instructions=')
   expect(args()).toContain('Answer briefly.\n\nLook it up.')
   expect(args()).toContain('use the garden MCP tool "commit"')
   expect(args()).toContain('Progress milestones (required):')
@@ -154,6 +155,7 @@ test('explicit Claude override uses the shipped role prompt and rejects ineligib
   expect(JSON.parse(argv[argv.indexOf('--settings') + 1]!)).toEqual({ sandbox: {
     enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
   } })
+  expect(args()).not.toContain('--append-system-prompt')
   expect(args()).toContain('You are a reviewer.')
   expect(args()).toContain('Progress milestones (required):')
 
@@ -667,6 +669,45 @@ test('Antigravity workspace tools bind milestones and commit to the running work
   writeFileSync(join(dir, 'note'), 'new')
   const { sha } = await drive(run, 'commit', { message: 'fern: add a note' }, agent)
   expect(sha).toBe(gitSync(dir, 'rev-parse', 'HEAD'))
+})
+
+test('Fern workers receive no-delegation note, see no worker_* tools and cannot call them', async () => {
+  available = { codex: [] }
+  fake('codex', { type: 'thread.started', thread_id: 't1' })
+  const { worker } = await drive('r1', 'worker_start', { ...task, cwd: home })
+  await settled('r1', worker)
+  expect(args()).toContain('Do the work yourself. Never delegate to subagents or start other workers.')
+
+  const workerTools = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'r1', worker, daemon, () => {}, '1') as {
+    result: { tools: { name: string }[] }
+  }
+  expect(workerTools.result.tools.map(t => t.name)).toEqual(['milestones', 'roles_list', 'commit'])
+
+  const scopedNoRun = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, null, worker, daemon, () => {}, '1') as {
+    result: { tools: { name: string }[] }
+  }
+  expect(scopedNoRun.result.tools.map(t => t.name)).toEqual(['milestones', 'roles_list'])
+
+  const calls = [
+    ['worker_start', { ...task, cwd: home }],
+    ['worker_status', { worker }],
+    ['worker_send', { worker, message: 'hi' }],
+    ['worker_stop', { worker }],
+  ] as const
+  for (const [name, params] of calls) {
+    await expect(drive('r1', name, params, worker)).rejects.toThrow('Workers cannot delegate or manage other workers.')
+  }
+  expect(await daemon.store.agents()).toHaveLength(1)
+  expect(await drive('r1', 'roles_list', {}, worker)).toHaveProperty('roles')
+  const milestoneRes = await daemon.http(new Request(GARDEN_URL + '/mcp', {
+    method: 'POST',
+    headers: { 'x-fern-run': 'r1', 'x-fern-agent': worker },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'milestones', arguments: { done: 1, total: 1, label: 'Done' } },
+    }),
+  }))
+  expect(await milestoneRes.json()).toMatchObject({ result: { content: [{ text: `${worker}: 1/1` }] } })
 })
 
 test('worker_start honors explicit Sol and Neon on hard and long work with 1% left', async () => {

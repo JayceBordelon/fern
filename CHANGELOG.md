@@ -2,6 +2,13 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.7.3] - 2026-12-19
+
+### Added
+
+- Fern asks Claude Code, Codex and Antigravity drivers to delegate substantive work, report failures and verify results. Pass `--no-orchestrator` to skip the prompt for one launch.
+- Garden workers can no longer start or manage other workers.
+
 ## [1.7.2] - 2026-12-19
 
 ### Fixed

@@ -28,13 +28,13 @@ export function help() {
   const width = Math.max(...COMMANDS.map(([cmd]) => cmd.length))
   const rows = COMMANDS.map(([cmd, desc]) => `  ${bold(cmd.padEnd(width))}   ${desc}`)
   const pref = dim(`  without a terminal: ${PREF_USAGE.join(', ')}`)
-  const flags = dim('  flags: --new, --continue, --resume, --no-garden, --version, -- <harness args>')
+  const flags = dim('  flags: --new, --continue, --resume, --no-garden, --no-orchestrator, --version, -- <harness args>')
   return `${bold(accent('fern'))} ${dim(pkg.version)}\n\n${rows.join('\n')}\n\n${pref}\n${flags}`
 }
 
 type Parsed = { positional: string[]; flags: Record<string, string | true>; rest: string[] }
 
-const BOOLEAN = new Set(['no-garden', 'new', 'continue', 'resume', 'help', 'version', 'clear'])
+const BOOLEAN = new Set(['no-garden', 'no-orchestrator', 'new', 'continue', 'resume', 'help', 'version', 'clear'])
 
 export function parse(argv: readonly string[]): Parsed {
   const out: Parsed = { positional: [], flags: {}, rest: [] }
@@ -116,7 +116,7 @@ async function main() {
   if (p.flags.version === true) return console.log(pkg.version)
   if (command === undefined) {
     const session: Session | undefined = p.flags.continue ? 'continue' : p.flags.resume ? 'resume' : p.flags.new ? 'new' : undefined
-    return start({ session, noGarden: p.flags['no-garden'] === true, args: p.rest })
+    return start({ session, noGarden: p.flags['no-garden'] === true, noOrchestrator: p.flags['no-orchestrator'] === true, args: p.rest })
   }
   if (command === 'pref') return pref({ args: p.positional.slice(1), clear: p.flags.clear === true, share: flag(p, 'share-failures') })
   if (command === 'status') return status()

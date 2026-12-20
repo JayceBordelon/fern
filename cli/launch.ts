@@ -6,13 +6,14 @@ import type { Harness } from './config'
 import { ensureDaemon } from './daemon'
 import { agyWorkspace, claudeMcp, claudeSettings, codexConfig, harnessEnv, need, self } from './harness'
 import catalog from './models.json'
+import { claudeArgs, codexArgs } from './orchestrator'
 import { GARDEN_URL } from './paths'
 import { select } from './style'
 
 export { agyWorkspace }
 
 export type Session = 'new' | 'continue' | 'resume'
-export type StartOpts = { session?: Session; noGarden?: boolean; args: string[] }
+export type StartOpts = { session?: Session; noGarden?: boolean; noOrchestrator?: boolean; args: string[] }
 export type Driver = {
   id: Harness; name: string; recommended: readonly string[]
   command: (run: string, session: Session, model: string, args: readonly string[]) => string[]
@@ -71,6 +72,17 @@ export function harnessCommand(harness: Harness, run: string, session: Session, 
   const driver = DRIVERS.find(d => d.id === harness)
   if (!driver) throw new Error(`fern: unknown harness ${harness}`)
   return driver.command(run, session, model, args)
+}
+
+export async function prepareDriver(harness: Harness, run: string, session: Session, model: string, args: readonly string[], orchestrate = true) {
+  if (orchestrate) {
+    if (harness === 'claude') args = claudeArgs(args)
+    if (harness === 'codex') args = await codexArgs(need('codex'), args)
+  }
+  const cmd = harnessCommand(harness, run, session, model, args)
+  const workspace = harness === 'agy' ? agyWorkspace(run, undefined, orchestrate) : undefined
+  if (workspace) cmd.splice(1, 0, '--add-dir', workspace.dir)
+  return { cmd, clean: workspace?.clean }
 }
 
 // Only split when the daemon confirms that no viewer is connected. Inside tmux, the pane belongs to tmux.
@@ -153,28 +165,26 @@ export async function start(opts: StartOpts) {
     }
   }
   const run = newRun()
-  const cmd = harnessCommand(chosen.harness, run, session, chosen.model, opts.args)
-  const { viewers } = await ensureDaemon()
-  void fetch(`${GARDEN_URL}/sync/pull`, {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(5000),
-  }).catch(() => {})
-  const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
-  if (action === 'hint') console.error('Open the garden beside this: fern garden')
-  else {
-    if (action !== 'skip') { splitGarden(action); await waitForGarden(action) }
-    console.error(`fern: ${driverName(chosen.harness)} · ${modelName(chosen.model)} · run ${run}`)
-  }
-  const workspace = chosen.harness === 'agy' ? agyWorkspace(run) : undefined
+  const { cmd, clean } = await prepareDriver(chosen.harness, run, session, chosen.model, opts.args, !opts.noOrchestrator)
   let code: number
   try {
-    if (workspace) cmd.splice(1, 0, '--add-dir', workspace.dir)
+    const { viewers } = await ensureDaemon()
+    void fetch(`${GARDEN_URL}/sync/pull`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => {})
+    const action = gardenAction(process.platform, process.env, viewers, opts.noGarden)
+    if (action === 'hint') console.error('Open the garden beside this: fern garden')
+    else {
+      if (action !== 'skip') { splitGarden(action); await waitForGarden(action) }
+      console.error(`fern: ${driverName(chosen.harness)} · ${modelName(chosen.model)} · run ${run}`)
+    }
     const child = Bun.spawn(cmd, { env: harnessEnv(chosen.harness, run), stdio: ['inherit', 'inherit', 'inherit'] })
     process.on('SIGINT', () => {})
     code = await child.exited
   } finally {
-    workspace?.clean()
+    clean?.()
   }
   process.exit(code)
 }

@@ -91,6 +91,7 @@ const WORKER_NOTE = (id: string) =>
   [
     '',
     '',
+    'Do the work yourself. Never delegate to subagents or start other workers.',
     'When asked to commit, use the garden MCP tool "commit" with a message. It stages all changes in this working tree. Check the diff first.',
     '',
     'Progress milestones (required):',
