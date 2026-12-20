@@ -4,6 +4,7 @@ import { BLAMES, FAILURE_KINDS } from './failures'
 import type { Blame, FailureKind } from './failures'
 import { cleanTitle } from './ingest'
 import { SIZES, TASKS } from './router'
+import routingGuide from './routing-guide.json'
 import type { StartArgs, Workers } from './workers'
 
 const SHARED_TOOLS = [
@@ -84,6 +85,12 @@ const DRIVER_TOOLS = [
       required: ['worker', 'kind', 'explanation', 'blame'],
     },
   },
+  {
+    name: 'routing_guide',
+    description: 'Read optional model recommendations by domain. This does not start a worker or change routing.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
 ]
 
 function parseReport(args: Record<string, unknown>): { worker: string; kind: FailureKind; explanation: string; blame: Blame } {
@@ -128,8 +135,12 @@ async function call(name: string, args: Record<string, unknown>, run: string | n
     }
     return workers.commit(run, agent, args.message)
   }
+  if (agent !== null && DRIVER_TOOLS.some(tool => tool.name === name)) throw new Error('Only the main driver can use this tool.')
+  if (name === 'routing_guide') {
+    if (Object.keys(args).length) throw new Error('routing_guide takes no arguments.')
+    return routingGuide
+  }
   if (name === 'report_failure') {
-    if (agent !== null) throw new Error('Only the main driver can use this tool.')
     const report = parseReport(args)
     const { id, shared } = await workers.reportFailure(run, report.worker, report.kind, report.explanation, report.blame)
     return { recorded: true, shared, id }

@@ -2,6 +2,12 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.7.5] - 2026-12-19
+
+### Added
+
+- Drivers can call `routing_guide` for optional model recommendations. Fern still selects workers automatically by default.
+
 ## [1.7.4] - 2026-12-19
 
 ### Fixed

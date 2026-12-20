@@ -1,0 +1,25 @@
+{
+  "asOf": "2026-12-19",
+  "guidance": "Advisory picks from external evaluations. Use standard worker_start task types and sizes. Let Fern choose the model and effort. Only set worker_start.model when the user explicitly names a model. Check tool access separately.",
+  "rows": [
+    { "domain": "Architecture and planning", "first": "claude-fable-5-2", "alternative": "gpt-6.3-astra", "everyday": "gpt-6.2-sol", "note": "Provisional. Prefer Astra when a plan needs a working prototype." },
+    { "domain": "Hard backend work", "first": "gpt-6.3-astra", "alternative": "gemini-4-neon", "everyday": "gpt-6.2-sol" },
+    { "domain": "Terminal debugging", "first": "gpt-6.3-astra", "alternative": "claude-fable-5-2", "everyday": "gpt-6.2-sol" },
+    { "domain": "PR review", "first": "gemini-4-neon", "alternative": "gpt-6.3-astra", "everyday": "claude-fable-5-2", "note": "Fable was faster at medium effort in one comparison. Results vary by harness." },
+    { "domain": "Frontend implementation", "first": "gpt-6.3-astra", "alternative": "claude-opus-5-5", "everyday": "claude-sonnet-5-5" },
+    { "domain": "Visual polish", "first": "claude-opus-5-5", "alternative": "gpt-6.3-astra", "everyday": "gemini-helium" },
+    { "domain": "Multi-step agents", "first": "gpt-6.3-astra", "alternative": "gpt-6.2-astra", "everyday": "gpt-6.2-sol" },
+    { "domain": "Multi-source research", "first": "gemini-4-neon", "alternative": "claude-fable-5-2", "everyday": "gpt-6.2-sol", "note": "The search comparison omitted Astra 6.3 and Helium." },
+    { "domain": "Difficult web lookups", "first": "gemini-4-carbon", "alternative": "gpt-6.3-astra", "everyday": "gemini-4-neon" },
+    { "domain": "Legal source discovery", "first": "gemini-4-carbon", "alternative": "gemini-4-neon", "everyday": "gemini-helium", "note": "Closed-record memos need a separate evaluation." },
+    { "domain": "Prose and editing", "first": "gemini-4-carbon", "alternative": "gpt-6.3-astra", "everyday": "gemini-helium" },
+    { "domain": "Spreadsheets", "first": "gemini-helium", "alternative": "gemini-4-neon", "everyday": "gpt-6.2-sol" },
+    { "domain": "Extraction and triage", "first": "gpt-6-luna", "alternative": "claude-haiku-5-5", "everyday": "claude-haiku-5-5", "note": "Luna for schemas, Haiku for short labels." }
+  ],
+  "otherUses": {
+    "gemini-4-hydrogen": "Compare with Helium for long instructions and many constraints.",
+    "claude-fable-5-1": "Compare long-document synthesis.",
+    "claude-opus-5": "Reproduce earlier research runs.",
+    "claude-sonnet-5": "Check older prompts for regressions."
+  }
+}
