@@ -64,6 +64,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(await codexArgs(exe, args)).toEqual(['-c', setting('second'), '--', '-c', 'literal'])
     writeFileSync(exe, '#!/bin/sh\nexit 1\n')
     await expect(codexArgs(exe, [])).rejects.toThrow('--no-orchestrator')
+    writeFileSync(exe, `#!/bin/sh
+read -r request
+exec 0<&-
+echo '{"id":1,"result":{}}'
+`)
+    await expect(codexArgs(exe, [])).rejects.toThrow('--no-orchestrator')
     const plain = await prepareDriver('codex', 'r2', 'new', 'gpt', args, false)
     expect(plain.cmd.slice(-args.length)).toEqual(args)
   } finally {

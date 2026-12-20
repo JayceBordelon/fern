@@ -37,24 +37,32 @@ async function codexInstructions(exe: string, cwd: string, overrides: string[]) 
   const proc = Bun.spawn([exe, 'app-server', ...overrides], { cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', timeout: 5000 })
   const send = (message: object) => proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
   try {
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'fern', version: '1' } } })
+    await send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'fern', version: '1' } } })
     for await (const line of createInterface({ input: Readable.from(proc.stdout) })) {
       if (!line.trimStart().startsWith('{')) continue
       const msg = JSON.parse(line)
       if (msg.error) break
       if (msg.id === 1) {
-        send({ method: 'initialized' })
-        send({ id: 2, method: 'config/read', params: { cwd, includeLayers: false } })
+        await send({ method: 'initialized' })
+        await send({ id: 2, method: 'config/read', params: { cwd, includeLayers: false } })
       }
       if (msg.id === 2 && msg.result?.config) return {
         prior: msg.result.config.developer_instructions as string | null,
         source: msg.result.origins?.developer_instructions?.name?.type as string | undefined,
       }
     }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPIPE') throw error
   } finally {
-    proc.stdin.end()
-    proc.kill()
-    await proc.exited
+    // Bun may flush a pending write on end() after Codex has closed its input.
+    try {
+      await proc.stdin.end()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPIPE') throw error
+    } finally {
+      proc.kill()
+      await proc.exited
+    }
   }
   throw new Error('fern: could not read Codex developer instructions. Use --no-orchestrator to launch without the Fern prompt.')
 }
