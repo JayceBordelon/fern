@@ -1,4 +1,4 @@
-/* Fern docs theme built from the design tokens in cli/draw/tokens.ts and DESIGN.md */
+/* Fern docs theme built from the design tokens in cli/assets/palette.json and DESIGN.md */
 
 :root,
 ::backdrop {
@@ -68,7 +68,7 @@
   --sl-color-hairline-shade: var(--fern-line);
   --sl-color-backdrop-overlay: rgba(5, 8, 11, 0.72);
 
-  /* Type stacks matching site/build.ts and cli/pages.ts */
+  /* Type stacks matching the landing and sign-in pages */
   --sl-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --sl-font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
 

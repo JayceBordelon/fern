@@ -23,19 +23,30 @@ There is no promise of review, approval or merge. The maintainer merges what fit
 
 ## Set up
 
+Install Rust 1.90 or newer with rustup and a C compiler for bundled SQLite. From the repository root run
+
 ```sh
 ./scripts/setup
+cargo run -- --help
+cargo run -- garden --replay cli/tests/fixtures/run.jsonl
 ```
 
-It fetches the build tools this checkout pins into `.tools/` and installs the dependencies, so there is nothing to install first. Try the CLI from the checkout with `.tools/bun/bin/bun cli/fern.ts`.
-
-Preview the docs site locally with `.tools/bun/bin/bun install --cwd docs-site --frozen-lockfile && .tools/bun/bin/bun run --cwd docs-site dev`.
+Replay works offline. Resize to 24 columns to preview the sidebar, or add `--full` for the crew view. Press `q` to quit.
 
 ## Before you open a pull request
 
-1. Run `./scripts/check` to type-check and test the CLI and rebuild the landing and 404 pages. Include changes to those generated pages in your pull request. For server changes, also run the [local server tests](server/README.md#test-locally).
-2. Follow [DESIGN.md](DESIGN.md). It lists the tokens, glyphs and rules the tests check.
+1. Run `./scripts/check`. It checks formatting, runs Clippy and the Rust tests, builds a release archive, unpacks it and tests that binary in a terminal. The archive and checksums appear in `dist/`. Nothing is installed.
+2. Follow [DESIGN.md](DESIGN.md) for tokens, glyphs and motion.
+3. For server changes, also run the [local server tests](server/README.md#test-locally).
 
-## Native candidate
+The loopback tests use private homes, ephemeral ports and fake providers. For a manual live run, check ports 4318 and 4319 first. Changing `FERN_HOME` alone still lets a launcher reach a running daemon. Use a separate environment for upgrade tests.
 
-Run `./scripts/setup` and then `./scripts/check-native` with Rust 1.90 or newer, rustfmt, Clippy, a C compiler and Python 3. The [native build notes](native/README.md) cover the offline preview, architecture and release checks.
+## Runtime
+
+Cargo builds one `fern` executable for the launcher, viewer, MCP relay and daemon. SQLite runs on its own thread. Claude Code and Codex replace the launcher process. The Antigravity launcher stays to remove its temporary workspace when the session exits. Coding harnesses still need their own installations.
+
+The [garden artwork](cli/assets/README.md) is packaged by Cargo. The README art scripts use the Rust renderer through the optional `pane_frames` example.
+
+## Website
+
+Edit `site/index.html` and `site/404.html` directly. The separate docs site uses Bun. Preview it with `bun install --cwd docs-site --frozen-lockfile` and `bun run --cwd docs-site dev`.

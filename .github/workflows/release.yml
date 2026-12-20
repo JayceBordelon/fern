@@ -1,4 +1,4 @@
-# Publishes v<version> from package.json once that version has no release: the four fern
+# Publishes v<version> from cli/Cargo.toml once that version has no release: the four fern
 # binaries and SHA256SUMS, tagged on the merged commit, with that version's notes from CHANGELOG.md. The install
 # script downloads from the latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
 name: release
@@ -16,7 +16,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  version:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -29,7 +31,7 @@ jobs:
       - name: Find an unreleased version
         id: version
         run: |
-          version=$(jq -r .version package.json)
+          version=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[] | select(.name == "fern") | .version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "v$version is already released."
@@ -38,10 +40,36 @@ jobs:
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
 
+  packages:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yml
+
+  release:
+    needs: [version, packages]
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fern-*
+          merge-multiple: true
+          path: dist
+      - name: Verify release set and write checksums
+        working-directory: dist
+        run: |
+          test "$(find . -type f | wc -l)" -eq 4
+          for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            test "$(tar -tzf "fern-$target.tar.gz")" = bin/fern
+          done
+          sha256sum fern-*.tar.gz > SHA256SUMS
+
       - name: Release notes from CHANGELOG.md
-        if: steps.version.outputs.new == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
@@ -49,35 +77,19 @@ jobs:
             exit 1
           fi
 
-      - name: Set up
-        if: steps.version.outputs.new == 'true'
-        run: ./scripts/setup
-
-      - name: Check
-        if: steps.version.outputs.new == 'true'
-        run: ./scripts/check
-
-      - name: Build
-        if: steps.version.outputs.new == 'true'
-        run: .tools/bun/bin/bun scripts/release.ts
-
       - name: Release
-        if: steps.version.outputs.new == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           gh release create "v$VERSION" dist/*.tar.gz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Fern $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest
 
   homebrew:
-    needs: release
-    if: needs.release.outputs.new == 'true'
+    needs: [version, release]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.release.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

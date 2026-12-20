@@ -8,11 +8,11 @@ Each worker keeps a color, a state mark and one row. Drop the milestone fraction
 
 ## Full garden
 
-Everything alive is a fiddlehead uncurling. The `fern garden` pane is one garden: the big green gardener tends his fern, which stands as tall as the driver's context window is full and dries to ash as it nears full, and a compaction is a pruning back to a fresh shrub. While subagents and workers run he has a crew, a little gardener for each in its own color, who walk in and help him grow the fern, each with a track over the scene that counts its milestones. A finished friend waves goodbye, a wilted one sits a while before it goes.
+Everything alive is a fiddlehead uncurling. In `fern garden --full`, the big green gardener tends his fern, which stands as tall as the driver's context window is full and dries to ash as it nears full, and a compaction is a pruning back to a fresh shrub. While subagents and workers run he has a crew, a little gardener for each in its own color, who walk in and help him grow the fern, each with a track over the scene that counts its milestones. A finished friend waves goodbye, a wilted one sits a while before it goes.
 
 ## Tokens
 
-All colors live in `cli/draw/tokens.ts`. Nothing else spells a color.
+All colors live in `cli/assets/palette.json`. Nothing else spells a color.
 
 | Token | Hex | 256 | Use |
 | --- | --- | --- | --- |
@@ -46,7 +46,7 @@ A friend for each running agent, eight colors in all, named for garden flowers. 
 | cornflower | `#6F9CF7` | 69 | blue |
 
 - Each is at least 6:1 on the background, and its 256 color at least 5.5:1.
-- They read apart: at least 13 apart from each other (CIEDE2000) in true color and in 256 color, 20 apart among the first four, and at least 14 from frond, sprout, buddy, ember and crozier. `cli/tests/crew.test.ts` checks all of it.
+- They read apart: at least 13 apart from each other (CIEDE2000) in true color and in 256 color, 20 apart among the first four, and at least 14 from frond, sprout, buddy, ember and crozier. `cli/tests/contrast.rs` checks all of it.
 - A friend keeps its color for its whole run. A new agent takes the first color no friend still in the garden holds.
 
 - Every token is an exact color, never one the terminal's own palette can change.
@@ -83,26 +83,18 @@ Checked against Geist Mono, Menlo and Apple Symbols. Ghostty draws box drawing a
 
 ## The garden: the big gardener
 
-The pane is a garden (`cli/draw/garden.ts`): the big gardener tends a big braille fern on a mossy mound, under a crescent moon. He is always there, with or without a crew.
+Both views use the same artwork and clock in `cli/src/garden/scene.rs`. The viewer chooses the largest scene that fits, from 16 × 7 to 58 × 26. The compact view caps it at 26 × 8. Center the scene and leave unused cells clear. The [artwork notes](cli/assets/README.md) explain the row format.
 
-- With nothing running it fills every row and column under the header and grows with the pane. `dormant` sits on the bottom row amid the soil. Under 16 by 7 cells the word stands alone, centered. The header is never cut. While agents run it takes the rows under the crew's tracks.
-- Full braille resolution, 2 by 4 dots a cell. A cell shows the topmost layer's dots in its color, and the gardener, its tools and anything moving hide the plant in their cells and one dot around, so they always read in front.
-- The gardener is the small gardener `⢞⡳` grown up, frond: a round body that is mostly head, two eyes low and close (they blink, squint happily, droop sleepily, close to nap or sip and look toward what it watches), a sprout on top in sprout that bobs and trails as it walks, stubby legs with a four frame walk and a bob, and arms drawn from the shoulder to whatever the hand holds. From 30 by 20 cells it is 20 dots wide and 26 tall, below that the 10 dot one does the same things.
-- The fern: nine fronds from one crown plus five that grow in, back fronds moss, front fronds frond with new growth in sprout, pinnae alternating and shortening to the tip, two low fronds arching out near the ground. Narrow panes stand the fronds up rather than squash them. A young fiddlehead (crozier curl, sprout stem) unrolls in stages into a new frond, and two croziers stay curled by the crown.
-- **Height is the context window.** The fern stands as tall as the window is full: at 0% a shrub a tenth of the tallest fern the scene holds (never under 6 dots), at 100% that tallest fern, in proportion between. It eases to each new reading a hundredth of its height every 500 ms, so it never jumps and a regrowth after a pruning takes a while, and it starts each run at that run's last reading.
-- **Wilting.** From 75% (`WILT.from`) the fern starts to shrivel, fully by 95% (`WILT.full`), easing a twentieth at a time. Its leaning fronds slump outward and their tips droop toward the soil while the tallest stays up, its pinnae shorten and curl in and some crisp and fall, and its cells dry one by one, each at its own point, to straw and then to ash, all ash at full. Leaflets fall more often and land in straw. The gardener notices: in his rests he glances up at the crown worried (a frown, eyes up) and gives a sad little shake of the head, more often the drier it gets, and he waters and mists more.
-- **Pruning.** A compaction the harness reports, a `/clear` (Claude Code's `SessionStart` hook with source `clear`), or for Codex, which reports no compaction, a fill that drops by more than 40% is a pruning to the window's new fill. It plays next, whatever was under way: the gardener carries hedge shears over, raises them and snips them open and shut, and the fern stands shorter after each cut, two to four of them, its clippings tumbling down in ash. The pod goes with the old fronds. Then a fresh shrub is left, green with new growth at its tips, its grown fronds gone and a new fiddlehead curled, as tall as the new fill. He smiles at it, sweeps the clippings into a heap and pats the soil round it. It grows on from there. Under reduced motion the shrub is there at once.
-- The world: a moss ground line with tufts, specks of soil, a stone and pebbles, seedlings it planted, stars and the moon in dim and secondary.
-- Behaviors, picked at random after each rest, never the same twice in a row: stroll, look around, trim (walks over with shears, raises them, snips twice, the cut frond tumbles down turning and lies a while, a dried tip in dim is trimmed first), water (a stream from the tipped can arcs down and splashes, then cut fronds regrow in sprout, the fiddlehead unrolls a stage, a new frond opens or the fern perks up), mist (three puffs, dew beads on the pinnae, the fronds shiver), unroll (rolls the young fiddlehead's curl open a notch with both hands), sit and nap (a small sprout `z` rises), stretch, a firefly (wanders in glowing, its eyes follow, it hovers over the head sprout, drifts off), pat the soil (kneels, puffs of soil, a seedling comes up), a light shower (it looks up and holds out a hand, the fern sways and perks, dew stays), a falling leaf (it lies where it lands), tea (kneels, sets a little teapot down, steam curls up from it in dim, sets a cup beside it and pours a thin sprout stream), a sip (sits by the full cup, lifts it to its lips with its eyes shut happily, steam rising, two or three times, then sets it down empty), reading (sits under the fern with a tiny book in its lap, eyes down, turning pages), sweeping (a little broom pushes fallen leaflets along with puffs of dust into a dry heap), humming (eyes shut, swaying and tapping a foot, sprout notes drifting up) and stargazing (only under the moon: sits and gazes up, a shooting star streaks by and it points after it).
-- The pod, once a run of the garden: after six minutes of the garden on screen a small round pod (buddy) may set on a front frond of a fern at least half grown and not wilting, over the gardener's head where it hangs most in the clear. It swells a stage now and then over several behaviors and wobbles in some rests, and the gardener sometimes walks under it and looks up, smiling (peek). Ripe, it plays next: the gardener steps aside, the pod swings harder, drops, squashes, bounces and cracks open with sprout sparkles, and out pops a buddy, the gardener's own sprite dot for dot in buddy. It blinks and looks around, the gardener jumps and they wave, walk together and hug (a sprout heart rises over them), then the buddy waves bye-bye and walks off the far edge, glancing back once, the gardener waving after it. It never comes back while that garden runs.
-- Props stay on the ground between behaviors: the teapot and the cup (secondary), fallen leaflets (frond) and the swept heap (dim). Tea waits, the cup full, until a sip, which is picked often while it waits. The empty set and the heap are cleared away a few behaviors later.
-- Pacing: up to 8 frames a second while something happens, then rests of 6 to 12 seconds with one blink, so the pane is still well over half the time.
-- It plays whenever motion is allowed, agents or not. When the crew's tracks come or go the scene changes size at once: what lies on the ground is set back on it, and a pod that was falling hangs on its frond again. Under reduced motion it holds one still frame: the gardener alone beside its fern, so no pod ever sets.
-- The still scene is worked out once per pane size and fern state, the gardener's poses once each, so a frame copies the still scene and stamps only what moves.
+- Draw braille at two dots across and four down per cell. Keep the round gardener, sprout, eyes, tools and feet legible against the fern. The largest poses have a 20-dot body and the smallest have a 10-dot body.
+- The gardener tends a fern on a mossy mound beneath a crescent moon. The header or footer shows the reported context percentage. Growth uses 21 poses from a shrub at zero to the tallest fern at full. Step toward new readings every 500 ms. At 75% the fern starts to wilt. At 95% the fronds have dried to ash.
+- A compaction, a Claude Code clear event or a Codex fill drop of more than 40% interrupts the action. Show the shears at the old height and return to the latest reading. Under reduced motion the new growth appears immediately.
+- Start with a quiet watering pose. After a rest choose another action without repeating the previous one. The gardener waters, prunes, mists, reads, looks around, hums, sits, watches rain, unrolls a crozier, follows a firefly, pours and sips tea, stargazes, strolls, trims, pats the soil, stretches and sweeps up fallen leaves.
+- After six minutes a buddy can appear once in the current run, when the fern is at least half grown, below 75% and the scene has room for a pod.
+- Keep motion at or below eight frames per second. Rest on a held frame between actions. Under reduced motion show the gardener and fern at rest.
 
 ## The crew: a friend for each agent
 
-While subagents and workers run the big gardener has a crew (`cli/draw/crew.ts` plans it, `garden.ts` draws it): a friend for each running agent, up to eight on screen, each in its own crew color, helping him grow his fern in his own scene, on his ground.
+While subagents and workers run the big gardener has a crew (`cli/src/garden/crew.rs`): a friend for each running agent, up to eight on screen, each in its own crew color, helping him grow his fern in his own scene, on his ground.
 
 ```
  3/5 ⠶⠶⡪⠒⠒ Docs
@@ -121,12 +113,12 @@ While subagents and workers run the big gardener has a crew (`cli/draw/crew.ts` 
  ⡠ ⢀⠔⠒⢄⢀⠄⡀⠈⣿⡉⠉⣿⡁⡠ ⡀ ⢠⢒⠈⣟⠓⢻⡁⣔⢈⡟⠚⣻⠁ ⢈⡟⠛⣻⠁⠁⡴⡄⠐⡄
 ```
 
-- **Friends.** The big gardener's own sprite a size down, matched to his: the 10 dot gardener beside the big one, the tiny `⢞⡳` beside the small one, the tiny ones too when the mini ones do not all fit. Body in its crew color, its head sprout in sprout (all in its color at the tiny size). They stand behind the big gardener, so he always reads in front.
+- **Friends.** Each tiny gardener uses its own crew color. A four-dot body, a sprout, eyes and feet make each one recognizable at a glance.
 - **Stations.** Each friend works at a station on the ground: either side of the crown a friend and a gap apart, nearest first, clear of the big gardener's own spot, in front of the crown only last so even a shrub stays in view, each facing the fern on an even dot. A friend's color names its station, so it keeps its place while others come and go in a scene of the same size.
 - **Tracks.** Each friend takes two rows over the scene: its badge first (its mark, its family mark and task title in its color, dropping role when a title exists, then model and effort in dim, `·` between), then its track under it, indented two cells to line up under the badge (`3/5 ⠶⠶⠶⠒⠒ Read the diff`). With no milestones there is no count, since nothing says how far it is: four moss segments with one `⠖` in its color drifting along them a cell a second. A finished friend's track is full and says `frond`, a wilted one says `wilted` in ember. Short of room on the badge the effort goes first, then the model drops so the title stays whole, then the title is cut with `…`. On the track the segments go first, then the milestone label is cut with `…` and dropped, then the indent, so the count stands alone in the smallest pane. The mark's coil steps with the crew's frames, four a second, on the crew's own timer. Friends share a line only when their two-row tracks would take more than a quarter of the body, each to its share of at least 16 cells, a blank cell after each.
 - **Walking in.** A new friend walks in whole from the nearer edge, two dots a frame, on the frame its agent starts, to its station.
 - **Chores.** At its station a friend is always at work, a new chore every 7 seconds: tipping a can over the roots (drops fall to the soil), puffing a sprayer at the fronds (mist), kneeling to pat soil in at the base (puffs of soil), holding a stem to a stake, coaxing a fiddlehead open. While the fern grows they tend it in every way, near full they water it and prop it up as it grays, while it is pruned they sweep up the clippings, and while it is a young shrub after a pruning they replant it, soil and water first.
-- **The fern answers.** The fronds nearest a friend at work show new growth in sprout at their tips, dew beads where they mist, and the fern perks up while they water or prop it. Their help shows as fullness, freshness and new growth, never as height: height is the context window's.
+- **Chore effects.** Keep drops, clippings and tools close to the friend performing the chore.
 - **A milestone.** Its new segment sparkles in sprout and its friend hops with a thumbs up for 2.5 seconds.
 - **Done.** Its track fills. It stretches, waves, stands a beat, then walks off the nearer edge two dots a frame.
 - **Wilted.** `wilted` is in ember. It sits a while with its head down, stands, and walks off quietly: no wave, no stretch, no smile.
@@ -136,7 +128,7 @@ While subagents and workers run the big gardener has a crew (`cli/draw/crew.ts` 
 
 ## The pane
 
-`fern garden` draws the same pane for any harness (`cli/view.ts` and `cli/tui.ts`, through `cli/draw/pane.ts`). The driver is the big gardener and the fern follows its context window. Its subagents and workers are the crew.
+`fern garden --full` draws the same pane for any harness through `cli/src/garden/full.rs`. The driver is the big gardener and the fern follows its context window. Its subagents and workers are the crew.
 
 ```
  ⢞⡳ fern  ⡜⢣ claude-opus-5-5 · high                 2 unfurling
@@ -165,7 +157,7 @@ The pane uses plain words: `unfurling` (running), `frond` (done), `wilted` (fail
 
 - Everything appears and disappears in one frame. No fades, eases, glows, sweeps or color ramps, save the big fern growing and drying toward the context window's fill a step at a time.
 - The big gardener wakes only when his scene changes, at most 8 times a second, or every 500 ms while the fern eases.
-- The crew steps a frame every 250 ms while friends are in the garden, a friend stepping one dot a frame (two walking off). The coils on their tracks step with those frames, four a second.
+- The crew steps every 250 ms while friends or their badges are moving.
 - `FERN_REDUCED_MOTION=1` holds the badge marks at `•` and the big gardener and every friend still.
 
 ## Layout

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fern sign-in</title>
+<style>*,*::before,*::after{box-sizing:border-box}
+html{color-scheme:dark;background:#090e13}
+body{margin:0;min-height:100svh;background:#090e13;color:#c5c9c7;font-family:ui-monospace,'SFMono-Regular',Menlo,Monaco,Consolas,'Liberation Mono',monospace;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;display:flex;align-items:center;justify-content:center;padding:32px 16px 40px}
+.shell{width:100%;max-width:612px;min-width:0;display:flex;flex-direction:column;gap:22px;animation:enter 220ms ease-out both}
+@keyframes enter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 2px}
+.mark{display:block;height:26px;width:auto}
+.badge{font-size:12px;color:#6f7472;letter-spacing:0.02em}
+.badge.ok{color:#7bd88f}
+.badge.err{color:#e06c75}
+.pane{width:100%;min-width:0}
+.stage{display:flex;justify-content:center;padding:4px 0 8px;overflow:hidden;-webkit-mask-image:radial-gradient(ellipse 75% 85% at 50% 50%,#000 60%,transparent 100%);mask-image:radial-gradient(ellipse 75% 85% at 50% 50%,#000 60%,transparent 100%)}
+.garden{margin:0;font-family:inherit;font-size:clamp(6px,1.9vw,13px);line-height:1.32;letter-spacing:0;font-variant-ligatures:none;white-space:pre;min-height:calc(20 * 1.32em);user-select:none}
+.garden div{height:1.32em}
+.panel{display:flex;flex-direction:column;gap:16px}
+.panel[hidden]{display:none}
+.panel:focus{outline:none}
+.intro{display:flex;flex-direction:column;gap:5px}
+h1{margin:0;font-size:17px;font-weight:600;line-height:1.3;color:#c5c9c7;letter-spacing:-0.01em}
+.lead{margin:0;font-size:13px;color:#a4a7a4}
+.choices{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;border:0}
+.choice{position:relative;display:block;cursor:pointer}
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);border:0;white-space:nowrap}
+.card{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:10px 2px}
+.card-title{transition:color 140ms ease}
+.choice:hover .card-title,.choice input:checked+.card .card-title{color:#7bd88f}
+.choice input:focus-visible+.card{outline:2px solid #7bd88f;outline-offset:2px;border-radius:4px}
+.card-copy{display:flex;flex-direction:column;gap:4px;min-width:0}
+.card-title{font-size:13.5px;font-weight:600;color:#c5c9c7}
+.card-desc{font-size:12.5px;line-height:1.5;color:#a4a7a4}
+.info-wrap{position:relative;display:inline-block;margin-left:8px;vertical-align:1px}
+.info{appearance:none;width:16px;height:16px;padding:0;border:1px solid #6f7472;border-radius:50%;background:none;color:#a4a7a4;font:600 10px/14px ui-monospace,monospace;cursor:help}
+.info:hover,.info:focus-visible{border-color:#7bd88f;color:#7bd88f;outline:none}
+.tip{position:absolute;left:-8px;bottom:calc(100% + 8px);z-index:2;width:min(320px,80vw);padding:10px 12px;border-radius:6px;background:#c5c9c7;color:#090e13;font-size:12px;font-weight:400;line-height:1.5;opacity:0;visibility:hidden;transform:translateY(3px);transition:opacity 120ms ease,transform 120ms ease,visibility 120ms}
+.info:hover+.tip,.info:focus-visible+.tip{opacity:1;visibility:visible;transform:none}
+.switch{flex:0 0 auto;position:relative;width:38px;height:22px;margin-top:2px;border-radius:999px;background:#1f262d;border:1px solid #6f7472;transition:background-color 140ms ease,border-color 140ms ease}
+.knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#a4a7a4;transition:transform 140ms ease,background-color 140ms ease}
+.choice input:checked+.card .switch{background:#7bd88f;border-color:#7bd88f}
+.choice input:checked+.card .knob{transform:translateX(16px);background:#090e13}
+.actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 16px;margin-top:2px}
+.btn{appearance:none;border:0;border-radius:7px;padding:10px 20px;font-family:inherit;font-size:13px;font-weight:600;line-height:1.2;color:#090e13;background:#7bd88f;cursor:pointer;transition:background-color 120ms ease,transform 80ms ease,opacity 120ms ease}
+.btn:hover:not(:disabled){background:#b8f2c2}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:focus-visible{outline:2px solid #b8f2c2;outline-offset:3px}
+.btn:disabled{opacity:0.6;cursor:progress}
+.note{margin:0;font-size:12px;color:#6f7472}
+.note code,.hint code{color:#7bd88f;font-family:inherit;font-size:inherit}
+.msg-err{margin:0;font-size:12.5px;color:#e06c75}
+.result{display:flex;flex-direction:column;gap:10px}
+.result:focus{outline:none}
+.result:focus-visible{outline:2px solid #7bd88f;outline-offset:2px}
+.result-head{display:flex;align-items:baseline;gap:10px}
+.mark-ok{color:#7bd88f;font-size:16px;line-height:1.3;font-weight:700}
+.mark-err{color:#e06c75;font-size:16px;line-height:1.3;font-weight:700}
+.summary{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:#a4a7a4}
+.summary-item{display:inline-flex;align-items:center;gap:6px}
+.summary-item.on{color:#c5c9c7}
+.summary-item .dot{color:#6f7472}
+.summary-item.on .dot{color:#7bd88f}
+.hint{margin:0;font-size:12px;color:#6f7472}
+@media (prefers-reduced-motion:reduce){.shell{animation:none}.card-title,.switch,.knob,.btn{transition:none}}
+@media (max-width:480px){body{padding:20px 12px 28px;align-items:flex-start}.card{gap:12px}.btn{width:100%}}</style>
+</head>
+<body>
+<main class="shell">
+<header class="top"><svg class="mark" viewBox="4 0 208.5 64" role="img" aria-label="fern"><title>fern</title><g><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="#7bd88f"/><circle cx="39.82" cy="27.18" r="4.3" fill="#c8a66b"/></g><path d="M82 53.5V21.5A10 10 0 0 1 92 11.5H95M74 25.5H90M104 39.5H132A14 14 0 1 0 128.4 48.87M147 53.5V38.5A13 13 0 0 1 160 25.5H162M175 53.5V25.5M175 39.5A14 14 0 0 1 203 39.5V53.5" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="top-status" class="badge err">sign-in error</span></header>
+<section class="pane" aria-label="Fern garden">
+<div class="stage"><pre id="garden" class="garden" role="img" aria-label="Animated braille garden where a green gardener looks worried beside a fern"></pre></div>
+</section>
+<section class="panel">
+<div class="result is-err" role="alert">
+<div class="result-head"><span class="mark-err" aria-hidden="true">✗</span><h1>Sign-in did not finish</h1></div>
+<p class="lead">Run fern login in your terminal to try again.</p>
+</div>
+<p class="hint">Run <code>fern login</code> in your terminal to start a fresh sign-in.</p>
+</section>
+</main>
+<script id="scene" type="application/json">{"p":["#b8f2c2","#2f6b3f","#7bd88f","#c8a66b","#6f7472"],"r":[[],[["                       ",-1],["⠤⡀",0]],[["                        ",-1],["⠑⢆",0]],[["                 ",-1],["⠈⠒⢤",1],["    ",-1],["⠈⠉⢦⡃",0],["                  ",-1],["⡠⠔⠊",1]],[["                    ",-1],["⠋⠢⡃",1],["   ",-1],["⠒",2],["⠳⣰",0],["⠁",2],["             ",-1],["⢠⡠⠮⠁",1]],[["                      ",-1],["⠚⠣⡇",1],[" ",-1],["⡐⠤",2],["⠷⡀",0],["⡔",2],["          ",-1],["⢰⢠⠾⠄",1]],[["              ",-1],["⣀⣀⡄",0],[" ",-1],["⢀",0],["    ",-1],["⠐⠚⢦⠇",1],["⠠⣀",2],["⣹",0],[" ",-1],["⢠⠂",2],["      ",-1],["⢰",1],[" ",-1],["⣜⣁⡀",1],["   ",-1],["⡀",2],[" ",-1],["⢠⣀⡤⠤⠄",0]],[["             ",-1],["⡀",1],["  ",-1],["⡘⠋⢚⢢⣀⣱",0],["  ",-1],["⡐",2],["⠢⠵⣄",1],["⡇⠈",2],["⢧",0],["⠃",2],[" ",-1],["⡄",2],["   ",-1],["⢠",1],[" ",-1],["⢠⢋⣀",1],["  ",-1],["⡆",2],["⢀⡸⠔⠚⢅",0],["  ",-1],["⡠⢀⣀⣀⣀",1]],[["           ",-1],["⠉⠉⠉⠝⠉⢓⡲⢄",1],["⣇",2],[" ",-1],["⣸⠶⢄⡇",0],["⠠",1],["⢤",2],["⣘",1],["⡌⢱",2],["⠛⡄",0],["⡜",2],[" ",-1],["⡀",2],[" ",-1],["⡀",1],[" ",-1],["⢣⠋⢁",1],["⢸",2],[" ",-1],["⣠⡗⠉",0],["⢱⢃",2],["⡤⠜⠒⠫⠍⠁⠁",1]],[["                  ",-1],["⠠⠔⠋⠚",1],["⢦⡤",2],["⢿⢢",0],["⣸",2],["⣀",1],["⣸⢟⠤",2],["⣼",0],[" ",-1],["⢰⢁",2],[" ",-1],["⠸⣠⠓",1],["⢺",2],["⠉",1],["⣸⠊",0],["⠈⣏⠽",2],["⢎⣁⠈⠉",1]],[["              ",-1],["⣠⣄",0],["  ",-1],["⣠⣄",0],["⠐⠊⠉⠈",1],["⠧⣤",2],["⢽⢄",0],["⡸⡛⣴",2],["⠁",1],["⣷⠁⢠",2],["⢇⢀",1],["⣾",2],["⠔",1],["⣞⠎",0],["⢸⣩⠫",2],["⠤⠤",1]],[["              ",-1],["⠈⠙⢳⡞⠋⠁",0],["  ",-1],["⠈⠉⣉",1],["⠙⠾⣄⣹⡗⡻⣉⢾⣠⡃⢸",2],["⡞",1],["⣘⡴⢹⡹⠯",2],["⠤⠔⠂",1]],[["             ",-1],["⣠⣴⣾⣿⣿⣷⣦⣄",2],["    ",-1],["⠉⠉",1],["⠽⣺⡻⣍⣫⢜⡄",2],["⠱",1],["⣸⣏",3],["⣽⢳⠾⠭",2],["⠔⠂",1]],[["            ",-1],["⣼⣿⣿⣿⣿⢿⣿⢿⣿⣧",2],[" ",-1],["⢠",2],["  ",-1],["⢩",2],["⠉⠒",1],["⠻⡙⡌",2],["⡆",1],["⡇",2],["⢸⡿⡜⡹",3],["⠃",1],["  ",-1],["⢀⡠",2],["  ",-1],["⡠",2]],[["            ",-1],["⣿⣿⣿⣿⣧⣼⣧⣼⣿⣿",2],["⠠⡤⠧",0],["⣀⣀⣣",2],["  ",-1],["⠱",1],["⡙⣵⢣",2],["⣿",0],["⣜⣱",3],["⠁",1],["  ",-1],["⣀⣎",2],["⣠⠤⠮⢤⠤⣔⣂",0],[" ",-1],["⢀",0]],[["           ",-1],["⠰⠛⢿⣿⣿⣿⣵⣮⣿⡿⠛⠆⠠⠔⠊⠁⠈⠉⠒",2],["⢯⣿⣿",3],["⣼",2],["⣿",0],["⣟⣭⠗",3],["⠊⠉⠓⠤⡀⠑⠦",2],[" ",-1],["⠓",2],[" ",-1],["⠘⠍⠓⡤⡀",0]],[[" ",-1],["⡠",1],["   ",-1],["⡠⠒⢢⡄",4],["⡀⢀⠄",1],["  ",-1],["⠈⣿⡉⠉⣿⡁",2],["⢀",1],[" ",-1],["⡀⢄",1],["   ",-1],["⡀⢔⢞⢝⢕⢅⢅⢔⢕⢜⢝⡲⠤⡐⡄⠐⡄⢢⢢",1],["     ",-1],["⠐⡄⡠",1],["⡠⢄",4],[" ",-1],["⢢",1]],[["⡉⡉⠉⠉⠉⠉⠈⠝⠉⠁⠍⠉",1],["⣉",4],["⠙⠩⡉⠉⢉⠉⣉⡍⠉⠝⠉⠋⠉⠉⠉",1],["⠙⠋",4],["⠉⠝⠉⠉⠉⠑⠉⠉⠁⠭⡃⠉⠉⠁⢉⠙⢉⠉⠉⠈⠉",1],["⠩⠅",4],["⠉⠋⣙⠈⠉⠍⡉",1]],[["  ",-1],["⡀",1],["       ",-1],["⠈",1],["   ",-1],["⠈",1],["     ",-1],["⠐",1],["   ",-1],["⠂⠁",1],[" ",-1],["⠠",1],["    ",-1],["⠂⡀⢀",1],[" ",-1],["⣈",1],["      ",-1],["⠂⡀",1],["  ",-1],["⠄⢀",1]],[["             ",-1],["⣠⣄",0],["  ",-1],["⣠⣄",0],[" ",-1],["⠐⠊⠉⠈",1],["⠧⣤",2],["⢽⢄",0],["⡸⡛⣴",2],["⠁",1],["⣷⠁⢠",2],["⢇⢀",1],["⣾",2],["⠔",1],["⣞⠎",0],["⢸⣩⠫",2],["⠤⠤",1]],[["              ",-1],["⠉⠛",0],["⢲",2],["⡟⠉",0],["   ",-1],["⠈⠉⣉",1],["⠙⠾⣄⣹⡗⡻⣉⢾⣠⡃⢸",2],["⡞",1],["⣘⡴⢹⡹⠯",2],["⠤⠔⠂",1]],[["            ",-1],["⣼⣿⣿⣿⣿⣿⣿⣿⣿⣧",2],[" ",-1],["⢠",2],["  ",-1],["⢩",2],["⠉⠒",1],["⠻⡙⡌",2],["⡆",1],["⡇",2],["⢸⡿⡜⡹",3],["⠃",1],["  ",-1],["⢀⡠",2],["  ",-1],["⡠",2]],[["            ",-1],["⣿⣿⣿⣿⠋⣿⠋⣿⣿⣿",2],["⠠⡤⠧",0],["⣀⣀⣣",2],["  ",-1],["⠱",1],["⡙⣵⢣",2],["⣿",0],["⣜⣱",3],["⠁",1],["  ",-1],["⣀⣎",2],["⣠⠤⠮⢤⠤⣔⣂",0],[" ",-1],["⢀",0]],[["               ",-1],["⣀⣤",0],["  ",-1],["⣀⣤",0],["⠈⠉⠈",1],["⠧⣤",2],["⢽⢄",0],["⡸⡛⣴",2],["⠁",1],["⣷⠁⢠",2],["⢇⢀",1],["⣾",2],["⠔",1],["⣞⠎",0],["⢸⣩⠫",2],["⠤⠤",1]],[["               ",-1],["⠈⢛⡷⠚⠉⠁",0],[" ",-1],["⠈⠉⣉",1],["⠙⠾⣄⣹⡗⡻⣉⢾⣠⡃⢸",2],["⡞",1],["⣘⡴⢹⡹⠯",2],["⠤⠔⠂",1]],[["            ",-1],["⣿⣿⣿⣿⣿⠋⣿⠋⣿⣿",2],["⠠⡤⠧",0],["⣀⣀⣣",2],["  ",-1],["⠱",1],["⡙⣵⢣",2],["⣿",0],["⣜⣱",3],["⠁",1],["  ",-1],["⣀⣎",2],["⣠⠤⠮⢤⠤⣔⣂",0],[" ",-1],["⢀",0]],[["            ",-1],["⣿⣿⣿⣿⡟⢹⡟⢹⣿⣿",2],["⠠⡤⠧",0],["⣀⣀⣣",2],["  ",-1],["⠱",1],["⡙⣵⢣",2],["⣿",0],["⣜⣱",3],["⠁",1],["  ",-1],["⣀⣎",2],["⣠⠤⠮⢤⠤⣔⣂",0],[" ",-1],["⢀",0]],[["            ",-1],["⣿⣿⣿⣿⣟⣻⣟⣻⣿⣿",2],["⠠⡤⠧",0],["⣀⣀⣣",2],["  ",-1],["⠱",1],["⡙⣵⢣",2],["⣿",0],["⣜⣱",3],["⠁",1],["  ",-1],["⣀⣎",2],["⣠⠤⠮⢤⠤⣔⣂",0],[" ",-1],["⢀",0]],[["           ",-1],["⠰⠛⢿⣿⣿⣿⣿⣿⣿⡿⠛⠆⠠⠔⠊⠁⠈⠉⠒",2],["⢯⣿⣿",3],["⣼",2],["⣿",0],["⣟⣭⠗",3],["⠊⠉⠓⠤⡀⠑⠦",2],[" ",-1],["⠓",2],[" ",-1],["⠘⠍⠓⡤⡀",0]]],"m":[[1400,[0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]],[210,[0,0,1,2,3,4,5,6,7,8,9,19,20,12,21,22,15,16,17,18]],[210,[0,0,1,2,3,4,5,6,7,8,9,23,24,12,21,25,15,16,17,18]],[210,[0,0,1,2,3,4,5,6,7,8,9,19,20,12,21,22,15,16,17,18]],[210,[0,0,1,2,3,4,5,6,7,8,9,23,24,12,21,25,15,16,17,18]],[1100,[0,0,1,2,3,4,5,6,7,8,9,10,11,12,21,26,15,16,17,18]],[160,[0,0,1,2,3,4,5,6,7,8,9,10,11,12,21,27,28,16,17,18]]]}</script>
+<script>(function(){
+var data=JSON.parse(document.getElementById('scene').textContent)
+var pal=data.p,rows=data.r,garden=document.getElementById('garden')
+var count=data.m[0][1].length,els=[],prev=[]
+for(var y=0;y<count;y++){var d=document.createElement('div');garden.appendChild(d);els.push(d);prev.push(-1)}
+function drawRow(el,runs){
+el.textContent=''
+for(var i=0;i<runs.length;i++){
+var run=runs[i]
+if(run[1]<0)el.appendChild(document.createTextNode(run[0]))
+else{var s=document.createElement('span');s.style.color=pal[run[1]];s.textContent=run[0];el.appendChild(s)}
+}}
+var reduce=window.matchMedia('(prefers-reduced-motion: reduce)')
+var track=data.m,idx=0,timer=0
+function paint(frame){
+var next=frame[1]
+for(var y=0;y<els.length;y++){
+var ri=next[y]
+if(ri===prev[y])continue
+prev[y]=ri
+drawRow(els[y],rows[ri])
+}}
+function step(){
+clearTimeout(timer)
+if(!track||track.length===0)return
+paint(track[idx])
+if(reduce.matches||track.length<2||document.hidden)return
+var ms=track[idx][0]
+idx=(idx+1)%track.length
+timer=setTimeout(step,ms)
+}
+function play(next){track=next;idx=0;step()}
+function fit(){
+garden.style.fontSize=''
+var stage=garden.parentElement,avail=stage.clientWidth-24
+if(avail>0&&garden.scrollWidth>avail){
+var cur=parseFloat(getComputedStyle(garden).fontSize)
+garden.style.fontSize=Math.max(5,cur*avail/garden.scrollWidth).toFixed(2)+'px'
+}}
+if(reduce.addEventListener)reduce.addEventListener('change',step)
+document.addEventListener('visibilitychange',function(){if(document.hidden)clearTimeout(timer);else step()})
+window.addEventListener('resize',fit)
+step()
+fit()
+var form=document.getElementById('consent-form')
+if(!form)return
+function setSum(id,name,on){
+var el=document.getElementById(id)
+el.className=on?'summary-item on':'summary-item'
+el.firstChild.textContent=on?'✓':'○'
+el.lastChild.textContent=name+(on?' on':' off')
+}
+form.addEventListener('submit',async function(e){
+e.preventDefault()
+var btn=document.getElementById('submit'),err=document.getElementById('err')
+var share=form.elements.share_failures.checked
+btn.disabled=true
+btn.textContent='Saving…'
+err.hidden=true
+try{
+var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,share_failures:share})})
+var body=await res.json().catch(function(){return {}})
+if(!res.ok)throw new Error(body.error||'Could not finish sign-in. Run fern login in your terminal to try again.')
+document.getElementById('step-consent').hidden=true
+var done=document.getElementById('step-done')
+done.hidden=false
+setSum('sum-share_failures','Share failures',share)
+var top=document.getElementById('top-status')
+top.textContent='signed in'
+top.className='badge ok'
+garden.setAttribute('aria-label','Animated braille garden where a happy green gardener jumps and waves')
+if(data.d)play(data.d)
+done.focus()
+}catch(ex){
+err.textContent=ex&&ex.message?ex.message:'Could not reach the local Fern daemon. Run fern login in your terminal to try again.'
+err.hidden=false
+btn.disabled=false
+btn.textContent='Continue'
+}})})()</script>
+</body>
+</html>

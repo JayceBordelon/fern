@@ -7,9 +7,11 @@ Watch the fern grow as your session fills its context window. The gardener prune
 
 The default sidebar takes 24 columns in tmux. At 81 to 84 columns it takes 20. Below that, Fern leaves the chat alone. Open a small pane and run `fern garden` to attach manually. Press `q` to close it.
 
-The TypeScript CLI keeps the original garden, crew and plan table under `fern garden --full`. Launch with `fern --full` for the larger automatic split in tmux or Ghostty on macOS.
+Run `fern garden --full` to see the crew, model badges and plan table. Launch with `fern --full` for the larger automatic split in tmux or Ghostty on macOS.
 
 Find a run ID in the Daemon section of [`fern status`](../README.md#flags-and-commands). Run `fern garden --attach <run>` to follow that run or `fern garden --replay <file>` to view a recording offline.
+
+Set `FERN_REDUCED_MOTION=1` to hold the animation still. Use `FERN_TRUECOLOR=0` for 256 colors.
 
 Closing the pane leaves the shared daemon running between sessions.
 

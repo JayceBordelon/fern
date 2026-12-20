@@ -1,30 +1,9 @@
 #!/bin/sh
-# Gets a checkout ready: the Bun pinned in .bun-version in .tools/bun when it is missing, then the dependencies.
 set -eu
 cd "$(dirname "$0")/.."
-version=$(cat .bun-version)
-bun=.tools/bun/bin/bun
-
-if [ "$("$bun" --version 2> /dev/null || true)" != "$version" ]; then
-  case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) target=darwin-aarch64 ;;
-    Darwin-x86_64) target=darwin-x64-baseline ;;
-    Linux-aarch64 | Linux-arm64) target=linux-aarch64 ;;
-    Linux-x86_64) target=linux-x64-baseline ;;
-    *) echo "setup: $(uname -s) $(uname -m) is not supported." >&2 && exit 1 ;;
-  esac
-  base="https://github.com/oven-sh/bun/releases/download/bun-v$version"
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL "$base/bun-$target.zip" -o "$tmp/bun.zip"
-  curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/sums"
-  expected=$(awk -v f="bun-$target.zip" '$2 == f { print $1 }' "$tmp/sums")
-  actual=$( (sha256sum "$tmp/bun.zip" 2> /dev/null || shasum -a 256 "$tmp/bun.zip") | cut -d ' ' -f 1)
-  [ -n "$expected" ] && [ "$expected" = "$actual" ] || { echo "setup: the Bun download does not match its checksum." >&2 && exit 1; }
-  unzip -q "$tmp/bun.zip" -d "$tmp"
-  mkdir -p .tools/bun/bin
-  mv "$tmp/bun-$target/bun" "$bun"
+command -v cargo >/dev/null || { echo "Install Rust 1.90 or newer with rustup first." >&2; exit 1; }
+if command -v rustup >/dev/null; then
+  rustup component add clippy rustfmt
 fi
-
-"$bun" install --frozen-lockfile
-echo "Ready. Run ./scripts/check to test, .tools/bun/bin/bun cli/fern.ts to try the CLI."
+cargo fetch --locked --target "$(rustc -vV | awk '/^host:/ {print $2}')"
+echo 'Ready. Run ./scripts/check or cargo run -- --help.'

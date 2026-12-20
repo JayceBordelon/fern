@@ -1,0 +1,33 @@
+#!/bin/sh
+# Build and test one release archive on its target OS and CPU. Never install or publish it.
+set -eu
+cd "$(dirname "$0")/.."
+case "$(rustc -vV | awk '/^host:/ {print $2}')" in
+  aarch64-apple-darwin) target=darwin-arm64 ;;
+  x86_64-apple-darwin) target=darwin-x64 ;;
+  aarch64-unknown-linux-gnu) target=linux-arm64 ;;
+  x86_64-unknown-linux-gnu) target=linux-x64 ;;
+  *) echo 'Unsupported Fern release target' >&2; exit 1 ;;
+esac
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export FERN_HOME="$tmp/home"
+mkdir -p "$FERN_HOME" "$tmp/bin" "$tmp/check" dist
+cargo build --locked --release --bin fern
+cp "${CARGO_TARGET_DIR:-target}/release/fern" "$tmp/bin/fern"
+archive="fern-$target.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$tmp/$archive" -C "$tmp" bin/fern
+test "$(tar -tzf "$tmp/$archive")" = bin/fern
+tar -xzf "$tmp/$archive" -C "$tmp/check"
+cmp "$tmp/bin/fern" "$tmp/check/bin/fern"
+FERN_TEST_BIN="$tmp/check/bin/fern" cargo test --locked --test terminal
+mv "$tmp/$archive" dist/
+(
+  cd dist
+  if command -v sha256sum >/dev/null; then
+    sha256sum fern-*.tar.gz > SHA256SUMS
+  else
+    shasum -a 256 fern-*.tar.gz > SHA256SUMS
+  fi
+)
+echo "Checked dist/$archive"

@@ -1,0 +1,12 @@
+[workspace]
+members = ["cli"]
+resolver = "3"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

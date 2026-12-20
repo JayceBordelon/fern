@@ -1,0 +1,12 @@
+fern {version}
+
+  fern            start your default, or pick a harness and model
+  fern pref       see and change your default
+  fern status     what is running and who you are signed in as
+  fern failures   recent failures by worker and driver model
+  fern stop       bring everything down
+  fern login      sign in
+  fern logout     sign out
+
+  without a terminal: fern pref <harness> <model>, fern pref --clear, fern pref --share-failures on|off
+  flags: --new, --continue, --resume, --full, --no-garden, --no-orchestrator, --version, -- <harness args>

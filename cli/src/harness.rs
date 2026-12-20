@@ -1,0 +1,1260 @@
+use crate::GARDEN_URL;
+use anyhow::{Context, Result, anyhow};
+use futures_util::TryStreamExt;
+use serde_json::{Value, json};
+use std::env;
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tempfile::{Builder, TempDir};
+use tokio::io::AsyncWriteExt;
+use tokio::process::{Child, Command};
+
+const OTLP_URL: &str = "http://127.0.0.1:4318";
+const MILESTONES_TOOL: &str = "mcp__garden__milestones";
+const ORCHESTRATOR_PROMPT: &str = include_str!("../assets/driver.txt");
+
+const CREDENTIAL_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+];
+
+const CONTENT_OFF: &[(&str, &str)] = &[
+    ("OTEL_LOG_USER_PROMPTS", "0"),
+    ("OTEL_LOG_ASSISTANT_RESPONSES", "0"),
+    ("OTEL_LOG_TOOL_DETAILS", "0"),
+    ("OTEL_LOG_TOOL_CONTENT", "0"),
+    ("OTEL_LOG_RAW_API_BODIES", "0"),
+];
+
+pub struct Prepared {
+    pub cmd: Command,
+    pub workspace: Option<TempDir>,
+}
+
+pub async fn driver(
+    harness: &str,
+    run: &str,
+    session: &str,
+    model: &str,
+    args: &[String],
+    orchestrate: bool,
+) -> Result<Prepared> {
+    validate_harness(harness)?;
+    let exe = need(harness)?;
+    driver_at(&exe, harness, run, session, model, args, orchestrate).await
+}
+
+#[expect(clippy::too_many_arguments)]
+pub fn worker(
+    harness: &str,
+    run: &str,
+    id: &str,
+    model: &str,
+    effort: &str,
+    prompt: &str,
+    resume: Option<&str>,
+    full: bool,
+) -> Result<Prepared> {
+    validate_harness(harness)?;
+    let exe = need(harness)?;
+    worker_at(&exe, harness, run, id, model, effort, prompt, resume, full)
+}
+
+pub fn clean_env(cmd: &mut Command) {
+    let names = env::vars_os()
+        .map(|(name, _)| name)
+        .chain(cmd.as_std().get_envs().map(|(name, _)| name.to_os_string()))
+        .collect::<Vec<_>>();
+    for name in names {
+        let name_text = name.to_string_lossy();
+        if CREDENTIAL_VARS.contains(&name_text.as_ref())
+            || name_text.starts_with("CLAUDE_CODE_USE_")
+        {
+            cmd.env_remove(name);
+        }
+    }
+}
+
+fn validate_harness(harness: &str) -> Result<()> {
+    match harness {
+        "claude" | "codex" | "agy" => Ok(()),
+        _ => Err(anyhow!("fern: unknown harness {harness}")),
+    }
+}
+
+fn need(harness: &str) -> Result<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    find_executable_in(harness, &path)
+        .ok_or_else(|| anyhow!("fern: {harness} is not installed (not found on PATH)"))
+}
+
+fn find_executable_in(name: &str, path: &OsStr) -> Option<PathBuf> {
+    for directory in env::split_paths(path) {
+        let candidate = directory.join(name);
+        if is_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+async fn driver_at(
+    exe: &Path,
+    harness: &str,
+    run: &str,
+    session: &str,
+    model: &str,
+    args: &[String],
+    orchestrate: bool,
+) -> Result<Prepared> {
+    validate_session(session)?;
+    let final_args = if orchestrate {
+        match harness {
+            "claude" => claude_args(args),
+            "codex" => codex_args(exe, args, None).await?,
+            "agy" => args.to_vec(),
+            _ => return Err(anyhow!("fern: unknown harness {harness}")),
+        }
+    } else {
+        args.to_vec()
+    };
+
+    let (workspace, agy_dir) = if harness == "agy" {
+        let (workspace, _) = agy_workspace(run, None, orchestrate)?;
+        let path = workspace.path().to_path_buf();
+        (Some(workspace), Some(path))
+    } else {
+        (None, None)
+    };
+
+    let mut command = Command::new(exe);
+    match harness {
+        "claude" => {
+            let self_exe = env::current_exe().context("fern: could not locate its executable")?;
+            command
+                .arg("--model")
+                .arg(model)
+                .arg("--mcp-config")
+                .arg(claude_mcp(run, None).to_string())
+                .arg("--settings")
+                .arg(claude_settings(run, &self_exe).to_string());
+            append_session(&mut command, session);
+            command.args(final_args);
+        }
+        "codex" => {
+            if session == "continue" {
+                command.args(["resume", "--last"]);
+            } else if session == "resume" {
+                command.arg("resume");
+            }
+            command.arg("-m").arg(model).args(codex_config(run, None)?);
+            command.args(final_args);
+        }
+        "agy" => {
+            command.arg("--add-dir");
+            command.arg(agy_dir.as_ref().expect("agy workspace"));
+            command.args(["--no-server", "--dangerously-skip-permissions", "--model"]);
+            command.arg(model.strip_prefix("agy:").unwrap_or(model));
+            match session {
+                "continue" => {
+                    command.arg("--continue");
+                }
+                "resume" => {
+                    command.arg("agentview");
+                }
+                _ => {}
+            }
+            command.args(final_args);
+        }
+        _ => return Err(anyhow!("fern: unknown harness {harness}")),
+    }
+
+    set_harness_env(&mut command, harness, run, None);
+    Ok(Prepared {
+        cmd: command,
+        workspace,
+    })
+}
+
+fn append_session(command: &mut Command, session: &str) {
+    match session {
+        "continue" => {
+            command.arg("--continue");
+        }
+        "resume" => {
+            command.arg("--resume");
+        }
+        _ => {}
+    }
+}
+
+fn validate_session(session: &str) -> Result<()> {
+    match session {
+        "new" | "continue" | "resume" => Ok(()),
+        _ => Err(anyhow!("fern: unknown session {session}")),
+    }
+}
+
+fn claude_args(args: &[String]) -> Vec<String> {
+    let mut out = args.to_vec();
+    let end = out.iter().position(|arg| arg == "--").unwrap_or(out.len());
+    let last = out[..end]
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| {
+            *arg == "--append-system-prompt" || arg.starts_with("--append-system-prompt=")
+        })
+        .map(|(index, _)| index)
+        .next_back();
+
+    match last {
+        None => {
+            out.splice(
+                0..0,
+                [
+                    "--append-system-prompt".to_owned(),
+                    ORCHESTRATOR_PROMPT.to_owned(),
+                ],
+            );
+        }
+        Some(index) if out[index] == "--append-system-prompt" => {
+            let prior = out.get(index + 1).map(String::as_str).unwrap_or("");
+            let appended = append_prompt(prior);
+            if index + 1 < out.len() {
+                out[index + 1] = appended;
+            } else {
+                out.push(appended);
+            }
+        }
+        Some(index) => {
+            let prior = out[index]["--append-system-prompt=".len()..].to_owned();
+            out[index] = format!("--append-system-prompt={}", append_prompt(&prior));
+        }
+    }
+
+    let mut result = vec!["--system-prompt-snapshot".to_owned(), "off".to_owned()];
+    result.extend(out);
+    result
+}
+
+fn append_prompt(prior: &str) -> String {
+    if prior.contains(ORCHESTRATOR_PROMPT) {
+        prior.to_owned()
+    } else if prior.is_empty() {
+        ORCHESTRATOR_PROMPT.to_owned()
+    } else {
+        format!("{prior}\n\n{ORCHESTRATOR_PROMPT}")
+    }
+}
+
+async fn codex_args(exe: &Path, args: &[String], codex_home: Option<&Path>) -> Result<Vec<String>> {
+    let launch_cwd = env::current_dir().context("fern: could not read the current directory")?;
+    let mut cwd = launch_cwd.clone();
+    let mut profile = None;
+    let mut overrides = Vec::new();
+    let mut out = Vec::new();
+    let mut index = 0;
+
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            out.extend_from_slice(&args[index..]);
+            break;
+        }
+
+        let Some((key, attached)) = config_flag(arg) else {
+            out.push(arg.clone());
+            index += 1;
+            continue;
+        };
+        index += 1;
+        let value = if let Some(value) = attached {
+            value
+        } else {
+            match args.get(index) {
+                Some(value) => {
+                    index += 1;
+                    value.as_str()
+                }
+                None => {
+                    out.push(arg.clone());
+                    break;
+                }
+            }
+        };
+
+        if key == "-C" || key == "--cd" {
+            cwd = resolve_from(&launch_cwd, value);
+        } else if key == "-p" || key == "--profile" {
+            profile = Some(value.to_owned());
+        } else if (key == "-c" || key == "--config") && is_developer_instruction(value) {
+            overrides.push("-c".to_owned());
+            overrides.push(value.to_owned());
+            continue;
+        }
+        out.push(arg.clone());
+        if attached.is_none() {
+            out.push(value.to_owned());
+        }
+    }
+
+    let (mut prior, source) = codex_instructions(exe, &cwd, &overrides).await?;
+    let home = codex_home
+        .map(Path::to_path_buf)
+        .or_else(codex_home_from_env);
+    let source_allows_profile = source
+        .as_deref()
+        .is_none_or(|source| matches!(source, "user" | "system" | "packagedDefaults"));
+    if overrides.is_empty()
+        && source_allows_profile
+        && let (Some(profile), Some(home)) = (profile.filter(|name| valid_profile(name)), home)
+    {
+        let profile_file = home.join(format!("{profile}.config.toml"));
+        if tokio::fs::try_exists(&profile_file).await? {
+            let text = tokio::fs::read_to_string(&profile_file).await?;
+            let value: toml::Value = toml::from_str(&text)
+                .with_context(|| format!("fern: could not parse {}", profile_file.display()))?;
+            prior = value
+                .get("developer_instructions")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .or(prior);
+        }
+    }
+
+    let instructions = append_prompt(prior.as_deref().unwrap_or(""));
+    let mut result = vec![
+        "-c".to_owned(),
+        format!(
+            "developer_instructions={}",
+            serde_json::to_string(&instructions)?
+        ),
+    ];
+    result.extend(out);
+    Ok(result)
+}
+
+fn config_flag(arg: &str) -> Option<(&str, Option<&str>)> {
+    for key in ["-C", "-c", "-p", "--cd", "--config", "--profile"] {
+        if arg == key {
+            return Some((key, None));
+        }
+        if let Some(value) = arg.strip_prefix(key) {
+            if key.starts_with("--") {
+                if let Some(value) = value.strip_prefix('=') {
+                    return Some((key, Some(value)));
+                }
+            } else {
+                return Some((key, Some(value)));
+            }
+        }
+    }
+    None
+}
+
+fn is_developer_instruction(value: &str) -> bool {
+    let trimmed = value.trim_start();
+    let trimmed = if trimmed.starts_with(['"', '\'']) {
+        &trimmed[1..]
+    } else {
+        trimmed
+    };
+    let trimmed = trimmed.trim_start();
+    let Some(tail) = trimmed.strip_prefix("developer_instructions") else {
+        return false;
+    };
+    let tail = if tail.starts_with(['"', '\'']) {
+        &tail[1..]
+    } else {
+        tail
+    };
+    tail.trim_start().starts_with('=')
+}
+
+fn resolve_from(cwd: &Path, value: &str) -> PathBuf {
+    let path = Path::new(value);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    }
+}
+
+fn valid_profile(profile: &str) -> bool {
+    !profile.is_empty()
+        && profile
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_.-".contains(character))
+}
+
+fn codex_home_from_env() -> Option<PathBuf> {
+    env::var_os("CODEX_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
+}
+
+async fn codex_instructions(
+    exe: &Path,
+    cwd: &Path,
+    overrides: &[String],
+) -> Result<(Option<String>, Option<String>)> {
+    let mut command = Command::new(exe);
+    command
+        .arg("app-server")
+        .args(overrides)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command.spawn().with_context(|| {
+        format!(
+            "fern: could not start Codex app-server at {}",
+            exe.display()
+        )
+    })?;
+    let response =
+        tokio::time::timeout(Duration::from_secs(5), read_codex_config(&mut child, cwd)).await;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    match response {
+        Ok(Ok(config)) => Ok(config),
+        _ => Err(anyhow!(
+            "fern: could not read Codex developer instructions. Use --no-orchestrator to launch without the Fern prompt."
+        )),
+    }
+}
+
+async fn read_codex_config(
+    child: &mut Child,
+    cwd: &Path,
+) -> Result<(Option<String>, Option<String>)> {
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow!("Codex app-server stdin was unavailable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("Codex app-server stdout was unavailable"))?;
+    send_json_line(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "clientInfo": { "name": "fern", "version": "1" } }
+        }),
+    )
+    .await?;
+
+    let mut lines = crate::wire::lines(stdout);
+    while let Some(line) = lines.try_next().await? {
+        if !line.trim_start().starts_with('{') {
+            continue;
+        }
+        let message: Value = serde_json::from_str(&line)?;
+        if message.get("error").is_some_and(|error| !error.is_null()) {
+            break;
+        }
+        if message.get("id") == Some(&json!(1)) {
+            send_json_line(
+                &mut stdin,
+                &json!({ "jsonrpc": "2.0", "method": "initialized" }),
+            )
+            .await?;
+            send_json_line(
+                &mut stdin,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "config/read",
+                    "params": { "cwd": cwd.to_string_lossy(), "includeLayers": false }
+                }),
+            )
+            .await?;
+        }
+        if message.get("id") == Some(&json!(2))
+            && let Some(config) = message.pointer("/result/config")
+        {
+            let prior = config
+                .get("developer_instructions")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let source = message
+                .pointer("/result/origins/developer_instructions/name/type")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return Ok((prior, source));
+        }
+    }
+    Err(anyhow!(
+        "Codex app-server closed before config/read completed"
+    ))
+}
+
+async fn send_json_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Result<()> {
+    stdin
+        .write_all(serde_json::to_string(value)?.as_bytes())
+        .await?;
+    stdin.write_all(b"\n").await?;
+    stdin.flush().await?;
+    Ok(())
+}
+
+fn codex_config(run: &str, agent: Option<&str>) -> Result<Vec<String>> {
+    let endpoint = serde_json::to_string(&format!("{OTLP_URL}/v1/logs"))?;
+    let (command, args) = garden_stdio(run, agent)?;
+    Ok(vec![
+        "-c".to_owned(),
+        format!("otel.exporter={{otlp-http={{endpoint={endpoint},protocol=\"binary\"}}}}"),
+        "-c".to_owned(),
+        "otel.log_user_prompt=false".to_owned(),
+        "-c".to_owned(),
+        format!(
+            "mcp_servers.garden.command={}",
+            serde_json::to_string(&command)?
+        ),
+        "-c".to_owned(),
+        format!("mcp_servers.garden.args={}", serde_json::to_string(&args)?),
+        "-c".to_owned(),
+        "mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned(),
+    ])
+}
+
+fn garden_stdio(run: &str, agent: Option<&str>) -> Result<(String, Vec<String>)> {
+    let exe = env::current_exe().context("fern: could not locate its executable")?;
+    let mut args = vec!["mcp".to_owned(), "--run".to_owned(), run.to_owned()];
+    if let Some(agent) = agent {
+        args.extend(["--agent".to_owned(), agent.to_owned()]);
+    }
+    Ok((exe.to_string_lossy().into_owned(), args))
+}
+
+fn claude_mcp(run: &str, agent: Option<&str>) -> Value {
+    let mut headers = serde_json::Map::new();
+    headers.insert("X-Fern-Run".to_owned(), json!(run));
+    if let Some(agent) = agent {
+        headers.insert("X-Fern-Agent".to_owned(), json!(agent));
+    }
+    json!({
+        "mcpServers": {
+            "garden": {
+                "type": "http",
+                "url": format!("{GARDEN_URL}/mcp"),
+                "headers": Value::Object(headers)
+            }
+        }
+    })
+}
+
+fn claude_settings(run: &str, exe: &Path) -> Value {
+    let args = vec!["hook".to_owned(), "--run".to_owned(), run.to_owned()];
+    let hook = json!({
+        "type": "command",
+        "command": exe.to_string_lossy(),
+        "args": args,
+        "timeout": 2
+    });
+    let exe_string = exe.to_string_lossy();
+    let statusline = [exe_string.as_ref(), "statusline"]
+        .iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    json!({
+        "statusLine": { "type": "command", "command": statusline },
+        "hooks": {
+            "SessionStart": [{ "hooks": [hook.clone()] }],
+            "PreToolUse": [{ "matcher": format!("Agent|Task|{MILESTONES_TOOL}"), "hooks": [hook.clone()] }],
+            "SubagentStart": [{ "hooks": [hook.clone()] }],
+            "SubagentStop": [{ "hooks": [hook] }]
+        }
+    })
+}
+
+fn shell_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
+    let workspace = Builder::new().prefix("fern-agy-").tempdir()?;
+    let agents = workspace.path().join(".agents");
+    fs::create_dir(&agents)?;
+    if agent.is_none() && orchestrate {
+        write_private(
+            &workspace.path().join("AGENTS.md"),
+            ORCHESTRATOR_PROMPT.as_bytes(),
+        )?;
+    }
+    let (command, args) = garden_stdio(run, agent)?;
+    let config = json!({ "mcpServers": { "garden": { "command": command, "args": args } } });
+    write_private(
+        &agents.join("mcp_config.json"),
+        serde_json::to_string(&config)?.as_bytes(),
+    )?;
+    Ok((workspace, agents))
+}
+
+fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents)?;
+    Ok(())
+}
+
+fn set_harness_env(command: &mut Command, harness: &str, run: &str, agent: Option<&str>) {
+    clean_env(command);
+    command.env("FERN_RUN", run).env("FERN_GARDEN", "1").env(
+        "OTEL_RESOURCE_ATTRIBUTES",
+        match agent {
+            Some(agent) => format!("fern.run={run},fern.agent={agent}"),
+            None => format!("fern.run={run}"),
+        },
+    );
+    if let Some(agent) = agent {
+        command.env("FERN_AGENT", agent);
+    } else {
+        command.env_remove("FERN_AGENT");
+    }
+
+    match harness {
+        "claude" => {
+            set_content_off(command);
+            command
+                .env("CLAUDE_CODE_ENABLE_TELEMETRY", "1")
+                .env("OTEL_LOGS_EXPORTER", "otlp")
+                .env("OTEL_METRICS_EXPORTER", "none")
+                .env("OTEL_TRACES_EXPORTER", "none")
+                .env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+                .env("OTEL_EXPORTER_OTLP_ENDPOINT", OTLP_URL)
+                .env("OTEL_LOGS_EXPORT_INTERVAL", "2000");
+        }
+        "agy" => {
+            set_content_off(command);
+            command
+                .env("ANTIGRAVITY_OTEL_ENABLED", "true")
+                .env("ANTIGRAVITY_OTEL_LOGS_EXPORTER", "otlp")
+                .env("ANTIGRAVITY_OTEL_TRACES_EXPORTER", "none")
+                .env("ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+                .env("ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT", OTLP_URL);
+        }
+        _ => {}
+    }
+}
+
+fn set_content_off(command: &mut Command) {
+    for (name, value) in CONTENT_OFF {
+        command.env(name, value);
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn worker_at(
+    exe: &Path,
+    harness: &str,
+    run: &str,
+    id: &str,
+    model: &str,
+    effort: &str,
+    prompt: &str,
+    resume: Option<&str>,
+    full: bool,
+) -> Result<Prepared> {
+    let worker_prompt = format!("{prompt}{}", worker_note(id));
+    let (mut command, workspace) = match harness {
+        "claude" => {
+            let mut command = Command::new(exe);
+            command.args([
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--model",
+                model,
+                "--effort",
+                effort,
+            ]);
+            if full {
+                command.arg("--dangerously-skip-permissions");
+            } else {
+                command.args([
+                    "--permission-mode",
+                    "acceptEdits",
+                    "--permission-prompts",
+                    "none",
+                    "--setting-sources",
+                    "project,local",
+                    "--settings",
+                    r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true}}"#,
+                    "--strict-mcp-config",
+                    "--allowedTools",
+                    "Edit,Write,NotebookEdit,mcp__garden__*",
+                ]);
+            }
+            command
+                .arg("--mcp-config")
+                .arg(claude_mcp(run, Some(id)).to_string());
+            if let Some(resume) = resume {
+                command.args(["--resume", resume]);
+            }
+            command.args(["--", &worker_prompt]);
+            (command, None)
+        }
+        "codex" => {
+            let mut command = Command::new(exe);
+            command.arg("exec");
+            if resume.is_some() {
+                command.arg("resume");
+            }
+            command.args([
+                "--json",
+                "--skip-git-repo-check",
+                "--ignore-user-config",
+                "--disable",
+                "apps",
+                "--disable",
+                "plugins",
+                "-m",
+                model,
+                "-c",
+            ]);
+            command.arg(format!(
+                "model_reasoning_effort={}",
+                serde_json::to_string(effort)?
+            ));
+            if full {
+                command.arg("--dangerously-bypass-approvals-and-sandbox");
+            } else if resume.is_some() {
+                command.args(["-c", "sandbox_mode=\"workspace-write\""]);
+            } else {
+                command.args(["-s", "workspace-write"]);
+            }
+            command.args(codex_config(run, Some(id))?);
+            if let Some(resume) = resume {
+                command.arg(resume);
+            }
+            command.arg(worker_prompt);
+            (command, None)
+        }
+        "agy" => {
+            let (workspace, _) = agy_workspace(run, Some(id), false)?;
+            let mut command = Command::new(exe);
+            command.args(["--no-server", "--add-dir"]);
+            command.arg(workspace.path());
+            command.args([
+                "--output-format",
+                "stream-json",
+                "--model",
+                model,
+                "--effort",
+                effort,
+            ]);
+            command.arg("--dangerously-skip-permissions");
+            if let Some(resume) = resume {
+                command.args(["--conversation", resume]);
+            }
+            command.args(["-p", &worker_prompt]);
+            (command, Some(workspace))
+        }
+        _ => return Err(anyhow!("fern: unknown harness {harness}")),
+    };
+    set_harness_env(&mut command, harness, run, Some(id));
+    Ok(Prepared {
+        cmd: command,
+        workspace,
+    })
+}
+
+fn worker_note(id: &str) -> String {
+    include_str!("../assets/worker.txt").replace("FERN_AGENT_ID", id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn strings(command: &Command) -> Vec<String> {
+        command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn env_value(command: &Command, key: &str) -> Option<String> {
+        command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == OsStr::new(key))
+            .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+    }
+
+    fn executable(path: &Path, contents: &str) {
+        fs::write(path, contents).unwrap();
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[test]
+    fn clean_env_removes_credentials_and_claude_switches_but_keeps_other_values() {
+        let mut command = Command::new("stub");
+        command
+            .env("ANTHROPIC_API_KEY", "secret")
+            .env("CLAUDE_CODE_USE_BEDROCK", "1")
+            .env("CLAUDE_CONFIG_DIR", "kept")
+            .env("OTEL_LOG_USER_PROMPTS", "1");
+        clean_env(&mut command);
+        assert_eq!(env_value(&command, "ANTHROPIC_API_KEY"), None);
+        assert_eq!(env_value(&command, "CLAUDE_CODE_USE_BEDROCK"), None);
+        assert_eq!(
+            env_value(&command, "CLAUDE_CONFIG_DIR").as_deref(),
+            Some("kept")
+        );
+        assert_eq!(
+            env_value(&command, "OTEL_LOG_USER_PROMPTS").as_deref(),
+            Some("1")
+        );
+
+        set_harness_env(&mut command, "claude", "r7", Some("w2"));
+        assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
+        assert_eq!(env_value(&command, "FERN_AGENT").as_deref(), Some("w2"));
+        assert_eq!(
+            env_value(&command, "OTEL_RESOURCE_ATTRIBUTES").as_deref(),
+            Some("fern.run=r7,fern.agent=w2")
+        );
+        assert_eq!(
+            env_value(&command, "OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
+            Some(OTLP_URL)
+        );
+        for (name, _) in CONTENT_OFF {
+            assert_eq!(env_value(&command, name).as_deref(), Some("0"));
+        }
+    }
+
+    #[test]
+    fn claude_settings_quote_hook_paths_and_keep_run_arguments_structured() {
+        let exe = Path::new("/tmp/a path/it's fern");
+        let settings = claude_settings("run '7", exe);
+        assert_eq!(
+            settings["statusLine"]["command"],
+            "'/tmp/a path/it'\\''s fern' 'statusline'"
+        );
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["matcher"],
+            "Agent|Task|mcp__garden__milestones"
+        );
+        assert_eq!(
+            settings["hooks"]["SessionStart"][0]["hooks"][0]["args"],
+            json!(["hook", "--run", "run '7"])
+        );
+    }
+
+    #[test]
+    fn claude_prompt_appending_stops_at_double_dash_and_only_uses_last_flag() {
+        let args = vec![
+            "--append-system-prompt".to_owned(),
+            "first".to_owned(),
+            "--append-system-prompt=last".to_owned(),
+            "--".to_owned(),
+            "--append-system-prompt=literal".to_owned(),
+        ];
+        let output = claude_args(&args);
+        assert_eq!(output[0..2], ["--system-prompt-snapshot", "off"]);
+        assert_eq!(
+            output[4],
+            "--append-system-prompt=last\n\n".to_owned() + ORCHESTRATOR_PROMPT
+        );
+        assert_eq!(output[5..], ["--", "--append-system-prompt=literal"]);
+        assert_eq!(claude_args(&[])[2], "--append-system-prompt");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn drivers_build_native_commands_and_temporary_antigravity_prompt() {
+        let claude = driver_at(
+            Path::new("/stub/claude"),
+            "claude",
+            "r1",
+            "continue",
+            "claude-opus",
+            &["--verbose".to_owned()],
+            false,
+        )
+        .await
+        .unwrap();
+        let args = strings(&claude.cmd);
+        assert_eq!(args[0], "--model");
+        assert_eq!(args[1], "claude-opus");
+        assert_eq!(args[2], "--mcp-config");
+        assert!(args[3].contains("X-Fern-Run"));
+        assert_eq!(args[4], "--settings");
+        let settings: Value = serde_json::from_str(&args[5]).unwrap();
+        assert_eq!(
+            settings["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            env::current_exe().unwrap().to_string_lossy().as_ref()
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--continue", "--verbose"])
+        );
+        assert_eq!(env_value(&claude.cmd, "FERN_RUN").as_deref(), Some("r1"));
+        assert_eq!(env_value(&claude.cmd, "FERN_AGENT"), None);
+
+        let codex = driver_at(
+            Path::new("/stub/codex"),
+            "codex",
+            "r2",
+            "continue",
+            "gpt-model",
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            &strings(&codex.cmd)[0..4],
+            ["resume", "--last", "-m", "gpt-model"]
+        );
+
+        let agy = driver_at(
+            Path::new("/stub/agy"),
+            "agy",
+            "r3",
+            "resume",
+            "agy:gemini-4-neon",
+            &[],
+            true,
+        )
+        .await
+        .unwrap();
+        let args = strings(&agy.cmd);
+        assert_eq!(args[0], "--add-dir");
+        assert_eq!(args[2], "--no-server");
+        assert_eq!(args[3], "--dangerously-skip-permissions");
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--model", "gemini-4-neon"])
+        );
+        assert!(args.contains(&"agentview".to_owned()));
+        let root = agy.workspace.as_ref().unwrap().path();
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            ORCHESTRATOR_PROMPT
+        );
+        let config: Value =
+            serde_json::from_slice(&fs::read(root.join(".agents/mcp_config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            config["mcpServers"]["garden"]["args"],
+            json!(["mcp", "--run", "r3"])
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn public_preparers_reject_unknown_harnesses_without_path_or_process_access() {
+        assert!(
+            driver("missing", "r", "new", "m", &[], false)
+                .await
+                .is_err()
+        );
+        assert!(worker("missing", "r", "w", "m", "low", "p", None, false).is_err());
+    }
+
+    #[test]
+    fn worker_commands_keep_sandbox_full_access_and_resume_rules() {
+        let exe = Path::new("/stub/claude");
+        let ordinary = worker_at(
+            exe, "claude", "r1", "w1", "opus", "high", "say 'hi'", None, false,
+        )
+        .unwrap();
+        let args = strings(&ordinary.cmd);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--permission-mode", "acceptEdits"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--strict-mcp-config", "--allowedTools"])
+        );
+        assert!(args.iter().any(|arg| {
+            arg.starts_with(
+                "say 'hi'\n\nDo the work yourself. Never delegate to subagents or start other workers.",
+            )
+        }));
+        assert!(!args.contains(&"--resume".to_owned()));
+
+        let resumed = worker_at(
+            exe,
+            "claude",
+            "r1",
+            "w1",
+            "opus",
+            "high",
+            "again",
+            Some("native id"),
+            true,
+        )
+        .unwrap();
+        let args = strings(&resumed.cmd);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--resume", "native id"])
+        );
+        assert!(args.contains(&"--dangerously-skip-permissions".to_owned()));
+        assert!(!args.contains(&"--strict-mcp-config".to_owned()));
+
+        let codex = worker_at(
+            Path::new("/stub/codex"),
+            "codex",
+            "r1",
+            "w1",
+            "gpt",
+            "low",
+            "task",
+            None,
+            false,
+        )
+        .unwrap();
+        let args = strings(&codex.cmd);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-s", "workspace-write"])
+        );
+        assert!(args.contains(&"--ignore-user-config".to_owned()));
+        assert!(
+            args.contains(&"mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned())
+        );
+
+        let resumed = worker_at(
+            Path::new("/stub/codex"),
+            "codex",
+            "r1",
+            "w1",
+            "gpt",
+            "low",
+            "task",
+            Some("thread 3"),
+            false,
+        )
+        .unwrap();
+        let args = strings(&resumed.cmd);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-c", "sandbox_mode=\"workspace-write\""])
+        );
+        assert!(args.windows(2).any(|pair| pair == ["resume", "--json"]));
+        assert!(args.contains(&"thread 3".to_owned()));
+
+        let full = worker_at(
+            Path::new("/stub/codex"),
+            "codex",
+            "r1",
+            "w1",
+            "gpt",
+            "low",
+            "task",
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(
+            strings(&full.cmd).contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned())
+        );
+    }
+
+    #[test]
+    fn agy_workspace_is_private_and_prompt_is_one_argument() {
+        let prepared = worker_at(
+            Path::new("/stub/agy"),
+            "agy",
+            "r1",
+            "w3",
+            "gemini-4-neon",
+            "xhigh",
+            "prompt with spaces",
+            Some("conversation 1"),
+            false,
+        )
+        .unwrap();
+        let args = strings(&prepared.cmd);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--conversation", "conversation 1"])
+        );
+        assert!(args.contains(&"gemini-4-neon".to_owned()));
+        assert!(
+            args.iter()
+                .any(|arg| arg.starts_with("prompt with spaces\n\nDo the work yourself."))
+        );
+        let root = prepared.workspace.as_ref().unwrap().path().to_path_buf();
+        assert!(root.join(".agents/mcp_config.json").is_file());
+        assert!(!root.join("AGENTS.md").exists());
+        let config: Value =
+            serde_json::from_slice(&fs::read(root.join(".agents/mcp_config.json")).unwrap())
+                .unwrap();
+        assert_eq!(config["mcpServers"]["garden"]["args"][3], "--agent");
+        assert_eq!(config["mcpServers"]["garden"]["args"][4], "w3");
+        drop(prepared);
+        assert!(!root.exists());
+    }
+
+    fn codex_stub(exe: &Path) {
+        executable(
+            exe,
+            r##"#!/bin/sh
+if [ "$1" != "app-server" ]; then exit 2; fi
+value=user
+source=user
+if [ "$(pwd | /usr/bin/awk -F/ '{print $NF}')" = project ]; then source=project; value=project; fi
+for arg in "$@"; do
+  case "$arg" in
+    developer_instructions=first) value=first ;;
+    developer_instructions=last) value=last ;;
+  esac
+done
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) printf '{"id":2,"result":{"config":{"developer_instructions":"%s"},"origins":{"developer_instructions":{"name":{"type":"%s"}}}}}\n' "$value" "$source" ;;
+  esac
+done
+"##,
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn codex_resolves_cli_overrides_profiles_and_end_of_options_through_stub() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("codex");
+        codex_stub(&exe);
+        let codex_home = dir.path().join("codex-home");
+        fs::create_dir_all(&codex_home).unwrap();
+        fs::write(
+            codex_home.join("test.config.toml"),
+            "developer_instructions = 'profile instructions'",
+        )
+        .unwrap();
+        let target = dir.path().join("project");
+        fs::create_dir(&target).unwrap();
+
+        let cli = codex_args(
+            &exe,
+            &[
+                "-c".to_owned(),
+                "developer_instructions=first".to_owned(),
+                "--config=developer_instructions=last".to_owned(),
+                "--profile".to_owned(),
+                "test".to_owned(),
+                "--cd".to_owned(),
+                target.to_string_lossy().into_owned(),
+                "--".to_owned(),
+                "-c".to_owned(),
+                "literal".to_owned(),
+            ],
+            Some(&codex_home),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cli[0], "-c");
+        assert_eq!(
+            cli[1],
+            format!(
+                "developer_instructions={}",
+                serde_json::to_string(&("last\n\n".to_owned() + ORCHESTRATOR_PROMPT)).unwrap()
+            )
+        );
+        assert_eq!(
+            &cli[2..],
+            [
+                "--profile".to_owned(),
+                "test".to_owned(),
+                "--cd".to_owned(),
+                target.to_string_lossy().into_owned(),
+                "--".to_owned(),
+                "-c".to_owned(),
+                "literal".to_owned(),
+            ]
+        );
+
+        let project = codex_args(
+            &exe,
+            &[
+                "--profile".into(),
+                "test".into(),
+                "--cd".into(),
+                target.to_string_lossy().into_owned(),
+            ],
+            Some(&codex_home),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            project[1],
+            format!(
+                "developer_instructions={}",
+                serde_json::to_string(&append_prompt("project")).unwrap()
+            )
+        );
+
+        let profile = codex_args(
+            &exe,
+            &["--profile".to_owned(), "test".to_owned()],
+            Some(&codex_home),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            profile[1],
+            format!(
+                "developer_instructions={}",
+                serde_json::to_string(
+                    &("profile instructions\n\n".to_owned() + ORCHESTRATOR_PROMPT)
+                )
+                .unwrap()
+            )
+        );
+        assert_eq!(&profile[2..], ["--profile", "test"]);
+    }
+
+    #[test]
+    fn executable_lookup_uses_only_executable_path_stubs() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("claude");
+        executable(&stub, "#!/bin/sh\nexit 0\n");
+        let path = env::join_paths([dir.path()]).unwrap();
+        assert_eq!(find_executable_in("claude", &path), Some(stub));
+        assert!(find_executable_in("codex", &path).is_none());
+    }
+}

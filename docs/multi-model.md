@@ -5,7 +5,7 @@ description: Delegate tasks, choose models and report failures.
 
 Fern asks the main agent, called the driver, to start a worker early for substantive tasks and handle simple requests directly. To work alone, ask the driver to stay solo or pass `--no-orchestrator` to skip the prompt for this launch. Workers can use a different harness and cannot start or manage other Fern workers.
 
-New, continued and resumed sessions get the [same prompt](../cli/orchestrator.ts). Fern appends it to Claude Code's system prompt or Codex's developer instructions. Antigravity gets an `AGENTS.md` in a temporary workspace removed on exit. Fern leaves your project files and harness settings unchanged.
+New, continued and resumed sessions get the [same prompt](../cli/assets/driver.txt). Fern appends it to Claude Code's system prompt or Codex's developer instructions. Antigravity gets an `AGENTS.md` in a temporary workspace removed on exit. Fern leaves your project files and harness settings unchanged.
 
 Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
