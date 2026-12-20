@@ -6,6 +6,7 @@ Every release of Fern, newest first. The format follows Keep a Changelog, and ve
 
 ### Changed
 
+- The driver prompt assigns one writer per change and asks for evidence before reviewers see one another’s conclusions.
 - Fern runs as a single Rust executable. The launcher, local daemon, worker tools and garden share the same binary. Existing preferences and garden data carry over.
 - The garden defaults to a narrow sidebar with an animated gardener, worker names and milestone counts. Use `--full` for the larger garden with the crew and plan usage.
 - In tmux, Fern opens 24 columns when there is room, or 20 in an 81 to 84 column pane. In a smaller pane it leaves the chat alone.

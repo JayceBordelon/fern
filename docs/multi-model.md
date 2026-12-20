@@ -7,6 +7,8 @@ Fern asks the main agent, called the driver, to start a worker early for substan
 
 New, continued and resumed sessions get the [same prompt](../cli/assets/driver.txt). Fern appends it to Claude Code's system prompt or Codex's developer instructions. Antigravity gets an `AGENTS.md` in a temporary workspace removed on exit. Fern leaves your project files and harness settings unchanged.
 
+The driver assigns one writer per shared change and checks progress before reassigning it. It asks workers for evidence and any checks they could not run. Independent reviewers submit their findings before the driver shares their conclusions.
+
 Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
 ## Garden tools

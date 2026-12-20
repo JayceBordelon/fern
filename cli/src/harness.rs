@@ -1154,6 +1154,44 @@ done
         );
     }
 
+    #[tokio::test]
+    async fn ownership_and_independent_review_reach_each_driver_once_unless_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("harness");
+        codex_stub(&exe);
+        for harness in ["claude", "codex", "agy"] {
+            for session in ["new", "continue", "resume"] {
+                for enabled in [true, false] {
+                    let prepared =
+                        driver_at(&exe, harness, "fixture", session, "model", &[], enabled)
+                            .await
+                            .unwrap();
+                    let mut context = strings(&prepared.cmd).join("\n");
+                    if let Some(workspace) = &prepared.workspace {
+                        let instructions = workspace.path().join("AGENTS.md");
+                        assert_eq!(instructions.exists(), enabled);
+                        if enabled {
+                            context.push_str(&fs::read_to_string(instructions).unwrap());
+                        }
+                    }
+                    for rule in [
+                        "Assign one writer per shared change",
+                        "Check worker_status and inspect the work so far before reassigning it",
+                        "Ask workers for evidence and any checks they couldn't run",
+                        "collect findings before sharing reviewers' conclusions",
+                    ] {
+                        assert_eq!(
+                            context.matches(rule).count(),
+                            usize::from(enabled),
+                            "{harness} {session} enabled={enabled} {rule}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(append_prompt(ORCHESTRATOR_PROMPT), ORCHESTRATOR_PROMPT);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn codex_resolves_cli_overrides_profiles_and_end_of_options_through_stub() {
         let dir = tempfile::tempdir().unwrap();
