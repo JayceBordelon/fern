@@ -1,5 +1,3 @@
-import {toolIcon} from "./tool-icons.js";
-
 const types=["image/png","image/jpeg","image/gif","image/webp"];
 const maxImages=5;
 // Claude refuses an image above 5 MiB of base64 or 8,000 pixels on a side.
@@ -34,8 +32,6 @@ async function open(file){
   return {image,url};
 }
 
-// Attach images with the button, a paste or a drop. They stay in memory until they
-// are removed or cleared. onChange follows the user and each load, but not clear().
 export function initImages(mount,dropZone,textarea,onChange){
   const images=new Map(); // Each tile and its data URL, or null while it loads.
   let problems=[], over;
@@ -44,11 +40,8 @@ export function initImages(mount,dropZone,textarea,onChange){
   const note=el("p",{className:"image-note"});
   note.setAttribute("role","alert");
   const picker=el("input",{type:"file",accept:types.join(),multiple:true,hidden:true});
-  const browse=el("button",{type:"button",className:"icon image-browse",title:"Attach images"});
-  browse.setAttribute("aria-label","Attach images");
-  browse.append(toolIcon("imageView"));
   const veil=el("div",{className:"image-veil",textContent:"Drop images to attach",hidden:true});
-  mount.append(list,note,browse,picker);
+  mount.append(list,note,picker);
   dropZone.append(veil);
 
   function reset(){
@@ -95,7 +88,6 @@ export function initImages(mount,dropZone,textarea,onChange){
 
   // The page only clears images it sent, so a problem must not outlive the next message.
   textarea.form.addEventListener("submit",reset);
-  browse.onclick=()=>picker.click();
   picker.onchange=()=>{add([...picker.files]);picker.value="";textarea.focus();};
   textarea.addEventListener("paste",event=>{
     const data=event.clipboardData;
@@ -125,6 +117,7 @@ export function initImages(mount,dropZone,textarea,onChange){
   });
 
   return {
+    browse:()=>picker.click(),
     values:()=>[...images.values()].filter(Boolean),
     // Hold a message back while this is true, or it leaves without an image.
     busy:()=>[...images.values()].includes(null),

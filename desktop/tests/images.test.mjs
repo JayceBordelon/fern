@@ -58,7 +58,7 @@ function setup(){
     page.changes++;
     page.seen=[page.images.busy(),page.images.values().length];
   });
-  [page.list,page.note,page.browse,page.picker]=mount.children;
+  [page.list,page.note,page.picker]=mount.children;
   page.veil=chat.children[0];
   page.names=()=>page.list.children.map(tile=>tile.children[0].alt);
   page.choose=(...files)=>{page.picker.files=files;page.picker.onchange();};
@@ -90,12 +90,11 @@ test("The first bytes decide whether a file is an image",()=>{
 });
 
 test("Chosen images keep their order and exact bytes, and a wrong extension is corrected",async()=>{
-  const page=setup(), {images,list,picker,browse,field,settle}=page;
+  const page=setup(), {images,list,picker,field,settle}=page;
   let opened=0;
   picker.click=()=>opened++;
-  browse.onclick();
+  images.browse();
   assert.equal(opened,1);
-  assert.equal(browse.type,"button");
   assert.equal(picker.accept,"image/png,image/jpeg,image/gif,image/webp");
   // Longer than one encoding step, with every byte value.
   const long=png+String.fromCharCode(...Array.from({length:20001},(_,i)=>i*7%256));

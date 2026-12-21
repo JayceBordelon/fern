@@ -102,9 +102,9 @@ export function initRecall({mount,request,recipient,transcript,stats}){
       if(!week.offered&&!week.helpful&&!week.unhelpful){
         stats.append(node("p","No recall feedback yet."));return;
       }
-      stats.append(node("p",week.included+" messages with notes · "+week.skipped+" skipped · ~"+week.estimated_added_tokens+" added tokens"));
+      stats.append(node("p",week.included+(week.included===1?" message":" messages")+" with notes · "+week.skipped+" skipped · ~"+week.estimated_added_tokens+" added tokens"));
       const ratings=week.helpful+week.unhelpful;
-      stats.append(node("p",ratings?week.helpful+" of "+ratings+" ratings were helpful.":"No ratings yet. Rate a sent note in chat."));
+      stats.append(node("p",ratings?week.helpful+" of "+ratings+" rated helpful.":"No ratings yet. Rate a sent note in chat."));
     }catch{stats.textContent="Usage totals unavailable.";}
   }
   return {draft,clear,reset,prepare,delivered,summary};

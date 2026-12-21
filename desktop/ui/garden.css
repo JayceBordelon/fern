@@ -250,12 +250,14 @@ dt { color: var(--detail); }
 @container garden (max-width: 350px) {
   .rows .usage { flex-direction: column; align-items: flex-start; }
   .rows .model::after { content: none; }
+  #stage.rows .worker { min-height: 146px; }
   .rows .task {
+    font-size: 12px;
     white-space: normal;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 3;
   }
   .rows .info { gap: 1px; }
   .rows .step, .rows .cost { font-size: 11px; }

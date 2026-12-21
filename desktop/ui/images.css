@@ -1,8 +1,4 @@
-/* Previews sit above the message. The browse button shares the toolbar's row below it. */
 #composer { position:relative; }
-#composer #toolbar { padding-left:38px; }
-#chat .image-browse { position:absolute; left:12px; bottom:12px; }
-#chat .image-browse:not(:hover) { color:var(--detail); }
 .image-list:empty,.image-note:empty { display:none; }
 .image-list { display:flex; flex-wrap:wrap; gap:11px; margin:0; padding:5px 6px 11px; list-style:none; }
 .image-list li { position:relative; width:58px; height:58px; border:1px solid var(--track); border-radius:12px; background:var(--forest); }

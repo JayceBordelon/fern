@@ -49,27 +49,17 @@ async function local(area,body){
   if(scope!==workspace||currentKey!==key)throw new Error("Workspace changed.");
   return response;
 }
+function canSend(){
+  return !reviewing&&!attachments?.busy()&&!!model.value&&phase!=="stop"&&phase!=="opening"&&
+    (pending===null||fromQueue)&&(!!message.value.trim()||!!attachments?.values().length);
+}
 function updateCompose(){
-  const busy=!!phase||!!handoffs?.size, supported=driver.value==="codex";
-  const images=attachments?.values()||[];
-  const empty=!message.value.trim()&&!images.length;
-  const canSteer=busy&&phase==="turn"&&supported&&!!activeTurn&&!prompts.size&&!handoffs?.size&&!steering;
-  $("steer").hidden=!canSteer;
-  $("steer").disabled=empty||!!images.length||attachments?.busy();
-  $("send").hidden=false;
-  $("send").disabled=reviewing||empty||attachments?.busy()||!model.value||phase==="stop"||phase==="opening"||(pending!==null&&!fromQueue)||(busy&&!!images.length);
-  const label=busy||queued?"Queue follow-up":"Send";
-  $("send").setAttribute("aria-label",label);
-  $("send").title=label;
-  $("under").textContent=busy
-    ?images.length?"Images can be sent when this response ends."
-    :prompts.size||handoffs?.size?"Enter queues after this decision. Stop stays separate."
-    :canSteer?"Enter queues · ⌘ / Ctrl + Enter steers · Esc stops"
-    :supported?"Enter queues for the next turn · Esc stops":"Enter queues for the next turn · This client has no live steering"
-    :"/ commands · ↑ history · Shift Enter for a new line";
+  $("composer").setAttribute("aria-busy",String(!!phase));
+  $("composer").dataset.ready=String(canSend());
 }
 function busyState(){
-  queue?.state({busy:!!phase,approval:prompts.size>0||!!handoffs?.size,connected:ready,canSteer:!$("steer").hidden});
+  queue?.state({busy:!!phase,approval:prompts.size>0||!!handoffs?.size,connected:ready,
+    canSteer:phase==="turn"&&driver.value==="codex"&&!!activeTurn&&!steering});
 }
 const prompts=createApprovals({
   mount:box,grants:$("grants"),error,changed:render,
@@ -96,6 +86,47 @@ const harnesses={codex:"Codex",claude:"Claude Code",agy:"Antigravity"};
 const driverName=()=>harnesses[driver.value]||"Fern";
 const current=()=>models.find(m=>m.id===model.value);
 const effortName=()=>effort.selectedOptions[0]?.text||"";
+const routeKey="fern.defaultRoute.v1";
+let defaultRoute=null, needsRoute=false, source="user";
+function useDefault(){
+  needsRoute=!defaultRoute;
+  options(defaultRoute?.model||"gpt-6.3-astra",defaultRoute?.effort||"xhigh");
+}
+function saveRoute(){
+  if(thread||run||!current())return;
+  needsRoute=false;
+  defaultRoute={model:model.value,effort:effort.value};
+  try{localStorage.setItem(routeKey,JSON.stringify(defaultRoute));}
+  catch{error("This default will last until Fern closes.");}
+}
+function askRoute(resuming=false){
+  const dialog=$("preferences");
+  const original=message.value,session=key;
+  dialog.dataset.routing="true";
+  $("route-question").hidden=false;
+  $("route-question").textContent=resuming
+    ?"The previous model or effort is unavailable. Choose how to resume this chat."
+    :"Choose a default for new chats. You can change it in Settings.";
+  $("prefs-title").textContent="Which model should Fern use?";
+  $("settings-done").textContent=resuming?"Resume":"Save and send";
+  $("settings").click();
+  dialog.addEventListener("close",()=>{
+    delete dialog.dataset.routing;
+    $("route-question").hidden=true;
+    $("prefs-title").textContent="Settings";
+    $("settings-done").textContent="Done";
+    if(key!==session)return;
+    if(dialog.returnValue!=="send"){
+      if(resuming)reset();else useDefault();
+      render();
+      return;
+    }
+    if(resuming){void openChat();return;}
+    saveRoute();
+    if(original===message.value)$("composer").requestSubmit();
+  },{once:true});
+  dialog.returnValue="";
+}
 function options(preferred,level){
   const rows=models.filter(m=>!(thread||run)||m.harness===driver.value);
   setOptions(model,rows.map(m=>({...m,name:m.name+"  ·  "+harnesses[m.harness]})),preferred);
@@ -116,17 +147,13 @@ function render(){
   const pinned=!!run||!!thread;
   message.readOnly=pending!==null&&!fromQueue;
   const hint=driver.value==="agy"?"Approvals in the interactive client":toolStatus;
-  $("driver-state").textContent=[workspace?.split("/").filter(Boolean).at(-1),hint].filter(Boolean).join(" · ");
-  $("driver-state").title=[workspace,hint].filter(Boolean).join(" · ");
-  $("scope-hint").textContent=pinned?"Start a new chat to change the workspace or client.":"The model selects the client automatically.";
-  $("settings").firstElementChild.textContent=[current()?.name,effortName()].filter(Boolean).join(" · ");
+  $("driver-state").textContent=hint;
+  $("scope-hint").textContent=pinned?"This conversation stays with "+driverName()+".":"The model and effort you choose here become your default for new chats.";
   $("settings").title=driverName()+" settings";
   $("settings").setAttribute("aria-label","Settings, "+$("settings").firstElementChild.textContent);
   timeline.state(phase,prompts.size>0,driverName());
   updateCompose();
   $("reconnect").hidden=busy||ready||!thread;
-  $("stop").hidden=!busy;
-  $("stop").disabled=phase==="stop";
   for(const id of ["compose","recents","model","effort"])$(id).disabled=busy;
   $("launch").inert=busy;
   $("launch").hidden=busy;
@@ -229,10 +256,11 @@ function receive(m){
         if(!items.size)title=pending.replace(/\s+/g," ").trim().slice(0,64)||"Image";
         timeline.put({id:"user-"+m.turn,role:"user",text:display});
         recall.delivered(selection);selection=null;
-        if(pending&&pending.length<=12000)void local("memory",{
+        const owner=key;
+        if(source==="user"&&pending&&pending.length<=12000)void local("memory",{
           op:"feedback",kind:"correction",stage:"chat",session:run,text:pending
         }).then(result=>{
-          if(result.recorded>0)receipt("Saved a correction locally. Review it in Personalization.");
+          if(result.recorded>0&&owner===key)receipt("Saved a correction locally. Review it in Personalization.");
         }).catch(()=>{});
         timeline.begin(display,current()?.name||driverName(),effortName());
         if(pending)keys.remember(pending);
@@ -274,6 +302,9 @@ function receive(m){
     case "done":
       if(m.status==="completed")queue.completed();
       else if(m.status!=="interrupted")queue.failed("Turn failed.");
+      if(included.size && !steering && $("receipt").textContent==="Applied to current turn input"){
+        receipt(m.status==="interrupted"?"Follow-up included before the turn stopped.":"Follow-up included in this turn.");
+      }
       activeTurn="";included.clear();
       if(steering){
         receipt("The turn ended before steering was confirmed. Check the transcript.");
@@ -302,14 +333,19 @@ function reset(){
   historyPanel?.reset();handoffs?.reset();prompts.reset();observeConnections();recall?.reset();selection=null;
   void invoke("chat_close",{key:old}).catch(error);
   phase="";ready=false;thread=run=pending=null;title="New chat";toolStatus="";
-  follow(null);keys.clear();timeline.clear();hidePrompts();error(null);options(model.value,effort.value);
+  follow(null);keys.clear();timeline.clear();hidePrompts();error(null);useDefault();
   message.value="";autosize();render();message.focus();
 }
 function resume(row){
   $("recent-chats").close();reset();
   driver.value=row.driver||"codex";
   workspace=row.workspace;thread=row.thread;run=row.run||null;title=row.title||"Saved chat";
-  options(row.model||"gpt-6.3-astra",row.effort);
+  const match=defaultRoute&&models.find(m=>m.id===defaultRoute.model&&m.harness===driver.value);
+  options(row.model||match?.id||"gpt-6.3-astra",row.effort||(match&&(!row.model||match.id===row.model)?defaultRoute.effort:"xhigh"));
+  if(!current()){reset();error("This client has no available models.");return;}
+  if((row.model?model.value!==row.model:!match)||(row.effort&&row.effort!==effort.value)){
+    askRoute(true);return;
+  }
   void openChat();
 }
 async function choose(){
@@ -332,7 +368,8 @@ async function start(){
   if(info.gardenOnly){document.body.classList.add("garden-only");return;}
   document.addEventListener("keydown",event=>{
     if(event.defaultPrevented||composing(event)||document.querySelector("dialog[open],.picker-list")||!$("terminal").hidden)return;
-    if(event.key==="Escape" && phase && !prompts.size && phase!=="stop"){event.preventDefault();$("stop").click();}
+    if(event.key==="Escape" && phase && !prompts.size && phase!=="stop"){event.preventDefault();void interrupt();}
+    if(event.key==="," && (event.metaKey||event.ctrlKey)){event.preventDefault();$("settings").click();}
     if(event.ctrlKey && event.key==="o"){event.preventDefault();timeline.expand();}
     if((event.metaKey||event.ctrlKey) && event.key==="n" && !phase){event.preventDefault();reset();}
   });
@@ -346,7 +383,7 @@ async function start(){
     const result=await local("memory",body);
     if(!["list","recall"].includes(body.op)){
       recall.clear();
-      if(body.op==="reset"||body.op==="forget"){
+      if((body.op==="reset"&&body.scope!=="corrections")||body.op==="forget"){
         for(const node of document.querySelectorAll(".note-receipt"))node.remove();
         recall.reset();
       }
@@ -380,7 +417,7 @@ async function start(){
       share.onclick=()=>{
         if(!ready||key!==original||share.disabled)return;
         share.disabled=true;
-        if(!queue.enqueue(report)){share.disabled=false;error("Could not queue this result.");return;}
+        if(!queue.enqueue(report,"handoff")){share.disabled=false;error("Could not queue this result.");return;}
         share.textContent="Added to this conversation";
       };
       const setup=text("button","Set up access for "+driverName());
@@ -394,10 +431,10 @@ async function start(){
   attachments=initImages($("attachments"),$("chat"),message,updateCompose);
   queue=createFollowups({
     mount:$("outbox"),
-    send:async ({text},binding)=>{
+    send:async ({text,origin},binding)=>{
       if(binding.key!==key||binding.run!==run||!ready||pending!==null||phase||prompts.size||handoffs.size)
         throw new Error("Wait for the current turn to finish.");
-      pending=text;fromQueue=true;inFlightImages=[];
+      pending=text;source=origin;fromQueue=true;inFlightImages=[];
       await send();
     },
     steer:({id,text,turn},binding)=>new Promise((resolve,reject)=>{
@@ -416,18 +453,29 @@ async function start(){
       updateCompose();
     },
   });
-  options("gpt-6.3-astra","xhigh");
+  try{
+    const saved=JSON.parse(localStorage.getItem(routeKey));
+    if(models.some(m=>m.id===saved?.model&&m.efforts.includes(saved.effort)))defaultRoute=saved;
+  }catch{}
+  useDefault();
+  $("settings-done").onclick=()=>{
+    if($("preferences").hasAttribute("data-routing"))$("settings-done").value="send";
+    else $("settings-done").value="";
+  };
   model.onchange=()=>{
     const changed=driver.value!==current()?.harness;
     driver.value=current()?.harness||"codex";
     efforts(models,model.value,"effort",changed?"xhigh":effort.value);
     if(changed)toolStatus="";
+    if(!$("preferences").hasAttribute("data-routing"))saveRoute();
     recall.clear();
     if(ready)bindQueue();
     error(null);render();
   };
-  effort.onchange=()=>{if(ready)bindQueue();render();};
+  effort.onchange=()=>{if(!$("preferences").hasAttribute("data-routing"))saveRoute();if(ready)bindQueue();render();};
   keys=promptKeys(message,{
+    attach:["Attach an image",()=>attachments.browse()],
+    settings:["Open Settings",()=>$("settings").click()],
     model:["Model and settings",()=>$("settings").click()],
     resume:["Recent chats",()=>$("recents").click()],
     new:["Start a new chat",reset],
@@ -455,7 +503,7 @@ async function start(){
   await window.__TAURI__.event.listen("chat-event",({payload})=>receive(payload));
   await setupConsole(info,{driverName,workspace:()=>workspace,error,returned:()=>{follow(run);render();message.focus();}});
   $("compose").onclick=reset;
-  $("reconnect").onclick=()=>{if(!phase&&!ready&&thread)void openChat();};
+  $("reconnect").onclick=()=>{if(!phase&&!ready&&thread){$("preferences").close();void openChat();}};
   $("end-grants").onclick=()=>{
     if(!ready)return;
     $("preferences").close();
@@ -487,44 +535,32 @@ async function start(){
     if(!phase&&!queued&&!handoffs.size&&workspace)recall.draft(message.value);
     else recall.clear();
   };
-  $("steer").onclick=async()=>{
-    if($("steer").hidden||$("steer").disabled)return;
-    const value=message.value;
-    try{
-      if(!queue.steer(value))return;
-      if(message.value===value)message.value="";
-      message.oninput();
-    }catch(reason){error(reason);}
-  };
   message.onkeydown=e=>{
     if(composing(e)||keys.keydown(e))return;
     if(e.key==="Enter"&&!e.shiftKey){
       e.preventDefault();
-      if(e.repeat)return;
-      if(phase&&(e.ctrlKey||e.metaKey)){
-        if($("steer").hidden)error("Live steering is unavailable. Press Enter to queue.");
-        else $("steer").click();
-      }else if(!$("send").disabled)$("composer").requestSubmit();
+      if(!e.repeat)$("composer").requestSubmit();
     }
   };
   $("composer").onsubmit=async e=>{
     e.preventDefault();
-    if($("send").disabled)return;
+    if(!canSend())return;
     if(phase||queued||handoffs.size){
-      if(attachments.values().length){error("Finish the queued messages before attaching images.");return;}
+      if(attachments.values().length){error("Send images after this response finishes.");return;}
       const value=message.value;
       try{
-        if(!queue.enqueue(value))return;
+        if(!queue.submit(value))return;
         if(message.value===value)message.value="";
         message.oninput();
       }catch(reason){error(reason);}
       return;
     }
     if(keys.select())return;
+    if(needsRoute&&!thread&&!run){askRoute();return;}
     if(!ready && run && !thread){error("No saved session is available. Start a new chat.");return;}
     const token=key;
     if(!workspace)await choose();
-    if(!workspace || phase || token!==key || $("send").disabled)return;
+    if(!workspace || phase || token!==key || !canSend())return;
     inFlightImages=attachments.values();
     if(inFlightImages.length&&driver.value==="agy"){
       error("Image input is unavailable for this Antigravity client.");return;
@@ -538,10 +574,10 @@ async function start(){
       selection=chosen;
     }catch(reason){error(reason);return;}
     finally{reviewing=false;updateCompose();}
-    error(null);pending=original;keys.hide();
+    error(null);pending=original;source="user";keys.hide();
     if(!ready)await openChat();else await send();
   };
-  $("stop").onclick=async()=>{
+  async function interrupt(){
     queue?.pause();
     if(phase==="opening"){
       const old=key++;phase="";pending=null;selection=null;toolStatus="";render();

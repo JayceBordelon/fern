@@ -47,8 +47,7 @@ export function initMemory(root,request){
   const status=el("p","","memory-status"), question=el("div","","memory-question");
   const panel=el("div"), lists=el("div");
   const recall=check("Recall notes as I write","Fern shows the ones that fit. Only notes you check are sent.");
-  const learning=check("Learn from my corrections","Keeps the sentences where you correct a reply, on this computer. "+
-    "Say the same thing in two chats and Fern suggests a note for you to review. It never learns permissions or approvals.");
+  const learning=check("Learn from my corrections","Keeps up to 200 correction sentences per workspace. Two chats can suggest a note. Turning this off stops collection. Use Reset to erase past corrections.");
   const form=el("form"), title=el("label"), name=el("span"), draft=el("textarea");
   const reach=el("label","Use it in"), scope=el("select"), always=check("Offer it even when no words match","Fern still picks at most three notes for a message.");
   const save=el("button","","positive"), cancel=button("Cancel",()=>fill()), bar=el("div","","actions");
@@ -180,7 +179,8 @@ export function initMemory(root,request){
       box.append(el("summary","Heard, but not suggested ("+heard.length+")"),listed(heard.map(suggestionRow)));
       parts.push(box);
     }
-    parts.push(button("Reset…",()=>ask("Delete what Fern keeps for this workspace, or everything in every workspace along with these settings?",[
+    parts.push(button("Reset…",()=>ask("Clear correction history across workspaces and keep saved notes, or delete personalization for this workspace or everywhere?",[
+      ["Corrections only",()=>act({op:"reset",scope:"corrections"},"Cleared correction history. Notes kept."),"danger"],
       ["This workspace",()=>act({op:"reset",scope:"workspace"},"Deleted for this workspace."),"danger"],
       ["Everything",()=>act({op:"reset",scope:"all"},"Deleted everything."),"danger"]
     ]),"memory-reset"));

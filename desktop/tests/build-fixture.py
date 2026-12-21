@@ -61,6 +61,8 @@ fields = ",".join(f"{name}: Some({quote(work/name)}.into())" for name in ["codex
 swap(src / "chat.rs", "    ensure_service(&tools).await?;", "    let tools=Tools{"+fields+",..tools};")
 if args.self_test:
     shutil.copyfile(desktop / "tests" / "webview.js", copy / "ui" / "webview.js")
+    swap(copy / "ui/chat.js", "  const info=await invoke(\"chat_info\");",
+         "  localStorage.removeItem(routeKey);\n  const info=await invoke(\"chat_info\");")
     swap(copy / "ui" / "index.html", "</head>", '<script type="module" src="./webview.js"></script>\n</head>')
     swap(src / "main.rs", "fn main() {", """#[tauri::command]
 fn fixture_done(ok: bool, summary: String) {
@@ -97,6 +99,8 @@ config = rust / "tauri.conf.json"
 data = json.loads(config.read_text())
 data["identifier"] = identifier
 data["app"]["windows"][0]["title"] = name
+if args.self_test:
+    data["app"]["windows"][0].update(resizable=False, maximizable=False)
 config.write_text(json.dumps(data))
 target = Path(os.environ.get("CARGO_TARGET_DIR", desktop / "src-tauri" / "target")).resolve()
 profile = "release" if args.release else "debug"

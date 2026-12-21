@@ -9,17 +9,16 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 ## Start a chat
 
 1. Open the app or run `fern desktop` from your workspace with this checkout’s CLI. See [launch options](../docs/garden.md#desktop-garden) if the CLI cannot find the app.
-2. Select the model beside **Send** to open **Settings**. Choose a model and reasoning effort. The model selects the client.
-3. Type a request and press **Enter**. Fern asks for a workspace if needed. The folder sets the working directory. Use **New chat** to change the workspace or client.
+2. Type a message and press **Enter**. Fern asks for a default model, effort and workspace when needed. Change the default in **Settings** before starting a new conversation. Resumed chats stay with their original client.
 
 Finder and the Dock use the dark green icon when Fern is closed. While Fern runs, **Settings > Dock icon** lets you follow macOS appearance with **System** or choose **Light** or **Dark**.
 
 | Action | Control |
 |---|---|
 | Insert a line break | Shift+Enter |
-| Queue a follow-up | Enter during a turn |
-| Steer a supported Codex turn | ⌘+Enter or Ctrl+Enter when Steer is visible |
-| Attach an image | Drop, paste or browse in a supported chat |
+| Send or follow up | Enter |
+| Attach an image | Drop, paste or `/attach` in a supported chat |
+| Open Settings | `/settings` |
 | Recall a prompt | ↑ |
 | Show local commands | `/` |
 | Inspect a tool | Expand it to see reported details such as the command, target, duration and exit code |
@@ -58,19 +57,19 @@ Antigravity can deny actions that need interactive review. Select an Antigravity
 
 **Permissions** shows the scopes the client can actually offer. Review each operation before approving. A provider or operating system may still require another decision. Closing a session does not undo an operation already performed.
 
-**Local activity** searches, exports and deletes workspace metadata. The ledger excludes message text and images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
+**Local activity** keeps up to 30 days of searchable workspace metadata. Export or delete it here. The ledger excludes message text and images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
 
 **Personalization** keeps notes on this computer, scoped to this workspace or all workspaces in your Fern home. Save a preference such as “Use pnpm for package installs.” Type “Install a package” in chat. Expand **Fern recalled** to see its source, scope, matching words and estimated cost. Check only what you want this provider to receive. Nothing is selected by default. A receipt under the message lets you rate the note.
 
-Fern offers up to three notes and about 300 tokens per direct message. Queued requests, steering and workers receive no automatic additions. A note already included in this open chat stays out of later offers. Your current instructions take priority. A negative rating suppresses a note in this workspace until you change the rating or edit the note.
+Fern offers up to three notes and about 300 tokens per direct message. Follow-ups sent during a reply and workers receive no automatic additions. A note already included in this open chat stays out of later offers. Your current instructions take priority. A negative rating suppresses a note in this workspace until you change the rating or edit the note.
 
-**Learn from my corrections** is off by default. When enabled, Fern keeps matching sentences from your messages as local evidence. Two independent chats can produce a suggestion. Inspect the quotes and competing notes before confirming. Learning never grants access. Turning learning off stops new evidence and clears usage totals. Pause or delete individual notes, or use **Reset** for a workspace or the entire profile. This cannot retract content already sent to a provider.
+**Learn from my corrections** is off by default. When enabled, Fern keeps matching sentences from your messages as local evidence. Two independent chats can produce a suggestion. Inspect the quotes and competing notes before confirming. Learning never grants access. Turning learning off stops new evidence and clears usage totals. Use **Reset** to erase corrections across workspaces, a workspace’s memory or the entire profile. This cannot retract content already sent to a provider.
 
 The seven-day summary counts messages with selected notes, skipped offers, estimated added tokens and explicit ratings. Only the user can judge whether a note saved time. Review four weeks of local totals with `fern memory impact`. No note, correction or rating is uploaded automatically.
 
 **Connector handoffs** start with one proposed operation. Review the destination, arguments and recipient before allowing a separate client to check for the tool. The receiving client uses its own account and native rules. If its policy allows a different action without asking, detection may come too late to prevent it. Review the result before choosing to send an update back. Use **Connections** to set up future access. A declined or uncertain action needs human review.
 
-**Follow-ups** wait behind open decisions. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text and check the provider transcript before resending a message whose delivery is uncertain.
+**Follow-ups** join the current Codex turn when possible. Otherwise they wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text and check the provider transcript before resending a message whose delivery is uncertain.
 
 ### Settings > Advanced
 

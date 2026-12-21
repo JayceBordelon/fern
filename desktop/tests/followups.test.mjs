@@ -106,7 +106,7 @@ function key(field,options){
 test("Follow-ups leave in order, one per finished turn, even when their text repeats",async()=>{
   const {outbox,host,mount,sent,left,list,status}=await during(["continue","continue","then test"]);
   assert.equal(outbox.enqueue(" \n "),null);
-  assert.deepEqual(left(),[]);assert.match(status(),/after this turn/);
+  assert.deepEqual(left(),[]);assert.match(status(),/Queued for the next reply/);
   await host.finish();assert.deepEqual(left(),["continue"]);
   await host.accept();assert.deepEqual(list(),["continue","then test"]);
   assert.equal(sent.length,1);
@@ -185,7 +185,7 @@ test("Stop pauses what was waiting, however the turn ends",async()=>{
     await host.stop();
     outbox.enqueue("three");
     await host.finish(end);
-    assert.deepEqual(left(),[]);assert.match(status(),/pressed Stop/);assert.ok(resumable());
+    assert.deepEqual(left(),[]);assert.match(status(),/stopped the response/);assert.ok(resumable());
     // A message from the composer is the person's own choice. It does not release the rest.
     await host.compose();await host.finish();
     assert.deepEqual(left(),[]);
@@ -217,7 +217,7 @@ test("Stop during a send waits for proof, then leaves the rest paused",async()=>
   await host.finish();await host.stop();
   assert.deepEqual(list(),["one","two"]);
   await host.accept();await host.finish("interrupted");
-  assert.deepEqual(list(),["two"]);assert.match(status(),/pressed Stop/);
+  assert.deepEqual(list(),["two"]);assert.match(status(),/stopped the response/);
   await press("Resume");await host.stop();await host.finish("interrupted");
   assert.deepEqual(left(),["one","two"]);assert.match(status(),/Check the first/);
 });
@@ -327,7 +327,7 @@ test("Follow-ups stay with their own chat and come back paused",async()=>{
   assert.ok(mount.hidden);assert.deepEqual(left(),["one"]);
   await host.compose();outbox.enqueue("other");
   reject(Error("late"));await settle();
-  assert.match(status(),/after this turn/);
+  assert.match(status(),/Queued for the next reply/);
   await host.finish();
   assert.deepEqual([sent[1].text,sent[1].thread,sent[1].key],["other","b",2]);
   await host.accept();await host.finish();
@@ -360,85 +360,77 @@ test("A chat keeps its list as its IDs arrive, but never adopts another thread",
   assert.ok(mount.hidden);assert.equal(outbox.enqueue("nowhere"),null);
 });
 
-test("Steering is explicit, names the running turn and needs its answer",async()=>{
-  const {outbox,host,chat,sent,steers,row,labels,list,press,find}=await during(["one","two","three"]);
-  await host.report({canSteer:false});
-  assert.deepEqual(labels(0),["Edit","Remove"]);
-  await host.report({canSteer:true});
-  assert.deepEqual(labels(1),["Steer now","Edit","Remove"]);assert.equal(steers.length,0);
-  const now=find("Steer now",1);
-  now.onclick();now.onclick();await settle();
+async function inFlight(texts,storage){
+  const ui=await during([],storage);
+  for(const text of texts)ui.outbox.submit(text);
+  await settle();
+  return ui;
+}
+
+test("Enter sends the first follow-up to a live turn, later messages cannot jump ahead",async()=>{
+  const {host,chat,steers,list,labels,left,outbox}=await inFlight(["one","two"]);
   assert.equal(steers.length,1);
   const [{text,turn,key:session,thread}]=steers;
-  assert.deepEqual([text,turn,session,thread],["two",chat.turn,1,"a"]);
-  assert.match(row(1).note,/Sending to the current turn/);
-  // One at a time, so a second one cannot overtake it.
-  assert.deepEqual(labels(1),[]);assert.deepEqual(labels(0),["Edit","Remove"]);
+  assert.deepEqual([text,turn,session,thread],["one",chat.turn,1,"a"]);
+  assert.deepEqual(labels(0),[]);assert.deepEqual(labels(1),["Edit","Remove"]);
   steers[0].resolve(chat.turn);await settle();
-  assert.deepEqual(list(),["one","three"]);
-  await press("Steer now",1);steers[1].resolve();await settle();
-  assert.match(row(1).note,/not confirmed/);
-  await press("Steer now",0);steers[2].reject(Error("refused"));await settle();
-  assert.match(row(0).note,/still queued/);
-  assert.equal(sent.length,0);
+  outbox.submit("three");await settle();
+  assert.deepEqual(list(),["two","three"]);assert.equal(steers.length,1);
   await host.finish();
-  assert.deepEqual(sent.map(item=>item.text),["one"]);
-  assert.equal(outbox.steer(" "),null);
+  assert.deepEqual(left(),["two"]);
 });
 
-test("Steering waits for a named turn and ignores a click that comes after it",async()=>{
-  const {outbox,host,steers,labels,find}=setup();
-  await host.open();
-  await host.report({busy:true,canSteer:true});
-  outbox.enqueue("one");await settle();
-  assert.deepEqual(labels(0),["Edit","Remove"]);
-  await host.accept();
-  const now=find("Steer now");
-  await host.finish("failed");
-  now.onclick();await settle();
-  assert.equal(steers.length,0);
+test("No delivery to an unnamed turn, unsupported client or pending decision",async()=>{
+  for(const state of [{canSteer:false},{approval:true},{unnamed:true}]){
+    const {outbox,host,steers,labels}=setup();
+    await host.open();
+    if(!state.unnamed)await host.compose();
+    await host.report({busy:true,canSteer:true,...state});
+    assert.ok(outbox.submit("queued"));await settle();
+    assert.deepEqual(labels(0),["Edit","Remove"]);
+    assert.equal(steers.length,0);
+  }
 });
 
-test("Steering from the composer queues when the turn cannot take it",async()=>{
-  const {outbox,host,chat,steers,left,list,row,press}=await during(["one"]);
-  await host.report({canSteer:false});
-  assert.ok(outbox.steer("unsupported"));await settle();
-  assert.equal(steers.length,0);assert.match(row(1).note,/still queued/);
-  await press("Remove",1);await host.report({canSteer:true});
-  assert.ok(outbox.steer("now"));await settle();
-  assert.equal(steers[0].text,"now");
-  steers[0].resolve(chat.turn);await settle();
-  await host.report({approval:true});
-  assert.ok(outbox.steer("during a question"));await settle();
-  assert.equal(steers.length,1);
-  assert.deepEqual(list(),["one","during a question"]);assert.match(row(1).note,/still queued/);
-  await host.report({approval:false});
-  outbox.pause();
-  assert.ok(outbox.steer("too late"));
-  await host.stop();
-  assert.equal(steers.length,1);
-  await host.finish("interrupted");
-  assert.deepEqual(left(),[]);
+test("An explicit refusal leaves the follow-up available for the next turn",async()=>{
+  const {steers,row,host,left}=await inFlight(["one"]);
+  steers[0].reject(Error("refused"));await settle();
+  assert.match(row(0).note,/still queued/);
+  await host.finish();assert.deepEqual(left(),["one"]);
+});
+
+test("Overloaded drafts stay in the composer and cold chats retain metadata only",async()=>{
+  const ui=await during(Array(32).fill("draft"));
+  assert.throws(()=>ui.outbox.submit("keep me"),/queue is full/);
+  assert.equal(ui.list().length,32);
+  for(let i=0;i<9;i++){
+    await ui.host.open("chat"+i);await ui.host.compose();
+    ui.outbox.enqueue("other");await settle();
+  }
+  await ui.host.open("a");
+  assert.equal(ui.list().length,32);
+  assert.match(ui.row(0).note,/5 characters/);
+  assert.deepEqual(ui.left(),[]);
 });
 
 test("A turn that ends before a steer is answered neither repeats nor loses it",async()=>{
   // Refused late: it goes out next, once.
-  let ui=await during(["one","two"]);
-  await ui.press("Steer now");await ui.host.finish();
+  let ui=await inFlight(["one","two"]);
+  await ui.host.finish();
   assert.deepEqual(ui.left(),[]);assert.match(ui.row(0).note,/not confirmed/);
   ui.steers[0].reject(Error("No active turn."));await settle();
   assert.deepEqual(ui.left(),["one"]);
   await ui.host.accept();await ui.host.finish();
   assert.deepEqual(ui.left(),["one","two"]);
   // Taken late: it never goes out again.
-  ui=await during(["one","two"]);
-  await ui.press("Steer now");const turn=ui.chat.turn;await ui.host.finish();
+  ui=await inFlight(["one","two"]);
+  const turn=ui.chat.turn;await ui.host.finish();
   ui.steers[0].resolve(turn);await settle();
   assert.deepEqual(ui.left(),["two"]);
   // Answered after a disconnect: a refusal no longer proves anything.
   for(const reopened of [false,true]){
-    ui=await during(["one"]);
-    await ui.press("Steer now");await ui.host.close();
+    ui=await inFlight(["one"]);
+    await ui.host.close();
     if(reopened)await ui.host.open();
     ui.steers[0].reject(Error("Codex disconnected."));await settle();
     if(!reopened)await ui.host.open();
@@ -448,8 +440,8 @@ test("A turn that ends before a steer is answered neither repeats nor loses it",
 
 test("Proof that arrives before a repeat has left cancels the repeat",async()=>{
   for(const [proof,expected] of [["turn-1",[]],["",["one"]]]){
-    const {host,steers,left,list,press}=await during(["one"]);
-    await press("Steer now");await host.finish();
+    const {host,steers,left,list,press}=await inFlight(["one"]);
+    await host.finish();
     await host.compose();await press("Send again");
     steers[0].resolve(proof);await settle();
     assert.deepEqual(list(),expected);
@@ -460,15 +452,15 @@ test("Proof that arrives before a repeat has left cancels the repeat",async()=>{
 
 test("A late steer answer cannot undo what the person decided, or touch another chat",async()=>{
   for(const [label,answer,expected] of [["Remove","reject",[]],["Send again","resolve",["one"]],["Edit","resolve",[]]]){
-    const {host,chat,steers,left,list,press}=await during(["one"]);
-    await press("Steer now");await host.finish();await press(label);
+    const {host,chat,steers,left,list,press}=await inFlight(["one"]);
+    await host.finish();await press(label);
     steers[0][answer](chat.turn);await settle();
     assert.deepEqual(left(),expected,label);
     assert.deepEqual(list(),label==="Remove"?[]:["one"],label);
   }
   for(const [answer,kept] of [["resolve",[]],["reject",["one"]]]){
-    const {outbox,host,storage,steers,left,list,press}=await during(["one"]);
-    await press("Steer now");
+    const {outbox,host,storage,steers,left,list,press}=await inFlight(["one"]);
+
     await host.open("b");await host.compose();outbox.enqueue("other");
     steers[0][answer]("turn-1");await settle();
     assert.deepEqual(list(),["other"]);
@@ -550,7 +542,6 @@ test("A restart keeps times, lengths and order, and asks for the text again",asy
   const storage=memory();
   let ui=await during(["PRIVATE one","PRIVATE second"],storage);
   await ui.press("Edit");ui.type(0,"PRIVATE edited");await ui.press("Save");
-  await ui.press("Steer now",1);ui.steers[0].reject(Error("PRIVATE"));await settle();
   await ui.host.stop();
   ui=setup(storage);
   await ui.host.open("b");await ui.host.compose();await ui.host.open();
@@ -643,7 +634,7 @@ function dice(seed){
 // Each follow-up gets one pass to leave. Only the person or a refused steer grants another.
 test("Random event orders never reorder, repeat, leak, lose or strand a follow-up",async()=>{
   let handed=0,steered=0;
-  for(let seed=1;seed<=300;seed++){
+  for(let seed=1;seed<=1200;seed++){
     const roll=dice(seed), ui=setup(), {outbox,host,chat}=ui, where="seed "+seed;
     const books={a:[],b:[]};
     let asked=false,named=false,stopping=false,count=0;
@@ -672,16 +663,7 @@ test("Random event orders never reorder, repeat, leak, lose or strand a follow-u
       if(label==="Send again"||label==="Resume")fence(false);
       if(label==="Remove")entry.gone=true;
       if(label==="Save")ui.type(index,"edited "+(++count));
-      if(label==="Steer now"){
-        assert.ok(named && !stopping && !chat.approval,where+" steer");
-        entry.passes--;steered++;
-      }
       await ui.press(label,index);
-      if(label==="Steer now"){
-        const steer=ui.steers.at(-1);
-        assert.deepEqual([steer.id,steer.turn,steer.key],[entry.id,chat.turn,chat.key],where+" steer");
-        entry.attempt=steer;steer.entry=entry;
-      }
     }
     const steps={
       async write(){
@@ -713,8 +695,14 @@ test("Random event orders never reorder, repeat, leak, lose or strand a follow-u
         if(labels.length)await click(labels[roll(labels.length)],index);
       },
       async steer(){
-        const ready=open().map((_,index)=>index).filter(index=>ui.labels(index).includes("Steer now"));
-        if(ready.length)await click("Steer now",ready[roll(ready.length)]);
+        if(open().length||!named||stopping||chat.approval)return;
+        const entry={id:outbox.submit("follow "+(++count)),passes:1};
+        books[chat.thread].push(entry);
+        await settle();
+        const steer=ui.steers.at(-1);
+        if(steer?.id!==entry.id)return;
+        assert.deepEqual([steer.turn,steer.key],[chat.turn,chat.key],where+" steer");
+        entry.passes--;steered++;entry.attempt=steer;steer.entry=entry;
       },
       async answer(){
         const [steer]=ui.steers.splice(roll(ui.steers.length||1),1);

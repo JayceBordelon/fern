@@ -63,7 +63,13 @@ export function promptKeys(field,actions,enabled) {
   }
   document.addEventListener("pointerdown",e=>{if(!menu.contains(e.target)&&e.target!==field)hide();});
   return {input,keydown,select,hide,
-    remember(value){if(value && value!==history.at(-1))history.push(value);index=history.length;},
+    remember(value){
+      if(value && value!==history.at(-1)){
+        history.push(value);
+        if(history.length>32)history.shift();
+      }
+      index=history.length;
+    },
     clear(){hide();history=[];index=0;draft="";}
   };
 }

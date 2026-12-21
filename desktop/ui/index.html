@@ -34,6 +34,9 @@
       </button>
       <span id="subject">New chat</span>
       <button id="end-client" hidden>Back to chat</button>
+      <button id="settings" class="icon" aria-label="Settings" title="Settings" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h5m5 0h8M3 17h8m5 0h5"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="13.5" cy="17" r="2.5"/></svg>
+      </button>
       <button id="compose" class="icon" aria-label="New chat" title="New chat (⌘N)">
         <svg viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4L19 2l3 3-9 9z"/></svg>
       </button>
@@ -73,25 +76,12 @@
       <div id="recall" hidden></div>
       <div id="outbox" aria-label="Follow-up messages"></div>
       </div>
-      <form id="composer">
+      <form id="composer" aria-label="Message" aria-busy="false">
         <div id="attachments"></div>
         <div class="input-line">
-          <textarea id="message" aria-label="Message Fern" placeholder="How can I help?" rows="1" maxlength="131072" aria-autocomplete="list" aria-controls="commands"></textarea>
-        </div>
-        <div id="toolbar">
-          <span id="driver-state"></span>
-          <button type="button" id="settings" aria-label="Settings" title="Settings" aria-haspopup="dialog"><span></span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
-          <button id="reconnect" type="button" hidden>Reconnect</button>
-          <button id="steer" type="button" hidden title="Steer the current turn (⌘ or Ctrl + Enter)">Steer</button>
-          <button id="send" type="submit" disabled title="Send" aria-label="Send">
-            <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-          </button>
-          <button id="stop" type="button" hidden aria-label="Stop response" title="Stop response">
-            <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></svg>
-          </button>
+          <textarea id="message" aria-label="Message Fern" aria-description="Enter to send. Shift Enter for a new line. Escape stops a response. Drop or paste images." placeholder="How can I help?" rows="1" maxlength="131072" aria-autocomplete="list" aria-controls="commands"></textarea>
         </div>
       </form>
-      <div id="under">/ commands&nbsp; · &nbsp;↑ history&nbsp; · &nbsp;Shift Enter for a new line</div>
     </div>
     <dialog id="erase-history" aria-labelledby="erase-title">
       <h2 id="erase-title">Delete this workspace’s activity?</h2>
@@ -102,8 +92,9 @@
       <form method="dialog"><button aria-label="Close settings">×</button></form>
       <h2 id="prefs-title">Settings</h2>
       <input type="hidden" id="chat-driver" value="codex">
-      <label>Model<select id="model" aria-label="Model"></select></label>
-      <label>Reasoning effort<select id="effort" aria-label="Reasoning effort"></select></label>
+      <p id="route-question" hidden></p>
+      <label id="route-model">Model<select id="model" aria-label="Model"></select></label>
+      <label id="route-effort">Reasoning effort<select id="effort" aria-label="Reasoning effort"></select></label>
       <label>Appearance<select id="appearance">
         <option value="system">System</option>
         <option value="light">Light</option>
@@ -120,6 +111,8 @@
             <svg viewBox="0 0 24 24"><path d="M3 8h18v11H3zM3 8V5h7l3 3"/></svg><span>Workspace</span>
           </button>
       <p id="scope-hint"></p>
+      <p id="driver-state"></p>
+      <button id="reconnect" type="button" hidden>Reconnect</button>
       <details id="connections-panel"><summary>Connections</summary><div id="connections"></div></details>
       <details id="permissions-panel"><summary>Permissions</summary>
         <p>Fern uses the active client’s approval choices. A one-time decision expires after that request. Session decisions have the lifetime shown by the client.</p>
@@ -169,7 +162,7 @@
         <button id="run" class="positive">Open session</button>
       </form>
       </details>
-      <form method="dialog" class="actions"><button class="positive">Done</button></form>
+      <form method="dialog" class="actions"><button class="positive" id="settings-done">Done</button></form>
     </dialog>
     <dialog id="errors" aria-labelledby="error-title">
       <form method="dialog"><button aria-label="Close failures">×</button></form>

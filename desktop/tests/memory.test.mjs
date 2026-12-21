@@ -114,10 +114,13 @@ test("Every action sends a request the daemon knows, and deletions ask first",as
   await ui.press("Delete",ui.question);
   await ui.press("Reset…");
   assert.equal(changes().length,before+1);
+  await ui.press("Corrections only",ui.question);
+  assert.match(ui.root.textContent,/Cleared correction history/);
+  await ui.press("Reset…");
   list=lists[0];
   await ui.press("Everything",ui.question);
   assert.deepEqual(changes().map(({op,id,scope})=>[op,id??scope]),[["confirm","s1"],["save","n3"],["save","n3"],
-    ["reject","s3"],["settings",undefined],["forget","n3"],["reset","all"]]);
+    ["reject","s3"],["settings",undefined],["forget","n3"],["reset","corrections"],["reset","all"]]);
   assert.match(ui.root.textContent,/Deleted everything\..*No notes yet/);
 });
 

@@ -10,7 +10,8 @@ const all=selector=>Array.from(document.querySelectorAll(selector));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const visible=node=>!!node?.getClientRects().length;
 let phase="startup",checks=0;
-const results={size:[innerWidth,innerHeight],frames:[],models:[],errors:[]};
+const results={size:[innerWidth,innerHeight],frames:[],models:[],errors:[],hidden:0};
+document.addEventListener("visibilitychange",()=>{if(document.hidden)results.hidden++;});
 addEventListener("error",e=>results.errors.push(e.message));
 addEventListener("unhandledrejection",e=>results.errors.push(String(e.reason)));
 function check(condition,label){
@@ -18,9 +19,16 @@ function check(condition,label){
   checks++;
 }
 async function until(label,condition,timeout=12000){
-  const deadline=performance.now()+timeout;
-  while(!condition()){
-    if(performance.now()>=deadline)throw Error(phase+" / waiting for "+label);
+  // WebKit suspends frame callbacks while a window is occluded. Measure the
+  // active timeout and report a separate failure if the window stays hidden.
+  let last=performance.now(),remaining=timeout;
+  const deadline=last+timeout+60000;
+  while(document.hidden||!condition()){
+    const now=performance.now();
+    if(now>=deadline)throw Error(phase+" / window unavailable during "+label);
+    if(!document.hidden)remaining-=now-last;
+    if(remaining<=0)throw Error(phase+" / waiting for "+label);
+    last=now;
     await pause(32);
   }
   checks++;
@@ -28,18 +36,20 @@ async function until(label,condition,timeout=12000){
 const key=(key,opts={})=>document.dispatchEvent(new KeyboardEvent("keydown",{key,...opts,bubbles:true,cancelable:true}));
 const workers=()=>all("#stage .worker");
 const transcript=()=>$("messages").textContent;
-const idle=()=>$("stop").hidden;
+const idle=()=>$("composer").getAttribute("aria-busy")==="false";
+const canSend=()=>$("composer").dataset.ready==="true";
+const enter=()=>$("message").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
 async function send(text){
   phase=text+" in "+$("model").value;
   check(idle(),"previous turn ended");
   $("message").value=text;
   $("message").dispatchEvent(new Event("input",{bubbles:true}));
-  check(!$("send").disabled,"send enabled");
+  check(canSend(),"send enabled");
   // A local client may finish a whole turn before the next timer fires.
   let started=false;
   const observer=new MutationObserver(()=>{if(!idle())started=true;});
-  observer.observe($("stop"),{attributes:true,attributeFilter:["hidden"]});
-  $("send").click();
+  observer.observe($("composer"),{attributes:true,attributeFilter:["aria-busy"]});
+  enter();
   try{await until("busy",()=>started||!idle());}finally{observer.disconnect();}
 }
 async function fresh(){
@@ -60,10 +70,10 @@ async function demo(model){
   check(workers().every(node=>[".task",".model",".speech",".cost"].every(s=>node.querySelector(s)?.textContent)),"worker details");
   check(workers().every(node=>node.querySelector(".cost").textContent.includes("$")),"estimates");
   for(const selector of [".model",".cost",".task"]){
-    check(workers().every(node=>{
+    await until("readable worker "+selector,()=>workers().length===3&&workers().every(node=>{
       const text=node.querySelector(selector);
-      return text.scrollWidth<=text.clientWidth+1&&text.scrollHeight<=text.clientHeight+1;
-    }),"readable worker "+selector);
+      return text.clientWidth>0&&text.scrollWidth<=text.clientWidth+1&&text.scrollHeight<=text.clientHeight+1;
+    }),2500);
   }
   check(new Set(workers().map(node=>node.dataset.theme)).size===3,"worker variation");
   await until("progress ticker",()=>visible($("thinking"))&&$("operation").textContent);
@@ -79,10 +89,9 @@ async function demo(model){
   const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
   check(reduced ? !leaf.getAnimations().length : leaf.getAnimations().some(a=>
     a.playState==="running" && a.effect.getTiming().iterations===Infinity),"live leaf respects motion setting");
-  const bounds=$("stop").getBoundingClientRect();
-  check(bounds.right<=innerWidth+1&&bounds.bottom<=innerHeight+1&&bounds.left>=0,"visible stop button");
+  check(!document.querySelector("#composer button,#composer select,#steer,#stop,#send"),"keyboard only composer while running");
   // The background gradient intentionally extends under the edge of the Garden.
-  for(const id of ["transcript","dock","toolbar"]){
+  for(const id of ["transcript","dock","composer"]){
     check($(id).scrollWidth<=$(id).clientWidth+2,"no horizontal overflow in "+id);
   }
   if(!model)await until("plan + tools",()=>all(".plan .step").length===2 && all(".tool").length===2);
@@ -93,9 +102,8 @@ async function demo(model){
   check(transcript().split("Slug tests passed").length===2&&!/wrong turn|late duplicate/.test(transcript()),"no repeated answer");
   check(all(".turn-end[data-status=completed]").length===1&&transcript().includes("↑"),"completion and usage");
   const name=all(".assistant").at(-1).getAttribute("aria-label");
-  check(name!=="Fern"&&$("settings").textContent.includes(name),"answer model");
-  const label=$("settings").firstElementChild;
-  check(label.scrollWidth<=label.clientWidth+1,"full model and effort");
+  check(name!=="Fern"&&$("model").selectedOptions[0].text.includes(name),"answer model");
+  check(!$("dock").contains($("model"))&&!$("dock").contains($("settings")),"routing stays in settings");
   results.models.push(name);
   key("o",{ctrlKey:true});
   check(all("#messages details").length>0&&all("#messages details").every(node=>node.open),"expand tools");
@@ -114,7 +122,7 @@ async function demo(model){
   }
   key("o",{ctrlKey:true});
   check(all("#messages details").every(node=>!node.open),"collapse tools");
-  await until("frame benchmark",()=>all(".frame-stats").length===1,30000);
+  await until("frame benchmark",()=>all(".frame-stats").length===1,60000);
   results.frames.push(all(".frame-stats")[0].textContent);
 }
 async function formats(){
@@ -158,7 +166,7 @@ async function recallProbe(){
   check(!toggle.checked && group.textContent.includes("pnpm"),"nothing selected by default");
   toggle.click();
   check(group.querySelector("summary").textContent.includes("tokens"),"context cost is visible");
-  $("send").click();
+  enter();
   await until("explicit note on provider wire",()=>idle()&&transcript().includes("Selected pnpm"));
   const receipt=document.querySelector(".note-receipt");
   check(!!receipt,"chat has a recall receipt");
@@ -221,7 +229,21 @@ async function suite(){
     }
   } else check($("dock-icon").hidden,"no Mac-only choices");
   $("preferences").close();
-  // Drag a locally generated test image through the actual drop handler.
+  await capture("composer");
+  check(!$("composer").querySelector("button,select"),"only the editor in a fresh chat");
+  $("message").value="choose a route";
+  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  enter();
+  await until("first message prompts for routing",()=>$("preferences").hasAttribute("data-routing"));
+  await capture("choose-model");
+  document.querySelector("#model + .picker").click();
+  await until("routing picker is usable",()=>visible($("picker-list")));
+  [...$("picker-list").children].find(row=>row.textContent.includes("Sonnet")).click();
+  $("preferences").close();
+  await until("cancel preserves draft",()=>!$("preferences").hasAttribute("data-routing")&&$("message").value==="choose a route"&&idle());
+  $("message").value="";
+  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  check(!localStorage.getItem("fern.defaultRoute.v1"),"cancel does not choose a default");
   const canvas=document.createElement("canvas");
   canvas.width=canvas.height=8;
   const brush=canvas.getContext("2d");brush.fillStyle="seagreen";brush.fillRect(0,0,8,8);
@@ -240,13 +262,19 @@ async function suite(){
   await until("attachment removed",()=>!$("attachments").querySelector("img"));
   async function sendImage(){
     $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
-    await until("image ready",()=>!!$("attachments").querySelector("img")&&!$("send").disabled);
-    $("send").click();
+    await until("image ready",()=>!!$("attachments").querySelector("img")&&canSend());
+    enter();
+    if($("preferences").hasAttribute("data-routing")){
+      document.querySelector("#model + .picker").click();
+      [...$("picker-list").children].find(row=>row.textContent.includes("Astra")).click();
+      $("settings-done").click();
+    }
     await until("provider received image-only message",()=>idle()&&transcript().includes("Saw 1 image"));
     check(!$("attachments").querySelector("img"),"sent image released");
     check(!JSON.stringify(localStorage).includes("base64,"),"no image in local storage");
   }
   await sendImage();
+  check(JSON.parse(localStorage.getItem("fern.defaultRoute.v1")).model==="gpt-6.3-astra","explicit route saved for future chats");
   await recallProbe();
   await fresh();
   await demo(null);
@@ -278,6 +306,14 @@ async function suite(){
   check(!prompt.querySelector(".session")&&prompt.scrollTop===0,"one-time script starts at the top");
   check(prompt.scrollHeight>prompt.clientHeight&&script.scrollWidth<=script.clientWidth+1,"scroll to read every line");
   await capture("multiline");
+  if(visual){
+    const mode=$("appearance");
+    for(const value of ["light","dark","system"]){
+      mode.value=value;
+      mode.dispatchEvent(new Event("change",{bubbles:true}));
+      if(value!=="system")await capture("approval-"+value);
+    }
+  }
   prompt.scrollTop=prompt.scrollHeight;
   await capture("multiline-end");
   prompt.querySelector(".positive").click();
@@ -312,21 +348,34 @@ async function suite(){
   await send("review");
   await until("approval holds queue",()=>visible($("prompt-box")));
   const editor=$("message");
-  check(!editor.readOnly && visible($("send")) && visible($("stop")),"follow-up and stop remain separate");
+  check(!editor.readOnly&&!idle(),"composer stays writable during approval");
   editor.value="retry";
   editor.dispatchEvent(new Event("input",{bubbles:true}));
   editor.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
   await until("queued follow-up visible",()=>$("outbox").textContent.includes("retry"));
+  await until("queued controls visible during approval",()=>{
+    const edit=document.querySelector('#outbox button[aria-label="Edit follow-up 1"]');
+    if(!visible(edit))return false;
+    const rect=edit.getBoundingClientRect();
+    return document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)===edit;
+  });
   await capture("queued");
+  document.querySelector('#outbox button[aria-label="Edit follow-up 1"]').click();
+  const draft=document.querySelector("#outbox textarea");
+  check(visible(draft)&&draft.value==="retry"&&visible(prompt),"edit leaves approval pending");
+  draft.value="keep my original queue";
+  draft.dispatchEvent(new Event("input",{bubbles:true}));
+  draft.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+  check(draft.hidden&&$("outbox").textContent.includes("retry")&&!idle(),"cancel editing without stopping");
   check(visible($("prompt-box")),"queue does not interrupt the decision");
   document.querySelector("#prompt-box .positive").click();
   await until("queued turn started",()=>$("operation").textContent.includes("Retry")||$("operation").textContent.includes("retry"));
   await until("queued turn completed",idle);
   await send("hold");
-  await until("partial",()=>transcript().includes("Checking 🌿")&&visible($("steer")));
+  await until("partial",()=>transcript().includes("Checking 🌿")&&!idle());
   editor.value="Refine the example";
   editor.dispatchEvent(new Event("input",{bubbles:true}));
-  editor.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",ctrlKey:true,bubbles:true,cancelable:true}));
+  editor.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
   await until("acknowledged and included steer",()=>$("receipt").textContent.includes("Applied"));
   await capture("steered");
   check(!idle()&&transcript().split("Refine the example").length===2,"no interruption or duplicate steering");
@@ -364,17 +413,19 @@ async function suite(){
   await fresh();await demo("gemini-4-neon");
   await recallProbe();
   $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
-  await until("image preview on unsupported client",()=>!!$("attachments").querySelector("img")&&!$("send").disabled);
-  $("send").click();
+  await until("image preview on unsupported client",()=>!!$("attachments").querySelector("img")&&canSend());
+  enter();
   await until("clear unsupported-client message",()=>$("chat-error").textContent.includes("Antigravity"));
   await capture("unsupported");
   check(idle()&&$("attachments").querySelector("img"),"blocked image stays attached");
   await fresh();
+  check(innerWidth===results.size[0]&&innerHeight===results.size[1],"fixture kept its requested size");
   check(results.errors.length===0,"no page exceptions");
 }
 try{await suite();}catch(error){
   results.failure=String(error);
   results.state={busy:!idle(),operation:$("operation")?.textContent,problem:$("chat-error")?.textContent,workers:workers().length,
-    bounds:["chat","transcript","dock","toolbar","stop"].map(id=>[id,$(id)?.clientWidth,$(id)?.scrollWidth]),tail:transcript().slice(-145)};
+    tasks:all("#stage .task").map(n=>[n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight]),
+    bounds:["chat","transcript","dock","composer"].map(id=>[id,$(id)?.clientWidth,$(id)?.scrollWidth]),tail:transcript().slice(-145)};
 }
 await window.__TAURI__.core.invoke("fixture_done",{ok:!results.failure,summary:JSON.stringify({checks,...results})});

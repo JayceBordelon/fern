@@ -69,9 +69,6 @@ kbd { font:inherit; font-size:11px; border-radius:5px; border:1px solid var(--tr
 @media(max-width:899px) {
   body:not(.garden-only) #garden { width:32%; }
   #chat #escape { display:none; }
-  #chat #toolbar { gap:4px; }
-  #chat #settings { font-size:12px; }
-  #chat #under { font-size:10px; }
   #welcome h2 { font-size:29px; }
 }
 @keyframes pulse { 0%,100% { opacity:.52; } 50% { opacity:1; } }
@@ -103,7 +100,6 @@ kbd { font:inherit; font-size:11px; border-radius:5px; border:1px solid var(--tr
 @media(prefers-reduced-motion:reduce) {
   #chat *,#chat *::before { animation:none!important; transition:none!important; }
 }
-#chat #settings span { overflow:hidden; text-overflow:ellipsis; }
 @media(max-height:630px) {
   #chat.empty::after,#chat.empty:has(#commands:not([hidden])) #welcome { display:none; }
   #chat #message { max-height:19vh; }

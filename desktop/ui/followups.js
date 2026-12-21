@@ -1,33 +1,19 @@
-// Follow-ups written during a turn wait here and leave in order, one per finished turn.
-// Each stays listed until the client names the turn that took it. Without that, only the
-// person can send it again. Drafts stay in memory and storage never gets their text.
-//
-// The chat calls
-//   bind({key,run,thread})  before state() and when any of them changes. null leaves the chat.
-//   state({busy,approval,connected,canSteer})  with what the chat can do now. Repeats are free.
-//   enqueue(text) or steer(text)  and clears the composer only if it gets an ID back.
-//   delivered(turn)  for every "sent" event, including messages from the composer.
-//   completed(), failed(reason) or pause()  when a turn finishes, fails or is stopped.
-// The outbox calls
-//   send({id,text},binding)  to start a turn. Resolving is not proof of delivery.
-//   steer({id,text,turn},binding)  which resolves to the turn ID that took the text and
-//     rejects only if the client refused it. An empty result counts as unconfirmed.
-//   changed({count,hold})  when the number waiting or the reason changes. A hold of
-//     "offline" means the next message only needs the chat to be opened again.
+// Restore metadata after restart. A missing acknowledgment never means safe to resend.
+const MAX_WAITING=32, MAX_PARKED=8;
 const storageKey="fern.followups.v1";
 const pauses={
-  stopped:"Paused because you pressed Stop",
+  stopped:"Paused after you stopped the response",
   failed:"Paused after an error",
   ended:"Paused because the last turn did not finish",
   left:"Paused when you left this chat"
 };
-const moving={sending:"Sending…",steering:"Sending to the current turn…"};
+const moving={sending:"Sending…",steering:"Sending…"};
 const holds={...pauses,...moving,
   unconfirmed:"Check the first follow-up to continue",
   missing:"Write the first follow-up again to continue",
   offline:"Waiting for this chat to connect",
   approval:"Waiting for your answer above",
-  busy:"Next one sends after this turn",
+  busy:"Queued for the next reply",
   editing:"Waiting for your edit"
 };
 const notes={...moving,unconfirmed:"Delivery not confirmed."};
@@ -91,7 +77,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
   let chat=open({key:null,run:null,thread:null}), live=idle();
   let turn=null;    // {id,busy,over} from the first sign of a turn until the chat is idle.
   let flight=null;  // The one follow-up handed over and not yet accounted for.
-  let seen="", serial=0, scheduled=false, shown={count:0,hold:""};
+  let seen="", scheduled=false, shown={count:0,hold:""};
 
   const title=el("strong"), status=el("span"), resume=el("button","Resume"), list=el("ol");
   const heading=el("div","","followups-head");
@@ -109,7 +95,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
   function open(binding){
     const index=parked.findIndex(row=>sameChat(row,binding));
     if(index>=0)return parked.splice(index,1)[0];
-    const items=load().find(row=>sameChat(row,binding))?.items??[];
+    const items=(load().find(row=>sameChat(row,binding))?.items??[]).slice(0,MAX_WAITING);
     return {...binding,paused:"",saved:"null",items:items.filter(item=>typeof item?.id==="string")
       .map(({id,at,chars,sent})=>({id,at:Number(at)||0,chars:Number(chars)||0,text:null,
         ...(sent===false?{status:"queued",note:""}:{status:"unconfirmed",note:checkFirst})}))};
@@ -163,7 +149,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
   async function startTurn(item){
     const binding=handOver(item,"sending"), {attempt}=item;
     turn={};
-    try{await send({id:item.id,text:item.text},binding);}
+    try{await send({id:item.id,text:item.text,origin:item.origin},binding);}
     catch(reason){if(flight===item && item.attempt===attempt)failed(reason);}
   }
   async function steerTurn(item){
@@ -180,9 +166,10 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     }else if(flight===item)unconfirm(item);
     save(owner);update();
   }
-  function add(text){
+  function add(text,origin="user"){
     if(chat.key===null||!text?.trim())return null;
-    const at=Date.now(), item={id:at.toString(36)+"-"+(++serial),at,text,note:"",status:"queued"};
+    if(chat.items.length>=MAX_WAITING)throw Error("The queue is full. Wait for a reply or remove a message.");
+    const at=Date.now(), item={origin,id:crypto.randomUUID(),at,text,note:"",status:"queued"};
     chat.items.push(item);update();
     return item;
   }
@@ -199,7 +186,10 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
       else if(turn && !turn.over)pauseFor("ended");
       if(!stays){
         save(chat);
-        if(chat.items.length && (chat.run||chat.thread))parked.push(chat);
+        if(chat.items.length && (chat.run||chat.thread)){
+          parked.push(chat);
+          while(parked.length>MAX_PARKED)parked.shift();
+        }
         chat=open(next);
       }
       live=idle();turn=null;seen="";
@@ -265,9 +255,6 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     const again=action("Send again",()=>{
       Object.assign(item,{status:"queued",note:""});chat.paused="";
     });
-    const now=action("Steer now",()=>{if(steerable())void steerTurn(item);});
-    now.title="Pass this to the running turn. Fern cannot tell if the model uses it.";
-    // Once the text can change, a late answer about the old text no longer applies.
     const edit=action("Edit",()=>{item.draft=item.text??"";item.attempt=null;});
     const keep=action("Save",()=>{
       if(!item.draft?.trim())return;
@@ -289,7 +276,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
       }
     };
     entry.append(body,note);node.append(entry,field,actions);list.append(node);
-    return {node,entry,body,note,field,again,now,edit,keep,cancel,remove};
+    return {node,entry,body,note,field,again,edit,keep,cancel,remove};
   }
   function draw(row,item,index){
     const editing=item.draft!==undefined, resting=item!==flight && !editing, lost=item.text===null;
@@ -302,15 +289,13 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     if(editing && row.field.hidden)row.field.value=item.draft;
     row.field.hidden=!editing;
     row.again.hidden=!resting||lost||item.status!=="unconfirmed";
-    row.now.hidden=!resting||lost||item.status!=="queued"||!live.canSteer;
-    row.now.disabled=!steerable();
     row.edit.hidden=row.remove.hidden=!resting;
     row.keep.hidden=row.cancel.hidden=!editing;
     row.keep.disabled=!item.draft?.trim();
     set(row.edit,lost?"Write again":"Edit");
     const place=" follow-up "+(index+1);
     row.field.setAttribute("aria-label","Edit"+place);
-    for(const button of [row.again,row.now,row.edit,row.keep,row.cancel,row.remove])
+    for(const button of [row.again,row.edit,row.keep,row.cancel,row.remove])
       button.setAttribute("aria-label",button.textContent+place);
   }
   function paint(){
@@ -335,12 +320,11 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
   }
 
   return {bind,state,pause,delivered,failed,completed,
-    enqueue:text=>add(text)?.id??null,
-    steer(text){
+    enqueue:(text,origin)=>add(text,origin)?.id??null,
+    submit(text){
       const item=add(text);
       if(!item)return null;
-      if(steerable())void steerTurn(item);
-      else item.note=notSteered;
+      if(chat.items.length===1 && !chat.paused && steerable())void steerTurn(item);
       return item.id;
     }
   };
