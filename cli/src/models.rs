@@ -177,9 +177,7 @@ mod tests {
         let found = missing(&catalog(), &fixture_pages());
         assert_eq!(
             render(&found, true),
-            format!(
-                "claude-fixture-9-0\n  {ANTHROPIC}\ngpt-6.4-fixture\n  {OPENAI}\n"
-            )
+            format!("claude-fixture-9-0\n  {ANTHROPIC}\ngpt-6.4-fixture\n  {OPENAI}\n")
         );
         assert_eq!(render(&found, false), render(&found, true));
         assert_eq!(
