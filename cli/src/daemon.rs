@@ -561,10 +561,13 @@ pub async fn run() -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
     let result = async {
+        let main = serve(app.clone(), logs, http);
+        tokio::pin!(main);
         tokio::select! {
-            result = serve(app.clone(), logs, http) => result,
+            result = &mut main => result,
             result = crate::local::serve(local, app.store.clone()) => {
                 app.stop.cancel();
+                main.await?;
                 result
             }
         }

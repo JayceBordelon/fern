@@ -76,6 +76,10 @@
     "reply": {"recall": false, "learning": true}
   },
   {
+    "request": {"op": "reset", "scope": "corrections"},
+    "reply": {"removed": {"notes": 0, "quotes": 0}}
+  },
+  {
     "request": {"op": "reset", "scope": "all"},
     "reply": {"removed": {"notes": 1, "quotes": 0}, "recall": true, "learning": false}
   }

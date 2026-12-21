@@ -116,7 +116,11 @@ pub(crate) async fn serve(listener: UnixListener, store: Store) -> Result<()> {
     let slots = std::sync::Arc::new(Semaphore::new(24));
     loop {
         let permit = slots.clone().acquire_owned().await?;
-        let (mut io, _) = listener.accept().await?;
+        let Ok((mut io, _)) = listener.accept().await else {
+            // Exhausted file descriptors can recover as pending clients disconnect.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            continue;
+        };
         let store = store.clone();
         tokio::spawn(async move {
             let _permit = permit;

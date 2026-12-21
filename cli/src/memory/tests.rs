@@ -314,6 +314,21 @@ fn learning_is_off_until_the_user_turns_it_on() {
 }
 
 #[test]
+fn clearing_corrections_keeps_confirmed_notes_ratings_and_settings() {
+    let mut memory = Fixture::learning();
+    memory.save("Keep changes small.");
+    memory.send(json!({"op":"feedback","id":"n1","kind":"helpful"}));
+    memory.correct("a", "Use pnpm instead of npm.");
+    memory.correct("b", "Use pnpm instead of npm.");
+    let reply = memory.send(json!({"op":"reset","scope":"corrections"}));
+    assert_eq!(reply["removed"], json!({"notes":0,"quotes":2}));
+    let view = memory.list();
+    assert_eq!(view["learning"], true);
+    assert_eq!(view["items"][0]["helpful"], true);
+    assert_eq!(view["suggestions"], json!([]));
+}
+
+#[test]
 fn only_lasting_words_from_the_user_are_kept() {
     let mut memory = Fixture::learning();
     let reply = memory.correct(

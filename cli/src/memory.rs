@@ -4,22 +4,7 @@
 //! is off until the user turns it on, and a suggestion stays out of `recall` until they confirm it.
 //! Nothing here reads an approval, no approval reads a note, and text that grants permission is refused.
 //!
-//! A request is one flat object with an `op`, its `profile_id` and its `workspace_id`.
-//!
-//! - `list` replies `{recall, learning, items, suggestions}` with every note and quote kept for this workspace.
-//! - `recall` takes `query` and `stage`. It replies `{recall, items, skipped, heading, tokens, limit}`, and each
-//!   item says `why` it fits and which notes it `overrides`.
-//! - `save` takes `text`, `scope`, `stage`, `always` and `enabled`, or an `id` with the fields to change. It
-//!   replies `{item}`, or `{conflicts}` until `resolve` says `replace` or `keep`.
-//! - `feedback` takes an `id` with the `kind` helpful, unhelpful or none and replies `{item}`. The kind
-//!   correction takes the user's own `text` and its chat `session` and replies `{recorded, skipped}`.
-//! - `confirm` turns a ready suggestion into a note and replies like `save`. `reject` drops it for good.
-//! - `forget` deletes a note or a suggestion, with the quotes behind it.
-//! - `settings` takes `recall` and `learning` and replies with both.
-//! - `reset` takes the `scope` workspace, or all for every workspace and the settings too.
-//!
-//! A reply of `{refused: {code, message}}` changed nothing and holds a sentence to show. A malformed request
-//! is an error. `memory/contract.json` is a worked exchange that the Rust and desktop tests both replay.
+//! The Rust and desktop tests replay the same requests in `memory/contract.json`.
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -147,7 +132,6 @@ fn apply_at(
             tx.commit()?;
             Ok(reply)
         }
-        // The transaction rolls back when it drops, so a refusal leaves nothing half done.
         Err(error) => error
             .downcast::<Refused>()
             .map(|Refused(code, message)| json!({"refused": {"code": code, "message": message}})),
@@ -156,7 +140,6 @@ fn apply_at(
 
 #[derive(Clone)]
 struct Note {
-    /// Zero until the note is stored.
     id: i64,
     /// Empty when the note applies in every workspace.
     workspace: String,
@@ -436,7 +419,6 @@ impl Memory<'_> {
     }
 
     fn feedback(&self, request: &Value) -> Result<Value> {
-        // There is no kind for an approval or a denial, so neither can ever be learned from.
         let helpful = match string(request, "kind")? {
             Some("correction") => return self.learn(request),
             Some("helpful") => Some(true),
@@ -459,7 +441,6 @@ impl Memory<'_> {
         Ok(json!({"item": note.show()}))
     }
 
-    /// Keeps the sentences that correct a reply for good. The rest of the message is never stored.
     fn learn(&self, request: &Value) -> Result<Value> {
         let message = string(request, "text")?.context("memory: a correction needs its text")?;
         let session = string(request, "session")?.unwrap_or_default();
@@ -565,9 +546,10 @@ impl Memory<'_> {
 
     fn reset(&self, request: &Value) -> Result<Value> {
         // An empty workspace here means every one, including the notes that apply everywhere.
-        let only = match string(request, "scope")? {
+        let scope = string(request, "scope")?;
+        let only = match scope {
             Some("workspace") => self.workspace,
-            Some("all") => "",
+            Some("all" | "corrections") => "",
             _ => bail!("memory: reset needs a scope"),
         };
         let clear = |table: &str| {
@@ -576,19 +558,19 @@ impl Memory<'_> {
             );
             self.db.execute(&sql, [self.profile, only])
         };
-        let notes = clear("memory_notes")?;
         let quotes = clear("memory_quotes")?;
+        if scope == Some("corrections") {
+            return Ok(json!({"removed":{"notes":0,"quotes":quotes}}));
+        }
+        let notes = clear("memory_notes")?;
         clear("memory_rejections")?;
         if self.db.table_exists(None, "recall_daily")? {
             clear("recall_daily")?;
         }
-        // The totals in `crate::impact` count what these notes did, so they go with them.
-        if self.db.table_exists(None, "recall_daily")? {
-            clear("recall_daily")?;
-        }
         self.db.execute(
-            "DELETE FROM memory_ratings WHERE workspace_id = ?1 OR note_id NOT IN (SELECT id FROM memory_notes)",
-            [only],
+            "DELETE FROM memory_ratings WHERE note_id NOT IN (SELECT id FROM memory_notes)
+             OR (workspace_id = ?1 AND note_id IN (SELECT id FROM memory_notes WHERE profile_id = ?2))",
+            [only,self.profile],
         )?;
         if only.is_empty() {
             self.db.execute(
