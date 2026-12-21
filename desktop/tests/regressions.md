@@ -4,6 +4,7 @@ Keep reproduction steps free of project data. Runtime failures have a separate l
 
 | Case | Reproduction and expected behavior | Check |
 |---|---|---|
+| Dock icon turned bright on quit | Extract the icon named in the signed Mac bundle and compare it to the dark artwork before launch. | tests/package-macos.sh |
 | Linux file reveal failed to compile | The Linux-only branch reused the workspace after validation had taken ownership. Derive the containing folder from the validated file. Build both native targets. | chat/reference.rs and Linux build |
 | Clipped settings | Model and effort moved out of the toolbar. Verify both labels fit in the settings window at both sizes. | webview.js |
 | A model returned a single line instead of a range | Sol emitted `/workspace/tools.json:8` instead of the requested `#L8-L9`. Verify the label against the actual destination. Both forms must work in a nested list. | markdown.test.mjs |

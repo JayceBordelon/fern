@@ -10,7 +10,7 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 2. Select the model beside **Send** to open **Settings**. Choose a model and reasoning effort. The model selects the client.
 3. Type a request and press **Enter**. Fern asks for a workspace if needed. The folder sets the working directory. Use **New chat** to change the workspace or client.
 
-On macOS, **Settings > Dock icon** changes the running app’s Dock icon. **System** follows macOS appearance. **Light** and **Dark** stay fixed. The app on disk keeps the default light artwork.
+Finder and the Dock use the dark green icon when Fern is closed. While Fern runs, **Settings > Dock icon** lets you follow macOS appearance with **System** or choose **Light** or **Dark**.
 
 | Action | Control |
 |---|---|

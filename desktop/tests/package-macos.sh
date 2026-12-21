@@ -20,19 +20,25 @@ package="$desktop/scripts/package-macos.sh"
 app="$dist/Fern Desktop.app"
 bin="$app/Contents/MacOS"
 dmg="Fern-Desktop-$suffix.dmg"
-mkdir -p "$desktop/scripts" "$bin"
-cp "$(dirname "$0")/../scripts/package-macos.sh" "$package"
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$desktop/scripts" "$desktop/src-tauri/target/debug" "$tmp/release"
+cp "$root/scripts/build-macos.sh" "$root/scripts/package-macos.sh" "$desktop/scripts/"
+cp "$root/src-tauri/Cargo.toml" "$root/src-tauri/tauri.conf.json" "$desktop/src-tauri/"
+ln -s "$root/ui" "$desktop/ui"
 cd "$tmp"
-cat > "$app/Contents/Info.plist" <<'PLIST'
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>test.fern.desktop</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleExecutable</key><string>fern-desktop</string>
-</dict></plist>
-PLIST
+# Provide tiny executables so the real bundle and icon steps run without Cargo.
 echo 'int main(void) { return 0; }' > fixture.c
-/usr/bin/clang -arch "$arch" fixture.c -o "$bin/fern-desktop"
-/usr/bin/clang -arch "$other" fixture.c -o "$bin/fern"
+/usr/bin/clang -arch "$arch" fixture.c -o "$desktop/src-tauri/target/debug/fern-desktop"
+/usr/bin/clang -arch "$other" fixture.c -o "$tmp/release/fern"
+printf '#!/bin/sh\nexit 0\n' > cargo
+chmod +x cargo
+PATH="$tmp:$PATH" CARGO_TARGET_DIR="$tmp" FERN_PREVIEW_LEDGER=0 "$desktop/scripts/build-macos.sh"
+
+# A running app can hide an incorrect Finder icon. Check the signed bundle alone.
+icon=$(plutil -extract CFBundleIconFile raw -o - "$app/Contents/Info.plist")
+iconutil -c iconset "$app/Contents/Resources/$icon" -o Fern.iconset
+sips -z 128 128 "$root/ui/dock/dark.png" --out expected.png >/dev/null
+cmp expected.png Fern.iconset/icon_128x128.png
 
 sign_app() {
   codesign --force --sign - --timestamp=none "$bin/fern"
@@ -46,7 +52,6 @@ reject() {
   grep -F "$1" log
 }
 
-sign_app
 reject "Expected $arch"
 cp "$bin/fern-desktop" "$bin/fern"
 sign_app

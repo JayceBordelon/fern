@@ -27,10 +27,12 @@ mv "$bin/fern-desktop.new" "$bin/fern-desktop"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 icons="$tmp/Fern.iconset"
+# Finder and the Dock use this icon before Fern can apply the running theme.
+artwork=ui/dock/dark.png
 mkdir "$icons"
 for n in 16 32 128 256 512; do
-  sips -z "$n" "$n" ui/dock/light.png --out "$icons/icon_${n}x${n}.png" >/dev/null
-  sips -z "$((n*2))" "$((n*2))" ui/dock/light.png --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
+  sips -z "$n" "$n" "$artwork" --out "$icons/icon_${n}x${n}.png" >/dev/null
+  sips -z "$((n*2))" "$((n*2))" "$artwork" --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$assets/Fern.icns"
 version=$(awk -F'"' '/^version =/ {print $2;exit}' src-tauri/Cargo.toml)
@@ -51,4 +53,5 @@ PLIST
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
+touch "$app"
 echo "$app"
