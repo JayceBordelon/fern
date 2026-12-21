@@ -281,11 +281,13 @@ fn native_caller(headers: &HeaderMap) -> bool {
             })
         })
 }
-async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
-    // Only Fern's native clients issue Garden tool requests. No browser origins.
-    if !native_caller(&headers) {
+async fn require_native(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if !native_caller(request.headers()) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    next.run(request).await
+}
+async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
     // A disconnected client must not strand a child between spawn and monitor registration.
     tokio::spawn(dispatch(app, headers, msg))
         .await
@@ -510,6 +512,8 @@ fn routes(app: App) -> Router {
         .route("/sync",get(|State(a):State<App>|async move{a.sync.status().await.map(reply).map_err(bad)}))
         .route("/sync/pull",post(|State(a):State<App>|async move{a.sync.pull().await.map(reply).map_err(bad)}))
         .route("/auth/wait",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.wait(&q)}))
+        .route_layer(axum::middleware::from_fn(require_native))
+        // Browser sign-in has its own state and consent checks.
         .route("/auth/callback",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.arrive(&q)}))
         .route("/auth/consent",post(consent).layer(DefaultBodyLimit::max(1024)))
         .with_state(app)
@@ -582,6 +586,7 @@ pub async fn run() -> Result<()> {
 async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
     let service = Router::new()
         .route("/v1/logs", post(otlp))
+        .route_layer(axum::middleware::from_fn(require_native))
         .layer(DefaultBodyLimit::max(crate::wire::LIMIT))
         .with_state(app.clone());
     let mut servers = tokio::task::JoinSet::new();
@@ -637,6 +642,9 @@ mod tests {
     #[test]
     fn garden_rejects_foreign_hosts_and_browser_origins() {
         let mut h = HeaderMap::new();
+        assert!(!native_caller(&h));
+        h.insert("host", "localhost:4318".parse().unwrap());
+        assert!(native_caller(&h));
         h.insert("host", "127.0.0.1:4319".parse().unwrap());
         assert!(native_caller(&h));
         h.insert("origin", "null".parse().unwrap());
