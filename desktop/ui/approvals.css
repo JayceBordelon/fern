@@ -1,0 +1,10 @@
+/* Extends the prompt box in chat.css. Never clip the request itself, the box scrolls. */
+#prompt-box form:focus { outline:0; }
+#prompt-box small { display:block; }
+#prompt-box pre { tab-size:4; user-select:text; font-variant-ligatures:none; }
+#chat #chat-error button { padding:2px 4px; text-decoration:underline; color:var(--mint); }
+#prompt-box .queue { float:right; margin-left:12px; color:var(--secondary); font-size:12px; }
+#prompt-box .scope { color:var(--secondary); font-size:13px; }
+#chat #prompt-box .session { border:1px solid var(--track); color:var(--mint); }
+#grants > div { padding:10px 0; border-top:1px solid var(--track); white-space:pre-line; }
+#chat #grants small { margin:4px 0 0; }

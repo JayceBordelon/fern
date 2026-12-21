@@ -1,0 +1,55 @@
+/* The palette sits inline on the root and is dark as it comes. Light mixes the same colors
+   into new roles on the body, where the inline values cannot win. */
+:root { color-scheme:light dark; }
+:root[data-appearance=dark] { color-scheme:dark; }
+:root[data-appearance=light] {
+  color-scheme:light;
+  /* The body gives these names new values, so keep the originals under others. */
+  --ink:var(--background); --paper:var(--title); --mist:var(--detail); --slate:var(--track);
+  --shoot:var(--sprout); --leaf:var(--frond); --tan:var(--crozier); --berry:var(--ember);
+}
+[data-appearance=light] body {
+  --background:var(--paper);
+  --dusk:color-mix(in srgb,var(--paper) 97%,var(--shoot));
+  --midnight:color-mix(in srgb,var(--paper) 94%,var(--mist));
+  --sky:color-mix(in srgb,var(--paper) 86%,var(--mist));
+  --forest:color-mix(in srgb,var(--paper) 72%,var(--shoot));
+  --grove:color-mix(in srgb,var(--paper) 50%,var(--shoot));
+  --hills:color-mix(in srgb,var(--paper) 45%,var(--shoot));
+  --glow:color-mix(in srgb,var(--paper) 40%,var(--leaf));
+  --track:color-mix(in srgb,var(--mist) 78%,var(--dim));
+  --line:color-mix(in srgb,var(--paper) 70%,var(--mist));
+
+  --title:var(--ink);
+  --text:var(--ink);
+  --detail:var(--slate);
+  --secondary:color-mix(in srgb,var(--dim) 80%,var(--ink));
+  --frond:var(--moss);
+  --sprout:color-mix(in srgb,var(--moss) 58%,var(--ink));
+  --mint:var(--fern);
+  --sparkle:color-mix(in srgb,var(--stars) 30%,var(--bank));
+  --crozier:color-mix(in srgb,var(--tan) 58%,var(--ink));
+  --cream:color-mix(in srgb,var(--tan) 46%,var(--ink));
+  --ember:color-mix(in srgb,var(--berry) 60%,var(--ink));
+  --warning:color-mix(in srgb,var(--berry) 70%,var(--ink));
+}
+/* Tan strings and cream numbers look alike once both are dark, so numbers lean red. */
+[data-appearance=light] .tok-number { color:color-mix(in srgb,color-mix(in srgb,var(--berry) 50%,var(--tan)) 64%,var(--ink)); }
+
+[data-appearance=light] :is(dialog,#latest,#chat #composer,.picker-list) { box-shadow:0 8px 30px color-mix(in srgb,var(--ink) 16%,transparent); }
+[data-appearance=light] dialog::backdrop { background:color-mix(in srgb,var(--ink) 30%,transparent); }
+
+/* The Garden's art is painted once from the dark palette, so soften it instead of redrawing it. */
+[data-appearance=light] #sky { opacity:.16; }
+[data-appearance=light] #sky + div:not([id]) { --sprout:var(--leaf); --frond:var(--shoot); }
+[data-appearance=light] #moon { filter:brightness(.72); }
+[data-appearance=light] .speech { color:var(--ink); }
+[data-appearance=light] .worker { --hue:var(--tone); }
+[data-appearance=light] .worker:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--tone) 28%,transparent); }
+[data-appearance=light] .info { --tone:color-mix(in srgb,var(--hue) 38%,var(--ink)); }
+[data-appearance=light] .worker:focus-visible { outline-color:color-mix(in srgb,var(--tone) 38%,var(--ink)); }
+[data-appearance=light] #worker { color:color-mix(in srgb,var(--tone) 38%,var(--ink)); }
+
+/* Terminal programs assume a dark screen, and the console paints one in every theme. */
+[data-appearance=light] #chat #terminal { background:var(--ink); }
+[data-appearance=light] #terminal-note { color:var(--mist); }

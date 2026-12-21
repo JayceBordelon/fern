@@ -1,6 +1,6 @@
 //! The process monitor owns the child, its private workspace and both pipes until exit.
 //! The directory is locked only for short in-memory changes, never while waiting for I/O.
-use crate::{daemon::Daemon, failures, harness, now_ms, router};
+use crate::{daemon::Daemon, failures, harness, local, now_ms, router};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use regex::Regex;
@@ -15,12 +15,15 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
+    sync::Notify,
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+mod lifecycle;
 mod specialists;
 use specialists::Specialist;
 
@@ -93,6 +96,11 @@ struct Worker {
     prompt: String,
     full: bool,
     cwd: String,
+    /// The ledger's name for `cwd`. Kept so an attempt ends in the workspace where it began.
+    workspace: Option<String>,
+    /// Names the latest process, one per start and follow-up. Until a retry starts its own, this is
+    /// the attempt it retries.
+    attempt: Option<String>,
     route: Value,
     available: Value,
     user: Option<String>,
@@ -116,6 +124,8 @@ struct Output {
     session: Option<String>,
     reply: Option<String>,
     error: Option<String>,
+    /// Antigravity sent the record that closes its turn.
+    ended: bool,
 }
 
 impl Worker {
@@ -124,6 +134,31 @@ impl Worker {
     }
     fn model(&self) -> &str {
         text(&self.route["model"])
+    }
+    /// One ledger line about the latest attempt, or none without a workspace to file it under. Its
+    /// source is who acted: the user, the orchestrator or the worker itself. The model is always the
+    /// worker's, never the driver's. Titles, prompts, replies, errors and paths stay out.
+    fn activity(&self, actor: &str, kind: &str, status: &str) -> Option<Value> {
+        Some(
+            json!({"op":"append","workspace_id":self.workspace.as_ref()?,"profile_id":"local",
+            "event_id":uuid::Uuid::new_v4().to_string(),"parent_id":self.attempt,"attempt_id":self.attempt,
+            "source":actor,"kind":kind,"status":status,"run_id":self.run,"agent_id":self.id,
+            "harness":self.harness(),"model":failures::catalog_model_id(self.harness(),self.model())}),
+        )
+    }
+    /// Moves on to a new attempt and returns the lines that open it: how it came about, then the
+    /// access it was given. The first line's id names the attempt, so later lines can point back to
+    /// it, and its own parent is the attempt it follows up or retries.
+    fn open(&mut self, kind: &str) -> Vec<Value> {
+        let earlier = self.attempt.replace(uuid::Uuid::new_v4().to_string());
+        let mut started = self.activity("orchestrator", kind, "running");
+        if let Some(line) = &mut started {
+            line["event_id"] = self.attempt.clone().into();
+            line["parent_id"] = earlier.into();
+        }
+        let access = if self.full { "full" } else { "restricted" };
+        let granted = self.activity("orchestrator", "worker.access", access);
+        started.into_iter().chain(granted).collect()
     }
     fn status(&self) -> Value {
         let mut v = self.route.clone();
@@ -250,7 +285,7 @@ impl Daemon {
                     self.capture_auto(&w, "follow_up", "worker", "incomplete", message)
                         .await;
                 }
-                self.spawn_worker(w, message).await?;
+                self.spawn_worker(w, message, "worker.followed_up").await?;
                 Ok(json!({"worker":id,"status":"working"}))
             }
             "report_failure" => {
@@ -283,7 +318,11 @@ impl Daemon {
                     "Choose a failure kind."
                 );
                 ensure!(!explanation.is_empty(), "Explain what went wrong.");
-                self.capture(&w, "user", blame, kind, explanation).await
+                let report = self.capture(&w, "user", blame, kind, explanation).await?;
+                // Hosted reports say "user" here, but only the driver can call this tool.
+                self.note(w.activity("orchestrator", "worker.failure_reported", "failed"))
+                    .await;
+                Ok(report)
             }
             _ => bail!("No tool named {name}."),
         }
@@ -347,6 +386,10 @@ impl Daemon {
             args["model"].as_str(),
             now_ms(),
         )?;
+        let (kind, attempt) = match &previous {
+            Some(p) => ("worker.retried", p.attempt.clone()),
+            None => ("worker.started", None),
+        };
         if let Some(p) = previous {
             self.workers.with(run, &p.id, |w| w.retried = true)?;
             if !p.captured {
@@ -380,6 +423,9 @@ impl Daemon {
             Value::Null
         };
         let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
+        let workspace = std::path::absolute(&cwd)
+            .ok()
+            .and_then(|path| local::workspace_id(&path).ok());
         let request = specialists::brief(text(&spec["preamble"]), specialist, prompt);
         let w = Worker {
             id: id.clone(),
@@ -393,6 +439,8 @@ impl Daemon {
             prompt: prompt.into(),
             full: args["full_access"] == true,
             cwd,
+            workspace,
+            attempt,
             route: route.clone(),
             available,
             user,
@@ -411,7 +459,7 @@ impl Daemon {
             cancel: CancellationToken::new(),
             done: CancellationToken::new(),
         };
-        self.spawn_worker(w, &request).await?;
+        self.spawn_worker(w, &request, kind).await?;
         let mut result = route;
         result["worker"] = id.into();
         result["status"] = "working".into();
@@ -476,7 +524,22 @@ impl Daemon {
         Ok(json!({"id":id,"recorded":true,"shared":shared}))
     }
 
-    async fn spawn_worker(self: &Arc<Self>, mut w: Worker, prompt: &str) -> Result<()> {
+    /// Worker activity stays on this machine. Losing a line never stops a worker.
+    async fn note(&self, lines: impl IntoIterator<Item = Value>) {
+        for line in lines {
+            #[cfg(test)]
+            let sent = line.clone();
+            if self.store.ledger(line).await.is_err() {
+                eprintln!("fern: could not save worker activity on this machine");
+                continue;
+            }
+            #[cfg(test)]
+            lifecycle::SAVED.lock().unwrap().push(sent);
+        }
+    }
+
+    /// Starts one attempt. The ledger files it under `kind`, which says how it came about.
+    async fn spawn_worker(self: &Arc<Self>, mut w: Worker, prompt: &str, kind: &str) -> Result<()> {
         let mut prepared = harness::worker(
             w.harness(),
             &w.run,
@@ -488,24 +551,31 @@ impl Daemon {
             w.full,
         )?;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
+        let input = prepared.input.take();
         let mut child = prepared
             .cmd
             .current_dir(&w.cwd)
             .process_group(0)
-            .stdin(Stdio::null())
+            .stdin(match input {
+                Some(_) => Stdio::piped(),
+                None => Stdio::null(),
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
         let pid = child.id().context("Worker process has no pid")? as i32;
         w.pid = Some(pid);
-        w.output.reply = None;
-        w.output.error = None;
+        w.output = Output {
+            session: w.output.session.take(),
+            ..Output::default()
+        };
         w.status = "working";
         w.captured = false;
         w.done = CancellationToken::new();
         w.cancel = CancellationToken::new();
         let agent = w.agent();
+        let opened = w.open(kind);
         let (run, id, harness, cancel, done) = (
             w.run.clone(),
             w.id.clone(),
@@ -527,12 +597,13 @@ impl Daemon {
             }
             return Err(e);
         }
+        self.note(opened).await;
         let app = self.clone();
         tokio::spawn(async move {
             let _done = done.drop_guard();
             let _workspace = prepared.workspace;
             let outcome = app
-                .monitor(&run, &id, &harness, child, cancel.clone())
+                .monitor(&run, &id, &harness, child, input, cancel.clone())
                 .await;
             let status = if cancel.is_cancelled() || app.stop.is_cancelled() {
                 "stopped"
@@ -541,6 +612,15 @@ impl Daemon {
             } else {
                 "idle"
             };
+            // The driver stops one worker at a time. Stopping the whole daemon is up to the user.
+            let (actor, kind, result) = match status {
+                "stopped" if cancel.is_cancelled() => {
+                    ("orchestrator", "worker.cancelled", "cancelled")
+                }
+                "stopped" => ("user", "worker.cancelled", "cancelled"),
+                "failed" => ("worker", "worker.failed", "failed"),
+                _ => ("worker", "worker.completed", "succeeded"),
+            };
             let error = match status {
                 "stopped" => Some("unknown"),
                 _ => outcome.as_ref().err().map(|e| failure_code(&e.to_string())),
@@ -548,15 +628,17 @@ impl Daemon {
             let _ = app
                 .record(|i| Ok(i.worker_end(&run, &id, source(&harness), error, now_ms())))
                 .await;
-            let Ok(snapshot) = app.workers.with(&run, &id, |w| {
+            let Ok((closed, snapshot)) = app.workers.with(&run, &id, |w| {
                 w.pid = None;
                 if let Err(e) = outcome {
                     w.output.error = Some(e.to_string())
                 }
-                (status != "idle").then(|| w.clone())
+                let closed = w.activity(actor, kind, result);
+                (closed, (status != "idle").then(|| w.clone()))
             }) else {
                 return;
             };
+            app.note(closed).await;
             if let Some(w) = snapshot {
                 let why = w.output.error.as_deref().unwrap_or("worker stopped");
                 let kind = match failure_code(why) {
@@ -577,17 +659,23 @@ impl Daemon {
         id: &str,
         harness: &str,
         mut child: Child,
+        input: Option<String>,
         cancel: CancellationToken,
     ) -> Result<()> {
         let pid = child.id().unwrap() as i32;
         let mut stderr = child.stderr.take().unwrap();
         let stdout = child.stdout.take().unwrap();
+        let stdin = child.stdin.take();
+        let answered = Notify::new();
         let read = async {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
-                let session = self
+                let (session, ended) = self
                     .workers
-                    .with(run, id, |w| w.output.read(harness, &line))?;
+                    .with(run, id, |w| (w.output.read(harness, &line), w.output.ended))?;
+                if ended {
+                    answered.notify_one();
+                }
                 if let Some(session) = session {
                     self.record(|i| {
                         i.worker_session(run, id, &session);
@@ -596,7 +684,19 @@ impl Daemon {
                     .await?;
                 }
             }
+            answered.notify_one();
             Ok::<_, anyhow::Error>(())
+        };
+        // Closing the pipe early can end a turn before its answer, so hold it until then. A
+        // harness that quits without reading explains itself on its own streams.
+        let feed = async {
+            let (Some(mut pipe), Some(input)) = (stdin, input) else {
+                return std::future::pending().await;
+            };
+            let _ = pipe.write_all(input.as_bytes()).await;
+            answered.notified().await;
+            drop(pipe);
+            sleep(Duration::from_secs(2)).await;
         };
         let drain = async {
             let mut tail = Vec::new();
@@ -614,14 +714,18 @@ impl Daemon {
         // EOF on a pipe can arrive much later than the harness exit if a
         // grandchild inherited the descriptor. Reap the leader independently
         // and drain the buffered reply while its private group shuts down.
-        let exited = tokio::sync::Notify::new();
+        let exited = Notify::new();
         let wait = async {
             let status = child.wait().await?;
             exited.notify_one();
             Ok::<_, anyhow::Error>(status)
         };
         let close_group = async {
-            exited.notified().await;
+            tokio::select! {
+                _ = exited.notified() => {}
+                // Answered and out of input, yet still running.
+                _ = feed => {}
+            }
             if signal_group(pid, libc::SIGTERM) {
                 sleep(Duration::from_millis(1500)).await;
                 signal_group(pid, libc::SIGKILL);
@@ -660,7 +764,9 @@ impl Daemon {
         if let Some(e) = error {
             bail!("{e}")
         }
-        if !exit.success() {
+        // Antigravity's reply comes with its result, so how it exits afterwards says nothing more.
+        let settled = harness == "agy" && reply;
+        if !(exit.success() || settled) {
             bail!(
                 "{}",
                 stderr
@@ -735,13 +841,17 @@ impl Output {
                 if result["status"] == "SUCCESS" {
                     self.reply = result["response"].as_str().map(str::to_owned)
                 } else {
+                    // Nobody can answer a worker's prompt, so a turn that waits for one is over.
+                    let waiting = "Antigravity needs an approval to continue. Its own settings decide what a worker can do without full_access.";
                     self.error = err(&result["error"])
+                        .or_else(|| (result["status"] == "WAITING").then(|| waiting.into()))
                         .or_else(|| err(&result["response"]))
                         .or(Some("agy turn failed".into()))
                 }
             }
             _ => {}
         }
+        self.ended |= harness == "agy" && matches!(text(&m["event"]), "result" | "error");
         if quota.is_some() {
             self.error = quota
         }
@@ -777,6 +887,104 @@ mod tests {
             r#"{"type":"turn.failed","error":{"message":"generic"}}"#,
         );
         assert_eq!(out.error.as_deref(), Some("quota exceeded"));
+    }
+
+    #[test]
+    fn antigravity_ends_its_turn_and_a_missing_approval_is_named() {
+        let result = |fields: Value| json!({"event":"result","result":fields});
+        for (record, ended, error) in [
+            (json!({"event":"init"}), false, None),
+            (json!({"event":"step_update"}), false, None),
+            (json!({"event":"error","error":"down"}), true, Some("down")),
+            (
+                result(json!({"status":"SUCCESS","response":"ok"})),
+                true,
+                None,
+            ),
+            (
+                result(json!({"status":"WAITING","response":"half a reply"})),
+                true,
+                Some("Antigravity needs an approval"),
+            ),
+            (
+                result(json!({"status":"WAITING","error":"review this","response":"half"})),
+                true,
+                Some("review this"),
+            ),
+        ] {
+            let mut out = Output::default();
+            out.read("agy", &record.to_string());
+            assert_eq!(out.ended, ended, "{record}");
+            let said = out.error.as_deref();
+            assert_eq!(said.is_some(), error.is_some(), "{record}");
+            assert!(
+                said.unwrap_or_default()
+                    .starts_with(error.unwrap_or_default()),
+                "{record}: {said:?}"
+            );
+        }
+        // The other clients get their prompt as an argument, so nothing waits on their results.
+        let mut out = Output::default();
+        out.read("claude", r#"{"type":"result","result":"ok"}"#);
+        assert!(out.reply.is_some() && !out.ended);
+    }
+
+    #[test]
+    fn ledger_lines_carry_the_workers_own_model_and_access_and_no_other_field() {
+        for (harness, model, id, full, access) in [
+            (
+                "agy",
+                "claude-opus-5-5",
+                "agy:claude-opus-5-5",
+                true,
+                "full",
+            ),
+            (
+                "claude",
+                "claude-opus-5-5",
+                "claude-opus-5-5",
+                false,
+                "restricted",
+            ),
+        ] {
+            let mut w = started(harness, model, full);
+            assert!(w.open("worker.started").is_empty(), "no workspace, no line");
+            w.workspace = Some("ws-1".into());
+            let lines = w.open("worker.started");
+            let kinds = lines
+                .iter()
+                .map(|line| (text(&line["kind"]), text(&line["status"])));
+            assert_eq!(
+                kinds.collect::<Vec<_>>(),
+                [("worker.started", "running"), ("worker.access", access)]
+            );
+            for line in lines {
+                assert_eq!(
+                    (&line["harness"], &line["model"]),
+                    (&json!(harness), &json!(id))
+                );
+                let mut fields: Vec<_> = line.as_object().unwrap().keys().collect();
+                fields.sort();
+                assert_eq!(
+                    fields,
+                    [
+                        "agent_id",
+                        "attempt_id",
+                        "event_id",
+                        "harness",
+                        "kind",
+                        "model",
+                        "op",
+                        "parent_id",
+                        "profile_id",
+                        "run_id",
+                        "source",
+                        "status",
+                        "workspace_id",
+                    ]
+                );
+            }
+        }
     }
 
     fn started(harness: &str, model: &str, full: bool) -> Worker {

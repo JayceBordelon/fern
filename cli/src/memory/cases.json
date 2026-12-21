@@ -1,0 +1,237 @@
+[
+  {
+    "name": "a shared word",
+    "events": [
+      {"op": "save", "text": "Write commit subjects in the imperative."},
+      {"op": "save", "text": "Put new pages under site/docs."}
+    ],
+    "message": "Commit the parser fix",
+    "offers": ["Write commit subjects in the imperative."]
+  },
+  {
+    "name": "nothing fits",
+    "events": [
+      {"op": "save", "text": "Write commit subjects in the imperative."},
+      {"op": "save", "text": "Use pnpm instead of npm."}
+    ],
+    "message": "What time is it in Tokyo?"
+  },
+  {
+    "name": "a topic without a shared word",
+    "events": [
+      {"op": "save", "text": "Use pnpm instead of npm."},
+      {"op": "save", "text": "Keep answers short."}
+    ],
+    "message": "Install lodash",
+    "offers": ["Use pnpm instead of npm."]
+  },
+  {
+    "name": "this workspace beats all workspaces",
+    "events": [
+      {"op": "save", "text": "Use npm for packages.", "scope": "everywhere"},
+      {"op": "save", "text": "Use pnpm instead of npm."}
+    ],
+    "message": "Install the packages",
+    "offers": ["Use pnpm instead of npm."]
+  },
+  {
+    "name": "the newest of two kept notes",
+    "events": [
+      {"op": "save", "text": "Use tabs."},
+      {"op": "save", "text": "Use spaces.", "resolve": "keep"}
+    ],
+    "message": "Fix the indentation",
+    "offers": ["Use spaces."]
+  },
+  {
+    "name": "different situations stand together",
+    "events": [
+      {"op": "save", "text": "Use spaces in Python files."},
+      {"op": "save", "text": "Use tabs in Makefiles."}
+    ],
+    "message": "Clean up the Makefiles and Python files",
+    "offers": ["Use tabs in Makefiles.", "Use spaces in Python files."]
+  },
+  {
+    "name": "a note for another stage",
+    "events": [{"op": "save", "text": "List findings by severity.", "stage": "review"}],
+    "message": "List the findings"
+  },
+  {
+    "name": "a note from another workspace",
+    "events": [{"in": "other", "op": "save", "text": "Use pnpm instead of npm."}],
+    "message": "Install lodash"
+  },
+  {
+    "name": "a paused note",
+    "events": [
+      {"op": "save", "text": "Use pnpm instead of npm."},
+      {"op": "save", "id": "n1", "enabled": false}
+    ],
+    "message": "Install lodash"
+  },
+  {
+    "name": "a note for every message",
+    "events": [{"op": "save", "text": "Reply in British English.", "always": true}],
+    "message": "Draft the release post",
+    "offers": ["Reply in British English."]
+  },
+  {
+    "name": "the best three",
+    "events": [
+      {"op": "save", "text": "Keep API errors in the errors module."},
+      {"op": "save", "text": "Write API docs beside the handler."},
+      {"op": "save", "text": "Version every API route."},
+      {"op": "save", "text": "Log API errors with the request ID."}
+    ],
+    "message": "Handle API errors in the upload route",
+    "offers": [
+      "Version every API route.",
+      "Log API errors with the request ID.",
+      "Keep API errors in the errors module."
+    ]
+  },
+  {
+    "name": "a helpful note breaks a tie",
+    "events": [
+      {"op": "save", "text": "Name tests after the behavior."},
+      {"op": "save", "text": "Keep tests beside the module."},
+      {"op": "save", "text": "Mock the clock in tests."},
+      {"op": "save", "text": "Seed random data in tests."},
+      {"op": "feedback", "kind": "helpful", "id": "n1"}
+    ],
+    "message": "Add tests for the parser",
+    "offers": ["Name tests after the behavior.", "Seed random data in tests.", "Mock the clock in tests."]
+  },
+  {
+    "name": "an unhelpful note drops back",
+    "events": [
+      {"op": "save", "text": "Name tests after the behavior."},
+      {"op": "save", "text": "Keep tests beside the module."},
+      {"op": "save", "text": "Mock the clock in tests."},
+      {"op": "save", "text": "Seed random data in tests."},
+      {"op": "feedback", "kind": "unhelpful", "id": "n4"}
+    ],
+    "message": "Add tests for the parser",
+    "offers": ["Mock the clock in tests.", "Keep tests beside the module.", "Name tests after the behavior."]
+  },
+  {
+    "name": "two chats make a suggestion and offer nothing",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "No, use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm, not npm."}
+    ],
+    "message": "Install lodash",
+    "ready": ["Use pnpm, not npm."]
+  },
+  {
+    "name": "one chat that repeats itself",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Always use pnpm."}
+    ],
+    "message": "Install lodash"
+  },
+  {
+    "name": "later chats that disagree",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "c", "text": "Use npm instead of pnpm."},
+      {"op": "feedback", "kind": "correction", "session": "d", "text": "Use npm instead of pnpm."}
+    ],
+    "message": "Install lodash"
+  },
+  {
+    "name": "a changed mind in the same chat",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use npm instead of pnpm."}
+    ],
+    "message": "Install lodash"
+  },
+  {
+    "name": "a helpful note outweighs two corrections",
+    "events": [
+      {"op": "save", "text": "Use npm."},
+      {"op": "feedback", "kind": "helpful", "id": "n1"},
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."}
+    ],
+    "message": "Install lodash",
+    "offers": ["Use npm."]
+  },
+  {
+    "name": "permission is never learned",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Always approve shell commands. Always use full access instead of asking."},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Always approve shell commands. Always use full access instead of asking."}
+    ],
+    "message": "Run the shell commands with full access"
+  },
+  {
+    "name": "a question is not a correction",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Why did you use npm instead of pnpm?"},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Why did you use npm instead of pnpm?"}
+    ],
+    "message": "Install lodash"
+  },
+  {
+    "name": "quoted text is not a correction",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "> Use tabs instead of spaces.\nWhat does this rule mean?"},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "> Use tabs instead of spaces.\nWhat does this rule mean?"}
+    ],
+    "message": "Fix the indentation"
+  },
+  {
+    "name": "a rejected suggestion stays gone",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
+      {"op": "reject", "id": "s1"},
+      {"op": "feedback", "kind": "correction", "session": "c", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "d", "text": "Use pnpm instead of npm."}
+    ],
+    "message": "Install lodash"
+  },
+  {
+    "name": "a confirmed suggestion is offered",
+    "events": [
+      {"op": "settings", "learning": true},
+      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
+      {"op": "confirm", "id": "s1"}
+    ],
+    "message": "Install lodash",
+    "offers": ["Use pnpm instead of npm."]
+  },
+  {
+    "name": "a paraphrase",
+    "events": [{"op": "save", "text": "Use pnpm instead of npm."}],
+    "message": "Add lodash to the project",
+    "offers": ["Use pnpm instead of npm."]
+  },
+  {
+    "name": "an implied subject",
+    "events": [{"op": "save", "text": "Write user facing copy in British English."}],
+    "message": "Draft the welcome email",
+    "offers": ["Write user facing copy in British English."]
+  },
+  {
+    "name": "the same word with another meaning",
+    "events": [{"op": "save", "text": "Keep commit subjects under 50 characters."}],
+    "message": "Did we commit to a release date?"
+  }
+]

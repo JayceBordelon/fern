@@ -1,0 +1,23 @@
+/* Follow-ups sit between the approval prompt and the composer. Link this after timeline.css. */
+.followups { display:flex; flex-direction:column; max-height:27vh; margin-bottom:8px; padding:7px 8px 5px 14px; background:var(--dusk); border:1px solid var(--track); border-radius:14px; color:var(--detail); font-size:13px; }
+.followups-head { display:flex; flex-wrap:wrap; align-items:center; gap:1px 9px; min-height:29px; }
+.followups-head strong { color:var(--sprout); font-weight:630; }
+.followups-head button { margin-left:auto; color:var(--mint); }
+.followups [role=status] { color:var(--secondary); font-size:12px; }
+.followups:is([data-hold=stopped],[data-hold=failed],[data-hold=ended],[data-hold=left],[data-hold=unconfirmed],[data-hold=missing],[data-hold=approval]) [role=status] { color:var(--cream); }
+.followups ol { min-height:0; margin:0; padding:0; overflow:auto; list-style:none; counter-reset:followup; }
+.followups li { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 9px; padding:5px 0; border-top:1px solid var(--line); counter-increment:followup; }
+.followups li::before { content:counter(followup); min-width:1ch; color:var(--secondary); font-size:12px; }
+.followups li:focus-visible { outline-offset:-2px; }
+.followups .entry { flex:1 1 200px; min-width:0; }
+.followups p { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; color:var(--title); line-height:1.5; }
+.followups small { display:block; overflow-wrap:anywhere; color:var(--secondary); font-size:12px; }
+.followups [data-status=missing] p { color:var(--detail); }
+.followups [data-status=unconfirmed] small { color:var(--warning); }
+.followups .actions { margin:0 0 0 auto; gap:2px; }
+#chat .followups button { min-height:27px; padding:4px 8px; font-size:12px; }
+#chat .followups textarea { flex:1 0 calc(100% - 3ch); padding:7px 9px; background:var(--background); border:1px solid var(--track); border-radius:8px; font-size:14px; resize:vertical; }
+#chat .followups textarea:focus { border-color:var(--frond); outline:0; }
+@media(prefers-reduced-motion:no-preference) {
+  .followups:not([hidden]),.followups li { animation:appear .18s ease-out; }
+}

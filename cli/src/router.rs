@@ -1,6 +1,7 @@
 //! The catalog is compiled in and every clock reading arrives as an
 //! argument, so routing is pure computation with no I/O and no blocking.
 
+use crate::connections;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
 use regex::Regex;
@@ -13,6 +14,8 @@ use std::sync::{LazyLock, OnceLock};
 const CATALOG_JSON: &str = include_str!("../models.json");
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const DEFAULT_WINDOW_DAYS: f64 = 14.0;
+// How long the tools a client reported count as current.
+const INVENTORY_MS: i64 = 5 * 60_000;
 
 // Task names in the order the error message lists them, with the effort for small, medium and large.
 const TASKS: [(&str, [&str; 3]); 7] = [
@@ -80,13 +83,24 @@ fn catalog() -> Result<&'static Catalog> {
         .map_err(|err| anyhow!("cli/models.json: {err}"))
 }
 
-fn quota_pool(model: &str) -> Option<&'static str> {
+fn catalog_entry(model: &str) -> Option<&'static Entry> {
     catalog()
         .ok()?
         .routes
         .iter()
         .find(|entry| entry.id == model)
-        .map(|entry| entry.quota.as_str())
+}
+
+pub fn driver_model(harness: &str, model: &str) -> bool {
+    catalog_entry(model).is_some_and(|entry| entry.available && entry.harness == harness)
+}
+
+fn quota_pool(model: &str) -> Option<&'static str> {
+    catalog_entry(model).map(|entry| entry.quota.as_str())
+}
+
+pub fn estimated_usd(model: &str, input: u64, output: u64) -> Option<f64> {
+    catalog_entry(model).map(|entry| token_cost(entry, input as f64, output as f64))
 }
 
 fn token_cost(entry: &Entry, input: f64, output: f64) -> f64 {
@@ -292,6 +306,164 @@ pub fn route(
     now: i64,
 ) -> Result<Value> {
     route_within(window_days()?, task, size, available, failures, model, now)
+}
+
+/// One action a worker has to take through a client's own connection.
+/// The caller records what the user answered and what each client reported. The router compares those
+/// records and never widens one. The action stays out of every route, reason and error.
+pub struct Handoff<'a> {
+    /// The chat that asks, and the `local::workspace_id` of the worker's folder.
+    pub run: &'a str,
+    pub session: &'a str,
+    pub workspace: &'a str,
+    /// `{server, operation, resource, recipient}`, compared character by character.
+    /// `recipient` is null when nothing is sent to anyone.
+    pub action: &'a Value,
+    /// The user's answers as `{run, session, harness, action, allow, until_ms}`.
+    /// Drop a one-time approval once it is used, and a denial only when the user answers again.
+    pub decisions: &'a [Value],
+    /// Snapshots from `connections`, each with the `run`, `session` and `workspace` it was taken for.
+    pub inventories: &'a [Value],
+    /// The user gave this worker full access.
+    pub full: bool,
+}
+
+#[derive(PartialEq)]
+struct Action<'a> {
+    server: &'a str,
+    operation: &'a str,
+    resource: &'a str,
+    recipient: Option<&'a str>,
+}
+
+/// Every field has to name one thing. Refuse a missing field, a wildcard and text that can hide its value.
+fn exact(action: &Value) -> Option<Action<'_>> {
+    fn one(value: &Value) -> Option<&str> {
+        let hidden = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        };
+        value.as_str().filter(|text| {
+            !text.is_empty()
+                && text.len() <= 512
+                && text.trim() == *text
+                && !text.contains('*')
+                && !text.contains(hidden)
+        })
+    }
+    let fields = action.as_object().filter(|fields| fields.len() == 4)?;
+    Some(Action {
+        server: one(fields.get("server")?)?,
+        operation: one(fields.get("operation")?)?,
+        resource: one(fields.get("resource")?)?,
+        recipient: match fields.get("recipient")? {
+            Value::Null => None,
+            value => Some(one(value)?),
+        },
+    })
+}
+
+/// The clients whose workers may take this exact action now.
+fn cleared(handoff: &Handoff<'_>, now: i64) -> Result<HashSet<&'static str>> {
+    let action = exact(handoff.action)
+        .context("Name one exact server, operation, resource and recipient.")?;
+    let mut approved = Vec::new();
+    for decision in handoff.decisions {
+        let unclear = "An approval record is incomplete, so this action cannot be routed.";
+        let decided = exact(&decision["action"]).context(unclear)?;
+        if decision["allow"].as_bool().context(unclear)? {
+            if decided == action
+                && decision["run"] == handoff.run
+                && decision["session"] == handoff.session
+                && decision["until_ms"].as_i64().context(unclear)? > now
+            {
+                approved.push(&decision["harness"]);
+            }
+        } else if (decided.operation, decided.resource, decided.recipient)
+            == (action.operation, action.resource, action.recipient)
+        {
+            // Clients can name one server differently. A denial covers every name, client, chat and age.
+            bail!("The user declined this action. Do not send it to another client.");
+        }
+    }
+    if approved.is_empty() {
+        bail!("The user has not approved this exact action in this chat.");
+    }
+    let clients: HashSet<_> = catalog()?
+        .routes
+        .iter()
+        .map(|entry| entry.harness.as_str())
+        .filter(|client| {
+            approved.iter().any(|name| *name == client)
+                && connections::worker_reaches(client, handoff.full)
+                && reported(handoff, client, &action, now)
+        })
+        .collect();
+    if clients.is_empty() {
+        bail!(
+            "No approved client reports this tool for its workers. Check Settings > Connections."
+        );
+    }
+    Ok(clients)
+}
+
+/// The newest snapshot for this chat and folder has to be current and name the tool on a connected server.
+fn reported(handoff: &Handoff<'_>, client: &str, action: &Action<'_>, now: i64) -> bool {
+    let newest = handoff
+        .inventories
+        .iter()
+        .filter(|view| {
+            view["harness"] == client
+                && view["run"] == handoff.run
+                && view["session"] == handoff.session
+                && view["workspace"] == handoff.workspace
+        })
+        .max_by_key(|view| view["checked_ms"].as_i64());
+    let Some(view) = newest else {
+        return false;
+    };
+    let age = now.saturating_sub(view["checked_ms"].as_i64().unwrap_or(i64::MIN));
+    let servers = view["servers"].as_array().into_iter().flatten();
+    let named: Vec<_> = servers.filter(|row| row["name"] == action.server).collect();
+    let [server] = named[..] else {
+        return false;
+    };
+    (0..=INVENTORY_MS).contains(&age)
+        && server["status"] == "connected"
+        && server["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool == action.operation))
+}
+
+/// As `route`, for a worker that has to act through a connected service. Clients that are not cleared
+/// for the action lose their quota pools first, so no price, failure or named model can bring one back.
+pub fn route_handoff(
+    handoff: &Handoff<'_>,
+    task: &str,
+    size: &str,
+    available: &Value,
+    failures: &[Value],
+    model: Option<&str>,
+    now: i64,
+) -> Result<Value> {
+    let clients = cleared(handoff, now)?;
+    if model
+        .and_then(catalog_entry)
+        .is_some_and(|entry| !clients.contains(entry.harness.as_str()))
+    {
+        bail!("The client for that model is not approved and connected for this action.");
+    }
+    let routes = &catalog()?.routes;
+    let mut pools = available
+        .as_object()
+        .cloned()
+        .context("Availability must be an object of quota windows by pool.")?;
+    pools.retain(|pool, _| {
+        routes
+            .iter()
+            .any(|entry| entry.quota == *pool && clients.contains(entry.harness.as_str()))
+    });
+    route(task, size, &Value::Object(pools), failures, model, now)
 }
 
 fn route_within(
@@ -1061,6 +1233,250 @@ mod tests {
             None,
         ));
         assert!(message.contains("Expected a string task."), "{message}");
+    }
+
+    const PRIVATE: [&str; 3] = ["mail", "draft 7", "ana@example.org"];
+
+    fn send() -> Value {
+        json!({"server":"mail","operation":"send","resource":"draft 7","recipient":"ana@example.org"})
+    }
+
+    fn approval(harness: &str) -> Value {
+        json!({"run":"r1","session":"s1","harness":harness,"action":send(),"allow":true,"until_ms":NOW + 1})
+    }
+
+    fn inventory(harness: &str) -> Value {
+        json!({"harness":harness,"run":"r1","session":"s1","workspace":"ws-1","checked_ms":NOW,
+            "servers":[{"name":"files","status":"connected","tools":["send"]},
+                {"name":"mail","status":"connected","tools":["read","send"]}]})
+    }
+
+    fn hand_off(
+        action: &Value,
+        decisions: &[Value],
+        inventories: &[Value],
+        full: bool,
+        model: Option<&str>,
+    ) -> Result<Value> {
+        let handoff = Handoff {
+            run: "r1",
+            session: "s1",
+            workspace: "ws-1",
+            action,
+            decisions,
+            inventories,
+            full,
+        };
+        route_handoff(&handoff, "quick", "small", &all(), &[], model, NOW)
+    }
+
+    fn refused(result: Result<Value>, reason: &str) {
+        let message = error_text(result);
+        assert!(message.contains(reason), "{message}");
+        assert!(
+            !PRIVATE.iter().any(|text| message.contains(text)),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_handoff_reaches_only_an_approved_client_whose_worker_has_the_tool() {
+        let reports = ["codex", "claude", "agy"].map(inventory);
+        let approvals = ["codex", "claude", "agy"].map(approval);
+        let pick = hand_off(&send(), &approvals, &reports, true, None).unwrap();
+        assert_eq!(text(&pick, "model"), HAIKU);
+        assert!(!PRIVATE.iter().any(|text| pick.to_string().contains(text)));
+        // A standard Claude Code worker has no server of yours, so approval alone cannot pick it.
+        let pick = hand_off(&send(), &approvals, &reports, false, None).unwrap();
+        assert_eq!(text(&pick, "harness"), "agy");
+        for (client, full) in [("codex", true), ("codex", false), ("claude", false)] {
+            let result = hand_off(&send(), &[approval(client)], &reports, full, None);
+            refused(result, "No approved client");
+        }
+        // Another client that is signed in, connected and cheaper stays out without its own approval.
+        let pick = hand_off(&send(), &[approval("agy")], &reports, true, None).unwrap();
+        assert_eq!(text(&pick, "harness"), "agy");
+        refused(hand_off(&send(), &[], &reports, true, None), "not approved");
+    }
+
+    #[test]
+    fn a_handoff_needs_an_exact_approval_from_this_chat() {
+        let reports = [inventory("claude")];
+        let check =
+            |action: &Value, decision: Value| hand_off(action, &[decision], &reports, true, None);
+        assert!(check(&send(), approval("claude")).is_ok());
+        for (field, value) in [
+            ("run", json!("r2")),
+            ("session", json!("s2")),
+            ("session", json!(null)),
+            ("until_ms", json!(NOW)),
+        ] {
+            let mut other = approval("claude");
+            other[field] = value;
+            refused(check(&send(), other), "not approved");
+        }
+        for (field, value) in [
+            ("server", json!("Mail")),
+            ("operation", json!("send_all")),
+            ("resource", json!("draft 70")),
+            ("recipient", json!("ana@example.org.test")),
+            ("recipient", json!(null)),
+        ] {
+            let mut action = send();
+            action[field] = value;
+            refused(check(&action, approval("claude")), "not approved");
+        }
+        let mut quiet = send();
+        quiet["recipient"] = json!(null);
+        let mut decision = approval("claude");
+        decision["action"] = quiet.clone();
+        assert!(check(&quiet, decision).is_ok());
+    }
+
+    #[test]
+    fn a_vague_action_or_record_is_never_routed() {
+        let reports = [inventory("claude")];
+        for (field, value) in [
+            ("resource", json!("*")),
+            ("resource", json!("draft*")),
+            ("resource", json!("draft 7 ")),
+            ("resource", json!("")),
+            ("resource", json!(["draft 7"])),
+            ("recipient", json!("ana@example.org\u{202e}")),
+            ("recipient", json!("ana@example.org\nbo@example.org")),
+            ("note", json!("draft 7")),
+        ] {
+            let mut action = send();
+            action[field] = value;
+            // Approving the same vague text does not make it exact.
+            let mut decision = approval("claude");
+            decision["action"] = action.clone();
+            let decisions = [approval("claude"), decision];
+            refused(
+                hand_off(&action, &decisions, &reports, true, None),
+                "Name one exact",
+            );
+            refused(
+                hand_off(&send(), &decisions, &reports, true, None),
+                "incomplete",
+            );
+        }
+        for field in ["server", "operation", "resource", "recipient"] {
+            let mut action = send();
+            action.as_object_mut().unwrap().remove(field);
+            refused(
+                hand_off(&action, &[approval("claude")], &reports, true, None),
+                "Name one exact",
+            );
+        }
+        for field in ["action", "allow", "until_ms"] {
+            let mut decision = approval("claude");
+            decision.as_object_mut().unwrap().remove(field);
+            refused(
+                hand_off(&send(), &[decision], &reports, true, None),
+                "incomplete",
+            );
+        }
+    }
+
+    #[test]
+    fn a_denial_covers_every_client_name_and_age() {
+        let reports = ["claude", "agy"].map(inventory);
+        let mut denial = approval("codex");
+        denial["allow"] = json!(false);
+        for (field, value) in [
+            ("harness", json!("claude")),
+            ("run", json!("r0")),
+            ("session", json!("s0")),
+            ("until_ms", json!(0)),
+        ] {
+            let mut denial = denial.clone();
+            denial[field] = value;
+            // Another client knows the same server by another name.
+            denial["action"]["server"] = json!("plugin:mail:mail");
+            for decisions in [
+                [denial.clone(), approval("claude"), approval("agy")],
+                [approval("claude"), approval("agy"), denial],
+            ] {
+                refused(
+                    hand_off(&send(), &decisions, &reports, true, None),
+                    "declined",
+                );
+            }
+        }
+        // Declining one recipient leaves another, separately approved one alone.
+        denial["action"]["recipient"] = json!("bo@example.org");
+        let decisions = [denial, approval("claude")];
+        assert!(hand_off(&send(), &decisions, &reports, true, None).is_ok());
+    }
+
+    #[test]
+    fn a_handoff_needs_a_current_report_for_this_chat_and_folder() {
+        let check =
+            |reports: &[Value]| hand_off(&send(), &[approval("claude")], reports, true, None);
+        let change = |path: &str, value: Value| {
+            let mut report = inventory("claude");
+            *report.pointer_mut(path).unwrap() = value;
+            report
+        };
+        assert!(check(&[change("/checked_ms", json!(NOW - INVENTORY_MS))]).is_ok());
+        for (path, value) in [
+            ("/harness", json!("agy")),
+            ("/run", json!("r2")),
+            ("/session", json!("s2")),
+            ("/workspace", json!("ws-2")),
+            ("/checked_ms", json!(NOW - INVENTORY_MS - 1)),
+            ("/checked_ms", json!(NOW + 1)),
+            ("/checked_ms", json!(i64::MIN)),
+            ("/checked_ms", json!(null)),
+            ("/servers", json!(null)),
+            ("/servers/1/name", json!("mail-2")),
+            ("/servers/0/name", json!("mail")),
+            ("/servers/1/status", json!("configured")),
+            ("/servers/1/status", json!("auth")),
+            ("/servers/1/tools", json!(["read", "send_all"])),
+            ("/servers/1/tools", json!(null)),
+        ] {
+            refused(check(&[change(path, value)]), "No approved client");
+        }
+        refused(check(&[]), "No approved client");
+        // A later answer replaces an earlier one, whichever way it went.
+        let before = change("/checked_ms", json!(NOW - 1));
+        let after = change("/servers/1/status", json!("failed"));
+        refused(check(&[after, before]), "No approved client");
+    }
+
+    #[test]
+    fn quota_and_a_named_model_cannot_move_a_handoff_to_another_client() {
+        let reports = ["claude", "agy"].map(inventory);
+        let approved = [approval("claude")];
+        let opus = Some("claude-opus-5-5");
+        let pick = hand_off(&send(), &approved, &reports, true, opus).unwrap();
+        assert_eq!(text(&pick, "model"), "claude-opus-5-5");
+        for model in ["gpt-6-luna", "gemini-4-neon", "agy:claude-opus-5-5"] {
+            let result = hand_off(&send(), &approved, &reports, true, Some(model));
+            refused(result, "client for that model");
+        }
+        let mut plans = all();
+        plans["claude"] = json!([window(100.0, "5h")]);
+        let action = send();
+        let handoff = Handoff {
+            run: "r1",
+            session: "s1",
+            workspace: "ws-1",
+            action: &action,
+            decisions: &approved,
+            inventories: &reports,
+            full: true,
+        };
+        let result = route_handoff(&handoff, "quick", "small", &plans, &[], None, NOW);
+        refused(result, "No available route");
+        // Dropping a client's pools only works while no pool has two clients.
+        let mut owners = HashMap::new();
+        for entry in &catalog().unwrap().routes {
+            let owner = owners.entry(&entry.quota).or_insert(&entry.harness);
+            assert_eq!(*owner, &entry.harness, "{}", entry.quota);
+        }
     }
 
     #[test]

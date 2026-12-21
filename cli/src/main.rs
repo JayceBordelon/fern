@@ -6,8 +6,13 @@ use fern::{
 use serde_json::json;
 use std::{
     env,
+    ffi::OsString,
     io::{self, IsTerminal},
-    os::unix::process::{CommandExt, ExitStatusExt},
+    os::unix::{
+        fs::PermissionsExt,
+        process::{CommandExt, ExitStatusExt},
+    },
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -65,6 +70,9 @@ impl Args {
                 it.next()
                     .with_context(|| format!("--{key} needs a value"))?
             };
+            if key == "garden" {
+                ensure!(value == "desktop", "expected --garden desktop");
+            }
             parsed.flags.insert(key.into(), value);
         }
         Ok(parsed)
@@ -84,12 +92,17 @@ fn pane_target(value: Option<String>) -> Vec<String> {
 #[derive(Debug, PartialEq)]
 enum GardenAction {
     Skip,
+    Desktop,
     Hint,
     Tmux,
     Ghostty,
 }
-fn garden_action(ghostty: bool, tmux: bool, viewers: Option<u64>, no_garden: bool) -> GardenAction {
-    if no_garden || viewers != Some(0) {
+fn garden_action(ghostty: bool, tmux: bool, viewers: Option<u64>, args: &Args) -> GardenAction {
+    if args.has("no-garden") {
+        GardenAction::Skip
+    } else if args.has("garden") {
+        GardenAction::Desktop
+    } else if viewers != Some(0) {
         GardenAction::Skip
     } else if tmux {
         GardenAction::Tmux
@@ -98,6 +111,65 @@ fn garden_action(ghostty: bool, tmux: bool, viewers: Option<u64>, no_garden: boo
     } else {
         GardenAction::Hint
     }
+}
+enum Desktop<'a> {
+    Chat {
+        workspace: &'a Path,
+        attach: Option<&'a str>,
+        solo: bool,
+    },
+    Garden(&'a str),
+}
+fn desktop_command(mode: Desktop<'_>, bin: Option<OsString>, fern: Option<&Path>) -> Command {
+    const APP: &str = "fern-desktop";
+    let program = bin
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let sibling = fern?.with_file_name(APP);
+            let meta = sibling.metadata().ok()?;
+            (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(sibling)
+        })
+        .unwrap_or_else(|| APP.into());
+    let mut command = Command::new(program);
+    match mode {
+        Desktop::Chat {
+            workspace,
+            attach,
+            solo,
+        } => {
+            if solo {
+                command.arg("--no-orchestrator");
+            }
+            command.arg("--workspace").arg(workspace);
+            if let Some(run) = attach {
+                command.args(["--attach", run]);
+            }
+        }
+        Desktop::Garden(run) => {
+            command.args(["--garden-only", "--attach", run]);
+        }
+    }
+    command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+fn launch_desktop(mode: Desktop<'_>) -> Result<()> {
+    let mut command = desktop_command(
+        mode,
+        env::var_os("FERN_DESKTOP_BIN"),
+        env::current_exe().ok().as_deref(),
+    );
+    if let Err(err) = command.spawn() {
+        bail!(
+            "could not open {}: {err}. Set FERN_DESKTOP_BIN to the app executable.",
+            command.as_std().get_program().to_string_lossy()
+        );
+    }
+    Ok(())
 }
 // Ghostty runs the command in a fresh login shell whose PATH may not reach fern, so the arguments are absolute paths.
 fn ghostty_script(command: &[String]) -> String {
@@ -169,14 +241,18 @@ async fn wait_for_garden(terminal: &str) -> Result<()> {
     };
     bail!("garden did not connect within 5000 ms ({cause}). Pass --no-garden to launch without it.")
 }
-// Opens the garden beside a launch when the daemon shows no viewer. Otherwise it prints the manual hint.
-async fn garden_beside(no_garden: bool, viewers: Option<u64>) -> Result<()> {
+async fn garden_beside(args: &Args, run: &str, viewers: Option<u64>) -> Result<()> {
     let tmux = env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let ghostty =
         cfg!(target_os = "macos") && env::var_os("TERM_PROGRAM").is_some_and(|v| v == "ghostty");
-    let action = garden_action(ghostty, tmux, viewers, no_garden);
+    let action = garden_action(ghostty, tmux, viewers, args);
     match action {
         GardenAction::Skip => {}
+        GardenAction::Desktop => {
+            if let Err(err) = launch_desktop(Desktop::Garden(run)) {
+                eprintln!("fern: warning: {err}");
+            }
+        }
         GardenAction::Hint => eprintln!("Open the garden beside this: fern garden"),
         GardenAction::Tmux | GardenAction::Ghostty => {
             let terminal = split_garden(&action).await?;
@@ -192,7 +268,27 @@ async fn pull() {
         .send()
         .await;
 }
+fn desktop_driver(args: &Args) -> Result<(String, String, String)> {
+    let harness = args.get("driver").context("Missing harness")?;
+    let model = args.get("model").context("Missing model")?;
+    ensure!(
+        fern::router::driver_model(harness, model),
+        "Unavailable model for this harness"
+    );
+    let run = args.get("run").context("Missing run")?;
+    ensure!(
+        run.len() == 33 && run.starts_with('r') && run[1..].bytes().all(|v| v.is_ascii_hexdigit()),
+        "Invalid run"
+    );
+    Ok((harness.to_owned(), model.to_owned(), run.to_owned()))
+}
+
 async fn start(args: &Args) -> Result<i32> {
+    let desktop = if args.positional.first().is_some_and(|s| s == "session") {
+        Some(desktop_driver(args)?)
+    } else {
+        None
+    };
     let (_, fresh) = account::signed_in().await?;
     if fresh {
         commands::harness_logins().await?
@@ -206,7 +302,9 @@ async fn start(args: &Args) -> Result<i32> {
     });
     let tty = io::stdin().is_terminal();
     let mut picker = commands::Picker::default();
-    let (driver, model) = if let Some(pair) = default {
+    let (driver, model) = if let Some((driver, model, _)) = &desktop {
+        (driver.clone(), model.clone())
+    } else if let Some(pair) = default {
         pair
     } else {
         ensure!(
@@ -253,19 +351,44 @@ async fn start(args: &Args) -> Result<i32> {
         ["new", "continue", "resume"][n]
     };
     drop(picker);
-    let run = format!("r{}", uuid::Uuid::new_v4().simple());
-    let mut prepared = harness::driver(
-        &driver,
-        &run,
-        session,
-        &model,
-        &args.rest,
-        !args.has("no-orchestrator"),
-    )
-    .await?;
+    let run = desktop
+        .as_ref()
+        .map(|(_, _, run)| run.clone())
+        .unwrap_or_else(|| format!("r{}", uuid::Uuid::new_v4().simple()));
+    let mut prepared = if desktop.is_some() {
+        harness::interactive_driver(
+            &driver,
+            &run,
+            session,
+            &model,
+            &args.rest,
+            !args.has("no-orchestrator"),
+        )
+        .await?
+    } else {
+        harness::driver(
+            &driver,
+            &run,
+            session,
+            &model,
+            &args.rest,
+            !args.has("no-orchestrator"),
+        )
+        .await?
+    };
     let health = ensure_daemon().await?;
+    if let Ok(workspace) =
+        env::current_dir().and_then(|dir| fern::local::workspace_id(&dir).map_err(io::Error::other))
+    {
+        let data = json!({"op":"append","workspace_id":workspace,"profile_id":"local",
+            "event_id":uuid::Uuid::new_v4().to_string(),"source":"cli","kind":"session.opened",
+            "run_id":run,"agent_id":"driver","harness":driver,"model":model});
+        if fern::local::request("ledger", data).await.is_err() {
+            eprintln!("fern: Local session history is unavailable.");
+        }
+    }
     let refresh = tokio::spawn(pull());
-    garden_beside(args.has("no-garden"), health["viewers"].as_u64()).await?;
+    garden_beside(args, &run, health["viewers"].as_u64()).await?;
     eprintln!(
         "fern: {} · {} · run {run}",
         commands::driver_name(&driver),
@@ -309,7 +432,12 @@ async fn run() -> Result<i32> {
         return Ok(0);
     }
     match command {
-        None => return start(&args).await,
+        None | Some("session") => return start(&args).await,
+        Some("desktop") => launch_desktop(Desktop::Chat {
+            workspace: &env::current_dir()?,
+            attach: args.get("attach"),
+            solo: args.has("no-orchestrator"),
+        })?,
         Some("pref") => {
             commands::pref(
                 &args.positional[1..],
@@ -320,6 +448,74 @@ async fn run() -> Result<i32> {
         }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
+        Some("memory") if args.positional.get(1).is_some_and(|v| v == "impact") => {
+            let workspace = if args.positional.get(2).is_some_and(|v| v == "all") {
+                None
+            } else {
+                Some(fern::local::workspace_id(&env::current_dir()?)?)
+            };
+            let totals =
+                fern::impact::inspect(&fern::state_dir().join("fern.db"), workspace.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&totals)?);
+        }
+        Some("history" | "memory") => {
+            let area = if command == Some("memory") {
+                "memory"
+            } else {
+                "ledger"
+            };
+            let op = args
+                .positional
+                .get(1)
+                .map(String::as_str)
+                .unwrap_or(if area == "memory" { "list" } else { "search" });
+            ensure!(
+                matches!(
+                    (area, op),
+                    ("ledger", "search" | "export") | ("memory", "list" | "recall")
+                ),
+                "Use fern history [search|export] or fern memory [list|recall]."
+            );
+            let workspace = fern::local::workspace_id(&env::current_dir()?)?;
+            ensure_daemon().await?;
+            let mut request = json!({"op":op,"profile_id":"local","workspace_id":workspace});
+            if op != "list" {
+                request["query"] = args
+                    .positional
+                    .get(2..)
+                    .unwrap_or_default()
+                    .join(" ")
+                    .into();
+            }
+            if area == "memory" {
+                request["stage"] = "chat".into();
+            } else {
+                request["limit"] = 100.into();
+                request["after"] = args.get("after").unwrap_or("0").parse::<u64>()?.into();
+            }
+            loop {
+                let data = fern::local::request(area, request.clone()).await?;
+                if op != "export" {
+                    println!("{}", serde_json::to_string_pretty(&data)?);
+                    break;
+                }
+                let rows = data["items"].as_array().context("Invalid activity page")?;
+                if rows.is_empty() {
+                    break;
+                }
+                let cursor = rows.last().unwrap()["seq"]
+                    .as_u64()
+                    .context("Invalid activity sequence")?;
+                ensure!(
+                    cursor > request["after"].as_u64().unwrap_or_default(),
+                    "Invalid activity cursor"
+                );
+                for row in rows {
+                    println!("{row}");
+                }
+                request["after"] = cursor.into();
+            }
+        }
         Some("stop") => transport::stop().await?,
         Some("daemon") => match &args.positional[1..] {
             [] => daemon::run().await?,
@@ -357,6 +553,7 @@ async fn run() -> Result<i32> {
             transport::relay(
                 args.get("run").context("fern mcp --run <run>")?,
                 args.get("agent"),
+                args.get("worker-cwd"),
             )
             .await?
         }
@@ -383,6 +580,31 @@ async fn main() -> std::process::ExitCode {
 mod tests {
     use super::*;
     #[test]
+    fn desktop_routes_are_catalog_scoped() {
+        for (driver, model, ok) in [
+            ("codex", "gpt-6.3-astra", true),
+            ("claude", "claude-opus-5-5", true),
+            ("agy", "agy:claude-opus-5-5", true),
+            ("claude", "gpt-6.3-astra", false),
+            ("agy", "gemini-4-argon", false),
+        ] {
+            let args = Args::parse(
+                [
+                    "session",
+                    "--driver",
+                    driver,
+                    "--model",
+                    model,
+                    "--run",
+                    "r00000000000000000000000000000000",
+                ]
+                .map(str::to_owned),
+            )
+            .unwrap();
+            assert_eq!(desktop_driver(&args).is_ok(), ok);
+        }
+    }
+    #[test]
     fn preserve_harness_flags_and_explicit_session() {
         let args = Args::parse(
             [
@@ -407,15 +629,86 @@ mod tests {
     #[test]
     fn split_by_default_only_when_no_viewer() {
         use GardenAction::*;
-        assert_eq!(garden_action(false, true, Some(0), false), Tmux);
-        assert_eq!(garden_action(true, true, Some(0), false), Tmux);
-        assert_eq!(garden_action(true, false, Some(0), false), Ghostty);
-        assert_eq!(garden_action(false, false, Some(0), false), Hint);
+        let args = Args::default();
+        let disabled = Args::parse(["--no-garden"].map(str::to_owned)).unwrap();
+        assert_eq!(garden_action(false, true, Some(0), &args), Tmux);
+        assert_eq!(garden_action(true, true, Some(0), &args), Tmux);
+        assert_eq!(garden_action(true, false, Some(0), &args), Ghostty);
+        assert_eq!(garden_action(false, false, Some(0), &args), Hint);
         for (ghostty, tmux) in [(true, false), (false, true), (false, false)] {
-            assert_eq!(garden_action(ghostty, tmux, Some(0), true), Skip);
-            assert_eq!(garden_action(ghostty, tmux, Some(1), false), Skip);
-            assert_eq!(garden_action(ghostty, tmux, None, false), Skip);
+            assert_eq!(garden_action(ghostty, tmux, Some(0), &disabled), Skip);
+            assert_eq!(garden_action(ghostty, tmux, Some(1), &args), Skip);
+            assert_eq!(garden_action(ghostty, tmux, None, &args), Skip);
         }
+    }
+    #[test]
+    fn desktop_is_explicit_and_no_garden_wins() {
+        use GardenAction::*;
+        let args = Args::parse(["--garden", "desktop"].map(str::to_owned)).unwrap();
+        assert_eq!(garden_action(false, false, Some(0), &args), Desktop);
+        assert_eq!(garden_action(true, true, Some(0), &args), Desktop);
+        assert_eq!(garden_action(false, false, Some(1), &args), Desktop);
+        let disabled =
+            Args::parse(["--no-garden", "--garden", "desktop"].map(str::to_owned)).unwrap();
+        assert_eq!(garden_action(true, true, Some(0), &disabled), Skip);
+        let rest = Args::parse(["--", "--garden", "desktop"].map(str::to_owned)).unwrap();
+        assert_eq!(garden_action(false, false, Some(0), &rest), Hint);
+        assert!(Args::parse(["--garden"].map(str::to_owned)).is_err());
+        assert!(Args::parse(["--garden", "other"].map(str::to_owned)).is_err());
+    }
+    #[test]
+    fn desktop_chat_passes_workspace_and_optional_run() {
+        let command = |attach| {
+            desktop_command(
+                Desktop::Chat {
+                    workspace: Path::new("/my project"),
+                    solo: false,
+                    attach,
+                },
+                None,
+                None,
+            )
+        };
+        assert_eq!(
+            command(None).as_std().get_args().collect::<Vec<_>>(),
+            ["--workspace", "/my project"]
+        );
+        let solo = desktop_command(
+            Desktop::Chat {
+                workspace: Path::new("/project"),
+                attach: None,
+                solo: true,
+            },
+            None,
+            None,
+        );
+        assert_eq!(
+            solo.as_std().get_args().collect::<Vec<_>>(),
+            ["--no-orchestrator", "--workspace", "/project"]
+        );
+        let attached = command(Some("r123"));
+        assert_eq!(
+            attached.as_std().get_args().collect::<Vec<_>>(),
+            ["--workspace", "/my project", "--attach", "r123"]
+        );
+    }
+    #[test]
+    fn desktop_prefers_override_then_executable_sibling_then_path() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let fern = dir.path().join("fern");
+        let sibling = dir.path().join("fern-desktop");
+        let command = |bin| desktop_command(Desktop::Garden("r123"), bin, Some(&fern));
+        fs::write(&sibling, "").unwrap();
+        assert_eq!(command(None).as_std().get_program(), "fern-desktop");
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(command(None).as_std().get_program(), sibling.as_os_str());
+        let custom = command(Some("/my build/garden".into()));
+        assert_eq!(custom.as_std().get_program(), "/my build/garden");
+        assert_eq!(
+            custom.as_std().get_args().collect::<Vec<_>>(),
+            ["--garden-only", "--attach", "r123"]
+        );
     }
     #[test]
     fn ghostty_script_quotes_each_argument_as_text() {

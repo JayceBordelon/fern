@@ -2,6 +2,18 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.0.0] - 2026-12-21
+
+First official Fern Desktop release. Version numbering restarts at 1.0.0 after the CLI previews. Update the app, its bundled CLI and any separately installed CLI together.
+
+- Fern Desktop brings streaming chat, tool details, approvals and the live Garden to macOS and Linux. Run `fern desktop` from a workspace.
+- The Garden shows active workers, their models and estimated task costs. The `task_list` tool exposes progress for the current run.
+- See reported actions in tool rows, queue follow-ups and review connector availability in Settings.
+- Inspect local activity metadata and manage workspace preferences. Review why Fern recalled a note, choose whether to share it and rate its usefulness.
+- Drag or paste images into Codex and Claude chats. Review matching simultaneous requests together when the client supplies a comparable scope.
+- Existing Homebrew users on a higher preview version may need to reinstall Fern after updating the tap.
+- **Upgrade caution.** Back up the stopped daemon’s database first. Starting the new daemon upgrades the ledger to v10. Earlier builds cannot read v10.
+
 ## [1.8.1] - 2026-12-20
 
 ### Added

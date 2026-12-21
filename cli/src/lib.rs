@@ -50,7 +50,12 @@ pub fn client() -> &'static reqwest::Client {
     })
 }
 
+pub mod connections;
 pub mod garden;
+pub mod impact;
+pub mod ledger;
+pub mod local;
+pub mod memory;
 
 pub mod transport;
 pub use transport::ensure_daemon;
@@ -60,6 +65,7 @@ pub mod account;
 pub mod commands;
 pub mod daemon;
 pub mod failures;
+pub mod handoff;
 pub mod harness;
 pub mod ingest;
 pub mod router;

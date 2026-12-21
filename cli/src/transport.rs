@@ -5,7 +5,7 @@ use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::process::CommandExt,
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -29,6 +29,8 @@ fn launch() -> Result<()> {
         fs::rename(&path, dir.join("daemon.log.1"))?
     }
     let log = fs::OpenOptions::new()
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .append(true)
         .create(true)
         .open(path)?;
@@ -87,7 +89,12 @@ async fn retire(base: &str, v: &str) -> bool {
 }
 pub async fn ensure_daemon() -> Result<Value> {
     let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
-    ensure_at(GARDEN_URL, ms, launch).await
+    let health = ensure_at(GARDEN_URL, ms, launch).await?;
+    ensure!(
+        health["protocol"] == crate::local::PROTOCOL && crate::local::ready().await,
+        "Fern daemon version or home mismatch. Finish active work, then restart with the matching CLI and FERN_HOME."
+    );
+    Ok(health)
 }
 async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Result<Value> {
     ensure!(
@@ -101,7 +108,9 @@ async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Resul
             if let Ok(health) = get(base, "health").await
                 && let Some(v) = health["fern"].as_str()
             {
-                if version(v).zip(version(VERSION)).is_none_or(|(a, b)| a >= b) {
+                if health.get("protocol").is_some()
+                    || version(v).zip(version(VERSION)).is_none_or(|(a, b)| a >= b)
+                {
                     return Ok(health);
                 }
                 if !retiring {
@@ -214,8 +223,14 @@ pub async fn statusline() -> Result<()> {
     Ok(())
 }
 
-async fn send_rpc(url: &str, run: &str, agent: Option<&str>, line: String) -> Option<Value> {
-    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+async fn send_rpc(
+    url: &str,
+    run: &str,
+    agent: Option<&str>,
+    worker_cwd: Option<&str>,
+    mut line: String,
+) -> Option<Value> {
+    let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
         return Some(
             json!({"id":null,"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}),
         );
@@ -224,8 +239,20 @@ async fn send_rpc(url: &str, run: &str, agent: Option<&str>, line: String) -> Op
         .post(format!("{url}/mcp"))
         .header("content-type", "application/json")
         .header("x-fern-run", run);
+    if worker_cwd.is_some() && agent.is_none() {
+        request = request.header("x-fern-desktop", "1");
+    }
     if let Some(w) = agent {
         request = request.header("x-fern-agent", w)
+    } else if let Some(cwd) = worker_cwd
+        && msg["method"] == "tools/call"
+        && msg["params"]["name"] == "worker_start"
+        && let Some(args) = msg.pointer_mut("/params/arguments")
+        && args.is_object()
+        && !args["cwd"].is_string()
+    {
+        args["cwd"] = cwd.into();
+        line = msg.to_string();
     }
     let response = request.body(line).send().await;
     let id = msg.get("id")?;
@@ -238,15 +265,25 @@ async fn send_rpc(url: &str, run: &str, agent: Option<&str>, line: String) -> Op
         json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the garden daemon is not running"}}),
     )
 }
-pub async fn relay(run: &str, agent: Option<&str>) -> Result<()> {
+fn resolve_worker_cwd(path: &str) -> Result<String> {
+    Ok(std::path::absolute(path)?
+        .to_str()
+        .context("the workspace must be UTF-8")?
+        .to_owned())
+}
+
+pub async fn relay(run: &str, agent: Option<&str>, worker_cwd: Option<&str>) -> Result<()> {
     use futures_util::{StreamExt, stream::FuturesUnordered};
+    let worker_cwd = worker_cwd.map(resolve_worker_cwd).transpose()?;
     let mut lines = crate::wire::lines(tokio::io::stdin());
     let mut requests = FuturesUnordered::new();
     let mut open = true;
     while open || !requests.is_empty() {
         tokio::select! {
             line=lines.try_next(),if open && requests.len()<64=>match line?{
-                Some(line) if !line.trim().is_empty()=>requests.push(send_rpc(GARDEN_URL,run,agent,line)),
+                Some(line) if !line.trim().is_empty() => {
+                    requests.push(send_rpc(GARDEN_URL, run, agent, worker_cwd.as_deref(), line))
+                }
                 Some(_)=>(),
                 None=>open=false,
             },
@@ -273,16 +310,51 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         assert_eq!(
-            send_rpc(&url, "r1", Some("w2"), json!({"id":"a"}).to_string())
+            send_rpc(&url, "r1", Some("w2"), None, json!({"id":"a"}).to_string())
                 .await
                 .unwrap()["id"],
             "a"
         );
         assert!(
-            send_rpc(&url, "r1", Some("w2"), "{}".into())
+            send_rpc(&url, "r1", Some("w2"), None, "{}".into())
                 .await
                 .is_none()
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn relay_defaults_only_desktop_worker_starts_to_the_chat_workspace() {
+        use axum::{Json, Router, routing::post};
+        let app = Router::new().route("/mcp", post(|msg: Json<Value>| async move { msg }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, msg.to_string());
+        let mut start = json!({
+            "id":7, "jsonrpc":"2.0", "method":"tools/call",
+            "params":{"name":"worker_start","arguments":{
+                "title":"Edit","prompt":"Fix this","task":"implement"
+            }}
+        });
+        let local = resolve_worker_cwd(".").unwrap();
+        assert_eq!(std::path::Path::new(&local), env::current_dir().unwrap());
+        for cwd in [local.as_str(), "/another chat/文"] {
+            let mut expected = start.clone();
+            expected["params"]["arguments"]["cwd"] = cwd.into();
+            assert_eq!(send(&start, None, Some(cwd)).await.unwrap(), expected);
+        }
+        let cwd = Some("/chat");
+        assert_eq!(send(&start, None, None).await.unwrap(), start);
+        assert_eq!(send(&start, Some("w2"), cwd).await.unwrap(), start);
+        for path in ["/other worktree", "../sibling"] {
+            start["params"]["arguments"]["cwd"] = path.into();
+            assert_eq!(send(&start, None, cwd).await.unwrap(), start);
+        }
+        start["params"]["arguments"] = json!([]);
+        assert_eq!(send(&start, None, cwd).await.unwrap(), start);
+        start["params"] = json!({"name":"worker_send","arguments":{"worker":"w2","message":"Go"}});
+        assert_eq!(send(&start, None, cwd).await.unwrap(), start);
         server.abort();
     }
 }
@@ -308,7 +380,7 @@ mod startup {
     #[tokio::test]
     async fn replace_only_older_verified_idle_daemons() {
         let state = Arc::new(Mutex::new(Service {
-            version: Some("1.0.0"),
+            version: Some("0.9.0"),
             workers: Value::Null,
             stops: 0,
             launches: 0,
@@ -333,7 +405,7 @@ mod startup {
                 "/stop",
                 post(|State(s): State<Shared>, headers: HeaderMap| async move {
                     assert_eq!(headers["x-fern-stop"], "1");
-                    assert_eq!(headers["x-fern-if-idle"], "1.0.0");
+                    assert_eq!(headers["x-fern-if-idle"], "0.9.0");
                     s.lock().unwrap().stops += 1;
                     tokio::spawn(async move {
                         sleep(Duration::from_millis(60)).await;
@@ -362,7 +434,7 @@ mod startup {
             state.lock().unwrap().workers = workers;
             assert_eq!(
                 ensure_at(&base, 2000, launch).await.unwrap()["fern"],
-                "1.0.0"
+                "0.9.0"
             );
         }
         state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
@@ -371,7 +443,7 @@ mod startup {
             assert_eq!(ensure_at(&base, 2000, launch).await.unwrap()["viewers"], 2);
         }
         assert_eq!(state.lock().unwrap().stops, 0);
-        state.lock().unwrap().version = Some("1.0.0");
+        state.lock().unwrap().version = Some("0.9.0");
         assert_eq!(
             ensure_at(&base, 2000, launch).await.unwrap()["fern"],
             VERSION

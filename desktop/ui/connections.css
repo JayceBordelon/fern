@@ -1,0 +1,22 @@
+/* Settings > Connections. One table compares the clients, first in chats and then in workers. */
+#connections table { width:100%; margin:4px 0 12px; border-collapse:collapse; table-layout:fixed; font-size:13px; }
+#connections :is(th,td) { padding:8px 12px 8px 0; border-top:1px solid var(--line); text-align:left; vertical-align:top; font-weight:inherit; overflow-wrap:anywhere; }
+#connections :is(th,td):last-child { padding-right:0; }
+#connections thead th { border:0; color:var(--title); font-weight:630; }
+#connections thead th:first-child { width:26%; }
+#connections th small { margin:3px 0 0; color:var(--secondary); font-size:12px; font-weight:400; }
+#connections [scope=rowgroup] { padding-top:16px; border:0; color:var(--sprout); font-size:12px; font-weight:630; }
+#connections [scope=row] { color:var(--title); }
+#connections td { color:var(--detail); }
+#connections .none { color:var(--secondary); }
+/* The label carries the meaning. The dot only helps to scan a column. */
+#connections [data-tone]::before { content:""; display:inline-block; width:7px; height:7px; margin-right:7px; border:1px solid var(--dot,var(--secondary)); border-radius:50%; background:var(--dot,transparent); }
+#connections [data-tone=on] { --dot:var(--frond); color:var(--title); }
+#connections [data-tone=act] { --dot:var(--cream); color:var(--cream); }
+#connections [data-tone=bad] { --dot:var(--ember); color:var(--warning); }
+#connections .actions { justify-content:flex-start; margin:0; }
+#chat #connections button { border:1px solid var(--track); color:var(--mint); }
+#chat #connections [aria-disabled=true] { background:transparent; color:var(--secondary); cursor:default; }
+#chat #connections [role=status] { min-height:1.35em; margin:9px 0; color:var(--title); }
+#connections dl { margin:0; padding:0; border:0; font-size:13px; line-height:1.6; }
+#connections code { padding:1px 4px; border-radius:4px; background:var(--background); color:var(--title); font:400 12px/1.5 var(--mono); user-select:all; }

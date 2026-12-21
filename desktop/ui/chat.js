@@ -1,0 +1,601 @@
+import {createHandoffs} from "./handoff.js";
+import {createApprovals} from "./approvals.js";
+import {initHistory} from "./history.js";
+import {initRecall} from "./recall.js";
+import {initMemory} from "./memory.js";
+import {initTheme} from "./theme.js";
+import {initConnections,observeConnections} from "./connections.js";
+import {initImages} from "./images.js";
+import {createFollowups,composing} from "./followups.js";
+import {Timeline} from "./timeline.js";
+import {promptKeys} from "./commands.js";
+import {setupConsole,efforts,setOptions,sync,follow} from "./console.js";
+
+const $=id=>document.getElementById(id);
+const text=(tag,value,cls)=>{
+  const node=document.createElement(tag);
+  node.textContent=value??"";
+  if(cls)node.className=cls;
+  return node;
+};
+const box=$("prompt-box"), message=$("message"), model=$("model"), effort=$("effort");
+const error=reason=>{
+  $("chat-error").textContent=reason?String(reason):"";
+  $("chat-error").hidden=!reason;
+};
+const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);
+
+let key=0,workspace=null,thread=null,run=null,ready=false,phase="",pending=null,title="New chat",models=[];
+let recents=[],toolStatus="",queued=0,fromQueue=false,workspaceId=null;
+const included=new Set();
+function bindQueue(){
+  queue.bind({key,run,thread,scope:JSON.stringify([workspaceId,driver.value,model.value,effort.value])});
+}
+function unconfirmed(){
+  clearTimeout(steering?.timer);
+  steering?.resolve(null);
+  steering=null;
+}
+function receipt(value){
+  $("receipt").textContent=value;
+  $("receipt").hidden=!value;
+}
+let recall,selection=null,reviewing=false;
+let historyPanel, memory, handoffs, queue, attachments, activeTurn="", inFlightImages=[], steering=null;
+async function local(area,body){
+  if(!workspace)throw new Error("Choose a workspace first.");
+  const scope=workspace, currentKey=key;
+  const response=await invoke("local_data",{workspace:scope,area,body});
+  if(scope!==workspace||currentKey!==key)throw new Error("Workspace changed.");
+  return response;
+}
+function canSend(){
+  return !reviewing&&!attachments?.busy()&&!!model.value&&phase!=="stop"&&phase!=="opening"&&
+    (pending===null||fromQueue)&&(!!message.value.trim()||!!attachments?.values().length);
+}
+function updateCompose(){
+  $("composer").setAttribute("aria-busy",String(!!phase));
+  $("composer").dataset.ready=String(canSend());
+}
+function busyState(){
+  queue?.state({busy:!!phase,approval:prompts.size>0||!!handoffs?.size,connected:ready,
+    canSteer:phase==="turn"&&driver.value==="codex"&&!!activeTurn&&!steering});
+}
+const prompts=createApprovals({
+  mount:box,grants:$("grants"),error,changed:render,
+  send:(entry,value)=>{
+    if(entry.key!==key || phase==="stop")throw new Error("This approval is no longer active.");
+    return action(value);
+  }
+});
+const timeline=new Timeline({
+  formatError(){
+    void invoke("render_failed",{driver:driver.value}).catch(()=>{});
+    error("Showing plain text because formatting failed.");
+  },
+  restore(value){
+    if(pending)return;
+    message.setRangeText(value,message.selectionStart,message.selectionEnd,"end");
+    message.oninput();message.focus();
+  }
+});
+const {items}=timeline;
+let keys;
+const driver=$("chat-driver");
+const harnesses={codex:"Codex",claude:"Claude Code",agy:"Antigravity"};
+const driverName=()=>harnesses[driver.value]||"Fern";
+const current=()=>models.find(m=>m.id===model.value);
+const effortName=()=>effort.selectedOptions[0]?.text||"";
+const routeKey="fern.defaultRoute.v1";
+let defaultRoute=null, needsRoute=false, source="user";
+function useDefault(){
+  needsRoute=!defaultRoute;
+  options(defaultRoute?.model||"gpt-6.3-astra",defaultRoute?.effort||"xhigh");
+}
+function saveRoute(){
+  if(thread||run||!current())return;
+  needsRoute=false;
+  defaultRoute={model:model.value,effort:effort.value};
+  try{localStorage.setItem(routeKey,JSON.stringify(defaultRoute));}
+  catch{error("This default will last until Fern closes.");}
+}
+function askRoute(resuming=false){
+  const dialog=$("preferences");
+  const original=message.value,session=key;
+  dialog.dataset.routing="true";
+  $("route-question").hidden=false;
+  $("route-question").textContent=resuming
+    ?"The previous model or effort is unavailable. Choose how to resume this chat."
+    :"Choose a default for new chats. You can change it in Settings.";
+  $("prefs-title").textContent="Which model should Fern use?";
+  $("settings-done").textContent=resuming?"Resume":"Save and send";
+  $("settings").click();
+  dialog.addEventListener("close",()=>{
+    delete dialog.dataset.routing;
+    $("route-question").hidden=true;
+    $("prefs-title").textContent="Settings";
+    $("settings-done").textContent="Done";
+    if(key!==session)return;
+    if(dialog.returnValue!=="send"){
+      if(resuming)reset();else useDefault();
+      render();
+      return;
+    }
+    if(resuming){void openChat();return;}
+    saveRoute();
+    if(original===message.value)$("composer").requestSubmit();
+  },{once:true});
+  dialog.returnValue="";
+}
+function options(preferred,level){
+  const rows=models.filter(m=>!(thread||run)||m.harness===driver.value);
+  setOptions(model,rows.map(m=>({...m,name:m.name+"  ·  "+harnesses[m.harness]})),preferred);
+  driver.value=current()?.harness||"codex";
+  efforts(models,model.value,"effort",level);
+}
+const historyKey="fern.threads.v1";
+function remember(){
+  if(!thread || (title==="New chat" && !items.size))return;
+  recents=[{thread,run,workspace,title,driver:driver.value,model:model.value,effort:effort.value},...recents.filter(row=>row.thread!==thread)].slice(0,32);
+  try {localStorage.setItem(historyKey,JSON.stringify(recents.map(row=>({...row,title:"Saved chat"}))));} catch { /* History is optional. */ }
+}
+function render(){
+  const busy=!!phase;
+  const before=$("chat").classList.contains("empty");
+  const rect=before && busy ? $("composer").getBoundingClientRect() : null;
+  $("subject").textContent=title;
+  const pinned=!!run||!!thread;
+  message.readOnly=pending!==null&&!fromQueue;
+  const hint=driver.value==="agy"?"Approvals in the interactive client":toolStatus;
+  $("driver-state").textContent=hint;
+  $("scope-hint").textContent=pinned?"This conversation stays with "+driverName()+".":"The model and effort you choose here become your default for new chats.";
+  timeline.state(phase,prompts.size>0,driverName());
+  updateCompose();
+  $("reconnect").hidden=busy||ready||!thread;
+  for(const id of ["compose","recents","model","effort"])$(id).disabled=busy;
+  $("launch").inert=busy;
+  $("launch").hidden=busy;
+  $("busy-client").hidden=!busy;
+  if(queued||handoffs?.size)for(const id of ["model","effort"])$(id).disabled=true;
+  const empty=!pinned&&!busy&&!items.size;
+  $("welcome").hidden=!empty;
+  $("chat").classList.toggle("empty",empty);
+  $("end-grants").disabled=!ready;
+  $("end-grants").textContent=busy?"Stop and end chat to clear session grants":"End chat and clear session grants";
+  $("folder").disabled=busy||pinned;
+  $("folder").lastElementChild.textContent=workspace || "Choose a workspace";
+  $("folder").title=workspace||"Choose a workspace";
+  sync();timeline.scroll();busyState();
+  if(rect && !matchMedia("(prefers-reduced-motion: reduce)").matches){
+    const delta=rect.top-$("composer").getBoundingClientRect().top;
+    $("composer").animate([{transform:"translateY("+delta+"px)"},{transform:"none"}],
+      {duration:255,easing:"cubic-bezier(.2,.75,.25,1)"});
+  }
+}
+function hidePrompts(){prompts.clear();}
+const action=value=>invoke("chat_action",{key,action:value});
+document.addEventListener("fern-link",({detail:{href}})=>{
+  const session=key;
+  const open=()=>invoke("open_reference",{key:session,href}).catch(reason=>{
+    if(session===key)error(reason);
+  });
+  if(!/^https:\/\//i.test(href))return open();
+  const dialog=$("reference");
+  dialog.querySelector("p").textContent=new URL(href).href;
+  dialog.returnValue="";
+  dialog.onclose=()=>{if(dialog.returnValue==="open" && session===key)void open();};
+  dialog.showModal();
+});
+const nativeSizing=CSS.supports("field-sizing","content");
+function autosize(){
+  if(nativeSizing)return;
+  message.style.height="auto";
+  if(message.value)message.style.height=message.scrollHeight+"px";
+}
+if(!nativeSizing){
+  let width=0;
+  new ResizeObserver(([entry])=>{
+    if(width===entry.contentRect.width)return;
+    width=entry.contentRect.width;
+    autosize();
+  }).observe($("composer"));
+}
+function fail(reason){
+  queue?.failed("Check the conversation before sending again.");
+  activeTurn="";unconfirmed();included.clear();
+  timeline.finish("failed");phase="";
+  if(pending && !fromQueue && !message.value)message.value=pending;
+  fromQueue=false;selection=null;
+  pending=null;inFlightImages=[];
+  hidePrompts();error(reason);autosize();render();
+}
+async function send(){
+  const text=pending;
+  phase="turn";timeline.sticky=true;render();
+  try{
+    await action({type:"send",text:selection?.wire??text,images:inFlightImages,model:model.value,effort:effort.value});
+  } catch(reason){fail(reason);}
+}
+function receive(m){
+  if(m.key!==key)return;
+  switch(m.type){
+    case "ready":
+      ready=true;thread=m.thread;run=m.run;workspaceId=m.workspaceId;
+      bindQueue();
+      if(driver.value!=="codex")toolStatus="";
+      follow(run);timeline.clear();options(model.value,effort.value);keys.clear();
+      for(const item of m.items){timeline.put(item);if(item.role==="user")keys.remember(item.text);}
+      if(thread && driver.value!=="codex" && !m.items.length)
+        $("messages").append(text("div","Continuing in "+driverName()+". Earlier messages are in the original client.","turn-end"));
+      if(m.items.length)title=m.items.find(row=>row.role==="user")?.text.slice(0,64)||title;
+      phase="";remember();
+      if(pending!==null)void send();
+      break;
+    case "session":thread=m.id;if(m.servers){observeConnections(m.servers);handoffs.observe(m.servers);}bindQueue();remember();break;
+    case "steered":
+      if(steering?.id===m.id&&steering.turn===m.turn){
+        clearTimeout(steering.timer);
+        if(m.ok && m.turn!==activeTurn){
+          steering.resolve(m.turn);
+          receipt("Follow-up delivered to the previous turn.");
+        }else if(m.ok){
+          timeline.put({id:"steer-"+m.id,role:"user",text:steering.text});
+          receipt(included.has(m.id)?"Applied to current turn input":"Delivered to current turn");
+          steering.resolve(m.turn);
+        }else{
+          steering.resolve(null);
+          receipt("Delivery unconfirmed. Check the transcript before retrying.");
+        }
+        steering=null;
+      }
+      break;
+    case "included":
+      if(m.turn===activeTurn){
+        included.add(m.id);
+        receipt("Applied to current turn input");
+      }
+      break;
+    case "sent":
+      activeTurn=m.turn;
+      queue.delivered(m.turn);
+      if(pending!==null){
+        receipt(fromQueue?"Follow-up delivered":"");
+        const display=pending||"Image";
+        if(!items.size)title=pending.replace(/\s+/g," ").trim().slice(0,64)||"Image";
+        timeline.put({id:"user-"+m.turn,role:"user",text:display});
+        recall.delivered(selection);selection=null;
+        const owner=key;
+        if(source==="user"&&pending&&pending.length<=12000)void local("memory",{
+          op:"feedback",kind:"correction",stage:"chat",session:run,text:pending
+        }).then(result=>{
+          if(result.recorded>0&&owner===key)receipt("Saved a correction locally. Review it in Personalization.");
+        }).catch(()=>{});
+        timeline.begin(display,current()?.name||driverName(),effortName());
+        if(pending)keys.remember(pending);
+        if(!fromQueue&&message.value===pending){message.value="";autosize();}
+        fromQueue=false;
+        if(inFlightImages.length)attachments.clear();
+        inFlightImages=[];pending=null;remember();
+      }
+      break;
+    case "progress":case "usage":case "plan":timeline.update(m);return;
+    case "item":timeline.put(m.item);return;
+    case "delta":timeline.put({id:m.id,text:m.text,role:"assistant"},true);return;
+    case "handoff":handoffs.receive(m);break;
+    case "tools":if(m.servers){observeConnections(m.servers);handoffs.observe(m.servers);}if(driver.value==="codex")toolStatus=m.computer?"Computer use available":"Computer use not reported";break;
+    case "questions": case "approval":prompts.add(m);break;
+    case "resolved":prompts.remove(m.request);break;
+    case "notice":
+      error(m.message);
+      if(m.approval && m.message){
+        const review=text("button","Open client settings");
+        review.type="button";
+        review.onclick=()=>{
+          $("settings").click();
+          $("advanced").open=true;
+          $("mode").value="resume";
+          $("mode").dispatchEvent(new Event("change",{bubbles:true}));
+          requestAnimationFrame(()=>{
+            if(!$("preferences").open)return;
+            const focus=phase?$("advanced").querySelector("summary"):document.querySelector("#mode + .picker")||$("mode");
+            focus.focus({preventScroll:true});
+            $("preferences").scrollTop=$("preferences").scrollHeight;
+          });
+        };
+        $("chat-error").append(" ",review);
+      }
+      break;
+    case "error":fail(m.message);break;
+    case "closed":handoffs.reset();observeConnections();prompts.reset();ready=false;toolStatus="Disconnected";fail(m.message);break;
+    case "done":
+      if(m.status==="completed")queue.completed();
+      else if(m.status!=="interrupted")queue.failed("Turn failed.");
+      if(included.size && !steering && $("receipt").textContent==="Applied to current turn input"){
+        receipt(m.status==="interrupted"?"Follow-up included before the turn stopped.":"Follow-up included in this turn.");
+      }
+      activeTurn="";included.clear();
+      if(steering){
+        receipt("The turn ended before steering was confirmed. Check the transcript.");
+        const attempt=steering;
+        attempt.timer=setTimeout(()=>{if(steering===attempt){unconfirmed();render();}},15000);
+      }
+      fromQueue=false;selection=null;
+      if(message.value&&!queued)recall.draft(message.value);
+      hidePrompts();phase="";pending=null;inFlightImages=[];
+      timeline.finish(m.status);
+      if(m.message || m.status==="failed")error(m.message||"Turn failed.");
+      break;
+  }
+  render();
+}
+async function openChat(){
+  const token=++key;
+  phase="opening";ready=false;toolStatus=driver.value==="codex"?"Checking tools":"";render();
+  try{await invoke("chat_open",{options:{key,workspace,thread,run,driver:driver.value,model:model.value}});}
+  catch(reason){if(key===token){toolStatus="";fail(reason);}}
+}
+function reset(){
+  const old=key++;
+  queue?.bind(null);activeTurn="";unconfirmed();included.clear();
+  queued=0;fromQueue=false;inFlightImages=[];attachments?.clear();receipt("");
+  historyPanel?.reset();handoffs?.reset();prompts.reset();observeConnections();recall?.reset();selection=null;
+  void invoke("chat_close",{key:old}).catch(error);
+  phase="";ready=false;thread=run=pending=null;title="New chat";toolStatus="";
+  follow(null);keys.clear();timeline.clear();hidePrompts();error(null);useDefault();
+  message.value="";autosize();render();message.focus();
+}
+function resume(row){
+  $("recent-chats").close();reset();
+  driver.value=row.driver||"codex";
+  workspace=row.workspace;thread=row.thread;run=row.run||null;title=row.title||"Saved chat";
+  const match=defaultRoute&&models.find(m=>m.id===defaultRoute.model&&m.harness===driver.value);
+  options(row.model||match?.id||"gpt-6.3-astra",row.effort||(match&&(!row.model||match.id===row.model)?defaultRoute.effort:"xhigh"));
+  if(!current()){reset();error("This client has no available models.");return;}
+  if((row.model?model.value!==row.model:!match)||(row.effort&&row.effort!==effort.value)){
+    askRoute(true);return;
+  }
+  void openChat();
+}
+async function choose(){
+  if(phase||thread||run)return;
+  const token=key;
+  try{
+    const selected=await invoke("choose_workspace");
+    if(token!==key||phase||thread||run)return;
+    if(selected){workspace=selected;historyPanel?.reset();recall?.reset();observeConnections();error(null);}
+    else if(!workspace && $("chat-error").hidden){
+      error("Choose a folder to start this chat. You can also run fern desktop from your project.");
+    }
+    render();message.focus();
+  }
+  catch(reason){error(reason);}
+}
+async function start(){
+  const info=await invoke("chat_info");
+  document.dispatchEvent(new CustomEvent("fern-scope",{detail:info}));
+  if(info.gardenOnly){document.body.classList.add("garden-only");return;}
+  document.addEventListener("keydown",event=>{
+    if(event.defaultPrevented||composing(event)||document.querySelector("dialog[open],.picker-list")||!$("terminal").hidden)return;
+    if(event.key==="Escape" && phase && !prompts.size && phase!=="stop"){event.preventDefault();void interrupt();}
+    if(event.key==="," && (event.metaKey||event.ctrlKey)){event.preventDefault();$("settings").click();}
+    if(event.ctrlKey && event.key==="o"){event.preventDefault();timeline.expand();}
+    if((event.metaKey||event.ctrlKey) && event.key==="n" && !phase){event.preventDefault();reset();}
+  });
+  workspace=info.workspace;
+  models=info.models;
+  initTheme($("appearance"));
+  historyPanel=initHistory(body=>local("ledger",body));
+  recall=initRecall({mount:$("recall"),transcript:$("messages"),stats:$("memory-impact"),
+    request:body=>local("memory",body),recipient:()=>driverName()+" · "+current()?.name});
+  memory=initMemory($("learning"),async body=>{
+    const result=await local("memory",body);
+    if(!["list","recall"].includes(body.op)){
+      recall.clear();
+      if((body.op==="reset"&&body.scope!=="corrections")||body.op==="forget"){
+        for(const node of document.querySelectorAll(".note-receipt"))node.remove();
+        recall.reset();
+      }
+      void recall.summary();
+    }
+    return result;
+  });
+  $("settings").addEventListener("click",()=>{
+    if($("learning-panel").open){void memory.refresh();void recall.summary();}
+  });
+  $("preferences").addEventListener("close",()=>{if(!phase&&workspace)recall.draft(message.value);});
+  $("learning-panel").ontoggle=()=>{if($("learning-panel").open){void memory.refresh();void recall.summary();}};
+  initConnections($("connections"),async harness=>{
+    if(!workspace)throw new Error("Choose a workspace first.");
+    const original=workspace;
+    const list=await invoke("discover_connections",{workspace,harness});
+    if(original!==workspace)throw new Error("Workspace changed.");
+    handoffs.observe(list);
+    return list;
+  });
+  handoffs=createHandoffs({
+    mount:$("handoffs"),error,
+    answer:({request,client})=>invoke("chat_handoff",{key,request,client,action:client?"approve":"decline"}),
+    stop:({request})=>invoke("chat_handoff",{key,request,action:"stop"}),
+    deliver:report=>{
+      // Keep the result local until the user chooses to share this particular reply.
+      const original=key, panel=text("details","","handoff-result");
+      const review=text("summary","Handoff result · Review before sharing");
+      const share=text("button","Send update to "+driverName());
+      share.type="button";
+      share.onclick=()=>{
+        if(!ready||key!==original||share.disabled)return;
+        share.disabled=true;
+        if(!queue.enqueue(report,"handoff")){share.disabled=false;error("Could not queue this result.");return;}
+        share.textContent="Added to this conversation";
+      };
+      const setup=text("button","Set up access for "+driverName());
+      setup.type="button";setup.onclick=()=>{$("settings").click();$("connections-panel").open=true;};
+      panel.append(review,text("pre",report),share,setup);panel.open=true;
+      $("messages").append(panel);
+      return true;
+    },
+    changed:()=>{busyState();updateCompose();}
+  });
+  attachments=initImages($("attachments"),$("chat"),message,updateCompose);
+  queue=createFollowups({
+    mount:$("outbox"),
+    send:async ({text,origin},binding)=>{
+      if(binding.key!==key||binding.run!==run||!ready||pending!==null||phase||prompts.size||handoffs.size)
+        throw new Error("Wait for the current turn to finish.");
+      pending=text;source=origin;fromQueue=true;inFlightImages=[];
+      await send();
+    },
+    steer:({id,text,turn},binding)=>new Promise((resolve,reject)=>{
+      if(binding.key!==key||binding.run!==run||turn!==activeTurn||driver.value!=="codex"||prompts.size||steering){
+        reject(new Error("Steering unavailable."));return;
+      }
+      steering={id,text,turn,resolve};
+      updateCompose();
+      action({type:"steer",turn,id,text}).catch(reason=>{
+        if(steering?.id===id){steering=null;reject(reason);render();}
+      });
+    }),
+    changed:({count})=>{
+      queued=count;
+      for(const id of ["model","effort"])$(id).disabled=!!phase||!!count||!!handoffs.size;
+      updateCompose();
+    },
+  });
+  try{
+    const saved=JSON.parse(localStorage.getItem(routeKey));
+    if(models.some(m=>m.id===saved?.model&&m.efforts.includes(saved.effort)))defaultRoute=saved;
+  }catch{}
+  useDefault();
+  $("settings-done").onclick=()=>{
+    if($("preferences").hasAttribute("data-routing"))$("settings-done").value="send";
+    else $("settings-done").value="";
+  };
+  model.onchange=()=>{
+    const changed=driver.value!==current()?.harness;
+    driver.value=current()?.harness||"codex";
+    efforts(models,model.value,"effort",changed?"xhigh":effort.value);
+    if(changed)toolStatus="";
+    if(!$("preferences").hasAttribute("data-routing"))saveRoute();
+    recall.clear();
+    if(ready)bindQueue();
+    error(null);render();
+  };
+  effort.onchange=()=>{if(!$("preferences").hasAttribute("data-routing"))saveRoute();if(ready)bindQueue();render();};
+  keys=promptKeys(message,{
+    attach:["Attach an image",()=>attachments.browse()],
+    settings:["Open Settings",()=>$("settings").click()],
+    model:["Model and settings",()=>$("settings").click()],
+    resume:["Recent chats",()=>$("recents").click()],
+    new:["Start a new chat",reset],
+    tools:["Interactive clients and tools",()=>{$("settings").click();$("advanced").open=true;}],
+    transcript:["Expand or collapse tool calls",()=>timeline.expand()]
+  },()=>!phase);
+  $("diagnostics").onclick=async()=>{
+    const list=$("error-list");
+    list.replaceChildren();
+    $("errors").showModal();
+    try{
+      const data=await invoke("recent_failures");
+      if(!data.length)list.append(text("p","No desktop failures recorded."));
+      for(const row of data){
+        const line=text("div",row.harness+" · "+row.stage+" · "+row.code.replaceAll("_"," "));
+        line.append(text("small",new Date(row.at).toLocaleString()+" · "+row.count+" occurrence"+(row.count===1?"":"s")));
+        list.append(line);
+      }
+    }catch{list.append(text("p","Could not load the local history."));}
+  };
+  try{
+    const list=JSON.parse(localStorage.getItem(historyKey));
+    if(Array.isArray(list))recents=list.filter(row=>typeof row?.thread==="string"&&typeof row.workspace==="string");
+  }catch{ /* Opening a thread by ID still works. */ }
+  await window.__TAURI__.event.listen("chat-event",({payload})=>receive(payload));
+  await setupConsole(info,{driverName,workspace:()=>workspace,error,returned:()=>{follow(run);render();message.focus();}});
+  $("compose").onclick=reset;
+  $("reconnect").onclick=()=>{if(!phase&&!ready&&thread){$("preferences").close();void openChat();}};
+  $("end-grants").onclick=()=>{
+    if(!ready)return;
+    $("preferences").close();
+    reset();
+  };
+  $("folder").onclick=choose;
+  $("recents").onclick=()=>{
+    const list=$("chat-list");
+    list.replaceChildren();
+    if(!recents.length)list.append(text("p","Chats opened in Fern will appear here."));
+    for(const row of recents){
+      const button=text("button",row.title||"Saved chat");
+      button.append(text("small",[models.find(m=>m.id===row.model)?.name,row.workspace].filter(Boolean).join(" · ")));button.onclick=()=>resume(row);list.append(button);
+    }
+    $("recent-chats").showModal();
+  };
+  $("resume-thread").onsubmit=async e=>{
+    e.preventDefault();
+    const id=$("thread-id");
+    if(!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id.value.trim())){
+      id.setCustomValidity("Enter a complete Codex thread ID.");id.reportValidity();return;
+    }
+    const path=await invoke("choose_workspace");
+    if(path)resume({workspace:path,thread:id.value.trim()});
+  };
+  $("thread-id").oninput=()=>{ $("thread-id").setCustomValidity(""); };
+  message.oninput=()=>{
+    autosize();keys.input();updateCompose();
+    if(!phase&&!queued&&!handoffs.size&&workspace)recall.draft(message.value);
+    else recall.clear();
+  };
+  message.onkeydown=e=>{
+    if(composing(e)||keys.keydown(e))return;
+    if(e.key==="Enter"&&!e.shiftKey){
+      e.preventDefault();
+      if(!e.repeat)$("composer").requestSubmit();
+    }
+  };
+  $("composer").onsubmit=async e=>{
+    e.preventDefault();
+    if(!canSend())return;
+    if(phase||queued||handoffs.size){
+      if(attachments.values().length){error("Send images after this response finishes.");return;}
+      const value=message.value;
+      try{
+        if(!queue.submit(value))return;
+        if(message.value===value)message.value="";
+        message.oninput();
+      }catch(reason){error(reason);}
+      return;
+    }
+    if(keys.select())return;
+    if(needsRoute&&!thread&&!run){askRoute();return;}
+    if(!ready && run && !thread){error("No saved session is available. Start a new chat.");return;}
+    const token=key;
+    if(!workspace)await choose();
+    if(!workspace || phase || token!==key || !canSend())return;
+    inFlightImages=attachments.values();
+    if(inFlightImages.length&&driver.value==="agy"){
+      error("Image input is unavailable for this Antigravity client.");return;
+    }
+    const original=message.value;
+    reviewing=true;updateCompose();
+    try{
+      const chosen=await recall.prepare(original);
+      if(phase||token!==key||original!==message.value||attachments.busy()||
+        JSON.stringify(inFlightImages)!==JSON.stringify(attachments.values()))return;
+      selection=chosen;
+    }catch(reason){error(reason);return;}
+    finally{reviewing=false;updateCompose();}
+    error(null);pending=original;source="user";keys.hide();
+    if(!ready)await openChat();else await send();
+  };
+  async function interrupt(){
+    queue?.pause();
+    if(phase==="opening"){
+      const old=key++;phase="";pending=null;selection=null;toolStatus="";render();
+      await invoke("chat_close",{key:old}).catch(error);
+    }else{
+      phase="stop";render();
+      try{await action({type:"stop"});}catch(reason){fail(reason);}
+    }
+  };
+  if(info.problem)error(info.problem);
+  render();message.focus();
+}
+start().catch(error);

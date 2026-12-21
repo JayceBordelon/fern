@@ -1,0 +1,285 @@
+//! Private local IPC. The loopback telemetry API never serves notes or chat history.
+use crate::{VERSION, state_dir, store::Store};
+use anyhow::{Result, bail, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    sync::Semaphore,
+    time::timeout,
+};
+
+pub const PROTOCOL: u64 = 1;
+const MAX_REQUEST: usize = 64 * 1024;
+const MAX_REPLY: usize = 4 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+pub fn workspace_id(path: &Path) -> Result<String> {
+    ensure!(path.is_absolute() && path.is_dir(), "Choose a workspace.");
+    let root = path.canonicalize()?;
+    let stat = root.metadata()?;
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_encoded_bytes());
+    hash.update(stat.dev().to_be_bytes());
+    hash.update(stat.ino().to_be_bytes());
+    Ok(format!("ws-{:x}", hash.finalize()))
+}
+
+fn path_for(home: &Path) -> PathBuf {
+    home.join("ipc").join("desktop.sock")
+}
+
+fn check_owner(path: &Path, socket: bool) -> Result<()> {
+    let meta = path.symlink_metadata()?;
+    // SAFETY: geteuid has no arguments and does not borrow process data.
+    ensure!(
+        meta.uid() == unsafe { libc::geteuid() }
+            && meta.mode() & 0o077 == 0
+            && if socket {
+                meta.file_type().is_socket()
+            } else {
+                meta.is_dir()
+            },
+        "Fern's local endpoint needs private owner-only permissions."
+    );
+    Ok(())
+}
+
+pub(crate) fn listen(home: &Path) -> Result<UnixListener> {
+    let path = path_for(home);
+    let dir = path.parent().unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    check_owner(dir, false)?;
+    // Both daemon ports have already been bound exclusively.
+    if path.symlink_metadata().is_ok() {
+        check_owner(&path, true)?;
+        fs::remove_file(&path)?;
+    }
+    let socket = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(socket)
+}
+
+async fn read(stream: &mut UnixStream, limit: usize) -> Result<Value> {
+    let len = stream.read_u32().await? as usize;
+    ensure!(len <= limit, "Local message is too large.");
+    let mut bytes = vec![0; len];
+    stream.read_exact(&mut bytes).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+async fn write(stream: &mut UnixStream, value: &Value, limit: usize) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    ensure!(bytes.len() <= limit, "Local message is too large.");
+    stream.write_u32(bytes.len() as u32).await?;
+    stream.write_all(&bytes).await?;
+    Ok(())
+}
+
+async fn serve_one(store: &Store, io: &mut UnixStream) -> Result<()> {
+    // SAFETY: geteuid reads the effective process user without dereferencing pointers.
+    ensure!(
+        io.peer_cred()?.uid() == unsafe { libc::geteuid() },
+        "Wrong local user."
+    );
+    let mut request = read(io, MAX_REQUEST).await?;
+    ensure!(request["v"] == PROTOCOL, "Invalid local protocol.");
+    let fields = request
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Invalid message."))?;
+    fields.remove("v");
+    let area = fields.remove("area").unwrap_or_default();
+    let result = match area.as_str() {
+        Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
+        Some("ledger") => store.ledger(request).await,
+        Some("memory") => store.memory(request).await,
+        _ => bail!("Unknown local request."),
+    };
+    // SQL errors and rejected payloads never cross into the webview.
+    let reply = match result {
+        Ok(data) => json!({"ok":true,"data":data}),
+        Err(_) => json!({"ok":false}),
+    };
+    write(io, &reply, MAX_REPLY).await
+}
+
+pub(crate) async fn serve(listener: UnixListener, store: Store) -> Result<()> {
+    let slots = std::sync::Arc::new(Semaphore::new(24));
+    loop {
+        let permit = slots.clone().acquire_owned().await?;
+        let Ok((mut io, _)) = listener.accept().await else {
+            // Exhausted file descriptors can recover as pending clients disconnect.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            continue;
+        };
+        let store = store.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = timeout(TIMEOUT, serve_one(&store, &mut io)).await;
+        });
+    }
+}
+
+async fn exchange(path: &Path, value: &Value) -> Result<Value> {
+    check_owner(path.parent().unwrap(), false)?;
+    check_owner(path, true)?;
+    let mut io = UnixStream::connect(path).await?;
+    write(&mut io, value, MAX_REQUEST).await?;
+    let mut reply = read(&mut io, MAX_REPLY).await?;
+    ensure!(reply["ok"] == true, "Fern declined this local operation.");
+    Ok(reply["data"].take())
+}
+pub async fn request(area: &str, mut body: Value) -> Result<Value> {
+    ensure!(body.is_object(), "Invalid local operation.");
+    body["area"] = area.into();
+    body["v"] = PROTOCOL.into();
+    timeout(TIMEOUT, exchange(&path_for(&state_dir()), &body)).await?
+}
+pub async fn ready() -> bool {
+    request("health", json!({}))
+        .await
+        .is_ok_and(|v| v["protocol"] == PROTOCOL && v["fern"] == VERSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn isolation_and_limits() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        assert_ne!(workspace_id(home.path())?, workspace_id(other.path())?);
+        let path = path_for(home.path());
+        let listener = listen(home.path())?;
+        let store = Store::open(Path::new(":memory:")).await?;
+        let task = tokio::spawn(serve(listener, store));
+        let ping = json!({"area":"health","v":PROTOCOL});
+        assert_eq!(exchange(&path, &ping).await?["fern"], VERSION);
+        assert!(exchange(&path_for(other.path()), &ping).await.is_err());
+        assert!(
+            exchange(&path, &json!({"area":"health","v":0}))
+                .await
+                .is_err()
+        );
+        assert!(
+            exchange(&path, &json!({"bad":"x".repeat(MAX_REQUEST)}))
+                .await
+                .is_err()
+        );
+        task.abort();
+        Ok(())
+    }
+    #[tokio::test]
+    async fn restart_replay_is_private_scoped_and_idempotent() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let path = path_for(home.path());
+        let db = home.path().join("fern.db");
+        let here = workspace_id(home.path())?;
+        let there = workspace_id(other.path())?;
+        let add = json!({"area":"ledger","v":PROTOCOL,"op":"append","workspace_id":here,
+            "profile_id":"local","event_id":"fixture.1","source":"desktop","run_id":"r1",
+            "agent_id":"driver","harness":"codex","model":"gpt-5.5","kind":"message.sent"});
+        for first in [true, false] {
+            let handle = Store::open(&db).await?;
+            let task = tokio::spawn(serve(listen(home.path())?, handle.clone()));
+            assert_eq!(exchange(&path, &add).await?["created"], first);
+            let mut sensitive = add.clone();
+            sensitive["prompt"] = "CANARY".into();
+            assert!(exchange(&path, &sensitive).await.is_err());
+            for (scope, n) in [(&here, 1), (&there, 0)] {
+                let query = json!({"area":"ledger","v":PROTOCOL,"profile_id":"local",
+                    "workspace_id":scope,"op":"search","query":"message"});
+                let page = exchange(&path, &query).await?;
+                assert_eq!(page["items"].as_array().unwrap().len(), n);
+                assert!(!page.to_string().contains("CANARY"));
+            }
+            task.abort();
+            let _ = task.await;
+            handle.close().await?;
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn explicit_notes_stay_local_across_restart_and_reset() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let path = path_for(home.path());
+        let db = home.path().join("fern.db");
+        let here = workspace_id(home.path())?;
+        let there = workspace_id(other.path())?;
+        let scope = |op: &str, workspace: &str| {
+            json!({"area":"memory","v":PROTOCOL,
+            "profile_id":"local","workspace_id":workspace,"op":op})
+        };
+        let handle = Store::open(&db).await?;
+        let task = tokio::spawn(serve(listen(home.path())?, handle.clone()));
+        let mut note = scope("save", &here);
+        note["scope"] = "workspace".into();
+        note["text"] = "Use pnpm for package installs.".into();
+        note["always"] = true.into();
+        assert!(exchange(&path, &note).await?["item"]["id"].is_string());
+        assert_eq!(
+            exchange(&path, &scope("list", &there)).await?["items"],
+            json!([])
+        );
+        task.abort();
+        let _ = task.await;
+        handle.close().await?;
+        let handle = Store::open(&db).await?;
+        let task = tokio::spawn(serve(listen(home.path())?, handle.clone()));
+        let mut lookup = scope("recall", &here);
+        lookup["query"] = "install packages".into();
+        lookup["stage"] = "chat".into();
+        let notes = exchange(&path, &lookup).await?;
+        assert_eq!(notes["items"][0]["text"], note["text"]);
+        let mut history = scope("export", &here);
+        history["area"] = "ledger".into();
+        let events = exchange(&path, &history).await?;
+        assert!(!events.to_string().contains("pnpm"));
+        assert_eq!(events["items"][0]["kind"], "preference.save");
+        let mut opt = scope("settings", &here);
+        opt["learning"] = true.into();
+        exchange(&path, &opt).await?;
+        let mut vote = scope("impact_record", &here);
+        vote["outcome"] = "used".into();
+        vote["tokens"] = 18.into();
+        let view = scope("impact", &here);
+        exchange(&path, &vote).await?;
+        assert_eq!(
+            exchange(&path, &view).await?["weeks"][0]["estimated_added_tokens"],
+            18
+        );
+        opt["learning"] = false.into();
+        exchange(&path, &opt).await?;
+        opt["learning"] = true.into();
+        exchange(&path, &opt).await?;
+        assert_eq!(exchange(&path, &view).await?["weeks"][0]["included"], 0);
+        exchange(&path, &vote).await?;
+        let mut reset = scope("reset", &here);
+        reset["scope"] = "workspace".into();
+        exchange(&path, &reset).await?;
+        assert_eq!(exchange(&path, &view).await?["weeks"][0]["included"], 0);
+        assert_eq!(exchange(&path, &lookup).await?["items"], json!([]));
+        task.abort();
+        let _ = task.await;
+        handle.close().await
+    }
+    #[tokio::test]
+    async fn refuse_symlinks() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(other.path(), home.path().join("ipc"))?;
+        assert!(listen(home.path()).is_err());
+        Ok(())
+    }
+}

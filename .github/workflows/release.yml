@@ -1,5 +1,5 @@
 # Publishes v<version> from cli/Cargo.toml once that version has no release: the four fern
-# binaries and SHA256SUMS, tagged on the merged commit, with that version's notes from CHANGELOG.md. The install
+# binaries, Linux desktop archive and SHA256SUMS, tagged on the merged commit, with that version's notes from CHANGELOG.md. The install
 # script downloads from the latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
 name: release
 
@@ -60,14 +60,20 @@ jobs:
           pattern: fern-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-linux-x64
+          path: dist
       - name: Verify release set and write checksums
         working-directory: dist
         run: |
-          test "$(find . -type f | wc -l)" -eq 4
+          test "$(find . -type f | wc -l)" -eq 5
+          tar -tzf Fern-Desktop-linux-x64.tar.gz | grep -Fx bin/fern-desktop
+          tar -tzf Fern-Desktop-linux-x64.tar.gz | grep -Fx bin/fern
           for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
             test "$(tar -tzf "fern-$target.tar.gz")" = bin/fern
           done
-          sha256sum fern-*.tar.gz > SHA256SUMS
+          sha256sum fern-*.tar.gz Fern-Desktop-linux-x64.tar.gz > SHA256SUMS
 
       - name: Release notes from CHANGELOG.md
         run: |

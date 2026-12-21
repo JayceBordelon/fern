@@ -32,3 +32,53 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.90.0
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.14.0
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev dbus-x11 xvfb xauth
+      - run: npm ci --prefix desktop --ignore-scripts
+      - run: npm test --prefix desktop
+      - run: ./desktop/tests/linux-package.sh
+      - working-directory: desktop/src-tauri
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-features
+      - if: runner.os == 'Linux'
+        name: Build and verify the desktop bundle before substituting test clients
+        run: |
+          cargo build --locked --release --bin fern
+          FERN_DESKTOP_TARGET_DIR="$CARGO_TARGET_DIR" ./desktop/scripts/build-linux.sh
+          test -x desktop/dist/linux/bin/fern-desktop
+          if grep -aq 'Fern Chat Benchmark' desktop/dist/linux/bin/fern-desktop; then exit 1; fi
+          tar -C desktop/dist/linux -czf desktop/dist/Fern-Desktop-linux-x64.tar.gz bin share
+      - if: runner.os == 'Linux'
+        run: |
+          exe=$(python3 desktop/tests/build-fixture.py --self-test --release)
+          dbus-run-session -- xvfb-run -a "$exe"
+          dbus-run-session -- xvfb-run -a "$exe" --narrow
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-linux-x64
+          path: desktop/dist/Fern-Desktop-linux-x64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3

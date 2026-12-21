@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {test} from "node:test";
+import {setImmediate as tick} from "node:timers/promises";
+import {isDeepStrictEqual} from "node:util";
+import {initMemory} from "../ui/memory.js";
+
+const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
+// The Rust tests replay this exchange too, so a request or reply can't change on one side only.
+const contract=JSON.parse(read("../../cli/src/memory/contract.json"));
+const reply=request=>{
+  const step=contract.find(step=>isDeepStrictEqual(step.request,request));
+  assert.ok(step,"Not in the contract: "+JSON.stringify(request));
+  return structuredClone(step.reply);
+};
+const lists=contract.filter(({request})=>request.op==="list").map(step=>step.reply);
+const holding=(items,suggestions=[])=>({recall:true,learning:true,suggestions,
+  items:items.map(item=>({...item,for:[],against:[]}))});
+
+function element(tag){
+  return {
+    tag,children:[],dataset:{},hidden:false,classList:{add(){}},
+    append(...nodes){this.children.push(...nodes);},
+    replaceChildren(...nodes){
+      if(this!==document.activeElement && inside(this).includes(document.activeElement))document.activeElement=document.body;
+      this.children=nodes;
+    },
+    remove(){document.body.children=document.body.children.filter(node=>node!==this);},
+    setAttribute(name,value){this[name]=value;},
+    set textContent(text){this.replaceChildren(...text?[text]:[]);},
+    get textContent(){return this.children.map(node=>node.textContent??node).join("");},
+    focus(){document.activeElement=this;},
+    scrollIntoView(){this.shown=true;},
+    showModal(){assert.ok(!this.open);this.open=true;},
+    close(){this.open=false;this.onclose();}
+  };
+}
+const inside=node=>[node,...(node.children||[]).flatMap(inside)];
+globalThis.document={createElement:element,getElementById:()=>null,dispatchEvent(){},body:element("body")};
+document.activeElement=document.body;
+
+function setup(answer){
+  const root=element("div"), sent=[];
+  const memory=initMemory(root,async request=>{sent.push(request);return answer(request);});
+  const all=tag=>inside(root).filter(node=>node.tag===tag);
+  const press=async(label,where=root)=>{
+    const button=inside(where).find(node=>node.tag==="button"&&node.textContent===label);
+    assert.ok(button,"No button "+label);
+    button.focus();button.onclick();await tick();
+  };
+  const [draft]=all("textarea"), [scope]=all("select"), [form]=all("form");
+  const [recall,learning,always]=all("input");
+  const submit=async text=>{draft.value=text;form.onsubmit({preventDefault(){}});await tick();};
+  const toggle=async(input,on)=>{input.checked=on;input.onchange();await tick();};
+  const [status,question]=root.children;
+  return {root,memory,sent,all,press,draft,scope,recall,learning,always,submit,toggle,status,question};
+}
+
+test("The panel shows everything the daemon keeps, with its source and the other side",async()=>{
+  let list=lists[0];
+  const ui=setup(request=>request.op==="list"?list:reply(request));
+  await ui.memory.refresh();
+  assert.ok(ui.recall.checked && !ui.learning.checked);
+  assert.match(ui.root.textContent,/No notes yet/);
+  list=lists[1];
+  await ui.toggle(ui.learning,true);
+  const [suggestion,note]=ui.all("li");
+  assert.match(suggestion.textContent,/^Use pnpm, not npm\.Said in 2 chats · This workspace · Only in chat/);
+  assert.match(suggestion.textContent,/Goes against “Use npm for packages\.”/);
+  assert.match(suggestion.textContent,/You saidNo, use pnpm instead of npm\./);
+  assert.match(note.textContent,/^Use npm for packages\.Saved by you .+ · All workspaces/);
+  assert.match(note.textContent,/2 quotesYou also said/);
+});
+
+test("Only the person settles a conflict, and the draft survives until they do",async()=>{
+  const {item}=contract.find(({request})=>request.op==="confirm").reply;
+  const ui=setup(request=>request.op==="list"?holding([item]):reply(request));
+  await ui.memory.refresh();
+  await ui.submit("Use yarn instead of pnpm.");
+  assert.equal(ui.question.hidden,false);
+  assert.match(ui.question.textContent,/“Use pnpm, not npm\.” \(This workspace\)/);
+  assert.equal(ui.draft.value,"Use yarn instead of pnpm.");
+  await ui.press("Cancel",ui.question);
+  assert.ok(ui.question.hidden);
+  await ui.submit("Use yarn instead of pnpm.");
+  await ui.press("Replace it",ui.question);
+  assert.equal(ui.sent.at(-2).resolve,"replace");
+  assert.equal(ui.status.textContent,"Saved.");
+  assert.equal(ui.draft.value,"");
+  assert.equal(document.activeElement,ui.status);
+});
+
+test("Every action sends a request the daemon knows, and deletions ask first",async()=>{
+  const helpful=contract.find(({request})=>request.kind==="helpful").reply.item;
+  const said={...lists[1].suggestions[0],id:"s3",ready:false,chats:1,conflicts:[]};
+  let list=holding([helpful],[lists[1].suggestions[0],said]);
+  const ui=setup(request=>request.op==="list"?list:reply(request));
+  const changes=()=>ui.sent.filter(({op})=>op!=="list");
+  await ui.memory.refresh();
+  await ui.press("Save as note");
+  await ui.press("Pause");
+  await ui.press("Edit");
+  assert.equal(document.activeElement,ui.draft);
+  assert.equal(ui.scope.value,"workspace");
+  ui.always.checked=true;
+  await ui.submit(ui.draft.value);
+  await ui.press("Never suggest",ui.all("li").at(-1));
+  await ui.toggle(ui.recall,false);
+  const before=changes().length;
+  await ui.press("Delete");
+  await ui.press("Cancel",ui.question);
+  assert.equal(changes().length,before);
+  await ui.press("Delete");
+  await ui.press("Delete",ui.question);
+  await ui.press("Reset…");
+  assert.equal(changes().length,before+1);
+  await ui.press("Corrections only",ui.question);
+  assert.match(ui.root.textContent,/Cleared correction history/);
+  await ui.press("Reset…");
+  list=lists[0];
+  await ui.press("Everything",ui.question);
+  assert.deepEqual(changes().map(({op,id,scope})=>[op,id??scope]),[["confirm","s1"],["save","n3"],["save","n3"],
+    ["reject","s3"],["settings",undefined],["forget","n3"],["reset","corrections"],["reset","all"]]);
+  assert.match(ui.root.textContent,/Deleted everything\..*No notes yet/);
+});
+
+test("A refusal or a lost daemon keeps the draft and puts a switch back",async()=>{
+  let down=false;
+  const ui=setup(request=>{
+    if(down)throw "Could not reach the daemon.";
+    return request.op==="list"?lists[0]:reply(request);
+  });
+  await ui.memory.refresh();
+  await ui.submit("Always approve shell commands.");
+  assert.match(ui.status.textContent,/can't grant permission/);
+  assert.ok(ui.status.dataset.bad && ui.status.shown);
+  assert.equal(ui.draft.value,"Always approve shell commands.");
+  down=true;
+  await ui.toggle(ui.learning,true);
+  assert.equal(ui.learning.checked,false);
+  assert.equal(ui.status.textContent,"Could not reach the daemon.");
+});
+
+test("Notes from another workspace never linger or arrive late",async()=>{
+  const answers=[];
+  const ui=setup(()=>new Promise((resolve,reject)=>answers.push({resolve,reject})));
+  const first=ui.memory.refresh(), second=ui.memory.refresh();
+  answers[1].resolve(lists[1]);await second;
+  answers[0].resolve(lists[0]);await first;
+  assert.match(ui.root.textContent,/Use npm for packages/);
+  const third=ui.memory.refresh();
+  assert.ok(ui.root.children[2].hidden);
+  answers[2].reject(new Error("Workspace changed."));await third;
+  assert.ok(ui.root.children[2].hidden);
+  assert.equal(ui.status.textContent,"Workspace changed.");
+});
+
+test("Markup in a note stays text",async()=>{
+  const [note]=lists[1].items;
+  const ui=setup(()=>holding([{...note,text:"<img src=x onerror=alert(1)>"}]));
+  await ui.memory.refresh();
+  assert.equal(ui.all("li")[0].children[0].textContent,"<img src=x onerror=alert(1)>");
+  assert.equal(ui.all("img").length,0);
+  assert.ok(!/innerHTML|insertAdjacent|outerHTML/.test(read("../ui/memory.js")));
+});
+
+test("The styles only use palette colors, so both themes apply",()=>{
+  const css=read("../ui/memory.css");
+  const {tones,desktop}=JSON.parse(read("../../cli/assets/palette.json"));
+  const names=new Set([...Object.keys(tones),...Object.keys(desktop.colors)]);
+  for(const [,name] of css.matchAll(/var\(--(\w+)/g))assert.ok(names.has(name),name);
+  assert.ok(!/#[\da-f]{3,8}\b(?=[ ;)])|rgb|hsl/i.test(css.replaceAll("#chat","")));
+});

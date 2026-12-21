@@ -1,0 +1,15 @@
+/* A handoff card sits with the approvals above the composer. Never clip the call, the card scrolls. */
+.handoffs { max-height:40vh; margin-bottom:10px; padding:13px 16px; overflow:auto; overflow-wrap:anywhere; background:var(--forest); border:1px solid var(--glow); border-radius:14px; color:var(--detail); }
+.handoffs > div:focus { outline:0; }
+.handoffs strong { color:var(--sprout); }
+.handoffs p { margin:6px 0; }
+.handoffs .queue { float:right; margin-left:12px; color:var(--secondary); font-size:12px; }
+.handoffs .scope { color:var(--secondary); font-size:13px; }
+.handoffs .repeat { color:var(--warning); }
+.handoffs dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:3px 14px; margin:9px 0; padding:0; border:0; }
+.handoffs dt { color:var(--secondary); }
+.handoffs dd { color:var(--title); }
+.handoffs pre { margin:9px 0; padding:9px 11px; background:var(--background); border-radius:8px; color:var(--title); font:400 12px/1.55 var(--mono); white-space:pre-wrap; user-select:text; }
+@media(prefers-reduced-motion:no-preference) {
+  .handoffs:not([hidden]) { animation:appear .18s ease-out; }
+}

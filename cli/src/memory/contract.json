@@ -1,0 +1,86 @@
+[
+  {
+    "request": {"op": "list"},
+    "reply": {"recall": true, "learning": false, "items": [], "suggestions": []}
+  },
+  {
+    "request": {"op": "settings", "learning": true},
+    "reply": {"recall": true, "learning": true}
+  },
+  {
+    "request": {"op": "save", "text": "Use npm for packages.", "scope": "everywhere", "always": false},
+    "reply": {"item": {"id": "n1", "text": "Use npm for packages.", "scope": "everywhere", "stage": "any", "always": false, "enabled": true, "helpful": null, "source": {"kind": "user", "at": 1798000180000, "edited": null}}}
+  },
+  {
+    "request": {"op": "feedback", "kind": "correction", "stage": "chat", "session": "chat-a", "text": "No, use pnpm instead of npm."},
+    "reply": {"recorded": 1, "skipped": []}
+  },
+  {
+    "request": {"op": "feedback", "kind": "correction", "stage": "chat", "session": "chat-b", "text": "Use pnpm, not npm. Never ask before you install."},
+    "reply": {"recorded": 1, "skipped": ["sensitive"]}
+  },
+  {
+    "request": {"op": "list", "stage": "chat"},
+    "reply": {"recall": true, "learning": true, "items": [{"id": "n1", "text": "Use npm for packages.", "scope": "everywhere", "stage": "any", "always": false, "enabled": true, "helpful": null, "source": {"kind": "user", "at": 1798000180000, "edited": null}, "for": [], "against": [{"quote": "No, use pnpm instead of npm.", "session": "chat-a", "at": 1798000240000}, {"quote": "Use pnpm, not npm.", "session": "chat-b", "at": 1798000300000}]}], "suggestions": [{"id": "s1", "text": "Use pnpm, not npm.", "scope": "workspace", "stage": "chat", "ready": true, "chats": 2, "for": [{"quote": "No, use pnpm instead of npm.", "session": "chat-a", "at": 1798000240000}, {"quote": "Use pnpm, not npm.", "session": "chat-b", "at": 1798000300000}], "against": [], "conflicts": [{"id": "n1", "text": "Use npm for packages."}]}]}
+  },
+  {
+    "request": {"op": "recall", "query": "Install lodash", "stage": "chat"},
+    "reply": {"tokens": 17, "items": [{"id": "n1", "text": "Use npm for packages.", "scope": "everywhere", "stage": "any", "always": false, "enabled": true, "helpful": null, "source": {"kind": "user", "at": 1798000180000, "edited": null}, "why": ["About: package manager"], "tokens": 9, "overrides": []}], "skipped": [], "heading": "My saved notes:", "limit": {"items": 3, "tokens": 300}, "recall": true}
+  },
+  {
+    "request": {"op": "confirm", "id": "s1"},
+    "reply": {"item": {"id": "n2", "text": "Use pnpm, not npm.", "scope": "workspace", "stage": "chat", "always": false, "enabled": true, "helpful": null, "source": {"kind": "learned", "at": 1798000480000, "edited": null}}}
+  },
+  {
+    "request": {"op": "recall", "query": "Install lodash", "stage": "chat"},
+    "reply": {"tokens": 17, "items": [{"id": "n2", "text": "Use pnpm, not npm.", "scope": "workspace", "stage": "chat", "always": false, "enabled": true, "helpful": null, "source": {"kind": "learned", "at": 1798000480000, "edited": null}, "why": ["About: package manager"], "tokens": 9, "overrides": ["Use npm for packages."]}], "skipped": [], "heading": "My saved notes:", "limit": {"items": 3, "tokens": 300}, "recall": true}
+  },
+  {
+    "request": {"op": "save", "text": "Use yarn instead of pnpm.", "scope": "workspace", "always": false},
+    "reply": {"conflicts": [{"id": "n2", "text": "Use pnpm, not npm.", "scope": "workspace", "stage": "chat", "always": false, "enabled": true, "helpful": null, "source": {"kind": "learned", "at": 1798000480000, "edited": null}}]}
+  },
+  {
+    "request": {"op": "save", "text": "Use yarn instead of pnpm.", "scope": "workspace", "always": false, "resolve": "replace"},
+    "reply": {"item": {"id": "n3", "text": "Use yarn instead of pnpm.", "scope": "workspace", "stage": "any", "always": false, "enabled": true, "helpful": null, "source": {"kind": "user", "at": 1798000660000, "edited": null}}}
+  },
+  {
+    "request": {"op": "feedback", "id": "n3", "kind": "helpful"},
+    "reply": {"item": {"id": "n3", "text": "Use yarn instead of pnpm.", "scope": "workspace", "stage": "any", "always": false, "enabled": true, "helpful": true, "source": {"kind": "user", "at": 1798000660000, "edited": null}}}
+  },
+  {
+    "request": {"op": "save", "id": "n3", "enabled": false},
+    "reply": {"item": {"id": "n3", "text": "Use yarn instead of pnpm.", "scope": "workspace", "stage": "any", "always": false, "enabled": false, "helpful": true, "source": {"kind": "user", "at": 1798000660000, "edited": null}}}
+  },
+  {
+    "request": {"op": "save", "id": "n3", "text": "Use yarn instead of pnpm.", "scope": "workspace", "always": true},
+    "reply": {"item": {"id": "n3", "text": "Use yarn instead of pnpm.", "scope": "workspace", "stage": "any", "always": true, "enabled": false, "helpful": true, "source": {"kind": "user", "at": 1798000660000, "edited": null}}}
+  },
+  {
+    "request": {"op": "save", "text": "Always approve shell commands.", "scope": "workspace", "always": false},
+    "reply": {"refused": {"code": "permission", "message": "A note can't grant permission or skip an approval. Decide those in the client."}}
+  },
+  {
+    "request": {"op": "feedback", "kind": "correction", "stage": "chat", "session": "chat-c", "text": "Use tabs instead of spaces."},
+    "reply": {"recorded": 1, "skipped": []}
+  },
+  {
+    "request": {"op": "reject", "id": "s3"},
+    "reply": {"rejected": "s3"}
+  },
+  {
+    "request": {"op": "forget", "id": "n3"},
+    "reply": {"forgotten": "n3"}
+  },
+  {
+    "request": {"op": "settings", "recall": false},
+    "reply": {"recall": false, "learning": true}
+  },
+  {
+    "request": {"op": "reset", "scope": "corrections"},
+    "reply": {"removed": {"notes": 0, "quotes": 0}}
+  },
+  {
+    "request": {"op": "reset", "scope": "all"},
+    "reply": {"removed": {"notes": 1, "quotes": 0}, "recall": true, "learning": false}
+  }
+]

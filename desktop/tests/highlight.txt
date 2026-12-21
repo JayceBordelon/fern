@@ -1,0 +1,153 @@
+=== js
+‹keyword import› {a ‹keyword as› b} ‹keyword from› ‹string "./x.js"›;
+‹comment /* one›
+‹comment  two */› ‹keyword const› f = ‹keyword async› (type) => { ‹keyword await› ‹name g›(‹string `a ${b} c›
+‹string d`›); }; ‹comment // done›
+‹keyword const› re = ‹string /["'\/]*x[/]/gi›, n = ‹number 0xff› + ‹number 1_000.5e3› / ‹number 2› / k;
+path.‹name replace›(‹string /\/*$/›, ‹string ""›); obj.default = {type: ‹string 'x'›, get: ‹number 1›};
+‹keyword class› ‹name Foo› ‹keyword extends› ‹name Bar› { ‹keyword get› ‹name y›() { ‹keyword return› ‹keyword this›.#x ?? ‹keyword undefined›; } }
+=== tsx
+‹keyword export› ‹keyword type› ‹name Id› = string | number;
+‹keyword interface› ‹name Row› { ‹keyword readonly› id: ‹name Id›; name?: string }
+‹keyword const› x = <‹name Item› label=‹string "a"› />;
+=== rust,ignore
+‹comment #[derive(Debug)]›
+‹keyword pub› ‹keyword struct› ‹name Run›<‹key 'a›> { id: &‹key 'a› str }
+‹keyword fn› ‹name main›() -> ‹name Result›<(), ‹name Error›> { ‹comment // go›
+    ‹keyword let› s = ‹string "multi \"line\"›
+‹string       still"›; ‹keyword let› c = ‹string '\n'›; ‹keyword let› q = ‹string '"'›;
+    ‹name println›!(‹string "{s}"›, ‹number 0›..‹number 10u8›); ‹keyword let› r = ‹string r#"raw "x" "#›; ‹keyword Self›::‹name new›(‹number 1.5e3›)
+}
+=== python
+‹name @decorator›(x)
+‹keyword def› ‹name f›(‹keyword self›, n: int = ‹number 3›) -> ‹keyword None›:
+    ‹string """Doc›
+‹string     string"""› ‹comment # not a string›
+    ‹keyword return› f‹string "{n}"› ‹keyword if› n ‹keyword else› re.‹name match›(r‹string "\d+"›, ‹string 'x'›)
+=== go
+‹keyword func› (s *‹name Server›) ‹name Run›(ctx context.‹name Context›) error {
+	x := ‹string `raw›
+‹string \d`› + ‹string "a"›
+	‹keyword if› err != ‹keyword nil› { ‹keyword return› fmt.‹name Errorf›(‹string "x: %w"›, err) }
+}
+=== ruby
+‹keyword def› ‹name greet›(name) ‹comment # hi›
+  puts ‹string "Hi #{name}"› ‹keyword unless› name.nil?
+‹keyword end›
+=== c++
+‹keyword #include› <vector>
+‹keyword public› ‹keyword static› ‹keyword int› ‹name main›() { ‹keyword return› ‹number 0x1F›; } ‹comment /* done */›
+=== sql
+‹keyword SELECT› id, ‹name count›(*) ‹keyword AS› n ‹keyword from› users u ‹comment -- all›
+‹keyword WHERE› name = ‹string 'O''Brien'› ‹keyword AND› age >= ‹number 21›;
+=== css
+‹name #chat› ‹name .assistant›:hover, a:focus { ‹key color›:‹name var›(‹key --title›); ‹key margin›:‹number 0› ‹number .4em› ‹number 10px›; }
+‹keyword @media› (max-width:‹number 720px›) { ‹comment /* x */›
+  ‹key --mono›: ‹string "Geist Mono"›;
+  ‹key background›: ‹number #0a1b23› ‹keyword !important›;
+}
+=== html
+‹comment <!-- a›
+‹comment b -->›‹keyword <div› ‹key class›=‹string "x"› ‹key data-id›=‹string '1'› hidden>Tom ‹number &amp;› ‹keyword <b›>x‹keyword </b›>‹keyword </div›>
+‹keyword <img› src=x ‹key onerror›=‹string "run()"›>
+=== markdown
+‹keyword # Title with `code`›
+‹comment > ›quote ‹name **bold**› and ‹key [a](https://x.org)›
+‹key - [x]› done
+‹key 3.› three ‹string `y`›
+‹string ```js›
+‹string const a = 1;›
+‹string ```›
+after ‹name __b__›
+=== yaml
+‹comment # comment›
+‹key on›: push
+‹key jobs›:
+‹key   - name›: ‹string "Build it"› ‹comment # x›
+‹key     enabled›: ‹number true›
+‹key     url›: http://x.org:80/y
+‹key     note›: don't stop
+‹key     n›: ‹number 3.5›
+=== toml
+‹name [package]›
+‹key version› = ‹string "1.0.0"›
+‹key edition› = ‹number 2024›
+=== dockerfile
+‹keyword FROM› node:24-slim AS build
+‹keyword RUN› npm ci && echo ‹key $HOME›
+=== json
+{‹key "id"›:‹number 12345678901234567890›,‹key "ok"›:‹number true›,‹key "list"›:[‹number -1.5e3›,‹number null›,‹string "a\"b"›],‹key "nested"›:{‹key "k"›:‹string "v"›}} ‹comment // c›
+{‹key "partial"›: tru
+{... the rest of "this" is left alone: 12
+=== diff
+‹comment diff --git a/x.js b/x.js›
+‹comment index 123..456 100644›
+‹hunk --- a/x.js›
+‹hunk +++ b/x.js›
+‹hunk @@ -1,3 +1,3 @@ fn›
+ same
+‹removed -old›
+‹added +new›
+‹removed --- a removed comment›
+‹comment \ No newline at end of file›
+=== sh
+‹comment #!/bin/bash›
+‹keyword export› ‹key FOO›=bar ‹key BAZ›=‹string "a b"›
+‹keyword if› [ ‹key -f› ‹string "$HOME/x"› ]; ‹keyword then› ‹keyword echo› ‹string "it's $FOO"›; ‹keyword fi› ‹comment # done›
+‹keyword cat› ‹name <<'EOF'› > out.txt
+‹string echo not a command 'x›
+‹string EOF›
+‹keyword git› commit ‹key -m› ‹string "first›
+‹string second"› && ‹keyword npm› run build ‹key --prefix› desktop 2>&1 | ‹keyword tee› log.txt
+‹keyword for› f in *.txt; ‹keyword do› ‹keyword rm› ‹key -rf› -- ‹string "$f"›; ‹keyword done›
+‹key FOO›=1 ‹key BAR›=2 ‹keyword ./run.sh› ‹key --flag›=value; ‹keyword echo› \"x $((1<<3)) ‹key ${x:-y}›
+=== bash
+‹comment $ ›‹keyword cargo› test ‹key --locked›
+running 2 tests
+test foo::bar ... ‹good ok›
+test foo::baz ... ‹error FAILED›
+test result: ‹error FAILED›. ‹good 1 passed›; ‹error 1 failed›; 0 ignored
+‹comment jay@fern ~ % ›‹keyword docker› run \
+    ‹key -p› 80:80 nginx
+‹error error›: could not compile `fern`
+=== log
+‹comment 2026-12-21T09:05:01.123Z›  ‹key INFO› fern::daemon: started ‹key port›=4318 ‹key path›=‹string "/x y"›
+[‹comment 2026-12-21 09:05:02,5›] [‹error error›] Something broke
+‹comment 09:05:03› ‹warn WARN› retrying in 5s
+‹key level›=‹error error› ‹key msg›=‹string "bad thing"› ‹key code›=7
+‹comment DEBUG› quiet
+=== stacktrace
+‹error TypeError›: Cannot read properties of undefined (reading 'x')
+    at ‹name Object.<anonymous>› (‹key /srv/app/index.js:12:5›)
+    at async ‹name run› (‹key file:///srv/app/run.mjs:3:1›)
+‹error Traceback (most recent call last)›:
+  ‹key File "app.py", line 3›, in main
+‹error KeyboardInterrupt›
+‹error Exception› in thread ‹string "main"› ‹error java.lang.NullPointerException›: x
+	at ‹name com.foo.Bar.baz›(‹key Bar.java:12›)
+thread 'main' ‹error panicked› at ‹key src/main.rs:4:5›:
+   4: ‹name core::panicking::panic_fmt›
+             at ‹key /rustc/abc/library/core/src/panicking.rs:75:14›
+‹error error›[E0382]: borrow of moved value: `x`
+  --> ‹key src/main.rs:3:5›
+‹warn Warning›: unused variable
+===
+‹good ✔› passes (0.9ms)
+‹error ✖› fails
+‹good 3 passed›, ‹error 2 failed›, ‹warn 1 warning›, 0 errors
+npm ‹error ERR!› code E404
+‹key Status›: ‹good ok›
+‹key - exit_code›: 1
+{‹key "level"›:‹string "info"›,‹key "n"›:‹number 1›}
+  ‹key "key"›: [‹number 1›, ‹number 2›],
+‹keyword <result› ‹key status›=‹string "ok"›>done‹keyword </result›>
+See https://example.org:8080/a, it's fine, don't worry
+plain words stay plain: nothing here
+if (error) { console.error(new Error(x)); }
+‹comment $ ›‹keyword git› diff
+‹comment diff --git a/x b/x›
+‹hunk @@ -1 +1 @@›
+‹removed -old›
+‹added +new›
+‹comment $ ›‹keyword echo› ‹string "done"›
+‹good ok›

@@ -1,0 +1,17 @@
+#chat #preferences:has(#connections-panel[open],#learning-panel[open],#history-panel[open]) { width:min(680px,94vw); }
+#preferences > details { padding:9px 0; border-top:1px solid var(--track); }
+#preferences > details > summary { font-weight:550; cursor:pointer; }
+#history-search input { min-width:0; width:100%; }
+#history-results { padding:0; max-height:32vh; overflow:auto; list-style:none; }
+#history-results li { padding:8px 0; border-top:1px solid var(--track); overflow-wrap:anywhere; }
+#history-results small { display:block; color:var(--detail); }
+#history-status, #grants { font-size:13px; overflow-wrap:anywhere; }
+
+
+#receipt { display:block; font-size:12px; color:var(--secondary); padding:0 6px 6px; }
+#receipt[hidden] { display:none; }
+#requests { max-height:43vh; overflow-y:auto; }
+/* Keep one queued row and its controls in view during a decision. */
+#chat #requests:has(#prompt-box:not([hidden])):has(.followups:not([hidden])) { max-height:calc(30vh + 116px); }
+#chat #requests:has(.followups:not([hidden])) #prompt-box { max-height:30vh; }
+#chat #requests:has(#prompt-box:not([hidden])) .followups { max-height:98px; overflow:auto; }

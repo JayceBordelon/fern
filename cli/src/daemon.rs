@@ -42,17 +42,19 @@ fn reply(v: Value) -> Response {
 }
 
 mod signals;
+mod task_list;
 use signals::Turn;
 
 struct Log {
     ingest: Ingest,
     milestones: BTreeMap<(String, String), Value>,
+    tasks: BTreeMap<(String, String), task_list::Task>,
     turns: BTreeMap<(String, String), Turn>,
 }
 pub(crate) struct Daemon {
     log: Mutex<Log>,
     decoding: Arc<Mutex<()>>,
-    store: Store,
+    pub(crate) store: Store,
     publish: broadcast::Sender<Arc<Value>>,
     callbacks: Callbacks,
     pub(crate) workers: Workers,
@@ -70,6 +72,7 @@ impl Daemon {
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
                 milestones: BTreeMap::new(),
+                tasks: BTreeMap::new(),
                 turns: BTreeMap::new(),
             }),
             publish: broadcast::channel(8192).0,
@@ -94,6 +97,7 @@ impl Daemon {
         }
         let written = self.store.write(messages).await?;
         for m in written {
+            log.observe_task(&m);
             if let Some(step) = m.get("milestone") {
                 log.milestones.insert(
                     (
@@ -128,6 +132,7 @@ impl Daemon {
         log.ingest.prune(now, &expired);
         self.workers.prune(&expired);
         log.milestones.retain(|(id, _), _| !expired.contains(id));
+        log.tasks.retain(|(id, _), _| !expired.contains(id));
         log.turns.retain(|(id, _), _| !expired.contains(id));
         Ok(())
     }
@@ -151,6 +156,19 @@ impl Daemon {
     }
 }
 
+fn filter_live_event(msg: &mut Arc<Value>, run_filtered: bool) {
+    if let Some(event) = msg.get("event")
+        && (run_filtered || event.get("estimated_usd").is_some())
+        && let Some(fields) = Arc::make_mut(msg)["event"].as_object_mut()
+    {
+        if run_filtered {
+            fields.retain(|key, _| !key.starts_with("tok_"));
+        } else {
+            fields.remove("estimated_usd");
+        }
+    }
+}
+
 async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     let run = params.get("run").cloned();
     let after = params
@@ -160,6 +178,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .map_err(bad)?
         .unwrap_or(0);
     let plans = params.contains_key("usage");
+    let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
     let log = app.log.lock().await;
     let mut live = app.publish.subscribe();
@@ -183,7 +202,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         Value::Null
     };
     let stream = async_stream::stream! {
-        let initial=if plans{json!({"usage":usage}).to_string()}else{String::new()};
+        let initial=if mark{json!({"snapshot":"begin"}).to_string()}else if plans{json!({"usage":usage}).to_string()}else{String::new()};
         yield Ok::<_,std::io::Error>(format!("{initial}\n"));
         let mut refresh=tokio::time::interval(Duration::from_secs(300));
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -198,6 +217,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
             }
         }
         for m in milestones.into_iter().chain(states) {yield Ok(format!("{m}\n"))}
+        if mark {yield Ok(format!("{}\n",json!({"snapshot":"end"})))}
         loop{
             tokio::select!{
                 _=app.stop.cancelled()=>break,
@@ -206,13 +226,14 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                     tokio::spawn(async move{let _=server.refresh().await;});
                 },
                 msg=live.recv()=>match msg{
-                    Ok(msg)=>{
+                    Ok(mut msg)=>{
                         if let Some(v)=msg.get("usage"){
                             if !plans || usage==*v {continue}
                             usage=v.clone();
                         } else {
                             if run.as_ref().is_some_and(|r|msg.as_object().and_then(|o|o.values().next()).is_none_or(|m|m["run_id"]!=*r)){continue}
                             if msg["event"]["seq"].as_i64().is_some_and(|n|n<=seq){continue}
+                            filter_live_event(&mut msg, run.is_some());
                         }
                         yield Ok(format!("{msg}\n"));
                     },
@@ -252,6 +273,20 @@ async fn hook(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value
         .map_err(bad)?;
     Ok(reply(json!({})))
 }
+fn native_caller(headers: &HeaderMap) -> bool {
+    !headers.contains_key("origin")
+        && header(headers, "host").is_some_and(|host| {
+            host.split_once(':').is_some_and(|(name, port)| {
+                matches!(name, "127.0.0.1" | "localhost") && port.parse::<u16>().is_ok()
+            })
+        })
+}
+async fn require_native(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if !native_caller(request.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
+}
 async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
     // A disconnected client must not strand a child between spawn and monitor registration.
     tokio::spawn(dispatch(app, headers, msg))
@@ -275,6 +310,8 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     };
     let run = header(&headers, "x-fern-run");
     let agent = header(&headers, "x-fern-agent");
+    let desktop =
+        run.is_some() && agent.is_none() && header(&headers, "x-fern-desktop") == Some("1");
     let params = &msg["params"];
     let result = match msg["method"].as_str() {
         Some("initialize") => {
@@ -284,23 +321,34 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         Some("tools/list") => {
             let catalog: Value =
                 serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
-            let tools: Vec<_> = catalog
+            let mut tools: Vec<_> = catalog
                 .as_array()
                 .unwrap()
                 .iter()
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
                     Some("commit" | "say" | "worker_state") => agent.is_some() && run.is_some(),
-                    Some("routing_guide" | "report_failure") => agent.is_none() && run.is_some(),
+                    Some("routing_guide" | "report_failure" | "task_list") => {
+                        agent.is_none() && run.is_some()
+                    }
                     _ => agent.is_none(),
                 })
                 .collect();
+            let offer;
+            if desktop {
+                offer = crate::handoff::tool();
+                tools.push(&offer);
+            }
             json!({"tools":tools})
         }
         Some("tools/call") => {
             let args = &params["arguments"];
             let name = params["name"].as_str().unwrap_or_default();
-            let result = call(&app, run, agent, name, args).await;
+            let result = if desktop && name == "handoff" {
+                crate::handoff::acknowledge(args)
+            } else {
+                call(&app, run, agent, name, args).await
+            };
             let failed = result.is_err();
             let text = match result {
                 Ok(Value::String(s)) => s,
@@ -383,11 +431,15 @@ async fn call(
         agent.is_none(),
         "Workers cannot delegate or manage other workers."
     );
-    if name == "routing_guide" {
+    if matches!(name, "routing_guide" | "task_list") {
         ensure!(
             args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
-            "routing_guide takes no arguments."
+            "{name} takes no arguments."
         );
+        if name == "task_list" {
+            let log = app.log.lock().await;
+            return Ok(log.task_list(run, app.workers.list()));
+        }
         return Ok(serde_json::from_str(include_str!("../routing-guide.json"))?);
     }
     app.worker_call(run, name, args).await
@@ -442,7 +494,9 @@ async fn consent(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response())
 }
 async fn health(State(app): State<App>) -> Response {
-    reply(json!({"fern":VERSION,"note":app.note,"viewers":app.publish.receiver_count()}))
+    reply(
+        json!({"fern":VERSION,"protocol":crate::local::PROTOCOL,"note":app.note,"viewers":app.publish.receiver_count()}),
+    )
 }
 fn routes(app: App) -> Router {
     Router::new()
@@ -458,6 +512,8 @@ fn routes(app: App) -> Router {
         .route("/sync",get(|State(a):State<App>|async move{a.sync.status().await.map(reply).map_err(bad)}))
         .route("/sync/pull",post(|State(a):State<App>|async move{a.sync.pull().await.map(reply).map_err(bad)}))
         .route("/auth/wait",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.wait(&q)}))
+        .route_layer(axum::middleware::from_fn(require_native))
+        // Browser sign-in has its own state and consent checks.
         .route("/auth/callback",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.arrive(&q)}))
         .route("/auth/consent",post(consent).layer(DefaultBodyLimit::max(1024)))
         .with_state(app)
@@ -501,12 +557,25 @@ pub async fn run() -> Result<()> {
     // Bind before opening SQLite. The listeners form the single-instance lock.
     let logs = TcpListener::bind(("127.0.0.1", 4318)).await?;
     let http = TcpListener::bind(("127.0.0.1", 4319)).await?;
+    let home = crate::state_dir();
+    let local = crate::local::listen(&home)?;
     let (catalog, note) = windows().await;
     let store = Store::open(&crate::state_dir().join("fern.db")).await?;
     let app = Daemon::new(store, catalog, note);
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
-    let result = serve(app.clone(), logs, http);
+    let result = async {
+        let main = serve(app.clone(), logs, http);
+        tokio::pin!(main);
+        tokio::select! {
+            result = &mut main => result,
+            result = crate::local::serve(local, app.store.clone()) => {
+                app.stop.cancel();
+                main.await?;
+                result
+            }
+        }
+    };
     let signal = async {
         tokio::select! {_=term.recv()=>{},_=interrupt.recv()=>{},_=app.stop.cancelled()=>{}}
         app.stop.cancel();
@@ -517,6 +586,7 @@ pub async fn run() -> Result<()> {
 async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
     let service = Router::new()
         .route("/v1/logs", post(otlp))
+        .route_layer(axum::middleware::from_fn(require_native))
         .layer(DefaultBodyLimit::max(crate::wire::LIMIT))
         .with_state(app.clone());
     let mut servers = tokio::task::JoinSet::new();
@@ -569,6 +639,20 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn garden_rejects_foreign_hosts_and_browser_origins() {
+        let mut h = HeaderMap::new();
+        assert!(!native_caller(&h));
+        h.insert("host", "localhost:4318".parse().unwrap());
+        assert!(native_caller(&h));
+        h.insert("host", "127.0.0.1:4319".parse().unwrap());
+        assert!(native_caller(&h));
+        h.insert("origin", "null".parse().unwrap());
+        assert!(!native_caller(&h));
+        h.remove("origin");
+        h.insert("host", "external.invalid:4319".parse().unwrap());
+        assert!(!native_caller(&h));
+    }
     async fn fixture() -> App {
         Daemon::new(
             Store::open(":memory:".as_ref()).await.unwrap(),
@@ -576,26 +660,16 @@ mod tests {
             None,
         )
     }
-    #[tokio::test]
-    async fn replay_boundary_and_worker_scoping() {
-        let app = fixture().await;
-        let rows: Vec<Value> = include_str!("../tests/fixtures/run.jsonl")
-            .lines()
-            .map(|s| serde_json::from_str(s).unwrap())
-            .collect();
-        app.record(|_| Ok(rows)).await.unwrap();
-        let stream = stream(
-            State(app.clone()),
-            Query(HashMap::from([("run".into(), "rfixture".into())])),
-        )
-        .await
-        .unwrap();
+    async fn streamed_events(app: &App, run: Option<&str>, mut live: Vec<Value>) -> Vec<Value> {
+        let params = run.into_iter().map(|r| ("run".into(), r.into())).collect();
+        let stream = stream(State(app.clone()), Query(params)).await.unwrap();
         assert_eq!(app.publish.receiver_count(), 1);
         let update = json!({"milestone":{"run_id":"rfixture","agent_id":"w1","done":1,"total":2,"label":"new"}});
-        app.record(|_| Ok(vec![update.clone()])).await.unwrap();
+        live.push(update.clone());
+        app.record(|_| Ok(live)).await.unwrap();
         let mut body = stream.into_body().into_data_stream();
         use futures_util::StreamExt;
-        let mut seq = Vec::new();
+        let mut events = Vec::new();
         loop {
             let buf = tokio::time::timeout(Duration::from_secs(1), body.next())
                 .await
@@ -609,13 +683,132 @@ mod tests {
             if v == update {
                 break;
             }
-            if let Some(n) = v["event"]["seq"].as_i64() {
-                seq.push(n)
+            if let Some(event) = v.get("event") {
+                events.push(event.clone())
             }
         }
-        assert_eq!(seq, (1..=11).collect::<Vec<_>>());
         drop(body);
         assert_eq!(app.publish.receiver_count(), 0);
+        events
+    }
+
+    #[tokio::test]
+    async fn worker_costs_match_live_and_replay_across_reruns() {
+        let app = fixture().await;
+        let agent = |id: &str, model: &str| json!({"agent":{"run_id":"rfixture","agent_id":id,"title":"Review","model":model}});
+        let cases = [
+            ("w1", "usage", Some(40_000), Some(900), Some(0.356)),
+            ("w1", "agent_end", None, None, None),
+            ("w2", "usage", Some(272_000), Some(100), Some(0.545)),
+            ("w2", "usage", Some(272_001), Some(100), Some(1.089504)),
+            ("w1", "agent_start", None, None, None),
+            ("w1", "usage", Some(1_000), Some(0), Some(0.008)),
+            ("w1", "usage", Some(0), Some(0), Some(0.0)),
+            ("w1", "usage", None, Some(1), None),
+            ("w1", "usage", Some(1), None, None),
+            ("w1", "usage", Some(-1), Some(1), None),
+            ("w3", "usage", Some(1), Some(1), None),
+        ];
+        app.record(|_| Ok(vec![agent("w1", "gpt-6.3-astra")]))
+            .await
+            .unwrap();
+        let mut batch = vec![agent("w2", "gpt-6.2-sol"), agent("w3", "unknown")];
+        batch.extend(cases.iter().map(|(id, kind, input, output, _)| {
+            json!({"event":{"run_id":"rfixture","agent_id":id,"kind":kind,"harness":"codex",
+                "tok_in":input,"tok_out":output,"estimated_usd":99}})
+        }));
+        let live = streamed_events(&app, Some("rfixture"), batch).await;
+        let replay = streamed_events(&app, Some("rfixture"), vec![]).await;
+        for events in [live, replay] {
+            assert_eq!(events.len(), cases.len());
+            for (i, (id, kind, _, _, cost)) in cases.into_iter().enumerate() {
+                let event = &events[i];
+                assert_eq!(event["seq"], i + 1);
+                assert_eq!(event["agent_id"], id);
+                assert_eq!(event["kind"], kind);
+                assert_eq!(event.get("estimated_usd"), cost.map(Value::from).as_ref());
+                for key in ["tok_in", "tok_out", "model"] {
+                    assert!(event.get(key).is_none());
+                }
+            }
+        }
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn worker_costs_survive_model_changes_within_and_after_a_batch() {
+        let app = fixture().await;
+        let agent =
+            |model: &str| json!({"agent":{"run_id":"rfixture","agent_id":"w1","model":model}});
+        let usage = json!({"event":{"run_id":"rfixture","agent_id":"w1","kind":"usage",
+            "harness":"codex","tok_in":40_000,"tok_out":900,"estimated_usd":99}});
+        let batch = vec![
+            usage.clone(),
+            agent("gpt-6.3-astra"),
+            usage.clone(),
+            agent("gpt-6.2-sol"),
+            usage,
+        ];
+        let live = streamed_events(&app, Some("rfixture"), batch).await;
+        app.record(|_| Ok(vec![agent("unknown")])).await.unwrap();
+        let replay = streamed_events(&app, Some("rfixture"), vec![]).await;
+        for events in [live, replay] {
+            assert_eq!(events.len(), 3);
+            assert!(events[0].get("estimated_usd").is_none());
+            assert_eq!(events[1]["estimated_usd"], 0.356);
+            assert_eq!(events[2]["estimated_usd"], 0.089);
+        }
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unfiltered_stream_keeps_its_original_usage_fields() {
+        let app = fixture().await;
+        let agent = json!({"agent":{"run_id":"rfixture","agent_id":"w1","model":"gpt-6.3-astra"}});
+        let usage = json!({"event":{"run_id":"rfixture","agent_id":"w1","kind":"usage",
+            "harness":"codex","tok_in":10,"tok_out":5}});
+        let live = streamed_events(&app, None, vec![agent, usage]).await;
+        let replay = streamed_events(&app, None, vec![]).await;
+        assert_eq!(live[0]["tok_in"], 10);
+        assert_eq!(live[0]["tok_out"], 5);
+        assert!(replay[0].get("tok_in").is_none());
+        assert!(replay[0].get("tok_out").is_none());
+        assert!(live[0].get("estimated_usd").is_none());
+        assert!(replay[0].get("estimated_usd").is_none());
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn task_list_requires_a_bound_run_and_accepts_no_target() {
+        let app = fixture().await;
+        for (run, args) in [
+            (None, json!({})),
+            (Some("r1"), json!({"run":"r2"})),
+            (Some("r1"), json!({"worker":"w2"})),
+            (Some("r1"), json!([])),
+        ] {
+            assert!(call(&app, run, None, "task_list", &args).await.is_err());
+        }
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_and_worker_scoping() {
+        let app = fixture().await;
+        let rows: Vec<Value> = include_str!("../tests/fixtures/run.jsonl")
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        app.record(|_| Ok(rows)).await.unwrap();
+        let events = streamed_events(&app, Some("rfixture"), vec![]).await;
+        let seq: Vec<_> = events.iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+        assert_eq!(seq, (1..=11).collect::<Vec<_>>());
+        assert_eq!(events[7]["estimated_usd"], 0.356);
+        for event in events {
+            if event["kind"] != "usage" || event["agent_id"] == "main" {
+                assert!(event.get("estimated_usd").is_none());
+            }
+        }
         for tool in [
             "worker_start",
             "worker_status",
@@ -623,6 +816,7 @@ mod tests {
             "worker_stop",
             "report_failure",
             "routing_guide",
+            "task_list",
         ] {
             assert!(
                 call(&app, Some("rfixture"), Some("w1"), tool, &json!({}))
