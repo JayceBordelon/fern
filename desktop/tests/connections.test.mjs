@@ -62,7 +62,7 @@ test("Clients are compared by exact name and only display fields are shown",asyn
   const ui=setup();
   observeConnections(codex([
     {name:"linear",status:"auth",tools:[]},
-    {name:"garden",status:"connected",tools:["say"]},
+    {name:"fern",status:"connected",tools:["say"]},
     {name:"GitHub",status:"connected",tools:["CANARY"]},
     {name:"github",status:"connected",tools:["CANARY","CANARY"]},
     {name:"slow",status:"configured",tools:[]},

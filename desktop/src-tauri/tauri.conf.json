@@ -22,7 +22,7 @@
       "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
       "capabilities": [
         {
-          "identifier": "garden",
+          "identifier": "events",
           "windows": ["main"],
           "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
         }

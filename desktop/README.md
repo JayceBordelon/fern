@@ -8,7 +8,7 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 
 ## Start a chat
 
-1. Open the app or run `fern desktop` from your workspace with this checkout’s CLI. See [launch options](../docs/garden.md#desktop-garden) if the CLI cannot find the app.
+1. Open the app or run `fern desktop` from your workspace with this checkout’s CLI. If the CLI cannot find the app, set `FERN_DESKTOP_BIN` to its executable. Otherwise Fern looks for `fern-desktop` beside `fern`, then on `PATH`.
 2. Type a message and press **Enter**. Fern asks for a default model, effort and workspace when needed. Change the default in **Settings** before starting a new conversation. Resumed chats stay with their original client.
 
 Finder and the Dock use the dark green icon when Fern is closed. While Fern runs, **Settings > Dock icon** lets you follow macOS appearance with **System** or choose **Light** or **Dark**.
@@ -79,13 +79,17 @@ Advanced also offers accounts, preferences, plan usage and shutdown. **Stop Fern
 
 **Desktop failures** groups up to 100 entries in `desktop-failures.json` in Fern’s state directory. Fern replaces this private file atomically. It stores only client, stage, code, latest timestamp and count. It excludes messages, paths and arguments. [Worker failure sharing](../docs/account.md#share-failures) is separate.
 
-## Garden
+## Workers
 
-Chat shows only workers active on its run. Select a worker for its task, model and estimated cost. Escape closes the inspector. The standalone Garden also shows waiting and completed tasks in **Run history**. Pausing motion keeps labels live. Reduced motion starts the Garden paused. Speech bubbles last up to four seconds.
+When the chat starts workers, the lead and each worker appear on one line above the message box. A worker shows its role, model, state, reported progress and latest status. Its color follows its model family. A message to a worker travels out from the lead, and a worker’s note, question or result travels back. Reduced motion highlights the path instead.
+
+Select a worker for its task, open question, final reply and messages. Escape closes it. When a worker asks a question, the question waits above the message box. **Reply** answers that worker directly.
+
+This chat’s lead receives workers’ messages after your own follow-ups. A question or a result goes to the lead at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the lead is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
 
 - Use `fern desktop --no-orchestrator` to omit the delegation prompt.
-- Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent.
-- In a Fern-launched Antigravity conversation, ask for Garden’s `task_list` to see worker titles, progress, states and estimates. This requires the updated daemon. Fern uses `--no-server` and does not publish tasks to Google’s conversation store.
+- Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent, and its lead receives its own messages.
+- In a Fern-launched Antigravity conversation, ask for Fern’s `task_list` to see worker titles, progress, states and estimates. This requires the updated daemon. Fern uses `--no-server` and does not publish tasks to Google’s conversation store.
 
 ### Worker estimates
 

@@ -24,7 +24,7 @@ impl Launch {
     fn arguments(&self, run: &str) -> Result<Vec<String>, String> {
         let mode = self.mode.as_str();
         match mode {
-            "pref" | "failures" | "status" | "garden" | "login" | "logout" | "stop" | "help" => {
+            "pref" | "failures" | "status" | "login" | "logout" | "stop" | "help" => {
                 return Ok(vec![mode.to_owned()]);
             }
             "new" | "continue" | "resume" => {}
@@ -51,7 +51,6 @@ impl Launch {
             &self.model,
             "--run",
             run,
-            "--no-garden",
         ]
         .map(str::to_owned)
         .into();
@@ -182,7 +181,9 @@ mod tests {
         );
         session.mode = "status".into();
         assert_eq!(session.arguments("run").unwrap(), ["status"]);
-        session.mode = "sh".into();
-        assert!(session.arguments("run").is_err());
+        for mode in ["sh", "garden"] {
+            session.mode = mode.into();
+            assert!(session.arguments("run").is_err(), "{mode}");
+        }
     }
 }

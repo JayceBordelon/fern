@@ -1,0 +1,58 @@
+/* Rules every part of the window shares. Later sheets refine them. */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  color: var(--title);
+  font: 500 14px/1.35 -apple-system, BlinkMacSystemFont, "DejaVu Sans", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+h1, h2, p, dl, dd { margin: 0; }
+:where(h1, header, button):where(:not([hidden])) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+button, select {
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  padding: 0;
+  cursor: pointer;
+  justify-content: center;
+}
+button svg { width: 16px; }
+select { width: 118px; text-overflow: ellipsis; }
+button:hover, select:hover {
+  color: var(--sprout);
+  background: var(--forest);
+  border-color: var(--frond);
+}
+button:active { background: var(--line); }
+:focus-visible { outline: 2px solid var(--sprout); outline-offset: 2px; }
+dialog {
+  width: min(94%, 460px);
+  max-height: 90vh;
+  background: var(--midnight);
+  border: 1px solid var(--track);
+  border-radius: 12px;
+  padding: 22px;
+  color: var(--title);
+  overflow-wrap: anywhere;
+}
+dialog::backdrop { background: color-mix(in srgb, var(--background) 76%, transparent); }
+dl {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--track);
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 9px 16px;
+}
+dt { color: var(--detail); }

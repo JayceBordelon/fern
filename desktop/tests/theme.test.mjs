@@ -76,10 +76,6 @@ test("Every text color of a light window is readable on each of its surfaces", (
     assert.ok(contrast(color("var(--background)", day), color(`var(--${accent})`, day)) >= 4.5, accent);
   }
   assert.ok(contrast(color("var(--title)", day), color("var(--glow)", day)) >= 4.5, "selected text");
-  // The canvas hills are painted from the dark palette behind the hint line.
-  const hills = Number(light("#sky").opacity) * 88 + "%";
-  const ground = color(`color-mix(in srgb,var(--deep) ${hills},var(--grove))`, scope({"--deep": raw.hills}, day));
-  assert.ok(contrast(color("var(--detail)", day), ground) >= 4.5, "hint over the hills");
 });
 
 test("Syntax colors stay readable and tell their kinds apart in both themes", () => {
@@ -106,16 +102,33 @@ test("Syntax colors stay readable and tell their kinds apart in both themes", ()
   }
 });
 
-test("Each worker keeps its hue, with readable names and speech, in a light Garden", () => {
-  for (const tone of [...Object.values(palette.desktop.themes).map(row => row[1]), raw.sprout]) {
-    const worker = scope({"--tone": tone, ...light(".worker")}, day);
-    const info = scope(light(".info"), worker), details = scope({"--tone": tone}, day);
-    for (const surface of surfaces) {
-      for (const text of [color("var(--tone)", info), color(light("#worker").color, details)]) {
-        assert.ok(contrast(text, color(`var(--${surface})`, day)) >= 4.5, tone + " on " + surface);
+test("Every model family's color stays readable in the live layer, in both themes", () => {
+  const live = rules("../ui/live.css");
+  const own = selector => live.find(([name]) => name === selector)?.[1];
+  const base = own(":is(#crew,#messages) [data-family]");
+  const paper = light(":is(#crew,#messages) [data-family]");
+  const hues = live.filter(([name]) => /\[data-family=\w+\]$/.test(name)).map(([, body]) => body["--hue"]);
+  assert.equal(hues.length, 8);
+  for (const hue of hues) {
+    for (const [theme, where, body] of [["dark", dark, base], ["light", day, {...base, ...paper}]]) {
+      const item = scope({"--hue": hue, ...body}, where);
+      const tint = color("var(--tint)", item), mark = color("var(--mark)", item);
+      // A monogram on its disc, and chips and state pills on the page behind the layer.
+      assert.ok(contrast(tint, color("var(--disc)", item)) >= 4.5, `${theme} ${hue} monogram`);
+      for (const surface of surfaces) {
+        const ground = color(`var(--${surface})`, where);
+        assert.ok(contrast(tint, ground) >= 4.5, `${theme} ${hue} text on ${surface}`);
+        // Rings, stems and pulses are marks, so they need 3:1.
+        assert.ok(contrast(mark, ground) >= 3, `${theme} ${hue} mark on ${surface}`);
       }
     }
-    assert.ok(contrast(color(light(".speech").color, worker), color("var(--tone)", worker)) >= 4.5, "speech on " + tone);
+  }
+  // A question stays readable on its own bar.
+  const bar = own(".crew-ask").background;
+  for (const [theme, where] of [["dark", dark], ["light", day]]) {
+    for (const text of ["cream", "title"]) {
+      assert.ok(contrast(color(`var(--${text})`, where), color(bar, where)) >= 4.5, `${theme} ${text} on the question bar`);
+    }
   }
 });
 

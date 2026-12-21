@@ -61,7 +61,8 @@ function load(){
 // A time and a length help someone recognize a lost draft without revealing it.
 function save(chat){
   if(!chat.run&&!chat.thread)return;
-  const items=chat.items.map(({id,at,text,chars,status})=>
+  // Workers' messages stay in the daemon's ledger, so only the person's own are kept here.
+  const items=chat.items.filter(item=>item.origin!=="worker").map(({id,at,text,chars,status})=>
     ({id,at,chars:text?.length??chars,sent:status!=="queued"}));
   const entry=items.length?{run:chat.run,thread:chat.thread,scope:chat.scope,items}:null;
   const record=JSON.stringify(entry);
@@ -155,7 +156,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
   async function steerTurn(item){
     const owner=chat, binding=handOver(item,"steering"), {attempt}=item;
     let took=null,refused=false;
-    try{took=await steer({id:item.id,text:item.text,turn:turn.id},binding);}
+    try{took=await steer({id:item.id,text:item.text,turn:turn.id,origin:item.origin},binding);}
     catch{refused=true;}
     // The turn, the connection or the person may have moved on before this answer.
     if(item.attempt!==attempt)return;
@@ -166,10 +167,11 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     }else if(flight===item)unconfirm(item);
     save(owner);update();
   }
-  function add(text,origin="user"){
+  // A label stands in for text the person did not write, such as workers' messages.
+  function add(text,origin="user",label=""){
     if(chat.key===null||!text?.trim())return null;
     if(chat.items.length>=MAX_WAITING)throw Error("The queue is full. Wait for a reply or remove a message.");
-    const at=Date.now(), item={origin,id:crypto.randomUUID(),at,text,note:"",status:"queued"};
+    const at=Date.now(), item={origin,label,id:crypto.randomUUID(),at,text,note:"",status:"queued"};
     chat.items.push(item);update();
     return item;
   }
@@ -282,7 +284,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     const editing=item.draft!==undefined, resting=item!==flight && !editing, lost=item.text===null;
     row.node.dataset.status=lost?"missing":item.status;
     row.entry.hidden=editing && !lost;
-    set(row.body,lost?"Fern does not keep follow-up text after it closes":preview(item.text));
+    set(row.body,lost?"Fern does not keep follow-up text after it closes":item.label||preview(item.text));
     set(row.note,describe(item));
     row.note.hidden=!row.note.textContent;
     // Leave the value of an open editor alone. Setting it would break a composition.
@@ -290,6 +292,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     row.field.hidden=!editing;
     row.again.hidden=!resting||lost||item.status!=="unconfirmed";
     row.edit.hidden=row.remove.hidden=!resting;
+    if(item.origin==="worker")row.edit.hidden=true;
     row.keep.hidden=row.cancel.hidden=!editing;
     row.keep.disabled=!item.draft?.trim();
     set(row.edit,lost?"Write again":"Edit");
@@ -321,8 +324,8 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
 
   return {bind,state,pause,delivered,failed,completed,
     enqueue:(text,origin)=>add(text,origin)?.id??null,
-    submit(text){
-      const item=add(text);
+    submit(text,origin,label){
+      const item=add(text,origin,label);
       if(!item)return null;
       if(chat.items.length===1 && !chat.paused && steerable())void steerTurn(item);
       return item.id;

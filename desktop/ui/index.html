@@ -7,11 +7,12 @@
   <title>Fern</title>
   <link rel="stylesheet" href="./vendor/xterm.css">
   <link rel="stylesheet" href="./vendor/temml.css">
-  <link rel="stylesheet" href="./garden.css">
+  <link rel="stylesheet" href="./base.css">
   <link rel="stylesheet" href="./chat.css">
   <link rel="stylesheet" href="./timeline.css">
   <link rel="stylesheet" href="./markdown.css">
   <link rel="stylesheet" href="./picker.css">
+  <link rel="stylesheet" href="./live.css">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./followups.css">
   <link rel="stylesheet" href="./approvals.css">
@@ -25,8 +26,7 @@
   <script type="module" src="./app.js"></script>
   <script type="module" src="./chat.js"></script>
 </head>
-<body class="garden-hidden">
-  <canvas id="sky" aria-hidden="true"></canvas>
+<body>
   <div id="chat">
     <nav aria-label="Conversation">
       <button id="recents" class="icon" aria-label="Recent chats" title="Recent chats">
@@ -67,6 +67,7 @@
       <button id="latest" hidden aria-label="Jump to latest message" title="Jump to latest message">
         <svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
       </button>
+      <div id="crew" role="region" aria-label="Lead and workers" hidden></div>
       <div id="requests">
       <div id="prompt-box" hidden></div>
       <div id="handoffs" hidden></div>
@@ -138,7 +139,6 @@
           <option value="new">New session</option>
           <option value="continue">Continue last session</option>
           <option value="resume">Browse sessions</option>
-          <option value="garden">Garden & plan usage</option>
           <option value="pref">Preferences</option>
           <option value="status">Status & accounts</option>
           <option value="failures">Failure history</option>
@@ -150,7 +150,7 @@
         <div id="routes">
           <label>Workers<select id="solo"><option value="no">Orchestrate with Fern</option><option value="yes">No orchestration prompt</option></select></label>
           <div id="agy-hint" hidden><button type="button" id="agent-view">Open Agent View</button>
-            <p>Browse Antigravity conversations and approvals. Ask Antigravity to list this run’s Fern tasks with Garden’s task_list.</p></div>
+            <p>Browse Antigravity conversations and approvals. Ask Antigravity to list this run’s Fern tasks with Fern’s task_list.</p></div>
           <details><summary>Harness arguments</summary>
             <textarea id="flags" rows="2" placeholder="One argument per line" aria-label="Harness arguments"></textarea>
             <p>Passed directly to the selected client. Arguments can change permissions.</p>
@@ -191,78 +191,5 @@
       </details>
     </dialog>
   </div>
-  <aside id="garden" aria-label="Garden">
-  <header>
-    <h1>
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M12 21V11M4 21H20" stroke="var(--frond)" stroke-width="2.3" stroke-linecap="round" />
-        <path d="M12 13Q1 14 1 3Q12 2 12 13" fill="var(--sprout)"/>
-        <path d="M12 14Q11 2 23 2Q23 13 12 14" fill="var(--frond)"/>
-      </svg>
-      <span>Garden</span>
-    </h1>
-    <span id="summary" role="status"><span>Connecting</span><span class="access"></span></span>
-    <button id="retry" hidden>Retry</button>
-    <select id="runs" aria-label="Garden run" hidden></select>
-    <button id="pause" aria-label="Pause motion">
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path class="pause" d="M3 2h3v12H3zm7 0h3v12h-3z"/>
-        <path class="play" d="M3 1v14l11-7z"/>
-      </svg>
-    </button>
-    <button id="history" aria-controls="past" aria-label="Run history">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-        <path d="M1.5 2v4h4M2 6a6.25 6.25 0 1 1 .4 5M8 4v4l3 2"/>
-      </svg>
-      <span>History</span>
-    </button>
-    <canvas id="moon" width="14" height="12" aria-hidden="true"></canvas>
-  </header>
-  <button id="alerts" hidden></button>
-  <main>
-    <section id="stage" aria-label="Active workers"></section>
-    <section id="idle" hidden>
-      <canvas width="104" height="64" aria-hidden="true"></canvas>
-      <h2></h2>
-      <p></p>
-    </section>
-    <section id="past" hidden>
-      <h2>Run history</h2>
-      <p>No tasks in history</p>
-      <div></div>
-    </section>
-  </main>
-  <dialog id="details" aria-labelledby="worker">
-    <button id="close" aria-label="Close details">
-      <svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-        <path d="m3 3 10 10M3 13 13 3"/>
-      </svg>
-    </button>
-    <h2 id="worker"></h2>
-    <p></p>
-    <dl></dl>
-  </dialog>
-  <template id="entry">
-    <button class="worker" aria-haspopup="dialog">
-      <span class="info">
-        <span class="identity">
-          <strong></strong>
-          <span class="access" aria-label="Full access">! full</span>
-          <span class="status"></span>
-        </span>
-        <span class="task"></span>
-        <span class="step"></span>
-        <span class="usage"><span class="model"></span><span class="cost"></span></span>
-        <span class="progress"><span class="track"></span><span class="count"></span></span>
-      </span>
-    </button>
-  </template>
-  <template id="habitat">
-    <span class="scene">
-      <span class="speech" aria-live="polite"></span>
-      <canvas width="660" height="380" aria-hidden="true"></canvas>
-    </span>
-  </template>
-  </aside>
 </body>
 </html>

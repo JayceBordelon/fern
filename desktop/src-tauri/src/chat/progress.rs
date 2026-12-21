@@ -121,6 +121,9 @@ impl Progress {
                     "text_delta" => self.phase("writing"),
                     _ => None,
                 },
+                // A finished response no longer thinks or writes, though its turn can go on
+                // for a tool, a background task or a hook.
+                "message_stop" => self.phase(""),
                 _ => None,
             },
             // Assistant blocks can repeat a message's usage. The result covers the turn.
@@ -274,6 +277,10 @@ mod tests {
         assert_eq!(p.push("claude", &retry), [phase("retrying")]);
         let compact = json!({"type":"system","subtype":"status","status":"compacting"});
         assert_eq!(p.push("claude", &compact), [phase("compacting")]);
+        // Once a response stops, the turn may wait for minutes. It is not thinking then.
+        let stop = stream(json!({"type":"message_stop"}));
+        assert_eq!(p.push("claude", &stop), [phase("")]);
+        assert!(p.push("claude", &stop).is_empty());
     }
 
     #[test]

@@ -1,18 +1,18 @@
-// Test-only substitute for the Garden transport. The Rust chat is unchanged.
+// Test-only substitute for the daemon's run stream. The Rust chat is unchanged.
+// It sends roster rows only, so no worker message ever reaches the fixture's lead.
 const listeners={};
 let run="",sequence=0;
-const agents=[["tester","Astra 6.3","Verify whitespace cases"],["coder","Opus 5.5","Inspect slug helper"],["analyst","Neon","Review edge cases"]];
+const agents=[["tester","gpt-6.3-astra","Verify whitespace cases"],["coder","claude-opus-5-5","Inspect slug helper"],["analyst","gemini-4-neon","Review edge cases"]];
 let workers=[];
 export const probeBridge={
   event:{listen:async(name,f)=>{listeners[name]=f;}},
   core:{invoke:async(name,args)=>{
-    if(name==="list_runs")return {runs:[{run,status:"active"}],workers};
     if(name!=="follow")throw new Error(name);
     run=args.run;sequence=0;workers=[];
     if(!run)return;
-    listeners["garden-connection"]({payload:{run,status:"connecting"}});
+    listeners["live-connection"]({payload:{run,status:"connecting"}});
     workers=agents.map((a,i)=>({run,id:"w"+(i+1)}));
-    const send=(id,kind,obj)=>listeners["garden-row"]({payload:{[kind]:{run_id:run,agent_id:id,...obj}}});
+    const send=(id,kind,obj)=>listeners["live-row"]({payload:{[kind]:{run_id:run,agent_id:id,...obj}}});
     agents.forEach(([specialist,model,title],i)=>{
       const {id}=workers[i];
       send(id,"agent",{specialist,model,title,effort:"xhigh"});
@@ -21,7 +21,7 @@ export const probeBridge={
       send(id,"milestone",{done:i,total:3,label:["Review fixtures","Check spacing","Report findings"][i]});
       send(id,"speech",{text:["Testing three cases","Reading the helper","Reviewed edge cases"][i],ts_ms:Date.now()});
     });
-    listeners["garden-connection"]({payload:{run,status:"live"}});
+    listeners["live-connection"]({payload:{run,status:"live"}});
     const token=run, deltas=[];
     let start,prev;
     function sample(ms){
@@ -34,7 +34,7 @@ export const probeBridge={
       const percentile=n=>sorted[Math.floor(n*sorted.length)]?.toFixed(1);
       const stats=document.createElement("div");
       stats.className="frame-stats";
-      const visible=document.querySelectorAll("#stage .worker").length;
+      const visible=document.querySelectorAll("#crew .crew-node:not(.crew-lead)").length;
       stats.textContent="Fixture · "+visible+" agents · "+deltas.length+" intervals · median "+percentile(.5)+" ms · p95 "+percentile(.95)+" ms · over 50 ms "+deltas.filter(n=>n>50).length;
       document.getElementById("messages").append(stats);
       setTimeout(()=>{

@@ -28,6 +28,8 @@ const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);
 let key=0,workspace=null,thread=null,run=null,ready=false,phase="",pending=null,title="New chat",models=[];
 let recents=[],toolStatus="",queued=0,fromQueue=false,workspaceId=null;
 const included=new Set();
+// Steers that carried workers' messages, not the person's words.
+const relayed=new Set();
 function bindQueue(){
   queue.bind({key,run,thread,scope:JSON.stringify([workspaceId,driver.value,model.value,effort.value])});
 }
@@ -218,6 +220,7 @@ async function send(){
 }
 function receive(m){
   if(m.key!==key)return;
+  document.dispatchEvent(new CustomEvent("fern-chat",{detail:m}));
   switch(m.type){
     case "ready":
       ready=true;thread=m.thread;run=m.run;workspaceId=m.workspaceId;
@@ -239,8 +242,10 @@ function receive(m){
           steering.resolve(m.turn);
           receipt("Follow-up delivered to the previous turn.");
         }else if(m.ok){
-          timeline.put({id:"steer-"+m.id,role:"user",text:steering.text});
-          receipt(included.has(m.id)?"Applied to current turn input":"Delivered to current turn");
+          if(!relayed.has(m.id)){
+            timeline.put({id:"steer-"+m.id,role:"user",text:steering.text});
+            receipt(included.has(m.id)?"Applied to current turn input":"Delivered to current turn");
+          }
           steering.resolve(m.turn);
         }else{
           steering.resolve(null);
@@ -252,17 +257,19 @@ function receive(m){
     case "included":
       if(m.turn===activeTurn){
         included.add(m.id);
-        receipt("Applied to current turn input");
+        if(!relayed.has(m.id))receipt("Applied to current turn input");
       }
       break;
     case "sent":
       activeTurn=m.turn;
       queue.delivered(m.turn);
       if(pending!==null){
-        receipt(fromQueue?"Follow-up delivered":"");
+        // Workers' messages start the turn without speaking for the person. The live layer shows them.
+        const worker=source==="worker";
+        receipt(fromQueue&&!worker?"Follow-up delivered":"");
         const display=pending||"Image";
-        if(!items.size)title=pending.replace(/\s+/g," ").trim().slice(0,64)||"Image";
-        timeline.put({id:"user-"+m.turn,role:"user",text:display});
+        if(!items.size&&!worker)title=pending.replace(/\s+/g," ").trim().slice(0,64)||"Image";
+        if(!worker)timeline.put({id:"user-"+m.turn,role:"user",text:display});
         recall.delivered(selection);selection=null;
         const owner=key;
         if(source==="user"&&pending&&pending.length<=12000)void local("memory",{
@@ -270,8 +277,8 @@ function receive(m){
         }).then(result=>{
           if(result.recorded>0&&owner===key)receipt("Saved a correction locally. Review it in Personalization.");
         }).catch(()=>{});
-        timeline.begin(display,current()?.name||driverName(),effortName());
-        if(pending)keys.remember(pending);
+        timeline.begin(worker?"":display,current()?.name||driverName(),effortName());
+        if(pending&&!worker)keys.remember(pending);
         if(!fromQueue&&message.value===pending){message.value="";autosize();}
         fromQueue=false;
         if(inFlightImages.length)attachments.clear();
@@ -336,7 +343,7 @@ async function openChat(){
 }
 function reset(){
   const old=key++;
-  queue?.bind(null);activeTurn="";unconfirmed();included.clear();
+  queue?.bind(null);activeTurn="";unconfirmed();included.clear();relayed.clear();
   queued=0;fromQueue=false;inFlightImages=[];attachments?.clear();receipt("");
   historyPanel?.reset();handoffs?.reset();prompts.reset();observeConnections();recall?.reset();selection=null;
   void invoke("chat_close",{key:old}).catch(error);
@@ -373,7 +380,6 @@ async function choose(){
 async function start(){
   const info=await invoke("chat_info");
   document.dispatchEvent(new CustomEvent("fern-scope",{detail:info}));
-  if(info.gardenOnly){document.body.classList.add("garden-only");return;}
   document.addEventListener("keydown",event=>{
     if(event.defaultPrevented||composing(event)||document.querySelector("dialog[open],.picker-list")||!$("terminal").hidden)return;
     if(event.key==="Escape" && phase && !prompts.size && phase!=="stop"){event.preventDefault();void interrupt();}
@@ -445,10 +451,11 @@ async function start(){
       pending=text;source=origin;fromQueue=true;inFlightImages=[];
       await send();
     },
-    steer:({id,text,turn},binding)=>new Promise((resolve,reject)=>{
+    steer:({id,text,turn,origin},binding)=>new Promise((resolve,reject)=>{
       if(binding.key!==key||binding.run!==run||turn!==activeTurn||driver.value!=="codex"||prompts.size||steering){
         reject(new Error("Steering unavailable."));return;
       }
+      if(origin==="worker")relayed.add(id);
       steering={id,text,turn,resolve};
       updateCompose();
       action({type:"steer",turn,id,text}).catch(reason=>{
@@ -460,6 +467,13 @@ async function start(){
       for(const id of ["model","effort"])$(id).disabled=!!phase||!!count||!!handoffs.size;
       updateCompose();
     },
+  });
+  // Workers' messages for this chat's lead take the follow-up path once the person's own
+  // follow-ups and decisions are clear: a steer into a live Codex turn, or a new turn when idle.
+  document.addEventListener("fern-deliver",({detail})=>{
+    if(detail.run!==run||!ready||queued||pending!==null||prompts.size||handoffs.size||steering)return;
+    if(phase&&!(phase==="turn"&&driver.value==="codex"&&activeTurn))return;
+    detail.id=queue.submit(detail.text,"worker",detail.label);
   });
   try{
     const saved=JSON.parse(localStorage.getItem(routeKey));
