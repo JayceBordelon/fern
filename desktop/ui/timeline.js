@@ -1,6 +1,7 @@
 import {renderMarkdown, copyCode} from "./markdown.js";
 import {Stream} from "./stream.js";
 import {cleanTerminal, formatOutput} from "./outputs.js";
+import {toolIcon} from "./tool-icons.js";
 
 const el=(tag, value="", cls="")=>{
   const node=document.createElement(tag);
@@ -35,7 +36,7 @@ export function operation({kind,text="",target=""}) {
     if(kind==="fileChange")target ||= text.replace(/^Edited /,"");
     if(kind==="enteredReviewMode" || kind==="exitedReviewMode")target ||= text;
     const agent=kind==="collabAgentToolCall"?text.replace(/^Agent · /,""):"";
-    return {label,verb,detail:command||target||agent,command,target,tool:agent||kind};
+    return {label,verb,detail:command||target||agent,command,target,tool:agent||kind,icon:kind};
   }
   const [prefix,suffix]=text.split(" · ");
   const mcp=text.match(/^mcp__(.+?)__(.+)$/);
@@ -44,14 +45,14 @@ export function operation({kind,text="",target=""}) {
   const tool=kind==="dynamicToolCall"?name:text;
   const action=name.replaceAll("_"," ").trim() || "Tool";
   if(server.toLowerCase()==="garden")
-    return {label:"Garden",detail:action,verb:"Garden · "+action,tool,target};
+    return {label:"Garden",detail:action,verb:"Garden · "+action,tool,target,icon:"garden"};
   const id=name.toLowerCase();
   const key=Object.hasOwn(aliases,id)?aliases[id]:id;
   const known=Object.hasOwn(operations,key)?operations[key]:null;
   const [label,verb]=known||[action,"Using "+action];
   const detail=target||server||(!kind && suffix)||"";
   const command=key==="commandExecution"?target:"";
-  return {label,verb,detail,command,target,tool:tool && tool!=="Tool"?tool:"Unspecified"};
+  return {label,verb,detail,command,target,tool:tool && tool!=="Tool"?tool:"Unspecified",icon:known?key:"tool"};
 }
 export function duration(ms) {
   const seconds=Math.floor(Math.max(ms,0)/1000);
@@ -104,8 +105,10 @@ function callDetails(row,{command,target,tool}){
 }
 function disclosure(parent,cls){
   const node=el("details","",cls), title=el("summary");
-  const body=el("div","","branches");
-  const group={node,title,body,manual:false};
+  const body=el("div","","branches"), caption=el("span");
+  const group={node,title,caption,body,manual:false};
+  title.title=cls==="tools"?"Show or hide tool calls":"Show or hide plan";
+  title.append(toolIcon(cls),caption);
   node.open=true;
   title.onclick=()=>{group.manual=true;};
   node.append(title,body);parent.append(node);
@@ -136,6 +139,8 @@ export class Timeline {
     this.log=$("transcript");this.root=$("messages");
     this.sticky=true;
     this.log.onscroll=()=>{
+      // A queued scroll from following the stream can arrive after more text has landed.
+      if(this.sticky && this.log.scrollTop===this.followedTop)return;
       this.sticky=this.log.scrollHeight-this.log.clientHeight-this.log.scrollTop<56;
       $("latest").hidden=this.sticky;
     };
@@ -143,6 +148,7 @@ export class Timeline {
     this.observer=new ResizeObserver(()=>this.scroll());
     this.observer.observe(this.log);
     this.observer.observe(this.root);
+    this.observer.observe($("thinking"));
     this.root.addEventListener?.("click",event=>{
       if(event.target.closest("summary")){
         this.sticky=false;
@@ -154,6 +160,7 @@ export class Timeline {
   scroll(){
     if(this.sticky){
       this.log.scrollTop=this.log.scrollHeight;
+      this.followedTop=this.log.scrollTop;
       $("latest").hidden=true;
     }
   }
@@ -168,7 +175,7 @@ export class Timeline {
       for(const row of this.active.values())showResult(row,waiting);
     }
     this.phase=phase;this.waiting=waiting;this.driver=driver;
-    this.log.setAttribute("aria-busy",String(!!phase));
+    this.root.setAttribute("aria-busy",String(!!phase));
     $("thinking").hidden=!phase;
     if(!phase){
       clearInterval(this.timer);this.timer=null;
@@ -177,7 +184,8 @@ export class Timeline {
     if(waiting)this.stream.flush();
     if(!this.timer){
       this.start=performance.now();
-      this.timer=setInterval(()=>this.tick(),250);
+      // WebKit can suspend both frame callbacks and resize delivery in a covered window.
+      this.timer=setInterval(()=>{this.tick();this.scroll();},250);
     }
     this.tick();
   }
@@ -192,7 +200,7 @@ export class Timeline {
     set($("operation"),label+"…");
     set($("elapsed"),duration(performance.now()-this.start));
     set($("metrics"),[turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
-    $("thinking").classList.toggle("waiting",this.waiting||this.phase==="stop");
+    $("thinking").classList.toggle("waiting",this.waiting && this.phase!=="stop");
     $("escape").hidden=this.phase==="stop"||this.waiting;
   }
   begin(prompt,model,effort){
@@ -217,10 +225,10 @@ export class Timeline {
       turn.plan=disclosure(this.root,"plan");
       this.lastGroup=null;
     }
-    const {node,title,body,manual}=turn.plan;
+    const {node,caption,body,manual}=turn.plan;
     const completed=steps.filter(s=>s.status==="completed").length;
     turn.steps=steps.length?completed+"/"+steps.length+" steps":"";
-    title.textContent="Plan  ·  "+turn.steps;
+    caption.textContent="Plan  ·  "+turn.steps;
     node.hidden=!steps.length;
     if(!manual)node.open=completed<steps.length;
     body.replaceChildren(...steps.map(({step,status})=>{
@@ -238,11 +246,11 @@ export class Timeline {
       row.group=this.lastGroup;row.group.total++;
       row.node=el("details","","tool");
       row.title=el("summary");
+      row.title.title="Show or hide tool details";
       row.title.onclick=()=>{row.group.manual=true;};
-      const description=el("span");
+      row.description=el("span");
       row.name=el("strong");row.detail=el("span","","preview");row.result=el("span","","result");
-      description.append(row.name,row.detail);
-      row.title.append(description,row.result);
+      row.description.append(row.name,row.detail);
       row.info=el("dl");row.fields=new Map();
       row.node.append(row.title,row.info);
       row.group.body.append(row.node);
@@ -253,6 +261,10 @@ export class Timeline {
     const call=operation(row.item);
     const {label,detail,verb}=call;
     const group=row.group;
+    if(row.icon!==call.icon){
+      row.icon=call.icon;
+      row.title.replaceChildren(toolIcon(call.icon),row.description,row.result);
+    }
     if(row.label!==label){
       const previous=group.names.get(row.label);
       if(previous===1)group.names.delete(row.label);
@@ -268,6 +280,12 @@ export class Timeline {
     const failed=value=>Number(value==="failed"||value==="declined"||value==="interrupted");
     group.bad+=failed(state)-failed(row.status);
     group.done+=Number(state==="completed")-Number(row.status==="completed");
+    if(this.turn && row.status!==state && !matchMedia("(prefers-reduced-motion: reduce)").matches){
+      const arriving=!row.status;
+      const target=arriving?row.node:row.result;
+      target.animate([{opacity:0,transform:arriving?"translateY(5px)":"translateY(2px)"},{opacity:1,transform:"none"}],
+        {duration:arriving?230:175,easing:"cubic-bezier(.2,.75,.25,1)"});
+    }
     if(this.turn && row.status==="inProgress" && state!=="inProgress"){
       const elapsed=performance.now()-row.start;
       if(elapsed>=1000)row.elapsed=duration(elapsed);
@@ -287,7 +305,7 @@ export class Timeline {
     }
     const summary=total+(total===1?" tool call":" tool calls")+" · "+sample.join(", ")+
       (names.size>3?" +"+(names.size-3):"")+(bad?" · Check results":"");
-    if(title.textContent!==summary)title.textContent=summary;
+    set(group.caption,summary);
     title.classList.toggle("has-failure",bad>0);
     if(this.turn)this.tick();
   }

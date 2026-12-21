@@ -26,7 +26,8 @@ function element(localName){
 
 function setup(t){
   const nodes={};
-  globalThis.document={createElement:element,getElementById:id=>nodes[id]??=element("div"),addEventListener(){}};
+  globalThis.document={createElement:element,createElementNS:(namespaceURI,tag)=>Object.assign(element(tag),{namespaceURI}),
+    getElementById:id=>nodes[id]??=element("div"),addEventListener(){}};
   globalThis.ResizeObserver=class{observe(){}};
   globalThis.matchMedia=()=>({matches:true});
   const timeline=new Timeline({formatError:()=>assert.fail("markdown failed"),restore:value=>{nodes.restored=value;}});
@@ -35,6 +36,47 @@ function setup(t){
   return {timeline,nodes};
 }
 const tool=(id,status,text="Bash")=>({role:"activity",id,status,text});
+test("Output growing before a queued scroll keeps following, but scrolling up pauses it",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  const log=nodes.transcript;
+  log.clientHeight=200;
+  log.scrollHeight=560;
+  Object.defineProperty(log,"scrollTop",{
+    get(){return this.top;},
+    set(value){this.top=Math.min(value,this.scrollHeight-this.clientHeight);}
+  });
+  tl.scroll();
+  log.scrollHeight+=120;
+  log.onscroll();
+  tl.scroll();
+  assert.equal(log.scrollTop,480);
+  log.scrollTop=180;
+  log.onscroll();
+  log.scrollHeight+=150;
+  tl.scroll();
+  assert.equal(log.scrollTop,180);
+  assert.equal(nodes.latest.hidden,false);
+});
+test("Tool icons follow resolved actions, survive sparse updates and never render provider markup",t=>{
+  const {timeline:tl}=setup(t);
+  tl.put(tool(1,"inProgress","<script>"));
+  const group=tl.lastGroup, title=group.body.children[0].children[0];
+  const icon=()=>title.children[0];
+  const wrench=group.title.children[0].children[0].d;
+  assert.equal(icon().localName,"svg");
+  assert.equal(icon()["aria-hidden"],"true");
+  assert.equal(icon().children[0].d,wrench);
+  tl.put(tool(1,"inProgress","view_file"));
+  const read=icon();
+  assert.notEqual(read.children[0].d,wrench);
+  tl.put({role:"activity",id:1,status:"completed"});
+  assert.equal(icon(),read);
+  for(const name of ["read_file","Read","mcp__workspace__read_file"]){
+    assert.equal(operation({text:name}).icon,"read");
+  }
+  assert.equal(operation({text:"mcp__garden__worker_start"}).icon,"garden");
+  assert.equal(operation({text:"Bash"}).icon,"commandExecution");
+});
 test("Actual phases survive tools, waiting for a decision, and plan text",t=>{
   const {timeline:tl,nodes}=setup(t);
   tl.update({type:"progress",phase:"thinking"});

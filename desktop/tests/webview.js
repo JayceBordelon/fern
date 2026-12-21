@@ -58,6 +58,16 @@ async function demo(model){
   check(new Set(workers().map(node=>node.dataset.theme)).size===3,"worker variation");
   await until("progress ticker",()=>visible($("thinking"))&&$("operation").textContent);
   await until("partial text during turn",()=>!idle()&&transcript().includes("slugify"));
+  const ticker=$("thinking"), messages=$("messages").getBoundingClientRect();
+  const indicator=ticker.getBoundingClientRect();
+  check(ticker.previousElementSibling===$("messages") && indicator.top>=messages.bottom-1 &&
+    indicator.top<=messages.bottom+2 && Math.abs(indicator.left-messages.left)<1,"ticker follows output");
+  await until("ticker stays in view after reflow",()=>visible(ticker) &&
+    ticker.getBoundingClientRect().bottom<=$("transcript").getBoundingClientRect().bottom+1,1000);
+  const leaf=ticker.querySelector("svg");
+  const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
+  check(reduced ? !leaf.getAnimations().length : leaf.getAnimations().some(a=>
+    a.playState==="running" && a.effect.getTiming().iterations===Infinity),"live leaf respects motion setting");
   const bounds=$("stop").getBoundingClientRect();
   check(bounds.right<=innerWidth+1&&bounds.bottom<=innerHeight+1&&bounds.left>=0,"visible stop button");
   // The background gradient intentionally extends under the edge of the Garden.
@@ -66,6 +76,7 @@ async function demo(model){
   }
   if(!model)await until("plan + tools",()=>all(".plan .step").length===2 && all(".tool").length===2);
   await until("turn complete",idle);
+  check(!visible(ticker),"ticker rests after completion");
   check($("chat-error").hidden,"no driver error");
   check(all(".assistant table").length===1&&all(".assistant pre").length===1,"one code block and table");
   check(transcript().split("Slug tests passed").length===2&&!/wrong turn|late duplicate/.test(transcript()),"no repeated answer");
@@ -79,6 +90,8 @@ async function demo(model){
   check(all("#messages details").length>0&&all("#messages details").every(node=>node.open),"expand tools");
   if(!model){
     const [read,run]=all(".tool");
+    check(all(".tools > summary svg").length>0 && all(".tool > summary svg").length===2,"tool symbols");
+    check(read.querySelector("svg path").getAttribute("d")!==run.querySelector("svg path").getAttribute("d"),"distinct read and command icons");
     check(read.textContent.includes("src/slug.py") && read.textContent.includes("900 ms"),"reported target and duration");
     check(run.textContent.includes("Exit code0") && run.textContent.includes("Run command"),"command exit code");
     read.querySelector("summary").click();

@@ -30,8 +30,18 @@
       </button>
     </nav>
     <div id="terminal" hidden><div id="screen"></div><div id="terminal-note" role="status"></div></div>
-    <div id="transcript" tabindex="0" aria-label="Messages" role="log" aria-live="polite">
-      <div id="messages"></div>
+    <div id="transcript" tabindex="0" aria-label="Conversation">
+      <div id="messages" role="log" aria-label="Messages" aria-live="polite"></div>
+      <div id="thinking" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11.5 21v-8"/>
+          <path class="leaf left" d="M11.5 17Q2 17 2 8Q11.5 8 11.5 17Z"/>
+          <path class="leaf right" d="M11.5 13Q11.5 2.5 22 2.5Q22 13 11.5 13Z"/>
+        </svg>
+        <span id="operation" role="status"></span>
+        <span id="metrics"></span><span id="elapsed" role="timer"></span>
+        <span id="escape"><kbd>esc</kbd> stop</span>
+      </div>
     </div>
     <div id="dock">
       <div id="welcome">
@@ -45,12 +55,6 @@
       <button id="latest" hidden aria-label="Jump to latest message" title="Jump to latest message">
         <svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
       </button>
-      <div id="thinking" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V10M12 17C5 17 3 13 3 8c6 0 9 3 9 9Zm0-5C12 6 15 3 21 3c0 6-3 9-9 9Z"/></svg>
-        <span id="operation" role="status"></span>
-        <span id="metrics"></span><span id="elapsed" role="timer"></span>
-        <span id="escape"><kbd>esc</kbd> stop</span>
-      </div>
       <div id="prompt-box" hidden></div>
       <div id="chat-error" role="alert" hidden></div>
       <div id="commands" role="listbox" aria-label="Commands" hidden></div>
