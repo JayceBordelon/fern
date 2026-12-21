@@ -1,11 +1,11 @@
 #composer { position:relative; }
 .image-list:empty,.image-note:empty { display:none; }
-.image-list { display:flex; flex-wrap:wrap; gap:11px; margin:0; padding:5px 6px 11px; list-style:none; }
+.image-list { display:flex; flex-wrap:wrap; gap:11px; margin:0; padding:3px 0 12px; list-style:none; }
 .image-list li { position:relative; width:58px; height:58px; border:1px solid var(--track); border-radius:12px; background:var(--forest); }
 .image-list img { display:block; width:100%; height:100%; object-fit:cover; border-radius:11px; }
 #chat .image-list li button { position:absolute; top:-7px; right:-7px; width:22px; min-height:22px; padding:0; border:1px solid var(--track); border-radius:50%; background:var(--dusk); color:var(--title); font-size:14px; line-height:1; }
 #chat .image-list li button:hover { border-color:var(--frond); background:var(--forest); color:var(--sprout); }
-.image-note { margin:0 6px 9px; max-height:14vh; overflow:auto; overflow-wrap:anywhere; color:var(--warning); font-size:13px; }
+.image-note { margin:0 0 9px; max-height:14vh; overflow:auto; overflow-wrap:anywhere; color:var(--warning); font-size:13px; }
 .image-veil { position:absolute; inset:9px; z-index:9; display:grid; place-items:center; pointer-events:none; border:2px dashed var(--frond); border-radius:21px; background:color-mix(in srgb,var(--background) 76%,transparent); color:var(--sprout); font-size:17px; font-weight:600; }
 @media(prefers-reduced-motion:no-preference) {
   .image-list li,.image-veil { animation:appear .18s ease-out; }

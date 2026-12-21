@@ -186,9 +186,19 @@ document.addEventListener("fern-link",({detail:{href}})=>{
   dialog.onclose=()=>{if(dialog.returnValue==="open" && session===key)void open();};
   dialog.showModal();
 });
+const nativeSizing=CSS.supports("field-sizing","content");
 function autosize(){
+  if(nativeSizing)return;
   message.style.height="auto";
-  message.style.height=Math.min(155,Math.max(46,message.scrollHeight))+"px";
+  if(message.value)message.style.height=message.scrollHeight+"px";
+}
+if(!nativeSizing){
+  let width=0;
+  new ResizeObserver(([entry])=>{
+    if(width===entry.contentRect.width)return;
+    width=entry.contentRect.width;
+    autosize();
+  }).observe($("composer"));
 }
 function fail(reason){
   queue?.failed("Check the conversation before sending again.");

@@ -9,6 +9,33 @@ const $=id=>document.getElementById(id);
 const all=selector=>Array.from(document.querySelectorAll(selector));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const visible=node=>!!node?.getClientRects().length;
+async function checkComposer(){
+  const editor=$("message"), form=$("composer");
+  const writeDraft=value=>{
+    editor.value=value;
+    editor.dispatchEvent(new Event("input",{bubbles:true}));
+  };
+  const line=parseFloat(getComputedStyle(editor).lineHeight);
+  const resting=form.offsetHeight;
+  const aligned=()=>{
+    const field=editor.getBoundingClientRect(),box=form.getBoundingClientRect();
+    return Math.abs((field.top-box.top)-(box.bottom-field.bottom))<=1 &&
+      Math.abs((field.left-box.left)-(box.right-field.right))<=1;
+  };
+  check(aligned()&&Math.abs(editor.clientHeight-line)<=1,"centered single-line placeholder");
+  writeDraft("A");
+  check(aligned()&&form.offsetHeight===resting,"first character does not shift the input");
+  writeDraft("Can you check the spacing?");
+  await capture("typing");
+  writeDraft("First line\nSecond line");
+  check(aligned()&&Math.abs(form.offsetHeight-resting-line)<=1,"one extra line adds only its own height");
+  await capture("two-lines");
+  writeDraft("Long wrapping text ".repeat(100));
+  check(editor.clientHeight<=line*6&&editor.scrollHeight>editor.clientHeight,"long drafts scroll within the editor");
+  writeDraft("");
+  check(aligned()&&form.offsetHeight===resting,"clearing returns to original height");
+}
+
 let phase="startup",checks=0;
 const results={size:[innerWidth,innerHeight],frames:[],models:[],errors:[],hidden:0};
 document.addEventListener("visibilitychange",()=>{if(document.hidden)results.hidden++;});
@@ -231,6 +258,7 @@ async function suite(){
   $("preferences").close();
   await capture("composer");
   check(!$("composer").querySelector("button,select"),"only the editor in a fresh chat");
+  await checkComposer();
   $("message").value="choose a route";
   $("message").dispatchEvent(new Event("input",{bubbles:true}));
   enter();
