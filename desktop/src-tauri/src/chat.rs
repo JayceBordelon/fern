@@ -306,7 +306,7 @@ pub async fn chat_handoff(
             let tools = Tools::find()?;
             let client = client.as_deref().ok_or("Choose a client.")?;
             let (exe, model, effort) = match client {
-                "claude" => (tools.claude, "claude-opus-5-5", "max"),
+                "claude" => (tools.claude, "claude-opus-5-6", "max"),
                 "codex" => (tools.codex, "gpt-6.3-astra", "xhigh"),
                 _ => return Err("This client cannot verify its tools.".into()),
             };

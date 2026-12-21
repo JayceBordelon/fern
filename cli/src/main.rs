@@ -21,6 +21,8 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+mod models;
+
 const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help.txt"));
 // Flags that take no value. Other supported options take the next argument.
 const BOOLEAN: [&str; 8] = [
@@ -521,6 +523,10 @@ async fn run() -> Result<i32> {
             [] => daemon::run().await?,
             [s] if s == "stop" => transport::stop().await?,
             _ => bail!("fern daemon [stop]"),
+        },
+        Some("models") => match &args.positional[1..] {
+            [s] if s == "check" => models::check().await?,
+            _ => bail!("fern models check"),
         },
         Some("garden") => {
             let replay = args.get("replay").map(str::to_owned);

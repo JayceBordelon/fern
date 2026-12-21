@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-19",
+  "version": "2026-12-21",
   "routes": [
     {
       "id": "claude-fable-5-2", "harness": "claude", "quota": "claude",
@@ -7,9 +7,19 @@
       "usdPerMillion": {"input": 8, "output": 40}
     },
     {
+      "id": "claude-opus-5-6", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 4, "output": 20}
+    },
+    {
       "id": "claude-opus-5-5", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 4, "output": 20}
+    },
+    {
+      "id": "claude-sonnet-5-6", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "claude-sonnet-5-5", "harness": "claude", "quota": "claude",
@@ -114,7 +124,9 @@
       "https://developers.openai.com/api/docs/pricing?context-length=long&latest-pricing-expanded=true",
       "https://developers.openai.com/api/docs/pricing?context-length=short&latest-pricing-expanded=true",
       "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
-      "https://platform.claude.com/docs/en/about-claude/pricing"
+      "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "https://platform.claude.com/docs/en/about-claude/pricing",
+      "https://platform.claude.com/docs/en/models/opus-5-6/overview"
     ],
     "harnesses": [
       "https://antigravity.google/docs/business/models/",

@@ -957,6 +957,20 @@ mod tests {
     }
 
     #[test]
+    fn the_new_claude_routes_are_selectable_by_exact_id() {
+        assert!(driver_model("claude", "claude-opus-5-6"));
+        assert!(driver_model("claude", "claude-sonnet-5-6"));
+        let plans = pools(&[("claude", json!([window(20.0, "5h")]))]);
+        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            let pick = route_now("implement", "medium", &plans, &[], Some(model)).unwrap();
+            assert_eq!(
+                (text(&pick, "harness"), text(&pick, "model")),
+                ("claude", model)
+            );
+        }
+    }
+
+    #[test]
     fn an_override_wins_despite_price_recent_failure_and_low_headroom() {
         let plans = pools(&[("claude", json!([window(20.0, "5h"), window(99.0, "week")]))]);
         let opus = failure("claude-opus-5-5", "quick", NOW - 2 * DAY_MS);
@@ -1029,7 +1043,7 @@ mod tests {
     fn every_task_and_size_picks_a_listed_effort_and_the_right_price_tier() {
         let routes = &catalog().unwrap().routes;
         let ids: HashSet<&str> = routes.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids.len(), 18);
+        assert_eq!(ids.len(), 20);
         for (task, _) in TASKS {
             for size in SIZES {
                 let pick = route_now(task, size, &all(), &[], None).unwrap();
