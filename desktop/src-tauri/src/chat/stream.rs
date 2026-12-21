@@ -142,12 +142,8 @@ fn approval(request: &Value) -> Option<Value> {
         }
         "Bash" => {
             only("command description timeout run_in_background dangerouslyDisableSandbox")?;
-            let mut command = input["command"].as_str()?.to_owned();
+            let command = input["command"].as_str()?;
             let mut notes = Vec::new();
-            if command.contains(char::is_control) {
-                command = json!(command).to_string();
-                notes.push("Line breaks and tabs are escaped.");
-            }
             for (flag, note) in [
                 ("run_in_background", "Keeps running in the background."),
                 ("dangerouslyDisableSandbox", "Runs outside the sandbox."),
@@ -578,8 +574,8 @@ mod tests {
                 "Bash",
                 json!({"command":"make\nmake install","run_in_background":true,"dangerouslyDisableSandbox":true}),
                 "command",
-                r#""make\nmake install""#,
-                "Line breaks and tabs are escaped. Keeps running in the background. Runs outside the sandbox.",
+                "make\nmake install",
+                "Keeps running in the background. Runs outside the sandbox.",
             ),
             (
                 "WebFetch",
@@ -619,6 +615,8 @@ mod tests {
             ),
             ("Bash", json!({"command":["ls"]})),
             ("Bash", json!({"command":"echo \u{202e}x"})),
+            ("Bash", json!({"command":"echo x\ncat pass\tword"})),
+            ("Bash", json!({"command":"echo x\recho y"})),
             ("Bash", json!({"command":"ls ".repeat(2000)})),
             ("WebFetch", json!({"url":"http://example.org/"})),
             ("WebFetch", json!({"url":"https://example.org/?q=PRIVATE"})),

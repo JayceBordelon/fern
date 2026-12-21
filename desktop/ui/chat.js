@@ -249,7 +249,26 @@ function receive(m){
     case "tools":if(m.servers){observeConnections(m.servers);handoffs.observe(m.servers);}if(driver.value==="codex")toolStatus=m.computer?"Computer use available":"Computer use not reported";break;
     case "questions": case "approval":prompts.add(m);break;
     case "resolved":prompts.remove(m.request);break;
-    case "notice":error(m.message);break;
+    case "notice":
+      error(m.message);
+      if(m.approval && m.message){
+        const review=text("button","Open client settings");
+        review.type="button";
+        review.onclick=()=>{
+          $("settings").click();
+          $("advanced").open=true;
+          $("mode").value="resume";
+          $("mode").dispatchEvent(new Event("change",{bubbles:true}));
+          requestAnimationFrame(()=>{
+            if(!$("preferences").open)return;
+            const focus=phase?$("advanced").querySelector("summary"):document.querySelector("#mode + .picker")||$("mode");
+            focus.focus({preventScroll:true});
+            $("preferences").scrollTop=$("preferences").scrollHeight;
+          });
+        };
+        $("chat-error").append(" ",review);
+      }
+      break;
     case "error":fail(m.message);break;
     case "closed":handoffs.reset();observeConnections();prompts.reset();ready=false;toolStatus="Disconnected";fail(m.message);break;
     case "done":

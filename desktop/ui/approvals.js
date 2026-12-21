@@ -73,7 +73,11 @@ export function createApprovals({mount,grants,send,changed,error,now=()=>perform
     status.setAttribute("role","status");
     form.append(el("strong",title),status);
     for(const [tag,value] of [["pre",entry.command],["small",entry.path],["p",entry.reason]]){
-      if(value)form.append(el(tag,value));
+      if(!value)continue;
+      if(tag==="pre" && entry.kind==="command" && value.includes("\n")){
+        form.append(el("small",value.split("\n").length+" lines · Review the entire command"));
+      }
+      form.append(el(tag,value));
     }
     const fields=(entry.questions||entry.fields||[]).map(q=>field(form,q,question));
     const button=(cls,act)=>{
@@ -101,6 +105,7 @@ export function createApprovals({mount,grants,send,changed,error,now=()=>perform
     form.append(actions);
     const inside=mount.contains(document.activeElement);
     mount.replaceChildren(form);
+    mount.scrollTop=0;
     if(inside)form.focus({preventScroll:true});
     return {rows,fields,sending:false,label(){
       const count=this.rows.length, rest=entries.size-count;

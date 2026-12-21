@@ -12,6 +12,7 @@ const COMMAND: &str = "item/commandExecution/requestApproval";
 pub(super) const EDIT: &str = "item/fileChange/requestApproval";
 pub(super) const MAX_FILES: usize = 32;
 const MAX_TEXT: usize = 4096;
+const MAX_COMMAND: usize = 64 * 1024;
 // Metadata that only describes a tool call. Any other key can mark a request as sensitive
 // or wider than its message, so that request is reviewed alone.
 const TOOL_CALL: &str = "codex_approval_kind persist source connector_id connector_name \
@@ -19,13 +20,24 @@ const TOOL_CALL: &str = "codex_approval_kind persist source connector_id connect
 
 // Decline ambiguous prompts instead of hiding or truncating part of a grant.
 fn text(s: &str) -> Option<&str> {
-    if s.trim().is_empty() || s.len() > MAX_TEXT || s.chars().any(|c| {
-        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    display_text(s, false)
+}
+
+// Only a command has a dedicated preformatted surface. A newline in a path,
+// reason or form label could impersonate another part of the request.
+fn display_text(s: &str, command: bool) -> Option<&str> {
+    let limit = if command { MAX_COMMAND } else { MAX_TEXT };
+    if s.len() > limit || (command && s.split('\n').any(|line| line.len() > MAX_TEXT)) {
+        return None;
+    }
+    if s.trim().is_empty() || s.chars().any(|c| {
+        (c.is_control() && !(command && matches!(c, '\n' | '\t')))
+            || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     }) {
         return None;
     }
     let lower = s.to_ascii_lowercase();
-    let compact = lower.replace([' ', '-', '_'], "");
+    let compact = lower.replace([' ', '-', '_', '\n', '\t'], "");
     let sensitive = "password passwd passphrase secret apikey token credential privatekey \
         authorization bearer cookie onetimecode passcode verificationcode recoverycode";
     if sensitive
@@ -42,6 +54,27 @@ fn text(s: &str) -> Option<&str> {
         return None;
     }
     Some(s)
+}
+
+pub(super) fn decline_reason(message: &Value, duplicate: bool) -> &'static str {
+    if duplicate {
+        return "The client reused a pending request ID. Fern declined both requests to avoid answering the wrong one.";
+    }
+    let p = &message["params"];
+    if message["method"] == COMMAND
+        && let Some(command) = p["command"].as_str()
+    {
+        if command.len() > MAX_COMMAND {
+            return "Fern declined a command over 64 KiB. Split it into smaller steps or review it in Codex.";
+        }
+        if command.split('\n').any(|line| line.len() > MAX_TEXT) {
+            return "Fern declined a command with a line over 4 KiB. Split it into smaller steps or review it in Codex.";
+        }
+        if display_text(command, true).is_none() {
+            return "Fern declined a command with potentially sensitive or hidden text. Review it in Codex.";
+        }
+    }
+    "Fern could not verify the full scope of this request and declined it. Review it in the interactive client."
 }
 
 fn only(v: &Value, keys: &str) -> Option<()> {
@@ -461,14 +494,20 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
                 let input = p["command"].as_str()?;
                 view["command"] = text(&json!(input).to_string())?.into();
             } else if !p["command"].is_null() {
-                view["command"] = text(p["command"].as_str()?)?.into();
+                view["command"] = display_text(p["command"].as_str()?, true)?.into();
             } else if network.is_null() || kind != "command" {
                 return None;
             }
             view["kind"] = "command".into();
             view["commandKind"] = kind.into();
             // Extra access, terminal input and human-only commands need a fresh look each time.
-            if kind == "command" && p["additionalPermissions"].is_null() {
+            let script = p["command"]
+                .as_str()
+                .is_some_and(|s| s.len() > MAX_TEXT || s.contains(['\n', '\t']));
+            if script {
+                view["note"] = "Approval applies to this request only.".into();
+            }
+            if !script && kind == "command" && p["additionalPermissions"].is_null() {
                 if offers(p, "acceptForSession") {
                     view["session"] = for_chat(&covers);
                 }
@@ -477,9 +516,10 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
                 }
             }
             // The other choices are objects that write a rule to disk.
-            if choices
-                .as_array()
-                .is_some_and(|all| all.iter().any(Value::is_object))
+            if !script
+                && choices
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(Value::is_object))
             {
                 view["note"] = "Codex can also save a lasting rule. Fern leaves that out because a rule can match more than this and Fern cannot undo it.".into();
             }
@@ -626,6 +666,41 @@ mod tests {
 
     fn says(view: &Value, key: &str, words: &str) -> bool {
         view[key].as_str().is_some_and(|s| s.contains(words))
+    }
+
+    #[test]
+    fn multiline_commands_are_reviewed_in_full_and_only_once() {
+        let mut msg = json!({"id":7,"method":COMMAND,"params":{"cwd":"/demo",
+            "availableDecisions":["accept","acceptForSession","cancel"]}});
+        for command in [
+            "gh pr create --title 'Release' --body '## Checks\n\n- macOS\n- Linux\n'".to_owned(),
+            "printf 'one'\n\tprintf 'two'".into(),
+            "echo ok\n".repeat(700),
+        ] {
+            msg["params"]["command"] = json!(command);
+            let view = prompt(&msg, None).unwrap();
+            assert_eq!(view["command"], command);
+            assert!(view["batch"].is_null() && view["session"].is_null());
+            assert_eq!(choose(&msg, "once")["decision"], "accept");
+            assert_eq!(choose(&msg, "session")["decision"], "cancel");
+        }
+        for command in [
+            "ls\ncat secret".to_string(),
+            "echo pass\nword=bad".into(),
+            "ls\rhidden".into(),
+            "tail\n\u{202e}abc".into(),
+            "ls\n\u{1b}[2J".into(),
+            "ls\n\u{2060}foo".into(),
+            "ls\n".repeat(MAX_COMMAND / 3 + 1),
+        ] {
+            msg["params"]["command"] = json!(command);
+            assert!(prompt(&msg, None).is_none());
+            assert_eq!(choose(&msg, "once")["decision"], "cancel");
+            assert!(!decline_reason(&msg, false).contains(&command));
+        }
+        msg["params"]["command"] = json!("ls\npwd");
+        msg["params"]["cwd"] = json!("/demo\nelsewhere");
+        assert!(prompt(&msg, None).is_none());
     }
 
     #[test]

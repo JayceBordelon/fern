@@ -760,7 +760,7 @@ fn ask(
                 return None;
             }
             emit(
-                json!({"type":"notice","approval":true,"message":"Fern declined a prompt it could not fully display. Open Settings → Advanced for the native permission workflow."}),
+                json!({"type":"notice","approval":true,"message":permissions::decline_reason(message, duplicate)}),
             );
             permissions::decide(message, None, false, &HashMap::new())
         }

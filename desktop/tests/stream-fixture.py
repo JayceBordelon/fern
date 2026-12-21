@@ -312,6 +312,15 @@ for line in sys.stdin:
                         "params":{"threadId":thread,"turnId":str(turn),"serverName":"computer-use",
                         "mode":"form","message":"Capture one simulated window?",
                         "requestedSchema":{"type":"object","properties":{}}}})
+            elif value in ("multiline", "blocked"):
+                body = "## Checks\n\n" + "- Test the release\n" * 12 + "- Last line"
+                cmd = "gh pr create --title 'Demo' --body '" + body + "'"
+                if value == "blocked":
+                    cmd += "\necho \u202eunsafe"
+                send(dict(method="item/commandExecution/requestApproval", id="script",
+                          params=dict(kind="command", threadId=thread, turnId=str(turn),itemId="script",
+                                      command=cmd, cwd="/demo/site", reason="Simulated request.",
+                                      availableDecisions=["accept","acceptForSession","cancel"])))
             elif value == "review":
                 review = test_command()
                 send(dict(method="item/commandExecution/requestApproval", id=f"review-{turn}",
@@ -328,6 +337,8 @@ for line in sys.stdin:
                     send({"method":"mcpServer/elicitation/request","id":"ask","params":{"threadId":thread,
                         "serverName":"computer-use","mode":"form","message":"Fixture only. Allow one simulated action?",
                         "requestedSchema":{"type":"object","properties":{}}}})
+        elif rid == "script":
+            done("Script decision " + request["result"]["decision"])
         elif review and rid == f"review-{turn}":
             event("serverRequest/resolved", requestId=rid)
             codex_review(review, request.get("result") == {"decision":"accept"})

@@ -74,7 +74,8 @@ fn main() {""")
                 window.height = 540.;
             }
             let _view = WebviewWindowBuilder::from_config""")
-    swap(src / "main.rs", "            Ok(())", "            _view.set_focus()?;\n            Ok(())")
+    # macOS suspends animation frames when the benchmark is behind another window.
+    swap(src / "main.rs", "            Ok(())", "            #[cfg(target_os = \"macos\")]\n            _view.set_always_on_top(true)?;\n            _view.set_focus()?;\n            Ok(())")
 
 if args.visual:
     if not args.self_test or not mac:

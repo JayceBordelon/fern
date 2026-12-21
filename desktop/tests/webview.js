@@ -270,6 +270,30 @@ async function suite(){
     check(transcript().includes(allow?"Fixture accept":"Fixture decline"),"scoped approval honored");
     check(!visible($("prompt-box")),"prompt dismissed");
   }
+  await send("multiline");
+  const prompt=$("prompt-box");
+  await until("multiline command review",()=>visible(prompt));
+  const script=prompt.querySelector("pre");
+  check(script.textContent==="gh pr create --title 'Demo' --body '## Checks\n\n"+"- Test the release\n".repeat(12)+"- Last line'","no lost command text");
+  check(!prompt.querySelector(".session")&&prompt.scrollTop===0,"one-time script starts at the top");
+  check(prompt.scrollHeight>prompt.clientHeight&&script.scrollWidth<=script.clientWidth+1,"scroll to read every line");
+  await capture("multiline");
+  prompt.scrollTop=prompt.scrollHeight;
+  await capture("multiline-end");
+  prompt.querySelector(".positive").click();
+  await until("one script accepted",()=>idle()&&transcript().includes("Script decision accept"));
+  await send("blocked");
+  await until("hidden characters rejected",()=>idle()&&transcript().includes("Script decision cancel"));
+  check(!visible(prompt)&&!$("chat-error").textContent.includes("unsafe"),"hidden command never displayed");
+  await capture("blocked");
+  $("chat-error").querySelector("button").click();
+  check($("preferences").open&&$("advanced").open&&$("mode").value==="resume"&&$("terminal").hidden,"native review opens settings only");
+  await until("native review visible",()=>{
+    const area=$("preferences").getBoundingClientRect(), run=$("run").getBoundingClientRect();
+    return run.height>0&&run.top>=area.top&&run.bottom<=area.bottom+1;
+  });
+  await capture("native-settings");
+  $("preferences").close();
   await send("burst");
   await until("ten matching approvals",()=>$("prompt-box").textContent.includes("Allow all 10 once"));
   await capture("burst");

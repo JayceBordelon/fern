@@ -44,7 +44,11 @@ The progress line shows elapsed time, active tools and reported phases. **Thinki
 
 For Claude and Antigravity, Fern shows a continuation marker. Read earlier messages in the native client.
 
-Fern declines Codex prompts it cannot fully display. The [Codex app server](https://developers.openai.com/codex/app-server/) reports Computer Use availability. Fern cannot install plugins or grant OS access.
+Codex and Claude commands with line breaks or tabs get a full scrollable review and one-time approval. Fern declines commands over 64 KiB, individual lines over 4 KiB, potentially sensitive values and hidden controls. For long descriptions, use a file argument such as `gh pr create --body-file NOTES.md`.
+
+After an automatic decline, choose **Open client settings** or go to **Settings > Advanced > Browse sessions**. Finish the active response, open the client and select the matching conversation. Review the original request before retrying. Opening settings grants nothing.
+
+The [Codex app server](https://developers.openai.com/codex/app-server/) reports Computer Use availability. Fern cannot install plugins or grant OS access.
 
 Antigravity can deny actions that need interactive review. Select an Antigravity model and choose **Settings > Advanced > Open Agent View** to review them.
 
