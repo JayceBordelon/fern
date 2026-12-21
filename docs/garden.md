@@ -40,4 +40,6 @@ Press `p` to see the same plan usage as `fern status`, including the percentage 
 
 ## Local data
 
+Use `fern history search` in a workspace to inspect its local activity, or `fern history export` for a page of metadata. Use `--after` with the last sequence number to continue. Confirmed preferences are available with `fern memory list` and `fern memory recall`. The private Unix socket in the state directory connects these commands and Desktop Settings to the daemon’s SQLite writer. Set `FERN_HOME` consistently across clients to choose a different root. Do not move a database while Fern is running.
+
 Fern keeps a day of garden events in [local storage](config.md#paths). Events include token counts and tool outcomes. Run and worker records include model names, task titles and optional specialties. Speech bubbles only go to live viewers. The latest waiting state stays in the daemon until the next state change or end of the turn. A provider may still retain its own tool transcript. The garden log omits prompts, replies and tool contents. See [what shared failure reports contain](account.md#share-failures).

@@ -11,7 +11,7 @@ if [ "${FERN_PREVIEW_LEDGER:-0}" = 1 ]; then
   identifier="$identifier.preview"
   set -- "$@" --features preview-ledger
 fi
-app="$PWD/dist/$name.app"
+app="${FERN_DESKTOP_DIST:-$PWD/dist}/$name.app"
 bin="$app/Contents/MacOS"
 assets="$app/Contents/Resources"
 mkdir -p "$bin" "$assets"
@@ -20,7 +20,7 @@ cargo build --locked --manifest-path ../Cargo.toml --release --bin fern -j 2
 cp "$cli_target/release/fern" "$bin/fern.new"
 mv "$bin/fern.new" "$bin/fern"
 codesign --force --sign - --timestamp=none "$bin/fern"
-export CARGO_TARGET_DIR="$PWD/src-tauri/target"
+export CARGO_TARGET_DIR="${FERN_DESKTOP_TARGET_DIR:-$PWD/src-tauri/target}"
 cargo build "$@"
 cp "$CARGO_TARGET_DIR/debug/fern-desktop" "$bin/fern-desktop.new"
 mv "$bin/fern-desktop.new" "$bin/fern-desktop"
@@ -35,7 +35,7 @@ for n in 16 32 128 256 512; do
   sips -z "$((n*2))" "$((n*2))" "$artwork" --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$assets/Fern.icns"
-version=$(awk -F'"' '/^version =/ {print $2;exit}' src-tauri/Cargo.toml)
+version=$(awk -F'"' '/^version =/ {print $2;exit}' ../cli/Cargo.toml)
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

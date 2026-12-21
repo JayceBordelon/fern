@@ -2,7 +2,9 @@
 
 Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop includes the Fern CLI and works without Ghostty or tmux. Install and sign in to each provider client you want to use.
 
-**Database compatibility.** Opening a v8 database with the new Fern daemon upgrades it to v9. Older versions reject v9. Test upgrades on a disposable database with a separate `FERN_HOME`. Check ports 4318 and 4319 first. Changing `FERN_HOME` alone can still connect you to a running daemon.
+**Version 1.0.0.** This is the first Desktop release after the CLI previews. Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
+
+**Database compatibility.** The new daemon upgrades the ledger to v10. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
 
 ## Start a chat
 
@@ -15,6 +17,9 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 | Action | Control |
 |---|---|
 | Insert a line break | Shift+Enter |
+| Queue a follow-up | Enter during a turn |
+| Steer a supported Codex turn | ⌘+Enter or Ctrl+Enter when Steer is visible |
+| Attach an image | Drop, paste or browse in a supported chat |
 | Recall a prompt | ↑ |
 | Show local commands | `/` |
 | Inspect a tool | Expand it to see reported details such as the command, target, duration and exit code |
@@ -29,7 +34,7 @@ The progress line shows elapsed time, active tools and reported phases. **Thinki
 
 ## Conversations and approvals
 
-**Recent chats** stores up to 32 entries locally in the webview. Each includes a title taken from the first message, workspace path, session and run IDs, client, model and effort. The provider keeps the transcript.
+**Recent chats** stores up to 32 entries locally in the webview. New entries store a generic title, workspace path, session and run IDs, client, model and effort. The first message supplies a temporary in-memory title. The provider keeps the transcript.
 
 | Client | In chat | Reopening a chat |
 |---|---|---|
@@ -42,6 +47,26 @@ For Claude and Antigravity, Fern shows a continuation marker. Read earlier messa
 Fern declines Codex prompts it cannot fully display. The [Codex app server](https://developers.openai.com/codex/app-server/) reports Computer Use availability. Fern cannot install plugins or grant OS access.
 
 Antigravity can deny actions that need interactive review. Select an Antigravity model and choose **Settings > Advanced > Open Agent View** to review them.
+
+### Local controls
+
+**Connections** distinguishes the client’s reported connections from tools available to its workers. A provider can restrict a worker even when the desktop account is connected. Sign in through the client’s native controls. Fern never copies a credential into a worker prompt.
+
+**Permissions** shows the scopes the client can actually offer. Review each operation before approving. A provider or operating system may still require another decision. Closing a session does not undo an operation already performed.
+
+**Local activity** searches, exports and deletes workspace metadata. The ledger excludes message text and images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
+
+**Personalization** keeps notes on this computer, scoped to this workspace or all workspaces in your Fern home. Save a preference such as “Use pnpm for package installs.” Type “Install a package” in chat. Expand **Fern recalled** to see its source, scope, matching words and estimated cost. Check only what you want this provider to receive. Nothing is selected by default. A receipt under the message lets you rate the note.
+
+Fern offers up to three notes and about 300 tokens per direct message. Queued requests, steering and workers receive no automatic additions. A note already included in this open chat stays out of later offers. Your current instructions take priority. A negative rating suppresses a note in this workspace until you change the rating or edit the note.
+
+**Learn from my corrections** is off by default. When enabled, Fern keeps matching sentences from your messages as local evidence. Two independent chats can produce a suggestion. Inspect the quotes and competing notes before confirming. Learning never grants access. Turning learning off stops new evidence and clears usage totals. Pause or delete individual notes, or use **Reset** for a workspace or the entire profile. This cannot retract content already sent to a provider.
+
+The seven-day summary counts messages with selected notes, skipped offers, estimated added tokens and explicit ratings. Only the user can judge whether a note saved time. Review four weeks of local totals with `fern memory impact`. No note, correction or rating is uploaded automatically.
+
+**Connector handoffs** start with one proposed operation. Review the destination, arguments and recipient before allowing a separate client to check for the tool. The receiving client uses its own account and native rules. If its policy allows a different action without asking, detection may come too late to prevent it. Review the result before choosing to send an update back. Use **Connections** to set up future access. A declined or uncertain action needs human review.
+
+**Follow-ups** wait behind open decisions. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text and check the provider transcript before resending a message whose delivery is uncertain.
 
 ### Settings > Advanced
 

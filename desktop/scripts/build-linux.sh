@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Linux ] || { echo "Requires Linux" >&2; exit 1; }
 
-export CARGO_TARGET_DIR="$PWD/src-tauri/target"
+export CARGO_TARGET_DIR="${FERN_DESKTOP_TARGET_DIR:-$PWD/src-tauri/target}"
 cargo build --locked --offline --release --manifest-path src-tauri/Cargo.toml --bin fern-desktop
 
 cargo build --locked --offline --release --manifest-path ../Cargo.toml --bin fern

@@ -10,7 +10,7 @@ fail() {
 [ "$(uname -s)" = Darwin ] || fail "Requires macOS"
 [ "$#" -le 1 ] || fail "Usage: $0 [path/to/Fern Desktop.app]"
 desktop=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
-dist="$desktop/dist"
+dist="${FERN_DESKTOP_DIST:-$desktop/dist}"
 source_app=${1-"$dist/Fern Desktop.app"}
 source_app=${source_app%/}
 case "$source_app" in
