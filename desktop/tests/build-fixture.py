@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Build an isolated macOS or Linux chat benchmark with offline providers."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--self-test", action="store_true", help="Run the webview checks at launch and exit")
+parser.add_argument("--release", action="store_true")
+args = parser.parse_args()
+desktop = Path(__file__).resolve().parents[1]
+mac = sys.platform == "darwin"
+if not mac and not sys.platform.startswith("linux"):
+    sys.exit("The desktop fixture requires macOS or Linux.")
+dist = desktop / "dist"
+dist.mkdir(exist_ok=True)
+work = Path(tempfile.mkdtemp(dir=dist, prefix=".chat-test-"))
+copy = work / "desktop"
+rust = copy / "src-tauri"
+src = rust / "src"
+home = work / "home"
+home.mkdir()
+for folder in ["cli", "assets"]:
+    (work / folder).symlink_to(desktop.parent / folder)
+shutil.copytree(desktop / "ui", copy / "ui")
+(copy / "node_modules").symlink_to(desktop / "node_modules")
+shutil.copytree(desktop / "src-tauri" / "src", src)
+for filename in ["Cargo.lock", "Cargo.toml", "build.rs", "tauri.conf.json"]:
+    shutil.copy(desktop / "src-tauri" / filename, rust / filename)
+
+
+def swap(path, before, after, expected=1):
+    text = path.read_text()
+    if text.count(before) != expected:
+        sys.exit(f"Unexpected source in {path.name}. Stopping fixture build.")
+    path.write_text(text.replace(before, after))
+
+
+for driver in ["codex", "claude", "agy"]:
+    shutil.copyfile(desktop / "tests" / "stream-fixture.py", work / driver)
+    (work / driver).chmod(0o700)
+shutil.copyfile(desktop / "tests" / "frame-probe.js", copy / "ui" / "probe.js")
+swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
+     'import {probeBridge as bridge} from "./probe.js";')
+# Disable native client launches. Route each chat protocol to a private stand-in.
+swap(src / "main.rs", "            console::console_open,", "")
+swap(src / "garden.rs", "127.0.0.1:4319", "127.0.0.1:1")
+quote = lambda path: json.dumps(str(path), ensure_ascii=False)
+swap(src / "diagnostics.rs", "fern::state_dir()", f"std::path::PathBuf::from({quote(home)})", expected=2)
+swap(src / "chat.rs", '"workspace":workspace', '"workspace":'+quote(home))
+fields = ",".join(f"{name}: Some({quote(work/name)}.into())" for name in ["codex","agy","claude"])
+swap(src / "chat.rs", "    ensure_service(&tools).await?;", "    let tools=Tools{"+fields+",..tools};")
+if args.self_test:
+    shutil.copyfile(desktop / "tests" / "webview.js", copy / "ui" / "webview.js")
+    swap(copy / "ui" / "index.html", "</head>", '<script type="module" src="./webview.js"></script>\n</head>')
+    swap(src / "main.rs", "fn main() {", """#[tauri::command]
+fn fixture_done(ok: bool, summary: String) {
+    println!("WEBVIEW {summary}");
+    std::process::exit(if ok { 0 } else { 1 });
+}
+fn main() {""")
+    swap(src / "main.rs", "            render_failed,", "            fixture_done, render_failed,")
+    swap(src / "main.rs", "            let _view = WebviewWindowBuilder::from_config", """            if std::env::args_os().any(|s| s == "--narrow") {
+                window.width = 620.;
+                window.height = 540.;
+            }
+            let _view = WebviewWindowBuilder::from_config""")
+    swap(src / "main.rs", "            Ok(())", "            _view.set_focus()?;\n            Ok(())")
+
+name = "Fern Chat Benchmark"
+identifier = "com.fern-agent.chatbenchmark"
+if args.self_test:
+    identifier += ".selftest"
+config = rust / "tauri.conf.json"
+data = json.loads(config.read_text())
+data["identifier"] = identifier
+data["app"]["windows"][0]["title"] = name
+config.write_text(json.dumps(data))
+target = desktop / "src-tauri" / "target"
+profile = "release" if args.release else "debug"
+command = ["cargo","build","--locked","--offline","-j2"]
+if args.release:
+    command.append("--release")
+subprocess.run(command,cwd=rust,
+               env={**os.environ,"CARGO_TARGET_DIR":str(target)},check=True)
+app = work / (name+".app")
+bin_dir = app / "Contents" / "MacOS" if mac else work / "bin"
+bin_dir.mkdir(parents=True)
+binary = bin_dir / "fern-desktop"
+shutil.copy2(target / profile / "fern-desktop", binary)
+if str(work / "codex").encode() not in binary.read_bytes():
+    sys.exit("Could not verify isolation of the compiled chat fixture.")
+if not mac:
+    shutil.copy2(work / "codex", bin_dir / "fern")
+    print(binary)
+    sys.exit(0)
+shutil.copy2(dist / "Fern Desktop.app" / "Contents" / "MacOS" / "fern", bin_dir / "fern")
+(app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+    "CFBundleIdentifier":identifier, "CFBundleName":name, "CFBundlePackageType":"APPL",
+    "CFBundleExecutable":"fern-desktop", "CFBundleVersion":"1", "NSHighResolutionCapable":True
+}))
+subprocess.run(["codesign","--force","--sign","-","--timestamp=none",str(app)],check=True)
+print(app)

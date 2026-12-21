@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -23,7 +23,7 @@ PRAGMA synchronous = NORMAL;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
 CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, specialist TEXT, PRIMARY KEY (run_id, agent_id));
-CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT);
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT, estimated_usd REAL);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id));
@@ -33,8 +33,8 @@ CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id);
 
 const UPSERT_RUN: &str = "INSERT INTO runs (run_id, harness, started_ms) VALUES (?1, ?2, ?3) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness";
 const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), specialist = COALESCE(excluded.specialist, agents.specialist), access = COALESCE(excluded.access, agents.access)";
-const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) RETURNING seq";
-const EVENT_FIELDS: [&str; 15] = [
+const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code, estimated_usd) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) RETURNING seq";
+const EVENT_FIELDS: [&str; 16] = [
     "run_id",
     "agent_id",
     "session_id",
@@ -50,13 +50,14 @@ const EVENT_FIELDS: [&str; 15] = [
     "fill_pm",
     "harness_version",
     "error_code",
+    "estimated_usd",
 ];
 const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY started_ms";
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
 const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents";
 const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents WHERE run_id = ?1";
 const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm FROM events WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT 512";
-const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT 512";
+const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT 512";
 
 /// Work sent to the store thread. Each call runs to completion before the next one starts.
 enum Job {
@@ -111,7 +112,7 @@ impl Store {
     }
 
     /// Stores wire-format messages in one transaction. Duplicate events (same `dkey`) are skipped.
-    /// Returns the messages that were stored, with `seq` set on each new event.
+    /// Returns the stored messages with event sequence numbers and any worker usage estimates.
     pub async fn write(&self, msgs: Vec<Value>) -> Result<Vec<Value>> {
         self.call(move |db| db.write(msgs)).await
     }
@@ -396,7 +397,12 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
     let tx = conn.transaction()?;
     match from {
         0 => tx.execute_batch(SCHEMA)?,
-        7 => tx.execute_batch("ALTER TABLE agents ADD COLUMN specialist TEXT")?,
+        7 | 8 => {
+            if from == 7 {
+                tx.execute_batch("ALTER TABLE agents ADD COLUMN specialist TEXT")?;
+            }
+            tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
+        }
         _ => upgrade(&tx)?,
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
@@ -446,7 +452,7 @@ fn upgrade(tx: &Transaction<'_>) -> Result<()> {
             "NULL"
         };
         tx.execute_batch(&format!(
-            "CREATE TABLE events_new (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT);
+            "CREATE TABLE events_new (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER, harness_version TEXT, error_code TEXT, estimated_usd REAL);
              INSERT INTO events_new (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code) SELECT seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, {harness_version}, {error_code} FROM events;
              DROP TABLE events;
              ALTER TABLE events_new RENAME TO events;"
@@ -500,8 +506,37 @@ fn upsert_agent(tx: &Transaction<'_>, agent: &Value) -> Result<()> {
     Ok(())
 }
 
-fn insert_event(tx: &Transaction<'_>, event: &Value) -> Result<Option<i64>> {
-    ensure!(event.is_object(), "store: event must be a JSON object");
+/// Read the model at this point in the batch, before later agent updates can change it.
+fn usage_estimate(tx: &Transaction<'_>, event: &Value) -> Result<Option<f64>> {
+    if event["kind"] != "usage" || event["agent_id"] == "main" {
+        return Ok(None);
+    }
+    let (Some(input), Some(output)) = (event["tok_in"].as_u64(), event["tok_out"].as_u64()) else {
+        return Ok(None);
+    };
+    let model = tx
+        .prepare_cached("SELECT model FROM agents WHERE run_id = ?1 AND agent_id = ?2")?
+        .query_row(
+            params![event["run_id"].as_str(), event["agent_id"].as_str()],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(model.and_then(|model| {
+        let harness = event["harness"].as_str().unwrap_or_default();
+        let id = crate::failures::catalog_model_id(harness, &model);
+        crate::router::estimated_usd(&id, input, output)
+    }))
+}
+
+fn insert_event(tx: &Transaction<'_>, event: &mut Value) -> Result<Option<i64>> {
+    event
+        .as_object_mut()
+        .context("store: event must be a JSON object")?
+        .remove("estimated_usd");
+    if let Some(usd) = usage_estimate(tx, event)? {
+        event["estimated_usd"] = usd.into();
+    }
     let values = EVENT_FIELDS.iter().map(|key| field(event, key));
     let seq = tx
         .prepare_cached(INSERT_EVENT)?
@@ -535,7 +570,10 @@ fn query_json<P: Params>(conn: &Connection, sql: &str, values: P) -> Result<Vec<
     let rows = stmt.query_map(values, |row| {
         let mut object = Map::with_capacity(names.len());
         for (index, name) in names.iter().enumerate() {
-            object.insert(name.clone(), json_column(row, index, name)?);
+            let value = json_column(row, index, name)?;
+            if name != "estimated_usd" || !value.is_null() {
+                object.insert(name.clone(), value);
+            }
         }
         Ok(Value::Object(object))
     })?;
@@ -688,11 +726,11 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn open_creates_v8_schema_in_wal_mode() -> Result<()> {
+    async fn open_creates_v9_schema_in_wal_mode() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 8);
+        assert_eq!(schema_version(&path)?, 9);
         let names = table_names(&path)?;
         for table in ["runs", "agents", "events", "outbox"] {
             assert!(
@@ -911,7 +949,7 @@ PRAGMA user_version = 7;
         assert!(store.db_size().await? > 0);
         store.close().await?;
 
-        assert_eq!(schema_version(&path)?, 8);
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         let names = table_names(&path)?;
         assert!(!names.iter().any(|name| name == "memory_sync"));
         assert!(!names.iter().any(|name| name == "meta"));
@@ -987,7 +1025,7 @@ PRAGMA user_version = 7;
         assert!(new_seq > 3);
         store.close().await?;
 
-        assert_eq!(schema_version(&path)?, 8);
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         let conn = Connection::open(&path)?;
         let old_row = conn.query_row(
             "SELECT harness_version, error_code FROM events WHERE seq = 3",
@@ -1071,7 +1109,7 @@ PRAGMA user_version = 7;
         assert_eq!(main["specialist"], Value::Null);
         store.close().await?;
 
-        assert_eq!(schema_version(&path)?, 8);
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         assert_eq!(
             column_names_of(&path, "agents")?.last().map(String::as_str),
             Some("specialist")
@@ -1081,6 +1119,41 @@ PRAGMA user_version = 7;
         let (_, agents, _) = store.replay_start(None).await?;
         let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
         assert_eq!(worker["specialist"], "tester");
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v8_keeps_usage_unpriced_and_preserves_the_outbox() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(V7)?;
+        conn.execute_batch(
+            "ALTER TABLE agents ADD COLUMN specialist TEXT;
+             UPDATE agents SET specialist = 'analyst' WHERE agent_id = 'w1';
+             INSERT INTO events (run_id, agent_id, harness, kind, dkey, tok_in, tok_out)
+             VALUES ('r7', 'w1', 'codex', 'usage', 'old', 10, 5);
+             PRAGMA user_version = 8;",
+        )?;
+        drop(conn);
+
+        let store = Store::open(&path).await?;
+        assert_eq!(schema_version(&path)?, 9);
+        assert_eq!(
+            store.outbox_batch("u7", 1).await?,
+            [(1, r#"{"v":7}"#.to_owned())]
+        );
+        let (_, agents, last) = store.replay_start(None).await?;
+        assert_eq!(last, 5);
+        assert!(agents.iter().any(|a| a["specialist"] == "analyst"));
+        let mut fresh = event("new", NOW, "r7");
+        fresh["event"]["agent_id"] = json!("w1");
+        store.write(vec![fresh]).await?;
+        let page = store.replay_page(4, 6, Some("r7".into())).await?;
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0]["kind"], "usage");
+        assert!(page[0].get("estimated_usd").is_none());
+        assert_eq!(page[1]["estimated_usd"], 0.00028);
         store.close().await
     }
 
@@ -1138,16 +1211,16 @@ PRAGMA user_version = 7;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 9;")?;
+            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 10;")?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 9"), "{error}");
+        assert!(error.to_string().contains("schema version 10"), "{error}");
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 9);
+        assert_eq!(schema_version(&path)?, 10);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
     }

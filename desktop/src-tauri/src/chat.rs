@@ -1,0 +1,786 @@
+//! A desktop conversation owns one Codex stdio connection and one Fern run.
+//! The webview gets presentation events, never an unrestricted JSON-RPC endpoint.
+mod agy;
+mod claude;
+mod permissions;
+mod progress;
+pub mod reference;
+mod stream;
+#[cfg(test)]
+mod tests;
+use crate::paths::Tools;
+use futures_util::TryStreamExt;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::HashMap, env, path::PathBuf, process::Stdio, time::Duration};
+use tauri::{Emitter, State, WebviewWindow};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    process::Command,
+    sync::{Mutex, mpsc},
+    task::JoinHandle,
+    time,
+};
+use tokio_util::codec::{FramedRead, LinesCodec};
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, String>;
+const GONE: &str = "Codex disconnected. Reopen the chat to continue.";
+const LIMIT: usize = 128 * 1024;
+const CATALOG: &str = include_str!("../../../cli/models.json");
+
+pub(crate) fn models() -> Vec<Value> {
+    serde_json::from_str::<Value>(CATALOG).unwrap()["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["available"] != false)
+        .map(|m| json!({"id":m["id"],"name":fern::commands::model_name(m["id"].as_str().unwrap()), "harness":m["harness"],"efforts":m["efforts"]}))
+        .collect()
+}
+
+#[tauri::command]
+pub fn chat_info() -> Value {
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let workspace = args
+        .windows(2)
+        .find(|w| w[0] == "--workspace")
+        .map(|w| PathBuf::from(&w[1]))
+        .filter(|p| p.is_absolute() && p.is_dir());
+    let attach = crate::garden::attachment(args.iter().cloned(), None);
+    json!({"models":models(),"workspace":workspace,"attach":attach,"problem":Tools::find().err(),
+           "solo":args.iter().any(|a|a=="--no-orchestrator"),"gardenOnly":args.iter().any(|a|a=="--garden-only")})
+}
+
+#[tauri::command]
+pub async fn choose_workspace() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a workspace")
+        .pick_folder()
+        .await?
+        .path()
+        .to_str()
+        .map(str::to_owned)
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Open {
+    key: u64,
+    workspace: PathBuf,
+    model: String,
+    driver: String,
+    thread: Option<Uuid>,
+    run: Option<String>,
+}
+
+impl Open {
+    fn prepare(&mut self) -> Result<String> {
+        if !self.workspace.is_absolute() || !self.workspace.is_dir() {
+            return Err("Choose an existing workspace folder.".into());
+        }
+        self.workspace = self
+            .workspace
+            .canonicalize()
+            .map_err(|_| "Cannot open this workspace.")?;
+        if !fern::router::driver_model(&self.driver, &self.model) {
+            return Err("Choose an available model for this harness.".into());
+        }
+        match (&self.thread, &self.run) {
+            (Some(_), Some(run))
+                if run.len() == 33
+                    && run.starts_with('r')
+                    && run[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                Ok(run.clone())
+            }
+            (_, None) => Ok(format!("r{}", Uuid::new_v4().simple())),
+            _ => Err("Invalid saved conversation.".into()),
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Action {
+    Send {
+        text: String,
+        model: String,
+        effort: String,
+    },
+    Stop,
+    Decide {
+        request: u64,
+        allow: bool,
+        #[serde(default)]
+        answers: HashMap<String, String>,
+    },
+    Respond {
+        request: u64,
+        answers: HashMap<String, String>,
+    },
+}
+
+#[derive(Default)]
+pub struct Chat(Mutex<Option<Session>>);
+struct Session {
+    key: u64,
+    workspace: PathBuf,
+    tx: mpsc::Sender<Action>,
+    task: JoinHandle<()>,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tauri::command]
+pub async fn chat_open(
+    chat: State<'_, Chat>,
+    window: WebviewWindow,
+    mut options: Open,
+) -> Result<()> {
+    let (run, tools) = match options
+        .prepare()
+        .and_then(|run| Tools::find().map(|t| (run, t)))
+    {
+        Ok(pair) => pair,
+        Err(reason) => {
+            crate::diagnostics::record(&options.driver, "setup", "invalid_workspace_or_tools")
+                .await;
+            return Err(reason);
+        }
+    };
+    let key = options.key;
+    let workspace = options.workspace.clone();
+    let mut session = chat.0.lock().await;
+    let (tx, rx) = mpsc::channel(16);
+    let task = tokio::spawn(async move {
+        let emit = |mut row: Value| {
+            let issue = match row["type"].as_str() {
+                Some("done") if row["status"] == "failed" => Some(("turn", "provider_error")),
+                Some("error") => Some(("turn", "start_rejected")),
+                Some("notice") if row["approval"] == true => {
+                    Some(("approval", "unsupported_prompt"))
+                }
+                _ => None,
+            };
+            if let Some((stage, code)) = issue {
+                let driver = options.driver.clone();
+                tokio::spawn(async move {
+                    crate::diagnostics::record(&driver, stage, code).await;
+                });
+            }
+            row["key"] = key.into();
+            let _ = window.emit("chat-event", row);
+        };
+        if let Err(message) = drive(tools, &options, &run, rx, &emit).await {
+            let (stage, code) = failure_code(&message);
+            crate::diagnostics::record(&options.driver, stage, code).await;
+            emit(json!({"type":"closed","message":message}));
+        }
+    });
+    *session = Some(Session {
+        key,
+        workspace,
+        tx,
+        task,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn chat_close(chat: State<'_, Chat>, key: u64) -> Result<()> {
+    let mut session = chat.0.lock().await;
+    if session.as_ref().is_some_and(|s| s.key == key) {
+        *session = None;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn chat_action(chat: State<'_, Chat>, key: u64, action: Action) -> Result<()> {
+    let guard = chat.0.lock().await;
+    let session = guard.as_ref().filter(|s| s.key == key).ok_or(GONE)?;
+    session.tx.try_send(action).map_err(|_| GONE.to_owned())
+}
+
+fn failure_code(reason: &str) -> (&'static str, &'static str) {
+    if reason.starts_with("Interrupt failed") {
+        ("interrupt", "interrupt_failed")
+    } else if reason.starts_with("Install ") {
+        ("launch", "missing_dependency")
+    } else if reason.starts_with("Could not start") || reason.starts_with("Could not configure") {
+        ("launch", "harness_unavailable")
+    } else if reason.contains("timed out") || reason.contains("Timed out") {
+        ("transport", "timeout")
+    } else if reason.contains("without returning") {
+        ("stream", "unexpected_eof")
+    } else if reason.contains("approval channel") {
+        ("approval", "channel_closed")
+    } else if reason.contains("Invalid")
+        || reason.contains("malformed")
+        || reason.contains("oversized")
+    {
+        ("stream", "invalid_response")
+    } else {
+        ("transport", "connection_closed")
+    }
+}
+
+async fn daemon_ready() -> bool {
+    let response = fern::client()
+        .get(format!("{}/health", fern::GARDEN_URL))
+        .timeout(Duration::from_millis(750))
+        .send()
+        .await;
+    match response {
+        Ok(r) if r.status().is_success() => {
+            r.json::<Value>().await.is_ok_and(|v| v["fern"].is_string())
+        }
+        _ => false,
+    }
+}
+
+pub(crate) async fn ensure_service(tools: &Tools) -> Result<()> {
+    if daemon_ready().await {
+        return Ok(());
+    }
+    let mut child = Command::new(&tools.fern)
+        .arg("daemon")
+        .env("PATH", &tools.path)
+        .env_remove("FERN_AGENT")
+        .env_remove("FERN_RUN")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Could not start the local Fern daemon.")?;
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    for _ in 0..30 {
+        time::sleep(Duration::from_millis(125)).await;
+        if daemon_ready().await {
+            return Ok(());
+        }
+    }
+    Err("Fern is unavailable. Check the local daemon and try again.".into())
+}
+
+async fn drive(
+    tools: Tools,
+    options: &Open,
+    run: &str,
+    rx: mpsc::Receiver<Action>,
+    emit: &(impl Fn(Value) + Sync),
+) -> Result<()> {
+    ensure_service(&tools).await?;
+    run_driver(tools, options, run, rx, emit).await
+}
+
+async fn run_driver(
+    tools: Tools,
+    options: &Open,
+    run: &str,
+    rx: mpsc::Receiver<Action>,
+    emit: &(impl Fn(Value) + Sync),
+) -> Result<()> {
+    if options.driver != "codex" {
+        return stream::drive(&tools, options, run, rx, emit).await;
+    }
+    let orchestrate = !env::args_os().any(|a| a == "--no-orchestrator");
+    let mut command = fern::harness::desktop_codex(
+        tools
+            .codex
+            .as_deref()
+            .ok_or("Install Codex to start an Astra chat.")?,
+        &tools.fern,
+        &options.workspace,
+        run,
+        &tools.path,
+        orchestrate,
+    )
+    .await
+    .map_err(
+        |_| "Could not configure Codex. Check the local Codex installation and project settings.",
+    )?;
+    let mut child = command
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "Could not start Codex.")?;
+    let stdin = child.stdin.take().ok_or(GONE)?;
+    let stdout = child.stdout.take().ok_or(GONE)?;
+    let result = conversation(stdin, stdout, options, run, rx, emit).await;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    result
+}
+
+fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"id":id,"method":method,"params":params})
+}
+async fn write(out: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()> {
+    let mut row = serde_json::to_vec(&value).map_err(|_| "Invalid chat request.")?;
+    row.push(b'\n');
+    time::timeout(Duration::from_secs(10), async {
+        out.write_all(&row).await?;
+        out.flush().await
+    })
+    .await
+    .map_err(|_| "The chat client stopped reading requests.")?
+    .map_err(|_| GONE.into())
+}
+
+// Only show file paths from known operations. Never forward argument objects.
+fn file_target<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    match tool {
+        "Read" | "Edit" | "Write" | "read_file" | "write_file" | "edit_file" | "view_file" => {
+            permissions::file_name(
+                args["file_path"]
+                    .as_str()
+                    .or_else(|| args["path"].as_str())?,
+            )
+        }
+        _ => None,
+    }
+}
+
+fn display_item(item: &Value) -> Option<Value> {
+    let id = item["id"].as_str()?;
+    let label = match item["type"].as_str()? {
+        "userMessage" => {
+            let text = item["content"]
+                .as_array()?
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some(json!({"id":id,"role":"user","text":text}));
+        }
+        "agentMessage" | "plan" => {
+            return Some(json!({"id":id,"role":"assistant","text":item["text"].as_str()?}));
+        }
+        "commandExecution" => item["command"].as_str()?.to_owned(),
+        "mcpToolCall" => format!("{} · {}", item["server"].as_str()?, item["tool"].as_str()?),
+        "fileChange" => {
+            let files = item["changes"].as_array()?;
+            if !(1..=permissions::MAX_FILES).contains(&files.len()) {
+                return None;
+            }
+            let names = files
+                .iter()
+                .map(|f| permissions::file_name(f["path"].as_str()?))
+                .collect::<Option<Vec<_>>>()?;
+            format!("Edited {}", names.join(", "))
+        }
+        "webSearch" => "Web search".into(),
+        "collabAgentToolCall" => format!("Agent · {}", item["tool"].as_str().unwrap_or("task")),
+        "imageGeneration" => "Generate image".into(),
+        "imageView" => "View image".into(),
+        "contextCompaction" => "Compact conversation".into(),
+        "dynamicToolCall" => format!("Tool · {}", item["tool"].as_str()?),
+        "enteredReviewMode" | "exitedReviewMode" => item["review"].as_str()?.to_owned(),
+        _ => return None,
+    };
+    let mut row =
+        json!({"id":id,"role":"activity","kind":item["type"],"text":label,"status":item["status"]});
+    if let Some(ms) = item["durationMs"].as_u64() {
+        row["durationMs"] = ms.into();
+    }
+    if item["type"] == "commandExecution"
+        && let Some(code) = item["exitCode"].as_i64()
+    {
+        row["exitCode"] = code.into();
+    }
+    if item["type"] == "mcpToolCall"
+        && let Some(path) = file_target(item["tool"].as_str()?, &item["arguments"])
+    {
+        row["target"] = path.into();
+    }
+    Some(row)
+}
+
+fn transcript(thread: &Value) -> Vec<Value> {
+    thread["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
+        .filter_map(display_item)
+        .collect()
+}
+
+enum Pending {
+    Approval(Value, Option<permissions::Changes>),
+    Question(Value, Vec<String>),
+}
+
+// A file approval names an item, but carries no patch. Only a single live
+// fileChange start can supply the scope for that item's approval.
+enum ItemState {
+    Editing(Option<permissions::Changes>),
+    Asked(u64),
+    Other,
+    Completed,
+}
+
+#[derive(Default)]
+struct TurnItems(HashMap<String, ItemState>);
+
+impl TurnItems {
+    fn completed(&self, id: &str) -> bool {
+        matches!(self.0.get(id), Some(ItemState::Completed))
+    }
+
+    // Return the prompt to withdraw if its item changed or finished.
+    fn observe(&mut self, method: &str, p: &Value, id: &str, active: bool) -> Option<u64> {
+        let item = &p["item"];
+        let state = match method {
+            "item/completed" => ItemState::Completed,
+            "item/started"
+                if active
+                    && item["type"] == "fileChange"
+                    && item["status"] == "inProgress"
+                    && item["id"] == id
+                    && p.get("itemId").is_none_or(|other| other == id)
+                    && !self.0.contains_key(id) =>
+            {
+                ItemState::Editing(permissions::changes(&item["changes"]))
+            }
+            "item/fileChange/patchUpdated"
+                if active
+                    && p["itemId"] == id
+                    && p.get("item").is_none()
+                    && matches!(self.0.get(id), Some(ItemState::Editing(_))) =>
+            {
+                ItemState::Editing(permissions::changes(&p["changes"]))
+            }
+            _ => ItemState::Other,
+        };
+        match self.0.insert(id.into(), state) {
+            Some(ItemState::Asked(token)) => Some(token),
+            _ => None,
+        }
+    }
+
+    fn take(&mut self, p: &Value, token: u64) -> Option<permissions::Changes> {
+        let edit = self.0.get_mut(p["itemId"].as_str()?)?;
+        let ItemState::Editing(files) = edit else {
+            return None;
+        };
+        let files = files.take();
+        *edit = ItemState::Asked(token);
+        files
+    }
+}
+
+fn resolve(id: &Value, pending: &mut HashMap<u64, Pending>, emit: &impl Fn(Value)) -> bool {
+    let count = pending.len();
+    pending.retain(|token, entry| {
+        let request: &Value = match entry {
+            Pending::Approval(m, _) => &m["id"],
+            Pending::Question(id, _) => id,
+        };
+        if request == id {
+            emit(json!({"type":"resolved","request":token}));
+            return false;
+        }
+        true
+    });
+    pending.len() != count
+}
+
+// Keep server request identifiers in Rust. Decisions apply to a single
+// outstanding prompt, without granting a session-wide permission.
+fn ask(
+    message: &Value,
+    changes: Option<permissions::Changes>,
+    token: u64,
+    pending: &mut HashMap<u64, Pending>,
+    emit: &impl Fn(Value),
+) -> Option<Value> {
+    let id = message["id"].clone();
+    let p = &message["params"];
+    // Two outstanding prompts with the same RPC ID cannot be answered safely.
+    let duplicate = resolve(&id, pending, emit);
+    let result = match message["method"].as_str()? {
+        "item/commandExecution/requestApproval"
+        | permissions::EDIT
+        | "execCommandApproval"
+        | "applyPatchApproval"
+        | "item/permissions/requestApproval"
+        | "mcpServer/elicitation/request" => {
+            if !duplicate && let Some(mut view) = permissions::prompt(message, changes.as_ref()) {
+                view["type"] = "approval".into();
+                view["request"] = token.into();
+                pending.insert(token, Pending::Approval(message.clone(), changes));
+                emit(view);
+                return None;
+            }
+            emit(
+                json!({"type":"notice","approval":true,"message":"Fern declined a prompt it could not fully display. Open Settings → Advanced for the native permission workflow."}),
+            );
+            permissions::decide(message, None, false, &HashMap::new())
+        }
+        "item/tool/requestUserInput" => {
+            let qs = p["questions"].as_array()?;
+            if duplicate
+                || qs.is_empty()
+                || qs
+                    .iter()
+                    .any(|q| q["isSecret"] == true || !q["id"].is_string())
+            {
+                json!({"answers":{}})
+            } else {
+                let ids = qs
+                    .iter()
+                    .filter_map(|q| q["id"].as_str().map(str::to_owned))
+                    .collect();
+                pending.insert(token, Pending::Question(id, ids));
+                emit(json!({"type":"questions","request":token,"questions":qs}));
+                return None;
+            }
+        }
+        _ => {
+            return Some(
+                json!({"id":id,"error":{"code":-32601,"message":"Request unsupported by Fern Desktop"}}),
+            );
+        }
+    };
+    Some(json!({"id":id,"result":result}))
+}
+
+fn answer(action: Action, pending: &mut HashMap<u64, Pending>) -> Option<Value> {
+    match action {
+        Action::Decide {
+            request,
+            allow,
+            answers,
+        } if matches!(pending.get(&request), Some(Pending::Approval(..))) => {
+            let Pending::Approval(message, changes) = pending.remove(&request)? else {
+                return None;
+            };
+            let result = permissions::decide(&message, changes.as_ref(), allow, &answers);
+            Some(json!({"id":message["id"],"result":result}))
+        }
+        Action::Respond { request, answers }
+            if matches!(pending.get(&request), Some(Pending::Question(_, _))) =>
+        {
+            let Pending::Question(id, keys) = pending.remove(&request)? else {
+                return None;
+            };
+            let mut fields = json!({});
+            for k in keys {
+                if let Some(text) = answers
+                    .get(&k)
+                    .filter(|v| !v.is_empty() && v.len() <= LIMIT)
+                {
+                    fields[&k] = json!({"answers":[text]});
+                }
+            }
+            Some(json!({"id":id,"result":{"answers":fields}}))
+        }
+        _ => None,
+    }
+}
+
+async fn conversation(
+    mut out: impl AsyncWrite + Unpin,
+    input: impl AsyncRead + Unpin,
+    opts: &Open,
+    run: &str,
+    mut rx: mpsc::Receiver<Action>,
+    emit: &impl Fn(Value),
+) -> Result<()> {
+    let mut lines = FramedRead::new(input, LinesCodec::new_with_max_length(32 * 1024 * 1024));
+    let mut pending = HashMap::new();
+    let mut next = 10_u64;
+    let mut thread = String::new();
+    let mut turn = String::new();
+    let mut items = TurnItems::default();
+    let mut progress = progress::Progress::default();
+    let mut starting = None;
+    let mut stop = false;
+    let mut stopping = false;
+    let mut deadline = time::Instant::now() + Duration::from_secs(45);
+    write(&mut out,request(1,"initialize",json!({"capabilities":{"requiredHumanApproval":true,"experimentalApi":true,"requestAttestation":false,"extensions":{"openai/form":{}}},"clientInfo":{"name":"fern_desktop","title":"Fern","version":env!("CARGO_PKG_VERSION")}}))).await?;
+    loop {
+        tokio::select! {
+            _=time::sleep_until(deadline),if thread.is_empty() || starting.is_some() || stopping=>{
+                return Err("Codex timed out. Reopen the conversation to check its last turn.".into());
+            }
+            action=rx.recv()=>{
+                let Some(action)=action else{return Ok(())};
+                match action {
+                    Action::Send{text,model,effort}=>{
+                        if !turn.is_empty() || starting.is_some() || thread.is_empty() {
+                            emit(json!({"type":"error","message":"Wait for the current turn to finish."}));continue;
+                        }
+                        if text.trim().is_empty() || text.len()>LIMIT || !models().iter().any(|m|
+                            m["harness"]=="codex" && m["id"]==model && m["efforts"].as_array().is_some_and(|xs|xs.iter().any(|x|*x==effort))) {
+                            emit(json!({"type":"error","message":"Check the model and effort, and keep the message under 128 KiB."}));continue;
+                        }
+                        next+=1;
+                        progress = progress::Progress::default();
+                        starting=Some(next);
+                        deadline=time::Instant::now()+Duration::from_secs(45);
+                        let start=request(next,"turn/start",json!({"threadId":thread,"model":model,"effort":effort,
+                          "input":[{"type":"text","text":text,"text_elements":[]}]}));
+                        // A partially written JSON line makes this connection unusable.
+                        match stream::send_initial(&mut out,start,&mut rx,deadline).await? {
+                            stream::Delivery::Closed=>return Ok(()),
+                            stream::Delivery::Stopped=>return Err("Stopped while sending. Reopen this conversation to continue.".into()),
+                            stream::Delivery::Sent=>{}
+                        }
+                    }
+                    Action::Stop=> {stop=starting.is_some() || !turn.is_empty();}
+                    answer_action=> {
+                        if let Some(reply)=answer(answer_action,&mut pending){ write(&mut out,reply).await?; }
+                    }
+                }
+            }
+            line=lines.try_next()=>{
+                let raw=line.map_err(|_|GONE)?.ok_or(GONE)?;
+                if raw.trim().is_empty(){continue;}
+                let msg:Value=serde_json::from_str(&raw).map_err(|_|"Invalid Codex response.")?;
+                let p=&msg["params"];
+                let method=msg["method"].as_str().unwrap_or("");
+                let active=!stopping && !turn.is_empty() && p["threadId"]==thread && p["turnId"]==turn
+                    && p.get("turn").is_none_or(|t| t["id"]==turn);
+                if !method.is_empty() && msg.get("id").is_some(){
+                    next+=1;
+                    let changes=if method==permissions::EDIT {
+                        if active {items.take(p,next)} else {None}
+                    } else if p["threadId"].as_str().is_some_and(|id|id!=thread) || p["turnId"].as_str().is_some_and(|id|id!=turn) {
+                        write(&mut out,json!({"id":msg["id"],"error":{"code":-32602,"message":"Wrong conversation"}})).await?;
+                        continue;
+                    } else {None};
+                    if let Some(reply)=ask(&msg,changes,next,&mut pending,emit){
+                        write(&mut out,reply).await?;
+                    }
+                    continue;
+                }
+                if let Some(id)=msg["id"].as_u64() {
+                    if let Some(reason)=msg.pointer("/error/message").and_then(Value::as_str) {
+                        if id==3 {emit(json!({"type":"tools","computer":false}));continue;}
+                        if stopping {return Err("Interrupt failed. Reopen the conversation to check the last turn.".into());}
+                        if id==1 || id==2 { return Err(reason.chars().take(640).collect()); }
+                        if starting==Some(id) {
+                            starting=None;
+                            stop=false;
+                            emit(json!({"type":"error","message":reason.chars().take(640).collect::<String>()}));
+                        }
+                        continue;
+                    }
+                    let result=&msg["result"];
+                    if id==1 {
+                        write(&mut out,json!({"method":"initialized"})).await?;
+                        let mut params=json!({"cwd":opts.workspace,"model":opts.model,"sandbox":"workspace-write",
+                              "approvalPolicy":"on-request","approvalsReviewer":"user"});
+                        let method=if let Some(id)=opts.thread {
+                            params["threadId"]=id.to_string().into();
+                            "thread/resume"
+                        } else {"thread/start"};
+                        write(&mut out,request(2,method,params)).await?;
+                    } else if id==2 {
+                        let data=&result["thread"];
+                        thread=data["id"].as_str().ok_or("Codex returned no thread ID.")?.to_owned();
+                        if opts.thread.is_some_and(|expected|expected.to_string()!=thread) {
+                            return Err("The saved chat did not match this conversation.".into());
+                        }
+                        if result.pointer("/sandbox/type").and_then(Value::as_str)==Some("dangerFullAccess") {
+                            return Err("The driver did not apply the requested workspace sandbox.".into());
+                        }
+                        emit(json!({"type":"ready","thread":thread,"run":run,"items":transcript(data)}));
+                        write(&mut out,request(3,"mcpServerStatus/list",json!({"threadId":thread,"detail":"toolsAndAuthOnly"}))).await?;
+                    } else if id==3 {
+                        let computer=result["data"].as_array().is_some_and(|servers| servers.iter().any(|s|
+                            s["tools"].as_object().is_some_and(|tools|tools.keys().any(|name|
+                                name=="cua_repl" || name=="computer_use" || name.ends_with("__cua_repl") ||
+                                (matches!(s["name"].as_str(),Some("cua_repl"|"computer-use"|"unified-computer-use")) && name=="js")))));
+                        emit(json!({"type":"tools","computer":computer}));
+                    } else if starting==Some(id) {
+                        starting=None;
+                        turn=result["turn"]["id"].as_str().ok_or("Missing Codex turn ID.")?.to_owned();
+                        emit(json!({"type":"sent","turn":turn}));
+                    }
+                } else if !thread.is_empty() && p["threadId"]==thread {
+                    let item_id=if method=="item/fileChange/patchUpdated" {p["itemId"].as_str()}
+                        else {p["item"]["id"].as_str().or_else(||p["itemId"].as_str())};
+                    if !turn.is_empty() && p["turnId"].as_str().is_none_or(|id|id==turn)
+                        && p["turn"]["id"].as_str().is_none_or(|id|id==turn)
+                        && item_id.is_none_or(|id|!items.completed(id)) {
+                        for update in progress.push("codex",&msg){emit(update);}
+                    }
+                    match method {
+                        "turn/started" if starting.is_some() || p["turn"]["id"]==turn => {
+                            if let Some(id)=p["turn"]["id"].as_str(){
+                                if starting.take().is_some(){emit(json!({"type":"sent","turn":id}));}
+                                turn=id.to_string();
+                            }
+                        }
+                        "turn/completed" if !turn.is_empty() && p["turn"]["id"]==turn=>{
+                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"]}));
+                            pending.clear();
+                            items=TurnItems::default();
+                            turn.clear();
+                            starting=None; stop=false; stopping=false;
+                        }
+                        _ if method.starts_with("item/") && (turn.is_empty() || p["turnId"].as_str().is_some_and(|id|id!=turn))=>{}
+                        "item/agentMessage/delta"|"item/plan/delta"=>{
+                            if let (Some(id),Some(text))=(p["itemId"].as_str(),p["delta"].as_str()) && !items.completed(id) && !text.is_empty(){
+                                emit(json!({"type":"delta","id":id,"text":text}));
+                            }
+                        }
+                        "item/started"|"item/completed"|"item/fileChange/patchUpdated"=>{
+                            let Some(id)=item_id.filter(|id|permissions::identifier(id) && !items.completed(id)) else {continue};
+                            if let Some(request)=items.observe(method,p,id,active)
+                                && let Some(reply)=answer(Action::Decide{request,allow:false,answers:HashMap::new()},&mut pending) {
+                                emit(json!({"type":"resolved","request":request}));
+                                write(&mut out,reply).await?;
+                            }
+                            if method=="item/fileChange/patchUpdated"{continue;}
+                            if let Some(mut item)=display_item(&p["item"]) && item["role"]!="user"{
+                                if item["role"]=="assistant" && item["text"]==""{continue;}
+                                if item["role"]=="activity" && item["status"].is_null(){
+                                    item["status"]=if method=="item/started"{"inProgress"}else{"completed"}.into();
+                                }
+                                emit(json!({"type":"item","item":item}));
+                            }
+                        }
+                        "serverRequest/resolved" if p["turnId"].as_str().is_none_or(|id|id==turn)=>{
+                            resolve(&p["requestId"],&mut pending,emit);
+                        }
+                        "error" if p["willRetry"]!=true=>{
+                            emit(json!({"type":"notice","message":p["error"]["message"]}));
+                        }
+                        _=>{}
+                    }
+                }
+            }
+        }
+        if stop && !stopping && !turn.is_empty() {
+            next += 1;
+            stopping = true;
+            pending.retain(|token, entry| {
+                if matches!(entry, Pending::Approval(_, Some(_))) {
+                    emit(json!({"type":"resolved","request":token}));
+                    return false;
+                }
+                true
+            });
+            deadline = time::Instant::now() + Duration::from_secs(12);
+            write(
+                &mut out,
+                request(
+                    next,
+                    "turn/interrupt",
+                    json!({"threadId":thread,"turnId":turn}),
+                ),
+            )
+            .await?;
+        }
+    }
+}

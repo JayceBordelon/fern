@@ -1,0 +1,40 @@
+[package]
+name = "fern-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[features]
+preview-ledger = ["dep:rusqlite"]
+
+[dependencies]
+libc = "0.2"
+fern = { path = "../../cli" }
+uuid = { version = "1", features=["v4"] }
+rfd = "0.15"
+rusqlite = { version = "0.37", optional = true, features = ["bundled"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", default-features = false, features = ["wry", "custom-protocol"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "io-util", "process"] }
+tokio-util = { version = "0.7", features = ["codec", "io"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2", features = ["v2_16"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSString", "NSUserDefaults"] }

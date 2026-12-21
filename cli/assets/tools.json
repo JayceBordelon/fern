@@ -123,6 +123,19 @@
     }
   },
   {
+    "name": "task_list",
+    "description": "List this run's Fern tasks by worker ID, title and model. Each task shows its status (working, waiting, idle, failed or stopped), whether it is on stage, milestone progress and stage label. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "worker_status",
     "description": "A worker's status (working, idle, failed or stopped), its last reply once idle, and its error once failed.",
     "inputSchema": {

@@ -42,11 +42,13 @@ fn reply(v: Value) -> Response {
 }
 
 mod signals;
+mod task_list;
 use signals::Turn;
 
 struct Log {
     ingest: Ingest,
     milestones: BTreeMap<(String, String), Value>,
+    tasks: BTreeMap<(String, String), task_list::Task>,
     turns: BTreeMap<(String, String), Turn>,
 }
 pub(crate) struct Daemon {
@@ -70,6 +72,7 @@ impl Daemon {
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
                 milestones: BTreeMap::new(),
+                tasks: BTreeMap::new(),
                 turns: BTreeMap::new(),
             }),
             publish: broadcast::channel(8192).0,
@@ -94,6 +97,7 @@ impl Daemon {
         }
         let written = self.store.write(messages).await?;
         for m in written {
+            log.observe_task(&m);
             if let Some(step) = m.get("milestone") {
                 log.milestones.insert(
                     (
@@ -128,6 +132,7 @@ impl Daemon {
         log.ingest.prune(now, &expired);
         self.workers.prune(&expired);
         log.milestones.retain(|(id, _), _| !expired.contains(id));
+        log.tasks.retain(|(id, _), _| !expired.contains(id));
         log.turns.retain(|(id, _), _| !expired.contains(id));
         Ok(())
     }
@@ -151,6 +156,19 @@ impl Daemon {
     }
 }
 
+fn filter_live_event(msg: &mut Arc<Value>, run_filtered: bool) {
+    if let Some(event) = msg.get("event")
+        && (run_filtered || event.get("estimated_usd").is_some())
+        && let Some(fields) = Arc::make_mut(msg)["event"].as_object_mut()
+    {
+        if run_filtered {
+            fields.retain(|key, _| !key.starts_with("tok_"));
+        } else {
+            fields.remove("estimated_usd");
+        }
+    }
+}
+
 async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     let run = params.get("run").cloned();
     let after = params
@@ -160,6 +178,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .map_err(bad)?
         .unwrap_or(0);
     let plans = params.contains_key("usage");
+    let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
     let log = app.log.lock().await;
     let mut live = app.publish.subscribe();
@@ -183,7 +202,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         Value::Null
     };
     let stream = async_stream::stream! {
-        let initial=if plans{json!({"usage":usage}).to_string()}else{String::new()};
+        let initial=if mark{json!({"snapshot":"begin"}).to_string()}else if plans{json!({"usage":usage}).to_string()}else{String::new()};
         yield Ok::<_,std::io::Error>(format!("{initial}\n"));
         let mut refresh=tokio::time::interval(Duration::from_secs(300));
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -198,6 +217,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
             }
         }
         for m in milestones.into_iter().chain(states) {yield Ok(format!("{m}\n"))}
+        if mark {yield Ok(format!("{}\n",json!({"snapshot":"end"})))}
         loop{
             tokio::select!{
                 _=app.stop.cancelled()=>break,
@@ -206,13 +226,14 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                     tokio::spawn(async move{let _=server.refresh().await;});
                 },
                 msg=live.recv()=>match msg{
-                    Ok(msg)=>{
+                    Ok(mut msg)=>{
                         if let Some(v)=msg.get("usage"){
                             if !plans || usage==*v {continue}
                             usage=v.clone();
                         } else {
                             if run.as_ref().is_some_and(|r|msg.as_object().and_then(|o|o.values().next()).is_none_or(|m|m["run_id"]!=*r)){continue}
                             if msg["event"]["seq"].as_i64().is_some_and(|n|n<=seq){continue}
+                            filter_live_event(&mut msg, run.is_some());
                         }
                         yield Ok(format!("{msg}\n"));
                     },
@@ -291,7 +312,9 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
                     Some("commit" | "say" | "worker_state") => agent.is_some() && run.is_some(),
-                    Some("routing_guide" | "report_failure") => agent.is_none() && run.is_some(),
+                    Some("routing_guide" | "report_failure" | "task_list") => {
+                        agent.is_none() && run.is_some()
+                    }
                     _ => agent.is_none(),
                 })
                 .collect();
@@ -383,11 +406,15 @@ async fn call(
         agent.is_none(),
         "Workers cannot delegate or manage other workers."
     );
-    if name == "routing_guide" {
+    if matches!(name, "routing_guide" | "task_list") {
         ensure!(
             args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
-            "routing_guide takes no arguments."
+            "{name} takes no arguments."
         );
+        if name == "task_list" {
+            let log = app.log.lock().await;
+            return Ok(log.task_list(run, app.workers.list()));
+        }
         return Ok(serde_json::from_str(include_str!("../routing-guide.json"))?);
     }
     app.worker_call(run, name, args).await
@@ -576,26 +603,16 @@ mod tests {
             None,
         )
     }
-    #[tokio::test]
-    async fn replay_boundary_and_worker_scoping() {
-        let app = fixture().await;
-        let rows: Vec<Value> = include_str!("../tests/fixtures/run.jsonl")
-            .lines()
-            .map(|s| serde_json::from_str(s).unwrap())
-            .collect();
-        app.record(|_| Ok(rows)).await.unwrap();
-        let stream = stream(
-            State(app.clone()),
-            Query(HashMap::from([("run".into(), "rfixture".into())])),
-        )
-        .await
-        .unwrap();
+    async fn streamed_events(app: &App, run: Option<&str>, mut live: Vec<Value>) -> Vec<Value> {
+        let params = run.into_iter().map(|r| ("run".into(), r.into())).collect();
+        let stream = stream(State(app.clone()), Query(params)).await.unwrap();
         assert_eq!(app.publish.receiver_count(), 1);
         let update = json!({"milestone":{"run_id":"rfixture","agent_id":"w1","done":1,"total":2,"label":"new"}});
-        app.record(|_| Ok(vec![update.clone()])).await.unwrap();
+        live.push(update.clone());
+        app.record(|_| Ok(live)).await.unwrap();
         let mut body = stream.into_body().into_data_stream();
         use futures_util::StreamExt;
-        let mut seq = Vec::new();
+        let mut events = Vec::new();
         loop {
             let buf = tokio::time::timeout(Duration::from_secs(1), body.next())
                 .await
@@ -609,13 +626,132 @@ mod tests {
             if v == update {
                 break;
             }
-            if let Some(n) = v["event"]["seq"].as_i64() {
-                seq.push(n)
+            if let Some(event) = v.get("event") {
+                events.push(event.clone())
             }
         }
-        assert_eq!(seq, (1..=11).collect::<Vec<_>>());
         drop(body);
         assert_eq!(app.publish.receiver_count(), 0);
+        events
+    }
+
+    #[tokio::test]
+    async fn worker_costs_match_live_and_replay_across_reruns() {
+        let app = fixture().await;
+        let agent = |id: &str, model: &str| json!({"agent":{"run_id":"rfixture","agent_id":id,"title":"Review","model":model}});
+        let cases = [
+            ("w1", "usage", Some(40_000), Some(900), Some(0.356)),
+            ("w1", "agent_end", None, None, None),
+            ("w2", "usage", Some(272_000), Some(100), Some(0.545)),
+            ("w2", "usage", Some(272_001), Some(100), Some(1.089504)),
+            ("w1", "agent_start", None, None, None),
+            ("w1", "usage", Some(1_000), Some(0), Some(0.008)),
+            ("w1", "usage", Some(0), Some(0), Some(0.0)),
+            ("w1", "usage", None, Some(1), None),
+            ("w1", "usage", Some(1), None, None),
+            ("w1", "usage", Some(-1), Some(1), None),
+            ("w3", "usage", Some(1), Some(1), None),
+        ];
+        app.record(|_| Ok(vec![agent("w1", "gpt-6.3-astra")]))
+            .await
+            .unwrap();
+        let mut batch = vec![agent("w2", "gpt-6.2-sol"), agent("w3", "unknown")];
+        batch.extend(cases.iter().map(|(id, kind, input, output, _)| {
+            json!({"event":{"run_id":"rfixture","agent_id":id,"kind":kind,"harness":"codex",
+                "tok_in":input,"tok_out":output,"estimated_usd":99}})
+        }));
+        let live = streamed_events(&app, Some("rfixture"), batch).await;
+        let replay = streamed_events(&app, Some("rfixture"), vec![]).await;
+        for events in [live, replay] {
+            assert_eq!(events.len(), cases.len());
+            for (i, (id, kind, _, _, cost)) in cases.into_iter().enumerate() {
+                let event = &events[i];
+                assert_eq!(event["seq"], i + 1);
+                assert_eq!(event["agent_id"], id);
+                assert_eq!(event["kind"], kind);
+                assert_eq!(event.get("estimated_usd"), cost.map(Value::from).as_ref());
+                for key in ["tok_in", "tok_out", "model"] {
+                    assert!(event.get(key).is_none());
+                }
+            }
+        }
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn worker_costs_survive_model_changes_within_and_after_a_batch() {
+        let app = fixture().await;
+        let agent =
+            |model: &str| json!({"agent":{"run_id":"rfixture","agent_id":"w1","model":model}});
+        let usage = json!({"event":{"run_id":"rfixture","agent_id":"w1","kind":"usage",
+            "harness":"codex","tok_in":40_000,"tok_out":900,"estimated_usd":99}});
+        let batch = vec![
+            usage.clone(),
+            agent("gpt-6.3-astra"),
+            usage.clone(),
+            agent("gpt-6.2-sol"),
+            usage,
+        ];
+        let live = streamed_events(&app, Some("rfixture"), batch).await;
+        app.record(|_| Ok(vec![agent("unknown")])).await.unwrap();
+        let replay = streamed_events(&app, Some("rfixture"), vec![]).await;
+        for events in [live, replay] {
+            assert_eq!(events.len(), 3);
+            assert!(events[0].get("estimated_usd").is_none());
+            assert_eq!(events[1]["estimated_usd"], 0.356);
+            assert_eq!(events[2]["estimated_usd"], 0.089);
+        }
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unfiltered_stream_keeps_its_original_usage_fields() {
+        let app = fixture().await;
+        let agent = json!({"agent":{"run_id":"rfixture","agent_id":"w1","model":"gpt-6.3-astra"}});
+        let usage = json!({"event":{"run_id":"rfixture","agent_id":"w1","kind":"usage",
+            "harness":"codex","tok_in":10,"tok_out":5}});
+        let live = streamed_events(&app, None, vec![agent, usage]).await;
+        let replay = streamed_events(&app, None, vec![]).await;
+        assert_eq!(live[0]["tok_in"], 10);
+        assert_eq!(live[0]["tok_out"], 5);
+        assert!(replay[0].get("tok_in").is_none());
+        assert!(replay[0].get("tok_out").is_none());
+        assert!(live[0].get("estimated_usd").is_none());
+        assert!(replay[0].get("estimated_usd").is_none());
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn task_list_requires_a_bound_run_and_accepts_no_target() {
+        let app = fixture().await;
+        for (run, args) in [
+            (None, json!({})),
+            (Some("r1"), json!({"run":"r2"})),
+            (Some("r1"), json!({"worker":"w2"})),
+            (Some("r1"), json!([])),
+        ] {
+            assert!(call(&app, run, None, "task_list", &args).await.is_err());
+        }
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_and_worker_scoping() {
+        let app = fixture().await;
+        let rows: Vec<Value> = include_str!("../tests/fixtures/run.jsonl")
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        app.record(|_| Ok(rows)).await.unwrap();
+        let events = streamed_events(&app, Some("rfixture"), vec![]).await;
+        let seq: Vec<_> = events.iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+        assert_eq!(seq, (1..=11).collect::<Vec<_>>());
+        assert_eq!(events[7]["estimated_usd"], 0.356);
+        for event in events {
+            if event["kind"] != "usage" || event["agent_id"] == "main" {
+                assert!(event.get("estimated_usd").is_none());
+            }
+        }
         for tool in [
             "worker_start",
             "worker_status",
@@ -623,6 +759,7 @@ mod tests {
             "worker_stop",
             "report_failure",
             "routing_guide",
+            "task_list",
         ] {
             assert!(
                 call(&app, Some("rfixture"), Some("w1"), tool, &json!({}))

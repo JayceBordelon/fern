@@ -2,6 +2,12 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## Unreleased
+
+- Fern Desktop brings streaming chat, tool details, approvals and the live Garden to macOS and Linux. Run `fern desktop` from a workspace.
+- The Garden shows active workers, their models and estimated task costs. The `task_list` tool exposes progress for the current run.
+- **Upgrade caution.** Starting the new daemon upgrades the local ledger from v8 to v9. Older Fern versions cannot open v9.
+
 ## [1.8.1] - 2026-12-20
 
 ### Added

@@ -1,0 +1,315 @@
+#!/usr/bin/python3
+"""Deterministic, offline stdio stand-in for the three chat transports."""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+driver = Path(sys.argv[0]).name
+thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0000-4000-a000-000000000002",
+          "agy": "00000000-0000-4000-a000-000000000003"}[driver]
+turn = 0
+review = None
+total_usage = {}
+
+def send(data):
+    # Always split a multibyte character across writes when present.
+    buf = (json.dumps(data, ensure_ascii=False) + "\n").encode()
+    middle = max(1, buf.find("🌿".encode()) + 1)
+    os.write(1, buf[:middle])
+    os.write(1, buf[middle:])
+
+def event(method, **params):
+    send({"method": method, "params": {"threadId": thread, **params}})
+
+def done(message):
+    event("item/completed",item={"type":"agentMessage","id":str(turn),"text":message})
+    event("item/agentMessage/delta",itemId=str(turn),delta="late duplicate")
+    event("item/agentMessage/delta",itemId="stale",turnId="wrong",delta="wrong turn")
+    event("turn/completed", turn={"id":str(turn),"status":"completed"})
+
+# Synthetic workspace. Commands, outputs and usage are all fixture data.
+CHECK = "I’ll check how `slugify` handles whitespace and run the three slug tests."
+TEST = "python3 -m unittest tests.test_slug"
+OUTPUT = "Ran 3 tests in 0.012s\n\nOK\n"
+CODE = 'def slugify(title):\n    return "-".join(title.lower().split())'
+ANSWER = f"""### Slug tests passed 🌿
+
+**All 3 cases passed.** In `src/slug.py`, `split()` trims the ends and groups consecutive spaces.
+
+```python
+{CODE}
+```
+
+| Title | Slug |
+| --- | --- |
+| `Red Fern` | `red-fern` |
+| `  Red   Fern  ` | `red-fern` |
+| Only spaces | `""` |
+
+No files changed."""
+
+now_ms = 1800000000000
+
+def pause(ms):
+    global now_ms
+    time.sleep(ms / 1000)
+    now_ms += ms
+
+def chunks(text):
+    for i in range(0, len(text), 9):
+        yield text[i:i+9]
+        pause(52)
+
+def codex_turn(status, error=None):
+    return dict(id=str(turn), clientTurnId=None, rootTurnId=None, items=[], itemsView="notLoaded",
+                status=status, error=error, startedAt=None, completedAt=None, durationMs=None)
+
+def start(item):
+    event("item/started", turnId=str(turn), item=item, startedAtMs=now_ms)
+    return item
+
+def complete(item, **updates):
+    event("item/completed", turnId=str(turn), item={**item, **updates}, completedAtMs=now_ms)
+
+def codex_text(text, phase="final_answer"):
+    item = start(dict(type="agentMessage", id=f"{turn}-{phase}", phase=phase, text="",
+                      moderation=None, memoryCitation=None, delivery=None, questions=None))
+    for part in chunks(text):
+        event("item/agentMessage/delta", turnId=str(turn), itemId=item["id"], delta=part)
+    complete(item, text=text)
+
+def test_command():
+    return start(dict(type="commandExecution", id=f"{turn}-test", command=TEST, cwd="/demo/site",
+                      status="inProgress", source="agent", commandActions=[], pluginId=None,
+                      scriptPath=None, processId=None, aggregatedOutput=None, exitCode=None, durationMs=None))
+
+def passed(test, ms):
+    event("item/commandExecution/outputDelta", turnId=str(turn), itemId=test["id"], delta=OUTPUT)
+    complete(test, status="completed", aggregatedOutput=OUTPUT, exitCode=0, durationMs=ms)
+
+def codex_usage(inputs, outputs, cached=0, reasoning=0):
+    usage = dict(inputTokens=inputs, cachedInputTokens=cached, cacheWriteInputTokens=0,
+                 outputTokens=outputs, reasoningOutputTokens=reasoning, totalTokens=inputs+outputs)
+    for key, count in usage.items():
+        total_usage[key] = total_usage.get(key, 0) + count
+    event("thread/tokenUsage/updated", turnId=str(turn),
+          tokenUsage=dict(last=usage, total=total_usage, modelContextWindow=128000))
+
+def codex_demo():
+    def plan(inspect, verify):
+        event("turn/plan/updated", turnId=str(turn), explanation=None, plan=[
+            dict(step="Inspect the slug helper", status=inspect),
+            dict(step="Verify whitespace cases", status=verify)])
+
+    thinking = start(dict(type="reasoning", id=f"{turn}-thinking", summary=[], content=[]))
+    pause(850)
+    complete(thinking)
+    plan("inProgress", "pending")
+    codex_text(CHECK, "commentary")
+    codex_usage(640, 96, reasoning=64)
+    read = start(dict(type="mcpToolCall", id=f"{turn}-read", server="workspace", tool="read_file",
+                      arguments={"path":"src/slug.py"}, status="inProgress", readOnlyHint=True,
+                      environmentId=None, appContext=None, mcpAppUi=None, pluginId=None,
+                      result=None, error=None, durationMs=None))
+    pause(300)
+    test = test_command()
+    event("item/mcpToolCall/progress", turnId=str(turn), itemId=read["id"], message="Reading src/slug.py")
+    pause(600)
+    complete(read, status="completed", durationMs=900,
+             result=dict(content=[dict(type="text", text=CODE)], structuredContent=None, _meta=None))
+    plan("completed", "inProgress")
+    pause(800)
+    passed(test, 1400)
+    plan("completed", "completed")
+    codex_text(ANSWER)
+    codex_usage(896, 160, cached=512)
+    event("turn/completed", turn=codex_turn("completed"))
+
+def codex_review(test, allow):
+    if allow:
+        pause(650)
+        passed(test, 650)
+        codex_text("**3 tests passed** in `tests.test_slug`. The whitespace cases are covered.")
+    else:
+        complete(test, status="declined")
+        codex_text("I skipped the test run. The whitespace cases are still unverified.")
+    event("turn/completed", turn=codex_turn("completed"))
+
+def codex_retry():
+    error = dict(message="Server busy. Retrying once…", codexErrorInfo="serverOverloaded",
+                 additionalDetails=None, misalignment=None)
+    event("error", turnId=str(turn), willRetry=True, error=error)
+    pause(1500)
+    error["message"] = "The server is still busy. Send another message to continue."
+    event("turn/completed", turn=codex_turn("failed", error))
+
+def claude_demo():
+    def stream(kind, **fields):
+        send(dict(type="stream_event", session_id=thread, event=dict(type=kind, **fields)))
+
+    def text_block(index, text):
+        stream("content_block_start", index=index, content_block=dict(type="text", text=""))
+        for part in chunks(text):
+            stream("content_block_delta", index=index, delta=dict(type="text_delta", text=part))
+        stream("content_block_stop", index=index)
+
+    stream("message_start", message={"id":"check"})
+    stream("content_block_start", index=0, content_block=dict(type="thinking", thinking=""))
+    pause(850)
+    stream("content_block_stop", index=0)
+    text_block(1, CHECK)
+    read = dict(type="tool_use", id="read", name="Read", input={"file_path":"/demo/site/src/slug.py"})
+    test = dict(type="tool_use", id="test", name="Bash", input={"command":TEST})
+    for block in (dict(type="text", text=CHECK), read, test):
+        send(dict(type="assistant", message=dict(id="check", content=[block])))
+    pause(900)
+    send(dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="read", content=CODE)])))
+    send(dict(type="tool_progress", session_id=thread, tool_use_id="test", tool_name="Bash",
+              parent_tool_use_id=None, elapsed_time_seconds=1))
+    pause(800)
+    send(dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="test", content=OUTPUT)])))
+    stream("message_start", message={"id":"answer"})
+    text_block(0, ANSWER)
+    send(dict(type="assistant", message=dict(id="answer", content=[dict(type="text", text=ANSWER)])))
+    send(dict(type="result", session_id=thread, subtype="success", result=ANSWER, is_error=False,
+              usage=dict(input_tokens=1024, cache_read_input_tokens=512, cache_creation_input_tokens=0,
+                         output_tokens=256)))
+
+def agy_demo():
+    def step(index, kind, state, **fields):
+        send(dict(event="step_update", step_update=dict(conversation_id=thread, step_index=index,
+                  step_type=kind, state=state, **fields)))
+
+    def message(index, text, inputs, outputs):
+        for part in chunks(text):
+            step(index, "agent_response", "ACTIVE", text_delta=part)
+        step(index, "agent_response", "DONE", text_delta=text,
+             usage=dict(input_tokens=inputs, output_tokens=outputs))
+
+    step(1, "thinking", "ACTIVE")
+    pause(850)
+    step(1, "thinking", "DONE")
+    message(2, CHECK, 640, 96)
+    step(3, "tool", "ACTIVE", tool_name="view_file")
+    pause(300)
+    step(4, "tool", "ACTIVE", tool_name="run_command")
+    pause(600)
+    step(3, "tool", "DONE", tool_name="view_file")
+    pause(800)
+    step(4, "tool", "DONE", tool_name="run_command")
+    message(5, ANSWER, 896, 160)
+    send(dict(event="result", result=dict(status="SUCCESS", conversation_id=thread, response=ANSWER)))
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    p = request.get("params", {})
+    rid = request.get("id")
+    def reply(result):
+        send({"id":rid,"result":result})
+    if driver == "codex":
+        if method == "initialize":
+            reply({"userAgent":"fixture"})
+        elif method == "config/read":
+            reply({"config":{}})
+        elif method in ("thread/start","thread/resume"):
+            items = [{"id":"saved","type":"agentMessage","text":"Resumed fixture 🌿"}] if method.endswith("resume") else []
+            reply({"thread":{"id":thread,"turns":[{"items":items}]},"sandbox":{"type":"workspaceWrite"}})
+        elif method == "mcpServerStatus/list":
+            reply({"data":[{"name":"cua_repl","tools":{"js":{}}}]})
+        elif method == "turn/start":
+            turn += 1
+            review = None
+            value = p["input"][0]["text"]
+            if value=="malformed":
+                os.write(1,b"{bad json\n")
+                break
+            initial = codex_turn("inProgress") if value in ("demo", "review", "retry") else {"id":str(turn)}
+            reply({"turn":initial})
+            event("turn/started",turn=initial)
+            if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):
+                codex_demo()
+            elif value == "formats":
+                done("""## Verified findings
+
+- **Routing and workers** (`w80`)
+  - [tools.json](file:///workspace/cli/assets/tools.json#L83-L97) → [router.rs](cli/src/router.rs)
+  - [x] Verified the worker labels
+
+---
+
+> Review the [test guide](https://example.org/guide).
+
+```json
+{"passed":38,"cases":["tool","chat"]}
+```
+
+```diff
+@@ -1 +1 @@
+-old
++new
+```
+
+```math
+\\frac{38}{38} = 1
+```
+
+\x1b[32mAll tests passed\x1b[0m""")
+            elif value == "json":
+                done('{"results":[12345678901234567890,"<b>safe</b>"]}')
+            elif value == "review":
+                review = test_command()
+                send(dict(method="item/commandExecution/requestApproval", id=f"review-{turn}",
+                          params=dict(kind="command", threadId=thread, turnId=str(turn), itemId=review["id"],
+                                      startedAtMs=now_ms, environmentId=None, command=TEST, cwd=review["cwd"],
+                                      reason="Run the slug tests once? This is a simulated command.")))
+            elif value == "retry":
+                codex_retry()
+            elif value == "fail":
+                event("turn/completed",turn={"id":str(turn),"status":"failed","error":{"message":"Fixture turn failed"}})
+            else:
+                event("item/agentMessage/delta",itemId=str(turn),delta="Checking 🌿")
+                if value != "hold":
+                    send({"method":"mcpServer/elicitation/request","id":"ask","params":{"threadId":thread,
+                        "serverName":"computer-use","mode":"form","message":"Fixture only. Allow one simulated action?",
+                        "requestedSchema":{"type":"object","properties":{}}}})
+        elif review and rid == f"review-{turn}":
+            event("serverRequest/resolved", requestId=rid)
+            codex_review(review, request.get("result") == {"decision":"accept"})
+            review = None
+        elif rid == "ask":
+            done("**Fixture "+request["result"]["action"]+"** 🌿")
+        elif method == "turn/interrupt":
+            reply({})
+            if review:
+                complete(review, status="declined")
+                review = None
+            event("turn/completed",turn={"id":str(turn),"status":"interrupted"})
+    elif driver == "claude":
+        assert request["message"]["role"] == "user"
+        send({"type":"system","subtype":"init","session_id":thread})
+        if request["message"].get("content") == "demo":
+            claude_demo()
+            break
+        send({"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}})
+        for part in ("Claude ","**fixture**"," 🌿"):
+            send({"type":"stream_event","event":{"type":"content_block_delta","index":0,
+                "delta":{"type":"text_delta","text":part}}})
+            time.sleep(.08)
+        send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Claude **fixture** 🌿"}]}})
+        send({"type":"result","session_id":thread,"subtype":"success","result":"Claude **fixture** 🌿","is_error":False})
+        break
+    else:
+        assert request["event"] == "user" and request["message"]["content"]
+        send({"event":"init","conversation_id":thread})
+        if request["message"]["content"] == "demo":
+            agy_demo()
+            break
+        for state,part in (("ACTIVE","Antigravity "),("ACTIVE","**fixture**"),("DONE"," 🌿")):
+            send({"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response",
+                "conversation_id":thread,"text_delta":part,"state":state}})
+            time.sleep(.08)
+        send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Antigravity **fixture** 🌿"}})
+        break

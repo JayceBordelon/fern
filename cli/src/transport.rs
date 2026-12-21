@@ -214,8 +214,14 @@ pub async fn statusline() -> Result<()> {
     Ok(())
 }
 
-async fn send_rpc(url: &str, run: &str, agent: Option<&str>, line: String) -> Option<Value> {
-    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+async fn send_rpc(
+    url: &str,
+    run: &str,
+    agent: Option<&str>,
+    worker_cwd: Option<&str>,
+    mut line: String,
+) -> Option<Value> {
+    let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
         return Some(
             json!({"id":null,"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}),
         );
@@ -226,6 +232,15 @@ async fn send_rpc(url: &str, run: &str, agent: Option<&str>, line: String) -> Op
         .header("x-fern-run", run);
     if let Some(w) = agent {
         request = request.header("x-fern-agent", w)
+    } else if let Some(cwd) = worker_cwd
+        && msg["method"] == "tools/call"
+        && msg["params"]["name"] == "worker_start"
+        && let Some(args) = msg.pointer_mut("/params/arguments")
+        && args.is_object()
+        && !args["cwd"].is_string()
+    {
+        args["cwd"] = cwd.into();
+        line = msg.to_string();
     }
     let response = request.body(line).send().await;
     let id = msg.get("id")?;
@@ -238,15 +253,25 @@ async fn send_rpc(url: &str, run: &str, agent: Option<&str>, line: String) -> Op
         json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the garden daemon is not running"}}),
     )
 }
-pub async fn relay(run: &str, agent: Option<&str>) -> Result<()> {
+fn resolve_worker_cwd(path: &str) -> Result<String> {
+    Ok(std::path::absolute(path)?
+        .to_str()
+        .context("the workspace must be UTF-8")?
+        .to_owned())
+}
+
+pub async fn relay(run: &str, agent: Option<&str>, worker_cwd: Option<&str>) -> Result<()> {
     use futures_util::{StreamExt, stream::FuturesUnordered};
+    let worker_cwd = worker_cwd.map(resolve_worker_cwd).transpose()?;
     let mut lines = crate::wire::lines(tokio::io::stdin());
     let mut requests = FuturesUnordered::new();
     let mut open = true;
     while open || !requests.is_empty() {
         tokio::select! {
             line=lines.try_next(),if open && requests.len()<64=>match line?{
-                Some(line) if !line.trim().is_empty()=>requests.push(send_rpc(GARDEN_URL,run,agent,line)),
+                Some(line) if !line.trim().is_empty() => {
+                    requests.push(send_rpc(GARDEN_URL, run, agent, worker_cwd.as_deref(), line))
+                }
                 Some(_)=>(),
                 None=>open=false,
             },
@@ -273,16 +298,51 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         assert_eq!(
-            send_rpc(&url, "r1", Some("w2"), json!({"id":"a"}).to_string())
+            send_rpc(&url, "r1", Some("w2"), None, json!({"id":"a"}).to_string())
                 .await
                 .unwrap()["id"],
             "a"
         );
         assert!(
-            send_rpc(&url, "r1", Some("w2"), "{}".into())
+            send_rpc(&url, "r1", Some("w2"), None, "{}".into())
                 .await
                 .is_none()
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn relay_defaults_only_desktop_worker_starts_to_the_chat_workspace() {
+        use axum::{Json, Router, routing::post};
+        let app = Router::new().route("/mcp", post(|msg: Json<Value>| async move { msg }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, msg.to_string());
+        let mut start = json!({
+            "id":7, "jsonrpc":"2.0", "method":"tools/call",
+            "params":{"name":"worker_start","arguments":{
+                "title":"Edit","prompt":"Fix this","task":"implement"
+            }}
+        });
+        let local = resolve_worker_cwd(".").unwrap();
+        assert_eq!(std::path::Path::new(&local), env::current_dir().unwrap());
+        for cwd in [local.as_str(), "/another chat/文"] {
+            let mut expected = start.clone();
+            expected["params"]["arguments"]["cwd"] = cwd.into();
+            assert_eq!(send(&start, None, Some(cwd)).await.unwrap(), expected);
+        }
+        let cwd = Some("/chat");
+        assert_eq!(send(&start, None, None).await.unwrap(), start);
+        assert_eq!(send(&start, Some("w2"), cwd).await.unwrap(), start);
+        for path in ["/other worktree", "../sibling"] {
+            start["params"]["arguments"]["cwd"] = path.into();
+            assert_eq!(send(&start, None, cwd).await.unwrap(), start);
+        }
+        start["params"]["arguments"] = json!([]);
+        assert_eq!(send(&start, None, cwd).await.unwrap(), start);
+        start["params"] = json!({"name":"worker_send","arguments":{"worker":"w2","message":"Go"}});
+        assert_eq!(send(&start, None, cwd).await.unwrap(), start);
         server.abort();
     }
 }

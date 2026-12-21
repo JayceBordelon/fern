@@ -80,13 +80,24 @@ fn catalog() -> Result<&'static Catalog> {
         .map_err(|err| anyhow!("cli/models.json: {err}"))
 }
 
-fn quota_pool(model: &str) -> Option<&'static str> {
+fn catalog_entry(model: &str) -> Option<&'static Entry> {
     catalog()
         .ok()?
         .routes
         .iter()
         .find(|entry| entry.id == model)
-        .map(|entry| entry.quota.as_str())
+}
+
+pub fn driver_model(harness: &str, model: &str) -> bool {
+    catalog_entry(model).is_some_and(|entry| entry.available && entry.harness == harness)
+}
+
+fn quota_pool(model: &str) -> Option<&'static str> {
+    catalog_entry(model).map(|entry| entry.quota.as_str())
+}
+
+pub fn estimated_usd(model: &str, input: u64, output: u64) -> Option<f64> {
+    catalog_entry(model).map(|entry| token_cost(entry, input as f64, output as f64))
 }
 
 fn token_cost(entry: &Entry, input: f64, output: f64) -> f64 {

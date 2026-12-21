@@ -24,6 +24,16 @@ Set `FERN_REDUCED_MOTION=1` to hold the animation still. Use `FERN_TRUECOLOR=0` 
 
 Closing the pane leaves the shared daemon running between sessions.
 
+## Desktop Garden
+
+Run `fern desktop` to chat with the Garden alongside the conversation. Only active workers on the current run appear. Ask the driver for `task_list` to check progress and estimated costs in the conversation.
+
+On macOS and Linux, run `fern --garden desktop` to open the standalone Garden app for this session. Fern passes `--attach <run>` to the app and starts the driver without waiting for a window. This works outside tmux and Ghostty, even if another viewer is open.
+
+Set `FERN_DESKTOP_BIN` to the app executable to choose a specific build. Otherwise Fern looks for an executable named `fern-desktop` beside `fern`, then on `PATH`. If the app cannot start, Fern warns and continues the session.
+
+Omit `--garden desktop` to return to the usual terminal behavior. `--no-garden` takes precedence over both modes.
+
 ## Plan usage
 
 Press `p` to see the same plan usage as `fern status`, including the percentage used for each reported five-hour or weekly limit. If a provider has multiple quota pools, the garden shows the pool closest to its limit. Recordings omit plan usage.

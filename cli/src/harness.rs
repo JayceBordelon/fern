@@ -1,5 +1,5 @@
 use crate::GARDEN_URL;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::env;
@@ -48,6 +48,115 @@ pub async fn driver(
     validate_harness(harness)?;
     let exe = need(harness)?;
     driver_at(&exe, harness, run, session, model, args, orchestrate).await
+}
+
+pub async fn desktop_codex(
+    codex: &Path,
+    fern: &Path,
+    cwd: &Path,
+    run: &str,
+    path: &OsStr,
+    orchestrate: bool,
+) -> Result<Command> {
+    if !fern.is_absolute() {
+        return Err(anyhow!("fern: the Fern CLI path must be absolute"));
+    }
+    let fern = fern
+        .to_str()
+        .context("fern: the Fern CLI path must be UTF-8")?;
+    let mut command = codex_app_server(codex, cwd);
+    let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
+    command
+        .env("PATH", path)
+        .args(codex_config(fern, &desktop_garden_args(run, workspace))?);
+    if orchestrate {
+        let (prior, _) = codex_instructions(codex, cwd, &[], Some(path)).await?;
+        command.arg("-c").arg(codex_prompt(prior.as_deref())?);
+    }
+    set_harness_env(&mut command, "codex", run, None);
+    Ok(command)
+}
+
+/// Build one graphical chat turn using the harness's own saved conversation.
+pub struct StreamTurn<'a> {
+    pub exe: &'a Path,
+    pub fern: &'a Path,
+    pub cwd: &'a Path,
+    pub harness: &'a str,
+    pub run: &'a str,
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub resume: Option<&'a str>,
+    pub orchestrate: bool,
+}
+
+pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
+    let StreamTurn {
+        exe,
+        fern,
+        cwd,
+        harness,
+        run,
+        model,
+        effort,
+        resume,
+        orchestrate,
+    } = turn;
+    let mut cmd = Command::new(exe);
+    let mut workspace = None;
+    // A client may start its MCP subprocess outside the chat directory.
+    let root = cwd.to_str().context("the workspace must be UTF-8")?;
+    cmd.current_dir(cwd);
+    let config = stdio_mcp(
+        fern.to_str().context("Invalid CLI path")?,
+        &desktop_garden_args(run, root),
+    );
+    match harness {
+        "claude" => {
+            cmd.args([
+                "--print",
+                "--verbose",
+                "--include-partial-messages",
+                "--permission-prompt-tool",
+                "stdio",
+                "--mcp-config",
+                &config.to_string(),
+                "--settings",
+                &claude_settings(run, fern).to_string(),
+            ]);
+            if orchestrate {
+                cmd.args(claude_args(&[]));
+            }
+            if let Some(id) = resume {
+                cmd.args(["--resume", id]);
+            }
+        }
+        "agy" => {
+            let (dir, _) = agy_workspace_at(&config, orchestrate)?;
+            cmd.args(["--no-server", "--add-dir"]).arg(dir.path());
+            workspace = Some(dir);
+            if let Some(id) = resume {
+                cmd.args(["--conversation", id]);
+            }
+        }
+        _ => bail!("Unsupported streaming driver"),
+    }
+    cmd.args([
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--effort",
+        effort,
+        "--model",
+        model.strip_prefix("agy:").unwrap_or(model),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    set_harness_env(&mut cmd, harness, run, None);
+    Ok(Prepared { cmd, workspace })
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -121,6 +230,19 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+pub async fn interactive_driver(
+    harness: &str,
+    run: &str,
+    session: &str,
+    model: &str,
+    args: &[String],
+    orchestrate: bool,
+) -> Result<Prepared> {
+    validate_harness(harness)?;
+    let exe = need(harness)?;
+    prepare_driver(&exe, harness, run, session, model, args, orchestrate, true).await
+}
+
 async fn driver_at(
     exe: &Path,
     harness: &str,
@@ -129,6 +251,20 @@ async fn driver_at(
     model: &str,
     args: &[String],
     orchestrate: bool,
+) -> Result<Prepared> {
+    prepare_driver(exe, harness, run, session, model, args, orchestrate, false).await
+}
+
+#[expect(clippy::too_many_arguments)]
+async fn prepare_driver(
+    exe: &Path,
+    harness: &str,
+    run: &str,
+    session: &str,
+    model: &str,
+    args: &[String],
+    orchestrate: bool,
+    interactive_permissions: bool,
 ) -> Result<Prepared> {
     validate_session(session)?;
     let final_args = if orchestrate {
@@ -170,14 +306,24 @@ async fn driver_at(
             } else if session == "resume" {
                 command.arg("resume");
             }
-            command.arg("-m").arg(model).args(codex_config(run, None)?);
+            command
+                .arg("-m")
+                .arg(model)
+                .args(codex_config(&fern_command()?, &garden_args(run, None))?);
             command.args(final_args);
         }
         "agy" => {
             command.arg("--add-dir");
             command.arg(agy_dir.as_ref().expect("agy workspace"));
-            command.args(["--no-server", "--dangerously-skip-permissions", "--model"]);
+            command.arg("--no-server");
+            if !interactive_permissions {
+                command.arg("--dangerously-skip-permissions");
+            }
+            command.arg("--model");
             command.arg(model.strip_prefix("agy:").unwrap_or(model));
+            if interactive_permissions {
+                command.args(&final_args);
+            }
             match session {
                 "continue" => {
                     command.arg("--continue");
@@ -187,7 +333,9 @@ async fn driver_at(
                 }
                 _ => {}
             }
-            command.args(final_args);
+            if !interactive_permissions {
+                command.args(final_args);
+            }
         }
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     }
@@ -321,7 +469,7 @@ async fn codex_args(exe: &Path, args: &[String], codex_home: Option<&Path>) -> R
         }
     }
 
-    let (mut prior, source) = codex_instructions(exe, &cwd, &overrides).await?;
+    let (mut prior, source) = codex_instructions(exe, &cwd, &overrides, None).await?;
     let home = codex_home
         .map(Path::to_path_buf)
         .or_else(codex_home_from_env);
@@ -345,16 +493,17 @@ async fn codex_args(exe: &Path, args: &[String], codex_home: Option<&Path>) -> R
         }
     }
 
-    let instructions = append_prompt(prior.as_deref().unwrap_or(""));
-    let mut result = vec![
-        "-c".to_owned(),
-        format!(
-            "developer_instructions={}",
-            serde_json::to_string(&instructions)?
-        ),
-    ];
+    let mut result = vec!["-c".to_owned(), codex_prompt(prior.as_deref())?];
     result.extend(out);
     Ok(result)
+}
+
+fn codex_prompt(prior: Option<&str>) -> Result<String> {
+    let instructions = append_prompt(prior.unwrap_or(""));
+    Ok(format!(
+        "developer_instructions={}",
+        serde_json::to_string(&instructions)?
+    ))
 }
 
 fn config_flag(arg: &str) -> Option<(&str, Option<&str>)> {
@@ -417,21 +566,29 @@ fn codex_home_from_env() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
 }
 
-async fn codex_instructions(
-    exe: &Path,
-    cwd: &Path,
-    overrides: &[String],
-) -> Result<(Option<String>, Option<String>)> {
+fn codex_app_server(exe: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(exe);
     command
         .arg("app-server")
-        .args(overrides)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let mut child = command.spawn().with_context(|| {
+    command
+}
+
+async fn codex_instructions(
+    exe: &Path,
+    cwd: &Path,
+    overrides: &[String],
+    path: Option<&OsStr>,
+) -> Result<(Option<String>, Option<String>)> {
+    let mut command = codex_app_server(exe, cwd);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let mut child = command.args(overrides).spawn().with_context(|| {
         format!(
             "fern: could not start Codex app-server at {}",
             exe.display()
@@ -526,9 +683,8 @@ async fn send_json_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -
     Ok(())
 }
 
-fn codex_config(run: &str, agent: Option<&str>) -> Result<Vec<String>> {
+fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
     let endpoint = serde_json::to_string(&format!("{OTLP_URL}/v1/logs"))?;
-    let (command, args) = garden_stdio(run, agent)?;
     Ok(vec![
         "-c".to_owned(),
         format!("otel.exporter={{otlp-http={{endpoint={endpoint},protocol=\"binary\"}}}}"),
@@ -537,22 +693,36 @@ fn codex_config(run: &str, agent: Option<&str>) -> Result<Vec<String>> {
         "-c".to_owned(),
         format!(
             "mcp_servers.garden.command={}",
-            serde_json::to_string(&command)?
+            serde_json::to_string(fern)?
         ),
         "-c".to_owned(),
-        format!("mcp_servers.garden.args={}", serde_json::to_string(&args)?),
+        format!("mcp_servers.garden.args={}", serde_json::to_string(args)?),
         "-c".to_owned(),
         "mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned(),
     ])
 }
 
-fn garden_stdio(run: &str, agent: Option<&str>) -> Result<(String, Vec<String>)> {
+fn fern_command() -> Result<String> {
     let exe = env::current_exe().context("fern: could not locate its executable")?;
+    Ok(exe.to_string_lossy().into_owned())
+}
+
+fn garden_args(run: &str, agent: Option<&str>) -> Vec<String> {
     let mut args = vec!["mcp".to_owned(), "--run".to_owned(), run.to_owned()];
     if let Some(agent) = agent {
         args.extend(["--agent".to_owned(), agent.to_owned()]);
     }
-    Ok((exe.to_string_lossy().into_owned(), args))
+    args
+}
+
+fn desktop_garden_args(run: &str, cwd: &str) -> Vec<String> {
+    let mut args = garden_args(run, None);
+    args.extend(["--worker-cwd".to_owned(), cwd.to_owned()]);
+    args
+}
+
+fn stdio_mcp(command: &str, args: &[String]) -> Value {
+    json!({ "mcpServers": { "garden": { "command": command, "args": args } } })
 }
 
 fn claude_mcp(run: &str, agent: Option<&str>) -> Value {
@@ -602,20 +772,23 @@ fn shell_quote(word: &str) -> String {
 }
 
 fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
+    let config = stdio_mcp(&fern_command()?, &garden_args(run, agent));
+    agy_workspace_at(&config, agent.is_none() && orchestrate)
+}
+
+fn agy_workspace_at(config: &Value, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
     let workspace = Builder::new().prefix("fern-agy-").tempdir()?;
     let agents = workspace.path().join(".agents");
     fs::create_dir(&agents)?;
-    if agent.is_none() && orchestrate {
+    if orchestrate {
         write_private(
             &workspace.path().join("AGENTS.md"),
             ORCHESTRATOR_PROMPT.as_bytes(),
         )?;
     }
-    let (command, args) = garden_stdio(run, agent)?;
-    let config = json!({ "mcpServers": { "garden": { "command": command, "args": args } } });
     write_private(
         &agents.join("mcp_config.json"),
-        serde_json::to_string(&config)?.as_bytes(),
+        serde_json::to_string(config)?.as_bytes(),
     )?;
     Ok((workspace, agents))
 }
@@ -760,7 +933,7 @@ fn worker_at(
             } else {
                 command.args(["-s", "workspace-write"]);
             }
-            command.args(codex_config(run, Some(id))?);
+            command.args(codex_config(&fern_command()?, &garden_args(run, Some(id)))?);
             if let Some(resume) = resume {
                 command.arg(resume);
             }
@@ -943,10 +1116,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            &strings(&codex.cmd)[0..4],
-            ["resume", "--last", "-m", "gpt-model"]
-        );
+        let args = strings(&codex.cmd);
+        assert_eq!(&args[0..4], ["resume", "--last", "-m", "gpt-model"]);
+        assert!(!args.iter().any(|arg| arg.contains("--worker-cwd")));
 
         let agy = driver_at(
             Path::new("/stub/agy"),
@@ -963,6 +1135,21 @@ mod tests {
         assert_eq!(args[0], "--add-dir");
         assert_eq!(args[2], "--no-server");
         assert_eq!(args[3], "--dangerously-skip-permissions");
+        let interactive = prepare_driver(
+            Path::new("/stub/agy"),
+            "agy",
+            "r3",
+            "resume",
+            "gemini-4-neon",
+            &["--effort".into(), "high".into()],
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        let safe = strings(&interactive.cmd);
+        assert!(safe.ends_with(&["--effort".into(), "high".into(), "agentview".into()]));
+        assert!(!safe.contains(&"--dangerously-skip-permissions".to_owned()));
         assert!(
             args.windows(2)
                 .any(|pair| pair == ["--model", "gemini-4-neon"])
@@ -1233,6 +1420,150 @@ while IFS= read -r line; do
 done
 "##,
         );
+    }
+
+    #[test]
+    fn desktop_streams_use_the_relay_in_the_chat_directory() {
+        let fern = Path::new("/opt/Fern Desktop/fern");
+        let cwd = Path::new("/work/selected project 文");
+        for harness in ["claude", "agy"] {
+            let prepared = desktop_stream(StreamTurn {
+                exe: Path::new("/stub/driver"),
+                fern,
+                cwd,
+                harness,
+                run: "r7",
+                model: "model",
+                effort: "high",
+                resume: Some("saved"),
+                orchestrate: true,
+            })
+            .unwrap();
+            let args = strings(&prepared.cmd);
+            let config: Value = if harness == "claude" {
+                let at = args.iter().position(|s| s == "--mcp-config").unwrap();
+                serde_json::from_str(&args[at + 1]).unwrap()
+            } else {
+                let at = args.iter().position(|s| s == "--add-dir").unwrap();
+                let path = Path::new(&args[at + 1]).join(".agents/mcp_config.json");
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+            };
+            assert_eq!(prepared.cmd.as_std().get_current_dir(), Some(cwd));
+            assert_eq!(
+                config["mcpServers"]["garden"],
+                json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_codex_uses_the_cli_and_inherits_project_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().as_os_str();
+        let codex = dir.path().join("codex stub");
+        let fern = dir.path().join("fern \"cli\"");
+        let cwd = dir.path().join("project");
+        executable(&codex, "#!/usr/bin/env node\n");
+        executable(
+            &dir.path().join("node"),
+            "#!/bin/sh\nshift\nexec codex-server \"$@\"\n",
+        );
+        codex_stub(&dir.path().join("codex-server"));
+        executable(&fern, "#!/bin/sh\nexit 1\n");
+        fs::create_dir(&cwd).unwrap();
+
+        let mut command = desktop_codex(&codex, &fern, &cwd, "r7", path, true)
+            .await
+            .unwrap();
+        assert_eq!(command.as_std().get_program(), codex.as_os_str());
+        assert_eq!(command.as_std().get_current_dir(), Some(cwd.as_path()));
+        assert_eq!(env_value(&command, "PATH").as_deref(), path.to_str());
+        assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
+        assert_eq!(env_value(&command, "FERN_GARDEN").as_deref(), Some("1"));
+        assert_eq!(env_value(&command, "FERN_AGENT"), None);
+        assert_eq!(
+            env_value(&command, "OTEL_RESOURCE_ATTRIBUTES").as_deref(),
+            Some("fern.run=r7")
+        );
+
+        let args = strings(&command);
+        assert_eq!(args[0], "app-server");
+        let overrides = args[1..]
+            .chunks(2)
+            .map(|pair| {
+                assert_eq!(pair[0], "-c");
+                pair[1].as_str()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config: Value = toml::from_str(&overrides).unwrap();
+        let garden = &config["mcp_servers"]["garden"];
+        assert_eq!(garden["command"], json!(fern));
+        assert_eq!(
+            garden["args"],
+            json!(["mcp", "--run", "r7", "--worker-cwd", cwd])
+        );
+        assert_eq!(garden["default_tools_approval_mode"], "approve");
+        assert_eq!(config["otel"]["log_user_prompt"], false);
+        assert_eq!(
+            config["otel"]["exporter"]["otlp-http"],
+            json!({"endpoint": format!("{OTLP_URL}/v1/logs"), "protocol": "binary"})
+        );
+        assert_eq!(
+            config["developer_instructions"],
+            format!("project\n\n{ORCHESTRATOR_PROMPT}")
+        );
+
+        let mut child = command.spawn().unwrap();
+        assert!(child.stdin.is_some() && child.stdout.is_some());
+        assert!(child.stderr.is_none());
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_codex_without_orchestration_skips_the_probe_and_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let codex = cwd.join("codex");
+        let fern = cwd.join("fern");
+        executable(&codex, "#!/bin/sh\n: > \"$0.probed\"\nexit 1\n");
+
+        let command = desktop_codex(&codex, &fern, cwd, "r7", cwd.as_os_str(), false)
+            .await
+            .unwrap();
+        assert!(!cwd.join("codex.probed").exists());
+        assert_eq!(env_value(&command, "PATH").as_deref(), cwd.to_str());
+        assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
+        let args = strings(&command);
+        assert_eq!(args[0], "app-server");
+        assert_eq!(
+            &args[1..],
+            codex_config(
+                fern.to_str().unwrap(),
+                &desktop_garden_args("r7", cwd.to_str().unwrap())
+            )
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_codex_rejects_relative_fern_and_failed_config_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let path = cwd.as_os_str();
+        let codex = cwd.join("codex");
+        codex_stub(&codex);
+        let error = desktop_codex(&codex, Path::new("fern"), cwd, "r7", path, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("absolute"));
+
+        executable(&codex, "#!/bin/sh\nexit 1\n");
+        let fern = cwd.join("fern");
+        let error = desktop_codex(&codex, &fern, cwd, "r7", path, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("developer instructions"));
     }
 
     #[tokio::test]
