@@ -1,19 +1,28 @@
 //! Decode one Claude Code stream-json turn into desktop presentation events.
+use super::activity;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Decoder {
     session: String,
     seen: HashSet<String>,
     message: String,
+    model: Option<String>,
     first: usize,
     // Maps this message's stream indexes to turn-wide text ids. None hides a block.
     blocks: HashMap<u64, Option<usize>>,
     texts: Vec<Text>,
-    tools: HashMap<String, (usize, String)>,
+    tools: BTreeMap<String, Tool>,
     after_tool: usize,
     done: bool,
+}
+
+// Every update sends the whole row, so repeated and late reports are harmless.
+struct Tool {
+    item: Value,
+    // The stream opens a call before its arguments are complete.
+    whole: bool,
 }
 
 #[derive(Default)]
@@ -65,18 +74,13 @@ impl Decoder {
             }
             "assistant" => self.assistant(row, &mut out),
             "user" => {
-                for block in row["message"]["content"].as_array().into_iter().flatten() {
-                    if block["type"] == "tool_result"
-                        && let Some(id) = block["tool_use_id"].as_str()
-                        && let Some((n, name)) = self.tools.get(id)
-                    {
-                        let status = if block["is_error"] == true {
-                            "failed"
-                        } else {
-                            "completed"
-                        };
-                        out.push(activity(*n, name, status));
-                    }
+                let content = row["message"]["content"].as_array();
+                let results = content.into_iter().flatten();
+                let results: Vec<_> = results.filter(|b| b["type"] == "tool_result").collect();
+                // The structured result names no call, so only trust it beside a single one.
+                let detail = (results.len() == 1).then_some(&row["tool_use_result"]);
+                for block in results {
+                    self.returned(block, detail, &mut out);
                 }
             }
             "result" => {
@@ -123,10 +127,17 @@ impl Decoder {
         out.push(json!({"type":"done","status":status,"message":message}));
     }
 
-    fn begin(&mut self, id: &str) {
+    fn begin(&mut self, id: &str, out: &mut Vec<Value>) {
         id.clone_into(&mut self.message);
         self.first = self.texts.len();
         self.blocks.clear();
+        // A retried response abandons any call it had only started to stream.
+        for tool in self.tools.values_mut() {
+            if !tool.whole && tool.item["status"] == "inProgress" {
+                tool.item["status"] = "unknown".into();
+                out.push(json!({"type":"item","item":tool.item}));
+            }
+        }
     }
 
     fn stream(&mut self, event: &Value, out: &mut Vec<Value>) {
@@ -135,7 +146,9 @@ impl Decoder {
         let delta = &event["delta"];
         let text = match event["type"].as_str() {
             Some("message_start") => {
-                self.begin(event["message"]["id"].as_str().unwrap_or_default());
+                let message = &event["message"];
+                self.begin(message["id"].as_str().unwrap_or_default(), out);
+                self.model = activity::model(&message["model"]);
                 return;
             }
             Some("content_block_stop") => {
@@ -146,7 +159,7 @@ impl Decoder {
             Some("content_block_start") if block["type"] == "text" => block["text"].as_str(),
             Some("content_block_start") => {
                 self.blocks.insert(index, None);
-                self.tool(block, out);
+                self.tool(block, false, out);
                 return;
             }
             Some("content_block_delta") if delta["type"] == "text_delta" => delta["text"].as_str(),
@@ -175,10 +188,13 @@ impl Decoder {
         };
         if let Some(id) = message["id"].as_str() {
             if !self.message.is_empty() && self.message != id {
-                self.begin(id);
+                self.begin(id, out);
             } else {
                 id.clone_into(&mut self.message);
             }
+        }
+        if let Some(model) = activity::model(&message["model"]) {
+            self.model = Some(model);
         }
         // Claude sends a row per nonempty block, often before content_block_stop.
         // They share a message id. A full snapshot can also contain several blocks.
@@ -186,7 +202,7 @@ impl Decoder {
         let mut n = self.first;
         for block in content {
             if block["type"] != "text" {
-                self.tool(block, out);
+                self.tool(block, true, out);
                 continue;
             }
             let Some(mut text) = block["text"].as_str().filter(|s| !s.is_empty()) else {
@@ -252,11 +268,22 @@ impl Decoder {
         self.replace(n, tail, out);
     }
 
-    fn tool(&mut self, block: &Value, out: &mut Vec<Value>) {
-        if !matches!(
-            block["type"].as_str(),
-            Some("tool_use" | "server_tool_use" | "mcp_tool_use")
-        ) {
+    fn row(&mut self, id: &str) -> &mut Tool {
+        let n = self.tools.len();
+        self.tools.entry(id.into()).or_insert_with(|| Tool {
+            item: json!({"id":format!("tool-{n}"),"role":"activity"}),
+            whole: false,
+        })
+    }
+
+    fn tool(&mut self, block: &Value, whole: bool, out: &mut Vec<Value>) {
+        let kind = block["type"].as_str().unwrap_or_default();
+        // The API runs some tools itself and returns their results in the reply.
+        if kind.ends_with("_tool_result") {
+            self.returned(block, Some(&block["content"]), out);
+            return;
+        }
+        if !matches!(kind, "tool_use" | "server_tool_use" | "mcp_tool_use") {
             return;
         }
         let Some(id) = block["id"].as_str() else {
@@ -270,25 +297,123 @@ impl Decoder {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             })
             .unwrap_or("Tool");
-        let target = super::file_target(name, &block["input"]);
-        let n = if let Some((n, original)) = self.tools.get(id) {
-            // The first stream block often precedes the file name.
-            if target.is_none() || original != name {
-                return;
-            }
-            *n
-        } else {
-            let n = self.tools.len();
+        let known = self.tools.get(id);
+        if known.is_none_or(|tool| tool.item["text"].is_null()) {
             self.after_tool = self.texts.len();
-            self.tools.insert(id.into(), (n, name.into()));
-            n
-        };
-        let mut row = activity(n, name, "inProgress");
-        if let Some(path) = target {
-            row["item"]["target"] = path.into();
         }
-        out.push(row);
+        // A retry calls the tool again under a new id. Keep using its row.
+        let abandoned = self.tools.iter().find(|(_, tool)| {
+            !tool.whole && tool.item["status"] == "unknown" && tool.item["text"] == name
+        });
+        let abandoned = abandoned.map(|(id, _)| id.clone());
+        if !self.tools.contains_key(id)
+            && let Some(old) = abandoned
+            && let Some(tool) = self.tools.remove(&old)
+        {
+            self.tools.insert(id.into(), tool);
+        }
+        let model = self.model.clone();
+        let tool = self.row(id);
+        if !tool.item["text"].is_null() && tool.item["text"] != name {
+            return;
+        }
+        let mut next = tool.item.clone();
+        next["text"] = name.into();
+        if matches!(next["status"].as_str(), None | Some("unknown")) {
+            next["status"] = "inProgress".into();
+        }
+        // Workers report a model of their own.
+        if !matches!(name, "Agent" | "Task") && !name.starts_with(activity::GARDEN) {
+            activity::merge(&mut next, json!({"model":model}));
+        }
+        // The first stream block often precedes the arguments.
+        activity::merge(&mut next, activity::arguments(name, &block["input"]));
+        tool.whole |= whole;
+        if tool.item != next {
+            tool.item = next;
+            out.push(json!({"type":"item","item":tool.item}));
+        }
     }
+
+    fn returned(&mut self, block: &Value, detail: Option<&Value>, out: &mut Vec<Value>) {
+        let Some(id) = block["tool_use_id"].as_str() else {
+            return;
+        };
+        let tool = self.row(id);
+        // The first result settles a call, even one that has yet to arrive.
+        let status = tool.item["status"].as_str();
+        if !matches!(status, None | Some("inProgress" | "unknown")) {
+            return;
+        }
+        tool.item["status"] = "completed".into();
+        if let Some(detail) = detail {
+            activity::merge(&mut tool.item, reported(detail));
+        }
+        let content = &block["content"];
+        let text = content.as_str().or_else(|| content[0]["text"].as_str());
+        let code = content["error_code"].as_str();
+        let garden = tool.item["text"]
+            .as_str()
+            .is_some_and(|name| name.starts_with(activity::GARDEN));
+        if code.is_some() || block["is_error"] == true {
+            let message = code.or(text).unwrap_or_default();
+            activity::merge(&mut tool.item, activity::failure(message));
+        } else if garden {
+            activity::merge(&mut tool.item, activity::garden(content));
+        }
+        if !tool.item["text"].is_null() {
+            out.push(json!({"type":"item","item":tool.item}));
+        }
+    }
+}
+
+// Counts, sources and timing from a structured result. Its text stays behind.
+fn reported(detail: &Value) -> Value {
+    let n = |key: &str| detail[key].as_u64();
+    let file = &detail["file"];
+    let status = detail["status"].as_str().unwrap_or_default();
+    let background = status.ends_with("_launched") || detail["backgroundTaskId"].is_string();
+    let report = if let Some(shown) = file["numLines"].as_u64() {
+        let total = file["totalLines"].as_u64().unwrap_or(shown);
+        let lines = activity::count(total, "line");
+        Some(if shown < total {
+            format!("{shown} of {lines}")
+        } else {
+            lines
+        })
+    } else if let Some(hunks) = detail["structuredPatch"].as_array() {
+        let rows = hunks.iter().filter_map(|hunk| hunk["lines"].as_array());
+        let (added, removed) = activity::patch(rows.flatten().filter_map(Value::as_str));
+        // A new file has contents instead of a patch.
+        let contents = detail["content"].as_str();
+        let contents = contents.filter(|_| detail["type"] == "create");
+        let created = contents.map_or(0, |text| text.lines().count());
+        activity::lines(added + created, removed)
+    } else if let Some(code) = n("code").filter(|_| detail["codeText"].is_string()) {
+        Some(format!("HTTP {code}"))
+    } else if background {
+        Some("Running in the background".into())
+    } else {
+        [
+            ("numMatches", "match"),
+            ("numLines", "line"),
+            ("numFiles", "file"),
+            ("totalToolUseCount", "tool call"),
+        ]
+        .into_iter()
+        .find_map(|(key, noun)| n(key).map(|n| activity::count(n, noun)))
+    };
+    let seconds = detail["durationSeconds"].as_f64();
+    let ms = n("durationMs").or(n("totalDurationMs"));
+    let mut fields = json!({
+        "status":(detail["interrupted"] == true).then_some("interrupted"),
+        "durationMs":ms.or(seconds.map(|s| (s * 1000.0) as u64)),
+        "worker":activity::line(&detail["agentType"], 48),
+        "model":activity::model(&detail["resolvedModel"])
+    });
+    activity::merge(&mut fields, activity::sources(detail));
+    activity::merge(&mut fields, json!({"report":report}));
+    fields
 }
 
 // Strip a replay only when it also includes the last block. An earlier block
@@ -308,10 +433,6 @@ fn joined_tail<'a>(parts: &[Text], text: &'a str) -> Option<&'a str> {
         tail = tail.trim_start();
     }
     (tail.len() < text.len() && tail.starts_with(&last.body)).then_some(tail)
-}
-
-fn activity(n: usize, name: &str, status: &str) -> Value {
-    json!({"type":"item","item":{"id":format!("tool-{n}"),"role":"activity","text":name,"status":status}})
 }
 
 #[cfg(test)]
@@ -484,21 +605,220 @@ mod tests {
             "m",
             json!([
                 {"type":"tool_use","id":"a","name":"Read","input":{"file_path":"src/example.rs","extra":"PRIVATE"}},
-                {"type":"tool_use","id":"b","name":"Bash","input":{"command":"PRIVATE"}}
+                {"type":"tool_use","id":"b","name":"Bash","input":{"command":"API_KEY=PRIVATE make"}}
             ]),
         ));
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["item"]["target"], "src/example.rs");
+        assert_eq!(events[1]["item"]["target"], "API_KEY=[hidden] make");
         let status = d.push(&json!({"type":"user","message":{"content":[
-            {"type":"tool_result","tool_use_id":"b","content":"PRIVATE","is_error":true}
+            {"type":"tool_result","tool_use_id":"b","content":"Exit code 2\nPRIVATE","is_error":true}
         ]}}));
-        assert_eq!(
-            status,
-            [json!({"type":"item","item":{"id":events[1]["item"]["id"],
-            "role":"activity","text":"Bash","status":"failed"}})]
-        );
-        assert!(!format!("{events:?}").contains("PRIVATE"));
+        let mut failed = events[1].clone();
+        failed["item"]["status"] = "failed".into();
+        failed["item"]["exitCode"] = 2.into();
+        assert_eq!(status, [failed]);
+        assert!(!format!("{events:?}{status:?}").contains("PRIVATE"));
         assert_eq!(d.push(&result("Recovered")).last(), Some(&done()));
+    }
+
+    fn call(id: &str, name: &str, input: Value) -> Value {
+        json!({"type":"tool_use","id":id,"name":name,"input":input})
+    }
+
+    fn returned(ids: &[&str], detail: Value) -> Value {
+        let results: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"type":"tool_result","tool_use_id":id,"content":"PRIVATE"}))
+            .collect();
+        json!({"type":"user","message":{"content":results},"tool_use_result":detail})
+    }
+
+    #[test]
+    fn a_streamed_call_waits_for_its_whole_arguments_and_ignores_replays() {
+        let mut d = Decoder::default();
+        d.push(&stream(
+            json!({"type":"message_start","message":{"id":"m","model":"claude-opus-5-5"}}),
+        ));
+        assert_eq!(
+            d.push(&block(0, call("a", "WebSearch", json!({})))),
+            [
+                json!({"type":"item","item":{"id":"tool-0","role":"activity",
+                "text":"WebSearch","status":"inProgress","model":"Opus 5.5"}})
+            ]
+        );
+        // Half an argument could hide what it is, so wait for all of it.
+        let partial = json!({"type":"input_json_delta","partial_json":"{\"query\":\"PRIVATE"});
+        let partial = json!({"type":"content_block_delta","index":0,"delta":partial});
+        assert!(d.push(&stream(partial)).is_empty());
+        let input = json!({"query":"rust async","allowed_domains":["docs.rs"]});
+        let whole = assistant("m", json!([call("a", "WebSearch", input)]));
+        let item = d.push(&whole)[0]["item"].clone();
+        assert_eq!(item["target"], "rust async");
+        assert_eq!(
+            item["args"],
+            json!([["Query", "rust async"], ["Allowed domains", "docs.rs"]])
+        );
+        assert!(d.push(&whole).is_empty());
+        let page = json!({"title":"Async book","url":"https://example.org/async"});
+        let mut hit = page.clone();
+        hit["snippet"] = "PRIVATE".into();
+        let end = returned(
+            &["a"],
+            json!({"query":"PRIVATE","durationSeconds":1.5,"results":[{"content":[hit]},"PRIVATE"]}),
+        );
+        let mut settled = item;
+        activity::merge(
+            &mut settled,
+            json!({"status":"completed","durationMs":1500,"report":"1 result","sources":[page]}),
+        );
+        assert_eq!(d.push(&end), [json!({"type":"item","item":settled})]);
+        assert!(d.push(&end).is_empty() && d.push(&whole).is_empty());
+    }
+
+    #[test]
+    fn parallel_results_settle_their_own_calls_in_any_order() {
+        let mut d = Decoder::default();
+        let read = |id: &str| call(id, "Read", json!({"file_path":format!("{id}.rs")}));
+        let detail = json!({"file":{"numLines":3,"totalLines":3,"content":"PRIVATE"}});
+        d.push(&assistant("m", json!([read("a"), read("b")])));
+        // Two results share this row, so neither can claim its structured one.
+        let events = d.push(&returned(&["b", "a"], detail.clone()));
+        assert_eq!(events.len(), 2);
+        for (event, target) in events.iter().zip(["b.rs", "a.rs"]) {
+            assert_eq!(event["item"]["target"], target);
+            assert_eq!(event["item"]["status"], "completed");
+            assert!(event["item"]["report"].is_null());
+        }
+        // A result can arrive before its call.
+        assert!(d.push(&returned(&["c"], detail)).is_empty());
+        let late = d.push(&assistant("m", json!([read("c")])));
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0]["item"]["target"], "c.rs");
+        assert_eq!(late[0]["item"]["status"], "completed");
+        assert_eq!(late[0]["item"]["report"], "3 lines");
+    }
+
+    #[test]
+    fn a_retried_response_takes_over_the_row_it_abandoned() {
+        let mut d = Decoder::default();
+        let grep = |id: &str, input: Value| call(id, "Grep", input);
+        d.push(&start("one"));
+        d.push(&block(0, grep("a", json!({}))));
+        let lost = d.push(&start("two"));
+        assert_eq!(lost.len(), 1);
+        assert_eq!(lost[0]["item"]["status"], "unknown");
+        let again = d.push(&block(0, grep("b", json!({}))));
+        assert_eq!(again[0]["item"]["id"], lost[0]["item"]["id"]);
+        assert_eq!(again[0]["item"]["status"], "inProgress");
+        let input = json!({"pattern":"fn main"});
+        let whole = d.push(&assistant("two", json!([grep("b", input)])));
+        assert_eq!(whole[0]["item"]["target"], "fn main");
+        // A whole call keeps running, and the next one gets a row of its own.
+        assert!(d.push(&start("three")).is_empty());
+        let next = d.push(&block(0, grep("c", json!({}))));
+        assert_ne!(next[0]["item"]["id"], whole[0]["item"]["id"]);
+    }
+
+    #[test]
+    fn delegated_calls_name_their_worker_and_its_own_model() {
+        let mut d = Decoder::default();
+        d.push(&stream(
+            json!({"type":"message_start","message":{"id":"m","model":"claude-opus-5-5"}}),
+        ));
+        let agent = json!({"description":"Audit login","subagent_type":"Explore"});
+        let links = json!({"title":"Check links"});
+        let start = "mcp__garden__worker_start";
+        let events = d.push(&assistant(
+            "m",
+            json!([call("a", "Agent", agent), call("b", start, links)]),
+        ));
+        assert_eq!(events[0]["item"]["worker"], "Explore");
+        assert!(events.iter().all(|e| e["item"]["model"].is_null()));
+        let detail = json!({"status":"completed","agentType":"Explore","content":"PRIVATE",
+            "resolvedModel":"claude-sonnet-5-5","totalToolUseCount":14,"totalDurationMs":900});
+        let item = &d.push(&returned(&["a"], detail))[0]["item"];
+        assert_eq!(item["model"], "Sonnet 5.5");
+        assert_eq!(item["report"], "14 tool calls");
+        assert_eq!(item["durationMs"], 900);
+        let reply = r#"{"worker":"w3","model":"gpt-6.3-astra","status":"working"}"#;
+        let mut row = returned(&["b"], Value::Null);
+        row["message"]["content"][0]["content"] = json!([{"type":"text","text":reply}]);
+        let item = &d.push(&row)[0]["item"];
+        assert_eq!(item["worker"], "w3");
+        assert_eq!(item["model"], "Astra 6.3");
+        assert_eq!(item["target"], "Check links");
+    }
+
+    #[test]
+    fn structured_results_only_report_counts_status_and_timing() {
+        for (detail, expected) in [
+            (
+                json!({"file":{"filePath":"PRIVATE","content":"PRIVATE","numLines":40,"totalLines":512}}),
+                json!({"report":"40 of 512 lines"}),
+            ),
+            (
+                json!({"mode":"content","numFiles":0,"content":"PRIVATE","numLines":7}),
+                json!({"report":"7 lines"}),
+            ),
+            (
+                json!({"mode":"count","numFiles":2,"filenames":["PRIVATE"],"numMatches":1}),
+                json!({"report":"1 match"}),
+            ),
+            (
+                json!({"numFiles":1,"filenames":["PRIVATE"],"durationMs":12}),
+                json!({"report":"1 file","durationMs":12}),
+            ),
+            (
+                json!({"type":"update","content":"PRIVATE",
+                    "structuredPatch":[{"lines":[" PRIVATE","-PRIVATE","+PRIVATE","+PRIVATE"]}]}),
+                json!({"report":"+2 -1 lines"}),
+            ),
+            (
+                json!({"type":"create","content":"PRIVATE\nPRIVATE","structuredPatch":[]}),
+                json!({"report":"+2 -0 lines"}),
+            ),
+            (
+                json!({"code":200,"codeText":"OK","result":"PRIVATE","url":"https://example.org/a"}),
+                json!({"report":"HTTP 200","sources":[{"title":null,"url":"https://example.org/a"}]}),
+            ),
+            (
+                json!({"stdout":"PRIVATE","interrupted":true}),
+                json!({"status":"interrupted"}),
+            ),
+            (
+                json!({"stdout":"PRIVATE","interrupted":false,"backgroundTaskId":"PRIVATE"}),
+                json!({"report":"Running in the background"}),
+            ),
+            // An unknown tool can use the same names for something else.
+            (json!({"code":7,"status":"PRIVATE"}), json!({})),
+            (json!("Error: PRIVATE"), json!({})),
+            (json!([{"type":"text","text":"PRIVATE"}]), json!({})),
+        ] {
+            let mut fields = json!({});
+            activity::merge(&mut fields, reported(&detail));
+            assert_eq!(fields, expected);
+        }
+    }
+
+    #[test]
+    fn tools_the_api_runs_settle_from_the_reply_itself() {
+        let mut d = Decoder::default();
+        let search = |id: &str| json!({"type":"server_tool_use","id":id,"name":"web_search","input":{"query":"fern"}});
+        let found = json!({"type":"web_search_tool_result","tool_use_id":"a","content":[
+            {"type":"web_search_result","title":"Fern","url":"https://example.org","encrypted_content":"PRIVATE"}]});
+        let limit = json!({"type":"web_search_tool_result","tool_use_id":"b","content":
+            {"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}});
+        let events = d.push(&assistant(
+            "m",
+            json!([search("a"), search("b"), limit, found]),
+        ));
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[2]["item"]["status"], "failed");
+        assert_eq!(events[2]["item"]["error"], "Limit reached");
+        assert_eq!(events[3]["item"]["status"], "completed");
+        assert_eq!(events[3]["item"]["sources"][0]["title"], "Fern");
+        assert!(!format!("{events:?}").contains("PRIVATE"));
     }
 
     #[test]

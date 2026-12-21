@@ -1,0 +1,15 @@
+.handoff-result { overflow-wrap:anywhere; color:var(--detail); margin:12px 0; }
+.handoff-result summary { cursor:pointer; color:var(--mint); }
+.handoff-result pre { max-height:13rem; white-space:pre-wrap; overflow:auto; }
+.handoff-result button { margin:6px 8px 0 0; color:var(--mint); }
+#recall, .note-receipt, #memory-impact { font-size:13px; color:var(--detail); line-height:1.45; overflow-wrap:anywhere; }
+#recall { padding:4px 10px 9px; max-height:22vh; overflow:auto; }
+#recall summary, .note-receipt summary { cursor:pointer; color:var(--mint); font-weight:550; }
+#chat #recall label { display:flex; flex-direction:row; cursor:pointer; gap:10px; align-items:flex-start; margin-top:8px; }
+#recall small, .note-receipt small { display:block; font-size:12px; color:var(--secondary); }
+#recall input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--frond); }
+.note-receipt { max-width:82%; margin:5px 0 10px auto; }
+.note-receipt > div { padding:8px 0; }
+.note-receipt .actions { margin-top:4px; justify-content:flex-start; }
+#memory-impact { margin-top:14px; border-top:1px solid var(--track); padding:12px 0; }
+#memory-impact p { margin:5px 0; }

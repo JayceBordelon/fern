@@ -1,4 +1,5 @@
 //! One Antigravity stream-json turn. Only agent_response steps carry chat text.
+use super::activity;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -16,22 +17,11 @@ struct Reply {
     done: bool,
 }
 
-#[derive(Default, PartialEq)]
+// Every update sends the whole row, so a sparse or repeated step is harmless.
 struct Activity {
     name: String,
     agents: usize,
-    status: &'static str,
-}
-
-impl Activity {
-    fn item(&self, index: u64, status: &str) -> Value {
-        let text = match self.agents {
-            0 => self.name.clone(),
-            1 => format!("{} · 1 subagent", self.name),
-            n => format!("{} · {n} subagents", self.name),
-        };
-        json!({"type":"item","item":{"id":format!("activity-{index}"),"role":"activity","text":text,"status":status}})
-    }
+    item: Value,
 }
 
 impl Decoder {
@@ -119,14 +109,14 @@ impl Decoder {
     fn activity(&mut self, index: u64, step: &Value, done: bool, events: &mut Vec<Value>) {
         let tool = &step["tool_info"];
         let agents = &step["subagent_info"];
-        let status = if !tool["error"].is_null() || !agents["error"].is_null() {
-            "failed"
-        } else if done {
-            "completed"
-        } else {
-            "inProgress"
-        };
-        // Parameters, output, tool errors and subagent roles can contain private input.
+        let row = self.activities.entry(index).or_insert_with(|| Activity {
+            name: String::new(),
+            agents: 0,
+            item: json!({"id":format!("activity-{index}"),"role":"activity"}),
+        });
+        if !matches!(row.item["status"].as_str(), None | Some("inProgress")) {
+            return;
+        }
         let name = [step["tool_name"].as_str(), tool["name"].as_str()]
             .into_iter()
             .flatten()
@@ -135,28 +125,42 @@ impl Decoder {
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             });
-        let activity = self.activities.entry(index).or_default();
-        if matches!(activity.status, "completed" | "failed") {
-            return;
+        row.agents = agents["subagents"].as_array().map_or(row.agents, Vec::len);
+        row.name = match name {
+            Some(name) => name.into(),
+            None if !row.name.is_empty() => row.name.clone(),
+            None if row.agents > 0 => "Tasks".into(),
+            None if step["step_type"] == "tool" => "Tool".into(),
+            None => "Subagent".into(),
+        };
+        let mut next = row.item.clone();
+        next["text"] = match row.agents as u64 {
+            0 => row.name.clone().into(),
+            n => format!("{} · {}", row.name, activity::count(n, "subagent")).into(),
+        };
+        // Parameters can be an object or JSON text.
+        let parsed: Option<Value> = tool["parameters"]
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok());
+        let input = parsed.as_ref().unwrap_or(&tool["parameters"]);
+        activity::merge(&mut next, activity::arguments(&row.name, input));
+        let workers = activity::workers(&agents["subagents"]);
+        activity::merge(&mut next, json!({"worker":workers}));
+        activity::merge(&mut next, activity::sources(&tool["output"]));
+        if row.name.starts_with(activity::GARDEN) {
+            activity::merge(&mut next, activity::garden(&tool["output"]));
         }
-        let count = agents["subagents"]
-            .as_array()
-            .map_or(activity.agents, Vec::len);
-        let label = match name {
-            Some(name) => name,
-            None if !activity.name.is_empty() => &activity.name,
-            None if count > 0 => "Tasks",
-            None if step["step_type"] == "tool" => "Tool",
-            None => "Subagent",
-        };
-        let next = Activity {
-            name: label.into(),
-            agents: count,
-            status,
-        };
-        if *activity != next {
-            *activity = next;
-            events.push(activity.item(index, status));
+        next["status"] = if done { "completed" } else { "inProgress" }.into();
+        for error in [&tool["error"], &agents["error"]] {
+            if !error.is_null() {
+                let kind = error["type"].as_str().unwrap_or_default();
+                let text = format!("{kind} {}", message(error).unwrap_or_default());
+                activity::merge(&mut next, activity::failure(&text));
+            }
+        }
+        if row.item != next {
+            row.item = next;
+            events.push(json!({"type":"item","item":row.item}));
         }
     }
 
@@ -204,9 +208,16 @@ impl Decoder {
         } else {
             "completed"
         };
-        for (&index, activity) in &self.activities {
-            if activity.status == "inProgress" {
-                events.push(activity.item(index, status));
+        let left = match error {
+            Some(text) if text.contains("canceled") || text.contains("interrupted") => {
+                "interrupted"
+            }
+            _ => status,
+        };
+        for row in self.activities.values_mut() {
+            if row.item["status"] == "inProgress" {
+                row.item["status"] = left.into();
+                events.push(json!({"type":"item","item":row.item}));
             }
         }
         events.push(json!({"type":"done","status":status,"message":error}));
@@ -439,37 +450,62 @@ mod tests {
     }
 
     #[test]
-    fn tools_update_one_activity_without_exposing_input_output_or_errors() {
+    fn tools_show_cleaned_arguments_without_their_output_or_raw_errors() {
         let mut d = start();
         let mut tool = json!({"event":"step_update","step_update":{
             "step_index":5,"step_type":"tool","state":"ACTIVE","text_delta":"private",
-            "tool_info":{"name":"mcp__garden__task_list","parameters":{"run":"private"},"output":"private"}
+            "tool_info":{"name":"run_command","output":"private","parameters":{
+                "CommandLine":"API_KEY=private make","Cwd":"/work","toolSummary":"private"}}
         }});
-        let item = |status: &str| {
-            json!({"type":"item","item":{"id":"activity-5",
-            "role":"activity","text":"mcp__garden__task_list","status":status}})
-        };
-        assert_eq!(d.push(&tool), [item("inProgress")]);
+        let mut item = json!({"type":"item","item":{"id":"activity-5","role":"activity",
+            "text":"run_command","status":"inProgress","target":"API_KEY=[hidden] make",
+            "args":[["Command line","API_KEY=[hidden] make"],["Directory","/work"]]}});
+        assert_eq!(d.push(&tool), std::slice::from_ref(&item));
         assert!(d.push(&tool).is_empty());
         tool["step_update"]["state"] = "DONE".into();
         tool["step_update"]["tool_info"]["error"] = json!({"type":"denied","message":"private"});
-        assert_eq!(d.push(&tool), [item("failed")]);
+        item["item"]["status"] = "declined".into();
+        item["item"]["error"] = "Permission declined".into();
+        assert_eq!(d.push(&tool), [item]);
         assert!(d.push(&tool).is_empty());
         d.push(&reply(6, "DONE", "ok"));
         assert_eq!(d.push(&result("ok")), [done()]);
     }
 
     #[test]
-    fn tasks_count_subagents_without_exposing_their_roles_or_conversations() {
+    fn late_steps_and_cancellation_keep_each_call_and_its_arguments() {
+        let mut d = start();
+        let step = |index: u64, state: &str, parameters: Value| {
+            json!({"event":"step_update","step_update":{"step_type":"tool","step_index":index,
+                "state":state,"tool_name":"view_file","tool_info":{"parameters":parameters}}})
+        };
+        // Parameters can also arrive as JSON text.
+        let text = json!(r#"{"AbsolutePath":"/work/a.rs"}"#);
+        let first = d.push(&step(1, "ACTIVE", text));
+        assert_eq!(first[0]["item"]["target"], "/work/a.rs");
+        d.push(&step(2, "ACTIVE", json!({"AbsolutePath":"/work/b.rs"})));
+        let settled = d.push(&step(2, "DONE", Value::Null));
+        assert_eq!(settled[0]["item"]["target"], "/work/b.rs");
+        assert_eq!(settled[0]["item"]["status"], "completed");
+        assert!(d.push(&step(2, "ACTIVE", Value::Null)).is_empty());
+        let events = d.push(&json!({"event":"result","result":{"status":"CANCELED"}}));
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["item"]["target"], "/work/a.rs");
+        assert_eq!(events[0]["item"]["status"], "interrupted");
+        assert_eq!(events[1]["status"], "failed");
+    }
+
+    #[test]
+    fn tasks_name_their_subagents_without_exposing_conversations() {
         let mut d = start();
         let mut tasks = json!({"event":"step_update","step_update":{
             "step_index":0,"step_type":"tool","state":"ACTIVE","tool_name":"tasks",
-            "subagent_info":{"subagents":[{"role":"private","conversation_id":"child"},
-                {"type_name":"private","log_uri":"private","workspace_uris":["private"]}]}
+            "subagent_info":{"subagents":[{"role":"Researcher","conversation_id":"child"},
+                {"type_name":"coder","log_uri":"private","workspace_uris":["private"]}]}
         }});
         let item = |status: &str| {
-            json!({"type":"item","item":{"id":"activity-0",
-            "role":"activity","text":"tasks · 2 subagents","status":status}})
+            json!({"type":"item","item":{"id":"activity-0","role":"activity",
+            "text":"tasks · 2 subagents","worker":"Researcher, coder","status":status}})
         };
         assert_eq!(d.push(&tasks), [item("inProgress")]);
         let mut child = reply(1, "DONE", "private");
@@ -485,11 +521,13 @@ mod tests {
         let mut d = start();
         let step = json!({"event":"step_update","step_update":{"step_type":"subagent",
             "step_index":7,"state":"DONE","text_delta":"private",
-            "subagent_info":{"subagents":[{"role":"private"}]}}});
+            "subagent_info":{"subagents":[{"role":"Reviewer"}]}}});
         assert_eq!(
             d.push(&step),
-            [json!({"type":"item","item":{"id":"activity-7",
-            "role":"activity","text":"Tasks · 1 subagent","status":"completed"}})]
+            [
+                json!({"type":"item","item":{"id":"activity-7","role":"activity",
+            "text":"Tasks · 1 subagent","worker":"Reviewer","status":"completed"}})
+            ]
         );
     }
 

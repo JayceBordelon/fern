@@ -16,6 +16,8 @@ const outcomes={inProgress:"Running",completed:"Succeeded",failed:"Failed",decli
 const operations={
   commandExecution:["Run command","Running command"],fileChange:["Edit files","Editing files"],
   webSearch:["Search web","Searching the web"],imageView:["View image","Viewing image"],
+  openPage:["Open page","Opening page"],findInPage:["Search page","Searching page"],
+  browser:["Browser","Using the browser"],computer:["Computer","Using the computer"],
   imageGeneration:["Generate image","Generating image"],contextCompaction:["Compact context","Compacting context"],
   collabAgentToolCall:["Agent","Coordinating agents"],
   enteredReviewMode:["Start review","Starting review"],exitedReviewMode:["End review","Ending review"],
@@ -26,17 +28,25 @@ const operations={
 const aliases={
   bash:"commandExecution",run_command:"commandExecution",view_file:"read",read_file:"read",
   grep_search:"grep",find_by_name:"glob",write_to_file:"write",replace_file_content:"edit",
-  multi_replace_file_content:"edit",websearch:"webSearch",search_web:"webSearch"
+  multi_replace_file_content:"edit",notebookedit:"edit",generate_image:"imageGeneration",
+  websearch:"webSearch",search_web:"webSearch",web_search:"webSearch",
+  read_url_content:"webfetch",web_fetch:"webfetch",
+  agent:"collabAgentToolCall",task:"collabAgentToolCall",invoke_subagent:"collabAgentToolCall"
 };
+const places=/\b(?:(cua\b|computer)|browser|chrome|playwright|puppeteer|selenium)/i;
+const join=(...parts)=>parts.filter(Boolean).join(" · ");
 
-export function operation({kind,text="",target=""}) {
+export function operation({kind,action:step,text="",target="",worker="",model=""}) {
   if(kind && Object.hasOwn(operations,kind)){
-    const [label,verb]=operations[kind];
+    // Codex reports an opened page as a kind of web search.
+    const icon=step==="openPage" || step==="findInPage"?step:kind;
+    const [label,verb]=operations[icon];
     const command=kind==="commandExecution"?text:"";
     if(kind==="fileChange")target ||= text.replace(/^Edited /,"");
     if(kind==="enteredReviewMode" || kind==="exitedReviewMode")target ||= text;
     const agent=kind==="collabAgentToolCall"?text.replace(/^Agent · /,""):"";
-    return {label,verb,detail:command||target||agent,command,target,tool:agent||kind,icon:kind};
+    const detail=agent?join(target||agent,worker,model):command||target;
+    return {label,verb,detail,command,target,tool:agent||kind,icon};
   }
   const [prefix,suffix]=text.split(" · ");
   const mcp=text.match(/^mcp__(.+?)__(.+)$/);
@@ -45,12 +55,18 @@ export function operation({kind,text="",target=""}) {
   const tool=kind==="dynamicToolCall"?name:text;
   const action=name.replaceAll("_"," ").trim() || "Tool";
   if(server.toLowerCase()==="garden")
-    return {label:"Garden",detail:action,verb:"Garden · "+action,tool,target,icon:"garden"};
+    return {label:"Garden",detail:join(action,target,worker,model),verb:"Garden · "+action,tool,target,icon:"garden"};
+  const place=places.exec((server+" "+name).replace(/[_-]+/g," "));
+  if(place){
+    const icon=place[1]?"computer":"browser", [label,verb]=operations[icon];
+    return {label,verb,detail:join(action.replace(/^browser /,""),target),target,tool,icon};
+  }
   const id=name.toLowerCase();
   const key=Object.hasOwn(aliases,id)?aliases[id]:id;
   const known=Object.hasOwn(operations,key)?operations[key]:null;
   const [label,verb]=known||[action,"Using "+action];
-  const detail=target||server||(!kind && suffix)||"";
+  const delegated=key==="collabAgentToolCall" || key==="tasks";
+  const detail=(delegated?join(target,suffix,worker,model):target)||server||(!kind && suffix)||"";
   const command=key==="commandExecution"?target:"";
   return {label,verb,detail,command,target,tool:tool && tool!=="Tool"?tool:"Unspecified",icon:known?key:"tool"};
 }
@@ -77,31 +93,67 @@ function showResult(row,waiting){
   set(row.result,outcome);
   row.title.setAttribute("aria-label",[row.label,row.detail.textContent,outcome].filter(Boolean).join(", "));
 }
+function source(row){
+  const title=typeof row?.title==="string"?row.title.trim():"";
+  let url="";
+  try{
+    const page=new URL(row.url);
+    if(page.protocol==="https:" && !page.username && !page.password)url=page.href;
+  }catch{ /* The title still names the source. */ }
+  return {title,url};
+}
 function updateCall(call,item){
   // Completions can omit fields from the start event. Keep only display data.
-  for(const key of ["kind","text","target"]){
+  for(const key of ["kind","action","text","target","report","worker","model","error"]){
     if(typeof item[key]==="string" && item[key].trim())call[key]=item[key];
   }
+  if(call.target===item.target)call.more=Number.isSafeInteger(item.more) && item.more>0?item.more:0;
   if(Number.isSafeInteger(item.durationMs) && item.durationMs>=0)call.durationMs=item.durationMs;
   if(Number.isSafeInteger(item.exitCode))call.exitCode=item.exitCode;
+  if(Array.isArray(item.args))
+    call.args=item.args.filter(row=>Array.isArray(row) && row.length===2 && row.every(text=>typeof text==="string" && text));
+  if(Array.isArray(item.sources))call.sources=item.sources.map(source).filter(({title,url})=>title||url);
+}
+function showSources(field,sources){
+  const key=JSON.stringify(sources);
+  if(field.sources===key)return;
+  field.sources=key;
+  field.value.replaceChildren(...sources.map(({title,url})=>{
+    if(!url)return el("div",title);
+    // Chat asks before it opens a page. Keep the host in view beside its title.
+    const link=actionButton(title||url,()=>document.dispatchEvent(new CustomEvent("fern-link",{detail:{href:url}})));
+    link.className="fern-link";link.title=url;
+    if(title)link.append(" ",el("small",new URL(url).host));
+    return link;
+  }));
 }
 function callDetails(row,{command,target,tool}){
-  const {durationMs:ms,exitCode}=row.item;
+  const {args=[],report,sources,worker,model,error,durationMs:ms,exitCode}=row.item;
   const elapsed=ms==null?row.elapsed:ms<1000?ms+" ms":ms<60000?ms/1000+"s":duration(ms);
-  const fields={Command:command,Target:target!==command && target!==tool?target:"",Tool:tool,
-    Duration:elapsed,"Exit code":exitCode};
-  for(const [label,value] of Object.entries(fields)){
-    let field=row.fields.get(label);
-    const empty=value==null || value==="";
+  const extra=args.filter(([,value])=>value!==command);
+  const listed=extra.some(([,value])=>value===target || value.startsWith(target+"\n"));
+  const fields=[["Command",command],["Target",listed || target===command || target===tool?"":target],
+    ...extra.map(([label,value])=>[label,value,"argument/"+label]),
+    ["Result",report],["Sources",sources],["Worker",worker],["Model",model],["Error",error],
+    ["Tool",tool],["Duration",elapsed],["Exit code",exitCode]];
+  const current=new Set();
+  let next=null;
+  // Work backwards, so a late field lands in order without moving the others.
+  for(const [label,value,key=label] of fields.reverse()){
+    let field=row.fields.get(key);
+    const empty=value==null || value.length===0;
     if(!field && empty)continue;
     if(!field){
       field={name:el("dt",label),value:el("dd")};
-      row.fields.set(label,field);
-      row.info.append(field.name,field.value);
+      row.fields.set(key,field);
+      row.info.insertBefore(field.name,next);row.info.insertBefore(field.value,next);
     }
+    current.add(key);next=field.name;
     field.name.hidden=field.value.hidden=empty;
-    set(field.value,String(value??""));
+    if(key==="Sources")showSources(field,value??[]);
+    else set(field.value,String(value??""));
   }
+  for(const [key,{name,value}] of row.fields)if(!current.has(key))name.hidden=value.hidden=true;
 }
 function disclosure(parent,cls){
   const node=el("details","",cls), title=el("summary");
@@ -241,9 +293,10 @@ export class Timeline {
     if(!row.node){
       if(!this.lastGroup){
         const group=disclosure(this.root,"tools");
-        group.names=new Map();group.total=0;group.bad=0;group.done=0;this.lastGroup=group;this.turn?.groups.push(group);
+        group.sample=[];group.total=0;group.bad=0;group.done=0;this.lastGroup=group;this.turn?.groups.push(group);
       }
       row.group=this.lastGroup;row.group.total++;
+      if(row.group.sample.length<3)row.group.sample.push(row);
       row.node=el("details","","tool");
       row.title=el("summary");
       row.title.title="Show or hide tool details";
@@ -266,16 +319,15 @@ export class Timeline {
       row.title.replaceChildren(toolIcon(call.icon),row.description,row.result);
     }
     if(row.label!==label){
-      const previous=group.names.get(row.label);
-      if(previous===1)group.names.delete(row.label);
-      else if(previous)group.names.set(row.label,previous-1);
-      group.names.set(label,(group.names.get(label)||0)+1);
       row.label=label;
       row.name.textContent=label;
     }
-    set(row.detail,preview(detail));
+    set(row.detail,preview(detail)+(row.item.more?" +"+row.item.more:""));
     row.verb=verb;
-    const status=item.status || row.status || (this.turn?"inProgress":"unknown");
+    // A start that arrives late cannot reopen a call with a result.
+    const settled=["completed","failed","declined"].includes(row.status);
+    const reported=settled && item.status==="inProgress"?row.status:item.status;
+    const status=reported || row.status || (this.turn?"inProgress":"unknown");
     const state=typeof status==="string" && Object.hasOwn(outcomes,status)?status:"unknown";
     const failed=value=>Number(value==="failed"||value==="declined"||value==="interrupted");
     group.bad+=failed(state)-failed(row.status);
@@ -297,14 +349,35 @@ export class Timeline {
     }else this.active.delete(item.id);
     showResult(row,this.waiting);
     callDetails(row,call);
-    const {title,total,bad,names}=group;
-    const sample=[];
-    for(const key of names.keys()){
-      if(sample.length===3)break;
-      sample.push(key.length>24?key.slice(0,23)+"…":key);
+    // The outer disclosure is what remains visible after a successful turn.
+    // Keep its first examples in arrival order as arguments and results stream in.
+    const {title,total,bad,sample}=group;
+    const first=sample[0];
+    const example=entry=>{
+      const value=entry.detail.textContent;
+      if(!value)return preview(entry.label);
+      if(entry.icon==="webSearch"){
+        const verb=entry.status==="completed"?"Searched the web for":"Web search";
+        return verb+" “"+preview(operation(entry.item).detail)+"”"+(entry.item.more?" +"+entry.item.more:"");
+      }
+      if(entry.icon==="commandExecution")return (entry.status==="completed"?"Ran ":"Command · ")+value;
+      return entry.label+" · "+value;
+    };
+    const examples=sample.map(entry=>{
+      const words=[...example(entry)];
+      const max=total===1?104:total===2?44:24;
+      return words.length>max?words.slice(0,max-1).join("")+"…":words.join("");
+    });
+    const summary=(total>1?total+" calls · ":"")+examples.join("  ·  ")+
+      (total>3?" +"+(total-3):"")+(bad?" · Check results":"");
+    const icon=total===1?first.icon:"tools";
+    if(group.icon!==icon){
+      group.icon=icon;title.replaceChildren(toolIcon(icon),group.caption);
     }
-    const summary=total+(total===1?" tool call":" tool calls")+" · "+sample.join(", ")+
-      (names.size>3?" +"+(names.size-3):"")+(bad?" · Check results":"");
+    if(total===1){
+      title.onclick=()=>{group.manual=true;if(!group.node.open)first.node.open=true;};
+    }else title.onclick=()=>{group.manual=true;};
+    title.title=summary+" · Show or hide details";
     set(group.caption,summary);
     title.classList.toggle("has-failure",bad>0);
     if(this.turn)this.tick();

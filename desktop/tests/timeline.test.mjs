@@ -7,6 +7,7 @@ function element(localName){
   return {localName,open:false,children:[],dataset:{},classList:{add(){},toggle(){}},
     replaceChildren(...items){this.children=items;},
     append(...items){this.children.push(...items);},
+    insertBefore(node,next){this.children.splice(next?this.children.indexOf(next):this.children.length,0,node);},
     setAttribute(key,value){this[key]=value;},removeAttribute(key){delete this[key];},
     get lastElementChild(){return this.children.at(-1);},
     get childNodes(){return this.children;},
@@ -27,7 +28,7 @@ function element(localName){
 function setup(t){
   const nodes={};
   globalThis.document={createElement:element,createElementNS:(namespaceURI,tag)=>Object.assign(element(tag),{namespaceURI}),
-    getElementById:id=>nodes[id]??=element("div"),addEventListener(){}};
+    getElementById:id=>nodes[id]??=element("div"),addEventListener(){},dispatchEvent(event){nodes.event=event;}};
   globalThis.ResizeObserver=class{observe(){}};
   globalThis.matchMedia=()=>({matches:true});
   const timeline=new Timeline({formatError:()=>assert.fail("markdown failed"),restore:value=>{nodes.restored=value;}});
@@ -193,6 +194,95 @@ test("Replay only renders display fields and skips invalid, missing or repeated 
   assert.match(missing.textContent,/No result reported/);
   assert.doesNotMatch(nodes.messages.textContent,/private/);
   assert.equal(tl.active.size,0);
+});
+const texts=info=>info.children.filter(node=>!node.hidden).map(node=>node.textContent);
+test("A web search previews its first query and lists the rest with filters and sources",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  const search={role:"activity",id:1,kind:"webSearch",text:"Web search"};
+  tl.put({...search,status:"inProgress"});
+  const [summary,info]=tl.lastGroup.body.children[0].children;
+  assert.equal(summary["aria-label"],"Search web, Running");
+  const queries="rust async traits\nrust dyn async\nasync fn in trait";
+  tl.put({...search,status:"completed",target:"rust async traits",more:2,report:"12 results",durationMs:2400,
+    args:[["Queries",queries],["Allowed domains","docs.rs, rust-lang.org"]],
+    sources:[{title:"Async <b>book</b>",url:"https://rust-lang.github.io/async-book/"},{title:"Offline notes",url:null}]});
+  assert.equal(summary["aria-label"],"Search web, rust async traits +2, Succeeded");
+  assert.equal(tl.lastGroup.caption.textContent,"Searched the web for “rust async traits” +2");
+  tl.lastGroup.node.open=false;
+  tl.lastGroup.title.onclick();
+  assert.ok(tl.lastGroup.body.children[0].open);
+  assert.deepEqual(texts(info),["Queries",queries,"Allowed domains","docs.rs, rust-lang.org","Result","12 results",
+    "Sources","Async <b>book</b> rust-lang.github.ioOffline notes","Tool","webSearch","Duration","2.4s"]);
+  const [link,...others]=info.querySelectorAll("button");
+  assert.equal(others.length,0);assert.equal(info.querySelectorAll("b").length,0);
+  link.onclick();
+  assert.equal(nodes.event.type,"fern-link");
+  assert.equal(nodes.event.detail.href,"https://rust-lang.github.io/async-book/");
+  tl.put({...search,status:"completed",sources:[{title:"Async <b>book</b>",url:"https://rust-lang.github.io/async-book/"},{title:"Offline notes"}]});
+  assert.equal(info.querySelectorAll("button")[0],link);
+});
+test("Late details land in reading order without moving what is already open",t=>{
+  const {timeline:tl}=setup(t);
+  const call=fields=>tl.put({role:"activity",id:1,text:"Grep",...fields});
+  call({status:"inProgress",model:"Opus 5.5"});
+  const info=tl.lastGroup.body.children[0].children[1];
+  const before=[...info.children];
+  assert.deepEqual(texts(info),["Model","Opus 5.5","Tool","Grep"]);
+  call({status:"inProgress",target:"fn main",args:[["Pattern","fn main"],["Path","src"]]});
+  call({status:"failed",error:"Timed out",report:"3 files"});
+  assert.deepEqual(texts(info),["Pattern","fn main","Path","src","Result","3 files","Model","Opus 5.5",
+    "Error","Timed out","Tool","Grep"]);
+  assert.ok(before.every(node=>info.children.includes(node)));
+  call({args:[["Pattern","fn main"]]});
+  assert.ok(!texts(info).includes("Path"));
+});
+test("Parallel, repeated and late reports settle each call once, and stopping keeps its details",t=>{
+  const {timeline:tl}=setup(t);
+  const call=(id,status,target)=>tl.put({...tool(id,status,"Read"),target,args:[["File path",target]]});
+  call(1,"inProgress","a.rs");call(2,"inProgress","b.rs");call(3,"inProgress","c.rs");
+  call(2,"failed","b.rs");call(1,"completed","a.rs");
+  for(let i=0;i<2;i++){call(1,"inProgress","a.rs");call(2,"inProgress","b.rs");}
+  const group=tl.lastGroup;
+  assert.deepEqual([tl.active.size,group.total,group.done,group.bad],[1,3,1,1]);
+  // A retry gives an abandoned call its row back.
+  call(3,"unknown","c.rs");assert.equal(tl.active.size,0);
+  call(3,"inProgress","c.rs");assert.equal(tl.active.size,1);
+  tl.finish("interrupted");
+  assert.deepEqual(group.body.children.map(row=>row.children[0]["aria-label"]),
+    ["Read file, a.rs, Succeeded","Read file, b.rs, Failed","Read file, c.rs, Interrupted"]);
+  assert.deepEqual(texts(group.body.children[2].children[1]).slice(0,2),["File path","c.rs"]);
+});
+test("Browser, computer and delegated calls name their action, worker and model",()=>{
+  for(const [call,label,detail,icon] of [
+    [{text:"mcp__playwright__browser_click",target:"Submit"},"Browser","click · Submit","browser"],
+    [{text:"mcp__Claude_in_Chrome__navigate",target:"https://example.org"},"Browser","navigate · https://example.org","browser"],
+    [{kind:"mcpToolCall",text:"cua_repl · js"},"Computer","js","computer"],
+    [{text:"mcp__computer-use__left_click",target:"Preview"},"Computer","left click · Preview","computer"],
+    [{text:"mcp__nodes__evacuate",target:"n1"},"evacuate","n1","tool"],
+    [{text:"Agent",target:"Audit login",worker:"Explore",model:"Sonnet 5.5"},"Agent","Audit login · Explore · Sonnet 5.5","collabAgentToolCall"],
+    [{kind:"collabAgentToolCall",text:"Agent · spawnAgent",target:"Audit login",model:"Astra 6.3"},"Agent","Audit login · Astra 6.3","collabAgentToolCall"],
+    [{kind:"mcpToolCall",text:"garden · worker_start",target:"CLI picker",worker:"w3"},"Garden","worker start · CLI picker · w3","garden"],
+    [{text:"tasks · 2 subagents",worker:"Researcher, Coder"},"Tasks","2 subagents · Researcher, Coder","tasks"],
+    [{text:"Read",target:"a.rs",model:"Opus 5.5"},"Read file","a.rs","read"],
+    [{kind:"webSearch",action:"openPage",text:"Web search",target:"https://example.org"},"Open page","https://example.org","openPage"],
+    [{kind:"webSearch",action:"constructor",text:"Web search",target:"q"},"Search web","q","webSearch"]
+  ]){
+    const result=operation(call);
+    assert.deepEqual([result.label,result.detail,result.icon],[label,detail,icon],JSON.stringify(call));
+  }
+});
+test("Malformed details and unsafe links never render",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  tl.put({...tool(1,"completed","WebFetch"),target:"docs",more:-1,report:{text:"private"},error:["private"],worker:7,model:null,
+    args:[["Prompt",{text:"private"}],["private"],"private",["Prompt","Summarize"],["","private"]],
+    sources:[null,"private",{url:"javascript:private"},{url:"https://user:private@example.org"},{url:"file:///private"},
+      {title:"Titled",url:"https://user:private@example.org"},{title:7,url:"https://example.org/a"}]});
+  tl.put({...tool(2,"completed","Read"),args:"private",sources:{url:"https://example.org/private"}});
+  const [first,second]=tl.lastGroup.body.children.map(row=>row.children[1]);
+  assert.deepEqual(texts(first),["Target","docs","Prompt","Summarize","Sources","Titledhttps://example.org/a","Tool","WebFetch"]);
+  assert.deepEqual(first.querySelectorAll("button").map(node=>node.title),["https://example.org/a"]);
+  assert.deepEqual(texts(second),["Tool","Read"]);
+  assert.doesNotMatch(nodes.messages.textContent,/private/);
 });
 test("A partial response survives failure and reused ids on the next turn",t=>{
   const {timeline:tl,nodes}=setup(t);

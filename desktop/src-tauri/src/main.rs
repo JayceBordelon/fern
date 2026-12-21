@@ -1,8 +1,10 @@
+mod capture;
 mod chat;
 mod console;
 mod diagnostics;
 mod dock;
 mod garden;
+mod history;
 mod paths;
 #[cfg(feature = "preview-ledger")]
 mod prices;
@@ -42,6 +44,9 @@ async fn recent_failures() -> serde_json::Value {
     diagnostics::recent().await
 }
 fn main() {
+    let mut context = tauri::generate_context!();
+    context.package_info_mut().version = fern::VERSION.parse().expect("release version");
+    context.config_mut().version = Some(fern::VERSION.into());
     let app = tauri::Builder::default()
         .manage(Garden::new())
         .manage(pty::Console::default())
@@ -56,7 +61,10 @@ fn main() {
             render_failed,
             list_runs,
             follow,
+            history::local_data,
+            history::discover_connections,
             chat::chat_action,
+            chat::chat_handoff,
             chat::chat_close,
             chat::chat_info,
             chat::chat_open,
@@ -97,7 +105,7 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build Fern");
     #[cfg(target_os = "macos")]
     app.run(dock::on_event);

@@ -1,4 +1,10 @@
 // Loaded only by build-fixture.py --self-test, in an isolated copy of the app.
+const visual=false;
+async function capture(label){
+  if(!visual)return;
+  await pause(330);
+  await window.__TAURI__.core.invoke("fixture_snapshot",{name:(innerWidth>700?"wide-":"compact-")+label+"-"+checks});
+}
 const $=id=>document.getElementById(id);
 const all=selector=>Array.from(document.querySelectorAll(selector));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -22,15 +28,19 @@ async function until(label,condition,timeout=12000){
 const key=(key,opts={})=>document.dispatchEvent(new KeyboardEvent("keydown",{key,...opts,bubbles:true,cancelable:true}));
 const workers=()=>all("#stage .worker");
 const transcript=()=>$("messages").textContent;
-const idle=()=>!$("send").hidden;
+const idle=()=>$("stop").hidden;
 async function send(text){
   phase=text+" in "+$("model").value;
   check(idle(),"previous turn ended");
   $("message").value=text;
   $("message").dispatchEvent(new Event("input",{bubbles:true}));
   check(!$("send").disabled,"send enabled");
+  // A local client may finish a whole turn before the next timer fires.
+  let started=false;
+  const observer=new MutationObserver(()=>{if(!idle())started=true;});
+  observer.observe($("stop"),{attributes:true,attributeFilter:["hidden"]});
   $("send").click();
-  await until("busy",()=>!idle());
+  try{await until("busy",()=>started||!idle());}finally{observer.disconnect();}
 }
 async function fresh(){
   $("compose").click();
@@ -58,6 +68,7 @@ async function demo(model){
   check(new Set(workers().map(node=>node.dataset.theme)).size===3,"worker variation");
   await until("progress ticker",()=>visible($("thinking"))&&$("operation").textContent);
   await until("partial text during turn",()=>!idle()&&transcript().includes("slugify"));
+  await capture("stream-"+$("model").value.replaceAll(".","-"));
   const ticker=$("thinking"), messages=$("messages").getBoundingClientRect();
   const indicator=ticker.getBoundingClientRect();
   check(ticker.previousElementSibling===$("messages") && indicator.top>=messages.bottom-1 &&
@@ -92,15 +103,18 @@ async function demo(model){
     const [read,run]=all(".tool");
     check(all(".tools > summary svg").length>0 && all(".tool > summary svg").length===2,"tool symbols");
     check(read.querySelector("svg path").getAttribute("d")!==run.querySelector("svg path").getAttribute("d"),"distinct read and command icons");
+    check(document.querySelector(".tools > summary").textContent.includes("src/slug.py"),"tool target in closed group");
+    if(visual){read.scrollIntoView({block:"center"});await capture("expanded-tools");}
     check(read.textContent.includes("src/slug.py") && read.textContent.includes("900 ms"),"reported target and duration");
     check(run.textContent.includes("Exit code0") && run.textContent.includes("Run command"),"command exit code");
     read.querySelector("summary").click();
     check(!read.open && run.open && run.closest(".tools").open,"independent tool disclosure");
     read.querySelector("summary").click();
+    if(visual)$("transcript").scrollTop=$("transcript").scrollHeight;
   }
   key("o",{ctrlKey:true});
   check(all("#messages details").every(node=>!node.open),"collapse tools");
-  await until("frame benchmark",()=>all(".frame-stats").length===1);
+  await until("frame benchmark",()=>all(".frame-stats").length===1,30000);
   results.frames.push(all(".frame-stats")[0].textContent);
 }
 async function formats(){
@@ -121,6 +135,51 @@ async function formats(){
   const json=all(".assistant").at(-1);
   check(json.querySelector("pre code")?.textContent.includes("12345678901234567890")&&!json.querySelector("b"),"lossless inert JSON");
 }
+async function recallProbe(){
+  phase="local recall with "+$("model").value;
+  const invoke=window.__TAURI__.core.invoke;
+  const {workspace}=await invoke("chat_info");
+  const local=body=>invoke("local_data",{workspace,area:"memory",body});
+  await local({op:"settings",learning:true,recall:true});
+  const note=await local({op:"save",scope:"workspace",text:"Use pnpm for package installs."});
+  check(!!note.item,"private note saved");
+  const edit=value=>{
+    $("message").value=value;
+    $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  };
+  edit("Summarize the meeting");
+  await pause(350);
+  check($("recall").hidden,"unrelated question adds no context");
+  edit("install a package");
+  await until("relevant note appears",()=>visible($("recall")));
+  const group=$("recall").querySelector("details");group.open=true;
+  const toggle=group.querySelector("input");
+  await capture("recall");
+  check(!toggle.checked && group.textContent.includes("pnpm"),"nothing selected by default");
+  toggle.click();
+  check(group.querySelector("summary").textContent.includes("tokens"),"context cost is visible");
+  $("send").click();
+  await until("explicit note on provider wire",()=>idle()&&transcript().includes("Selected pnpm"));
+  const receipt=document.querySelector(".note-receipt");
+  check(!!receipt,"chat has a recall receipt");
+  receipt.open=true;
+  receipt.querySelector("button").click();
+  await until("user can rate a recalled note",()=>receipt.textContent.includes("Marked helpful"));
+  edit("install another package");
+  await pause(350);
+  check($("recall").hidden,"no repeated injection in the same conversation");
+  edit("");
+  const totals=await local({op:"impact"});
+  if(visual){
+    $("settings").click();$("learning-panel").open=true;
+    await until("impact totals visible",()=>$("memory-impact").textContent.includes("1 of 1"));
+    $("memory-impact").scrollIntoView({block:"center"});
+  }
+  await capture("impact");
+  if(visual){$("learning-panel").open=false;$("preferences").close();}
+  check(totals.weeks[0].included===1&&totals.weeks[0].helpful===1&&totals.weeks[0].estimated_added_tokens<=300,"one rated inclusion in budget");
+  await local({op:"reset",scope:"all"});
+}
 async function suite(){
   await until("composer initialization",()=>$("message")?.onkeydown);
   let frames=0;
@@ -128,6 +187,26 @@ async function suite(){
   await until("visible animation frames",()=>!document.hidden&&frames===2);
   check(!visible($("garden")),"no idle garden");
   $("settings").click();
+  for(const id of ["connections-panel","learning-panel","permissions-panel","history-panel"]){
+    check(visible($(id)),"settings includes "+id);
+  }
+  for(const mode of ["light","dark","system"]){
+    $("appearance").value=mode;
+    $("appearance").dispatchEvent(new Event("change",{bubbles:true}));
+    check($("appearance").value===mode,"theme "+mode);
+    const expected=mode==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):mode;
+    check(document.documentElement.dataset.appearance===expected,"theme applies "+mode);
+  }
+  if(visual){
+    for(const id of ["connections-panel","permissions-panel","history-panel"]){
+      $(id).open=true;
+      await pause(240);
+      $(id).scrollIntoView({block:"start"});
+      await capture(id);
+      $(id).open=false;
+    }
+    $("preferences").scrollTop=0;
+  }
   for(const id of ["model","effort"]){
     const label=document.querySelector("#"+id+" + .picker span");
     check(label.clientWidth>0 && label.scrollWidth<=label.clientWidth+1,id+" selection fully readable");
@@ -142,8 +221,45 @@ async function suite(){
     }
   } else check($("dock-icon").hidden,"no Mac-only choices");
   $("preferences").close();
+  // Drag a locally generated test image through the actual drop handler.
+  const canvas=document.createElement("canvas");
+  canvas.width=canvas.height=8;
+  const brush=canvas.getContext("2d");brush.fillStyle="seagreen";brush.fillRect(0,0,8,8);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+  const transfer=new DataTransfer();
+  transfer.items.add(new File([blob],"fixture.png",{type:"image/png"}));
+  const dropped=new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true});
+  $("message").dispatchEvent(dropped);
+  await until("dropped image preview",()=>$("attachments").querySelector("img"));
+  await capture("drop");
+  check(dropped.defaultPrevented,"file drop cannot navigate");
+  const remove=[...$("attachments").querySelectorAll("button")].find(button=>
+    /remove/i.test(button.title+" "+button.getAttribute("aria-label")+" "+button.textContent));
+  check(!!remove,"attachment removal control");
+  remove.click();
+  await until("attachment removed",()=>!$("attachments").querySelector("img"));
+  async function sendImage(){
+    $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
+    await until("image ready",()=>!!$("attachments").querySelector("img")&&!$("send").disabled);
+    $("send").click();
+    await until("provider received image-only message",()=>idle()&&transcript().includes("Saw 1 image"));
+    check(!$("attachments").querySelector("img"),"sent image released");
+    check(!JSON.stringify(localStorage).includes("base64,"),"no image in local storage");
+  }
+  await sendImage();
+  await recallProbe();
+  await fresh();
   await demo(null);
   await until("finished workers hidden",()=>!visible($("garden"))&&!workers().length);
+  await send("connector");
+  await until("exact connector request",()=>idle()&&$("handoffs").textContent.includes("get_issue"));
+  await capture("handoff");
+  check($("handoffs").textContent.includes("abc")&&$("handoffs").textContent.includes("Claude Code"),"handoff scope");
+  await pause(450);
+  $("handoffs").querySelector("button").click();
+  await until("declined request stays local",()=>$("handoffs").hidden&&transcript().includes("was declined"));
+  check(idle()&&!$("outbox").textContent.includes("Handoff update"),"no cross-client auto send");
+  await capture("declined");
   await formats();
   for(const allow of [false,true]){
     await send("approve");
@@ -154,6 +270,13 @@ async function suite(){
     check(transcript().includes(allow?"Fixture accept":"Fixture decline"),"scoped approval honored");
     check(!visible($("prompt-box")),"prompt dismissed");
   }
+  await send("burst");
+  await until("ten matching approvals",()=>$("prompt-box").textContent.includes("Allow all 10 once"));
+  await capture("burst");
+  // The UI ignores clicks while new scopes are still arriving.
+  await pause(450);
+  document.querySelector("#prompt-box .positive").click();
+  await until("ten separate native responses",()=>idle()&&transcript().includes("All ten requests answered once."));
   for(const accept of [false,true]){
     await send("review");
     await until("command approval",()=>visible($("prompt-box")));
@@ -162,22 +285,45 @@ async function suite(){
     await until("decision complete",idle);
     check(transcript().includes(accept?"3 tests passed":"skipped the test run"),"decision honored");
   }
+  await send("review");
+  await until("approval holds queue",()=>visible($("prompt-box")));
+  const editor=$("message");
+  check(!editor.readOnly && visible($("send")) && visible($("stop")),"follow-up and stop remain separate");
+  editor.value="retry";
+  editor.dispatchEvent(new Event("input",{bubbles:true}));
+  editor.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+  await until("queued follow-up visible",()=>$("outbox").textContent.includes("retry"));
+  await capture("queued");
+  check(visible($("prompt-box")),"queue does not interrupt the decision");
+  document.querySelector("#prompt-box .positive").click();
+  await until("queued turn started",()=>$("operation").textContent.includes("Retry")||$("operation").textContent.includes("retry"));
+  await until("queued turn completed",idle);
   await send("hold");
-  await until("partial",()=>transcript().includes("Checking 🌿"));
+  await until("partial",()=>transcript().includes("Checking 🌿")&&visible($("steer")));
+  editor.value="Refine the example";
+  editor.dispatchEvent(new Event("input",{bubbles:true}));
+  editor.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",ctrlKey:true,bubbles:true,cancelable:true}));
+  await until("acknowledged and included steer",()=>$("receipt").textContent.includes("Applied"));
+  await capture("steered");
+  check(!idle()&&transcript().split("Refine the example").length===2,"no interruption or duplicate steering");
   key("Escape");
   await until("stopped",idle);
+  await capture("stopped");
   check(transcript().includes("Checking 🌿")&&transcript().includes("Stopped after"),"partial kept");
-  all(".turn-end button").find(b=>b.textContent.includes("Restore")).click();
+  all(".turn-end button").filter(b=>b.textContent.includes("Restore")).at(-1).click();
   check($("message").value==="hold","prompt restored");
   await send("retry");
   await until("retry progress",()=>$("operation").textContent.includes("Retrying"));
   await until("retry failed",idle);
+  await capture("retry");
   check($("chat-error").textContent.includes("still busy"),"retry failure shown");
   await send("fail");
   await until("failed",idle);
+  await capture("failed");
   check($("chat-error").textContent.includes("Fixture turn failed"),"failure shown");
   await send("malformed");
   await until("bad stream",idle);
+  await capture("disconnected");
   check(!$("chat-error").hidden&&$("message").value==="malformed","transport error keeps draft");
   $("settings").click();$("advanced").open=true;$("diagnostics").click();
   await until("persisted failure details",()=>$("error-list").textContent.includes("provider error"));
@@ -189,7 +335,16 @@ async function suite(){
   await until("resumed Codex thread",()=>idle()&&transcript().includes("Resumed fixture 🌿"));
   check(!transcript().includes("wrong turn"),"clean resumed thread");
   await fresh();await demo("claude-sonnet-5-5");
+  await sendImage();
+  await recallProbe();
   await fresh();await demo("gemini-4-neon");
+  await recallProbe();
+  $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
+  await until("image preview on unsupported client",()=>!!$("attachments").querySelector("img")&&!$("send").disabled);
+  $("send").click();
+  await until("clear unsupported-client message",()=>$("chat-error").textContent.includes("Antigravity"));
+  await capture("unsupported");
+  check(idle()&&$("attachments").querySelector("img"),"blocked image stays attached");
   await fresh();
   check(results.errors.length===0,"no page exceptions");
 }

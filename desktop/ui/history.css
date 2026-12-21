@@ -1,0 +1,24 @@
+#chat #preferences:has(#connections-panel[open],#learning-panel[open],#history-panel[open]) { width:min(680px,94vw); }
+#preferences > details { padding:9px 0; border-top:1px solid var(--track); }
+#preferences > details > summary { font-weight:550; cursor:pointer; }
+#history-search input { min-width:0; width:100%; }
+#history-results { padding:0; max-height:32vh; overflow:auto; list-style:none; }
+#history-results li { padding:8px 0; border-top:1px solid var(--track); overflow-wrap:anywhere; }
+#history-results small { display:block; color:var(--detail); }
+#history-status, #grants { font-size:13px; overflow-wrap:anywhere; }
+#chat #toolbar:has(#stop:not([hidden])) #settings { max-width:45%; }
+#chat #steer { padding:6px 9px; }
+#chat #under { min-height:20px; }
+@media(max-width:720px){#chat #toolbar:has(#stop:not([hidden])) #driver-state {display:none;} #chat #toolbar:has(#stop:not([hidden])) #settings {margin-right:auto;max-width:40%;}}
+
+
+#receipt { display:block; font-size:12px; color:var(--secondary); padding:0 6px 6px; }
+#receipt[hidden] { display:none; }
+#chat #toolbar { flex-wrap:nowrap; }
+#chat #toolbar #driver-state { flex:1; }
+#chat #settings { flex-shrink:1; }
+#chat #settings span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#chat #steer { color:var(--mint); padding:6px 8px; }
+#chat #steer:disabled { color:var(--secondary); }
+#requests { max-height:43vh; overflow-y:auto; }
+#chat #requests:has(#prompt-box:not([hidden])) .followups { max-height:14vh; overflow:auto; }

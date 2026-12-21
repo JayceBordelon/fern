@@ -2,6 +2,7 @@
 """Deterministic, offline stdio stand-in for the three chat transports."""
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ driver = Path(sys.argv[0]).name
 thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0000-4000-a000-000000000002",
           "agy": "00000000-0000-4000-a000-000000000003"}[driver]
 turn = 0
+live = False
 review = None
 total_usage = {}
 
@@ -21,7 +23,31 @@ def send(data):
     os.write(1, buf[middle:])
 
 def event(method, **params):
+    global live
+    live = live and method != "turn/completed"
     send({"method": method, "params": {"threadId": thread, **params}})
+
+def read(content):
+    # A message is plain text or a list of parts. Images can travel alone.
+    parts = [dict(type="text", text=content)] if isinstance(content, str) else content
+    images = sum(part["type"] == "image" for part in parts)
+    return "".join(part.get("text", "") for part in parts) or f"Saw {images} image"
+
+PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", arguments={"id":"abc"})
+
+def selected(value):
+    explicit = "install a package\n\nMy saved notes:\n- Use pnpm for package installs."
+    return "Selected pnpm" if value == explicit else "Selected default"
+
+def echo(content, name, client=None):
+    # Codex repeats a message once the turn takes it in.
+    item = dict(type="userMessage", id=f"{turn}-{name}", content=content, clientId=client)
+    for state in ("started", "completed"):
+        event("item/"+state, turnId=str(turn), item=item)
+
+def hold():
+    # A tool that keeps running unless the whole process group is stopped.
+    return subprocess.Popen(["/bin/sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
 def done(message):
     event("item/completed",item={"type":"agentMessage","id":str(turn),"text":message})
@@ -218,19 +244,34 @@ for line in sys.stdin:
             items = [{"id":"saved","type":"agentMessage","text":"Resumed fixture 🌿"}] if method.endswith("resume") else []
             reply({"thread":{"id":thread,"turns":[{"items":items}]},"sandbox":{"type":"workspaceWrite"}})
         elif method == "mcpServerStatus/list":
-            reply({"data":[{"name":"cua_repl","tools":{"js":{}}}]})
+            if p.get("cursor") == "2":
+                reply({"data":[{"name":"cua_repl","tools":{"js":{}}}],"nextCursor":None})
+            else:
+                reply({"data":[{"name":"garden","tools":{"task_list":{}}}],"nextCursor":"2"})
+        elif method == "turn/steer":
+            if live and p["expectedTurnId"] == str(turn):
+                reply({"turnId":str(turn)})
+                echo(p["input"], f"steer-{rid}", p.get("clientUserMessageId"))
+            else:
+                send({"id":rid,"error":{"code":-32600,"message":"no active turn to steer"}})
         elif method == "turn/start":
             turn += 1
+            live = True
             review = None
-            value = p["input"][0]["text"]
+            value = read(p["input"])
             if value=="malformed":
                 os.write(1,b"{bad json\n")
                 break
             initial = codex_turn("inProgress") if value in ("demo", "review", "retry") else {"id":str(turn)}
             reply({"turn":initial})
             event("turn/started",turn=initial)
+            echo(p["input"], "user")
             if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):
                 codex_demo()
+            elif value == "connector":
+                event("item/completed", turnId=str(turn), item=dict(id="h", type="mcpToolCall",
+                      server="garden", tool="handoff", status="completed", arguments=PROPOSAL))
+                done("Waiting for your decision.")
             elif value == "formats":
                 done("""## Verified findings
 
@@ -259,6 +300,18 @@ for line in sys.stdin:
 \x1b[32mAll tests passed\x1b[0m""")
             elif value == "json":
                 done('{"results":[12345678901234567890,"<b>safe</b>"]}')
+            elif value.startswith("install a package"):
+                done(selected(value))
+            elif value.startswith("Saw "):
+                done(value)
+            elif value == "burst":
+                waiting = set()
+                for n in range(10):
+                    waiting.add(f"approval-{n}")
+                    send({"method":"mcpServer/elicitation/request","id":f"approval-{n}",
+                        "params":{"threadId":thread,"turnId":str(turn),"serverName":"computer-use",
+                        "mode":"form","message":"Capture one simulated window?",
+                        "requestedSchema":{"type":"object","properties":{}}}})
             elif value == "review":
                 review = test_command()
                 send(dict(method="item/commandExecution/requestApproval", id=f"review-{turn}",
@@ -279,6 +332,11 @@ for line in sys.stdin:
             event("serverRequest/resolved", requestId=rid)
             codex_review(review, request.get("result") == {"decision":"accept"})
             review = None
+        elif str(rid).startswith("approval-"):
+            assert request["result"]["action"] == "accept"
+            waiting.remove(rid)
+            if not waiting:
+                done("All ten requests answered once.")
         elif rid == "ask":
             done("**Fixture "+request["result"]["action"]+"** 🌿")
         elif method == "turn/interrupt":
@@ -289,23 +347,80 @@ for line in sys.stdin:
             event("turn/completed",turn={"id":str(turn),"status":"interrupted"})
     elif driver == "claude":
         assert request["message"]["role"] == "user"
+        value = read(request["message"]["content"])
+        def finish(text):
+            send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":text}]}})
+            send({"type":"result","session_id":thread,"subtype":"success","result":text,"is_error":False})
+        def ask(rid, **arguments):
+            send(dict(type="control_request", request_id=rid,
+                      request=dict(subtype="can_use_tool", tool_name="Bash", input=arguments)))
+        def answer(rid):
+            reply = json.loads(sys.stdin.readline())["response"]
+            assert reply["request_id"] == rid
+            return reply["response"]["behavior"]
         send({"type":"system","subtype":"init","session_id":thread})
-        if request["message"].get("content") == "demo":
+        if value == "connector":
+            send(dict(type="control_request", request_id="handoff", request=dict(
+                subtype="can_use_tool", tool_name="mcp__garden__handoff", input=PROPOSAL)))
+            assert answer("handoff") == "allow"
+            send({"type":"assistant","message":{"id":"h","content":[dict(type="tool_use",id="1",
+                 name="mcp__garden__handoff",input=PROPOSAL)]}})
+            finish("Waiting for your decision.")
+            break
+        if value == "demo":
             claude_demo()
             break
+        if value.startswith("install a package"):
+            finish(selected(value))
+            break
+        if value.startswith("Saw "):
+            finish(value)
+            break
+        if value == "approve":
+            # Neither a hidden argument nor a reused request ID can be approved.
+            ask("hidden", command=TEST, extra="PRIVATE")
+            assert answer("hidden") == "deny"
+            ask("twice", command=TEST)
+            ask("twice", command="rm -r build")
+            assert answer("twice") == "deny"
+            ask("once", command=TEST, description="PRIVATE")
+            finish("Fixture " + answer("once"))
+            break
         send({"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}})
+        if value == "hold":
+            tool = hold()
+            send({"type":"stream_event","event":{"type":"content_block_delta","index":0,
+                "delta":{"type":"text_delta","text":str(tool.pid)}}})
+            tool.wait()
+            break
         for part in ("Claude ","**fixture**"," 🌿"):
             send({"type":"stream_event","event":{"type":"content_block_delta","index":0,
                 "delta":{"type":"text_delta","text":part}}})
             time.sleep(.08)
-        send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Claude **fixture** 🌿"}]}})
-        send({"type":"result","session_id":thread,"subtype":"success","result":"Claude **fixture** 🌿","is_error":False})
+        finish("Claude **fixture** 🌿")
         break
     else:
         assert request["event"] == "user" and request["message"]["content"]
         send({"event":"init","conversation_id":thread})
+        if request["message"]["content"] == "connector":
+            send({"event":"step_update","step_update":{"step_index":1,"step_type":"tool",
+                  "conversation_id":thread,"state":"DONE","tool_info":{"name":"mcp__garden__handoff","parameters":PROPOSAL}}})
+            send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Waiting for your decision."}})
+            break
         if request["message"]["content"] == "demo":
             agy_demo()
+            break
+        if request["message"]["content"].startswith("install a package"):
+            answer = selected(request["message"]["content"])
+            send({"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response",
+                  "conversation_id":thread,"text_delta":answer,"state":"DONE"}})
+            send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":answer}})
+            break
+        if request["message"]["content"] == "hold":
+            tool = hold()
+            send({"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response",
+                "conversation_id":thread,"text_delta":str(tool.pid),"state":"ACTIVE"}})
+            tool.wait()
             break
         for state,part in (("ACTIVE","Antigravity "),("ACTIVE","**fixture**"),("DONE"," 🌿")):
             send({"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response",

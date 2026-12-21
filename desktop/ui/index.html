@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <title>Fern</title>
   <link rel="stylesheet" href="./vendor/xterm.css">
   <link rel="stylesheet" href="./vendor/temml.css">
@@ -12,6 +12,15 @@
   <link rel="stylesheet" href="./timeline.css">
   <link rel="stylesheet" href="./markdown.css">
   <link rel="stylesheet" href="./picker.css">
+  <link rel="stylesheet" href="./themes.css">
+  <link rel="stylesheet" href="./followups.css">
+  <link rel="stylesheet" href="./approvals.css">
+  <link rel="stylesheet" href="./connections.css">
+  <link rel="stylesheet" href="./handoff.css">
+  <link rel="stylesheet" href="./memory.css">
+  <link rel="stylesheet" href="./recall.css">
+  <link rel="stylesheet" href="./images.css">
+  <link rel="stylesheet" href="./history.css">
   <script type="module" src="./picker.js"></script>
   <script type="module" src="./app.js"></script>
   <script type="module" src="./chat.js"></script>
@@ -55,16 +64,25 @@
       <button id="latest" hidden aria-label="Jump to latest message" title="Jump to latest message">
         <svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
       </button>
+      <div id="requests">
       <div id="prompt-box" hidden></div>
+      <div id="handoffs" hidden></div>
       <div id="chat-error" role="alert" hidden></div>
       <div id="commands" role="listbox" aria-label="Commands" hidden></div>
+      <small id="receipt" role="status" hidden></small>
+      <div id="recall" hidden></div>
+      <div id="outbox" aria-label="Follow-up messages"></div>
+      </div>
       <form id="composer">
+        <div id="attachments"></div>
         <div class="input-line">
           <textarea id="message" aria-label="Message Fern" placeholder="How can I help?" rows="1" maxlength="131072" aria-autocomplete="list" aria-controls="commands"></textarea>
         </div>
         <div id="toolbar">
           <span id="driver-state"></span>
           <button type="button" id="settings" aria-label="Settings" title="Settings" aria-haspopup="dialog"><span></span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button id="reconnect" type="button" hidden>Reconnect</button>
+          <button id="steer" type="button" hidden title="Steer the current turn (⌘ or Ctrl + Enter)">Steer</button>
           <button id="send" type="submit" disabled title="Send" aria-label="Send">
             <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
           </button>
@@ -75,12 +93,22 @@
       </form>
       <div id="under">/ commands&nbsp; · &nbsp;↑ history&nbsp; · &nbsp;Shift Enter for a new line</div>
     </div>
+    <dialog id="erase-history" aria-labelledby="erase-title">
+      <h2 id="erase-title">Delete this workspace’s activity?</h2>
+      <p>This removes local events for this workspace, including events outside the search results. It cannot remove history kept by provider clients.</p>
+      <form method="dialog" class="actions"><button value="cancel">Cancel</button><button value="erase" class="danger">Delete workspace activity</button></form>
+    </dialog>
     <dialog id="preferences" aria-labelledby="prefs-title">
       <form method="dialog"><button aria-label="Close settings">×</button></form>
       <h2 id="prefs-title">Settings</h2>
       <input type="hidden" id="chat-driver" value="codex">
       <label>Model<select id="model" aria-label="Model"></select></label>
       <label>Reasoning effort<select id="effort" aria-label="Reasoning effort"></select></label>
+      <label>Appearance<select id="appearance">
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select></label>
       <fieldset id="dock-icon" hidden>
         <legend>Dock icon</legend>
         <label><input type="radio" name="icon" value="system"><span><i></i>System</span></label>
@@ -92,9 +120,28 @@
             <svg viewBox="0 0 24 24"><path d="M3 8h18v11H3zM3 8V5h7l3 3"/></svg><span>Workspace</span>
           </button>
       <p id="scope-hint"></p>
+      <details id="connections-panel"><summary>Connections</summary><div id="connections"></div></details>
+      <details id="permissions-panel"><summary>Permissions</summary>
+        <p>Fern uses the active client’s approval choices. A one-time decision expires after that request. Session decisions have the lifetime shown by the client.</p>
+        <div id="grants"></div>
+        <p>End this chat to release its session grants. Manage permanent rules in the provider client and computer access in system settings. Fern can’t revoke those here.</p>
+        <button id="end-grants" type="button" disabled>End chat and clear session grants</button>
+      </details>
+      <details id="learning-panel"><summary>Personalization</summary><div id="learning"></div><div id="memory-impact"></div></details>
+      <details id="history-panel"><summary>Local activity</summary>
+        <p>Only event metadata is kept here. Prompts, replies and attachments are excluded.</p>
+        <form id="history-search">
+          <label>Find an event<input id="history-query" type="search" maxlength="128" placeholder="Kind or tool"></label>
+          <div class="actions"><button>Search</button><button id="history-export" type="button">Export</button><button id="history-delete" type="button">Delete…</button></div>
+        </form>
+        <p id="history-status" role="status"></p>
+        <ol id="history-results"></ol>
+        <button type="button" id="history-more" hidden>Load more</button>
+      </details>
       <details id="advanced"><summary>Advanced</summary>
       <p>Open a full interactive client, manage accounts or review failures.</p>
       <button id="diagnostics">Desktop failures</button>
+      <p id="busy-client" hidden>Finish or stop this response before opening an interactive client.</p>
       <form id="launch">
         <label>Open<select id="mode">
           <option value="new">New session</option>

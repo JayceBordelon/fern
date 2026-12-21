@@ -1,3 +1,12 @@
+import {createHandoffs} from "./handoff.js";
+import {createApprovals} from "./approvals.js";
+import {initHistory} from "./history.js";
+import {initRecall} from "./recall.js";
+import {initMemory} from "./memory.js";
+import {initTheme} from "./theme.js";
+import {initConnections,observeConnections} from "./connections.js";
+import {initImages} from "./images.js";
+import {createFollowups,composing} from "./followups.js";
 import {Timeline} from "./timeline.js";
 import {promptKeys} from "./commands.js";
 import {setupConsole,efforts,setOptions,sync,follow} from "./console.js";
@@ -17,8 +26,58 @@ const error=reason=>{
 const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);
 
 let key=0,workspace=null,thread=null,run=null,ready=false,phase="",pending=null,title="New chat",models=[];
-let recents=[],toolStatus="";
-const prompts=new Map();
+let recents=[],toolStatus="",queued=0,fromQueue=false,workspaceId=null;
+const included=new Set();
+function bindQueue(){
+  queue.bind({key,run,thread,scope:JSON.stringify([workspaceId,driver.value,model.value,effort.value])});
+}
+function unconfirmed(){
+  clearTimeout(steering?.timer);
+  steering?.resolve(null);
+  steering=null;
+}
+function receipt(value){
+  $("receipt").textContent=value;
+  $("receipt").hidden=!value;
+}
+let recall,selection=null,reviewing=false;
+let historyPanel, memory, handoffs, queue, attachments, activeTurn="", inFlightImages=[], steering=null;
+async function local(area,body){
+  if(!workspace)throw new Error("Choose a workspace first.");
+  const scope=workspace, currentKey=key;
+  const response=await invoke("local_data",{workspace:scope,area,body});
+  if(scope!==workspace||currentKey!==key)throw new Error("Workspace changed.");
+  return response;
+}
+function updateCompose(){
+  const busy=!!phase||!!handoffs?.size, supported=driver.value==="codex";
+  const images=attachments?.values()||[];
+  const empty=!message.value.trim()&&!images.length;
+  const canSteer=busy&&phase==="turn"&&supported&&!!activeTurn&&!prompts.size&&!handoffs?.size&&!steering;
+  $("steer").hidden=!canSteer;
+  $("steer").disabled=empty||!!images.length||attachments?.busy();
+  $("send").hidden=false;
+  $("send").disabled=reviewing||empty||attachments?.busy()||!model.value||phase==="stop"||phase==="opening"||(pending!==null&&!fromQueue)||(busy&&!!images.length);
+  const label=busy||queued?"Queue follow-up":"Send";
+  $("send").setAttribute("aria-label",label);
+  $("send").title=label;
+  $("under").textContent=busy
+    ?images.length?"Images can be sent when this response ends."
+    :prompts.size||handoffs?.size?"Enter queues after this decision. Stop stays separate."
+    :canSteer?"Enter queues · ⌘ / Ctrl + Enter steers · Esc stops"
+    :supported?"Enter queues for the next turn · Esc stops":"Enter queues for the next turn · This client has no live steering"
+    :"/ commands · ↑ history · Shift Enter for a new line";
+}
+function busyState(){
+  queue?.state({busy:!!phase,approval:prompts.size>0||!!handoffs?.size,connected:ready,canSteer:!$("steer").hidden});
+}
+const prompts=createApprovals({
+  mount:box,grants:$("grants"),error,changed:render,
+  send:(entry,value)=>{
+    if(entry.key!==key || phase==="stop")throw new Error("This approval is no longer active.");
+    return action(value);
+  }
+});
 const timeline=new Timeline({
   formatError(){
     void invoke("render_failed",{driver:driver.value}).catch(()=>{});
@@ -47,7 +106,7 @@ const historyKey="fern.threads.v1";
 function remember(){
   if(!thread || (title==="New chat" && !items.size))return;
   recents=[{thread,run,workspace,title,driver:driver.value,model:model.value,effort:effort.value},...recents.filter(row=>row.thread!==thread)].slice(0,32);
-  try {localStorage.setItem(historyKey,JSON.stringify(recents));} catch { /* History is optional. */ }
+  try {localStorage.setItem(historyKey,JSON.stringify(recents.map(row=>({...row,title:"Saved chat"}))));} catch { /* History is optional. */ }
 }
 function render(){
   const busy=!!phase;
@@ -55,7 +114,7 @@ function render(){
   const rect=before && busy ? $("composer").getBoundingClientRect() : null;
   $("subject").textContent=title;
   const pinned=!!run||!!thread;
-  message.readOnly=!!pending;
+  message.readOnly=pending!==null&&!fromQueue;
   const hint=driver.value==="agy"?"Approvals in the interactive client":toolStatus;
   $("driver-state").textContent=[workspace?.split("/").filter(Boolean).at(-1),hint].filter(Boolean).join(" · ");
   $("driver-state").title=[workspace,hint].filter(Boolean).join(" · ");
@@ -64,78 +123,31 @@ function render(){
   $("settings").title=driverName()+" settings";
   $("settings").setAttribute("aria-label","Settings, "+$("settings").firstElementChild.textContent);
   timeline.state(phase,prompts.size>0,driverName());
-  $("send").disabled=busy || !message.value.trim() || !model.value;
-  $("send").hidden=busy;
+  updateCompose();
+  $("reconnect").hidden=busy||ready||!thread;
   $("stop").hidden=!busy;
   $("stop").disabled=phase==="stop";
-  for(const id of ["settings","compose","recents","model","effort"])$(id).disabled=busy;
+  for(const id of ["compose","recents","model","effort"])$(id).disabled=busy;
+  $("launch").inert=busy;
+  $("launch").hidden=busy;
+  $("busy-client").hidden=!busy;
+  if(queued||handoffs?.size)for(const id of ["model","effort"])$(id).disabled=true;
   const empty=!pinned&&!busy&&!items.size;
   $("welcome").hidden=!empty;
   $("chat").classList.toggle("empty",empty);
+  $("end-grants").disabled=!ready;
+  $("end-grants").textContent=busy?"Stop and end chat to clear session grants":"End chat and clear session grants";
   $("folder").disabled=busy||pinned;
   $("folder").lastElementChild.textContent=workspace || "Choose a workspace";
   $("folder").title=workspace||"Choose a workspace";
-  sync();timeline.scroll();
+  sync();timeline.scroll();busyState();
   if(rect && !matchMedia("(prefers-reduced-motion: reduce)").matches){
     const delta=rect.top-$("composer").getBoundingClientRect().top;
     $("composer").animate([{transform:"translateY("+delta+"px)"},{transform:"none"}],
       {duration:255,easing:"cubic-bezier(.2,.75,.25,1)"});
   }
 }
-function hidePrompts(){
-  prompts.clear();box.replaceChildren();box.hidden=true;
-}
-function showPrompt(){
-  const entry=prompts.values().next().value;
-  box.hidden=!entry;
-  if(!entry){box.replaceChildren();return;}
-  if(box.dataset.current===String(entry.request) && box.firstChild)return;
-  box.dataset.current=entry.request;
-  const form=document.createElement("form"), request=entry.request;
-  const fields=[];
-  const isQuestion=entry.type==="questions";
-  const heading={edit:"Allow file changes?",command:"Allow this command?",permissions:"Allow access for this turn?",mcp:"Tool request"};
-  form.append(text("strong",isQuestion?"Fern needs your input":heading[entry.kind]));
-  if(entry.command)form.append(text("pre",entry.command));
-  if(entry.path)form.append(text("small",entry.path));
-  if(entry.reason)form.append(text("p",entry.reason));
-  for(const q of entry.questions||entry.fields||[]){
-    const label=text("label",q.question||q.label||q.id);
-    const choices=(q.options||[]).map(option=>typeof option==="string"?option:option.label);
-    const input=document.createElement(choices.length&&!isQuestion?"select":"input");
-    input.autocomplete="off";input.required=q.required??true;
-    if(input.tagName==="SELECT"){
-      input.append(new Option("Choose…",""),...choices.map(o=>new Option(o,o)));
-    }else if(q.type==="integer" || q.type==="number"){
-      input.type="number";input.step=q.type==="integer"?"1":"any";
-    }
-    label.append(input);form.append(label);fields.push([q.id,input]);
-    if(isQuestion && choices.length){
-      const list=text("div","","actions");
-      for(const option of q.options){
-        const choose=text("button",option.label);
-        choose.title=option.description||"";
-        choose.type="button";choose.onclick=()=>{input.value=option.label;input.focus();};list.append(choose);
-      }
-      form.append(list);
-    }
-  }
-  const actions=text("div","","actions");
-  const decline=text("button",isQuestion?"Skip":"Decline");
-  decline.type="button";
-  const yes=text("button",isQuestion?"Reply":entry.kind==="permissions"?"Allow for turn":"Allow once","positive");
-  async function decide(allow){
-    const answers=allow?Object.fromEntries(fields.map(([id,input])=>[id,input.value]).filter(([,v])=>v)):{};
-    yes.disabled=decline.disabled=true;
-    try{
-      await action(isQuestion?{type:"respond",request,answers}:{type:"decide",request,allow,answers});
-      prompts.delete(request);showPrompt();render();
-    }catch(reason){error(reason);yes.disabled=decline.disabled=false;}
-  }
-  decline.onclick=()=>void decide(false);
-  form.onsubmit=e=>{e.preventDefault();void decide(true);};
-  actions.append(decline,yes);form.append(actions);box.replaceChildren(form);
-}
+function hidePrompts(){prompts.clear();}
 const action=value=>invoke("chat_action",{key,action:value});
 document.addEventListener("fern-link",({detail:{href}})=>{
   const session=key;
@@ -154,23 +166,27 @@ function autosize(){
   message.style.height=Math.min(155,Math.max(46,message.scrollHeight))+"px";
 }
 function fail(reason){
+  queue?.failed("Check the conversation before sending again.");
+  activeTurn="";unconfirmed();included.clear();
   timeline.finish("failed");phase="";
-  if(pending && !message.value)message.value=pending;
-  pending=null;
+  if(pending && !fromQueue && !message.value)message.value=pending;
+  fromQueue=false;selection=null;
+  pending=null;inFlightImages=[];
   hidePrompts();error(reason);autosize();render();
 }
 async function send(){
   const text=pending;
   phase="turn";timeline.sticky=true;render();
   try{
-    await action({type:"send",text,model:model.value,effort:effort.value});
+    await action({type:"send",text:selection?.wire??text,images:inFlightImages,model:model.value,effort:effort.value});
   } catch(reason){fail(reason);}
 }
 function receive(m){
   if(m.key!==key)return;
   switch(m.type){
     case "ready":
-      ready=true;thread=m.thread;run=m.run;
+      ready=true;thread=m.thread;run=m.run;workspaceId=m.workspaceId;
+      bindQueue();
       if(driver.value!=="codex")toolStatus="";
       follow(run);timeline.clear();options(model.value,effort.value);keys.clear();
       for(const item of m.items){timeline.put(item);if(item.role==="user")keys.remember(item.text);}
@@ -178,30 +194,76 @@ function receive(m){
         $("messages").append(text("div","Continuing in "+driverName()+". Earlier messages are in the original client.","turn-end"));
       if(m.items.length)title=m.items.find(row=>row.role==="user")?.text.slice(0,64)||title;
       phase="";remember();
-      if(pending)void send();
+      if(pending!==null)void send();
       break;
-    case "session":thread=m.id;remember();break;
+    case "session":thread=m.id;if(m.servers){observeConnections(m.servers);handoffs.observe(m.servers);}bindQueue();remember();break;
+    case "steered":
+      if(steering?.id===m.id&&steering.turn===m.turn){
+        clearTimeout(steering.timer);
+        if(m.ok && m.turn!==activeTurn){
+          steering.resolve(m.turn);
+          receipt("Follow-up delivered to the previous turn.");
+        }else if(m.ok){
+          timeline.put({id:"steer-"+m.id,role:"user",text:steering.text});
+          receipt(included.has(m.id)?"Applied to current turn input":"Delivered to current turn");
+          steering.resolve(m.turn);
+        }else{
+          steering.resolve(null);
+          receipt("Delivery unconfirmed. Check the transcript before retrying.");
+        }
+        steering=null;
+      }
+      break;
+    case "included":
+      if(m.turn===activeTurn){
+        included.add(m.id);
+        receipt("Applied to current turn input");
+      }
+      break;
     case "sent":
-      if(pending){
-        if(!items.size)title=pending.replace(/\s+/g," ").trim().slice(0,64);
-        timeline.put({id:"user-"+m.turn,role:"user",text:pending});
-        timeline.begin(pending,current()?.name||driverName(),effortName());
-        keys.remember(pending);
-        if(message.value===pending){message.value="";autosize();}
-        pending=null;remember();
+      activeTurn=m.turn;
+      queue.delivered(m.turn);
+      if(pending!==null){
+        receipt(fromQueue?"Follow-up delivered":"");
+        const display=pending||"Image";
+        if(!items.size)title=pending.replace(/\s+/g," ").trim().slice(0,64)||"Image";
+        timeline.put({id:"user-"+m.turn,role:"user",text:display});
+        recall.delivered(selection);selection=null;
+        if(pending&&pending.length<=12000)void local("memory",{
+          op:"feedback",kind:"correction",stage:"chat",session:run,text:pending
+        }).then(result=>{
+          if(result.recorded>0)receipt("Saved a correction locally. Review it in Personalization.");
+        }).catch(()=>{});
+        timeline.begin(display,current()?.name||driverName(),effortName());
+        if(pending)keys.remember(pending);
+        if(!fromQueue&&message.value===pending){message.value="";autosize();}
+        fromQueue=false;
+        if(inFlightImages.length)attachments.clear();
+        inFlightImages=[];pending=null;remember();
       }
       break;
     case "progress":case "usage":case "plan":timeline.update(m);return;
     case "item":timeline.put(m.item);return;
     case "delta":timeline.put({id:m.id,text:m.text,role:"assistant"},true);return;
-    case "tools":toolStatus=m.computer?"Computer use available":"Computer use not reported";break;
-    case "questions": case "approval":prompts.set(m.request,m);showPrompt();break;
-    case "resolved":prompts.delete(m.request);showPrompt();break;
+    case "handoff":handoffs.receive(m);break;
+    case "tools":if(m.servers){observeConnections(m.servers);handoffs.observe(m.servers);}if(driver.value==="codex")toolStatus=m.computer?"Computer use available":"Computer use not reported";break;
+    case "questions": case "approval":prompts.add(m);break;
+    case "resolved":prompts.remove(m.request);break;
     case "notice":error(m.message);break;
     case "error":fail(m.message);break;
-    case "closed":ready=false;toolStatus="Disconnected";fail(m.message);break;
+    case "closed":handoffs.reset();observeConnections();prompts.reset();ready=false;toolStatus="Disconnected";fail(m.message);break;
     case "done":
-      hidePrompts();phase="";pending=null;
+      if(m.status==="completed")queue.completed();
+      else if(m.status!=="interrupted")queue.failed("Turn failed.");
+      activeTurn="";included.clear();
+      if(steering){
+        receipt("The turn ended before steering was confirmed. Check the transcript.");
+        const attempt=steering;
+        attempt.timer=setTimeout(()=>{if(steering===attempt){unconfirmed();render();}},15000);
+      }
+      fromQueue=false;selection=null;
+      if(message.value&&!queued)recall.draft(message.value);
+      hidePrompts();phase="";pending=null;inFlightImages=[];
       timeline.finish(m.status);
       if(m.message || m.status==="failed")error(m.message||"Turn failed.");
       break;
@@ -216,6 +278,9 @@ async function openChat(){
 }
 function reset(){
   const old=key++;
+  queue?.bind(null);activeTurn="";unconfirmed();included.clear();
+  queued=0;fromQueue=false;inFlightImages=[];attachments?.clear();receipt("");
+  historyPanel?.reset();handoffs?.reset();prompts.reset();observeConnections();recall?.reset();selection=null;
   void invoke("chat_close",{key:old}).catch(error);
   phase="";ready=false;thread=run=pending=null;title="New chat";toolStatus="";
   follow(null);keys.clear();timeline.clear();hidePrompts();error(null);options(model.value,effort.value);
@@ -234,7 +299,7 @@ async function choose(){
   try{
     const selected=await invoke("choose_workspace");
     if(token!==key||phase||thread||run)return;
-    if(selected){workspace=selected;error(null);}
+    if(selected){workspace=selected;historyPanel?.reset();recall?.reset();observeConnections();error(null);}
     else if(!workspace && $("chat-error").hidden){
       error("Choose a folder to start this chat. You can also run fern desktop from your project.");
     }
@@ -247,22 +312,102 @@ async function start(){
   document.dispatchEvent(new CustomEvent("fern-scope",{detail:info}));
   if(info.gardenOnly){document.body.classList.add("garden-only");return;}
   document.addEventListener("keydown",event=>{
-    if(event.defaultPrevented||event.isComposing||document.querySelector("dialog[open],.picker-list")||!$("terminal").hidden)return;
+    if(event.defaultPrevented||composing(event)||document.querySelector("dialog[open],.picker-list")||!$("terminal").hidden)return;
     if(event.key==="Escape" && phase && !prompts.size && phase!=="stop"){event.preventDefault();$("stop").click();}
     if(event.ctrlKey && event.key==="o"){event.preventDefault();timeline.expand();}
     if((event.metaKey||event.ctrlKey) && event.key==="n" && !phase){event.preventDefault();reset();}
   });
   workspace=info.workspace;
   models=info.models;
+  initTheme($("appearance"));
+  historyPanel=initHistory(body=>local("ledger",body));
+  recall=initRecall({mount:$("recall"),transcript:$("messages"),stats:$("memory-impact"),
+    request:body=>local("memory",body),recipient:()=>driverName()+" · "+current()?.name});
+  memory=initMemory($("learning"),async body=>{
+    const result=await local("memory",body);
+    if(!["list","recall"].includes(body.op)){
+      recall.clear();
+      if(body.op==="reset"||body.op==="forget"){
+        for(const node of document.querySelectorAll(".note-receipt"))node.remove();
+        recall.reset();
+      }
+      void recall.summary();
+    }
+    return result;
+  });
+  $("settings").addEventListener("click",()=>{
+    if($("learning-panel").open){void memory.refresh();void recall.summary();}
+  });
+  $("preferences").addEventListener("close",()=>{if(!phase&&workspace)recall.draft(message.value);});
+  $("learning-panel").ontoggle=()=>{if($("learning-panel").open){void memory.refresh();void recall.summary();}};
+  initConnections($("connections"),async harness=>{
+    if(!workspace)throw new Error("Choose a workspace first.");
+    const original=workspace;
+    const list=await invoke("discover_connections",{workspace,harness});
+    if(original!==workspace)throw new Error("Workspace changed.");
+    handoffs.observe(list);
+    return list;
+  });
+  handoffs=createHandoffs({
+    mount:$("handoffs"),error,
+    answer:({request,client})=>invoke("chat_handoff",{key,request,client,action:client?"approve":"decline"}),
+    stop:({request})=>invoke("chat_handoff",{key,request,action:"stop"}),
+    deliver:report=>{
+      // Keep the result local until the user chooses to share this particular reply.
+      const original=key, panel=text("details","","handoff-result");
+      const review=text("summary","Handoff result · Review before sharing");
+      const share=text("button","Send update to "+driverName());
+      share.type="button";
+      share.onclick=()=>{
+        if(!ready||key!==original||share.disabled)return;
+        share.disabled=true;
+        if(!queue.enqueue(report)){share.disabled=false;error("Could not queue this result.");return;}
+        share.textContent="Added to this conversation";
+      };
+      const setup=text("button","Set up access for "+driverName());
+      setup.type="button";setup.onclick=()=>{$("settings").click();$("connections-panel").open=true;};
+      panel.append(review,text("pre",report),share,setup);panel.open=true;
+      $("messages").append(panel);
+      return true;
+    },
+    changed:()=>{busyState();updateCompose();}
+  });
+  attachments=initImages($("attachments"),$("chat"),message,updateCompose);
+  queue=createFollowups({
+    mount:$("outbox"),
+    send:async ({text},binding)=>{
+      if(binding.key!==key||binding.run!==run||!ready||pending!==null||phase||prompts.size||handoffs.size)
+        throw new Error("Wait for the current turn to finish.");
+      pending=text;fromQueue=true;inFlightImages=[];
+      await send();
+    },
+    steer:({id,text,turn},binding)=>new Promise((resolve,reject)=>{
+      if(binding.key!==key||binding.run!==run||turn!==activeTurn||driver.value!=="codex"||prompts.size||steering){
+        reject(new Error("Steering unavailable."));return;
+      }
+      steering={id,text,turn,resolve};
+      updateCompose();
+      action({type:"steer",turn,id,text}).catch(reason=>{
+        if(steering?.id===id){steering=null;reject(reason);render();}
+      });
+    }),
+    changed:({count})=>{
+      queued=count;
+      for(const id of ["model","effort"])$(id).disabled=!!phase||!!count||!!handoffs.size;
+      updateCompose();
+    },
+  });
   options("gpt-6.3-astra","xhigh");
   model.onchange=()=>{
     const changed=driver.value!==current()?.harness;
     driver.value=current()?.harness||"codex";
     efforts(models,model.value,"effort",changed?"xhigh":effort.value);
     if(changed)toolStatus="";
+    recall.clear();
+    if(ready)bindQueue();
     error(null);render();
   };
-  effort.onchange=render;
+  effort.onchange=()=>{if(ready)bindQueue();render();};
   keys=promptKeys(message,{
     model:["Model and settings",()=>$("settings").click()],
     resume:["Recent chats",()=>$("recents").click()],
@@ -291,6 +436,12 @@ async function start(){
   await window.__TAURI__.event.listen("chat-event",({payload})=>receive(payload));
   await setupConsole(info,{driverName,workspace:()=>workspace,error,returned:()=>{follow(run);render();message.focus();}});
   $("compose").onclick=reset;
+  $("reconnect").onclick=()=>{if(!phase&&!ready&&thread)void openChat();};
+  $("end-grants").onclick=()=>{
+    if(!ready)return;
+    $("preferences").close();
+    reset();
+  };
   $("folder").onclick=choose;
   $("recents").onclick=()=>{
     const list=$("chat-list");
@@ -312,25 +463,69 @@ async function start(){
     if(path)resume({workspace:path,thread:id.value.trim()});
   };
   $("thread-id").oninput=()=>{ $("thread-id").setCustomValidity(""); };
-  message.oninput=()=>{autosize();keys.input();$("send").disabled=!!phase||!message.value.trim()||!model.value;};
+  message.oninput=()=>{
+    autosize();keys.input();updateCompose();
+    if(!phase&&!queued&&!handoffs.size&&workspace)recall.draft(message.value);
+    else recall.clear();
+  };
+  $("steer").onclick=async()=>{
+    if($("steer").hidden||$("steer").disabled)return;
+    const value=message.value;
+    try{
+      if(!queue.steer(value))return;
+      if(message.value===value)message.value="";
+      message.oninput();
+    }catch(reason){error(reason);}
+  };
   message.onkeydown=e=>{
-    if(e.isComposing||keys.keydown(e))return;
-    if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();if(!phase)$("composer").requestSubmit();}
+    if(composing(e)||keys.keydown(e))return;
+    if(e.key==="Enter"&&!e.shiftKey){
+      e.preventDefault();
+      if(e.repeat)return;
+      if(phase&&(e.ctrlKey||e.metaKey)){
+        if($("steer").hidden)error("Live steering is unavailable. Press Enter to queue.");
+        else $("steer").click();
+      }else if(!$("send").disabled)$("composer").requestSubmit();
+    }
   };
   $("composer").onsubmit=async e=>{
     e.preventDefault();
-    if(phase || !message.value.trim())return;
+    if($("send").disabled)return;
+    if(phase||queued||handoffs.size){
+      if(attachments.values().length){error("Finish the queued messages before attaching images.");return;}
+      const value=message.value;
+      try{
+        if(!queue.enqueue(value))return;
+        if(message.value===value)message.value="";
+        message.oninput();
+      }catch(reason){error(reason);}
+      return;
+    }
     if(keys.select())return;
     if(!ready && run && !thread){error("No saved session is available. Start a new chat.");return;}
     const token=key;
     if(!workspace)await choose();
-    if(!workspace || phase || token!==key || !message.value.trim())return;
-    error(null);pending=message.value;keys.hide();
+    if(!workspace || phase || token!==key || $("send").disabled)return;
+    inFlightImages=attachments.values();
+    if(inFlightImages.length&&driver.value==="agy"){
+      error("Image input is unavailable for this Antigravity client.");return;
+    }
+    const original=message.value;
+    reviewing=true;updateCompose();
+    try{
+      const chosen=await recall.prepare(original);
+      if(phase||token!==key||original!==message.value||attachments.busy()||
+        JSON.stringify(inFlightImages)!==JSON.stringify(attachments.values()))return;
+      selection=chosen;
+    }catch(reason){error(reason);return;}
+    finally{reviewing=false;updateCompose();}
+    error(null);pending=original;keys.hide();
     if(!ready)await openChat();else await send();
   };
   $("stop").onclick=async()=>{
+    queue?.pause();
     if(phase==="opening"){
-      const old=key++;phase="";pending=null;toolStatus="";render();
+      const old=key++;phase="";pending=null;selection=null;toolStatus="";render();
       await invoke("chat_close",{key:old}).catch(error);
     }else{
       phase="stop";render();

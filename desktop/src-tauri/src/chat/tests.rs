@@ -62,7 +62,10 @@ impl Client {
         };
         client.event("ready").await;
         if driver == "codex" {
-            assert_eq!(client.event("tools").await["computer"], true);
+            // The fixture splits its servers over two pages.
+            let tools = client.event("tools").await;
+            assert_eq!(tools["computer"], true);
+            assert_eq!(tools["servers"]["servers"].as_array().unwrap().len(), 2);
         }
         client
     }
@@ -75,15 +78,164 @@ impl Client {
         v
     }
     async fn send(&mut self, text: &str) {
+        self.submit(text, Vec::new()).await;
+    }
+    async fn submit(&mut self, text: &str, images: Vec<String>) {
         self.tx
             .send(Action::Send {
                 text: text.into(),
+                images,
                 model: self.model.clone(),
                 effort: "xhigh".into(),
             })
             .await
             .unwrap();
     }
+}
+
+fn steer(text: &str, turn: &str, id: &str) -> Action {
+    Action::Steer {
+        text: text.into(),
+        turn: turn.into(),
+        id: id.into(),
+    }
+}
+
+pub(super) async fn gone(pid: libc::pid_t) {
+    time::timeout(Duration::from_secs(10), async {
+        // SAFETY: signal 0 only asks whether the process still exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the process is still running");
+}
+
+/// A Codex conversation with the test on the server's side of the wire.
+struct Wire {
+    server: tokio::io::DuplexStream,
+    lines: FramedRead<tokio::io::DuplexStream, LinesCodec>,
+    tx: mpsc::Sender<Action>,
+    events: mpsc::UnboundedReceiver<Value>,
+}
+
+impl Wire {
+    async fn open() -> Self {
+        let (server, input) = tokio::io::duplex(8192);
+        let (out, replies) = tokio::io::duplex(8192);
+        let (tx, rx) = mpsc::channel(5);
+        let (views, events) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let opts = Open {
+                key: 1,
+                driver: "codex".into(),
+                model: "gpt-6.3-astra".into(),
+                workspace: "/work".into(),
+                thread: None,
+                run: None,
+            };
+            let emit = |row| {
+                let _ = views.send(row);
+            };
+            let result = conversation(out, input, &opts, "run", rx, &emit).await;
+            emit(json!({"type":"closed","message":format!("{result:?}")}));
+        });
+        let mut wire = Self {
+            server,
+            lines: FramedRead::new(replies, LinesCodec::new()),
+            tx,
+            events,
+        };
+        assert_eq!(wire.recv().await["method"], "initialize");
+        wire.send(json!({"id":1,"result":{}})).await;
+        assert_eq!(wire.recv().await["method"], "initialized");
+        assert_eq!(wire.recv().await["method"], "thread/start");
+        wire.send(json!({"id":2,"result":{"thread":{"id":"t"}}}))
+            .await;
+        assert_eq!(wire.event().await["type"], "ready");
+        assert_eq!(wire.recv().await["method"], "mcpServerStatus/list");
+        wire
+    }
+    async fn send(&mut self, msg: Value) {
+        write(&mut self.server, msg).await.unwrap();
+    }
+    async fn recv(&mut self) -> Value {
+        let line = time::timeout(Duration::from_secs(5), self.lines.try_next()).await;
+        serde_json::from_str(&line.unwrap().unwrap().unwrap()).unwrap()
+    }
+    async fn event(&mut self) -> Value {
+        let row = time::timeout(Duration::from_secs(5), self.events.recv()).await;
+        row.unwrap().unwrap()
+    }
+    async fn act(&mut self, action: Action) {
+        self.tx.send(action).await.unwrap();
+    }
+    /// Start a turn for the prompt "go".
+    async fn turn(&mut self, id: &str) {
+        self.act(Action::Send {
+            text: "go".into(),
+            images: Vec::new(),
+            model: "gpt-6.3-astra".into(),
+            effort: "xhigh".into(),
+        })
+        .await;
+        let request = self.recv().await;
+        assert_eq!(request["method"], "turn/start");
+        self.send(json!({"id":request["id"],"result":{"turn":{"id":id}}}))
+            .await;
+        assert_eq!(self.event().await, json!({"type":"sent","turn":id}));
+    }
+    async fn finish(&mut self, id: &str, status: &str) {
+        self.send(json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":id,"status":status}}}))
+            .await;
+        assert_eq!(self.event().await["status"], status);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_cua_prompts_keep_their_own_wire_ids() {
+    let mut client = Client::start("codex").await;
+    client.send("burst").await;
+    client.event("sent").await;
+    let mut requests = HashSet::new();
+    let mut marks = HashSet::new();
+    for _ in 0..10 {
+        let review = client.event("approval").await;
+        requests.insert(review["request"].as_u64().unwrap());
+        marks.insert(review["batch"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(marks.len(), 1);
+    assert_eq!(requests.len(), 10);
+    for request in requests {
+        client
+            .tx
+            .send(Action::Decide {
+                request,
+                allow: true,
+                choice: Some("once".into()),
+                answers: HashMap::new(),
+            })
+            .await
+            .unwrap();
+    }
+    let mut received = false;
+    loop {
+        let event = time::timeout(Duration::from_secs(5), client.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event["type"].as_str() {
+            Some("item") => received = event["item"]["text"] == "All ten requests answered once.",
+            Some("done") => {
+                assert_eq!(event["status"], "completed");
+                break;
+            }
+            Some("progress") => (),
+            _ => panic!("unexpected response {event}"),
+        }
+    }
+    assert!(received);
 }
 
 #[tokio::test]
@@ -102,6 +254,7 @@ async fn codex_scoped_approval_interrupt_provider_error_and_malformed_wire() {
                 .send(Action::Decide {
                     request,
                     allow,
+                    choice: None,
                     answers: HashMap::new(),
                 })
                 .await
@@ -151,6 +304,7 @@ async fn codex_file_approvals_follow_only_the_live_turn_and_item() {
         Some("ready" | "done") => tx
             .try_send(Action::Send {
                 text: "edit".into(),
+                images: Vec::new(),
                 model: opts.model.clone(),
                 effort: "xhigh".into(),
             })
@@ -234,6 +388,7 @@ async fn codex_file_approvals_follow_only_the_live_turn_and_item() {
             tx.try_send(Action::Decide {
                 request: view["request"].as_u64().unwrap(),
                 allow: true,
+                choice: None,
                 answers: HashMap::new(),
             })
             .unwrap();
@@ -423,6 +578,7 @@ async fn retry_exhaustion_does_not_poison_the_next_turn() {
         .send(Action::Decide {
             request,
             allow: false,
+            choice: None,
             answers: HashMap::new(),
         })
         .await
@@ -432,8 +588,336 @@ async fn retry_exhaustion_does_not_poison_the_next_turn() {
     client.event("delta").await;
 }
 
+#[tokio::test]
+async fn codex_takes_a_steer_into_the_running_turn() {
+    let mut client = Client::start("codex").await;
+    client.send("hold").await;
+    let turn = client.event("sent").await["turn"].clone();
+    let turn = turn.as_str().unwrap();
+    client.event("progress").await;
+    client.event("delta").await;
+    client.tx.send(steer("hold", turn, "s")).await.unwrap();
+    assert_eq!(client.event("steered").await, steered("s", turn, true));
+    assert_eq!(
+        client.event("included").await,
+        json!({"type":"included","id":"s","turn":turn})
+    );
+    client.tx.send(Action::Stop).await.unwrap();
+    assert_eq!(client.event("done").await["status"], "interrupted");
+    client.tx.send(steer("hold", turn, "late")).await.unwrap();
+    assert_eq!(client.event("steered").await, steered("late", turn, false));
+}
+
+#[tokio::test]
+async fn a_steer_needs_a_matching_acknowledgement_and_never_changes_the_turn() {
+    let mut wire = Wire::open().await;
+    wire.act(steer("go", "one", "early")).await;
+    assert_eq!(wire.event().await, steered("early", "one", false));
+    wire.turn("one").await;
+    for (text, turn, id) in [("go", "past", "a"), (" ", "one", "b"), ("go", "one", "c d")] {
+        wire.act(steer(text, turn, id)).await;
+        assert_eq!(wire.event().await, steered(id, turn, false));
+    }
+    for (mut reply, ok) in [
+        (json!({"error":{"code":-32600,"message":"PRIVATE"}}), false),
+        (json!({"result":{"turnId":"other"}}), false),
+        (json!({"result":{}}), false),
+        (json!({"result":{"turnId":"one"}}), true),
+    ] {
+        wire.act(steer("go", "one", "s")).await;
+        let request = wire.recv().await;
+        assert_eq!(request["method"], "turn/steer");
+        assert_eq!(
+            request["params"],
+            json!({"threadId":"t","expectedTurnId":"one","clientUserMessageId":"s","input":images::codex("go", &[]).unwrap()})
+        );
+        // Sending is not an acknowledgement, and the next steer waits for one.
+        wire.act(steer("go", "one", "next")).await;
+        assert_eq!(wire.event().await, steered("next", "one", false));
+        reply["id"] = request["id"].clone();
+        wire.send(reply).await;
+        assert_eq!(wire.event().await, steered("s", "one", ok));
+    }
+
+    let echo = |id: &str| {
+        json!({"method":"item/completed","params":{"threadId":"t","turnId":"one","item":{
+            "type":"userMessage","id":id,"content":[{"type":"text","text":"go"}]}}})
+    };
+    // The first echo is the prompt that started the turn, so the same words still wait.
+    wire.send(echo("prompt")).await;
+    wire.send(
+        json!({"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"one",
+        "itemId":"m","delta":"x"}}),
+    )
+    .await;
+    assert_eq!(wire.event().await["type"], "progress");
+    assert_eq!(wire.event().await["type"], "delta");
+    wire.send(echo("steer")).await;
+    wire.send(echo("steer")).await;
+    assert_eq!(
+        wire.event().await,
+        json!({"type":"included","id":"s","turn":"one"})
+    );
+    wire.finish("one", "completed").await;
+
+    // An acknowledgement can trail the turn that accepted the message.
+    wire.turn("two").await;
+    wire.act(steer("go", "two", "s")).await;
+    let request = wire.recv().await;
+    wire.finish("two", "completed").await;
+    wire.send(json!({"id":request["id"],"result":{"turnId":"two"}}))
+        .await;
+    assert_eq!(wire.event().await, steered("s", "two", true));
+    wire.turn("three").await;
+}
+
+#[tokio::test]
+async fn an_open_prompt_or_stop_blocks_a_steer() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    wire.send(
+        json!({"id":"ask","method":"item/commandExecution/requestApproval","params":{
+        "threadId":"t","turnId":"one","itemId":"c","command":"ls"}}),
+    )
+    .await;
+    let request = wire.event().await["request"].as_u64().unwrap();
+    wire.act(steer("go", "one", "asked")).await;
+    assert_eq!(wire.event().await, steered("asked", "one", false));
+    wire.act(Action::Decide {
+        request,
+        allow: true,
+        choice: Some("once".into()),
+        answers: HashMap::new(),
+    })
+    .await;
+    // The decision is the next line on the wire, so the refused steer was never sent.
+    assert_eq!(
+        wire.recv().await,
+        json!({"id":"ask","result":{"decision":"accept"}})
+    );
+
+    wire.act(steer("go", "one", "late")).await;
+    let late = wire.recv().await;
+    wire.act(Action::Stop).await;
+    assert_eq!(wire.recv().await["method"], "turn/interrupt");
+    wire.act(steer("go", "one", "stopped")).await;
+    assert_eq!(wire.event().await, steered("stopped", "one", false));
+    // This rejection belongs to the steer. It does not mean the interrupt failed.
+    wire.send(json!({"id":late["id"],"error":{"code":-32600,"message":"PRIVATE"}}))
+        .await;
+    assert_eq!(wire.event().await, steered("late", "one", false));
+    wire.finish("one", "interrupted").await;
+}
+
+#[test]
+fn server_pages_join_until_the_list_ends_repeats_or_runs_too_long() {
+    let page = |name: &str, cursor: Value| json!({"result":{"data":[{"name":name,"tools":{"js":{}}}],"nextCursor":cursor}});
+    let failed = json!({"error":{"code":-32600,"message":"PRIVATE"}});
+    for (pages, names, computer, complete) in [
+        (
+            vec![page("garden", json!("a")), page("cua_repl", Value::Null)],
+            json!(["garden", "cua_repl"]),
+            true,
+            true,
+        ),
+        (
+            vec![page("garden", json!("a")), page("files", json!("a"))],
+            json!(["garden", "files"]),
+            false,
+            false,
+        ),
+        (
+            vec![page("cua_repl", json!("a")), failed.clone()],
+            json!(["cua_repl"]),
+            true,
+            false,
+        ),
+        (vec![failed], json!([]), false, false),
+    ] {
+        let mut servers = Servers::default();
+        let (last, earlier) = pages.split_last().unwrap();
+        for reply in earlier {
+            assert_eq!(servers.page(reply).as_deref(), Some("a"));
+        }
+        assert!(servers.page(last).is_none());
+        let event = servers.event();
+        let list = event["servers"]["servers"].as_array().unwrap();
+        let listed: Vec<_> = list.iter().map(|s| s["name"].clone()).collect();
+        assert_eq!(json!(listed), names);
+        assert_eq!(event["type"], "tools");
+        assert_eq!(event["computer"], computer, "{names}");
+        assert_eq!(event["servers"]["complete"], complete, "{names}");
+        assert!(!event.to_string().contains("PRIVATE"));
+    }
+
+    let mut endless = Servers::default();
+    let count = (1..)
+        .take_while(|n| endless.page(&page("a", json!(n.to_string()))).is_some())
+        .count();
+    assert_eq!(count, SERVER_PAGES - 1);
+    let mut wide = Servers::default();
+    let rows = vec![json!({"name":"a"}); SERVER_ROWS + 1];
+    assert!(
+        wide.page(&json!({"result":{"data":rows,"nextCursor":"a"}}))
+            .is_none()
+    );
+    assert_eq!(wide.data.as_array().unwrap().len(), SERVER_ROWS);
+    for servers in [endless, wide] {
+        assert_eq!(servers.event()["servers"]["complete"], false);
+    }
+}
+
+#[test]
+fn a_session_choice_needs_an_offer_and_a_refusal_always_wins() {
+    let message = json!({"id":7,"method":"item/commandExecution/requestApproval","params":{
+        "command":"ls","availableDecisions":["accept","acceptForSession","decline"]}});
+    for (allow, choice, decision) in [
+        (true, None, "accept"),
+        (false, None, "decline"),
+        (true, Some("once"), "accept"),
+        (true, Some("session"), "acceptForSession"),
+        (true, Some("deny"), "decline"),
+        (true, Some("always"), "decline"),
+        (false, Some("session"), "decline"),
+    ] {
+        let mut pending = HashMap::from([(1, Pending::Approval(message.clone(), None))]);
+        let action = Action::Decide {
+            request: 1,
+            allow,
+            choice: choice.map(str::to_owned),
+            answers: HashMap::new(),
+        };
+        assert_eq!(
+            answer(action, &mut pending),
+            Some(json!({"id":7,"result":{"decision":decision}})),
+            "{allow} {choice:?}"
+        );
+        assert!(pending.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn claude_approvals_hide_raw_arguments_and_allow_a_single_use() {
+    let mut client = Client::start("claude").await;
+    for (allow, choice, behavior) in [
+        (true, None, "allow"),
+        (true, Some("once"), "allow"),
+        (true, Some("session"), "deny"),
+        (false, Some("once"), "deny"),
+    ] {
+        client.send("approve").await;
+        client.event("sent").await;
+        client.event("session").await;
+        // A hidden argument and a reused request ID are declined without asking.
+        client.event("notice").await;
+        let reused = client.event("approval").await["request"].clone();
+        assert_eq!(client.event("resolved").await["request"], reused);
+        client.event("notice").await;
+        let prompt = client.event("approval").await;
+        assert_eq!(prompt["command"], "python3 -m unittest tests.test_slug");
+        assert!(!prompt.to_string().contains("PRIVATE"));
+        for request in [&reused, &prompt["request"]] {
+            client
+                .tx
+                .send(Action::Decide {
+                    request: request.as_u64().unwrap(),
+                    allow,
+                    choice: choice.map(str::to_owned),
+                    answers: HashMap::new(),
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            client.event("item").await["item"]["text"],
+            format!("Fixture {behavior}")
+        );
+        assert_eq!(client.event("done").await["status"], "completed");
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_streamed_turn_ends_its_tools_and_keeps_the_session() {
+    for driver in ["claude", "agy"] {
+        let mut client = Client::start(driver).await;
+        client.send("hold").await;
+        let turn = client.event("sent").await["turn"].clone();
+        let turn = turn.as_str().unwrap();
+        let session = client.event("session").await;
+        client.event("progress").await;
+        let tool = client.event("delta").await["text"].clone();
+        client.tx.send(steer("more", turn, "s")).await.unwrap();
+        assert_eq!(client.event("steered").await, steered("s", turn, false));
+        client.tx.send(Action::Stop).await.unwrap();
+        assert_eq!(client.event("done").await["status"], "interrupted");
+        gone(tool.as_str().unwrap().parse().unwrap()).await;
+        client.send("hello 🌿").await;
+        client.event("sent").await;
+        assert_eq!(client.event("session").await, session);
+    }
+}
+
+#[tokio::test]
+async fn an_image_can_go_alone_and_never_comes_back() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==".to_owned();
+    for driver in ["codex", "claude"] {
+        let mut client = Client::start(driver).await;
+        client.submit("", vec![png.clone()]).await;
+        let mut seen = String::new();
+        while !seen.contains(r#""type":"done""#) {
+            let row = time::timeout(Duration::from_secs(10), client.events.recv()).await;
+            seen += &row.unwrap().unwrap().to_string();
+        }
+        assert!(seen.contains("Saw 1 image"), "{seen}");
+        assert!(!seen.contains("iVBOR"), "{driver}");
+    }
+    let mut client = Client::start("agy").await;
+    client.submit("look", vec![png]).await;
+    let refused = client.event("error").await.to_string();
+    assert!(refused.contains("cannot receive images") && !refused.contains("iVBOR"));
+    client.send("hello 🌿").await;
+    client.event("sent").await;
+}
+
+#[test]
+fn actions_keep_their_old_shapes_and_never_print_their_contents() {
+    for (action, valid) in [
+        (
+            json!({"type":"send","text":"PRIVATE","model":"m","effort":"low"}),
+            true,
+        ),
+        (
+            json!({"type":"send","text":"","images":["data:PRIVATE"],"model":"m","effort":"low"}),
+            true,
+        ),
+        (
+            json!({"type":"steer","text":"PRIVATE","turn":"t","id":"s"}),
+            true,
+        ),
+        (json!({"type":"steer","text":"PRIVATE","id":"s"}), false),
+        (json!({"type":"decide","request":1,"allow":true}), true),
+        (
+            json!({"type":"decide","request":1,"allow":true,"choice":"session"}),
+            true,
+        ),
+        (
+            json!({"type":"decide","request":1,"allow":true,"scope":"session"}),
+            false,
+        ),
+    ] {
+        let parsed = serde_json::from_value::<Action>(action.clone());
+        assert_eq!(parsed.is_ok(), valid, "{action}");
+        assert!(!format!("{parsed:?}").contains("PRIVATE"));
+    }
+}
+
 #[test]
 fn trace_includes_only_reported_display_fields() {
+    let user = display_item(&json!({"type":"userMessage","id":"0","content":[
+        {"type":"image","url":"data:PRIVATE"},{"type":"localImage","path":"/PRIVATE"},
+        {"type":"text","text":"Compare"}]}))
+    .unwrap();
+    assert_eq!(user["text"], "[Image]\n[Image]\nCompare");
     let command = display_item(
         &json!({"type":"commandExecution","id":"1","command":"cargo test",
         "aggregatedOutput":"PRIVATE","durationMs":0,"exitCode":-1}),
@@ -452,4 +936,50 @@ fn trace_includes_only_reported_display_fields() {
     assert!(!read.to_string().contains("PRIVATE"));
     assert!(file_target("Bash", &json!({"path":"PRIVATE"})).is_none());
     assert!(file_target("Read", &json!({"path":"src/\nspoof"})).is_none());
+}
+
+#[test]
+fn sub_agent_activity_displays_path_and_reported_model_only() {
+    let row = display_item(
+        &json!({"id":"sub","type":"subAgentActivity","kind":"started",
+        "agentPath":"/root/test","model":"gpt-6.3-astra","reasoning":"PRIVATE"}),
+    )
+    .unwrap();
+    assert_eq!(row["worker"], "/root/test");
+    assert!(row["model"].is_string());
+    assert!(!row.to_string().contains("PRIVATE"));
+}
+
+#[tokio::test]
+async fn each_driver_can_propose_a_handoff_but_never_grant_one() {
+    for driver in ["codex", "claude", "agy"] {
+        let mut chat = Client::start(driver).await;
+        let mut desk = fern::handoff::Desk::new(driver);
+        chat.send("connector").await;
+        let mut seen = 0;
+        loop {
+            let row = time::timeout(Duration::from_secs(10), chat.events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match row["type"].as_str().unwrap() {
+                "handoff_request" => {
+                    let events = desk.observe(&row["source"]);
+                    assert_eq!(events.len(), 1, "{driver} {row}");
+                    let event = &events[0];
+                    assert_eq!(event["state"], "ask");
+                    assert_eq!(event["resource"], "abc");
+                    let id = event["request"].as_u64().unwrap();
+                    assert!(desk.approve(id, driver).is_err());
+                    assert_eq!(desk.decline(id).unwrap()["status"], "not_run");
+                    assert!(desk.approve(id, "codex").is_err());
+                    seen += 1;
+                }
+                "done" => break,
+                "closed" | "error" | "approval" => panic!("{driver} {row}"),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, 1, "{driver}");
+    }
 }

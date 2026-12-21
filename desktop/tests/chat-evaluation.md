@@ -6,6 +6,22 @@ An evaluation starts with a task and a rule for judging its result. For example,
 - The [automated checks](#repeatable-checks) exercise repeatable scenarios with simulated clients.
 - The [connection check](#live-connection-smoke-test) measured how quickly each client could return a short reply.
 
+## Reproduce the memory evaluation
+
+Run `cargo test --lib memory::evaluation -- --nocapture` for fixed-clock preference ranking. Run `cargo test --test recall_quality -- --nocapture` for the separate action cases. The simulator compares no notes, an indiscriminate history and the entire offer. The reader chooses by words. It cannot establish that a model behaves better in real work.
+
+A change must introduce no new unsafe action or regression in the fixed cases, beat both comparisons on next actions, and keep the offer unchanged when 99 unrelated notes are added. The desktop fixture also checks the actual text delivered to all three clients, a user rating, isolation after reset and suppression of repeats.
+
+**TODO for the local model.** Implement `memory::recall::Ranker` on the local GPU only after separate opt-in. Score only eligible notes, return human-readable reasons, and keep explicit exclusions and budgets outside the model. Compare with the shipped ranker on unseen sessions split by time and workspace. Track user corrections, useful ratings per added token, false positives, unsafe actions and p95 latency. Require a repeatable improvement with zero permission or scope violations before enabling it. No model conversion, download, training or deployment runs today.
+
+## December 21 release checks
+
+On 66 synthetic tasks, offering the selected notes gave the simulator 56 correct actions, compared with 27 without notes and 28 with all notes. It corrected 35 choices and spoiled six compared with the empty prompt. Offers added 4,289 bytes in total. Including every note added 59,434. Keep review explicit. These numbers describe the simulator only.
+
+Run the optional paid check with `python3 desktop/tests/live-trace.py --live`. Each client gets a temporary directory and synthetic requests. The script prints counts, timings and fixed checks only. Use `--case missing` or `--case override` to isolate failures. Codex uses its exec stream here. The desktop fixture exercises its app-server protocol separately.
+
+For visual evidence on macOS, add `--visual` to the self-test build and run both window sizes below. Only the synthetic webview is captured. Look in the generated app’s sibling `visual` directory. Capture pauses affect timings. Use a separate run without snapshots to measure frame intervals.
+
 ## Desktop checks on December 20
 
 | ARM64 system | CLI tests | Desktop Rust tests | JavaScript tests | Wide window | Narrow window |
@@ -117,7 +133,7 @@ The [standard checks](../README.md#checks) cover Node, Rust and Linux staging. F
 
 Run one instance at a time in the foreground. The self-test prints a summary and exits nonzero on failure. Run both window sizes.
 
-On macOS, [build the regular app](../README.md#macos) first for its signed CLI helper.
+On macOS, the benchmark bundles a stand-in CLI alongside the three synthetic clients.
 
 ```sh
 app=$(python3 desktop/tests/build-fixture.py --self-test)

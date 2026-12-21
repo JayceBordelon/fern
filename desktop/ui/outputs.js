@@ -1,4 +1,5 @@
 // The provider's original reply stays available through Copy response.
+import {highlight} from "./highlight.js";
 import {renderMarkdown} from "./markdown.js";
 
 export function cleanTerminal(text) {
@@ -27,20 +28,6 @@ export function prettyJSON(text) {
   return output;
 }
 
-function diff(code) {
-  const lines = code.textContent.split("\n");
-  if (lines.length > 4000) return;
-  const fragment = document.createDocumentFragment();
-  lines.forEach((line, i) => {
-    const row = document.createElement("span");
-    row.className = /^(@@|--- |\+\+\+ )/.test(line) ? "hunk" :
-      line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : "";
-    row.textContent = line + (i < lines.length - 1 ? "\n" : "");
-    fragment.append(row);
-  });
-  code.replaceChildren(fragment);
-}
-
 async function equation(node, source) {
   if (!source || source.length > 4096) return;
   try {
@@ -57,8 +44,7 @@ export function formatOutput(article, source) {
   const text = cleanTerminal(source).trim();
   const json = prettyJSON(text);
   if (json) {
-    renderMarkdown(article, "~~~json\n" + text + "\n~~~");
-    article.querySelector("pre code").textContent = json;
+    renderMarkdown(article, "~~~json\n" + json + "\n~~~");
     return;
   }
   for (const block of article.querySelectorAll(".codeblock")) {
@@ -66,12 +52,11 @@ export function formatOutput(article, source) {
     const language = block.querySelector(".codebar span").textContent.toLowerCase();
     switch (language) {
       case "json": {
+        // Text that is already formatted keeps its nodes, and with them the reader's selection.
         const formatted = prettyJSON(code.textContent);
-        if (formatted) code.textContent = formatted;
+        if (formatted && formatted !== code.textContent) highlight(code, language, formatted);
         break;
       }
-      case "patch":
-      case "diff": diff(code); break;
       case "math":
       case "latex": void equation(code.parentNode, code.textContent); break;
     }

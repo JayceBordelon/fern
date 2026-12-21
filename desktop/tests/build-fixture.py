@@ -13,6 +13,7 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--self-test", action="store_true", help="Run the webview checks at launch and exit")
 parser.add_argument("--release", action="store_true")
+parser.add_argument("--visual", action="store_true", help="Save snapshots of the isolated self-test on macOS")
 args = parser.parse_args()
 desktop = Path(__file__).resolve().parents[1]
 mac = sys.platform == "darwin"
@@ -50,6 +51,8 @@ swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
      'import {probeBridge as bridge} from "./probe.js";')
 # Disable native client launches. Route each chat protocol to a private stand-in.
 swap(src / "main.rs", "            console::console_open,", "")
+# Stand-ins must never talk to the installed daemon or inspect configured MCP servers.
+swap(src / "history.rs", "const FIXTURE: bool = false;", "const FIXTURE: bool = true;")
 swap(src / "garden.rs", "127.0.0.1:4319", "127.0.0.1:1")
 quote = lambda path: json.dumps(str(path), ensure_ascii=False)
 swap(src / "diagnostics.rs", "fern::state_dir()", f"std::path::PathBuf::from({quote(home)})", expected=2)
@@ -73,6 +76,18 @@ fn main() {""")
             let _view = WebviewWindowBuilder::from_config""")
     swap(src / "main.rs", "            Ok(())", "            _view.set_focus()?;\n            Ok(())")
 
+if args.visual:
+    if not args.self_test or not mac:
+        sys.exit("--visual needs --self-test on macOS")
+    native = rust / "snapshot.o"
+    subprocess.run(["/usr/bin/clang","-fobjc-arc","-fblocks","-c",str(desktop / "tests/snapshot.m"),
+                    "-o",str(native)],check=True)
+    swap(rust / "build.rs", "fn main() {", """fn main() {
+    println!("cargo:rustc-link-arg={}/snapshot.o",env!("CARGO_MANIFEST_DIR"));""")
+    swap(src / "main.rs", "fn main() {", (desktop / "tests/snapshot.rs").read_text()+"\nfn main() {")
+    swap(src / "main.rs", "fixture_done, render_failed,", "fixture_snapshot, fixture_done, render_failed,")
+    swap(copy / "ui/webview.js", "const visual=false;", "const visual=true;")
+
 name = "Fern Chat Benchmark"
 identifier = "com.fern-agent.chatbenchmark"
 if args.self_test:
@@ -82,7 +97,7 @@ data = json.loads(config.read_text())
 data["identifier"] = identifier
 data["app"]["windows"][0]["title"] = name
 config.write_text(json.dumps(data))
-target = desktop / "src-tauri" / "target"
+target = Path(os.environ.get("CARGO_TARGET_DIR", desktop / "src-tauri" / "target")).resolve()
 profile = "release" if args.release else "debug"
 command = ["cargo","build","--locked","--offline","-j2"]
 if args.release:
@@ -100,7 +115,11 @@ if not mac:
     shutil.copy2(work / "codex", bin_dir / "fern")
     print(binary)
     sys.exit(0)
-shutil.copy2(dist / "Fern Desktop.app" / "Contents" / "MacOS" / "fern", bin_dir / "fern")
+# The fixture needs an executable sibling for discovery. Never copy a live CLI.
+stub = bin_dir / "fern"
+subprocess.run(["/usr/bin/clang","-x","c","-","-o",str(stub)],
+               input=b"int main(void) { return 1; }",check=True)
+subprocess.run(["codesign","--force","--sign","-","--timestamp=none",str(stub)],check=True)
 (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
     "CFBundleIdentifier":identifier, "CFBundleName":name, "CFBundlePackageType":"APPL",
     "CFBundleExecutable":"fern-desktop", "CFBundleVersion":"1", "NSHighResolutionCapable":True

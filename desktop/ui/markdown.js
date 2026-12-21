@@ -1,3 +1,5 @@
+import { paintLine, startSyntax } from "./highlight.js";
+
 function element(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -326,7 +328,7 @@ export function renderMarkdown(container, text) {
     container.replaceChildren();
   }
 
-  let { offset, group, marker, align, pending } = saved;
+  let { offset, group, marker, syntax, align, pending } = saved;
   const stack = saved.stack.slice();
   const lines = text.slice(offset).split("\n");
   let sealed = 0, nextTail;
@@ -352,7 +354,7 @@ export function renderMarkdown(container, text) {
       if (line.startsWith(marker) && /^(`+|~+)$/.test(line)) {
         marker = group = null;
       } else {
-        group.append((group.childNodes.length ? "\n" : "") + raw);
+        syntax = paintLine(group, raw, syntax, group.childNodes.length ? "\n" : "");
       }
     } else if (group?.localName === "tbody" && line.includes("|")) {
       tableRow(group, "td", cells(line), align);
@@ -362,6 +364,7 @@ export function renderMarkdown(container, text) {
       const { block, code } = codeBlock(fence[2]);
       parent.append(block);
       marker = fence[1];
+      syntax = startSyntax(fence[2]);
       group = code;
     } else if (rule.test(line)) {
       parent.append(element("hr"));
@@ -416,7 +419,7 @@ export function renderMarkdown(container, text) {
       }
       if (group && group !== nodes.at(-1)) nodes.push(group);
       const counts = nodes.map(group => ({ group, count: group.childNodes.length }));
-      saved = { last: container.lastElementChild, stack: stack.slice(), counts, group, marker, align, pending, lookahead };
+      saved = { last: container.lastElementChild, stack: stack.slice(), counts, group, marker, syntax, align, pending, lookahead };
       sealed = i;
     }
   }

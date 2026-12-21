@@ -21,9 +21,10 @@ app="$dist/Fern Desktop.app"
 bin="$app/Contents/MacOS"
 dmg="Fern-Desktop-$suffix.dmg"
 root=$(cd "$(dirname "$0")/.." && pwd)
-mkdir -p "$desktop/scripts" "$desktop/src-tauri/target/debug" "$tmp/release"
+mkdir -p "$tmp/cli" "$desktop/scripts" "$desktop/src-tauri/target/debug" "$tmp/release"
 cp "$root/scripts/build-macos.sh" "$root/scripts/package-macos.sh" "$desktop/scripts/"
 cp "$root/src-tauri/Cargo.toml" "$root/src-tauri/tauri.conf.json" "$desktop/src-tauri/"
+cp "$root/../cli/Cargo.toml" "$tmp/cli/"
 ln -s "$root/ui" "$desktop/ui"
 cd "$tmp"
 # Provide tiny executables so the real bundle and icon steps run without Cargo.

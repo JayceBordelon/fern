@@ -1,6 +1,10 @@
 //! Only display fields cross the webview boundary. Recheck the pending request on reply.
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{BuildHasher, RandomState},
+    sync::LazyLock,
+};
 
 const PERMISSIONS: &str = "item/permissions/requestApproval";
 const MCP: &str = "mcpServer/elicitation/request";
@@ -8,6 +12,10 @@ const COMMAND: &str = "item/commandExecution/requestApproval";
 pub(super) const EDIT: &str = "item/fileChange/requestApproval";
 pub(super) const MAX_FILES: usize = 32;
 const MAX_TEXT: usize = 4096;
+// Metadata that only describes a tool call. Any other key can mark a request as sensitive
+// or wider than its message, so that request is reviewed alone.
+const TOOL_CALL: &str = "codex_approval_kind persist source connector_id connector_name \
+    connector_description tool_name tool_title tool_description tool_params tool_params_display";
 
 // Decline ambiguous prompts instead of hiding or truncating part of a grant.
 fn text(s: &str) -> Option<&str> {
@@ -185,7 +193,57 @@ fn scope(profile: &Value) -> Option<String> {
     (1..=32).contains(&lines.len()).then(|| lines.join("\n"))
 }
 
-// The UI offers one approval. Do not offer persistence through a form field.
+fn offers(p: &Value, decision: &str) -> bool {
+    p["availableDecisions"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|v| v == decision))
+}
+
+// Without a plain decline, the only refusal Codex takes also ends the turn.
+fn stops(p: &Value) -> bool {
+    offers(p, "cancel") && !offers(p, "decline")
+}
+
+// Codex keeps session grants in its own process, and Fern ends that process with the chat.
+fn for_chat(covers: &str) -> Value {
+    format!("{covers} This ends when you switch chats or quit Fern.").into()
+}
+
+// A session grant must name each file or folder. Network access, the disk root, special
+// folders and patterns reach further than the list on screen.
+fn named(profile: &Value) -> bool {
+    let fs = &profile["fileSystem"];
+    let listed = ["read", "write"]
+        .into_iter()
+        .filter_map(|access| fs[access].as_array())
+        .flatten();
+    let entries = fs["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["access"] != "deny")
+        .map(|entry| &entry["path"]["path"]);
+    profile["network"].is_null()
+        && listed.chain(entries).all(|path| {
+            path.as_str()
+                .is_some_and(|s| s.starts_with('/') && file_name(s).is_some())
+        })
+}
+
+// Equal for requests that differ only by their identifiers. The key is random per launch, so
+// the webview learns nothing about the fields that stay in Rust.
+fn batch(p: &Value) -> Value {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let mut same = p.clone();
+    if let Some(fields) = same.as_object_mut() {
+        for id in ["itemId", "approvalId", "startedAtMs"] {
+            fields.remove(id);
+        }
+    }
+    format!("{:016x}", KEY.hash_one(same.to_string())).into()
+}
+
+// A form gets a one-time answer. Do not offer persistence through a field.
 fn persistent(value: &str) -> bool {
     let name = value.to_ascii_lowercase().replace([' ', '-', '_'], "");
     "always session remember persist permanent dontaskagain"
@@ -275,7 +333,20 @@ fn elicitation(p: &Value) -> Option<Value> {
                 .replace("\r\n", "\n")
                 .replace('\n', " ");
             view["reason"] = text(&message)?.into();
-            view["fields"] = fields(&p["requestedSchema"])?.into();
+            let fields = fields(&p["requestedSchema"])?;
+            let meta = &p["_meta"];
+            if fields.is_empty() && (meta.is_null() || only(meta, TOOL_CALL).is_some()) {
+                view["batch"] = batch(p);
+            }
+            view["fields"] = fields.into();
+            if !matches!(
+                meta["codex_conversation_grant"],
+                Value::Null | Value::Bool(false)
+            ) {
+                view["note"] = "Codex marks this as a conversation grant, so it may not ask again in this chat.".into();
+            } else if !meta["persist"].is_null() {
+                view["note"] = "Codex can also remember this choice. Fern leaves that out because it would cover later actions you have not seen.".into();
+            }
         }
         "url" => {
             let url = reqwest::Url::parse(p["url"].as_str()?).ok()?;
@@ -292,6 +363,9 @@ fn elicitation(p: &Value) -> Option<Value> {
     Some(view)
 }
 
+/// Besides the request itself, a view can hold `session`, what a whole-chat grant covers when
+/// Codex offers one, `batch`, equal on requests that match apart from their IDs, `note`, why a
+/// wider grant is left out, and `stops`, set when declining also ends the turn.
 pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value> {
     let p = &message["params"];
     p.as_object()?;
@@ -307,13 +381,8 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
     if !p["grantRoot"].is_null() || !p["grant_root"].is_null() {
         return None;
     }
-    if matches!(method, COMMAND | EDIT)
-        && !p["availableDecisions"].is_null()
-        && !p["availableDecisions"]
-            .as_array()?
-            .iter()
-            .any(|v| v == "accept")
-    {
+    let choices = &p["availableDecisions"];
+    if matches!(method, COMMAND | EDIT) && !choices.is_null() && !offers(p, "accept") {
         return None;
     }
     let path = &p["cwd"];
@@ -325,7 +394,11 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
         PERMISSIONS => {
             view["kind"] = "permissions".into();
             view["command"] = scope(&p["permissions"])?.into();
-            reason.push("For this turn only.".into());
+            if named(&p["permissions"]) {
+                view["session"] = for_chat("This access stays on for later messages.");
+            } else {
+                reason.push("For this turn only.".into());
+            }
         }
         EDIT => {
             only(
@@ -342,6 +415,11 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
             }
             view["kind"] = "edit".into();
             view["command"] = changes?.0.as_str().into();
+            // Codex takes a session answer for any file request and usually sends no list.
+            if choices.is_null() || offers(p, "acceptForSession") {
+                view["session"] =
+                    for_chat("Codex can change these same files again without asking.");
+            }
         }
         "applyPatchApproval" => {
             let files = p["fileChanges"].as_object()?;
@@ -365,6 +443,8 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
                 _ => return None,
             }
             let network = &p["networkApprovalContext"];
+            let mut covers =
+                "Codex can run this exact command here again without asking.".to_owned();
             if !network.is_null() {
                 let host = text(network["host"].as_str()?)?;
                 let protocol = network["protocol"].as_str()?;
@@ -372,6 +452,7 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
                     return None;
                 }
                 reason.push(format!("Network access to {host} ({protocol})"));
+                covers = format!("Any command can reach {host} ({protocol}) without asking.");
             }
             if !p["additionalPermissions"].is_null() {
                 reason.push(scope(&p["additionalPermissions"])?);
@@ -386,8 +467,27 @@ pub(super) fn prompt(message: &Value, changes: Option<&Changes>) -> Option<Value
             }
             view["kind"] = "command".into();
             view["commandKind"] = kind.into();
+            // Extra access, terminal input and human-only commands need a fresh look each time.
+            if kind == "command" && p["additionalPermissions"].is_null() {
+                if offers(p, "acceptForSession") {
+                    view["session"] = for_chat(&covers);
+                }
+                if network.is_null() {
+                    view["batch"] = batch(p);
+                }
+            }
+            // The other choices are objects that write a rule to disk.
+            if choices
+                .as_array()
+                .is_some_and(|all| all.iter().any(Value::is_object))
+            {
+                view["note"] = "Codex can also save a lasting rule. Fern leaves that out because a rule can match more than this and Fern cannot undo it.".into();
+            }
         }
         _ => return None,
+    }
+    if matches!(method, COMMAND | EDIT) && stops(p) {
+        view["stops"] = true.into();
     }
     view["reason"] = reason.join("\n").into();
     Some(view)
@@ -447,8 +547,24 @@ pub(super) fn decide(
     allow: bool,
     answers: &HashMap<String, String>,
 ) -> Value {
+    let choice = if allow { "once" } else { "deny" };
+    decide_choice(message, changes, choice, answers)
+}
+
+/// Take "once", "session" or "deny". Any other word declines, and so does a session choice
+/// that this request does not offer.
+pub(super) fn decide_choice(
+    message: &Value,
+    changes: Option<&Changes>,
+    choice: &str,
+    answers: &HashMap<String, String>,
+) -> Value {
     let p = &message["params"];
-    let view = allow.then(|| prompt(message, changes)).flatten();
+    let session = choice == "session";
+    let view = (session || choice == "once")
+        .then(|| prompt(message, changes))
+        .flatten()
+        .filter(|view| !session || view["session"].is_string());
     match message["method"].as_str() {
         Some(PERMISSIONS) => {
             let mut permissions = json!({});
@@ -459,7 +575,12 @@ pub(super) fn decide(
                     }
                 }
             }
-            json!({"permissions":permissions,"scope":"turn"})
+            let scope = if session && view.is_some() {
+                "session"
+            } else {
+                "turn"
+            };
+            json!({"permissions":permissions,"scope":scope})
         }
         Some(MCP) => {
             let reply = view.and_then(|v| {
@@ -472,10 +593,13 @@ pub(super) fn decide(
             json!({"action":if reply.is_some() {"accept"} else {"decline"},"content":reply,"_meta":null})
         }
         Some(COMMAND | EDIT) => {
-            let cancel = p["availableDecisions"].as_array().is_some_and(|choices| {
-                !choices.iter().any(|v| v == "decline") && choices.iter().any(|v| v == "cancel")
-            });
-            json!({"decision":if view.is_some() {"accept"} else if cancel {"cancel"} else {"decline"}})
+            let decision = match view {
+                Some(_) if session => "acceptForSession",
+                Some(_) => "accept",
+                None if stops(p) => "cancel",
+                None => "decline",
+            };
+            json!({"decision":decision})
         }
         Some("execCommandApproval" | "applyPatchApproval") => {
             if view.is_some() {
@@ -496,8 +620,158 @@ mod tests {
         decide(msg, None, allow, &HashMap::new())
     }
 
+    fn choose(msg: &Value, choice: &str) -> Value {
+        decide_choice(msg, None, choice, &HashMap::new())
+    }
+
+    fn says(view: &Value, key: &str, words: &str) -> bool {
+        view[key].as_str().is_some_and(|s| s.contains(words))
+    }
+
     #[test]
-    fn grants_exactly_the_displayed_profile_for_this_turn() {
+    fn a_session_command_must_be_offered_and_says_what_it_covers() {
+        let mut msg = json!({"id":1,"method":COMMAND,"params":{"command":"cargo test","cwd":"/work",
+            "availableDecisions":["accept","acceptForSession",
+                {"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["cargo"]}},"cancel"]}});
+        let view = prompt(&msg, None).unwrap();
+        assert!(says(&view, "session", "exact command here"));
+        assert!(says(&view, "session", "switch chats or quit"));
+        assert!(says(&view, "note", "cannot undo"));
+        assert_eq!(view["stops"], true);
+        for (choice, decision) in [
+            ("once", "accept"),
+            ("session", "acceptForSession"),
+            ("deny", "cancel"),
+            ("always", "cancel"),
+            ("acceptForSession", "cancel"),
+            ("", "cancel"),
+        ] {
+            assert_eq!(
+                choose(&msg, choice),
+                json!({"decision":decision}),
+                "{choice}"
+            );
+        }
+        for (key, value) in [
+            ("availableDecisions", json!(["accept", "cancel"])),
+            ("availableDecisions", Value::Null),
+            ("additionalPermissions", json!({"network":{"enabled":true}})),
+            ("kind", json!("humanCommand")),
+            ("kind", json!("writeStdin")),
+        ] {
+            let mut once = msg.clone();
+            once["params"][key] = value;
+            assert!(prompt(&once, None).unwrap()["session"].is_null(), "{once}");
+            assert_eq!(choose(&once, "once")["decision"], "accept");
+            assert_eq!(choose(&once, "session"), reply(&once, false));
+        }
+        msg["params"]["networkApprovalContext"] = json!({"protocol":"https","host":"example.org"});
+        let view = prompt(&msg, None).unwrap();
+        assert!(says(
+            &view,
+            "session",
+            "Any command can reach example.org (https)"
+        ));
+        assert_eq!(choose(&msg, "session")["decision"], "acceptForSession");
+    }
+
+    #[test]
+    fn a_session_profile_must_name_every_path_it_opens() {
+        let ask = |permissions: Value| json!({"id":1,"method":PERMISSIONS,"params":{"cwd":"/work","permissions":permissions}});
+        let entry = |path: Value| json!({"fileSystem":{"entries":[{"path":path,"access":"read"}]}});
+        let deny = json!({"permissions":{},"scope":"turn"});
+        for wide in [
+            json!({"network":{"enabled":true}}),
+            json!({"network":{"enabled":true},"fileSystem":{"read":["/work/a"]}}),
+            json!({"fileSystem":{"read":["/work/a"],"write":["/"]}}),
+            json!({"fileSystem":{"read":["/work/.."]}}),
+            json!({"fileSystem":{"read":["work"]}}),
+            entry(json!({"type":"path","path":"/"})),
+            entry(json!({"type":"special","value":{"kind":"root"}})),
+            entry(json!({"type":"glob_pattern","pattern":"/work/*"})),
+        ] {
+            let msg = ask(wide.clone());
+            let view = prompt(&msg, None).unwrap();
+            assert!(view["session"].is_null(), "{wide}");
+            assert!(says(&view, "reason", "For this turn only."));
+            assert_eq!(choose(&msg, "session"), deny);
+            assert_eq!(
+                choose(&msg, "once"),
+                json!({"permissions":wide,"scope":"turn"})
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_is_never_remembered_and_its_metadata_stays_here() {
+        let mut msg = form();
+        for (meta, words) in [
+            (
+                json!({"persist":["session","always"],"tool_params":{"code":"hidden"}}),
+                "later actions you have not seen",
+            ),
+            (
+                json!({"persist":"always","codex_conversation_grant":true,"code":"hidden"}),
+                "may not ask again",
+            ),
+        ] {
+            msg["params"]["_meta"] = meta;
+            let view = prompt(&msg, None).unwrap();
+            assert!(view["session"].is_null() && !view.to_string().contains("hidden"));
+            assert!(says(&view, "note", words), "{view}");
+            assert_eq!(choose(&msg, "session"), reply(&msg, false));
+            assert_eq!(
+                choose(&msg, "once"),
+                json!({"action":"accept","content":{},"_meta":null})
+            );
+        }
+    }
+
+    #[test]
+    fn only_requests_that_match_in_full_share_a_batch() {
+        let batch = |msg: &Value| prompt(msg, None).unwrap()["batch"].clone();
+        let mut tool = form();
+        tool["params"]["_meta"] = json!({"tool_params":{"x":1}});
+        let first = batch(&tool);
+        assert!(first.is_string());
+        tool["id"] = "another".into();
+        assert_eq!(batch(&tool), first);
+        // The two prompts read the same. Only the hidden argument differs.
+        tool["params"]["_meta"]["tool_params"]["x"] = json!(2);
+        assert!(batch(&tool).is_string());
+        assert_ne!(batch(&tool), first);
+        tool["params"]["_meta"] = json!({"codex_sensitive_action":true});
+        assert!(batch(&tool).is_null());
+        tool["params"]["_meta"] = Value::Null;
+        assert!(batch(&tool).is_string());
+        tool["params"]["requestedSchema"]["properties"]["app"] = json!({"type":"string"});
+        assert!(batch(&tool).is_null());
+
+        let run = |id: &str, cwd: &str| {
+            json!({"id":id,"method":COMMAND,"params":{
+            "itemId":id,"approvalId":id,"startedAtMs":id.len(),"command":"ls","cwd":cwd}})
+        };
+        let first = batch(&run("a", "/work"));
+        assert!(first.is_string());
+        assert_eq!(batch(&run("other", "/work")), first);
+        assert_ne!(batch(&run("a", "/elsewhere")), first);
+        for (key, value) in [
+            (
+                "networkApprovalContext",
+                json!({"protocol":"https","host":"example.org"}),
+            ),
+            ("additionalPermissions", json!({"network":{"enabled":true}})),
+            ("kind", json!("humanCommand")),
+            ("kind", json!("writeStdin")),
+        ] {
+            let mut alone = run("a", "/work");
+            alone["params"][key] = value;
+            assert!(batch(&alone).is_null(), "{alone}");
+        }
+    }
+
+    #[test]
+    fn grants_exactly_the_displayed_profile() {
         let fs = json!({"read":["/one"],"write":null,"entries":[
             {"path":{"type":"path","path":"/two"},"access":"write"},
             {"path":{"type":"glob_pattern","pattern":"/two/*"},"access":"deny"}]});
@@ -509,11 +783,17 @@ mod tests {
             reply(&msg, true),
             json!({"permissions":{"fileSystem":fs},"scope":"turn"})
         );
+        assert!(says(&view, "session", "stays on for later messages"));
+        assert_eq!(
+            choose(&msg, "session"),
+            json!({"permissions":{"fileSystem":fs},"scope":"session"})
+        );
         let deny = json!({"permissions":{},"scope":"turn"});
         assert_eq!(reply(&msg, false), deny);
         msg["params"]["permissions"]["fileSystem"]["hidden"] = true.into();
         assert!(prompt(&msg, None).is_none());
         assert_eq!(reply(&msg, true), deny);
+        assert_eq!(choose(&msg, "session"), deny);
     }
 
     fn form() -> Value {
@@ -668,11 +948,15 @@ mod tests {
         assert_eq!(
             prompt(&msg, Some(&files)).unwrap(),
             json!({"kind":"edit","path":"/work","reason":"Update the app",
-                "command":"add new file\nupdate /work/a\nmove to /work/b\ndelete old"})
+                "command":"add new file\nupdate /work/a\nmove to /work/b\ndelete old",
+                "session":for_chat("Codex can change these same files again without asking.")})
         );
         let vote = |msg: &Value, allow| decide(msg, Some(&files), allow, &HashMap::new());
+        let session = |msg: &Value| decide_choice(msg, Some(&files), "session", &HashMap::new());
         assert_eq!(vote(&msg, true), json!({"decision":"accept"}));
         assert_eq!(vote(&msg, false), json!({"decision":"decline"}));
+        assert_eq!(session(&msg), json!({"decision":"acceptForSession"}));
+        assert_eq!(choose(&msg, "session"), json!({"decision":"decline"}));
         for (key, value) in [
             ("grantRoot", json!("/work")),
             ("itemId", json!("")),
@@ -684,9 +968,15 @@ mod tests {
             invalid["params"][key] = value;
             assert!(prompt(&invalid, Some(&files)).is_none());
             assert_eq!(vote(&invalid, true)["decision"], "decline");
+            assert_eq!(session(&invalid)["decision"], "decline");
         }
+        msg["params"]["availableDecisions"] = json!(["accept", "decline", "cancel"]);
+        assert!(prompt(&msg, Some(&files)).unwrap()["stops"].is_null());
+        assert_eq!(vote(&msg, true)["decision"], "accept");
+        assert_eq!(session(&msg)["decision"], "decline");
         msg["params"]["availableDecisions"] = json!(["acceptForSession", "cancel"]);
         assert_eq!(vote(&msg, true)["decision"], "cancel");
+        assert_eq!(session(&msg)["decision"], "cancel");
     }
 
     #[test]
@@ -746,6 +1036,7 @@ mod tests {
             assert!(!prompt(&msg, None).unwrap().to_string().contains("hidden"));
             assert_eq!(reply(&msg, true)["decision"], "approved");
             assert!(reply(&msg, false)["decision"]["denied"].is_object());
+            assert_eq!(choose(&msg, "session"), reply(&msg, false));
         }
     }
 }
