@@ -306,10 +306,10 @@ pub async fn status() -> Result<()> {
     let (pref, session, health, daemon, usage, sync) = tokio::join!(
         crate::account::load_pref(true),
         crate::account::load_session(),
-        fetch_json(format!("{}/health", crate::GARDEN_URL)),
-        fetch_json(format!("{}/status", crate::GARDEN_URL)),
+        fetch_json(format!("{}/health", crate::DAEMON_URL)),
+        fetch_json(format!("{}/status", crate::DAEMON_URL)),
         fetch_usage(),
-        fetch_json(format!("{}/sync", crate::GARDEN_URL)),
+        fetch_json(format!("{}/sync", crate::DAEMON_URL)),
     );
     let pref = pref.map_err(|error| error.to_string());
     let session = session.map_err(|error| error.to_string());
@@ -358,14 +358,14 @@ async fn fetch_json(url: String) -> Option<Value> {
 
 async fn fetch_usage() -> Option<Value> {
     let refreshed = crate::client()
-        .post(format!("{}/usage/refresh", crate::GARDEN_URL))
+        .post(format!("{}/usage/refresh", crate::DAEMON_URL))
         .header("x-fern-refresh", "1")
         .timeout(Duration::from_secs(4))
         .send()
         .await;
     match refreshed {
         Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
-            fetch_json(format!("{}/usage", crate::GARDEN_URL)).await
+            fetch_json(format!("{}/usage", crate::DAEMON_URL)).await
         }
         Ok(response) => response.error_for_status().ok()?.json().await.ok(),
         Err(_) => None,
@@ -692,7 +692,7 @@ fn format_ago(ms: i64, now: i64) -> String {
 pub async fn failures() -> Result<()> {
     crate::ensure_daemon().await?;
     let response = crate::client()
-        .get(format!("{}/failures", crate::GARDEN_URL))
+        .get(format!("{}/failures", crate::DAEMON_URL))
         .timeout(Duration::from_secs(2))
         .send()
         .await
@@ -1604,14 +1604,6 @@ fn read_quotas(value: Option<&Value>) -> (Vec<QuotaRow>, bool) {
     (parsed, false)
 }
 
-/// Render the same plan rows in the status screen and the full garden.
-pub fn plan_lines(usage: &Value, cells: usize, now_ms: i64) -> Vec<String> {
-    quota_rows(read_quotas(Some(usage)), cells, now_ms)
-        .iter()
-        .map(|row| render_runs(row))
-        .collect()
-}
-
 fn render_runs(runs: &[Run]) -> String {
     runs.iter()
         .map(|run| tint(run.tone, &run.text))
@@ -1749,7 +1741,7 @@ mod tests {
             "model": "gpt-6.3-astra",
             "share_failures": true
         })));
-        let session = Ok(Some(json!({"email":"gardener@example.com"})));
+        let session = Ok(Some(json!({"email":"person@example.com"})));
         let formatted = format_pref(&pref, &session);
         assert!(formatted.contains("harness  Codex"));
         assert!(formatted.contains("model    Astra 6.3  gpt-6.3-astra"));
@@ -1870,7 +1862,7 @@ mod tests {
                 "model": "claude-opus-5-5",
                 "share_failures": false
             }))),
-            session: Ok(Some(json!({"email":"gardener@example.com"}))),
+            session: Ok(Some(json!({"email":"person@example.com"}))),
             health: Some(json!({"fern":"old","viewers":2})),
             daemon: Some(json!({
                 "runs":[{"run":"r1","harness":"claude-code","model":"claude-opus-5-5","status":"active"}],

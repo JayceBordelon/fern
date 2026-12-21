@@ -10,10 +10,22 @@ if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 resumed=
 for last; do [ "$last" = --resume ] && resumed=1; done
-task=${last%%"Do the work yourself"*}
+IFS= read -r record || exit 2
+task=${record%%"Do the work yourself"*}
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
   1:*) echo '{"type":"result","result":"corrected"}' ;;
+  *interactive*)
+    IFS= read -r first || exit 3
+    IFS= read -r second || exit 4
+    printf '%s\n' "$record" "$first" "$second" > "$FERN_AGENT.input"
+    echo '{"type":"result","result":"received"}'
+    if IFS= read -r after; then exit 5; fi
+    echo closed > "$FERN_AGENT.closed" ;;
+  *descendant*)
+    /bin/sleep 60 &
+    echo $! > "$FERN_AGENT.child"
+    wait ;;
   *orphan*) /bin/sleep 6 & echo '{"type":"result","result":"child exited"}' ;;
   *linger*) exec /bin/sleep 30 ;;
   *reject*) echo '{"type":"result","result":"permission denied","is_error":true}'; exit 1 ;;
@@ -38,8 +50,21 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
         }
         // The note trails the prompt, and here it holds every word the stub reacts to.
         let note = "\n\nDo the work yourself. linger orphan reject --resume";
-        command.args(["--", &format!("Preamble.\n\n{prompt}{note}")]);
-        String::from_utf8(command.output().unwrap().stdout).unwrap()
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = crate::harness::claude_input(&format!("Preamble.\n\n{prompt}{note}"));
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };
     for (resumed, prompt, expected) in [
         (false, "edit", r#""result":"first""#),
@@ -62,6 +87,13 @@ fn isolated(test: &str) -> String {
     let bin = home.path().join("claude");
     fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    if test.ends_with("queued_turns") {
+        for name in ["agy", "codex"] {
+            let exe = home.path().join(name);
+            fs::write(&exe, delivery::QUEUED).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
     let output = std::process::Command::new(env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .current_dir(home.path())
@@ -72,6 +104,14 @@ fn isolated(test: &str) -> String {
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
         .env("FERN_ISOLATED", "1")
+        .env(
+            "FERN_MIN_FREE_GB",
+            if test.ends_with("low_disk") {
+                "999999"
+            } else {
+                "5"
+            },
+        )
         .output()
         .unwrap();
     let printed = format!(
@@ -97,7 +137,7 @@ fn isolated_crew_list() {
     isolated("daemon::integration::crew_list");
 }
 
-/// Run three fixture processes through the tools, stream, board and terminal renderer.
+/// Run three fixture processes through the tools and participant stream.
 #[tokio::test]
 async fn crew_list() {
     if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
@@ -142,7 +182,14 @@ async fn crew_list() {
     .await
     .unwrap();
     rows.extend(viewer.until(spoke("I found the bug.")).await);
-    let screen = crate::garden::fixture_frame(&rows, "crew");
+    assert_eq!(said(&rows), ["I found the bug."]);
+    assert_eq!(reports(&rows)[0]["reason"], "Waiting for logs");
+    for (id, specialty) in [("w1", "researcher"), ("w2", "coder"), ("w3", "reviewer")] {
+        assert!(
+            rows.iter()
+                .any(|m| m["agent"]["agent_id"] == id && m["agent"]["specialist"] == specialty)
+        );
+    }
     for who in ["w1", "w2"] {
         invoke(
             &app,
@@ -153,17 +200,6 @@ async fn crew_list() {
         )
         .await
         .unwrap();
-    }
-    for text in [
-        "1 working · 1 waiting · 1 done",
-        "Researcher",
-        "╭ I found the bug. ╮",
-        "Coder",
-        "Waiting for logs",
-        "Reviewer",
-        "Done",
-    ] {
-        assert!(screen.contains(text), "missing {text}");
     }
 }
 async fn rpc_at(base: &str, name: &str, args: Value) -> Value {
@@ -195,6 +231,14 @@ async fn loopback() {
         let app=Daemon::new(Store::open(":memory:".as_ref()).await.unwrap(),HashMap::new(),None);
         let server=tokio::spawn(serve(app.clone(),logs,http));
         check_protocol(&base).await;
+        let before = app.publish.receiver_count();
+        let mut live=client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap();
+        assert!(live.chunk().await.unwrap().is_some());
+        assert_eq!(app.publish.receiver_count(),before+1);
+        drop(live);
+        while app.publish.receiver_count()!=before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(rpc_at(&base,"task_list",json!({})).await,json!({"tasks":[]}));
         let request=|prompt:&str|json!({"task":"implement","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         let w=rpc_at(&base,"worker_start",request("edit")).await;
@@ -220,7 +264,7 @@ async fn loopback() {
         assert!(!history.to_string().contains("test-session"));
         assert_eq!(rpc_at(&base,"task_list",json!({})).await,json!({"tasks":[{
             "worker":"w1","title":"Read tests","model":"claude-sonnet-5-5","status":"idle",
-            "progress":{"done":1,"total":2},"stage":"Checking","on_stage":false,"estimated_usd":null
+            "progress":{"done":1,"total":2},"stage":"Checking","estimated_usd":null
         }]}));
         assert!(call(&app,Some("other"),None,"worker_status",&json!({"worker":"w1"})).await.is_err());
         let failure=rpc_at(&base,"report_failure",json!({"worker":"w1","blame":"orchestrator","kind":"incomplete","explanation":"missing detail"})).await;
@@ -301,12 +345,20 @@ async fn check_protocol(base: &str) {
                 "worker_start",
                 "worker_status",
                 "worker_stop",
+                "worker_wait",
             ],
         ),
         (
             true,
             true,
-            vec!["commit", "milestones", "roles_list", "say", "worker_state"],
+            vec![
+                "commit",
+                "milestones",
+                "roles_list",
+                "say",
+                "tell_lead",
+                "worker_state",
+            ],
         ),
         (
             false,
@@ -384,7 +436,7 @@ async fn check_protocol(base: &str) {
     assert_eq!(value, quota);
 }
 
-/// A garden viewer reading the stream the daemon sends it.
+/// A subscriber reading the stream the daemon sends it.
 struct Viewer(axum::body::BodyDataStream);
 impl Viewer {
     async fn open(app: &App, run: Option<&str>) -> Self {
@@ -542,13 +594,13 @@ async fn signals() {
         let waiting = invoke(&app, Some("r1"), None, "task_list", &json!({})).await.unwrap();
         assert_eq!(waiting, json!({"tasks":[{
             "worker":"w1","title":"linger","model":"claude-sonnet-5-5","status":"waiting",
-            "progress":null,"stage":null,"on_stage":false,"estimated_usd":null
+            "progress":null,"stage":null,"estimated_usd":null
         }]}));
         let working = invoke(&app, Some("r2"), None, "task_list", &Value::Null).await.unwrap();
         assert_eq!(working["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(working["tasks"][0]["worker"], "w2");
         assert_eq!(working["tasks"][0]["status"], "working");
-        assert_eq!(working["tasks"][0]["on_stage"], true);
+        assert_eq!(working["tasks"][0]["status"], "working");
         say("r2", "w2", "seven".into()).await.unwrap();
         say("r1", "w1", "eight".into()).await.unwrap();
         let rows = one.until(spoke("eight")).await;
@@ -629,3 +681,5 @@ async fn signals() {
     .await
     .unwrap();
 }
+
+mod delivery;

@@ -20,9 +20,9 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-/// The garden tool as Claude Code and Antigravity name it. It only shows the user a card, so the
+/// The Fern tool as Claude Code and Antigravity name it. It only shows the user a card, so the
 /// desktop can answer yes when Claude Code asks about it.
-pub const TOOL: &str = "mcp__garden__handoff";
+pub const TOOL: &str = "mcp__fern__handoff";
 
 /// Clients that report their tools to Fern and ask it before a call. Antigravity does neither.
 const CLIENTS: [&str; 2] = ["codex", "claude"];
@@ -261,7 +261,7 @@ fn asked(driver: &str, row: &Value) -> Vec<Value> {
             let made = row["method"] == "item/completed"
                 && item["type"] == "mcpToolCall"
                 && item["status"] == "completed"
-                && item["server"] == "garden"
+                && item["server"] == "fern"
                 && item["tool"] == "handoff";
             made.then(|| item["arguments"].clone())
                 .into_iter()

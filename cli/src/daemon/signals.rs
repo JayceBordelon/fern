@@ -1,4 +1,4 @@
-//! What a running worker tells the garden: a line to say and whether it is waiting.
+//! Live participant status and waiting state for a running worker.
 //! Both go straight to the viewers. Speech is never stored, logged, synced or replayed.
 //! The latest state stays in memory so a viewer that connects mid-turn still sees it.
 use super::*;
@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 /// Speech is measured in user-perceived characters. JSON Schema counts Unicode scalars,
 /// so its ceiling is the viewer's separate wire limit, including combining marks.
 const SPEECH_MAX: usize = 44;
-const WIRE_MAX: usize = crate::garden::MAX_TEXT;
+const WIRE_MAX: usize = 256;
 /// The longest reason a worker can give for waiting, in characters.
 const REASON_MAX: usize = 120;
 
@@ -93,7 +93,7 @@ fn one_sentence(text: &str) -> bool {
 }
 
 /// The arguments themselves once they hold nothing but `names`, so none can aim at another worker.
-fn only<'a>(args: &'a Value, names: &[&str]) -> Result<&'a Value> {
+pub(super) fn only<'a>(args: &'a Value, names: &[&str]) -> Result<&'a Value> {
     let object = args
         .as_object()
         .context("Supply the arguments as an object.")?;
@@ -147,7 +147,7 @@ impl Daemon {
         // Checking and publishing under the log lock keeps a message from outliving its turn.
         let mut log = self.log.lock().await;
         ensure!(
-            self.running(run, who) && !matches!(log.turns.get(&worker), Some(Turn::Over)),
+            self.workers.running(run, who) && !matches!(log.turns.get(&worker), Some(Turn::Over)),
             "Only a running worker can {}.",
             if kind == "speech" {
                 "speak"
@@ -163,11 +163,6 @@ impl Daemon {
         }
         let _ = self.publish.send(Arc::new(message));
         Ok(format!("{who}: {outcome}").into())
-    }
-    fn running(&self, run: &str, who: &str) -> bool {
-        self.workers.list().iter().any(|w| {
-            w["run"] == run && w["id"] == who && w["status"] == "working" && w["pid"].is_number()
-        })
     }
 }
 
@@ -321,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn bubbles_accept_one_printable_sentence_in_graphemes() {
+    fn statuses_accept_one_printable_sentence_in_graphemes() {
         let speech = |text: &str| parse("say", &json!({"text":text})).is_ok();
         for msg in [
             "Reading v1.2 now.",
@@ -512,7 +507,10 @@ mod tests {
             (vec![], false),
         ] {
             let names = listed(&app, &headers).await;
-            for tool in ["say", "worker_state"] {
+            let lead = headers.contains(&("x-fern-run", "r1"))
+                && !headers.contains(&("x-fern-agent", "w1"));
+            assert_eq!(names.iter().any(|n| n == "worker_wait"), lead);
+            for tool in ["say", "worker_state", "tell_lead"] {
                 assert_eq!(names.iter().any(|n| n == tool), shown, "{tool} {headers:?}");
             }
         }

@@ -41,6 +41,7 @@ fn reply(v: Value) -> Response {
     ([("cache-control", "no-store")], Json(v)).into_response()
 }
 
+pub(crate) mod messages;
 mod signals;
 mod task_list;
 use signals::Turn;
@@ -89,14 +90,18 @@ impl Daemon {
     pub(crate) async fn record(
         &self,
         make: impl FnOnce(&mut Ingest) -> Result<Vec<Value>>,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         let mut log = self.log.lock().await;
         let messages = make(&mut log.ingest)?;
         if messages.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
+        let mut message_seq = None;
         let written = self.store.write(messages).await?;
         for m in written {
+            if let Some(message) = m.get("msg") {
+                message_seq = message["seq"].as_i64();
+            }
             log.observe_task(&m);
             if let Some(step) = m.get("milestone") {
                 log.milestones.insert(
@@ -113,7 +118,7 @@ impl Daemon {
             }
             let _ = self.publish.send(Arc::new(m));
         }
-        Ok(())
+        Ok(message_seq)
     }
     pub(crate) async fn driver(&self, run: &str) -> Value {
         self.log.lock().await.ingest.driver_of(run)
@@ -171,13 +176,23 @@ fn filter_live_event(msg: &mut Arc<Value>, run_filtered: bool) {
 
 async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     let run = params.get("run").cloned();
+    let to = params.get("to").cloned();
+    if let Some(id) = to.as_deref()
+        && id != "lead"
+        && id != "*"
+        && !id
+            .strip_prefix('w')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(bad("Expected to=lead or a worker id."));
+    }
     let after = params
         .get("after")
         .map(|s| s.parse::<i64>())
         .transpose()
         .map_err(bad)?
         .unwrap_or(0);
-    let plans = params.contains_key("usage");
+    let plans = to.is_none() && params.contains_key("usage");
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
     let log = app.log.lock().await;
@@ -206,17 +221,30 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         yield Ok::<_,std::io::Error>(format!("{initial}\n"));
         let mut refresh=tokio::time::interval(Duration::from_secs(300));
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        for row in runs {yield Ok(format!("{}\n",json!({"run":row})))}
-        for row in agents {yield Ok(format!("{}\n",json!({"agent":row})))}
+        if to.is_none() {
+            for row in runs {yield Ok(format!("{}\n",json!({"run":row})))}
+            for row in agents {yield Ok(format!("{}\n",json!({"agent":row})))}
+        }
         let mut seq=after;
         while seq<last && !app.stop.is_cancelled(){
             match app.store.replay_page(seq,last,run.clone()).await {
                 Ok(page) if page.is_empty()=>break,
-                Ok(page)=>for row in page{seq=row["seq"].as_i64().unwrap_or(last);yield Ok(format!("{}\n",json!({"event":row})))},
+                Ok(page) => for row in page {
+                    seq = row["seq"].as_i64().unwrap_or(last);
+                    if row.get("to").is_some() {
+                        if messages::addressed(&row, to.as_deref()) {
+                            yield Ok(format!("{}\n", json!({"msg":row})));
+                        }
+                    } else if to.is_none() {
+                        yield Ok(format!("{}\n", json!({"event":row})));
+                    }
+                },
                 Err(e)=>{yield Err(std::io::Error::other(e));return}
             }
         }
-        for m in milestones.into_iter().chain(states) {yield Ok(format!("{m}\n"))}
+        if to.is_none() {
+            for m in milestones.into_iter().chain(states) {yield Ok(format!("{m}\n"))}
+        }
         if mark {yield Ok(format!("{}\n",json!({"snapshot":"end"})))}
         loop{
             tokio::select!{
@@ -227,7 +255,13 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                 },
                 msg=live.recv()=>match msg{
                     Ok(mut msg)=>{
-                        if let Some(v)=msg.get("usage"){
+                        if let Some(m) = msg.get("msg") {
+                            if run.as_ref().is_some_and(|r| m["run"] != *r)
+                                || !messages::addressed(m, to.as_deref())
+                                || m["seq"].as_i64().is_some_and(|n| n <= seq) { continue }
+                        } else if to.is_some() {
+                            continue
+                        } else if let Some(v)=msg.get("usage"){
                             if !plans || usage==*v {continue}
                             usage=v.clone();
                         } else {
@@ -288,6 +322,10 @@ async fn require_native(request: axum::extract::Request, next: axum::middleware:
     next.run(request).await
 }
 async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+    // A long poll owns its subscription only while the client is connected.
+    if msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait" {
+        return dispatch(app, headers, msg).await;
+    }
     // A disconnected client must not strand a child between spawn and monitor registration.
     tokio::spawn(dispatch(app, headers, msg))
         .await
@@ -315,7 +353,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     let params = &msg["params"];
     let result = match msg["method"].as_str() {
         Some("initialize") => {
-            json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern-garden","version":VERSION}})
+            json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}})
         }
         Some("ping") => json!({}),
         Some("tools/list") => {
@@ -327,8 +365,10 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                 .iter()
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
-                    Some("commit" | "say" | "worker_state") => agent.is_some() && run.is_some(),
-                    Some("routing_guide" | "report_failure" | "task_list") => {
+                    Some("commit" | "say" | "worker_state" | "tell_lead") => {
+                        agent.is_some() && run.is_some()
+                    }
+                    Some("routing_guide" | "report_failure" | "task_list" | "worker_wait") => {
                         agent.is_none() && run.is_some()
                     }
                     _ => agent.is_none(),
@@ -423,6 +463,10 @@ async fn call(
         );
         return app.workers.commit(run, who, message).await;
     }
+    if name == "tell_lead" {
+        let who = agent.context("Only a worker can use tell_lead.")?;
+        return app.tell_lead(run, who, args).await;
+    }
     if name == "say" || name == "worker_state" {
         let who = agent.with_context(|| format!("Only a worker can use {name}."))?;
         return app.signal(run, who, name, args).await;
@@ -431,6 +475,9 @@ async fn call(
         agent.is_none(),
         "Workers cannot delegate or manage other workers."
     );
+    if name == "worker_wait" {
+        return app.worker_wait(run, args).await;
+    }
     if matches!(name, "routing_guide" | "task_list") {
         ensure!(
             args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
@@ -640,7 +687,7 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn garden_rejects_foreign_hosts_and_browser_origins() {
+    fn daemon_rejects_foreign_hosts_and_browser_origins() {
         let mut h = HeaderMap::new();
         assert!(!native_caller(&h));
         h.insert("host", "localhost:4318".parse().unwrap());
@@ -814,6 +861,7 @@ mod tests {
             "worker_status",
             "worker_send",
             "worker_stop",
+            "worker_wait",
             "report_failure",
             "routing_guide",
             "task_list",

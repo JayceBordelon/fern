@@ -1,4 +1,4 @@
-use crate::GARDEN_URL;
+use crate::DAEMON_URL;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
 const OTLP_URL: &str = "http://127.0.0.1:4318";
-const MILESTONES_TOOL: &str = "mcp__garden__milestones";
+const MILESTONES_TOOL: &str = "mcp__fern__milestones";
 const ORCHESTRATOR_PROMPT: &str = include_str!("../assets/driver.txt");
 
 const CREDENTIAL_VARS: &[&str] = &[
@@ -70,7 +70,7 @@ pub async fn desktop_codex(
     let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
     command
         .env("PATH", path)
-        .args(codex_config(fern, &desktop_garden_args(run, workspace))?);
+        .args(codex_config(fern, &desktop_mcp_args(run, workspace))?);
     if orchestrate {
         let (prior, _) = codex_instructions(codex, cwd, &[], Some(path)).await?;
         command.arg("-c").arg(codex_prompt(prior.as_deref())?);
@@ -111,7 +111,7 @@ pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     cmd.current_dir(cwd);
     let config = stdio_mcp(
         fern.to_str().context("Invalid CLI path")?,
-        &desktop_garden_args(run, root),
+        &desktop_mcp_args(run, root),
     );
     match harness {
         "claude" => {
@@ -300,7 +300,14 @@ async fn prepare_driver(
                 .arg("--model")
                 .arg(model)
                 .arg("--mcp-config")
-                .arg(claude_mcp(run, None).to_string())
+                .arg(
+                    claude_lead_mcp(
+                        run,
+                        &self_exe,
+                        env::var("FERN_CLAUDE_CHANNEL").as_deref() == Ok("1"),
+                    )
+                    .to_string(),
+                )
                 .arg("--settings")
                 .arg(claude_settings(run, &self_exe).to_string());
             append_session(&mut command, session);
@@ -315,7 +322,7 @@ async fn prepare_driver(
             command
                 .arg("-m")
                 .arg(model)
-                .args(codex_config(&fern_command()?, &garden_args(run, None))?);
+                .args(codex_config(&fern_command()?, &mcp_args(run, None))?);
             command.args(final_args);
         }
         "agy" => {
@@ -698,14 +705,11 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         "-c".to_owned(),
         "otel.log_user_prompt=false".to_owned(),
         "-c".to_owned(),
-        format!(
-            "mcp_servers.garden.command={}",
-            serde_json::to_string(fern)?
-        ),
+        format!("mcp_servers.fern.command={}", serde_json::to_string(fern)?),
         "-c".to_owned(),
-        format!("mcp_servers.garden.args={}", serde_json::to_string(args)?),
+        format!("mcp_servers.fern.args={}", serde_json::to_string(args)?),
         "-c".to_owned(),
-        "mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned(),
+        "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
     ])
 }
 
@@ -714,7 +718,7 @@ fn fern_command() -> Result<String> {
     Ok(exe.to_string_lossy().into_owned())
 }
 
-fn garden_args(run: &str, agent: Option<&str>) -> Vec<String> {
+fn mcp_args(run: &str, agent: Option<&str>) -> Vec<String> {
     let mut args = vec!["mcp".to_owned(), "--run".to_owned(), run.to_owned()];
     if let Some(agent) = agent {
         args.extend(["--agent".to_owned(), agent.to_owned()]);
@@ -722,14 +726,23 @@ fn garden_args(run: &str, agent: Option<&str>) -> Vec<String> {
     args
 }
 
-fn desktop_garden_args(run: &str, cwd: &str) -> Vec<String> {
-    let mut args = garden_args(run, None);
+fn desktop_mcp_args(run: &str, cwd: &str) -> Vec<String> {
+    let mut args = mcp_args(run, None);
     args.extend(["--worker-cwd".to_owned(), cwd.to_owned()]);
     args
 }
 
 fn stdio_mcp(command: &str, args: &[String]) -> Value {
-    json!({ "mcpServers": { "garden": { "command": command, "args": args } } })
+    json!({ "mcpServers": { "fern": { "command": command, "args": args } } })
+}
+
+fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
+    if !channel {
+        return claude_mcp(run, None);
+    }
+    let mut args = mcp_args(run, None);
+    args.push("--claude-channel".into());
+    stdio_mcp(&exe.to_string_lossy(), &args)
 }
 
 fn claude_mcp(run: &str, agent: Option<&str>) -> Value {
@@ -740,9 +753,9 @@ fn claude_mcp(run: &str, agent: Option<&str>) -> Value {
     }
     json!({
         "mcpServers": {
-            "garden": {
+            "fern": {
                 "type": "http",
-                "url": format!("{GARDEN_URL}/mcp"),
+                "url": format!("{DAEMON_URL}/mcp"),
                 "headers": Value::Object(headers)
             }
         }
@@ -779,7 +792,7 @@ fn shell_quote(word: &str) -> String {
 }
 
 fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
-    let config = stdio_mcp(&fern_command()?, &garden_args(run, agent));
+    let config = stdio_mcp(&fern_command()?, &mcp_args(run, agent));
     agy_workspace_at(&config, agent.is_none() && orchestrate)
 }
 
@@ -815,7 +828,7 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
 
 fn set_harness_env(command: &mut Command, harness: &str, run: &str, agent: Option<&str>) {
     clean_env(command);
-    command.env("FERN_RUN", run).env("FERN_GARDEN", "1").env(
+    command.env("FERN_RUN", run).env(
         "OTEL_RESOURCE_ATTRIBUTES",
         match agent {
             Some(agent) => format!("fern.run={run},fern.agent={agent}"),
@@ -877,6 +890,8 @@ fn worker_at(
             let mut command = Command::new(exe);
             command.args([
                 "-p",
+                "--input-format",
+                "stream-json",
                 "--output-format",
                 "stream-json",
                 "--verbose",
@@ -899,7 +914,7 @@ fn worker_at(
                     r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true}}"#,
                     "--strict-mcp-config",
                     "--allowedTools",
-                    "Edit,Write,NotebookEdit,mcp__garden__*",
+                    "Edit,Write,NotebookEdit,mcp__fern__*",
                 ]);
             }
             command
@@ -908,8 +923,7 @@ fn worker_at(
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
-            command.args(["--", &worker_prompt]);
-            (command, None, None)
+            (command, None, Some(claude_input(&worker_prompt)))
         }
         "codex" => {
             let mut command = Command::new(exe);
@@ -940,7 +954,7 @@ fn worker_at(
             } else {
                 command.args(["-s", "workspace-write"]);
             }
-            command.args(codex_config(&fern_command()?, &garden_args(run, Some(id)))?);
+            command.args(codex_config(&fern_command()?, &mcp_args(run, Some(id)))?);
             if let Some(resume) = resume {
                 command.arg(resume);
             }
@@ -981,6 +995,12 @@ fn worker_at(
         workspace,
         input,
     })
+}
+
+pub(crate) fn claude_input(text: &str) -> String {
+    let record =
+        json!({"type":"user","message":{"role":"user","content":text},"parent_tool_use_id":null});
+    format!("{record}\n")
 }
 
 fn worker_note(id: &str) -> String {
@@ -1052,6 +1072,22 @@ mod tests {
     }
 
     #[test]
+    fn claude_channel_is_an_explicit_terminal_lead_option() {
+        let exe = Path::new("/bin/fern");
+        let default = claude_lead_mcp("r1", exe, false);
+        assert_eq!(default["mcpServers"]["fern"]["type"], "http");
+        let enabled = claude_lead_mcp("r1", exe, true);
+        assert_eq!(
+            enabled["mcpServers"]["fern"]["args"],
+            json!(["mcp", "--run", "r1", "--claude-channel"])
+        );
+        assert_eq!(
+            claude_mcp("r1", Some("w1"))["mcpServers"]["fern"]["type"],
+            "http"
+        );
+    }
+
+    #[test]
     fn claude_settings_quote_hook_paths_and_keep_run_arguments_structured() {
         let exe = Path::new("/tmp/a path/it's fern");
         let settings = claude_settings("run '7", exe);
@@ -1061,7 +1097,7 @@ mod tests {
         );
         assert_eq!(
             settings["hooks"]["PreToolUse"][0]["matcher"],
-            "Agent|Task|mcp__garden__milestones"
+            "Agent|Task|mcp__fern__milestones"
         );
         assert_eq!(
             settings["hooks"]["SessionStart"][0]["hooks"][0]["args"],
@@ -1178,7 +1214,7 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join(".agents/mcp_config.json")).unwrap())
                 .unwrap();
         assert_eq!(
-            config["mcpServers"]["garden"]["args"],
+            config["mcpServers"]["fern"]["args"],
             json!(["mcp", "--run", "r3"])
         );
     }
@@ -1209,11 +1245,17 @@ mod tests {
             args.windows(2)
                 .any(|pair| pair == ["--strict-mcp-config", "--allowedTools"])
         );
-        assert!(args.iter().any(|arg| {
-            arg.starts_with(
-                "say 'hi'\n\nDo the work yourself. Never delegate to subagents or start other workers.",
-            )
-        }));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--input-format", "stream-json"])
+        );
+        assert!(!args.iter().any(|arg| arg.contains("say 'hi'")));
+        let input: Value = serde_json::from_str(ordinary.input.as_deref().unwrap()).unwrap();
+        assert_eq!(input["type"], "user");
+        assert_eq!(input["message"]["role"], "user");
+        assert!(input["message"]["content"].as_str().unwrap().starts_with(
+            "say 'hi'\n\nDo the work yourself. Never delegate to subagents or start other workers.",
+        ));
         assert!(!args.contains(&"--resume".to_owned()));
 
         let resumed = worker_at(
@@ -1255,7 +1297,7 @@ mod tests {
         );
         assert!(args.contains(&"--ignore-user-config".to_owned()));
         assert!(
-            args.contains(&"mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned())
+            args.contains(&"mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned())
         );
 
         let resumed = worker_at(
@@ -1296,7 +1338,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn signal_tools_need_no_permission_beyond_the_garden_ones() {
+    async fn signal_tools_need_no_permission_beyond_the_fern_ones() {
         let flag = |args: &[String], name: &str| {
             let at = args.iter().position(|arg| arg == name)?;
             args.get(at + 1).cloned()
@@ -1308,11 +1350,11 @@ mod tests {
             );
             strings(&worker.unwrap().cmd)
         };
-        // The wildcard already lets a sandboxed worker call every tool of the garden server.
+        // The wildcard already lets a sandboxed worker call every tool of the Fern server.
         let sandboxed = claude(false);
         assert_eq!(
             flag(&sandboxed, "--allowedTools").as_deref(),
-            Some("Edit,Write,NotebookEdit,mcp__garden__*")
+            Some("Edit,Write,NotebookEdit,mcp__fern__*")
         );
         let full = claude(true);
         assert!(full.contains(&"--dangerously-skip-permissions".to_owned()));
@@ -1342,11 +1384,10 @@ mod tests {
             let worker = worker_at(&exe, harness, "r1", "w1", "m", "low", "task", None, false);
             strings(&worker.unwrap().cmd)
         };
-        // Codex approves the whole garden server. Antigravity asks its own policy about it.
+        // Codex approves the whole Fern server. Antigravity asks its own policy about it.
         let codex = other("codex");
         assert!(
-            codex
-                .contains(&"mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned())
+            codex.contains(&"mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned())
         );
         let agy = other("agy");
         assert!(!agy.contains(&"--dangerously-skip-permissions".to_owned()));
@@ -1355,7 +1396,7 @@ mod tests {
             assert!(
                 !args
                     .iter()
-                    .any(|arg| arg.contains("garden__say") || arg.contains("garden__worker_state"))
+                    .any(|arg| arg.contains("fern__say") || arg.contains("fern__worker_state"))
             );
         }
     }
@@ -1473,8 +1514,8 @@ mod tests {
         let config: Value =
             serde_json::from_slice(&fs::read(root.join(".agents/mcp_config.json")).unwrap())
                 .unwrap();
-        assert_eq!(config["mcpServers"]["garden"]["args"][3], "--agent");
-        assert_eq!(config["mcpServers"]["garden"]["args"][4], "w3");
+        assert_eq!(config["mcpServers"]["fern"]["args"][3], "--agent");
+        assert_eq!(config["mcpServers"]["fern"]["args"][4], "w3");
         drop(prepared);
         assert!(!root.exists());
     }
@@ -1531,7 +1572,7 @@ done
             };
             assert_eq!(prepared.cmd.as_std().get_current_dir(), Some(cwd));
             assert_eq!(
-                config["mcpServers"]["garden"],
+                config["mcpServers"]["fern"],
                 json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]})
             );
         }
@@ -1560,7 +1601,6 @@ done
         assert_eq!(command.as_std().get_current_dir(), Some(cwd.as_path()));
         assert_eq!(env_value(&command, "PATH").as_deref(), path.to_str());
         assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
-        assert_eq!(env_value(&command, "FERN_GARDEN").as_deref(), Some("1"));
         assert_eq!(env_value(&command, "FERN_AGENT"), None);
         assert_eq!(
             env_value(&command, "OTEL_RESOURCE_ATTRIBUTES").as_deref(),
@@ -1578,13 +1618,13 @@ done
             .collect::<Vec<_>>()
             .join("\n");
         let config: Value = toml::from_str(&overrides).unwrap();
-        let garden = &config["mcp_servers"]["garden"];
-        assert_eq!(garden["command"], json!(fern));
+        let server = &config["mcp_servers"]["fern"];
+        assert_eq!(server["command"], json!(fern));
         assert_eq!(
-            garden["args"],
+            server["args"],
             json!(["mcp", "--run", "r7", "--worker-cwd", cwd])
         );
-        assert_eq!(garden["default_tools_approval_mode"], "approve");
+        assert_eq!(server["default_tools_approval_mode"], "approve");
         assert_eq!(config["otel"]["log_user_prompt"], false);
         assert_eq!(
             config["otel"]["exporter"]["otlp-http"],
@@ -1621,7 +1661,7 @@ done
             &args[1..],
             codex_config(
                 fern.to_str().unwrap(),
-                &desktop_garden_args("r7", cwd.to_str().unwrap())
+                &desktop_mcp_args("r7", cwd.to_str().unwrap())
             )
             .unwrap()
         );

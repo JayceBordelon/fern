@@ -8,7 +8,7 @@ pub(super) struct Specialist {
     pub guidance: &'static str,
 }
 
-/// Every name `worker_start` accepts, lowercase. The garden draws one portrait for each.
+/// Every name `worker_start` accepts, lowercase.
 pub(super) static SPECIALISTS: [Specialist; 15] = [
     Specialist {
         name: "researcher",

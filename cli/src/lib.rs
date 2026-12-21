@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const GARDEN_URL: &str = "http://127.0.0.1:4319";
+pub const DAEMON_URL: &str = "http://127.0.0.1:4319";
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -51,7 +51,6 @@ pub fn client() -> &'static reqwest::Client {
 }
 
 pub mod connections;
-pub mod garden;
 pub mod impact;
 pub mod ledger;
 pub mod local;

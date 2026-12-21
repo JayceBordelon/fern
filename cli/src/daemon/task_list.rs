@@ -60,7 +60,7 @@ impl Log {
             let progress = step.map(|m| json!({"done":m["done"],"total":m["total"]}));
             tasks.push(json!({
                 "worker":id, "title":task.title, "model":worker["model"],
-                "status":status, "on_stage":status == "working",
+                "status":status,
                 "progress":progress, "stage":step.map(|m| &m["label"]),
                 "estimated_usd":task.estimated_usd
             }));

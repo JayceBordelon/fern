@@ -1,0 +1,290 @@
+//! The stream is an ordered record. Terminal leads consume batches through
+//! worker_wait, with the bus serving only as a wakeup for durable inbox reads.
+use super::*;
+use tokio::time::{Instant, sleep_until};
+
+pub(super) fn addressed(msg: &Value, to: Option<&str>) -> bool {
+    to.is_none_or(|id| msg["to"] == id || (id.starts_with('w') && msg["to"] == "*"))
+}
+
+pub(crate) fn message(run: &str, from: &str, to: &str, kind: &str, text: &str) -> Value {
+    json!({"msg":{"v":1,"run":run,"from":from,"to":to,"kind":kind,
+                 "text":text,"re":null,"ts_ms":now_ms()}})
+}
+
+impl Daemon {
+    pub(super) async fn tell_lead(&self, run: &str, who: &str, args: &Value) -> Result<Value> {
+        signals::only(args, &["kind", "text"])?;
+        let kind = args["kind"]
+            .as_str()
+            .filter(|k| matches!(*k, "note" | "question"))
+            .context("Set kind to note or question.")?;
+        let text = message_text(&args["text"])?;
+        let seq = self
+            .record(|_| {
+                ensure!(
+                    self.workers.running(run, who),
+                    "Only a running worker can contact the lead."
+                );
+                Ok(vec![message(run, who, "lead", kind, text)])
+            })
+            .await?;
+        Ok(json!({"seq":seq}))
+    }
+
+    pub(super) async fn worker_wait(&self, run: &str, args: &Value) -> Result<Value> {
+        if !args.is_null() {
+            signals::only(args, &["timeout_s"])?;
+        }
+        let seconds = args
+            .get("timeout_s")
+            .map(|v| v.as_u64().context("Use a nonnegative timeout in seconds."))
+            .transpose()?
+            .unwrap_or(30);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(seconds))
+            .context("Timeout too large.")?;
+        // Subscribe before looking in SQLite, including on the first poll.
+        let mut live = self.publish.subscribe();
+        loop {
+            let (batch, due) = self.store.take_messages(run.into(), now_ms()).await?;
+            if !batch.is_empty() || Instant::now() >= deadline {
+                return Ok(Value::Array(batch));
+            }
+            let next = due
+                .map(|ms| Instant::now() + Duration::from_millis(ms))
+                .unwrap_or(deadline);
+            loop {
+                tokio::select! {
+                    _ = self.stop.cancelled() => return Ok(json!([])),
+                    _ = sleep_until(next.min(deadline)) => break,
+                    row = live.recv() => match row {
+                        Ok(row) if row["msg"]["run"] != run || row["msg"]["to"] != "lead" => continue,
+                        // A lagged receiver also recovers from the ledger.
+                        _ => break,
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn message_text(value: &Value) -> Result<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
+        .context("Supply a nonempty message.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    async fn fixture() -> App {
+        Daemon::new(
+            Store::open(":memory:".as_ref()).await.unwrap(),
+            HashMap::new(),
+            None,
+        )
+    }
+
+    async fn next(body: &mut axum::body::BodyDataStream) -> Value {
+        loop {
+            let bytes = tokio::time::timeout(Duration::from_secs(2), body.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if bytes.as_ref() != b"\n" {
+                return serde_json::from_slice(&bytes).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn filter_and_after_apply_to_replay_and_live_and_drop_releases_each_subscription() {
+        let app = fixture().await;
+        let mut q = message("r1", "w1", "lead", "question", "which?");
+        q["msg"]["ts_ms"] = 42.into();
+        let note = message("r1", "w2", "lead", "note", "working");
+        let other = message("r2", "w1", "lead", "question", "elsewhere");
+        let all = message("r1", "lead", "*", "note", "everyone");
+        let only = message("r1", "lead", "w2", "note", "private");
+        let event = json!({"event":{"run_id":"r1","agent_id":"w2","kind":"tool"}});
+        app.record(|_| {
+            Ok(vec![
+                note.clone(),
+                event.clone(),
+                other.clone(),
+                q.clone(),
+                all.clone(),
+                only.clone(),
+            ])
+        })
+        .await
+        .unwrap();
+        let before = app.publish.receiver_count();
+        let open = |recipient: &str| {
+            let mut p = Params::from([("run".into(), "r1".into()), ("after".into(), "1".into())]);
+            if !recipient.is_empty() {
+                p.insert("to".into(), recipient.into());
+            }
+            stream(State(app.clone()), Query(p))
+        };
+        let mut lead = open("lead").await.unwrap().into_body().into_data_stream();
+        let mut worker = open("w1").await.unwrap().into_body().into_data_stream();
+        let mut raw = open("").await.unwrap().into_body().into_data_stream();
+        assert_eq!(app.publish.receiver_count(), before + 3);
+        app.record(|_| Ok(vec![event, other, only, all, note]))
+            .await
+            .unwrap();
+        q["msg"]["seq"] = 4.into();
+        assert_eq!(next(&mut lead).await, q);
+        assert_eq!(next(&mut lead).await["msg"]["seq"], 11);
+        assert_eq!(next(&mut worker).await["msg"]["seq"], 5);
+        assert_eq!(next(&mut worker).await["msg"]["seq"], 10);
+        assert_eq!(next(&mut raw).await["event"]["seq"], 2);
+        assert_eq!(next(&mut raw).await, q);
+        for n in [5, 6, 7, 9, 10, 11] {
+            let row = next(&mut raw).await;
+            let key = if n == 7 { "event" } else { "msg" };
+            assert_eq!(row[key]["seq"], n);
+        }
+        drop((lead, worker, raw));
+        assert_eq!(app.publish.receiver_count(), before);
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restart_keeps_delivery_and_replay_independent_and_deletion_removes_message_text()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let store = Store::open(&path).await?;
+        let workspace = format!("ws-{}", "1".repeat(64));
+        let query = json!({"op":"search","profile_id":"local","workspace_id":workspace,
+                          "run_id":"r1","source":"message"});
+        let opened = store
+            .ledger(json!({
+                "op":"append","profile_id":"local","workspace_id":workspace,
+                "run_id":"r1","source":"desktop","kind":"session.opened","event_id":"start"
+            }))
+            .await?;
+        let after = opened["seq"].as_i64().unwrap();
+        let saved = store
+            .write(vec![
+                message("r1", "w1", "lead", "note", "private text"),
+                message("r1", "w1", "lead", "question", "input needed"),
+            ])
+            .await?;
+        store.close().await?;
+        let store = Store::open(&path).await?;
+        let (batch, _) = store.take_messages("r1".into(), now_ms()).await?;
+        assert_eq!(batch, [saved[0]["msg"].clone(), saved[1]["msg"].clone()]);
+        let history = store.ledger(query.clone()).await?;
+        assert_eq!(history["items"].as_array().unwrap().len(), 2);
+        assert!(!history.to_string().contains("private text"));
+        store.close().await?;
+
+        let store = Store::open(&path).await?;
+        assert!(
+            store
+                .take_messages("r1".into(), now_ms())
+                .await?
+                .0
+                .is_empty()
+        );
+        let (_, _, last) = store.replay_start(Some("r1".into())).await?;
+        let rows = store
+            .replay_page(after + 1, last, Some("r1".into()))
+            .await?;
+        assert_eq!(rows, [batch[1].clone()]);
+        let mut delete = query;
+        delete["op"] = "delete".into();
+        assert_eq!(store.ledger(delete).await?["deleted"], 2);
+        assert!(store.replay_page(after, last, None).await?.is_empty());
+        store.close().await
+    }
+
+    #[tokio::test]
+    async fn unanswered_notes_wait_and_urgent_messages_cannot_skip_held_notes() -> Result<()> {
+        let app = fixture().await;
+        let add = |kind: &'static str| {
+            let mut row = message("r", "w2", "lead", kind, kind);
+            row["msg"]["ts_ms"] = 1_000.into();
+            app.record(move |_| Ok(vec![row]))
+        };
+        let take = |at| app.store.take_messages("r".into(), at);
+        add("note").await?;
+        assert_eq!(take(1_000).await?, (vec![], Some(30_000)));
+        add("question").await?;
+        let (batch, _) = take(2_000).await?;
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0]["kind"], "note");
+        assert_eq!(batch[1]["kind"], "question");
+        add("note").await?;
+        add("done").await?;
+        let (batch, _) = take(3_000).await?;
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0]["kind"], "done");
+        assert_eq!(take(31_999).await?, (vec![], Some(1)));
+        assert_eq!(take(32_000).await?.0[0]["seq"], 3);
+        assert_eq!(take(32_001).await?, (vec![], None));
+        app.store.close().await
+    }
+
+    #[tokio::test]
+    async fn wait_is_scoped_cancellable_and_wakes_on_first_question() -> Result<()> {
+        let app = fixture().await;
+        let poll = json!({"timeout_s":0});
+        assert_eq!(
+            call(&app, Some("r"), None, "worker_wait", &poll).await?,
+            json!([])
+        );
+        for bad in [json!({"timeout_s":-1}), json!({"run":"bad"}), json!([])] {
+            assert!(app.worker_wait("r", &bad).await.is_err());
+        }
+        assert!(
+            call(&app, Some("r"), Some("w1"), "worker_wait", &poll)
+                .await
+                .is_err()
+        );
+        let args = json!({"kind":"question","text":"help"});
+        for agent in [None, Some("w1")] {
+            assert!(
+                call(&app, Some("r"), agent, "tell_lead", &args)
+                    .await
+                    .is_err()
+            );
+        }
+        let before = app.publish.receiver_count();
+        let wait = || {
+            let app = app.clone();
+            tokio::spawn(async move { app.worker_wait("r", &json!({})).await })
+        };
+        let first = wait();
+        tokio::task::yield_now().await;
+        assert_eq!(app.publish.receiver_count(), before + 1);
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert_eq!(app.publish.receiver_count(), before);
+        let second = wait();
+        app.record(|_| {
+            Ok(vec![
+                message("other", "w2", "lead", "done", "other"),
+                message("r", "w1", "lead", "note", "hold"),
+            ])
+        })
+        .await?;
+        assert_eq!(app.worker_wait("r", &poll).await?, json!([]));
+        app.record(|_| Ok(vec![message("r", "w2", "lead", "question", "help")]))
+            .await?;
+        let batch = tokio::time::timeout(Duration::from_secs(1), second).await???;
+        assert_eq!(batch.as_array().unwrap().len(), 2);
+        assert_eq!(batch[1]["text"], "help");
+        assert_eq!(app.worker_wait("r", &poll).await?, json!([]));
+        assert_eq!(app.publish.receiver_count(), before);
+        app.store.close().await
+    }
+}

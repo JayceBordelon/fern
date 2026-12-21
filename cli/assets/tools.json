@@ -1,7 +1,7 @@
 [
   {
     "name": "milestones",
-    "description": "Report progress as milestones so the person watching the garden sees a track fill. Call it with done 0, total and the first milestone as label before starting, then again each time one is reached. Pass optional title to set or refine the task title. Workers started by Fern are known by their own id, so agent can be left out there.",
+    "description": "Report completed milestones and the current step for this participant. Call it with done 0, total and the first milestone as label before starting, then again each time one is reached. Pass optional title to set or refine the task title. Workers started by Fern are known by their own id, so agent can be left out there.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -96,7 +96,7 @@
             "operator",
             "librarian"
           ],
-          "description": "Optional specialty that adds a focused brief and picks the worker's character in the garden. It never changes the role, model or access"
+          "description": "Optional specialty that adds a focused brief. It never changes the role, model or access."
         },
         "model": {
           "type": "string",
@@ -112,7 +112,7 @@
         },
         "cwd": {
           "type": "string",
-          "description": "The workspace, default the garden's working directory"
+          "description": "The workspace, defaulting to the chat or daemon working directory"
         }
       },
       "required": [
@@ -124,7 +124,7 @@
   },
   {
     "name": "task_list",
-    "description": "List this run's Fern tasks by worker ID, title and model. Each task shows its status (working, waiting, idle, failed or stopped), whether it is on stage, milestone progress and stage label. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
+    "description": "List this run's Fern tasks by worker ID, title and model. Each task shows its status (working, waiting, idle, failed or stopped), milestone progress and current step. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -152,21 +152,44 @@
   },
   {
     "name": "worker_send",
-    "description": "Send an idle worker a follow-up message in the same session. Check on it with worker_status.",
+    "description": "Message a working worker or resume an idle one. Claude receives messages during the turn. Codex and Antigravity queue them for the next turn. Set re when answering a question.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "worker": {
-          "type": "string"
+          "type": "string",
+          "description": "A worker id or * for every worker in this run"
         },
         "message": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
+        },
+        "re": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Sequence number of the question being answered"
         }
       },
       "required": [
         "worker",
         "message"
-      ]
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "worker_wait",
+    "description": "Wait for the next batch of worker messages. Questions and final replies wake you immediately. Notes are bundled at most once every 30 seconds. Returns an empty list on timeout.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30
+        }
+      }
     }
   },
   {
@@ -260,8 +283,33 @@
     }
   },
   {
+    "name": "tell_lead",
+    "description": "Send the lead a progress note or a question. When blocked, ask a question and keep the turn open.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "note",
+            "question"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ]
+    }
+  },
+  {
     "name": "say",
-    "description": "Show one short sentence over your character for four seconds. Fern leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
+    "description": "Set your one-line participant status. Fern leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -280,7 +328,7 @@
   },
   {
     "name": "worker_state",
-    "description": "Tell the garden whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Fern keeps your latest state for viewers who connect later and clears it when your turn ends. Fern knows which worker you are, so there is no worker argument.",
+    "description": "Report whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Fern keeps your latest state for viewers who connect later and clears it when your turn ends. Fern knows which worker you are, so there is no worker argument.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

@@ -11,9 +11,11 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, 
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
+mod messages;
+
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -68,9 +70,9 @@ const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY starte
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
 const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents";
 const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents WHERE run_id = ?1";
-// Garden viewers read these over loopback, so desktop events must never be part of a replay.
-const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm FROM events WHERE seq > ?1 AND seq <= ?2 AND source = 'garden' ORDER BY seq LIMIT 512";
-const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND source = 'garden' ORDER BY seq LIMIT 512";
+// Only daemon telemetry and agent messages may be replayed over loopback.
+const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL) ORDER BY seq LIMIT 512";
+const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL) ORDER BY seq LIMIT 512";
 
 /// Work sent to the store thread. Each call runs to completion before the next one starts.
 enum Job {
@@ -170,7 +172,7 @@ impl Store {
         .await
     }
 
-    /// Deletes Garden events older than `RETENTION_MS` and runs that started before the cutoff,
+    /// Deletes telemetry older than `RETENTION_MS` and runs that started before the cutoff,
     /// have none left, and are not in `keep`. Returns the removed run ids.
     /// Desktop events expire under the ledger's own limit.
     pub async fn prune(&self, now: i64, keep: Vec<String>) -> Result<Vec<String>> {
@@ -311,6 +313,8 @@ impl Db {
                 upsert_run(&tx, run)?;
             } else if let Some(agent) = msg.get("agent") {
                 upsert_agent(&tx, agent)?;
+            } else if let Some(message) = msg.get_mut("msg") {
+                message["seq"] = messages::insert(&tx, message)?.into();
             } else if let Some(event) = msg.get_mut("event") {
                 let Some(seq) = insert_event(&tx, event)? else {
                     continue;
@@ -345,10 +349,16 @@ impl Db {
     }
 
     fn replay_page(&self, after: i64, last: i64, run: Option<&str>) -> Result<Vec<Value>> {
-        match run {
+        let mut page = match run {
             None => query_json(&self.conn, REPLAY_PAGE, params![after, last]),
             Some(run) => query_json(&self.conn, REPLAY_PAGE_OF_RUN, params![run, after, last]),
+        }?;
+        for row in &mut page {
+            if let Some(Value::String(body)) = row.as_object_mut().unwrap().remove("message") {
+                *row = messages::decode(row["seq"].as_i64().unwrap(), &body)?;
+            }
         }
+        Ok(page)
     }
 
     fn prune(&mut self, now: i64, keep: &[String]) -> Result<Vec<String>> {
@@ -514,10 +524,13 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9 => {}
+        9 | 10 => {}
         _ => upgrade(&tx)?,
     }
-    tx.execute_batch(crate::ledger::SCHEMA)?;
+    if from < 10 {
+        tx.execute_batch(crate::ledger::SCHEMA)?;
+    }
+    tx.execute_batch(messages::SCHEMA)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -839,11 +852,11 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn open_creates_v10_schema_in_wal_mode() -> Result<()> {
+    async fn open_creates_v11_schema_in_wal_mode() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 10);
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         let names = table_names(&path)?;
         for table in [
             "runs",
@@ -1259,7 +1272,7 @@ PRAGMA user_version = 7;
         drop(conn);
 
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 10);
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         assert_eq!(
             store.outbox_batch("u7", 1).await?,
             [(1, r#"{"v":7}"#.to_owned())]
@@ -1332,16 +1345,16 @@ PRAGMA user_version = 7;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 11;")?;
+            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 12;")?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 11"), "{error}");
+        assert!(error.to_string().contains("schema version 12"), "{error}");
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 11);
+        assert_eq!(schema_version(&path)?, 12);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
     }
@@ -1355,13 +1368,13 @@ PRAGMA user_version = 9;
 ";
 
     #[tokio::test(flavor = "current_thread")]
-    async fn v9_events_join_the_ledger_and_keep_their_garden_replay() -> Result<()> {
+    async fn v9_events_join_the_ledger_and_keep_their_telemetry_replay() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?.execute_batch(&format!("{V7}{V9}"))?;
 
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 10);
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         assert_eq!(store.outbox_count("u7").await?, 1);
         let replay = store.replay_page(0, 9, Some("r7".to_owned())).await?;
         assert_eq!(replay.len(), 1);
@@ -1397,6 +1410,7 @@ PRAGMA user_version = 9;
             V6.to_owned(),
             V7.to_owned(),
             format!("{V7}{V9}"),
+            format!("{V7}{V9}{}PRAGMA user_version = 10;", crate::ledger::SCHEMA),
         ] {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("fern.db");
@@ -1435,7 +1449,7 @@ PRAGMA user_version = 9;
 
         Connection::open(&path)?.execute_batch("DROP TABLE ledger_deleted")?;
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 10);
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         assert_eq!(store.replay_page(0, 9, None).await?.len(), 1);
         store.close().await
     }

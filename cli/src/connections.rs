@@ -29,7 +29,7 @@ const MAX_TOOLS: usize = 1024;
 const EMPTY: &str = "No MCP servers configured";
 
 /// Clients whose workers can reach your own servers: (client, standard worker, full access worker).
-/// Every other worker gets the Garden only. The launch flags in `harness.rs` decide this.
+/// Every other worker gets only the Fern server. The launch flags in `harness.rs` decide this.
 const WORKERS: [(&str, bool, bool); 3] = [
     ("codex", false, false),
     ("claude", false, true),
@@ -122,7 +122,7 @@ impl Drop for Group {
 async fn ask(exe: &Path, path: &OsStr, root: &Path) -> Option<String> {
     let mut command = Command::new(exe);
     harness::clean_env(&mut command);
-    for name in ["FERN_RUN", "FERN_AGENT", "FERN_GARDEN", "FORCE_COLOR"] {
+    for name in ["FERN_RUN", "FERN_AGENT", "FORCE_COLOR"] {
         command.env_remove(name);
     }
     let mut child = command

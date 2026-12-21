@@ -59,7 +59,7 @@ pub(super) async fn open(
 pub(super) fn command(client: &str, ask: &Ask, place: &Place<'_>) -> Command {
     let mut command = Command::new(place.exe);
     harness::clean_env(&mut command);
-    for name in ["FERN_RUN", "FERN_AGENT", "FERN_GARDEN"] {
+    for name in ["FERN_RUN", "FERN_AGENT"] {
         command.env_remove(name);
     }
     if client == "codex" {

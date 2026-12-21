@@ -1,5 +1,5 @@
 //! Clients for the two loopback listeners. No redirects or proxies for local requests.
-use crate::{GARDEN_URL, VERSION, client, state_dir};
+use crate::{DAEMON_URL, VERSION, client, state_dir};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
@@ -50,9 +50,7 @@ fn launch() -> Result<()> {
             }
         });
     }
-    let mut child = command
-        .spawn()
-        .context("could not start the garden daemon")?;
+    let mut child = command.spawn().context("could not start the Fern daemon")?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -89,7 +87,7 @@ async fn retire(base: &str, v: &str) -> bool {
 }
 pub async fn ensure_daemon() -> Result<Value> {
     let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
-    let health = ensure_at(GARDEN_URL, ms, launch).await?;
+    let health = ensure_at(DAEMON_URL, ms, launch).await?;
     ensure!(
         health["protocol"] == crate::local::PROTOCOL && crate::local::ready().await,
         "Fern daemon version or home mismatch. Finish active work, then restart with the matching CLI and FERN_HOME."
@@ -128,11 +126,11 @@ async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Resul
     })
     .await
     .with_context(|| {
-        format!("the garden daemon did not answer within {ms} ms. Check ports 4318 and 4319.")
+        format!("the Fern daemon did not answer within {ms} ms. Check ports 4318 and 4319.")
     })?
 }
 pub async fn stop() -> Result<()> {
-    let Some(health) = get(GARDEN_URL, "health")
+    let Some(health) = get(DAEMON_URL, "health")
         .await
         .ok()
         .filter(|h| h["fern"].is_string())
@@ -140,7 +138,7 @@ pub async fn stop() -> Result<()> {
         println!("  Nothing running.");
         return Ok(());
     };
-    let state = get(GARDEN_URL, "status").await.unwrap_or_default();
+    let state = get(DAEMON_URL, "status").await.unwrap_or_default();
     let working = state["workers"]
         .as_array()
         .into_iter()
@@ -148,14 +146,14 @@ pub async fn stop() -> Result<()> {
         .filter(|w| w["status"] == "working" || w["pid"].is_number())
         .count();
     let response = client()
-        .post(format!("{GARDEN_URL}/stop"))
+        .post(format!("{DAEMON_URL}/stop"))
         .header("x-fern-stop", "1")
         .timeout(Duration::from_secs(3))
         .send()
         .await?;
     ensure!(response.status() == 204, "the daemon refused to stop");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while get(GARDEN_URL, "health").await.is_ok() {
+    while get(DAEMON_URL, "health").await.is_ok() {
         if Instant::now() > deadline {
             bail!("the daemon is still running")
         }
@@ -171,7 +169,7 @@ pub async fn stop() -> Result<()> {
 pub async fn hook(run: &str) -> Result<()> {
     let body = crate::wire::single(tokio::io::stdin()).await?;
     let msg: Value = serde_json::from_str(&body)?;
-    if msg["tool_name"] == "mcp__garden__milestones" {
+    if msg["tool_name"] == "mcp__fern__milestones" {
         if msg["agent_id"].is_string() && msg["tool_input"].get("agent").is_none() {
             let mut input = msg["tool_input"].as_object().cloned().unwrap_or_default();
             input.insert("agent".into(), msg["agent_id"].clone());
@@ -182,7 +180,7 @@ pub async fn hook(run: &str) -> Result<()> {
         }
     } else {
         client()
-            .post(format!("{GARDEN_URL}/hook"))
+            .post(format!("{DAEMON_URL}/hook"))
             .header("x-fern-run", run)
             .header("content-type", "application/json")
             .body(body)
@@ -209,7 +207,7 @@ pub async fn statusline() -> Result<()> {
     }
     if !rows.is_empty() {
         let _ = client()
-            .post(format!("{GARDEN_URL}/usage"))
+            .post(format!("{DAEMON_URL}/usage"))
             .header("x-fern-claude", "1")
             .timeout(Duration::from_secs(2))
             .json(&json!({"version":1,"rows":rows}))
@@ -262,7 +260,7 @@ async fn send_rpc(
         return Some(answer);
     }
     Some(
-        json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the garden daemon is not running"}}),
+        json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the Fern daemon is not running"}}),
     )
 }
 fn resolve_worker_cwd(path: &str) -> Result<String> {
@@ -272,22 +270,88 @@ fn resolve_worker_cwd(path: &str) -> Result<String> {
         .to_owned())
 }
 
-pub async fn relay(run: &str, agent: Option<&str>, worker_cwd: Option<&str>) -> Result<()> {
-    use futures_util::{StreamExt, stream::FuturesUnordered};
+pub async fn relay(
+    run: &str,
+    agent: Option<&str>,
+    worker_cwd: Option<&str>,
+    channel: bool,
+) -> Result<()> {
+    ensure!(
+        !channel || (agent.is_none() && worker_cwd.is_none()),
+        "Only a terminal lead can enable --claude-channel."
+    );
     let worker_cwd = worker_cwd.map(resolve_worker_cwd).transpose()?;
-    let mut lines = crate::wire::lines(tokio::io::stdin());
+    relay_io(
+        tokio::io::stdin(),
+        channel,
+        |line| send_rpc(DAEMON_URL, run, agent, worker_cwd.as_deref(), line),
+        |reply| println!("{reply}"),
+    )
+    .await
+}
+
+// Use the same consuming wait as a terminal tool call, including its note
+// throttle. A single notification delivers the entire batch in sequence order.
+fn notification(reply: &Value) -> Result<Option<Value>> {
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .context("Missing batch")?;
+    let batch: Vec<Value> = serde_json::from_str(text)?;
+    Ok((!batch.is_empty()).then(|| {
+        json!({
+            "jsonrpc":"2.0", "method":"notifications/claude/channel",
+            "params":{"content":serde_json::to_string(&batch).unwrap()}
+        })
+    }))
+}
+
+async fn relay_io<F: Future<Output = Option<Value>>>(
+    input: impl tokio::io::AsyncRead + Unpin,
+    channel: bool,
+    send: impl Fn(String) -> F,
+    mut emit: impl FnMut(Value),
+) -> Result<()> {
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let mut lines = crate::wire::lines(input);
     let mut requests = FuturesUnordered::new();
     let mut open = true;
+    let mut initialized = false;
+    // Keep the pending HTTP request across unrelated tool calls. Dropping
+    // this stream cancels it without leaving a background task at EOF.
+    let send = &send;
+    let notifications = async_stream::stream! {
+        let wait = json!({"jsonrpc":"2.0","id":"channel","method":"tools/call",
+            "params":{"name":"worker_wait","arguments":{"timeout_s":30}}}).to_string();
+        loop {
+            let response = send(wait.clone()).await.unwrap_or_default();
+            match notification(&response) {
+                Ok(Some(row)) => yield row,
+                Ok(None) => {},
+                Err(_) => sleep(Duration::from_secs(1)).await,
+            }
+        }
+    };
+    tokio::pin!(notifications);
     while open || !requests.is_empty() {
         tokio::select! {
             line=lines.try_next(),if open && requests.len()<64=>match line?{
                 Some(line) if !line.trim().is_empty() => {
-                    requests.push(send_rpc(GARDEN_URL, run, agent, worker_cwd.as_deref(), line))
+                    if channel && !initialized && serde_json::from_str::<Value>(&line)
+                        .is_ok_and(|m|m["method"] == "notifications/initialized") {
+                        initialized = true;
+                    }
+                    requests.push(send(line))
                 }
                 Some(_)=>(),
                 None=>open=false,
             },
-            Some(reply)=requests.next(),if !requests.is_empty()=>if let Some(v)=reply{println!("{v}")},
+            Some(reply)=requests.next(),if !requests.is_empty()=>if let Some(mut v)=reply {
+                if channel && v["result"]["protocolVersion"].is_string() {
+                    v["result"]["capabilities"]["experimental"]["claude/channel"] = json!({});
+                }
+                emit(v);
+            },
+            Some(row)=notifications.next(),if open && initialized=>emit(row),
         }
     }
     Ok(())
@@ -295,6 +359,68 @@ pub async fn relay(run: &str, agent: Option<&str>, worker_cwd: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn channel_requires_opt_in_and_initialization_and_ends_on_eof() {
+        use tokio::io::AsyncWriteExt;
+        for enabled in [false, true] {
+            let (input, mut client) = tokio::io::duplex(512);
+            let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
+            let relay = tokio::spawn(async move {
+                relay_io(input, enabled, |line| async move {
+                    let msg: Value = serde_json::from_str(&line).unwrap();
+                    match msg["method"].as_str().unwrap() {
+                        "initialize" => Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}})),
+                        "notifications/initialized" => None,
+                        "tools/call" => {
+                            tokio::task::yield_now().await;
+                            assert!(enabled);
+                            assert_eq!(msg["params"]["name"],"worker_wait");
+                            let batch = json!([{"kind":"note","seq":1},{"kind":"question","seq":2}]);
+                            Some(json!({"result":{"content":[{"type":"text","text":batch.to_string()}]}}))
+                        }
+                        _ => unreachable!(),
+                    }
+                }, |reply| tx.send(reply).unwrap()).await.unwrap()
+            });
+            client
+                .write_all(b"{\"id\":1,\"method\":\"initialize\"}\n")
+                .await
+                .unwrap();
+            let init = output.recv().await.unwrap();
+            assert_eq!(
+                init["result"]["capabilities"]["experimental"]["claude/channel"].is_object(),
+                enabled
+            );
+            assert!(output.try_recv().is_err());
+            client
+                .write_all(b"{\"method\":\"notifications/initialized\"}\n")
+                .await
+                .unwrap();
+            if enabled {
+                let row = tokio::time::timeout(Duration::from_secs(1), output.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row["method"], "notifications/claude/channel");
+                assert!(row.get("id").is_none());
+                let batch: Vec<Value> =
+                    serde_json::from_str(row["params"]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(batch.len(), 2);
+                assert_eq!(batch[1]["kind"], "question");
+            }
+            drop(client);
+            tokio::time::timeout(Duration::from_secs(1), relay)
+                .await
+                .unwrap()
+                .unwrap();
+            if !enabled {
+                assert!(output.recv().await.is_none());
+            }
+        }
+        assert!(relay("r", Some("w1"), None, true).await.is_err());
+        assert!(relay("r", None, Some("/workspace"), true).await.is_err());
+    }
+
     #[tokio::test]
     async fn relay_attaches_scope_and_handles_notifications() {
         use axum::{Json, Router, http::HeaderMap, routing::post};
