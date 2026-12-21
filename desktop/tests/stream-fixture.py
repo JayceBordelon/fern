@@ -49,6 +49,11 @@ def hold():
     # A tool that keeps running unless the whole process group is stopped.
     return subprocess.Popen(["/bin/sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
+def crash():
+    print("old detail", "x" * 100000, file=sys.stderr)
+    print("Sign-in failed API_KEY=PRIVATE", file=sys.stderr)
+    sys.exit(17)
+
 def done(message):
     event("item/completed",item={"type":"agentMessage","id":str(turn),"text":message})
     event("item/agentMessage/delta",itemId=str(turn),delta="late duplicate")
@@ -266,6 +271,14 @@ for line in sys.stdin:
             reply({"turn":initial})
             event("turn/started",turn=initial)
             echo(p["input"], "user")
+            if value == "crash":
+                crash()
+            if value == "diagnostic":
+                print("Model unavailable API_KEY=PRIVATE", file=sys.stderr, flush=True)
+                codex_usage(0, 0)
+                pause(70)
+                event("turn/completed",turn=codex_turn("failed"))
+                continue
             if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):
                 codex_demo()
             elif value == "connector":
@@ -370,6 +383,54 @@ for line in sys.stdin:
             assert reply["request_id"] == rid
             return reply["response"]["behavior"]
         send({"type":"system","subtype":"init","session_id":thread})
+        if value == "crash":
+            send(dict(type="result",subtype="error",is_error=True,session_id=thread,
+                      usage=dict(input_tokens=0,output_tokens=0)))
+            crash()
+        if value in ("steer", "interrupt-closed"):
+            if value == "steer":
+                extra = json.loads(sys.stdin.readline())
+                assert extra["type"] == "user" and extra["message"]["role"] == "user"
+                assert read(extra["message"]["content"]) == "more"
+                send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Steered"}]}})
+            stop = json.loads(sys.stdin.readline())
+            assert stop["type"] == "control_request" and stop["request"]["subtype"] == "interrupt"
+            if value == "interrupt-closed":
+                Path("interrupted").touch()
+                break
+            send({"type":"control_response","response":{"request_id":stop["request_id"],"subtype":"success"}})
+            send(dict(type="result",session_id=thread,subtype="error",is_error=True))
+            replacement = json.loads(sys.stdin.readline())
+            assert replacement["type"] == "user" and read(replacement["message"]["content"]) == "instead"
+            finish("Replaced in place")
+            break
+        if value == "instead":
+            assert Path("interrupted").exists() and sys.argv[sys.argv.index("--resume")+1] == thread
+            finish("Resumed")
+            break
+        if value == "questions":
+            first = dict(question="Which branch?", header="Branch", multiSelect=False,
+                         options=[dict(label="Main",description="Stable",preview="PRIVATE"),dict(label="Next")])
+            second = dict(question="What to run?", multiSelect=True, options=[dict(label="Tests"),dict(label="Lint")])
+            def question(rid, rows):
+                data = dict(questions=rows,metadata=dict(source="PRIVATE"))
+                send(dict(type="control_request",request_id=rid,request=dict(
+                    subtype="can_use_tool",tool_name="AskUserQuestion",input=data)))
+                return data
+            question("withdrawn", [first])
+            send(dict(type="control_cancel_request",request_id="withdrawn"))
+            data = question("answer", [first, second])
+            response = json.loads(sys.stdin.readline())["response"]
+            assert response["request_id"] == "answer" and response["subtype"] == "success"
+            data["answers"] = {"Which branch?":"release","What to run?":"Tests, Lint"}
+            assert response["response"] == dict(behavior="allow",updatedInput=data)
+            question("skip", [first])
+            assert answer("skip") == "deny"
+            question("repeated", [first, first])
+            response = json.loads(sys.stdin.readline())["response"]
+            assert response["request_id"] == "repeated" and "as text" in response["response"]["message"]
+            finish("Answered")
+            break
         if value == "connector":
             send(dict(type="control_request", request_id="handoff", request=dict(
                 subtype="can_use_tool", tool_name="mcp__garden__handoff", input=PROPOSAL)))
@@ -412,7 +473,11 @@ for line in sys.stdin:
         break
     else:
         assert request["event"] == "user" and request["message"]["content"]
+        if request["message"]["content"] == "instead":
+            assert sys.argv[sys.argv.index("--conversation")+1] == thread
         send({"event":"init","conversation_id":thread})
+        if request["message"]["content"] == "crash":
+            crash()
         if request["message"]["content"] == "connector":
             send({"event":"step_update","step_update":{"step_index":1,"step_type":"tool",
                   "conversation_id":thread,"state":"DONE","tool_info":{"name":"mcp__garden__handoff","parameters":PROPOSAL}}})

@@ -31,9 +31,9 @@ class Picture extends Element {
   set src(value){
     this.url=value;
     this.content=Buffer.from(value.split(",")[1],"base64").toString("latin1");
-    this.naturalWidth=this.content.includes("wide")?8001:8000;
-    this.naturalHeight=this.content.includes("tall")?8001:8000;
-    queueMicrotask(()=>this.content.includes("broken")?this.onerror(new Event("error")):this.onload());
+    this.naturalWidth=this.content.includes("wide")?10000:1000;
+    this.naturalHeight=this.content.includes("tall")?10000:1000;
+    queueMicrotask(()=>this.content.includes("broken")?this.onerror(new Event("error")):this.onload?.());
   }
   async decode(){
     this.decoded=true;
@@ -167,13 +167,11 @@ test("Files drop anywhere over the chat and never open in place of the app",asyn
   assert.equal(images.values().length,2);
 });
 
-test("A file ruled out by its type, size or the count is refused without being read",async()=>{
+test("Type and count are checked before reading and a file exactly at the limit stays intact",async()=>{
   const {images,note,choose,settle}=setup();
   const unread=(name,type="image/png",size=8)=>({name,type,size,arrayBuffer(){assert.fail("read "+name);}});
   choose(unread("notes.pdf","application/pdf"),unread("logo.svg","image/svg+xml"),unread("folder",""));
   assert.equal(note.textContent,"notes.pdf is not a PNG, JPEG, GIF or WebP image. 2 more skipped.");
-  choose(unread("huge.png","image/png",limit+1));
-  assert.equal(note.textContent,"huge.png is over 3.75 MB.");
   choose(file("full.png","image/png",png.padEnd(limit,"x")));
   assert.equal(note.textContent,"");
   await settle();
@@ -192,9 +190,7 @@ test("Content that is not a sound image is refused before it can stall the conve
     ["page.png","<!doctype html>","is not a PNG, JPEG, GIF or WebP image"],
     ["empty.png","","is not a PNG, JPEG, GIF or WebP image"],
     ["broken.png",png+"broken","could not be opened"],
-    ["torn.png",png+"torn","could not be opened"],
-    ["wide.png",png+"wide","is over 8,000 pixels on a side"],
-    ["tall.png",png+"tall","is over 8,000 pixels on a side"]
+    ["torn.png",png+"torn","could not be opened"]
   ]){
     choose(file(name,"image/png",content));
     await settle();
@@ -206,7 +202,49 @@ test("Content that is not a sound image is refused before it can stall the conve
   await settle();
   assert.equal(note.textContent,"gone.png could not be opened.");
   assert.deepEqual([images.values(),list.children],[[],[]]);
-  assert.deepEqual(pictures.filter(p=>p.decoded).map(p=>p.alt),["torn.png"],"oversized images are never decoded");
+  assert.deepEqual(pictures.filter(p=>p.decoded).map(p=>p.alt),["torn.png"]);
+});
+
+function canvasPage(oversize=0){
+  const page=setup(), create=document.createElement;
+  page.draws=[];page.closed=0;
+  globalThis.createImageBitmap=async()=>({width:4000,height:3000,close(){page.closed++;}});
+  document.createElement=tag=>tag!=="canvas"?create(tag):{
+    getContext(){return {drawImage(source,x,y,w,h){page.draws.push([w,h]);}};},
+    toDataURL(type){return oversize-- > 0?url(type).padEnd(5*1024*1024+100,"A"):url(type);}
+  };
+  return page;
+}
+
+test("Large images shrink proportionally until their encoded body fits and preview the sent data",async()=>{
+  const page=canvasPage(1), {images,choose,settle,list}=page;
+  choose(file("large.jpg","image/jpeg",samples["image/jpeg"].padEnd(limit+1,"x")));
+  assert.ok(images.busy());
+  await settle();
+  assert.deepEqual(page.draws,[[1568,1176],[1176,882]]);
+  assert.equal(page.closed,1);
+  assert.deepEqual(images.values(),[url("image/jpeg")]);
+  assert.equal(list.children[0].children[0].url,images.values()[0]);
+  const sent=images.values();
+  images.clear();images.restore(sent);
+  assert.deepEqual(images.values(),sent);
+});
+
+test("Even small files with long edges are resized in either orientation",async()=>{
+  const page=canvasPage();
+  page.choose(file("wide.png","image/png",png+"wide"),file("tall.png","image/png",png+"tall"));
+  await page.settle();
+  assert.deepEqual(page.draws,[[1568,157],[157,1568]]);
+  assert.deepEqual(page.images.values(),[url("image/png"),url("image/png")]);
+});
+
+test("An encoder that cannot fit the cap releases the bitmap and unblocks the composer",async()=>{
+  const page=canvasPage(Infinity);
+  page.choose(file("large.png","image/png",png.padEnd(limit+1,"x")));
+  await page.settle();
+  assert.equal(page.closed,1);
+  assert.match(page.note.textContent,/large.png.*5 MiB.*after resizing/);
+  assert.deepEqual(page.seen,[false,0]);
 });
 
 test("Removing an image moves focus along and drops only that image",async()=>{

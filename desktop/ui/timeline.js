@@ -253,7 +253,7 @@ export class Timeline {
     set($("elapsed"),duration(performance.now()-this.start));
     set($("metrics"),[turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
     $("thinking").classList.toggle("waiting",this.waiting && this.phase!=="stop");
-    $("escape").hidden=this.phase==="stop"||this.waiting;
+    $("escape").hidden=this.phase==="stop";
   }
   begin(prompt,model,effort){
     this.stream.clear();this.lastGroup=null;this.active.clear();
@@ -418,7 +418,7 @@ export class Timeline {
       if(!row.reported){row.reported=true;this.formatError();}
     }
   }
-  finish(status){
+  finish(status,reason){
     this.stream.flush();this.stream.clear();
     const turn=this.turn;
     if(!turn)return;
@@ -440,6 +440,7 @@ export class Timeline {
     footer.append(metadata);
     if(turn.answers.length)footer.append(copyButton(()=>turn.answers.map(r=>r.body).join("\n\n")));
     if(failed||stopped)footer.append(actionButton("Restore prompt",()=>this.restore(turn.prompt)));
+    if(failed&&reason)footer.append(el("div",reason,"turn-error"));
     turn.identity.classList.add("settled");
     this.root.append(footer);
     for(const step of turn.plan?.body.children||[]){

@@ -1,7 +1,7 @@
 const types=["image/png","image/jpeg","image/gif","image/webp"];
 const maxImages=5;
-// Claude refuses an image above 5 MiB of base64 or 8,000 pixels on a side.
-const maxBytes=3.75*1024*1024, maxSide=8000;
+// Match the native cap on the encoded body. Leave small originals intact.
+const maxBase64=5*1024*1024, maxSide=1568;
 const unsupported="is not a PNG, JPEG, GIF or WebP image";
 
 const el=(tag,props)=>Object.assign(document.createElement(tag),props);
@@ -16,18 +16,49 @@ export function imageType(bytes){
   if(/^RIFF[^]{4}WEBP/.test(head))return "image/webp";
 }
 
-// Resolve to a preview and its data URL, or to the reason to skip the file.
+function preview(file,url){
+  return {image:el("img",{alt:file.name,title:file.name,draggable:false,src:url}),url};
+}
+
+function resize(file,source,type){
+  const width=source.naturalWidth||source.width, height=source.naturalHeight||source.height;
+  const canvas=el("canvas",{}), context=canvas.getContext("2d");
+  // Preserve transparency and fine text. Redraw from the original on each smaller pass.
+  const format=type==="image/jpeg"?"image/jpeg":"image/png";
+  try{
+    let scale=Math.min(1,maxSide/Math.max(width,height));
+    for(let i=0;i<5;i++,scale*=.75){
+      canvas.width=Math.max(1,Math.round(width*scale));
+      canvas.height=Math.max(1,Math.round(height*scale));
+      context.imageSmoothingQuality="high";
+      context.drawImage(source,0,0,canvas.width,canvas.height);
+      const url=canvas.toDataURL(format,.9-i*.08);
+      const prefix="data:"+format+";base64,";
+      if(url.startsWith(prefix)&&url.length>prefix.length&&url.length-prefix.length<=maxBase64)
+        return preview(file,url);
+    }
+  }finally{canvas.width=0;}
+  return {problem:"could not fit the 5 MiB encoded image limit after resizing"};
+}
+
 async function open(file){
-  const bytes=new Uint8Array(await file.arrayBuffer());
+  // An oversized original need never become a base64 string.
+  const large=4*Math.ceil(file.size/3)>maxBase64;
+  const bitmap=large&&typeof createImageBitmap==="function";
+  const bytes=new Uint8Array(await (bitmap?file.slice(0,12):file).arrayBuffer());
   const type=imageType(bytes);
   if(!type)return {problem:unsupported};
+  if(bitmap){
+    const source=await createImageBitmap(file);
+    try{return resize(file,source,type);}
+    finally{source.close();}
+  }
   let binary="";
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
   const url="data:"+type+";base64,"+btoa(binary);
   const image=el("img",{alt:file.name,title:file.name,draggable:false});
   await new Promise((resolve,reject)=>Object.assign(image,{onload:resolve,onerror:reject,src:url}));
-  // Loading reads the dimensions. Check them first, since a tiny file can decode to gigabytes.
-  if(Math.max(image.naturalWidth,image.naturalHeight)>maxSide)return {problem:"is over 8,000 pixels on a side"};
+  if(large||Math.max(image.naturalWidth,image.naturalHeight)>maxSide)return resize(file,image,type);
   await image.decode();
   return {image,url};
 }
@@ -61,14 +92,14 @@ export function initImages(mount,dropZone,textarea,onChange){
     if(locked())return;
     reset();
     for(const file of files){
-      const problem=!types.includes(file.type)?unsupported:file.size>maxBytes?"is over 3.75 MB":
+      const problem=!types.includes(file.type)?unsupported:
         images.size>=maxImages?"is over the limit of "+maxImages+" images":"";
       if(problem)report(file,problem);
       else void load(file);
     }
     onChange();
   }
-  async function load(file){
+  async function load(file,restored){
     const tile=el("li"), button=el("button",{type:"button",textContent:"×",title:"Remove image"});
     button.setAttribute("aria-label","Remove "+file.name);
     button.onclick=()=>{
@@ -79,7 +110,8 @@ export function initImages(mount,dropZone,textarea,onChange){
       onChange();
     };
     tile.append(button);list.append(tile);images.set(tile,null);
-    const {image,url,problem}=await open(file).catch(()=>({problem:"could not be opened"}));
+    const {image,url,problem}=restored?preview(file,restored)
+      :await open(file).catch(()=>({problem:"could not be opened"}));
     if(!images.has(tile))return; // Removed or cleared while it loaded.
     if(problem){images.delete(tile);tile.remove();report(file,problem);}
     else{images.set(tile,url);tile.prepend(image);}
@@ -118,6 +150,13 @@ export function initImages(mount,dropZone,textarea,onChange){
 
   return {
     browse:()=>picker.click(),
+    restore(urls){
+      if(images.size+urls.length>maxImages){
+        note.textContent="Reattach the previous images after removing other attachments.";
+        return;
+      }
+      urls.forEach((url,i)=>void load({name:"Restored image "+(i+1)},url));
+    },
     values:()=>[...images.values()].filter(Boolean),
     // Hold a message back while this is true, or it leaves without an image.
     busy:()=>[...images.values()].includes(null),

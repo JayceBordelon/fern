@@ -8,6 +8,7 @@ pub(crate) mod inventory;
 mod permissions;
 mod progress;
 pub mod reference;
+mod stderr;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -123,10 +124,13 @@ pub enum Action {
     },
     Steer {
         text: String,
+        #[serde(default)]
+        images: Vec<String>,
         turn: String,
         id: String,
     },
     Stop,
+    Interrupt,
     Decide {
         request: u64,
         allow: bool,
@@ -474,6 +478,7 @@ async fn run_driver(
         |_| "Could not configure Codex. Check the local Codex installation and project settings.",
     )?;
     let mut child = command
+        .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
         .spawn()
@@ -481,10 +486,18 @@ async fn run_driver(
     let stdin = child.stdin.take().ok_or(GONE)?;
     let stdout = child.stdout.take().ok_or(GONE)?;
     let mut group = stream::Group::of(&child);
-    let result = conversation(stdin, stdout, options, run, rx, emit).await;
+    let mut stderr = stderr::Stderr::drain(&mut child);
+    let result = conversation(stdin, stdout, options, run, rx, &|mut event| {
+        stderr.settle(&mut event);
+        emit(event);
+    })
+    .await;
     // Both pipes are closed, so Codex can exit by itself before its group is stopped.
     group.finish(&mut child).await;
-    result
+    match result {
+        Err(reason) => Err(stderr.explain(&mut child, reason).await),
+        Ok(()) => Ok(()),
+    }
 }
 
 fn request(id: u64, method: &str, params: Value) -> Value {
@@ -914,18 +927,18 @@ async fn conversation(
                             stream::Delivery::Sent=>{}
                         }
                     }
-                    Action::Steer{text,turn:expected,id}=>{
+                    Action::Steer{text,images,turn:expected,id}=>{
                         // An open prompt needs its own answer, and Stop always wins.
                         let live=!turn.is_empty() && expected==turn && !stop && pending.is_empty() && steering.is_none();
-                        let input=images::codex(&text,&[]).ok().filter(|_|
-                            live && !text.trim().is_empty() && text.len()<=LIMIT && permissions::identifier(&id));
+                        let input=images::codex(&text,&images).ok().filter(|_|
+                            live && (!text.trim().is_empty() || !images.is_empty()) && text.len()<=LIMIT && permissions::identifier(&id));
                         let Some(input)=input else {emit(steered(&id,&expected,false));continue;};
                         next+=1;
                         write(&mut out,request(next,"turn/steer",json!({"threadId":thread,"expectedTurnId":expected,"clientUserMessageId":id,"input":input}))).await?;
                         said.push((Some(id.clone()),text));
                         steering=Some(Steer{request:next,id,turn:expected});
                     }
-                    Action::Stop=> {stop=starting.is_some() || !turn.is_empty();}
+                    Action::Stop|Action::Interrupt=> {stop=starting.is_some() || !turn.is_empty();}
                     answer_action=> {
                         if let Some(reply)=answer(answer_action,&mut pending){ write(&mut out,reply).await?; }
                     }
@@ -975,7 +988,7 @@ async fn conversation(
                         if starting==Some(id) {
                             starting=None;
                             stop=false;
-                            emit(json!({"type":"error","message":reason.chars().take(640).collect::<String>()}));
+                            emit(json!({"type":"error","retryable":true,"message":reason.chars().take(640).collect::<String>()}));
                         }
                         continue;
                     }

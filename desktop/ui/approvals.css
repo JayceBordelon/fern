@@ -8,3 +8,13 @@
 #chat #prompt-box .session { border:1px solid var(--track); color:var(--mint); }
 #grants > div { padding:10px 0; border-top:1px solid var(--track); white-space:pre-line; }
 #chat #grants small { margin:4px 0 0; }
+.claude-questions { margin:14px 0; padding:14px 16px; border:1px solid var(--glow); border-radius:14px; background:var(--forest); overflow-wrap:anywhere; }
+.claude-questions fieldset { min-width:0; padding:0; border:0; }
+.claude-questions fieldset+fieldset { margin-top:16px; }
+.claude-questions legend,.claude-questions strong { color:var(--sprout); font-size:15px; font-weight:630; white-space:pre-wrap; }
+.claude-questions small { display:block; margin-top:4px; color:var(--secondary); font-size:13px; }
+#chat .claude-questions label { flex-direction:row; gap:9px; align-items:baseline; cursor:pointer; color:var(--title); font-size:14px; }
+#chat .claude-questions input:is([type=radio],[type=checkbox]) { flex:none; width:15px; height:15px; margin:0; padding:0; }
+#chat .claude-questions input:focus-visible { outline:2px solid var(--frond); outline-offset:2px; }
+.claude-questions .actions small { margin-right:auto; color:var(--warning); }
+.claude-questions p { margin:5px 0 10px; white-space:pre-wrap; }

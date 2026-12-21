@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { renderMarkdown } from "../ui/markdown.js";
 
@@ -184,7 +185,8 @@ test("Quoted lists keep checked and unchecked tasks read-only", () => {
 test("Tables and fences respect the surrounding quote and list", () => {
   const root = render("> - Key | Value\n>   :--: | --:\n>   ``a `| b`` | [src](src/a.js#L2)\n" +
     ">   ```js\n>     **literal**\n>   ```");
-  const [table, fence] = root.children[0].children[0].children[0].children;
+  const [scroll, fence] = root.children[0].children[0].children[0].children;
+  const table = scroll.lastElementChild;
   assert.deepEqual(tree(table), ["table", ["thead", ["tr", ["th", "Key"], ["th", "Value"]]],
     ["tbody", ["tr", ["td", ["code", "a `| b"]], ["td", ["button", "src:2"]]]]]);
   for (const section of table.children) {
@@ -204,14 +206,29 @@ test("Nested emphasis preserves inline code and unfinished outer markers", () =>
 test("Tables accept optional outer pipes, escaped pipes and inline code", () => {
   const root = render("Name | Value\n:--- | ---:\n| **flag** | `a|b` |\na\\|b | c\n\na | b\n--- | --- | ---");
   assert.deepEqual(tree(root), ["div",
-    ["table",
+    ["div", ["table",
       ["thead", ["tr", ["th", "Name"], ["th", "Value"]]],
       ["tbody", ["tr", ["td", ["strong", "flag"]], ["td", ["code", "a|b"]]],
-        ["tr", ["td", "a|b"], ["td", "c"]]]],
+        ["tr", ["td", "a|b"], ["td", "c"]]]]],
     ["p", "a | b", ["br"], "--- | --- | ---"],
   ]);
-  const table = render("a | b\n--|--\nx | tail\\|").lastElementChild;
+  const table = render("a | b\n--|--\nx | tail\\|").lastElementChild.lastElementChild;
   assert.deepEqual(tree(table.lastElementChild), ["tbody", ["tr", ["td", "x"], ["td", "tail|"]]]);
+});
+
+test("A wide table scrolls independently and keeps each column's words intact", () => {
+  const columns = Array.from({length: 16}, (_, i) => "ConfigurationSetting" + i);
+  const source = [columns, columns.map(() => "---"), columns].map(row => row.join(" | ")).join("\n");
+  const [before, scroll, after] = render("Before\n\n" + source + "\n\nAfter").children;
+  assert.deepEqual([before.textContent, scroll.className, after.textContent], ["Before", "table-scroll", "After"]);
+  assert.equal(scroll.tabIndex, 0);
+  const table = scroll.lastElementChild;
+  assert.equal(table.localName, "table");
+  assert.deepEqual(table.lastElementChild.lastElementChild.children.map(cell => cell.textContent), columns);
+  const css = readFileSync(new URL("../ui/markdown.css", import.meta.url), "utf8");
+  assert.match(css, /\.table-scroll\s*\{[^}]*overflow-x:auto/);
+  assert.match(css, /\.assistant table\s*\{[^}]*width:max-content[^}]*table-layout:auto/);
+  assert.match(css, /table :is\(td,th[^}]*overflow-wrap:normal[^}]*word-break:normal/);
 });
 
 test("Every split, empty delta and final correction matches a fresh render", () => {

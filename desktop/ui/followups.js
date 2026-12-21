@@ -149,13 +149,13 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
   async function startTurn(item){
     const binding=handOver(item,"sending"), {attempt}=item;
     turn={};
-    try{await send({id:item.id,text:item.text,origin:item.origin},binding);}
+    try{await send({id:item.id,text:item.text,images:item.images,origin:item.origin},binding);}
     catch(reason){if(flight===item && item.attempt===attempt)failed(reason);}
   }
   async function steerTurn(item){
     const owner=chat, binding=handOver(item,"steering"), {attempt}=item;
     let took=null,refused=false;
-    try{took=await steer({id:item.id,text:item.text,turn:turn.id},binding);}
+    try{took=await steer({id:item.id,text:item.text,images:item.images,turn:turn.id},binding);}
     catch{refused=true;}
     // The turn, the connection or the person may have moved on before this answer.
     if(item.attempt!==attempt)return;
@@ -166,10 +166,10 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     }else if(flight===item)unconfirm(item);
     save(owner);update();
   }
-  function add(text,origin="user"){
-    if(chat.key===null||!text?.trim())return null;
+  function add(text,origin="user",images=[]){
+    if(chat.key===null||(!text?.trim()&&!images.length))return null;
     if(chat.items.length>=MAX_WAITING)throw Error("The queue is full. Wait for a reply or remove a message.");
-    const at=Date.now(), item={origin,id:crypto.randomUUID(),at,text,note:"",status:"queued"};
+    const at=Date.now(), item={origin,id:crypto.randomUUID(),at,text,images,note:"",status:"queued"};
     chat.items.push(item);update();
     return item;
   }
@@ -282,7 +282,9 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     const editing=item.draft!==undefined, resting=item!==flight && !editing, lost=item.text===null;
     row.node.dataset.status=lost?"missing":item.status;
     row.entry.hidden=editing && !lost;
-    set(row.body,lost?"Fern does not keep follow-up text after it closes":preview(item.text));
+    const images=item.images?.length;
+    set(row.body,lost?"Fern does not keep follow-up text after it closes":
+      [preview(item.text),images && images+(images===1?" image":" images")].filter(Boolean).join(" · "));
     set(row.note,describe(item));
     row.note.hidden=!row.note.textContent;
     // Leave the value of an open editor alone. Setting it would break a composition.
@@ -320,9 +322,10 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
   }
 
   return {bind,state,pause,delivered,failed,completed,
+    get paused(){return !!chat.paused;},
     enqueue:(text,origin)=>add(text,origin)?.id??null,
-    submit(text){
-      const item=add(text);
+    submit(text,images){
+      const item=add(text,"user",images);
       if(!item)return null;
       if(chat.items.length===1 && !chat.paused && steerable())void steerTurn(item);
       return item.id;

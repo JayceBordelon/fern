@@ -20,10 +20,10 @@ function element(tag){
 function setup(){
   globalThis.document={createElement:element,activeElement:null};
   globalThis.Option=function(label,value){return Object.assign(element("option"),{textContent:label,value});};
-  const mount=element("div"), grants=element("div"), sent=[], errors=[], clock={now:0};
-  const ui={mount,grants,sent,errors,clock,renders:0,reply:async()=>{}};
+  const mount=element("div"), thread=element("div"), grants=element("div"), sent=[], errors=[], clock={now:0};
+  const ui={mount,thread,grants,sent,errors,clock,renders:0,reply:async()=>{}};
   mount.hidden=true;
-  ui.prompts=createApprovals({mount,grants,now:()=>clock.now,
+  ui.prompts=createApprovals({mount,thread,grants,now:()=>clock.now,
     changed:()=>{ui.renders++;},error:reason=>errors.push(reason),
     send:(entry,action)=>{sent.push([entry.key,action]);return ui.reply(action);}});
   ui.status=()=>mount.all(node=>node.className==="queue")[0].textContent;
@@ -261,4 +261,49 @@ test("Questions and forms send only filled fields and survive a queued request",
   ui.mount.all(node=>node.tag==="input")[0].value="typed";
   await ui.press("Skip");
   assert.deepEqual(ui.sent.at(-1),[7,{type:"respond",request:3,answers:{}}]);
+});
+
+const questions={key:7,type:"questions",claude:true,request:8,questions:[
+  {id:"0",question:"Which branch?",multiSelect:false,options:[{label:"Main",description:"Stable"},{label:"Next"}]},
+  {id:"1",question:"What to run?",multiSelect:true,options:[{label:"Tests"},{label:"Lint"}]}
+]};
+
+test("Claude questions appear in the thread, accept one or several options and a custom answer",async()=>{
+  const {prompts,thread,mount,sent}=setup();
+  prompts.add(questions);
+  assert.ok(mount.hidden);assert.equal(prompts.size,1);
+  const [form]=thread.children;
+  assert.match(thread.textContent,/Which branch\?.*MainStable.*Next.*Other.*What to run\?/);
+  const inputs=form.all(n=>n.tag==="input");
+  assert.deepEqual(inputs.map(n=>n.type),["radio","radio","radio","text","checkbox","checkbox","checkbox","text"]);
+  const submit=()=>form.onsubmit({preventDefault(){}});
+  submit();assert.deepEqual(sent,[]);
+  assert.equal(document.activeElement,inputs[0]);
+  inputs[1].checked=true;
+  inputs[4].checked=true;inputs[5].checked=true;
+  inputs[7].value=" <script> ";inputs[7].oninput();
+  submit();submit();await tick();
+  assert.deepEqual(sent,[[7,{type:"respond",request:8,answers:{0:"Next",1:"Tests, Lint, <script>"}}]]);
+  assert.equal(prompts.size,0);assert.match(thread.textContent,/Next.*Tests, Lint, <script>/);
+  assert.equal(thread.all(n=>n.tag==="input").length,0);
+});
+
+test("Claude Other and Skip are explicit, withdrawn forms cannot send or overwrite a later reply",async()=>{
+  const ui=setup(), {thread,prompts,sent}=ui;
+  prompts.add({...questions,questions:questions.questions.slice(0,1)});
+  const [form]=thread.children, [other]=form.all(n=>n.type==="text");
+  other.value="release";other.oninput();
+  ui.reply=async()=>{throw "offline";};
+  form.onsubmit({preventDefault(){}});await tick();
+  assert.deepEqual(sent[0][1].answers,{0:"release"});
+  assert.deepEqual(ui.errors,["offline"]);assert.equal(prompts.size,1);
+  const stale=form.onsubmit;
+  prompts.remove(8);stale({preventDefault(){}});await tick();
+  assert.equal(sent.length,1);assert.match(form.textContent,/Closed/);
+  ui.reply=async()=>{};prompts.add(questions);
+  thread.all(n=>n.tag==="button"&&n.textContent==="Skip")[0].onclick();await tick();
+  assert.deepEqual(sent[1][1],{type:"respond",request:8,answers:{}});
+  assert.match(thread.textContent,/Skipped/);assert.equal(prompts.size,0);
+  prompts.add(questions);prompts.clear();assert.equal(prompts.size,0);
+  assert.equal(thread.all(n=>n.tag==="input").length,0);
 });

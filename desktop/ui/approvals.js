@@ -1,4 +1,4 @@
-// Approvals and questions share one box, oldest first. Rust gives requests the same batch mark
+// Approvals and Codex questions share one box. Rust gives requests the same batch mark
 // only when they match apart from their IDs. One review can answer those, still one ID at a time.
 const SETTLE=400;
 // Leave capacity for Stop and any outstanding controls on the native channel.
@@ -37,9 +37,73 @@ function field(form,q,question){
   return [q.id,input];
 }
 
-export function createApprovals({mount,grants,send,changed,error,now=()=>performance.now()}){
+function questionField(form,q){
+  const group=el("fieldset"), other=el("input");
+  group.append(el("legend",q.question),el("small",q.multiSelect?"Choose one or more":"Choose one"));
+  const choice=(value,description)=>{
+    const label=el("label"), input=el("input"), body=el("span",value);
+    input.type=q.multiSelect?"checkbox":"radio";
+    input.name="answer-"+q.id;input.value=value;
+    if(description)body.append(el("small",description));
+    label.append(input,body);group.append(label);
+    return input;
+  };
+  const options=q.options.map(item=>choice(item.label,item.description));
+  const custom=choice("Other");
+  other.type="text";other.autocomplete="off";other.maxLength=4096;
+  other.setAttribute("aria-label","Other answer for "+q.question);
+  other.placeholder="Your answer";
+  other.oninput=()=>{custom.checked=!!other.value.trim();};
+  custom.onchange=()=>{if(custom.checked)other.focus();};
+  group.append(other);form.append(group);
+  return ()=>{
+    const answers=options.filter(node=>node.checked).map(node=>node.value);
+    if(custom.checked){
+      if(!other.value.trim()){other.focus();return;}
+      answers.push(other.value.trim());
+    }
+    if(!answers.length){(options[0]||other).focus();return;}
+    return answers.join(", ");
+  };
+}
+
+export function createApprovals({mount,thread,grants,send,changed,error,now=()=>performance.now()}){
   const entries=new Map(), single=new Set();
+  const inline=new Map();
   let review=null, allowed=[], settled=-Infinity;
+
+  function ask(entry){
+    const {request,questions}=entry;
+    const form=el("form","","claude-questions"), actions=el("div","","actions");
+    const fields=questions.map(q=>questionField(form,q));
+    const skip=el("button","Skip"), reply=el("button","Reply","positive"), note=el("small");
+    note.setAttribute("role","alert");skip.type="button";reply.type="submit";
+    skip.onclick=()=>void submit(true);
+    form.onsubmit=event=>{event.preventDefault();void submit(false);};
+    actions.append(note,skip,reply);form.append(actions);thread.append(form);
+    const close=answers=>{
+      inline.delete(request);
+      form.replaceChildren();form.inert=false;form.onsubmit=null;
+      for(const q of questions)form.append(el("strong",q.question),el("p",answers?.[q.id]||(answers?"Skipped":"Closed")));
+    };
+    inline.set(request,close);
+    async function submit(skipped){
+      if(form.inert||inline.get(request)!==close)return;
+      const answers={};
+      if(!skipped)for(const [i,field] of fields.entries()){
+        const value=field();
+        if(!value){note.textContent="Answer each question or skip.";return;}
+        answers[questions[i].id]=value;
+      }
+      form.inert=true;
+      try{
+        await send(entry,{type:"respond",request,answers});
+        if(inline.get(request)===close){close(answers);changed();}
+      }catch(reason){
+        if(inline.get(request)===close){form.inert=false;error(reason);}
+      }
+    }
+  }
 
   function next(){
     const rows=[...entries.values()], batch=rows[0]?.batch;
@@ -152,13 +216,19 @@ export function createApprovals({mount,grants,send,changed,error,now=()=>perform
     grants.replaceChildren(...lines.length?lines:[el("p","You have not allowed anything for this whole chat.")]);
   }
 
-  function clear(){entries.clear();single.clear();show();}
+  function clear(){
+    for(const close of inline.values())close();
+    entries.clear();single.clear();show();
+  }
   function reset(){clear();allowed=[];list();}
   list();
   return {
-    add(entry){entries.set(entry.request,entry);show();},
-    remove(request){if(entries.delete(request))show();},
+    add(entry){
+      if(entry.claude&&entry.type==="questions"){ask(entry);return;}
+      entries.set(entry.request,entry);show();
+    },
+    remove(request){inline.get(request)?.();if(entries.delete(request))show();},
     clear,reset,
-    get size(){return entries.size;}
+    get size(){return entries.size+inline.size;}
   };
 }

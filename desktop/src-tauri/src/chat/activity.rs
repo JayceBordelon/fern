@@ -261,7 +261,7 @@ fn visible(c: char) -> bool {
 
 /// Hide credentials in a command, query, path or URL and drop invisible characters.
 /// Nothing can recognize every secret, so this prefers to hide too much.
-fn redact(text: &str) -> String {
+pub(super) fn redact(text: &str) -> String {
     if text.contains("PRIVATE KEY") {
         return HIDDEN.into();
     }

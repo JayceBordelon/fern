@@ -17,6 +17,7 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 |---|---|
 | Insert a line break | Shift+Enter |
 | Send or follow up | Enter |
+| Interrupt and send the new message | Cmd+Enter on macOS, Ctrl+Enter elsewhere |
 | Attach an image | Drop, paste or `/attach` in a supported chat |
 | Open Settings | `/settings` |
 | Recall a prompt | ↑ |
@@ -25,7 +26,11 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 | Expand or collapse all tools and plans | Ctrl+O |
 | Interrupt a reply | Escape |
 
-Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it.
+Escape stops the current reply and leaves the editor open. A new message can go out immediately while earlier queued messages stay paused.
+
+Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it. If a turn fails before using any tokens, Fern retries once. A second failure returns the draft automatically and shows the client’s error in the thread.
+
+Fern resizes large images locally to fit the 5 MiB encoded limit and a 1,568-pixel long edge. Resizing an animated image sends a still frame.
 
 Select a source link to reveal the file in your workspace. Fern asks before opening a web link. Replies support nested lists, tables, checklists, JSON, diffs and display equations. **Copy** below a reply keeps the original Markdown.
 
@@ -38,7 +43,7 @@ The progress line shows elapsed time, active tools and reported phases. **Thinki
 | Client | In chat | Reopening a chat |
 |---|---|---|
 | Codex | Questions, command and file edit approvals, turn-scoped permissions and MCP forms | Close the other client first. Fern can replay the saved thread. |
-| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output) and tool decisions under your permission settings | Continues by session ID on the next message. |
+| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output), questions with selectable or custom answers, and tool decisions under your permission settings | Continues by session ID on the next message. |
 | Antigravity | Step updates and [headless replies](https://antigravity.google/docs/cli/headless/) | Continues by conversation ID on the next message. |
 
 For Claude and Antigravity, Fern shows a continuation marker. Read earlier messages in the native client.
@@ -69,7 +74,7 @@ The seven-day summary counts messages with selected notes, skipped offers, estim
 
 **Connector handoffs** start with one proposed operation. Review the destination, arguments and recipient before allowing a separate client to check for the tool. The receiving client uses its own account and native rules. If its policy allows a different action without asking, detection may come too late to prevent it. Review the result before choosing to send an update back. Use **Connections** to set up future access. A declined or uncertain action needs human review.
 
-**Follow-ups** join the current Codex turn when possible. Otherwise they wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text and check the provider transcript before resending a message whose delivery is uncertain.
+**Follow-ups** join the current Codex or Claude turn when possible. Otherwise they wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text, reattach any images and check the provider transcript before resending a message whose delivery is uncertain.
 
 ### Settings > Advanced
 

@@ -13,6 +13,7 @@
 .identity-line:not(.settled)::before { animation:unfurl 1.6s ease-in-out infinite alternate; }
 .turn-end { margin:12px 0 2px; flex-wrap:wrap; gap:4px; color:var(--secondary); }
 .turn-end span { margin-right:5px; }
+.turn-error { flex-basis:100%; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
 #chat .turn-end button { font-size:12px; padding:4px 8px; min-height:27px; }
 #chat #messages details { margin:9px 0; }
 #chat #messages summary { display:flex; align-items:center; gap:9px; padding:5px 6px; margin-left:-6px; color:var(--detail); width:fit-content; max-width:100%; overflow-wrap:anywhere; list-style:none; }
