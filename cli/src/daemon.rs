@@ -54,7 +54,7 @@ struct Log {
 pub(crate) struct Daemon {
     log: Mutex<Log>,
     decoding: Arc<Mutex<()>>,
-    store: Store,
+    pub(crate) store: Store,
     publish: broadcast::Sender<Arc<Value>>,
     callbacks: Callbacks,
     pub(crate) workers: Workers,
@@ -273,7 +273,19 @@ async fn hook(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value
         .map_err(bad)?;
     Ok(reply(json!({})))
 }
+fn native_caller(headers: &HeaderMap) -> bool {
+    !headers.contains_key("origin")
+        && header(headers, "host").is_some_and(|host| {
+            host.split_once(':').is_some_and(|(name, port)| {
+                matches!(name, "127.0.0.1" | "localhost") && port.parse::<u16>().is_ok()
+            })
+        })
+}
 async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+    // Only Fern's native clients issue Garden tool requests. No browser origins.
+    if !native_caller(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     // A disconnected client must not strand a child between spawn and monitor registration.
     tokio::spawn(dispatch(app, headers, msg))
         .await
@@ -296,6 +308,8 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     };
     let run = header(&headers, "x-fern-run");
     let agent = header(&headers, "x-fern-agent");
+    let desktop =
+        run.is_some() && agent.is_none() && header(&headers, "x-fern-desktop") == Some("1");
     let params = &msg["params"];
     let result = match msg["method"].as_str() {
         Some("initialize") => {
@@ -305,7 +319,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         Some("tools/list") => {
             let catalog: Value =
                 serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
-            let tools: Vec<_> = catalog
+            let mut tools: Vec<_> = catalog
                 .as_array()
                 .unwrap()
                 .iter()
@@ -318,12 +332,21 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     _ => agent.is_none(),
                 })
                 .collect();
+            let offer;
+            if desktop {
+                offer = crate::handoff::tool();
+                tools.push(&offer);
+            }
             json!({"tools":tools})
         }
         Some("tools/call") => {
             let args = &params["arguments"];
             let name = params["name"].as_str().unwrap_or_default();
-            let result = call(&app, run, agent, name, args).await;
+            let result = if desktop && name == "handoff" {
+                crate::handoff::acknowledge(args)
+            } else {
+                call(&app, run, agent, name, args).await
+            };
             let failed = result.is_err();
             let text = match result {
                 Ok(Value::String(s)) => s,
@@ -469,7 +492,9 @@ async fn consent(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response())
 }
 async fn health(State(app): State<App>) -> Response {
-    reply(json!({"fern":VERSION,"note":app.note,"viewers":app.publish.receiver_count()}))
+    reply(
+        json!({"fern":VERSION,"protocol":crate::local::PROTOCOL,"note":app.note,"viewers":app.publish.receiver_count()}),
+    )
 }
 fn routes(app: App) -> Router {
     Router::new()
@@ -528,12 +553,22 @@ pub async fn run() -> Result<()> {
     // Bind before opening SQLite. The listeners form the single-instance lock.
     let logs = TcpListener::bind(("127.0.0.1", 4318)).await?;
     let http = TcpListener::bind(("127.0.0.1", 4319)).await?;
+    let home = crate::state_dir();
+    let local = crate::local::listen(&home)?;
     let (catalog, note) = windows().await;
     let store = Store::open(&crate::state_dir().join("fern.db")).await?;
     let app = Daemon::new(store, catalog, note);
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
-    let result = serve(app.clone(), logs, http);
+    let result = async {
+        tokio::select! {
+            result = serve(app.clone(), logs, http) => result,
+            result = crate::local::serve(local, app.store.clone()) => {
+                app.stop.cancel();
+                result
+            }
+        }
+    };
     let signal = async {
         tokio::select! {_=term.recv()=>{},_=interrupt.recv()=>{},_=app.stop.cancelled()=>{}}
         app.stop.cancel();
@@ -596,6 +631,17 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn garden_rejects_foreign_hosts_and_browser_origins() {
+        let mut h = HeaderMap::new();
+        h.insert("host", "127.0.0.1:4319".parse().unwrap());
+        assert!(native_caller(&h));
+        h.insert("origin", "null".parse().unwrap());
+        assert!(!native_caller(&h));
+        h.remove("origin");
+        h.insert("host", "external.invalid:4319".parse().unwrap());
+        assert!(!native_caller(&h));
+    }
     async fn fixture() -> App {
         Daemon::new(
             Store::open(":memory:".as_ref()).await.unwrap(),

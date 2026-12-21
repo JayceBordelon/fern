@@ -6,6 +6,8 @@ fern {version}
   fern pref       see and change your default
   fern status     what is running and who you are signed in as
   fern failures   recent failures by worker and driver model
+  fern history    search or export local workspace activity
+  fern memory     list or recall confirmed workspace preferences
   fern stop       bring everything down
   fern login      sign in
   fern logout     sign out

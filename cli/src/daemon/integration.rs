@@ -207,6 +207,17 @@ async fn loopback() {
         assert_eq!(first["reply"],"first","{first}");
         assert_eq!(first["access"],"workspace");
         assert_eq!(first["session"],"test-session");
+        let workspace=crate::local::workspace_id(&env::current_dir().unwrap()).unwrap();
+        let history=app.store.ledger(json!({"op":"search","workspace_id":workspace,
+            "profile_id":"local","run_id":"r1","agent_id":"w1"})).await.unwrap();
+        let events=history["items"].as_array().unwrap();
+        let start=events.iter().find(|e| e["kind"]=="worker.started").unwrap();
+        assert_eq!(start["source"],"orchestrator");
+        assert_eq!(start["model"],"claude-sonnet-5-5");
+        let done=events.iter().find(|e| e["kind"]=="worker.completed").unwrap();
+        assert_eq!(done["parent_id"],start["event_id"]);
+        assert_eq!(done["source"],"worker");
+        assert!(!history.to_string().contains("test-session"));
         assert_eq!(rpc_at(&base,"task_list",json!({})).await,json!({"tasks":[{
             "worker":"w1","title":"Read tests","model":"claude-sonnet-5-5","status":"idle",
             "progress":{"done":1,"total":2},"stage":"Checking","on_stage":false,"estimated_usd":null
@@ -251,6 +262,31 @@ async fn loopback() {
 }
 
 async fn check_protocol(base: &str) {
+    for agent in [false, true] {
+        let mut req = client()
+            .post(format!("{base}/mcp"))
+            .header("x-fern-run", "r1")
+            .header("x-fern-desktop", "1");
+        if agent {
+            req = req.header("x-fern-agent", "w1");
+        }
+        let list: Value = req
+            .json(&json!({"jsonrpc":"2.0","id":31,"method":"tools/list"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["name"] == "handoff"),
+            !agent
+        );
+    }
     for (run, agent, expected) in [
         (
             true,

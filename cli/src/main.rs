@@ -377,6 +377,16 @@ async fn start(args: &Args) -> Result<i32> {
         .await?
     };
     let health = ensure_daemon().await?;
+    if let Ok(workspace) =
+        env::current_dir().and_then(|dir| fern::local::workspace_id(&dir).map_err(io::Error::other))
+    {
+        let data = json!({"op":"append","workspace_id":workspace,"profile_id":"local",
+            "event_id":uuid::Uuid::new_v4().to_string(),"source":"cli","kind":"session.opened",
+            "run_id":run,"agent_id":"driver","harness":driver,"model":model});
+        if fern::local::request("ledger", data).await.is_err() {
+            eprintln!("fern: Local session history is unavailable.");
+        }
+    }
     let refresh = tokio::spawn(pull());
     garden_beside(args, &run, health["viewers"].as_u64()).await?;
     eprintln!(
@@ -438,6 +448,74 @@ async fn run() -> Result<i32> {
         }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
+        Some("memory") if args.positional.get(1).is_some_and(|v| v == "impact") => {
+            let workspace = if args.positional.get(2).is_some_and(|v| v == "all") {
+                None
+            } else {
+                Some(fern::local::workspace_id(&env::current_dir()?)?)
+            };
+            let totals =
+                fern::impact::inspect(&fern::state_dir().join("fern.db"), workspace.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&totals)?);
+        }
+        Some("history" | "memory") => {
+            let area = if command == Some("memory") {
+                "memory"
+            } else {
+                "ledger"
+            };
+            let op = args
+                .positional
+                .get(1)
+                .map(String::as_str)
+                .unwrap_or(if area == "memory" { "list" } else { "search" });
+            ensure!(
+                matches!(
+                    (area, op),
+                    ("ledger", "search" | "export") | ("memory", "list" | "recall")
+                ),
+                "Use fern history [search|export] or fern memory [list|recall]."
+            );
+            let workspace = fern::local::workspace_id(&env::current_dir()?)?;
+            ensure_daemon().await?;
+            let mut request = json!({"op":op,"profile_id":"local","workspace_id":workspace});
+            if op != "list" {
+                request["query"] = args
+                    .positional
+                    .get(2..)
+                    .unwrap_or_default()
+                    .join(" ")
+                    .into();
+            }
+            if area == "memory" {
+                request["stage"] = "chat".into();
+            } else {
+                request["limit"] = 100.into();
+                request["after"] = args.get("after").unwrap_or("0").parse::<u64>()?.into();
+            }
+            loop {
+                let data = fern::local::request(area, request.clone()).await?;
+                if op != "export" {
+                    println!("{}", serde_json::to_string_pretty(&data)?);
+                    break;
+                }
+                let rows = data["items"].as_array().context("Invalid activity page")?;
+                if rows.is_empty() {
+                    break;
+                }
+                let cursor = rows.last().unwrap()["seq"]
+                    .as_u64()
+                    .context("Invalid activity sequence")?;
+                ensure!(
+                    cursor > request["after"].as_u64().unwrap_or_default(),
+                    "Invalid activity cursor"
+                );
+                for row in rows {
+                    println!("{row}");
+                }
+                request["after"] = cursor.into();
+            }
+        }
         Some("stop") => transport::stop().await?,
         Some("daemon") => match &args.positional[1..] {
             [] => daemon::run().await?,

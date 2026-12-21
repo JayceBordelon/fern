@@ -35,6 +35,8 @@ const CONTENT_OFF: &[(&str, &str)] = &[
 pub struct Prepared {
     pub cmd: Command,
     pub workspace: Option<TempDir>,
+    /// A record for the process's stdin, which stays open until the turn has its result.
+    pub input: Option<String>,
 }
 
 pub async fn driver(
@@ -156,7 +158,11 @@ pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     .stderr(Stdio::null())
     .kill_on_drop(true);
     set_harness_env(&mut cmd, harness, run, None);
-    Ok(Prepared { cmd, workspace })
+    Ok(Prepared {
+        cmd,
+        workspace,
+        input: None,
+    })
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -344,6 +350,7 @@ async fn prepare_driver(
     Ok(Prepared {
         cmd: command,
         workspace,
+        input: None,
     })
 }
 
@@ -865,7 +872,7 @@ fn worker_at(
     full: bool,
 ) -> Result<Prepared> {
     let worker_prompt = format!("{prompt}{}", worker_note(id));
-    let (mut command, workspace) = match harness {
+    let (mut command, workspace, input) = match harness {
         "claude" => {
             let mut command = Command::new(exe);
             command.args([
@@ -902,7 +909,7 @@ fn worker_at(
                 command.args(["--resume", resume]);
             }
             command.args(["--", &worker_prompt]);
-            (command, None)
+            (command, None, None)
         }
         "codex" => {
             let mut command = Command::new(exe);
@@ -938,7 +945,7 @@ fn worker_at(
                 command.arg(resume);
             }
             command.arg(worker_prompt);
-            (command, None)
+            (command, None, None)
         }
         "agy" => {
             let (workspace, _) = agy_workspace(run, Some(id), false)?;
@@ -946,6 +953,8 @@ fn worker_at(
             command.args(["--no-server", "--add-dir"]);
             command.arg(workspace.path());
             command.args([
+                "--input-format",
+                "stream-json",
                 "--output-format",
                 "stream-json",
                 "--model",
@@ -953,12 +962,16 @@ fn worker_at(
                 "--effort",
                 effort,
             ]);
-            command.arg("--dangerously-skip-permissions");
+            // Without full access the user's own Antigravity policy stays in charge. Nobody can
+            // approve a prompt in a headless turn, so it can deny what needs review.
+            if full {
+                command.arg("--dangerously-skip-permissions");
+            }
             if let Some(resume) = resume {
                 command.args(["--conversation", resume]);
             }
-            command.args(["-p", &worker_prompt]);
-            (command, Some(workspace))
+            let message = json!({"event": "user", "message": {"content": worker_prompt}});
+            (command, Some(workspace), Some(format!("{message}\n")))
         }
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     };
@@ -966,6 +979,7 @@ fn worker_at(
     Ok(Prepared {
         cmd: command,
         workspace,
+        input,
     })
 }
 
@@ -1328,14 +1342,14 @@ mod tests {
             let worker = worker_at(&exe, harness, "r1", "w1", "m", "low", "task", None, false);
             strings(&worker.unwrap().cmd)
         };
-        // Codex approves the whole garden server and Antigravity skips every prompt.
+        // Codex approves the whole garden server. Antigravity asks its own policy about it.
         let codex = other("codex");
         assert!(
             codex
                 .contains(&"mcp_servers.garden.default_tools_approval_mode=\"approve\"".to_owned())
         );
         let agy = other("agy");
-        assert!(agy.contains(&"--dangerously-skip-permissions".to_owned()));
+        assert!(!agy.contains(&"--dangerously-skip-permissions".to_owned()));
         // No harness names either tool, so none was given more than it had.
         for args in [&sandboxed, &full, &driver, &codex, &agy] {
             assert!(
@@ -1363,7 +1377,62 @@ mod tests {
     }
 
     #[test]
-    fn agy_workspace_is_private_and_prompt_is_one_argument() {
+    fn a_worker_bypasses_its_harness_policy_only_with_full_access() {
+        for (harness, bypass) in [
+            ("claude", "--dangerously-skip-permissions"),
+            ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+            ("agy", "--dangerously-skip-permissions"),
+        ] {
+            for (resume, full) in [
+                (None, false),
+                (Some("saved"), false),
+                (None, true),
+                (Some("saved"), true),
+            ] {
+                let case = format!("{harness} resume={resume:?} full={full}");
+                let exe = Path::new("/stub").join(harness);
+                let worker =
+                    worker_at(&exe, harness, "r1", "w1", "m", "low", "task", resume, full).unwrap();
+                let args = strings(&worker.cmd);
+                let after = |name: &str| {
+                    let at = args.iter().position(|arg| arg == name)?;
+                    Some(args[at + 1].as_str())
+                };
+                let bypasses: Vec<_> = args
+                    .iter()
+                    .filter(|arg| arg.starts_with("--dangerously"))
+                    .collect();
+                assert_eq!(bypasses, if full { vec![bypass] } else { vec![] }, "{case}");
+                let (limit, expected) = match harness {
+                    "claude" => (after("--permission-mode"), Some("acceptEdits")),
+                    "codex" if resume.is_some() => (
+                        args.iter()
+                            .map(String::as_str)
+                            .find(|arg| arg.starts_with("sandbox_mode")),
+                        Some("sandbox_mode=\"workspace-write\""),
+                    ),
+                    "codex" => (after("-s"), Some("workspace-write")),
+                    // Fern names no limit of its own, so the user's Antigravity policy applies.
+                    _ => (None, None),
+                };
+                assert_eq!(limit, expected.filter(|_| !full), "{case}");
+                if harness == "claude" && !full {
+                    let settings: Value =
+                        serde_json::from_str(after("--settings").unwrap()).unwrap();
+                    assert_eq!(
+                        settings,
+                        json!({"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true,
+                            "allowUnsandboxedCommands": false, "failIfUnavailable": true}})
+                    );
+                    assert_eq!(after("--permission-prompts"), Some("none"));
+                    assert_eq!(after("--setting-sources"), Some("project,local"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agy_workspace_is_private_and_the_prompt_stays_out_of_the_arguments() {
         let prepared = worker_at(
             Path::new("/stub/agy"),
             "agy",
@@ -1383,8 +1452,20 @@ mod tests {
         );
         assert!(args.contains(&"gemini-4-neon".to_owned()));
         assert!(
-            args.iter()
-                .any(|arg| arg.starts_with("prompt with spaces\n\nDo the work yourself."))
+            args.windows(2)
+                .any(|pair| pair == ["--input-format", "stream-json"])
+        );
+        assert!(!args.iter().any(|arg| arg.contains("prompt with spaces")));
+        // One record on one line, in the shape the desktop chat sends.
+        let input = prepared.input.as_deref().unwrap();
+        assert_eq!(input.find('\n'), Some(input.len() - 1));
+        let message: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(message["event"], "user");
+        assert!(
+            message["message"]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("prompt with spaces\n\nDo the work yourself.")
         );
         let root = prepared.workspace.as_ref().unwrap().path().to_path_buf();
         assert!(root.join(".agents/mcp_config.json").is_file());

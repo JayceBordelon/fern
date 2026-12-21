@@ -5,7 +5,7 @@ use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::process::CommandExt,
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -29,6 +29,8 @@ fn launch() -> Result<()> {
         fs::rename(&path, dir.join("daemon.log.1"))?
     }
     let log = fs::OpenOptions::new()
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .append(true)
         .create(true)
         .open(path)?;
@@ -87,7 +89,12 @@ async fn retire(base: &str, v: &str) -> bool {
 }
 pub async fn ensure_daemon() -> Result<Value> {
     let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
-    ensure_at(GARDEN_URL, ms, launch).await
+    let health = ensure_at(GARDEN_URL, ms, launch).await?;
+    ensure!(
+        health["protocol"] == crate::local::PROTOCOL && crate::local::ready().await,
+        "Fern daemon version or home mismatch. Finish active work, then restart with the matching CLI and FERN_HOME."
+    );
+    Ok(health)
 }
 async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Result<Value> {
     ensure!(
@@ -101,7 +108,9 @@ async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Resul
             if let Ok(health) = get(base, "health").await
                 && let Some(v) = health["fern"].as_str()
             {
-                if version(v).zip(version(VERSION)).is_none_or(|(a, b)| a >= b) {
+                if health.get("protocol").is_some()
+                    || version(v).zip(version(VERSION)).is_none_or(|(a, b)| a >= b)
+                {
                     return Ok(health);
                 }
                 if !retiring {
@@ -230,6 +239,9 @@ async fn send_rpc(
         .post(format!("{url}/mcp"))
         .header("content-type", "application/json")
         .header("x-fern-run", run);
+    if worker_cwd.is_some() && agent.is_none() {
+        request = request.header("x-fern-desktop", "1");
+    }
     if let Some(w) = agent {
         request = request.header("x-fern-agent", w)
     } else if let Some(cwd) = worker_cwd
@@ -368,7 +380,7 @@ mod startup {
     #[tokio::test]
     async fn replace_only_older_verified_idle_daemons() {
         let state = Arc::new(Mutex::new(Service {
-            version: Some("1.0.0"),
+            version: Some("0.9.0"),
             workers: Value::Null,
             stops: 0,
             launches: 0,
@@ -393,7 +405,7 @@ mod startup {
                 "/stop",
                 post(|State(s): State<Shared>, headers: HeaderMap| async move {
                     assert_eq!(headers["x-fern-stop"], "1");
-                    assert_eq!(headers["x-fern-if-idle"], "1.0.0");
+                    assert_eq!(headers["x-fern-if-idle"], "0.9.0");
                     s.lock().unwrap().stops += 1;
                     tokio::spawn(async move {
                         sleep(Duration::from_millis(60)).await;
@@ -422,7 +434,7 @@ mod startup {
             state.lock().unwrap().workers = workers;
             assert_eq!(
                 ensure_at(&base, 2000, launch).await.unwrap()["fern"],
-                "1.0.0"
+                "0.9.0"
             );
         }
         state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
@@ -431,7 +443,7 @@ mod startup {
             assert_eq!(ensure_at(&base, 2000, launch).await.unwrap()["viewers"], 2);
         }
         assert_eq!(state.lock().unwrap().stops, 0);
-        state.lock().unwrap().version = Some("1.0.0");
+        state.lock().unwrap().version = Some("0.9.0");
         assert_eq!(
             ensure_at(&base, 2000, launch).await.unwrap()["fern"],
             VERSION

@@ -1,4 +1,7 @@
 use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -10,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -18,8 +21,10 @@ const PRAGMAS: &str = "
 PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+PRAGMA secure_delete = ON;
 ";
 
+/// The v9 tables. `crate::ledger` adds the v10 columns to them for new and old databases alike.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
 CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, specialist TEXT, PRIMARY KEY (run_id, agent_id));
@@ -33,7 +38,14 @@ CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id);
 
 const UPSERT_RUN: &str = "INSERT INTO runs (run_id, harness, started_ms) VALUES (?1, ?2, ?3) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness";
 const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), specialist = COALESCE(excluded.specialist, agents.specialist), access = COALESCE(excluded.access, agents.access)";
-const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code, estimated_usd) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) RETURNING seq";
+/// Also fills in what the ledger needs, with the model and workspace as they are at this point in the batch.
+/// An agent without a workspace of its own is filed with the driver.
+const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code, estimated_usd, event_id, status, model, scope)
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?8,
+  CASE ?10 WHEN 1 THEN 'succeeded' WHEN 0 THEN 'failed' END,
+  (SELECT model FROM agents WHERE run_id = ?1 AND agent_id = ?2),
+  (SELECT scope FROM ledger_agents WHERE run_id = ?1 AND agent_id IN (?2, 'main') ORDER BY agent_id = 'main' LIMIT 1)
+WHERE NOT EXISTS (SELECT 1 FROM ledger_deleted WHERE dkey = ?8) RETURNING seq";
 const EVENT_FIELDS: [&str; 16] = [
     "run_id",
     "agent_id",
@@ -56,8 +68,9 @@ const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY starte
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
 const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents";
 const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents WHERE run_id = ?1";
-const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm FROM events WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT 512";
-const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT 512";
+// Garden viewers read these over loopback, so desktop events must never be part of a replay.
+const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm FROM events WHERE seq > ?1 AND seq <= ?2 AND source = 'garden' ORDER BY seq LIMIT 512";
+const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND source = 'garden' ORDER BY seq LIMIT 512";
 
 /// Work sent to the store thread. Each call runs to completion before the next one starts.
 enum Job {
@@ -105,7 +118,10 @@ impl Store {
     {
         let (reply, output) = oneshot::channel();
         let job = Job::Call(Box::new(move |db| {
-            let _ = reply.send(op(db));
+            // Telemetry, the ledger and memory share this thread, so a panic fails only its own request.
+            let result = catch_unwind(AssertUnwindSafe(|| op(db)))
+                .unwrap_or_else(|_| Err(anyhow!("store: request panicked")));
+            let _ = reply.send(result);
         }));
         self.jobs.send(job).await.map_err(|_| closed())?;
         output.await.map_err(|_| closed())?
@@ -133,8 +149,30 @@ impl Store {
             .await
     }
 
-    /// Deletes events older than `RETENTION_MS` and runs that started before the cutoff,
-    /// have no events left, and are not in `keep`. Returns the removed run ids.
+    /// Runs one ledger request and returns its reply. `crate::ledger` describes the operations.
+    pub async fn ledger(&self, request: Value) -> Result<Value> {
+        self.call(move |db| db.local(request, crate::ledger::apply))
+            .await
+    }
+
+    /// Runs one memory request on the same writer and returns its reply.
+    pub async fn memory(&self, request: Value) -> Result<Value> {
+        self.call(move |db| {
+            let (workspace, _) = crate::ledger::scope(&request)?;
+            match request["op"].as_str() {
+                Some("impact") => crate::impact::report(&db.conn, Some(workspace), crate::now_ms()),
+                Some("impact_record") => {
+                    crate::impact::record(&db.conn, &request, workspace, crate::now_ms())
+                }
+                _ => db.local(request, crate::memory::apply),
+            }
+        })
+        .await
+    }
+
+    /// Deletes Garden events older than `RETENTION_MS` and runs that started before the cutoff,
+    /// have none left, and are not in `keep`. Returns the removed run ids.
+    /// Desktop events expire under the ledger's own limit.
     pub async fn prune(&self, now: i64, keep: Vec<String>) -> Result<Vec<String>> {
         self.call(move |db| db.prune(now, &keep)).await
     }
@@ -207,9 +245,8 @@ struct Db {
 
 impl Db {
     fn open(path: &Path) -> Result<Self> {
-        let memory = path == Path::new(MEMORY_PATH);
-        if !memory && let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).with_context(|| format!("store: create {}", dir.display()))?;
+        if path != Path::new(MEMORY_PATH) {
+            protect(path)?;
         }
         let mut conn = Connection::open(path)
             .with_context(|| format!("store: open database {}", path.display()))?;
@@ -223,6 +260,8 @@ impl Db {
         if version < SCHEMA_VERSION {
             migrate(&mut conn, version)?;
         }
+        crate::memory::init(&conn)?;
+        crate::impact::init(&conn)?;
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -231,6 +270,37 @@ impl Db {
 
     fn in_memory(&self) -> bool {
         self.path == Path::new(MEMORY_PATH)
+    }
+
+    /// Runs a request from the local endpoint. One that erases something also clears it from the log.
+    fn local(
+        &mut self,
+        request: Value,
+        apply: fn(&mut Connection, Value) -> Result<Value>,
+    ) -> Result<Value> {
+        let erases = matches!(
+            request["op"].as_str(),
+            Some("delete" | "forget" | "reject" | "reset" | "save" | "settings" | "confirm")
+        );
+        let reply = apply(&mut self.conn, request)?;
+        if erases {
+            self.compact()?;
+        }
+        Ok(reply)
+    }
+
+    /// Gives freed pages back to the disk and empties the write-ahead log, which still holds deleted rows.
+    fn compact(&self) -> Result<()> {
+        {
+            // SQLite frees one page for each row read here.
+            let mut vacuum = self.conn.prepare("PRAGMA incremental_vacuum")?;
+            let mut pages = vacuum.query([])?;
+            while pages.next()?.is_some() {}
+        }
+        if !self.in_memory() {
+            self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        }
+        Ok(())
     }
 
     fn write(&mut self, msgs: Vec<Value>) -> Result<Vec<Value>> {
@@ -285,12 +355,17 @@ impl Db {
         let cutoff = now - RETENTION_MS;
         let keep = serde_json::to_string(keep)?;
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM events WHERE ts_ms < ?1", [cutoff])?;
+        tx.execute(
+            "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden'",
+            [cutoff],
+        )?;
+        crate::ledger::prune(&tx, now)?;
+        crate::impact::prune(&tx, now)?;
         let expired = {
             let mut stmt = tx.prepare(
                 "DELETE FROM runs WHERE started_ms < ?1
                  AND run_id NOT IN (SELECT value FROM json_each(?2))
-                 AND NOT EXISTS (SELECT 1 FROM events WHERE events.run_id = runs.run_id)
+                 AND NOT EXISTS (SELECT 1 FROM events WHERE events.run_id = runs.run_id AND events.source = 'garden')
                  RETURNING run_id",
             )?;
 
@@ -306,10 +381,7 @@ impl Db {
             [now - OUTBOX_RETENTION_MS],
         )?;
         tx.commit()?;
-        self.conn.execute_batch("PRAGMA incremental_vacuum")?;
-        if !self.in_memory() {
-            self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-        }
+        self.compact()?;
         Ok(expired)
     }
 
@@ -388,6 +460,45 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Keeps the database private to its owner. SQLite copies the mode of the database to new sidecars, so the
+/// file is created here first. Files that an older version left readable are tightened.
+fn protect(path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .with_context(|| format!("store: create {}", dir.display()))?;
+    }
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path);
+    if let Err(error) = created
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error).with_context(|| format!("store: create {}", path.display()));
+    }
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let file = sidecar(path, suffix);
+        let meta = match file.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            meta => meta?,
+        };
+        ensure!(
+            // SAFETY: geteuid has no arguments and does not borrow process data.
+            meta.is_file() && meta.uid() == unsafe { libc::geteuid() },
+            "store: {} must be a regular file that you own",
+            file.display()
+        );
+        if meta.mode() & 0o077 != 0 {
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
 fn user_version(conn: &Connection) -> Result<i64> {
     let version = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
     Ok(version)
@@ -403,14 +514,16 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
+        9 => {}
         _ => upgrade(&tx)?,
     }
+    tx.execute_batch(crate::ledger::SCHEMA)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
 }
 
-/// Rebuilds the v1 to v6 tables into the current shape, keeping rows and any columns both versions share.
+/// Rebuilds the v1 to v6 tables into the v9 shape, keeping rows and any columns both versions share.
 fn upgrade(tx: &Transaction<'_>) -> Result<()> {
     // Drop removed tables and old evaluation outbox rows so they can never be posted to /v1/failures.
     tx.execute_batch(
@@ -564,7 +677,7 @@ fn to_sql(value: &Value) -> Sql {
     }
 }
 
-fn query_json<P: Params>(conn: &Connection, sql: &str, values: P) -> Result<Vec<Value>> {
+pub(crate) fn query_json<P: Params>(conn: &Connection, sql: &str, values: P) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare_cached(sql)?;
     let names: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
     let rows = stmt.query_map(values, |row| {
@@ -726,13 +839,21 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn open_creates_v9_schema_in_wal_mode() -> Result<()> {
+    async fn open_creates_v10_schema_in_wal_mode() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 9);
+        assert_eq!(schema_version(&path)?, 10);
         let names = table_names(&path)?;
-        for table in ["runs", "agents", "events", "outbox"] {
+        for table in [
+            "runs",
+            "agents",
+            "events",
+            "outbox",
+            "ledger_scopes",
+            "ledger_agents",
+            "ledger_deleted",
+        ] {
             assert!(
                 names.iter().any(|name| name == table),
                 "missing table {table}"
@@ -1138,7 +1259,7 @@ PRAGMA user_version = 7;
         drop(conn);
 
         let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, 9);
+        assert_eq!(schema_version(&path)?, 10);
         assert_eq!(
             store.outbox_batch("u7", 1).await?,
             [(1, r#"{"v":7}"#.to_owned())]
@@ -1211,18 +1332,201 @@ PRAGMA user_version = 7;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 10;")?;
+            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 11;")?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 10"), "{error}");
+        assert!(error.to_string().contains("schema version 11"), "{error}");
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 10);
+        assert_eq!(schema_version(&path)?, 11);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
+    }
+
+    /// Turns a `V7` database into what v9 wrote, with the estimate it saved for the event.
+    const V9: &str = "
+ALTER TABLE agents ADD COLUMN specialist TEXT;
+ALTER TABLE events ADD COLUMN estimated_usd REAL;
+UPDATE events SET estimated_usd = 0.25;
+PRAGMA user_version = 9;
+";
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v9_events_join_the_ledger_and_keep_their_garden_replay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        Connection::open(&path)?.execute_batch(&format!("{V7}{V9}"))?;
+
+        let store = Store::open(&path).await?;
+        assert_eq!(schema_version(&path)?, 10);
+        assert_eq!(store.outbox_count("u7").await?, 1);
+        let replay = store.replay_page(0, 9, Some("r7".to_owned())).await?;
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0]["estimated_usd"], 0.25);
+
+        let workspace = format!("ws-{}", "7".repeat(64));
+        let search = json!({"op": "search", "profile_id": "local", "workspace_id": workspace});
+        assert_eq!(store.ledger(search.clone()).await?["items"], json!([]));
+        store
+            .ledger(json!({
+                "op": "append", "profile_id": "local", "workspace_id": workspace, "event_id": "opened",
+                "source": "desktop", "kind": "session.opened", "run_id": "r7"
+            }))
+            .await?;
+        let found = store.ledger(search).await?;
+        assert_eq!(found["items"].as_array().map(Vec::len), Some(2));
+        let old = &found["items"][0];
+        assert_eq!(old["seq"], 4);
+        assert_eq!(old["event_id"], "dk7");
+        assert_eq!(old["source"], "garden");
+        assert_eq!(old["status"], "succeeded");
+        // The model was not saved with the event, and the worker may have changed it since.
+        assert_eq!(old["model"], Value::Null);
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_upgrade_ends_in_the_shape_of_a_new_database() -> Result<()> {
+        let mut shapes = Vec::new();
+        for legacy in [
+            String::new(),
+            LEGACY_V3.to_owned(),
+            V6.to_owned(),
+            V7.to_owned(),
+            format!("{V7}{V9}"),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("fern.db");
+            Connection::open(&path)?.execute_batch(&legacy)?;
+            Store::open(&path).await?.close().await?;
+            assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
+            let mut tables = table_names(&path)?;
+            tables.sort();
+            let columns = tables
+                .iter()
+                .map(|table| column_names_of(&path, table))
+                .collect::<Result<Vec<_>>>()?;
+            shapes.push((tables, columns));
+        }
+        assert!(shapes.iter().all(|shape| *shape == shapes[0]));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_upgrade_leaves_v9_as_it_was() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        // The last steps of the upgrade collide with this table, after the columns were added.
+        Connection::open(&path)?
+            .execute_batch(&format!("{V7}{V9}CREATE TABLE ledger_deleted (x);"))?;
+        let before = column_names_of(&path, "events")?;
+
+        assert!(Store::open(&path).await.is_err());
+        assert_eq!(schema_version(&path)?, 9);
+        assert_eq!(column_names_of(&path, "events")?, before);
+        assert!(
+            !table_names(&path)?
+                .iter()
+                .any(|name| name == "ledger_scopes")
+        );
+
+        Connection::open(&path)?.execute_batch("DROP TABLE ledger_deleted")?;
+        let store = Store::open(&path).await?;
+        assert_eq!(schema_version(&path)?, 10);
+        assert_eq!(store.replay_page(0, 9, None).await?.len(), 1);
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn database_files_are_private_and_regular() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state").join("fern.db");
+        let mode = |file: &Path| Ok::<_, std::io::Error>(file.metadata()?.mode() & 0o777);
+        let store = Store::open(&path).await?;
+        store.write(vec![run("r", 1)]).await?;
+        assert_eq!(mode(&dir.path().join("state"))?, 0o700);
+        for suffix in ["", "-wal", "-shm"] {
+            assert_eq!(mode(&sidecar(&path, suffix))?, 0o600, "{suffix}");
+        }
+        store.close().await?;
+
+        // Older versions created the database with the default mode.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        Store::open(&path).await?.close().await?;
+        assert_eq!(mode(&path)?, 0o600);
+
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(&path, &link)?;
+        assert!(Store::open(&link).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panicking_request_rolls_back_and_spares_the_writer() -> Result<()> {
+        let store = Store::open(Path::new(MEMORY_PATH)).await?;
+        let outcome = store
+            .call(|db| -> Result<()> {
+                let tx = db.conn.transaction()?;
+                upsert_run(&tx, &run("lost", 1)["run"])?;
+                panic!("expected by this test")
+            })
+            .await;
+        assert!(outcome.is_err());
+        store.write(vec![run("kept", 1)]).await?;
+        let (runs, _, _) = store.replay_start(None).await?;
+        assert_eq!(sorted_ids(&runs, "run_id"), ["kept"]);
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn erasing_requests_empty_the_write_ahead_log() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let store = Store::open(&path).await?;
+        for (op, erases) in [
+            ("list", false),
+            ("delete", true),
+            ("forget", true),
+            ("save", true),
+            ("settings", true),
+            ("reject", true),
+            ("reset", true),
+        ] {
+            store.write(vec![run(op, 1)]).await?;
+            store
+                .call(move |db| db.local(json!({"op": op}), |_, _| Ok(Value::Null)))
+                .await?;
+            assert_eq!(
+                sidecar(&path, "-wal").metadata()?.len() == 0,
+                erases,
+                "{op}"
+            );
+        }
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pruning_returns_every_free_page_to_the_disk() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let store = Store::open(&path).await?;
+        let old = NOW - 2 * DAY;
+        store
+            .write(
+                (0..2000)
+                    .map(|i| event(&format!("e{i}"), old, "r"))
+                    .collect(),
+            )
+            .await?;
+        store.prune(NOW, Vec::new()).await?;
+        let conn = Connection::open(&path)?;
+        let free = conn.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0))?;
+        assert_eq!(free, 0);
+        drop(conn);
+        store.close().await
     }
 
     #[tokio::test(flavor = "current_thread")]
