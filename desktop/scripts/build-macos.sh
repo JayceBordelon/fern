@@ -21,8 +21,8 @@ cp "$cli_target/release/fern" "$bin/fern.new"
 mv "$bin/fern.new" "$bin/fern"
 codesign --force --sign - --timestamp=none "$bin/fern"
 export CARGO_TARGET_DIR="${FERN_DESKTOP_TARGET_DIR:-$PWD/src-tauri/target}"
-cargo build "$@"
-cp "$CARGO_TARGET_DIR/debug/fern-desktop" "$bin/fern-desktop.new"
+cargo build --release "$@"
+cp "$CARGO_TARGET_DIR/release/fern-desktop" "$bin/fern-desktop.new"
 mv "$bin/fern-desktop.new" "$bin/fern-desktop"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

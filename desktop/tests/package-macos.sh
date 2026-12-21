@@ -21,7 +21,7 @@ app="$dist/Fern Desktop.app"
 bin="$app/Contents/MacOS"
 dmg="Fern-Desktop-$suffix.dmg"
 root=$(cd "$(dirname "$0")/.." && pwd)
-mkdir -p "$tmp/cli" "$desktop/scripts" "$desktop/src-tauri/target/debug" "$tmp/release"
+mkdir -p "$tmp/cli" "$desktop/scripts" "$desktop/src-tauri/target/release" "$tmp/release"
 cp "$root/scripts/build-macos.sh" "$root/scripts/package-macos.sh" "$desktop/scripts/"
 cp "$root/src-tauri/Cargo.toml" "$root/src-tauri/tauri.conf.json" "$desktop/src-tauri/"
 cp "$root/../cli/Cargo.toml" "$tmp/cli/"
@@ -29,7 +29,7 @@ ln -s "$root/ui" "$desktop/ui"
 cd "$tmp"
 # Provide tiny executables so the real bundle and icon steps run without Cargo.
 echo 'int main(void) { return 0; }' > fixture.c
-/usr/bin/clang -arch "$arch" fixture.c -o "$desktop/src-tauri/target/debug/fern-desktop"
+/usr/bin/clang -arch "$arch" fixture.c -o "$desktop/src-tauri/target/release/fern-desktop"
 /usr/bin/clang -arch "$other" fixture.c -o "$tmp/release/fern"
 printf '#!/bin/sh\nexit 0\n' > cargo
 chmod +x cargo

@@ -149,8 +149,6 @@ function render(){
   const hint=driver.value==="agy"?"Approvals in the interactive client":toolStatus;
   $("driver-state").textContent=hint;
   $("scope-hint").textContent=pinned?"This conversation stays with "+driverName()+".":"The model and effort you choose here become your default for new chats.";
-  $("settings").title=driverName()+" settings";
-  $("settings").setAttribute("aria-label","Settings, "+$("settings").firstElementChild.textContent);
   timeline.state(phase,prompts.size>0,driverName());
   updateCompose();
   $("reconnect").hidden=busy||ready||!thread;

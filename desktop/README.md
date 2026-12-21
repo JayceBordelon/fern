@@ -146,8 +146,4 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 ```
 
-The [automated webview run](tests/chat-evaluation.md#automated-webview-run) exercises the app with simulated clients.
-
-See the [regression log](tests/regressions.md) for individual cases.
-
-The [desktop evaluation](tests/chat-evaluation.md) separates the design review from the live formatting and connection checks.
+See [desktop tests](tests/chat-evaluation.md) for simulated webview runs, live checks and memory evaluation. The [regression log](tests/regressions.md) covers individual cases.
