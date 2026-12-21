@@ -709,6 +709,56 @@ async fn an_open_prompt_or_stop_blocks_a_steer() {
     wire.finish("one", "interrupted").await;
 }
 
+#[tokio::test]
+async fn open_prompts_have_a_limit_until_one_is_answered_or_a_turn_ends() {
+    let mut wire = Wire::open().await;
+    // No turn is running, so these stay open until something answers them.
+    let prompt = |id: usize| {
+        json!({"id":id,"method":"mcpServer/elicitation/request","params":{"threadId":"t",
+        "turnId":null,"serverName":"files","mode":"form","message":"Open a window?",
+        "requestedSchema":{"type":"object","properties":{}}}})
+    };
+    let mut requests = Vec::new();
+    for id in 0..OPEN_PROMPTS {
+        wire.send(prompt(id)).await;
+        let view = wire.event().await;
+        assert_eq!(view["type"], "approval");
+        requests.push(view["request"].as_u64().unwrap());
+    }
+    wire.send(prompt(OPEN_PROMPTS)).await;
+    assert_eq!(wire.event().await["type"], "notice");
+    assert_eq!(
+        wire.recv().await,
+        json!({"id":OPEN_PROMPTS,"result":{"action":"decline","content":null,"_meta":null}})
+    );
+    wire.send(
+        json!({"id":"q","method":"item/tool/requestUserInput","params":{"threadId":"t",
+        "questions":[{"id":"a"}]}}),
+    )
+    .await;
+    assert_eq!(wire.recv().await, json!({"id":"q","result":{"answers":{}}}));
+
+    // The open prompts keep their own answers, and each answer makes room for one more.
+    wire.act(Action::Decide {
+        request: requests[0],
+        allow: true,
+        choice: Some("once".into()),
+        answers: HashMap::new(),
+    })
+    .await;
+    assert_eq!(
+        wire.recv().await,
+        json!({"id":0,"result":{"action":"accept","content":{},"_meta":null}})
+    );
+    wire.send(prompt(OPEN_PROMPTS)).await;
+    assert_eq!(wire.event().await["type"], "approval");
+
+    wire.turn("one").await;
+    wire.finish("one", "completed").await;
+    wire.send(prompt(OPEN_PROMPTS + 1)).await;
+    assert_eq!(wire.event().await["type"], "approval");
+}
+
 #[test]
 fn server_pages_join_until_the_list_ends_repeats_or_runs_too_long() {
     let page = |name: &str, cursor: Value| json!({"result":{"data":[{"name":name,"tools":{"js":{}}}],"nextCursor":cursor}});

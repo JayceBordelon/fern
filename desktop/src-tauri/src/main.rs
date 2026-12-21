@@ -107,8 +107,13 @@ fn main() {
         })
         .build(context)
         .expect("failed to build Fern");
-    #[cfg(target_os = "macos")]
-    app.run(dock::on_event);
-    #[cfg(not(target_os = "macos"))]
-    app.run(|_, _| {});
+    app.run(|app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            use tauri::Manager;
+            app.state::<pty::Console>().shutdown();
+            tauri::async_runtime::block_on(app.state::<chat::Chat>().shutdown());
+        }
+        #[cfg(target_os = "macos")]
+        dock::on_event(app, event);
+    });
 }

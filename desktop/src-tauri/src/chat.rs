@@ -38,6 +38,7 @@ const GONE: &str = "Codex disconnected. Reopen the chat to continue.";
 const LIMIT: usize = 128 * 1024;
 const SERVER_PAGES: usize = 32;
 const SERVER_ROWS: usize = 512;
+const OPEN_PROMPTS: usize = 256;
 const CATALOG: &str = include_str!("../../../cli/models.json");
 
 pub(crate) fn models() -> Vec<Value> {
@@ -158,6 +159,19 @@ struct Session {
     tx: mpsc::Sender<Action>,
     task: JoinHandle<()>,
 }
+impl Chat {
+    pub async fn shutdown(&self) {
+        let _ = time::timeout(Duration::from_millis(500), async {
+            let session = self.0.lock().await.take();
+            if let Some(mut session) = session {
+                session.task.abort();
+                let _ = (&mut session.task).await;
+            }
+        })
+        .await;
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.task.abort();
@@ -616,8 +630,8 @@ impl Servers {
             .map(str::to_owned)
     }
 
-    /// The snapshot reports a failed or unfinished list itself.
-    fn event(&self) -> Value {
+    /// Release tool schemas once their summary has been emitted.
+    fn event(self) -> Value {
         let computer = self.data.as_array().into_iter().flatten().any(|s| {
             s["tools"].as_object().is_some_and(|tools| {
                 tools.keys().any(|name| {
@@ -745,6 +759,8 @@ fn ask(
     let p = &message["params"];
     // Two outstanding prompts with the same RPC ID cannot be answered safely.
     let duplicate = resolve(&id, pending, emit);
+    // Between turns a prompt can wait forever, so a client that keeps asking needs a limit.
+    let full = pending.len() >= OPEN_PROMPTS;
     let result = match message["method"].as_str()? {
         "item/commandExecution/requestApproval"
         | permissions::EDIT
@@ -752,21 +768,27 @@ fn ask(
         | "applyPatchApproval"
         | "item/permissions/requestApproval"
         | "mcpServer/elicitation/request" => {
-            if !duplicate && let Some(mut view) = permissions::prompt(message, changes.as_ref()) {
+            if !duplicate
+                && !full
+                && let Some(mut view) = permissions::prompt(message, changes.as_ref())
+            {
                 view["type"] = "approval".into();
                 view["request"] = token.into();
                 pending.insert(token, Pending::Approval(message.clone(), changes));
                 emit(view);
                 return None;
             }
-            emit(
-                json!({"type":"notice","approval":true,"message":permissions::decline_reason(message, duplicate)}),
-            );
+            emit(if full {
+                json!({"type":"notice","message":"Fern declined a request because too many others are waiting. Answer those first."})
+            } else {
+                json!({"type":"notice","approval":true,"message":permissions::decline_reason(message, duplicate)})
+            });
             permissions::decide(message, None, false, &HashMap::new())
         }
         "item/tool/requestUserInput" => {
             let qs = p["questions"].as_array()?;
             if duplicate
+                || full
                 || qs.is_empty()
                 || qs
                     .iter()
@@ -944,7 +966,7 @@ async fn conversation(
                             next+=1;
                             listing=Some(next);
                             write(&mut out,request(next,"mcpServerStatus/list",json!({"threadId":thread,"detail":"toolsAndAuthOnly","cursor":cursor}))).await?;
-                        } else {emit(servers.event());}
+                        } else {emit(std::mem::take(&mut servers).event());}
                         continue;
                     }
                     if let Some(reason)=msg.pointer("/error/message").and_then(Value::as_str) {

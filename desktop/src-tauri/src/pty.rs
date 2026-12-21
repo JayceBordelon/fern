@@ -24,6 +24,7 @@ struct Session {
     key: u64,
     terminal: Weak<Terminal>,
     wake: PipeWriter,
+    stopped: std::sync::mpsc::Receiver<()>,
 }
 
 struct Terminal {
@@ -47,10 +48,12 @@ impl Console {
             master,
             pending: Mutex::default(),
         });
+        let (done, stopped) = std::sync::mpsc::channel();
         let session = Session {
             key,
             terminal: Arc::downgrade(&terminal),
             wake,
+            stopped,
         };
         thread::Builder::new()
             .spawn(move || {
@@ -60,6 +63,7 @@ impl Console {
                     })
                     .or_else(|_| child.stop());
                 drop(terminal);
+                let _ = done.send(());
                 let code = status.map_or(1, |s| {
                     s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
                 });
@@ -99,6 +103,16 @@ impl Console {
 
     pub fn resize(&self, key: u64, cols: u16, rows: u16) -> Result<(), String> {
         self.with_session(key, |terminal, _| size(&terminal.master, cols, rows))
+    }
+
+    pub fn shutdown(&self) {
+        let session = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(session) = session {
+            drop(session.wake);
+            let _ = session
+                .stopped
+                .recv_timeout(std::time::Duration::from_millis(500));
+        }
     }
 
     pub fn close(&self, key: u64) -> Result<(), String> {
@@ -313,6 +327,16 @@ mod tests {
         let bytes = finish(rx, 1, 0);
         assert_eq!(bytes.windows(7).filter(|s| *s == b"hello\r\n").count(), 2);
         assert!(console.input(1, "x".into()).is_err());
+    }
+
+    #[test]
+    fn shutdown_reaps_an_active_console() {
+        let console = Console::default();
+        let rx = open(&console, 1, "/bin/sleep", "30");
+        console.shutdown();
+        assert!(console.input(1, "x".into()).is_err());
+        finish(rx, 1, 128 + libc::SIGKILL);
+        console.shutdown();
     }
 
     #[test]
