@@ -18,11 +18,11 @@ Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The ne
 | Tool | Use |
 | --- | --- |
 | `routing_guide` | The driver can read model recommendations by domain. Takes no arguments. |
-| `worker_start` | Give a task type, title and prompt. Fern returns the worker ID immediately. Questions and final replies arrive automatically with push delivery. |
+| `worker_start` | Give a task type, title and prompt. Fern returns the worker ID and resolved settings immediately. Questions and final replies arrive automatically with push delivery. |
 | `worker_status` | Check the latest reply, reply history, pending messages, last delivered sequence or error. |
-| `task_list` | List this run’s workers, progress and estimated costs. |
+| `task_list` | List each worker’s model, effort, access, workspace, progress and estimated cost. |
 | `tell_worker` | Send a note, question or answer to a peer in the same run. The lead gets a copy. |
-| `worker_send` | Send a message to one worker or `*` for working, waiting and resumable idle workers. Pass the question’s sequence in `re` to answer it. |
+| `worker_send` | Send a message to one worker or `*` for working, waiting and resumable idle workers. Pass the question’s sequence in `re` to answer it. Set `wake: false` to leave an idle worker asleep. |
 | `tell_lead` | Workers send notes and questions to the lead. |
 | `worker_wait` | Leads without push delivery wait up to 20 seconds for messages. |
 | `worker_stop` | Stop a running worker and its child processes. |
@@ -32,7 +32,7 @@ Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The ne
 
 ### Roles and status
 
-Use the optional `role` on worker_start to select the brief and avatar. The task still determines routing and the default workspace.
+Use the optional `role` on `worker_start` to select the brief and avatar. The task still determines routing and the default workspace.
 
 - Build with `researcher`, `coder` or `reviewer`.
 - Check quality with `debugger`, `tester` or `profiler`.
@@ -66,10 +66,10 @@ Run `fern failures` to see recent counts by worker model and by driver model. Re
 
 ## Workspace access
 
+The lead directory defaults to the terminal or chat workspace. An explicit `cwd` can point to another checkout. Relative paths resolve from the lead directory.
+
 Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the lead's HEAD. Outside a Git checkout they get an empty directory. Other tasks use the lead's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
 
 A running worker can use `commit` to stage its changes and return the commit ID for the lead to integrate.
 
-Workers can use the network with workspace access. For shell commands in Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available. Keep build outputs inside the workspace.
-
-Workers run with full access by default. Set `full_access: false` for sandboxed file access.
+Workers run with full access by default. Set `full_access: false` for sandboxed file access with internet. For shell commands in sandboxed Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available.
