@@ -22,6 +22,7 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, &'static str>;
 type Tree = Result<Arc<Checkout>>;
+const MAX_FILES: usize = 4000;
 const TIMEOUT: &str = "Git took too long.";
 const CLOSED: &str = "This run is no longer open.";
 
@@ -115,13 +116,27 @@ impl Code {
     }
 }
 
-async fn list((author, tree): (String, Tree)) -> Value {
-    let files = match tree {
+async fn list((author, tree): (String, Tree)) -> (String, Result<git::Changes>) {
+    let changes = match tree {
         Ok(tree) => tree.changes(".").await,
         Err(reason) => Err(reason),
     };
-    match files {
-        Ok(files) => json!({"author":author, "files":files}),
+    (author, changes)
+}
+
+fn group((author, changes): (String, Result<git::Changes>), left: &mut usize) -> Value {
+    match changes {
+        Ok(changes) => {
+            let shown = changes.files.len().min(*left);
+            *left -= shown;
+            let more = changes.more + changes.files.len() - shown;
+            let files: BTreeMap<_, _> = changes.files.into_iter().take(shown).collect();
+            let mut row = json!({"author":author,"files":files});
+            if more > 0 {
+                row["notice"] = format!("and {more} more").into();
+            }
+            row
+        }
         Err(reason) => json!({"author":author,"notice":reason}),
     }
 }
@@ -134,16 +149,11 @@ pub async fn code_files(
 ) -> Result<Vec<Value>> {
     timeout(Duration::from_secs(6), async {
         let trees = code.trees(&run, author.as_deref()).await?;
-        let mut groups =
-            stream::iter(trees.into_iter().map(list).collect::<Vec<_>>()).buffer_unordered(4);
+        let mut groups = stream::iter(trees.into_iter().map(list).collect::<Vec<_>>()).buffered(4);
         let mut result = Vec::new();
-        let mut count = 0;
-        while let Some(group) = groups.next().await {
-            count += group["files"].as_object().map_or(0, |files| files.len());
-            if count > 4000 {
-                return Err("Too many changed files to list.");
-            }
-            result.push(group);
+        let mut left = MAX_FILES;
+        while let Some(entry) = groups.next().await {
+            result.push(group(entry, &mut left));
         }
         Ok(result)
     })
