@@ -160,9 +160,9 @@ export function createLayer(mount,actions={}){
     n.hit.setAttribute("aria-expanded",String(open===n.item.dataset.id));
   }
 
-  const dismissed=new WeakSet();
+  const dismissed=new WeakSet(), returned=new WeakSet(), departures=new Map();
   function onStage(w){
-    return w.state==="starting"||w.state==="working"||w.question||
+    return departures.has(w.id)||w.state==="starting"||w.state==="working"||w.question||
       w.state==="failed"&&!w.end.replay&&!dismissed.has(w.end);
   }
   const archived=w=>finals.has(w.state)&&!onStage(w);
@@ -197,6 +197,7 @@ export function createLayer(mount,actions={}){
     if(mount.hidden){reset();return;}
     connection.hidden=!next.connection||next.connection==="live";
     set(connection,connection.hidden?"":next.connection==="disconnected"?"Workers disconnected":"Connecting to workers…");
+    for(const w of workers)prepareReturn(w);
     const stage=workers.filter(onStage);
     const finishedCount=workers.filter(archived).length;
     names.clear();
@@ -320,21 +321,54 @@ export function createLayer(mount,actions={}){
     return onStage(worker)?"more":"lead";
   }
 
-  function travel(from,to,{kind,status}){
-    const x0=centers.get(from), x1=centers.get(to);
-    if(x0==null||x1==null||mount.hidden)return;
-    if(nodes.get(from).item.offsetTop!==nodes.get(to).item.offsetTop){
-      arrive(from,"is-lit");arrive(to,"is-lit");
-      return;
+  // The roster can end an attempt a frame before the final message arrives.
+  // Give them one return trip and keep the seat until that trip lands.
+  function prepareReturn(w){
+    const previous=departures.get(w.id);
+    if(previous&&previous.end!==w.end){
+      previous.exit?.cancel();
+      departures.delete(w.id);
     }
+    if(!w.end||w.end.replay||w.state==="failed"||returned.has(w.end))return;
+    returned.add(w.end);
+    const p=queued.findLast(p=>p.kind==="done"&&p.from===w.id);
+    if(!p&&w.reply)return;
+    const trip=p||{from:w.id,to:"lead",kind:"done",at:Date.now()};
+    if(!p)queued.push(trip);
+    trip.end=w.end;
+    departures.set(w.id,trip);
+  }
+
+  function leave(trip,still){
+    if(departures.get(trip.from)!==trip)return;
+    const finish=()=>{
+      if(departures.get(trip.from)!==trip)return;
+      departures.delete(trip.from);
+      render(view);
+    };
+    if(still||reduced()){finish();return;}
+    const worker=nodes.get(trip.from);
+    trip.exit=worker.item.animate([{opacity:1},{opacity:0,transform:"translateY(4px)"}],{duration:180,easing:"ease-in"});
+    trip.exit.onfinish=finish;
+  }
+
+  function travel(from,to,p){
+    const {kind,status}=p;
+    const x0=centers.get(from), x1=centers.get(to);
+    if(x0==null||x1==null||from===to||mount.hidden){leave(p,true);return;}
+    const y0=nodes.get(from).item.offsetTop, y1=nodes.get(to).item.offsetTop;
     if(reduced()){
       // A still highlight of the path and both ends replaces the moving pulse.
+      arrive(from,"is-lit");arrive(to,"is-lit");
+      if(y0!==y1){
+        if(p.end)highlight(1400,()=>leave(p,true));
+        return;
+      }
       const span=el("span","","crew-span");
       span.dataset.family=hueOf(from==="lead"?to:from);
       span.style.left=Math.min(x0,x1)+"px";span.style.width=Math.abs(x1-x0)+"px";
       flight.append(span);
-      highlight(1400,()=>span.remove());
-      arrive(from,"is-lit");arrive(to,"is-lit");
+      highlight(1400,()=>{span.remove();leave(p,true);});
       return;
     }
     const dot=el("span","","crew-pulse");
@@ -343,19 +377,31 @@ export function createLayer(mount,actions={}){
     dot.dataset.dir=from==="lead"?"out":"in";
     if(status)dot.dataset.status=status;
     dot.style.left=x0+"px";
+    let distance=x1-x0;
+    if(y0!==y1){
+      // Rotate the pulse and its trail together when protected seats wrap to another row.
+      const dir=from==="lead"?1:-1;
+      dot.style.marginTop=y0+"px";
+      dot.style.rotate=Math.atan2((y1-y0)*dir,(x1-x0)*dir)+"rad";
+      distance=dir*Math.hypot(x1-x0,y1-y0);
+    }
     flight.append(dot);
     const run=dot.animate([
       {transform:"translateX(0) scale(.6)",opacity:0},
-      {transform:`translateX(${(x1-x0)*.08}px) scale(1)`,opacity:1,offset:.08},
-      {transform:`translateX(${(x1-x0)*.92}px) scale(1)`,opacity:1,offset:.92},
-      {transform:`translateX(${x1-x0}px) scale(.6)`,opacity:0}
-    ],{duration:Math.min(1500,460+Math.abs(x1-x0)*1.3),easing:"cubic-bezier(.45,0,.25,1)"});
-    run.onfinish=()=>{if(dot.isConnected){dot.remove();arrive(to,"is-hit");}};
+      {transform:`translateX(${distance*.08}px) scale(1)`,opacity:1,offset:.08},
+      {transform:`translateX(${distance*.92}px) scale(1)`,opacity:1,offset:.92},
+      {transform:`translateX(${distance}px) scale(.6)`,opacity:0}
+    ],{duration:Math.min(1500,460+Math.abs(distance)*1.3),easing:"cubic-bezier(.45,0,.25,1)"});
+    run.onfinish=()=>{
+      if(!dot.isConnected)return;
+      dot.remove();arrive(to,"is-hit");leave(p,false);
+    };
   }
 
   function play(p){
     // A hidden window catches up on state, not on traffic that is already over.
-    if(Date.now()-p.at>2500)return;
+    if(Date.now()-p.at>2500){leave(p,true);return;}
+    if(p.kind==="done"&&p.status!=="failed"&&!p.end)return;
     if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
     if(p.kind==="start"&&p.to!=="new"&&!p.arrive){arrive(p.to,reduced()?"is-lit":"is-hit");return;}
     travel(seat(p.from),p.to==="new"?"new:"+p.call:seat(p.to),p);
@@ -626,6 +672,8 @@ export function createLayer(mount,actions={}){
   }
   function clearPulses(){
     queued.length=0;
+    for(const trip of departures.values())trip.exit?.cancel();
+    departures.clear();
     for(const [timer,finish] of highlights){clearTimeout(timer);finish();}
     highlights.clear();
     for(const animation of flight.getAnimations({subtree:true}))animation.cancel();

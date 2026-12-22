@@ -163,6 +163,18 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(old&&get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
     "Appending history replaced earlier messages");
   layer.close();
+  const leaving=get('[data-id="w3"]');
+  for(const p of crew.message({seq:25,from:"w3",to:"lead",kind:"done",status:"stopped",text:"Stopped"}))layer.pulse(p);
+  layer.render(crew.view());
+  const pulse=get('.crew-pulse[data-kind="done"]');
+  check(leaving.isConnected&&pulse?.dataset.dir==="in","Stopped worker vanished before the return pulse");
+  if(pulse){
+    pulse.getAnimations()[0].onfinish();
+    const exit=leaving.getAnimations().find(animation=>animation.effect.getKeyframes().at(-1).opacity==="0");
+    check(get(".crew-lead").classList.contains("is-hit")&&exit,"Exit missing after arrival");
+    exit?.onfinish();
+    check(!leaving.isConnected,"Stopped worker stayed on stage");
+  }
   layer.reset();
   const crowd=new Crew("test");
   const agent=i=>({run_id:"test",agent_id:"w"+i});
@@ -209,6 +221,25 @@ function checkLayout(Crew,createLayer,wide,tall){
     layer.show("lead");
     check(get(".crew-finished")?.innerText.includes("w20"),"Dismiss lost the failure");
     layer.close();
+  }
+  const last=get('[data-id="w19"]');
+  for(const p of crowd.message({seq:51,from:"w19",to:"lead",kind:"done",status:"idle",text:"Ready"}))layer.pulse(p);
+  layer.render(crowd.view());
+  const wrapped=get('.crew-pulse[data-kind="done"]');
+  check(wrapped&&last.offsetTop>get(".crew-lead").offsetTop,"Missing return from the second row");
+  if(wrapped){
+    const flight=wrapped.getAnimations()[0];
+    flight.pause();
+    flight.effect.updateTiming({fill:"both"});
+    for(const [at,seat] of [[0,last],[1,get(".crew-lead")]]){
+      for(const a of seat.getAnimations())if(a.animationName==="crew-enter")a.finish();
+      flight.currentTime=at*flight.effect.getTiming().duration;
+      const dot=wrapped.getBoundingClientRect(), face=seat.querySelector(".crew-avatar").getBoundingClientRect();
+      check(Math.abs(dot.left+dot.width/2-face.left-face.width/2)<1&&
+        Math.abs(dot.top+dot.height/2-face.top-face.height/2)<1,"Return missed the avatar at "+at);
+    }
+    flight.onfinish();
+    check(last.getAnimations().some(a=>a.effect.getKeyframes().at(-1).opacity==="0"),"Missing exit on the second row");
   }
   layer.reset();
   const small=new Crew("test");

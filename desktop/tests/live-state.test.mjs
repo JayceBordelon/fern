@@ -148,6 +148,72 @@ test("Disconnect suspends working indicators until the roster is live again",asy
   assert.equal(mount.all("crew-node")[1].dataset.state,"working");
 });
 
+test("A result lands before its worker leaves, even across roster and reply frames",async t=>{
+  const {mount,events,run,frame,fire,animations}=await controller("returns");
+  t.after(()=>fire("fern-follow",""));
+  const row=(seq,kind)=>events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",kind,seq,ok:true}}});
+  const done=(seq,status)=>events["live-msg"]({payload:{run,replay:false,
+    msg:{seq,kind:"done",from:"w1",to:"lead",text:"All clear",status}}});
+  row(1,"agent_start");frame();
+  const worker=mount.all("crew-node")[1];
+  worker.find("crew-hit").focus();
+  row(2,"agent_end");frame();
+  assert.ok(worker.isConnected);
+  done(3,"idle");frame();
+  const returns=mount.all("crew-pulse").filter(n=>n.dataset.dir==="in");
+  assert.equal(returns.length,1);
+  const travel=returns[0].getAnimations()[0];
+  assert.equal(worker.getAnimations().length,0);
+  assert.match(travel.keys.at(-1).transform,/translateX\(-/);
+  travel.onfinish();
+  assert.ok(mount.find("crew-lead").classList.contains("is-hit"));
+  assert.ok(worker.isConnected);
+  const exit=worker.getAnimations()[0];
+  assert.equal(exit.keys.at(-1).opacity,0);
+  exit.onfinish();
+  assert.equal(worker.isConnected,false);
+  assert.equal(document.activeElement,mount.find("crew-hit"));
+  assert.equal(mount.all("crew-node").length,1);
+  row(4,"agent_start");frame();
+  done(5,"stopped");frame();
+  const again=mount.all("crew-node")[1];
+  assert.equal(again.dataset.state,"stopped");
+  animations.at(-1).onfinish();
+  const finish=again.getAnimations()[0].onfinish;
+  row(6,"agent_start");frame();
+  assert.equal(again.getAnimations().length,0);
+  finish();
+  assert.equal(again.dataset.state,"working");
+  assert.ok(again.isConnected);
+  done(7,"idle");frame();
+  const late=animations.at(-1).onfinish;
+  row(8,"agent_start");frame();late();
+  assert.ok(again.isConnected);
+  assert.equal(again.getAnimations().length,0);
+});
+
+test("Reduced motion uses a static return highlight and clears it on detach",async t=>{
+  const {mount,events,run,frame,fire,animations}=await controller("still");
+  globalThis.matchMedia=()=>({matches:true});
+  const timers=new Map();
+  t.mock.method(globalThis,"setTimeout",(fn,ms)=>{timers.set(fn,ms);return fn;});
+  t.mock.method(globalThis,"clearTimeout",fn=>timers.delete(fn));
+  const result=(seq,status)=>events["live-msg"]({payload:{run,replay:false,
+    msg:{seq,kind:"done",from:"w1",to:"lead",text:"Finished",status}}});
+  result(1,"stopped");frame();
+  assert.equal(mount.all("is-lit").length,2);
+  assert.equal(mount.all("crew-span").length,1);
+  for(const fn of [...timers.keys()]){timers.delete(fn);fn();}
+  assert.equal(animations.length,0);
+  assert.equal(mount.all("crew-node").length,1);
+  assert.equal(mount.all("crew-span").length,0);
+  result(2,"idle");frame();
+  assert.equal(mount.all("is-lit").length,2);
+  fire("fern-follow","");
+  assert.equal(timers.size,0);
+  assert.equal(mount.hidden,true);
+});
+
 test("Dismissing a failure survives its late reply and does not mute the next attempt",async t=>{
   const {events,run,frame,mount,fire}=await controller("failure");
   t.after(()=>fire("fern-follow",""));
