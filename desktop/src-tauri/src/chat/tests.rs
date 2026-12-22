@@ -430,6 +430,65 @@ async fn codex_file_approvals_follow_only_the_live_turn_and_item() {
 }
 
 #[tokio::test]
+async fn claude_keeps_the_lead_and_its_background_work_until_chat_close() {
+    let mut client = Client::start("claude").await;
+    client.send("background").await;
+    let first = client.event("sent").await;
+    let session = client.event("session").await;
+    let row = client.event("item").await;
+    let pids = row["item"]["text"].as_str().unwrap();
+    assert_eq!(client.event("done").await["status"], "completed");
+    client
+        .send("<fern source=\"workers\">\nQuestion\n</fern>")
+        .await;
+    assert_ne!(client.event("sent").await["turn"], first["turn"]);
+    assert_eq!(client.event("session").await, session);
+    let next = client.event("item").await;
+    assert_eq!(next["item"]["text"], pids);
+    assert_ne!(next["item"]["id"], row["item"]["id"]);
+    assert_eq!(client.event("done").await["status"], "completed");
+    drop(client);
+    for pid in pids.split_whitespace() {
+        gone(pid.parse().unwrap()).await;
+    }
+}
+
+#[tokio::test]
+async fn claude_resumes_the_same_session_on_exit_or_route_change() {
+    let mut client = Client::start("claude").await;
+    let mut last = None;
+    for (text, model, effort) in [
+        ("leave", "claude-opus-5-6", "medium"),
+        ("resumed", "claude-opus-5-6", "medium"),
+        ("resumed", "claude-opus-5-6", "high"),
+        ("resumed", "claude-sonnet-5-6", "high"),
+    ] {
+        client
+            .tx
+            .send(Action::Send {
+                text: text.into(),
+                model: model.into(),
+                effort: effort.into(),
+                images: vec![],
+            })
+            .await
+            .unwrap();
+        client.event("sent").await;
+        client.event("session").await;
+        let row = client.event("item").await;
+        let pid = row["item"]["text"].as_str().unwrap().parse().unwrap();
+        assert_eq!(client.event("done").await["status"], "completed");
+        if let Some(old) = last {
+            assert_ne!(old, pid);
+            gone(old).await;
+        }
+        last = Some(pid);
+    }
+    client.tx.send(Action::Stop).await.unwrap();
+    gone(last.unwrap()).await;
+}
+
+#[tokio::test]
 async fn streamed_harnesses_preserve_turns_and_multibyte_text() {
     for (driver, name) in [("claude", "Claude"), ("agy", "Antigravity")] {
         let mut client = Client::start(driver).await;
@@ -1120,6 +1179,41 @@ async fn a_failed_claude_steer_write_never_confirms_delivery() {
         .unwrap();
     let reason = client.event("closed").await;
     assert_eq!(reason["message"], "Claude could not receive the follow-up.");
+}
+
+#[tokio::test]
+async fn a_claude_interrupt_queued_with_the_prompt_uses_the_control_request() {
+    let mut client = Client::start("claude").await;
+    client.send("late-interrupt").await;
+    client.tx.send(Action::Interrupt).await.unwrap();
+    client.event("sent").await;
+    client.event("session").await;
+    assert_eq!(client.event("item").await["item"]["text"], "Already done");
+    client.event("usage").await;
+    assert_eq!(client.event("done").await["status"], "completed");
+    client.send("instead").await;
+    client.event("sent").await;
+    assert_eq!(
+        client.event("item").await["item"]["text"],
+        "Replaced in place"
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_interrupt_keeps_the_claude_turn_and_process_alive() {
+    let mut client = Client::start("claude").await;
+    client.send("reject-interrupt").await;
+    client.event("sent").await;
+    client.event("session").await;
+    client.tx.send(Action::Interrupt).await.unwrap();
+    client.event("interrupt_failed").await;
+    let pid = client.event("item").await["item"]["text"].clone();
+    assert_eq!(client.event("done").await["status"], "completed");
+    client.send("leave").await;
+    client.event("sent").await;
+    client.event("session").await;
+    assert_eq!(client.event("item").await["item"]["text"], pid);
+    assert_eq!(client.event("done").await["status"], "completed");
 }
 
 #[tokio::test]

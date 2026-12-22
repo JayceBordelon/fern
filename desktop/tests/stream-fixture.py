@@ -398,6 +398,21 @@ for line in sys.stdin:
             time.sleep(60)
             break
         send({"type":"system","subtype":"init","session_id":thread})
+        if value == "background":
+            tool = hold()
+            finish(f"{os.getpid()} {tool.pid}")
+            continue
+        if value.startswith('<fern source="workers">'):
+            assert tool.poll() is None
+            finish(f"{os.getpid()} {tool.pid}")
+            continue
+        if value == "leave":
+            finish(str(os.getpid()))
+            break
+        if value == "resumed":
+            assert sys.argv[sys.argv.index("--resume")+1] == thread
+            finish(str(os.getpid()))
+            continue
         if value == "crash":
             send(dict(type="result",subtype="error",is_error=True,session_id=thread,
                       usage=dict(input_tokens=0,output_tokens=0)))
@@ -434,14 +449,17 @@ for line in sys.stdin:
                 replay(extra)
                 send({"type":"system","subtype":"init","session_id":thread})
                 finish("Second answer")
-                assert sys.stdin.readline() == ""
-                break
+                continue
             if value == "steer":
                 replay(extra)
                 send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Steered"}]}})
-        if value in ("steer", "interrupt-closed", "late-interrupt", "queued-interrupt"):
+        if value in ("steer", "interrupt-closed", "late-interrupt", "queued-interrupt", "reject-interrupt"):
             stop = json.loads(sys.stdin.readline())
             assert stop["type"] == "control_request" and stop["request"]["subtype"] == "interrupt"
+            if value == "reject-interrupt":
+                send({"type":"control_response","response":{"request_id":stop["request_id"],"subtype":"error"}})
+                finish(str(os.getpid()))
+                continue
             if value == "interrupt-closed":
                 Path("interrupted").touch()
                 break
@@ -503,7 +521,7 @@ for line in sys.stdin:
             break
         if value == "demo":
             claude_demo()
-            break
+            continue
         if value == "long":
             # A lead that thinks, says what it does, starts a worker, then waits inside the turn.
             def stream(**event):
@@ -559,7 +577,7 @@ for line in sys.stdin:
                 "delta":{"type":"text_delta","text":part}}})
             time.sleep(.08)
         finish("Claude **fixture** 🌿")
-        break
+        continue
     else:
         assert request["event"] == "user" and request["message"]["content"]
         if request["message"]["content"] == "refused":

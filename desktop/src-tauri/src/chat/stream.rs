@@ -2,9 +2,10 @@
 mod questions;
 use super::*;
 use fern::harness::{StreamTurn, desktop_stream};
-use tokio::process::Child;
+use tokio::process::{Child, ChildStdin, ChildStdout};
 
 const START_TIMEOUT: &str = "Timed out waiting for the harness to start.";
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Each harness leads its own process group. The tools in it can outlive the harness,
 /// so Stop and failures end the whole group.
@@ -73,7 +74,7 @@ fn refuse(action: Action, emit: &impl Fn(Value)) {
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Delivery {
-    Sent,
+    Sent { interrupt: bool },
     Stopped,
     Closed,
 }
@@ -86,6 +87,9 @@ pub(super) async fn send_initial(
     emit: &impl Fn(Value),
 ) -> Result<Delivery> {
     // Keep partial writes across unrelated actions. Cancellation discards the pipe.
+    // Claude can take an interrupt record as soon as the user record is complete.
+    let claude = message["type"] == "user";
+    let mut interrupt = false;
     let send = write(input, message);
     tokio::pin!(send);
     loop {
@@ -94,12 +98,13 @@ pub(super) async fn send_initial(
             _ = time::sleep_until(deadline) => return Err(START_TIMEOUT.into()),
             action = rx.recv() => match action {
                 None => return Ok(Delivery::Closed),
+                Some(Action::Interrupt) if claude => interrupt = true,
                 Some(Action::Stop | Action::Interrupt) => return Ok(Delivery::Stopped),
                 Some(action) => refuse(action, emit),
             },
             result = &mut send => {
-                result.map_err(|_| "Could not deliver the message.")?;
-                return Ok(Delivery::Sent);
+                result?;
+                return Ok(Delivery::Sent { interrupt });
             }
         }
     }
@@ -238,6 +243,26 @@ async fn send_control(input: &mut (impl AsyncWrite + Unpin), reply: Value) -> Re
         .map_err(|_| "The approval channel closed.".into())
 }
 
+async fn request_interrupt(input: &mut ChildStdin) -> Result<String> {
+    let id = Uuid::new_v4().to_string();
+    let request =
+        json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}});
+    write(input, request).await?;
+    Ok(id)
+}
+
+// The child and its pipes live across turns. Each turn still has its own decoder,
+// prompts, usage and output IDs.
+struct ClaudeLead {
+    model: String,
+    effort: String,
+    child: Child,
+    group: Group,
+    stderr: stderr::Stderr,
+    input: ChildStdin,
+    lines: FramedRead<ChildStdout, LinesCodec>,
+}
+
 pub(super) async fn drive(
     tools: &Tools,
     opts: &Open,
@@ -263,10 +288,39 @@ pub(super) async fn drive(
         _ => return Err("Unknown harness.".into()),
     };
     let mut session = opts.thread.map(|id| id.to_string());
-    let mut interrupted = None;
+    let mut idle: Option<ClaudeLead> = None;
+    let mut resume = None;
     let mut token = 0u64;
     emit(json!({"type":"ready","thread":session,"run":run,"items":[]}));
-    while let Some(action) = rx.recv().await {
+    'chat: loop {
+        let action = if let Some(action) = resume.take() {
+            Some(action)
+        } else if let Some(lead) = idle.as_mut() {
+            tokio::select! {
+                biased;
+                _ = lead.child.wait() => {
+                    idle = None;
+                    continue;
+                }
+                action = rx.recv() => action,
+                // Keep background traffic moving without carrying it into another turn.
+                line = lead.lines.try_next() => {
+                    if let Ok(Some(line)) = line {
+                        if let Ok(row) = serde_json::from_str::<Value>(&line)
+                            && row["type"] == "control_request"
+                            && send_control(&mut lead.input,control(&row,false)).await.is_err() {
+                            idle = None;
+                        }
+                    } else {
+                        idle = None;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            rx.recv().await
+        };
+        let Some(action) = action else { return Ok(()) };
         let (text, images, model, effort) = match action {
             Action::Send {
                 text,
@@ -274,12 +328,15 @@ pub(super) async fn drive(
                 model,
                 effort,
             } => (text, images, model, effort),
+            Action::Stop => {
+                idle = None;
+                continue;
+            }
             other => {
                 refuse(other, emit);
                 continue;
             }
         };
-        let previous = interrupted.take();
         if text.trim().is_empty() && images.is_empty()
             || !input_fits(&text, &images)
             || !models().iter().any(|m| {
@@ -313,46 +370,54 @@ pub(super) async fn drive(
                 continue;
             }
         };
-        let mut prepared = desktop_stream(StreamTurn {
-            exe,
-            fern: &tools.fern,
-            cwd: &opts.workspace,
-            harness: driver,
-            run,
-            model: &model,
-            effort: &effort,
-            resume: session.as_deref(),
-            orchestrate: !env::args_os().any(|s| s == "--no-orchestrator"),
-        })
-        .map_err(|_| "Could not configure the chat harness.")?;
-        if driver == "claude" {
-            prepared.cmd.arg("--replay-user-messages");
-        }
-        let (mut child, mut group, mut stderr, mut input, mut lines) =
-            if let Some((prior, level, stream)) = previous
-                && prior == model
-                && level == effort
-            {
-                stream
-            } else {
-                let mut child = prepared
-                    .cmd
-                    .env("PATH", path)
-                    .stderr(Stdio::piped())
-                    .process_group(0)
-                    .spawn()
-                    .map_err(|_| "Could not start the selected harness.")?;
-                let group = Group::of(&child);
-                let stderr = stderr::Stderr::drain(&mut child)?;
-                let input = child.stdin.take().ok_or("No input channel.")?;
-                let output = child.stdout.take().ok_or("No response channel.")?;
-                let lines =
-                    FramedRead::new(output, LinesCodec::new_with_max_length(32 * 1024 * 1024));
-                (child, group, stderr, input, lines)
-            };
+        let previous = idle
+            .take()
+            .filter(|lead| lead.model == model && lead.effort == effort);
+        let reused = previous.is_some();
+        let mut prepared;
+        let (mut child, mut group, mut stderr, mut input, mut lines) = if let Some(lead) = previous
+        {
+            (lead.child, lead.group, lead.stderr, lead.input, lead.lines)
+        } else {
+            prepared = desktop_stream(StreamTurn {
+                exe,
+                fern: &tools.fern,
+                cwd: &opts.workspace,
+                harness: driver,
+                run,
+                model: &model,
+                effort: &effort,
+                resume: session.as_deref(),
+                orchestrate: !env::args_os().any(|s| s == "--no-orchestrator"),
+            })
+            .map_err(|_| "Could not configure the chat harness.")?;
+            let mut child = prepared
+                .cmd
+                .env("PATH", path)
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .map_err(|_| "Could not start the selected harness.")?;
+            let group = Group::of(&child);
+            let stderr = stderr::Stderr::drain(&mut child)?;
+            let input = child.stdin.take().ok_or("No input channel.")?;
+            let output = child.stdout.take().ok_or("No response channel.")?;
+            let lines = FramedRead::new(output, LinesCodec::new_with_max_length(32 * 1024 * 1024));
+            (child, group, stderr, input, lines)
+        };
         let timeout = time::Instant::now() + Duration::from_secs(90);
         let message = user_message(driver, content);
-        match send_initial(&mut input, message, &mut rx, timeout, emit).await {
+        let mut interrupt = match send_initial(&mut input, message, &mut rx, timeout, emit).await {
+            Err(reason) if reused && reason == GONE => {
+                // The idle lead exited between the liveness check and the first write.
+                resume = Some(Action::Send {
+                    text,
+                    images,
+                    model,
+                    effort,
+                });
+                continue;
+            }
             Err(reason) => {
                 drop(input);
                 group.finish(&mut child).await;
@@ -366,8 +431,9 @@ pub(super) async fn drive(
                 emit(json!({"type":"done","status":"interrupted"}));
                 continue;
             }
-            Ok(Delivery::Sent) => {}
-        }
+            Ok(Delivery::Sent { interrupt: true }) => Some(request_interrupt(&mut input).await?),
+            Ok(Delivery::Sent { interrupt: false }) => None,
+        };
         let mut turn = Uuid::new_v4().simple().to_string();
         // Claude echoes input. Antigravity acknowledges a new turn with its session.
         let mut awaiting = true;
@@ -378,8 +444,17 @@ pub(super) async fn drive(
         let mut agy = agy::Decoder::default();
         let mut pending = HashMap::<u64, Value>::new();
         let mut started = false;
-        let mut interrupt = None;
-        let mut deadline = timeout;
+        let interrupt_failed = || {
+            emit(
+                json!({"type":"interrupt_failed","message":"Claude could not interrupt this turn. Your draft is still in the composer."}),
+            );
+            time::Instant::now() + Duration::from_secs(90)
+        };
+        let mut deadline = if interrupt.is_some() {
+            time::Instant::now() + INTERRUPT_TIMEOUT
+        } else {
+            timeout
+        };
         let mut done = 'response: loop {
             tokio::select! {
                 // Finish rows already on the pipe before accepting a late stop or interrupt.
@@ -387,6 +462,12 @@ pub(super) async fn drive(
                 next=lines.try_next()=>{
                     let raw=match next {
                         Ok(Some(raw))=>raw,
+                        Ok(None) if reused && !started && interrupt.is_none() => {
+                            // The old process closed its pipe without echoing this input.
+                            // Retry once on a new process with the exact session ID.
+                            resume=Some(Action::Send{text,images,model,effort});
+                            continue 'chat;
+                        }
                         Ok(None)=>break unconfirmed.unwrap_or_else(||json!({"type":"done","status":"failed","message":claude.failure().unwrap_or("The harness closed without returning a result.")})),
                         Err(_)=>break json!({"type":"done","status":"failed","message":"Invalid or oversized response."}),
                     };
@@ -397,8 +478,9 @@ pub(super) async fn drive(
                     started=true;
                     if interrupt.as_ref().is_some_and(|id|row["response"]["request_id"]==*id)
                         && row["response"]["subtype"]=="error" {
-                        group.stop(&mut child).await;
-                        break json!({"type":"done","status":"interrupted"});
+                        interrupt=None;
+                        deadline=interrupt_failed();
+                        continue;
                     }
                     if driver=="claude" && row["type"]=="control_cancel_request" {
                         withdraw(&row,&mut pending,emit);
@@ -503,8 +585,8 @@ pub(super) async fn drive(
                         if let Some(event)=unconfirmed {break event;}
                         return Err(START_TIMEOUT.into());
                     }
-                    group.stop(&mut child).await;
-                    break json!({"type":"done","status":"interrupted"});
+                    interrupt=None;
+                    deadline=interrupt_failed();
                 },
                 action=rx.recv()=>match action {
                     None=>return Ok(()),
@@ -520,17 +602,12 @@ pub(super) async fn drive(
                             emit(steered(&id,&expected,false));
                         }
                     }
-                    Some(Action::Interrupt) if driver=="claude" && interrupt.is_none()=>{
+                    Some(Action::Interrupt) if driver=="claude"=>{
+                        if interrupt.is_some(){continue;}
                         // The control response alone does not end a turn. Drain through
                         // the result following the last echo before reusing this pipe.
-                        let id=Uuid::new_v4().to_string();
-                        let request=json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}});
-                        deadline=time::Instant::now()+Duration::from_secs(1);
-                        if !matches!(time::timeout_at(deadline,write(&mut input,request)).await,Ok(Ok(()))){
-                            group.stop(&mut child).await;
-                            break json!({"type":"done","status":"interrupted"});
-                        }
-                        interrupt=Some(id);
+                        interrupt=Some(request_interrupt(&mut input).await?);
+                        deadline=time::Instant::now()+INTERRUPT_TIMEOUT;
                     }
                     Some(Action::Stop|Action::Interrupt)=>{
                         group.stop(&mut child).await;
@@ -557,9 +634,24 @@ pub(super) async fn drive(
         if interrupt.is_some() && done["status"] != "completed" {
             done = json!({"type":"done","status":"interrupted"});
         }
-        if interrupt.is_some() && claude.finished() {
+        // A failed result can be followed immediately by a process error. Give it
+        // a chance to exit so the failure still reports the exit code and stderr.
+        let exited = done["status"] == "failed"
+            && claude.finished()
+            && time::timeout(Duration::from_millis(250), child.wait())
+                .await
+                .is_ok();
+        if claude.finished() && session.is_some() && !exited {
             stderr.settle(&mut done);
-            interrupted = Some((model, effort, (child, group, stderr, input, lines)));
+            idle = Some(ClaudeLead {
+                model,
+                effort,
+                child,
+                group,
+                stderr,
+                input,
+                lines,
+            });
             emit(done);
             continue;
         }
@@ -578,7 +670,6 @@ pub(super) async fn drive(
             return Err("This turn ended without a saved session. Start a new chat.".into());
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -651,7 +742,7 @@ mod tests {
         }
         let mut wire = String::new();
         let (result, read) = tokio::join!(send, reader.read_to_string(&mut wire));
-        assert_eq!(result, Ok(Delivery::Sent));
+        assert_eq!(result, Ok(Delivery::Sent { interrupt: false }));
         read.unwrap();
         assert_eq!(wire, expected);
         assert_eq!(*seen.lock().unwrap(), [steered("s", "past", false)]);

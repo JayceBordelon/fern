@@ -32,6 +32,11 @@ let receiptId=null;
 function bindQueue(){
   queue.bind({key,run,thread,scope:JSON.stringify([workspaceId,driver.value,model.value,effort.value])});
 }
+function routeChanged(){
+  if(!ready)return;
+  if(!phase&&driver.value==="claude")void action({type:"stop"}).catch(error);
+  bindQueue();
+}
 function unconfirmed(){
   clearTimeout(steering?.timer);
   steering?.resolve(null);
@@ -370,6 +375,10 @@ function receive(m){
     case "tools":if(m.servers){observeConnections(m.servers);handoffs.observe(m.servers);}if(driver.value==="codex")toolStatus=m.computer?"Computer use available":"Computer use not reported";break;
     case "questions": case "approval":prompts.add(m);break;
     case "resolved":prompts.remove(m.request);break;
+    case "interrupt_failed":
+      phase="turn";sendAfterStop=null;
+      error(m.message);
+      break;
     case "notice":
       error(m.message);
       if(m.approval && m.message){
@@ -604,10 +613,10 @@ async function start(){
     if(changed)toolStatus="";
     if(!$("preferences").hasAttribute("data-routing"))saveRoute();
     recall.clear();
-    if(ready)bindQueue();
+    routeChanged();
     error(null);render();
   };
-  effort.onchange=()=>{if(!$("preferences").hasAttribute("data-routing"))saveRoute();if(ready)bindQueue();render();};
+  effort.onchange=()=>{if(!$("preferences").hasAttribute("data-routing"))saveRoute();routeChanged();render();};
   keys=promptKeys(message,{
     attach:["Attach an image",()=>attachments.browse()],
     settings:["Open Settings",()=>$("settings").click()],

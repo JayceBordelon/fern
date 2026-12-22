@@ -92,7 +92,7 @@ async function setup(t,driver="codex",mac=true,live=false){
 }
 
 test("Claude 5.6 starts at medium and leaves the saved route alone",async t=>{
-  const {emit,nodes}=await setup(t,"claude");
+  const {emit,nodes,actions}=await setup(t,"claude");
   emit("done",{status:"completed"});
   assert.equal(nodes.model.value,"m");
   assert.equal(nodes.effort.value,"high");
@@ -102,6 +102,7 @@ test("Claude 5.6 starts at medium and leaves the saved route alone",async t=>{
     assert.equal(nodes.effort.value,"medium");
     nodes.effort.value="high";nodes.effort.onchange();
     assert.equal(nodes.effort.value,"high");
+    assert.deepEqual(actions.splice(0),[{type:"stop"},{type:"stop"}]);
   }
   nodes.compose.onclick();
   assert.equal(nodes.model.value,"m");
@@ -222,6 +223,16 @@ test("Only the latest user steer owns the receipt across delayed Codex echoes",a
   assert.equal(nodes.receipt.textContent,"Applied to current turn input");
   emit("done",{status:"completed"});
   assert.equal(nodes.receipt.textContent,"Follow-up included in this turn.");
+});
+
+test("A rejected Claude interrupt leaves the replacement editable and unsent",async t=>{
+  const {key,emit,actions,field}=await setup(t,"claude");
+  await key("instead",{metaKey:true});
+  emit("interrupt_failed",{message:"Claude could not interrupt this turn."});
+  assert.equal(field.readOnly,false);
+  assert.equal(field.value,"instead");
+  emit("done",{status:"completed"});await settle();
+  assert.deepEqual(actions,[{type:"interrupt"}]);
 });
 
 test("Interrupt and send takes precedence over queued drafts on Mac and other platforms",async t=>{

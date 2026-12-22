@@ -965,7 +965,7 @@ async fn conversation(
                         match stream::send_initial(&mut out,start,&mut rx,deadline,emit).await? {
                             stream::Delivery::Closed=>return Ok(()),
                             stream::Delivery::Stopped=>return Err("Stopped while sending. Reopen this conversation to continue.".into()),
-                            stream::Delivery::Sent=>{}
+                            stream::Delivery::Sent{..}=>{}
                         }
                     }
                     Action::Steer{text,images,turn:expected,id}=>{
