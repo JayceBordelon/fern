@@ -63,8 +63,9 @@ function beginAttempt(w){
 }
 
 // The roster end and its final reply describe the same attempt, even on separate frames.
-function finishAttempt(w,state,seq,replay){
-  if(!w.end||w.reply)w.end={seq,replay};
+function finishAttempt(w,state,seq,replay,initialRoster){
+  // New failures in a reconnect snapshot still need attention, without replaying traffic.
+  if(!w.end||w.reply)w.end={seq,replay:replay&&(initialRoster||state!=="failed")}
   w.state=state;w.reason="";
   w.questions.clear();w.peerQuestion=null;
 }
@@ -96,7 +97,7 @@ export class Crew {
   }
 
   // One roster row from the daemon: agent, event, milestone, worker_state or speech.
-  row(row,{now=Date.now(),replay=false}={}){
+  row(row,{now=Date.now(),replay=false,initialRoster=true}={}){
     const [kind,item]=Object.entries(row||{})[0]||[];
     if(!item||item.run_id!==this.run)return null;
     const id=line(item.agent_id,64);
@@ -142,7 +143,7 @@ export class Crew {
         return {id,started:first}
       }
       if(item.kind==="agent_end"){
-        if(!finals.has(w.state))finishAttempt(w,item.ok===false||item.ok===0?"failed":"done",seq,replay);
+        if(!finals.has(w.state))finishAttempt(w,item.ok===false||item.ok===0?"failed":"done",seq,replay,initialRoster)
         return {id};
       }
       return null;
@@ -191,7 +192,7 @@ export class Crew {
   }
 
   // One protocol v1 message. Replayed history changes state but never travels.
-  message(msg,{replay=false,now=Date.now()}={}){
+  message(msg,{replay=false,initialRoster=true,now=Date.now()}={}){
     if(!msg||!Number.isSafeInteger(msg.seq)||!kinds.has(msg.kind))return [];
     if(msg.from!=="lead"&&!/^w\d{1,9}$/.test(msg.from)||msg.kind==="done"&&!Object.hasOwn(ended,msg.status))return [];
     // The inbox still delivers peer copies to the Orchestrator. Only the original travels.
@@ -246,7 +247,7 @@ export class Crew {
         if(!w.end)w.state="waiting";
         w.reason="";
       }else if(msg.kind==="done"){
-        finishAttempt(w,ended[msg.status],msg.seq,replay);
+        finishAttempt(w,ended[msg.status],msg.seq,replay,initialRoster)
         w.reply={seq:msg.seq,text,status:msg.status||"idle",at};
       }else{
         w.note={seq:msg.seq,text,at};
@@ -343,7 +344,8 @@ export class Crew {
         // Later replay rows can close these questions. Keep earlier drafts available.
         if(w.question&&w.seq>liveThrough){
           const questions=new Map([...w.questions].filter(([seq])=>seq<=liveThrough));
-          return {...w,questions,question:questions.values().next().value??null};
+          const state=!questions.size&&w.state==="waiting"?"offline":w.state
+          return {...w,state,questions,question:questions.values().next().value??null}
         }
         if(w.state!=="working")return w;
         // A local worker_start can return before the roster subscription opens.

@@ -33,7 +33,7 @@ function saveMark(run, seq, state) {
 
 let crew = new Crew(), followed = "", connection = "connecting", generation = 0, liveThrough = -1;
 let own = null, leadState = "idle", frame = 0, poking = 0;
-let mailReady = false
+let mailReady = false, initialRoster = true
 
 const layer = createLayer($("crew"), {reply, flush: () => inbox.flush(), code: id => code.worker(id)})
 const code = createCode((name, args) => bridge.core.invoke(name, args), layer,
@@ -137,6 +137,7 @@ async function follow(run) {
   liveThrough = -1;
   connection = "connecting";
   mailReady = false
+  initialRoster = true
   layer.reset();
   code.reset(run)
   inbox.reset(run && run === own ? run : null, run ? loadMark(run) : null);
@@ -204,6 +205,7 @@ async function start() {
     connection = payload.status;
     syncInbox()
     if (connection === "live") {
+      initialRoster = false
       code.connected()
       later()
     }
@@ -211,7 +213,7 @@ async function start() {
   });
   await bridge.event.listen("live-row", ({payload}) => {
     if (payload.file) return code.file(payload.file, connection === "live")
-    const change = crew.row(payload, {replay: connection !== "live"});
+    const change = crew.row(payload, {replay: connection !== "live", initialRoster})
     if (!change) return;
     // A lead in this chat shows its own starts. Another lead's starts arrive here first.
     if (change.started && connection === "live" && own !== followed) {
@@ -224,7 +226,7 @@ async function start() {
     if (payload.msg.from === "lead" && payload.msg.kind === "answer") inbox.answered(payload.msg.re);
     const {from, kind, by, to, text, re, seq} = payload.msg
     if (from === "lead" && kind === "answer" && by === "user") directNote(to, text, re, seq)
-    for (const p of crew.message(payload.msg, {replay: payload.replay})) layer.pulse(p);
+    for (const p of crew.message(payload.msg, {replay: payload.replay, initialRoster})) layer.pulse(p)
     redraw();
   });
   await bridge.event.listen("live-mail", ({payload}) => {

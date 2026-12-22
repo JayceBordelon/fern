@@ -182,7 +182,7 @@ export function createLayer(mount,actions={}){
   const dismissed=new WeakSet(), returned=new WeakSet(), departures=new Map(), exchanges=new Set();
   function onStage(w){
     return departures.has(w.id)||w.state==="starting"||w.state==="working"||
-      w.state==="waiting"&&(w.question||w.peerQuestion!=null)||
+      w.state==="waiting"||
       w.state==="failed"&&!w.end.replay&&!dismissed.has(w.end);
   }
   const archived=w=>finals.has(w.state)&&!onStage(w);

@@ -27,7 +27,7 @@ test("The test DOM provides live layer measurements and animation cleanup",()=>{
 
 // Drive the controller with real chat and roster event shapes. Advance frames explicitly
 // so several tool events can arrive before painting and old animations can finish late.
-async function controller(name){
+async function controller(name,live=true){
   const {node,Node,animations}=fakeDom(), mount=node("crew");
   const events={}, frames=[];
   globalThis.window={fernPalette:JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url))),
@@ -50,7 +50,7 @@ async function controller(name){
   fire("fern-scope",{attach:run});
   await new Promise(resolve=>setImmediate(resolve));
   const connection=status=>events["live-connection"]({payload:{run,status}});
-  connection("live");
+  if(live)connection("live")
   frame();
   return {mount,chat,frame,frames,fire,start,events,run,connection,animations};
 }
@@ -323,7 +323,7 @@ test("A slow replay announces only questions still open when the snapshot ends",
 });
 
 test("A roster replay does not raise a new alert for an old failure",async()=>{
-  const {events,run,connection,frame,mount}=await controller("replay");
+  const {events,run,connection,frame,mount}=await controller("replay",false)
   connection("connecting");
   const row=event=>events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",...event}}});
   row({kind:"agent_start",seq:1});frame();
@@ -553,4 +553,32 @@ test("A stale send does not travel after a late start",async t=>{
   frame()
   assert.equal(mount.all("crew-node").length,2)
   assert.equal(mount.all("crew-pulse").length,0)
+})
+
+test("Failures from the gap stay marked when the roster reconnects in either order",async()=>{
+  const {events,run,connection,frame,mount}=await controller("failed-in-gap")
+  const row=(id,seq,kind)=>events["live-row"]({payload:{event:{run_id:run,agent_id:id,seq,kind,ok:false}}})
+  const failed=(from,seq)=>events["live-msg"]({payload:{run,replay:true,
+    msg:{seq,kind:"done",from,to:"lead",status:"failed",text:"Failed"}}})
+  row("w1",1,"agent_start")
+  row("w2",2,"agent_start")
+  frame()
+  for(const dot of mount.all("crew-pulse"))dot.getAnimations()[0].onfinish()
+  connection("disconnected")
+  connection("connecting")
+  failed("w1",3)
+  row("w1",4,"agent_end")
+  row("w2",5,"agent_end")
+  failed("w2",6)
+  connection("live")
+  frame()
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.state),["idle","failed","failed"])
+  assert.equal(mount.all("crew-pulse").length,0)
+  mount.find("crew-dismiss").onclick()
+  connection("connecting")
+  failed("w1",3)
+  row("w1",4,"agent_end")
+  connection("live")
+  frame()
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead","w2"])
 })

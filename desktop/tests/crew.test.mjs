@@ -642,8 +642,12 @@ test("Replay keeps finished replies in the orchestrator card and only active wor
   crew.row({event:{...agent,kind:"agent_start",seq:1}});render();
   assert.deepEqual(stage(),["lead","w1"]);
   crew.row({worker_state:{...agent,state:"waiting",reason:"Build"}});render();
-  assert.deepEqual(stage(),["lead"]);
+  assert.deepEqual(stage(),["lead","w1"])
+  assert.equal(mount.find("crew-ask").hidden,true)
+  assert.match(mount.all("crew-hit")[1].getAttribute("aria-label"),/Build/)
   crew.message(msg(2,"w1","lead","question","Ready?"),{replay:true});render();
+  assert.equal(crew.row({worker_state:{...agent,state:"working",ts_ms:Number.MAX_SAFE_INTEGER}}),null)
+  assert.equal(crew.worker("w1").state,"waiting")
   assert.deepEqual(stage(),["lead","w1"]);
   const hit=mount.all("crew-hit")[1];hit.focus();
   crew.message(msg(3,"w1","lead","done","Completed review",{status:"idle"}),{replay:true});
@@ -782,3 +786,25 @@ test("A start shows a new seat until the worker joins",async()=>{
   assert.equal(mount.find("crew-ghost"),undefined);
   assert.deepEqual(mount.find("crew-row").children.map(n=>n.dataset.id),["lead","w1"]);
 });
+
+test("Escalating a peer question clears its peer status and preserves a completed attempt",()=>{
+  const crew=new Crew(run)
+  const agent={agent_id:"w1",run_id:run}
+  crew.row({event:{...agent,kind:"agent_start",seq:1}})
+  const ask=seq=>crew.message(msg(seq,"w1","w2","question","Ready?"))
+  const escalate=seq=>crew.message(msg(seq+1,"w1","lead","question","Ready?",{escalated_from:seq}))
+  ask(2)
+  const worker=crew.worker("w1")
+  assert.equal(worker.peerQuestion,2)
+  escalate(2)
+  assert.equal(worker.peerQuestion,null)
+  assert.equal(worker.question.seq,3)
+  ask(4)
+  crew.message(msg(5,"w1","lead","done","Done",{status:"idle"}))
+  const end=worker.end
+  crew.message(msg(6,"w1","lead","question","Ready?",{escalated_from:4}))
+  assert.equal(worker.end,end)
+  assert.equal(worker.state,"done")
+  assert.equal(worker.reply.text,"Done")
+  assert.equal(worker.question.seq,6)
+})
