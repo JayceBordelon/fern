@@ -428,9 +428,9 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             .unwrap()
             .0;
         let delivery = if push {
-            "Questions and results arrive automatically."
+            include_str!("../../prompts/driver-push.txt")
         } else {
-            "Use worker_wait to receive questions and results."
+            include_str!("../../prompts/driver-wait.txt")
         };
         format!("{common} {delivery}")
     };

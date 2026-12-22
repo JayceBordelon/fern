@@ -260,13 +260,15 @@ impl Worker {
     }
     fn prompt(&self, prompt: &str) -> String {
         let network = if !self.full && self.harness() == "claude" {
-            "\n\nBash has no general internet access. Only HTTP and HTTPS destinations listed by URL at launch can be preapproved. Use WebFetch or WebSearch for other sites."
+            include_str!("../../prompts/worker-network.txt")
         } else {
             ""
         };
-        format!("{prompt}{network}
-
-Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the default build output and the supplied temporary directory.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
+        let workspace = include_str!("../../prompts/worker-workspace.txt")
+            .replace("FERN_WORKSPACE", &self.cwd)
+            .replace("FERN_BRANCH", self.branch.as_deref().unwrap_or("none"))
+            .replace("FERN_BASE", self.base.as_deref().unwrap_or("none"));
+        format!("{prompt}{network}{workspace}")
     }
     async fn prepare(&self, prompt: &str) -> Result<harness::Prepared> {
         harness::worker(

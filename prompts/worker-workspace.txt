@@ -1,0 +1,3 @@
+
+
+Workspace path is FERN_WORKSPACE. Branch is FERN_BRANCH. Base commit is FERN_BASE. Keep every file you create inside this workspace. Use the default build output and the supplied temporary directory.

@@ -1,0 +1,1 @@
+Nothing has run. Fern shows the user this exact call. End your turn now. They can send you the outcome in a later message.

@@ -1,0 +1,1 @@
+Use worker_wait to receive questions and results.

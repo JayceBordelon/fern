@@ -1137,9 +1137,9 @@ pub(crate) fn claude_input(text: &str) -> String {
 
 fn worker_note(id: &str, harness: &str) -> String {
     let answer = if harness == "claude" {
-        "Stay available for the answer during this turn."
+        include_str!("../../prompts/worker-answer-claude.txt")
     } else {
-        "After asking, end your turn. The answer will resume your session."
+        include_str!("../../prompts/worker-answer-resume.txt")
     };
     include_str!("../../prompts/worker.txt")
         .replace("FERN_AGENT_ID", id)
