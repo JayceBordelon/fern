@@ -1,5 +1,6 @@
 {
   "productName": "Fern Desktop",
+  "version": "1.0.1",
   "identifier": "com.fern-agent.desktop",
   "build": {
     "frontendDist": "../ui"
