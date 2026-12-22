@@ -890,9 +890,8 @@ fn set_content_off(command: &mut Command) {
     }
 }
 
-// Claude already allows reads (except protected files) and writes to cwd and its
-// own TMPDIR. A Cargo target under cwd needs no additional write grant. In
-// particular, never turn an inherited CARGO_TARGET_DIR into a writable root.
+// Cargo builds inside the worker's checkout. Claude already allows writes
+// there and in the run's temporary directory.
 fn claude_worker_settings(prompt: &str) -> Value {
     // Headless Claude cannot approve new shell destinations interactively.
     // Allow the HTTP endpoints in this task. Keep URL paths, userinfo and
@@ -1869,8 +1868,9 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_and_full_access_use_the_same_run_caches_across_attempts() {
+    fn attempts_share_run_tmp_and_build_in_their_own_checkout() {
         let dir = crate::workspace::run_dir("r1").unwrap();
+        assert!(!dir.join("target").exists());
         for harness in ["claude", "codex", "agy"] {
             for full in [true, false] {
                 for resume in [None, Some("s")] {
@@ -1886,15 +1886,13 @@ mod tests {
                         full,
                     )
                     .unwrap();
+                    worker.cmd.env("CARGO_TARGET_DIR", "/shared");
                     crate::workspace::environment(&mut worker.cmd, &dir);
-                    for (name, folder) in [
-                        ("TMPDIR", "tmp"),
-                        ("CLAUDE_CODE_TMPDIR", "tmp"),
-                        ("CARGO_TARGET_DIR", "target"),
-                    ] {
+                    assert_eq!(env_value(&worker.cmd, "CARGO_TARGET_DIR"), None);
+                    for name in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
                         assert_eq!(
                             env_value(&worker.cmd, name).unwrap(),
-                            dir.join(folder).to_str().unwrap()
+                            dir.join("tmp").to_str().unwrap()
                         );
                     }
                 }

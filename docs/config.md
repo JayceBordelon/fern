@@ -24,7 +24,7 @@ Set `FERN_DESKTOP_BIN` to the path of the Desktop executable to choose which bui
 
 Fern creates `~/Fern/workspace` on first use. Choose a different root with `fern config set workspace <path>`. The `FERN_WORKSPACE` environment variable takes precedence. Use `fern config get workspace` to see the active root.
 
-Keep checkouts under `repos/<owner>/<repo>`. Fern never prunes this directory. Each run has `runs/<run>/target` for Cargo and `runs/<run>/tmp` for temporary files. The temporary directory is removed when the lead disconnects and its workers have finished. Fern prunes managed runs after seven days and reports worktrees it kept because of outstanding changes or unmerged commits.
+Keep checkouts under `repos/<owner>/<repo>`. Fern never prunes this directory. Cargo builds in each checkout's own `target/`. The Orchestrator and workers share `runs/<run>/tmp` for temporary files. It survives daemon restarts and is removed when the Orchestrator disconnects and its workers have finished. Fern prunes managed runs after seven days and reports worktrees it kept because of outstanding changes or unmerged commits.
 
 ## Free space for workers
 

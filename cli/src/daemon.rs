@@ -435,6 +435,11 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     };
     let result = match msg["method"].as_str() {
         Some("initialize") => {
+            if let (Some(run), Some(id)) = (run, agent)
+                && let Err(e) = app.workers.prepare_caches(run, id)
+            {
+                return bad(e).into_response();
+            }
             let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}});
             if agent.is_none() {
                 init["instructions"] = instructions().into();

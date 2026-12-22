@@ -119,6 +119,13 @@ fn isolated(test: &str) -> String {
     let bin = home.path().join("claude");
     fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    if test.ends_with("failed_workspace_start") {
+        let git = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|path| path.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
+        std::os::unix::fs::symlink(git, home.path().join("git")).unwrap();
+    }
     if test.ends_with("queued_turns")
         || test.ends_with("codex_reconnect")
         || test.ends_with("resume_disk_guard")
