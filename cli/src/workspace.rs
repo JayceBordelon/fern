@@ -197,10 +197,13 @@ impl Place {
     }
 }
 
-// Move the old temp directory out of the way before a reconnect can reuse it.
-pub(crate) fn finish(path: &Path) -> Result<()> {
+pub(crate) fn disconnect(path: &Path, shutting_down: bool) -> Result<()> {
     if managed(path) {
+        // Even a long-lived run needs time to reconnect before the next sweep.
         fs::File::open(path.join(MARKER))?.set_modified(SystemTime::now())?;
+        if shutting_down {
+            return Ok(());
+        }
         let tmp = path.join("tmp");
         if tmp.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             let old = path.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
@@ -345,7 +348,7 @@ mod tests {
         assert_eq!(Path::new(&own.path), run.join("w2"));
         assert!(own.base.is_none() && own.branch.is_none());
         fs::write(run.join("tmp/cache"), "data")?;
-        finish(&run)?;
+        disconnect(&run, false)?;
         assert!(!run.join("tmp").exists());
         let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
         prune(&root, future, |_| true).await?;

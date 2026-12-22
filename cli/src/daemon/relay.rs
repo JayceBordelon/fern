@@ -106,13 +106,18 @@ impl Daemon {
     }
 
     pub(crate) fn cleanup_disconnected_run(&self, run: &str) {
-        if !self.lead_connected(run) && self.workers.clear_finished_mailboxes(run) {
+        // Keep a reconnect from reusing tmp until the old directory has moved.
+        let leads = self.relays.leads.lock().unwrap();
+        if !leads.contains_key(run) && self.workers.clear_finished_mailboxes(run) {
             self.files.close(run);
             if crate::workspace::valid_run(run)
                 && let Ok(root) = crate::workspace::root()
-                && let Err(e) = crate::workspace::finish(&root.join("runs").join(run))
+                && let Err(e) = crate::workspace::disconnect(
+                    &root.join("runs").join(run),
+                    self.stop.is_cancelled(),
+                )
             {
-                eprintln!("fern: could not remove run temporary files: {e}");
+                eprintln!("fern: could not clean up the run directory: {e}");
             }
         }
     }
@@ -137,6 +142,7 @@ impl Daemon {
                 "A stream already delivers this lead's inbox."
             );
         }
+        crate::workspace::run_dir(run)?;
         let secret = uuid::Uuid::new_v4().to_string();
         let connection = Arc::new(Connection {
             app: self.clone(),
@@ -232,5 +238,39 @@ impl Daemon {
             _ = cancel.cancelled() => Ok(json!([])),
             result = self.worker_wait(run, args) => result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_preserves_tmp_and_reconnecting_repairs_it() -> Result<()> {
+        let pid = std::process::id() as i32;
+        let tmp = crate::workspace::root()?.join("runs/restart/tmp");
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let connection = app.connect_lead("restart", false, pid)?;
+        std::fs::write(tmp.join("scratch"), "open")?;
+        app.shutdown_workers().await;
+        drop(connection);
+        assert_eq!(std::fs::read_to_string(tmp.join("scratch"))?, "open");
+        app.store.close().await?;
+
+        std::fs::remove_dir_all(&tmp)?;
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let connection = app.connect_lead("restart", true, pid)?;
+        assert!(tmp.is_dir());
+        drop(connection);
+        assert!(!tmp.exists());
+        app.store.close().await
     }
 }

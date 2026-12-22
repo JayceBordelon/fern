@@ -322,6 +322,10 @@ impl Workers {
         })
         .unwrap_or(false)
     }
+    pub(crate) fn prepare_caches(&self, run: &str, id: &str) -> Result<()> {
+        let dir = self.with(run, id, |w| w.run_dir.clone())?;
+        workspace::prepare_caches(&dir)
+    }
     pub(crate) fn clear_finished_mailboxes(&self, run: &str) -> bool {
         let mut all = self.all.lock().unwrap();
         if !all

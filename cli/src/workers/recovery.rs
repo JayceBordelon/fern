@@ -39,6 +39,7 @@ impl Worker {
             start: now_ms(),
             ..Default::default()
         };
+        workspace::prepare_caches(&w.run_dir)?;
         w.output.session = owned("session");
         w.done.cancel();
         Ok(w)

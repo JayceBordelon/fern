@@ -532,13 +532,20 @@ async fn restart_keeps_idle_mail_asleep_until_woken() {
     assert_eq!(sent["status"], "idle");
     app.shutdown_workers().await;
     app.store.close().await.unwrap();
+    let tmp = crate::workspace::root().unwrap().join("runs/r/tmp");
+    if tmp.exists() {
+        fs::remove_dir(&tmp).unwrap();
+    }
     let app = reopen().await;
+    assert!(tmp.is_dir());
     let status = tool(&app, "worker_status", json!({"worker":id})).await;
     assert_eq!(status["status"], "idle");
     assert_eq!(status["pending"], json!([sent["seq"]]));
     assert!(!fs::exists("w1.starts").unwrap());
+    fs::remove_dir(&tmp).unwrap();
     let next = tool(&app, "worker_send", json!({"worker":id,"message":"second"})).await;
     assert_eq!(next["delivery"], "resumed");
+    assert!(tmp.is_dir());
     assert_eq!(wait(&app).await[0]["text"], "resumed");
     assert!(
         fs::read_to_string("w1.resume")
