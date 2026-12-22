@@ -399,6 +399,18 @@ test("An explicit refusal leaves the follow-up available for the next turn",asyn
   await host.finish();assert.deepEqual(left(),["one"]);
 });
 
+test("An image-only steer stays in memory and follows its message through a refusal",async()=>{
+  const {outbox,steers,host,storage,sent,list}=await during([]);
+  const images=["data:image/png;base64,PRIVATE"];
+  outbox.submit("",images);await settle();
+  assert.deepEqual(steers[0].images,images);
+  assert.deepEqual(list(),["1 image"]);
+  steers[0].reject(Error("refused"));await settle();
+  await host.finish();
+  assert.deepEqual(sent[0].images,images);
+  assert.ok(storage.writes.every(record=>!record.includes("PRIVATE")));
+});
+
 test("Overloaded drafts stay in the composer and cold chats retain metadata only",async()=>{
   const ui=await during(Array(32).fill("draft"));
   assert.throws(()=>ui.outbox.submit("keep me"),/queue is full/);

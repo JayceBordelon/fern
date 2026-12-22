@@ -10,10 +10,54 @@ if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 resumed=
 for last; do [ "$last" = --resume ] && resumed=1; done
-task=${last%%"Do the work yourself"*}
+IFS= read -r record || exit 2
+replay() { printf '{"isReplay":true,%s\n' "${1#?}"; }
+replay "$record"
+task=${record%%"Do the work yourself"*}
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
   1:*) echo '{"type":"result","result":"corrected"}' ;;
+  *interactive*)
+    IFS= read -r first || exit 3
+    IFS= read -r second || exit 4
+    replay "$first"
+    replay "$second"
+    printf '%s\n' "$record" "$first" "$second" > "$FERN_AGENT.input"
+    echo '{"type":"result","result":"received"}'
+    if IFS= read -r after; then exit 5; fi
+    echo closed > "$FERN_AGENT.closed" ;;
+  *crossing*)
+    IFS= read -r next || exit 3
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ignored"}]}}'
+    echo '{"type":"user","message":{"role":"user","content":"Check the project"},"parent_tool_use_id":"toolu_subagent"}'
+    echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Subagent prompt"}]}}'
+    echo '{"type":"user","isReplay":true,"parent_tool_use_id":"toolu_subagent","message":{"content":"nested replay"}}'
+    echo '{"type":"result","result":"first turn"}'
+    while [ ! -f echo-now ]; do /bin/sleep 0.02; done
+    replay "$next"
+    echo '{"type":"system","subtype":"init","session_id":"test-session"}'
+    echo '{"type":"result","result":"second turn"}'
+    if IFS= read -r after; then exit 5; fi
+    /bin/sleep 2.2
+    echo closed > "$FERN_AGENT.closed"
+    exit 7 ;;
+  *background*)
+    (while [ ! -f release ]; do /bin/sleep 0.02; done; echo finished > background.txt) &
+    task_pid=$!
+    echo '{"type":"result","result":"STARTED"}'
+    if IFS= read -r after; then exit 5; fi
+    echo closed > "$FERN_AGENT.closed"
+    wait "$task_pid"
+    echo '{"type":"result","result":"FINISHED"}' ;;
+  *undelivered*)
+    IFS= read -r next || exit 3
+    echo '{"type":"result","result":"permission denied","is_error":true}'
+    exit 1 ;;
+  *descendant*)
+    /bin/sleep 60 &
+    echo $! > "$FERN_AGENT.child"
+    "$FIXTURE_BIN" --exact daemon::integration::delivery::tool_in_a_private_group &
+    wait ;;
   *orphan*) /bin/sleep 6 & echo '{"type":"result","result":"child exited"}' ;;
   *linger*) exec /bin/sleep 30 ;;
   *reject*) echo '{"type":"result","result":"permission denied","is_error":true}'; exit 1 ;;
@@ -38,8 +82,21 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
         }
         // The note trails the prompt, and here it holds every word the stub reacts to.
         let note = "\n\nDo the work yourself. linger orphan reject --resume";
-        command.args(["--", &format!("Preamble.\n\n{prompt}{note}")]);
-        String::from_utf8(command.output().unwrap().stdout).unwrap()
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = crate::harness::claude_input(&format!("Preamble.\n\n{prompt}{note}"));
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };
     for (resumed, prompt, expected) in [
         (false, "edit", r#""result":"first""#),
@@ -62,7 +119,26 @@ fn isolated(test: &str) -> String {
     let bin = home.path().join("claude");
     fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-    let output = std::process::Command::new(env::current_exe().unwrap())
+    if test.ends_with("failed_workspace_start") {
+        let git = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|path| path.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
+        std::os::unix::fs::symlink(git, home.path().join("git")).unwrap();
+    }
+    if test.ends_with("queued_turns")
+        || test.ends_with("codex_reconnect")
+        || test.ends_with("resume_disk_guard")
+        || test.contains("restart_")
+    {
+        for name in ["agy", "codex"] {
+            let exe = home.path().join(name);
+            fs::write(&exe, delivery::QUEUED).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let mut command = std::process::Command::new(env::current_exe().unwrap());
+    command
         .args(["--exact", test, "--nocapture"])
         .current_dir(home.path())
         .env_clear()
@@ -71,9 +147,12 @@ fn isolated(test: &str) -> String {
         .env("FERN_HOME", home.path())
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
-        .env("FERN_ISOLATED", "1")
-        .output()
-        .unwrap();
+        .env("FIXTURE_BIN", env::current_exe().unwrap())
+        .env("FERN_ISOLATED", "1");
+    if test.ends_with("low_disk") {
+        command.env("FERN_MIN_FREE_GB", "999999");
+    }
+    let output = command.output().unwrap();
     let printed = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -97,7 +176,7 @@ fn isolated_crew_list() {
     isolated("daemon::integration::crew_list");
 }
 
-/// Run three fixture processes through the tools, stream, board and terminal renderer.
+/// Run three fixture processes through the tools and participant stream.
 #[tokio::test]
 async fn crew_list() {
     if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
@@ -109,12 +188,12 @@ async fn crew_list() {
         None,
     );
     let mut viewer = Viewer::open(&app, Some("crew")).await;
-    for (specialist, prompt) in [
+    for (role, prompt) in [
         ("researcher", "linger on research"),
         ("coder", "linger on coding"),
         ("reviewer", "review"),
     ] {
-        let request = json!({"task":"implement","specialist":specialist,
+        let request = json!({"task":"implement","workspace":"shared","role":role,
             "title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         invoke(&app, Some("crew"), None, "worker_start", &request)
             .await
@@ -142,7 +221,18 @@ async fn crew_list() {
     .await
     .unwrap();
     rows.extend(viewer.until(spoke("I found the bug.")).await);
-    let screen = crate::garden::fixture_frame(&rows, "crew");
+    assert_eq!(said(&rows), ["I found the bug."]);
+    assert_eq!(reports(&rows)[0]["reason"], "Waiting for logs");
+    let (_, replay, _) = app.store.replay_start(Some("crew".into())).await.unwrap();
+    for (id, role) in [("w1", "researcher"), ("w2", "coder"), ("w3", "reviewer")] {
+        let live = rows.iter().find(|m| m["agent"]["agent_id"] == id).unwrap();
+        let saved = replay.iter().find(|m| m["agent_id"] == id).unwrap();
+        for agent in [&live["agent"], saved] {
+            assert_eq!(agent["role"], role);
+            assert_eq!(agent["effort"], "medium");
+            assert_eq!(agent["effort_source"], "default");
+        }
+    }
     for who in ["w1", "w2"] {
         invoke(
             &app,
@@ -154,28 +244,17 @@ async fn crew_list() {
         .await
         .unwrap();
     }
-    for text in [
-        "1 working · 1 waiting · 1 done",
-        "Researcher",
-        "╭ I found the bug. ╮",
-        "Coder",
-        "Waiting for logs",
-        "Reviewer",
-        "Done",
-    ] {
-        assert!(screen.contains(text), "missing {text}");
-    }
 }
-async fn rpc_at(base: &str, name: &str, args: Value) -> Value {
-    let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1")
+async fn rpc_at(base: &str, token: &str, name: &str, args: Value) -> Value {
+    let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1").header("x-fern-token",token)
         .json(&json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":args}}))
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
     assert_ne!(response["result"]["isError"], true, "{response}");
     serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
 }
-async fn status_at(base: &str, id: &str) -> Value {
+async fn status_at(base: &str, token: &str, id: &str) -> Value {
     loop {
-        let v = rpc_at(base, "worker_status", json!({"worker":id})).await;
+        let v = rpc_at(base, token, "worker_status", json!({"worker":id})).await;
         if v["status"] != "working" {
             return v;
         }
@@ -194,18 +273,60 @@ async fn loopback() {
         let base=format!("http://{}",http.local_addr().unwrap());
         let app=Daemon::new(Store::open(":memory:".as_ref()).await.unwrap(),HashMap::new(),None);
         let server=tokio::spawn(serve(app.clone(),logs,http));
-        check_protocol(&base).await;
-        assert_eq!(rpc_at(&base,"task_list",json!({})).await,json!({"tasks":[]}));
-        let request=|prompt:&str|json!({"task":"implement","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
-        let w=rpc_at(&base,"worker_start",request("edit")).await;
+        for query in ["to=lead", "to=lead&run=", "to=lead&run=bad%2Frun"] {
+            assert_eq!(client().get(format!("{base}/stream?{query}")).send().await.unwrap().status(),400);
+        }
+        let desktop=app.connect_lead("r1",true,std::process::id() as i32).unwrap();
+        let before = app.publish.receiver_count();
+        let mut live=client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap();
+        assert!(live.chunk().await.unwrap().is_some());
+        app.record(|_|Ok(vec![messages::message("other","w1","lead","note","wrong run"),
+            messages::message("r1","lead","w1","note","wrong recipient"),
+            messages::message("r1","w1","lead","question","live")])).await.unwrap();
+        let data=live.chunk().await.unwrap().unwrap();
+        let row:Value=serde_json::from_slice(&data).unwrap();
+        assert_eq!(row["msg"]["text"],"live");
+        assert_eq!(row["msg"]["run"],"r1");
+        assert_eq!(app.publish.receiver_count(),before+1);
+        let mut other=client().get(format!("{base}/stream?run=r2&to=lead")).send().await.unwrap();
+        assert_eq!(other.status(),200);
+        assert!(other.chunk().await.unwrap().is_some());
+        drop(app.connect_lead("r3",false,std::process::id() as i32).unwrap());
+        assert!(app.connect_lead("r2",false,std::process::id() as i32).is_err());
+        drop(other);
+        assert_eq!(client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap().status(),409);
+        drop(desktop);
+        assert!(app.connect_lead("r1",false,std::process::id() as i32).is_err());
+        drop(live);
+        while app.publish.receiver_count()!=before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let lead=app.connect_lead("r1",false,std::process::id() as i32).unwrap();
+        let token = &lead.secret;
+        assert_eq!(client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap().status(),409);
+        let initialized:Value=client().post(format!("{base}/mcp"))
+            .header("x-fern-run","r1").header("x-fern-token",token)
+            .json(&json!({"id":7,"method":"initialize"})).send().await.unwrap().json().await.unwrap();
+        let instructions=initialized["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.len()<=512);
+        assert!(instructions.contains("Use worker_wait") && instructions.contains("worker_status only"));
+        assert!(!instructions.contains("automatically"));
+        assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
+        let request=|prompt:&str|json!({"task":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
+        let w=rpc_at(&base,token,"worker_start",request("edit")).await;
         assert_eq!(w["worker"],"w1");
-        let first=status_at(&base,"w1").await;
+        let first=status_at(&base,token,"w1").await;
         let milestone=json!({"agent":"w1","done":1,"total":2,"label":"Checking","title":"  Read   tests "});
         assert!(call(&app,Some("r2"),None,"milestones",&milestone).await.is_err());
         assert_eq!(call(&app,Some("r1"),Some("w1"),"milestones",&milestone).await.unwrap(),"w1: 1/2");
-        assert_eq!(status_at(&base,"w1").await["title"],"Read tests");
+        assert_eq!(status_at(&base,token,"w1").await["title"],"Read tests");
         assert_eq!(first["reply"],"first","{first}");
-        assert_eq!(first["access"],"workspace");
+        assert_eq!(w["effort"],"low");
+        assert_eq!(w["effort_source"],"explicit");
+        assert_eq!(first["access"],json!({"full":true,"internet":true}));
+        assert_eq!(w,json!({"worker":"w1","title":"edit","status":"working","task":"implement","role":"implementer",
+            "harness":"claude","model":"claude-sonnet-5-5","effort":"low","effort_source":"explicit",
+            "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null}}));
         assert_eq!(first["session"],"test-session");
         let workspace=crate::local::workspace_id(&env::current_dir().unwrap()).unwrap();
         let history=app.store.ledger(json!({"op":"search","workspace_id":workspace,
@@ -218,27 +339,30 @@ async fn loopback() {
         assert_eq!(done["parent_id"],start["event_id"]);
         assert_eq!(done["source"],"worker");
         assert!(!history.to_string().contains("test-session"));
-        assert_eq!(rpc_at(&base,"task_list",json!({})).await,json!({"tasks":[{
+        assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[{
             "worker":"w1","title":"Read tests","model":"claude-sonnet-5-5","status":"idle",
-            "progress":{"done":1,"total":2},"stage":"Checking","on_stage":false,"estimated_usd":null
+            "harness":"claude","task":"implement","role":"implementer","effort":"low","effort_source":"explicit",
+            "access":w["access"],"workspace":w["workspace"],
+            "progress":{"done":1,"total":2},"stage":"Checking","estimated_usd":null
         }]}));
         assert!(call(&app,Some("other"),None,"worker_status",&json!({"worker":"w1"})).await.is_err());
-        let failure=rpc_at(&base,"report_failure",json!({"worker":"w1","blame":"orchestrator","kind":"incomplete","explanation":"missing detail"})).await;
+        let failure=rpc_at(&base,token,"report_failure",json!({"worker":"w1","blame":"orchestrator","kind":"incomplete","explanation":"missing detail"})).await;
         assert_eq!(failure["shared"],false);
         let usage=|key:&str|json!({"event":{"run_id":"r1","agent_id":"w1","kind":"usage",
             "harness":"claude-code","dkey":key,"tok_in":1000,"tok_out":0}});
         app.record(|_|Ok(vec![usage("first"),usage("first")])).await.unwrap();
-        rpc_at(&base,"worker_send",json!({"worker":"w1","message":"correction"})).await;
-        assert_eq!(status_at(&base,"w1").await["reply"],"corrected");
+        rpc_at(&base,token,"worker_send",json!({"worker":"w1","message":"correction"})).await;
+        assert_eq!(status_at(&base,token,"w1").await["reply"],"corrected");
         app.record(|_|Ok(vec![usage("second")])).await.unwrap();
-        rpc_at(&base,"worker_start",request("reject")).await;
-        assert_eq!(status_at(&base,"w2").await["status"],"failed");
-        rpc_at(&base,"worker_start",request("linger")).await;
+        rpc_at(&base,token,"worker_start",request("reject")).await;
+        assert_eq!(status_at(&base,token,"w2").await["status"],"failed");
+        rpc_at(&base,token,"worker_start",request("linger")).await;
+        check_protocol(&app,&base,token).await;
         let stop=||client().post(format!("{base}/stop")).header("x-fern-stop","1").header("x-fern-if-idle",VERSION);
         assert_eq!(stop().send().await.unwrap().status(),409);
-        let result=rpc_at(&base,"worker_stop",json!({"worker":"w3"})).await;
+        let result=rpc_at(&base,token,"worker_stop",json!({"worker":"w3"})).await;
         assert_eq!(result["status"],"stopped");
-        let tasks=rpc_at(&base,"task_list",json!({})).await;
+        let tasks=rpc_at(&base,token,"task_list",json!({})).await;
         assert!(tasks["tasks"][0]["progress"].is_null());
         assert!(tasks["tasks"][0]["stage"].is_null());
         assert_eq!(tasks["tasks"][0]["estimated_usd"],0.004);
@@ -247,11 +371,11 @@ async fn loopback() {
         let mut missing=usage("unpriced");
         missing["event"]["tok_out"]=Value::Null;
         app.record(|_|Ok(vec![missing,usage("third")])).await.unwrap();
-        assert!(rpc_at(&base,"task_list",json!({})).await["tasks"][0]["estimated_usd"].is_null());
+        assert!(rpc_at(&base,token,"task_list",json!({})).await["tasks"][0]["estimated_usd"].is_null());
         // A grandchild inheriting both pipes cannot keep a finished worker alive.
         let start=tokio::time::Instant::now();
-        rpc_at(&base,"worker_start",request("orphan")).await;
-        let done=status_at(&base,"w4").await;
+        rpc_at(&base,token,"worker_start",request("orphan")).await;
+        let done=status_at(&base,token,"w4").await;
         assert_eq!(done["reply"], "child exited");
         assert_eq!(done["status"], "idle");
         assert!(start.elapsed()<Duration::from_secs(4), "waited {:?} for inherited pipes",start.elapsed());
@@ -261,16 +385,101 @@ async fn loopback() {
     }).await.unwrap();
 }
 
-async fn check_protocol(base: &str) {
-    for agent in [false, true] {
+async fn check_protocol(app: &App, base: &str, token: &str) {
+    let desktop = app
+        .connect_lead("desktop", true, std::process::id() as i32)
+        .unwrap();
+    let worker = app.workers.test_token("r1", "w3");
+    let worker_pid = app
+        .workers
+        .list()
+        .into_iter()
+        .find(|w| w["id"] == "w3")
+        .unwrap()["pid"]
+        .as_i64()
+        .unwrap() as i32;
+    assert!(app.connect_lead("another", false, worker_pid).is_err());
+    let request = |run, token: &str, agent: Option<&str>| {
         let mut req = client()
             .post(format!("{base}/mcp"))
-            .header("x-fern-run", "r1")
-            .header("x-fern-desktop", "1");
-        if agent {
-            req = req.header("x-fern-agent", "w1");
+            .header("x-fern-run", run)
+            .header("x-fern-token", token);
+        if let Some(id) = agent {
+            req = req.header("x-fern-agent", id);
         }
-        let list: Value = req
+        req
+    };
+    for (run, key, agent) in [
+        ("r1", worker.as_str(), None),
+        ("r1", worker.as_str(), Some("w1")),
+        ("r2", worker.as_str(), Some("w3")),
+        ("r1", token, Some("w3")),
+        ("other", token, None),
+        ("r1", "", None),
+    ] {
+        let denied = request(run, key, agent)
+            .json(&json!({"id":1,"method":"tools/call",
+            "params":{"name":"worker_stop","arguments":{"worker":"w3"}}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 403);
+    }
+    let call = |name: &str| json!({"id":2,"method":"tools/call","params":{"name":name,"arguments":{"kind":"question","text":"verified"}}});
+    let send = |name: &str| request("r1", &worker, Some("w3")).json(&call(name)).send();
+    let denied: Value = send("worker_start").await.unwrap().json().await.unwrap();
+    assert_eq!(denied["result"]["isError"], true);
+    let sent: Value = send("tell_lead").await.unwrap().json().await.unwrap();
+    assert_ne!(sent["result"]["isError"], true);
+    let rows = app
+        .worker_wait("r1", &json!({"timeout_s":0}))
+        .await
+        .unwrap();
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["from"] == "w3" && m["text"] == "verified")
+    );
+    let wait = json!({"id":1,"method":"tools/call","params":{"name":"worker_wait","arguments":{"timeout_s":0}}});
+    let refused: Value = request("desktop", &desktop.secret, None)
+        .json(&wait)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+
+    for (run, key, agent) in [
+        ("desktop", desktop.secret.as_str(), None),
+        ("r1", token, None),
+        ("r1", &worker, Some("w3")),
+    ] {
+        // A caller-supplied Desktop header cannot grant a terminal or worker a handoff.
+        let handoff: Value = request(run, key, agent)
+            .header("x-fern-desktop", "1")
+            .json(
+                &json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{
+                "name":"handoff","arguments":{"server":"calendar","operation":"list",
+                "resource":"calendar","arguments":{}}}}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let result = &handoff["result"];
+        if run == "desktop" {
+            let body: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(body["status"], "asked");
+        } else {
+            assert_eq!(result["isError"], true);
+        }
+        let list: Value = request(run, key, agent)
             .json(&json!({"jsonrpc":"2.0","id":31,"method":"tools/list"}))
             .send()
             .await
@@ -278,20 +487,52 @@ async fn check_protocol(base: &str) {
             .json()
             .await
             .unwrap();
-        assert_eq!(
-            list["result"]["tools"]
+        let mut names: Vec<_> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        if agent.is_some() {
+            assert_eq!(
+                names,
+                [
+                    "commit",
+                    "milestones",
+                    "roles_list",
+                    "say",
+                    "tell_lead",
+                    "tell_worker",
+                    "worker_state"
+                ]
+            );
+        } else {
+            let init: Value = request(run, key, agent)
+                .json(&json!({"id":32,"method":"initialize"}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let instructions = init["result"]["instructions"].as_str().unwrap();
+            assert!(instructions.len() <= 512);
+            assert_eq!(instructions.contains("automatically"), run == "desktop");
+            assert_eq!(instructions.contains("worker_wait"), run != "desktop");
+            let start = list["result"]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|v| v["name"] == "handoff"),
-            !agent
-        );
-    }
-    for (run, agent, expected) in [
-        (
-            true,
-            false,
-            vec![
+                .find(|t| t["name"] == "worker_start")
+                .unwrap();
+            assert!(
+                start["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(instructions)
+            );
+            let mut expected = vec![
                 "milestones",
                 "report_failure",
                 "roles_list",
@@ -301,52 +542,15 @@ async fn check_protocol(base: &str) {
                 "worker_start",
                 "worker_status",
                 "worker_stop",
-            ],
-        ),
-        (
-            true,
-            true,
-            vec!["commit", "milestones", "roles_list", "say", "worker_state"],
-        ),
-        (
-            false,
-            false,
-            vec![
-                "milestones",
-                "roles_list",
-                "worker_send",
-                "worker_start",
-                "worker_status",
-                "worker_stop",
-            ],
-        ),
-    ] {
-        let mut req = client().post(format!("{base}/mcp"));
-        if run {
-            req = req.header("x-fern-run", "r1");
+                if run == "desktop" {
+                    "handoff"
+                } else {
+                    "worker_wait"
+                },
+            ];
+            expected.sort_unstable();
+            assert_eq!(names, expected);
         }
-        if agent {
-            req = req.header("x-fern-agent", "w1");
-        }
-        let res: Value = req
-            .json(&json!({"jsonrpc":"2.0","id":12,"method":"tools/list"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(res["id"], 12);
-        let mut tools: Vec<_> = res["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        tools.sort_unstable();
-        assert_eq!(tools, expected);
     }
     for (path, code) in [
         ("usage", 400),
@@ -384,7 +588,7 @@ async fn check_protocol(base: &str) {
     assert_eq!(value, quota);
 }
 
-/// A garden viewer reading the stream the daemon sends it.
+/// A subscriber reading the stream the daemon sends it.
 struct Viewer(axum::body::BodyDataStream);
 impl Viewer {
     async fn open(app: &App, run: Option<&str>) -> Self {
@@ -475,7 +679,7 @@ async fn signals() {
             async move { invoke(&app, Some(run), Some(who), "worker_state", &args).await }
         };
         // One worker that stays running in each of two runs.
-        let request = json!({"task":"implement","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
+        let request = json!({"task":"implement","workspace":"shared","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
         for (run, id) in [("r1", "w1"), ("r2", "w2")] {
             let started = invoke(&app, Some(run), None, "worker_start", &request).await.unwrap();
             assert_eq!(started["worker"], id);
@@ -542,13 +746,14 @@ async fn signals() {
         let waiting = invoke(&app, Some("r1"), None, "task_list", &json!({})).await.unwrap();
         assert_eq!(waiting, json!({"tasks":[{
             "worker":"w1","title":"linger","model":"claude-sonnet-5-5","status":"waiting",
-            "progress":null,"stage":null,"on_stage":false,"estimated_usd":null
+            "harness":"claude","task":"implement","role":"implementer","effort":"medium","effort_source":"default",
+            "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null},
+            "progress":null,"stage":null,"estimated_usd":null
         }]}));
         let working = invoke(&app, Some("r2"), None, "task_list", &Value::Null).await.unwrap();
         assert_eq!(working["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(working["tasks"][0]["worker"], "w2");
         assert_eq!(working["tasks"][0]["status"], "working");
-        assert_eq!(working["tasks"][0]["on_stage"], true);
         say("r2", "w2", "seven".into()).await.unwrap();
         say("r1", "w1", "eight".into()).await.unwrap();
         let rows = one.until(spoke("eight")).await;
@@ -629,3 +834,5 @@ async fn signals() {
     .await
     .unwrap();
 }
+
+mod delivery;

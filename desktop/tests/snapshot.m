@@ -1,4 +1,4 @@
-// Built only into the synthetic macOS benchmark. Capture this WKWebView, never the display.
+// Built only into macOS test bundles. Capture this WKWebView, never the display.
 #import <WebKit/WebKit.h>
 
 void fern_test_snapshot(void *web, const char *output) {

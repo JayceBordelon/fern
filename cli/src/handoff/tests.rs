@@ -128,7 +128,7 @@ fn the_tool_describes_the_fields_a_request_accepts() {
         assert!(acknowledge(&args).is_err(), "{key}");
     }
     assert_eq!(
-        format!("mcp__garden__{}", tool["name"].as_str().unwrap()),
+        format!("mcp__fern__{}", tool["name"].as_str().unwrap()),
         TOOL
     );
 }
@@ -137,7 +137,7 @@ fn the_tool_describes_the_fields_a_request_accepts() {
 fn row(driver: &str, args: Value) -> Value {
     match driver {
         "codex" => json!({"method":"item/completed","params":{"threadId":"t","turnId":"1",
-            "item":{"type":"mcpToolCall","id":"c","server":"garden","tool":"handoff","arguments":args,"status":"completed"}}}),
+            "item":{"type":"mcpToolCall","id":"c","server":"fern","tool":"handoff","arguments":args,"status":"completed"}}}),
         "claude" => {
             json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m","content":[
             {"type":"text","text":"Asking"},{"type":"tool_use","id":"c","name":TOOL,"input":args}]}})
@@ -150,7 +150,7 @@ fn row(driver: &str, args: Value) -> Value {
 }
 
 #[test]
-fn a_card_comes_only_from_the_main_agents_finished_garden_call() {
+fn a_card_comes_only_from_the_main_agents_finished_fern_call() {
     for (driver, clients) in [
         ("codex", json!(["claude"])),
         ("claude", json!(["codex"])),
@@ -205,7 +205,7 @@ fn a_card_comes_only_from_the_main_agents_finished_garden_call() {
         (
             "agy",
             "/step_update/tool_info/name",
-            json!("mcp__garden__say"),
+            json!("mcp__fern__say"),
         ),
     ] {
         let mut row = row(driver, send());
@@ -342,8 +342,9 @@ fn place(cwd: &Path) -> Place<'_> {
 #[test]
 fn only_the_tools_name_reaches_a_command_line() {
     let ask = ask();
+    let place = place(Path::new("/work"));
     for client in CLIENTS {
-        let command = command(client, &ask, &place(Path::new("/work")));
+        let command = command(client, &ask, &place);
         let command = command.as_std();
         let args: Vec<_> = command
             .get_args()
@@ -364,6 +365,8 @@ fn only_the_tools_name_reaches_a_command_line() {
             ["--permission-mode", "manual"],
             ["--permission-prompt-tool", "stdio"],
             ["--tools", ""],
+            ["--model", place.model],
+            ["--effort", place.effort],
             [
                 "--settings",
                 r#"{"permissions":{"ask":["mcp__mail__send"]}}"#,

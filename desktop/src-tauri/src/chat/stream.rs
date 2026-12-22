@@ -1,9 +1,11 @@
-//! One JSON stream per turn. Resume by the exact returned session, never "last".
+//! Resume by the exact returned session, never "last". Claude can interrupt in place.
+mod questions;
 use super::*;
 use fern::harness::{StreamTurn, desktop_stream};
-use tokio::process::Child;
+use tokio::process::{Child, ChildStdin, ChildStdout};
 
 const START_TIMEOUT: &str = "Timed out waiting for the harness to start.";
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Each harness leads its own process group. The tools in it can outlive the harness,
 /// so Stop and failures end the whole group.
@@ -63,16 +65,20 @@ fn user_message(driver: &str, content: Value) -> Value {
     }
 }
 
-// Only a live Codex turn can take a steer. Answer every other one instead of dropping it.
-fn refuse(action: Action, emit: &impl Fn(Value)) {
-    if let Action::Steer { id, turn, .. } = action {
-        emit(steered(&id, &turn, false));
+// A steer outside its live turn goes back to the queue.
+fn refuse(action: &Action, emit: &impl Fn(Value)) {
+    match action {
+        Action::Steer { id, turn, .. } => emit(steered(id, turn, false)),
+        Action::Send { .. } => emit(
+            json!({"type":"notice","message":"Message not sent. Wait for this turn to finish."}),
+        ),
+        _ => {}
     }
 }
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Delivery {
-    Sent,
+    Sent { interrupt: bool },
     Stopped,
     Closed,
 }
@@ -85,6 +91,9 @@ pub(super) async fn send_initial(
     emit: &impl Fn(Value),
 ) -> Result<Delivery> {
     // Keep partial writes across unrelated actions. Cancellation discards the pipe.
+    // Claude can take an interrupt record as soon as the user record is complete.
+    let claude = message["type"] == "user";
+    let mut interrupt = false;
     let send = write(input, message);
     tokio::pin!(send);
     loop {
@@ -93,15 +102,31 @@ pub(super) async fn send_initial(
             _ = time::sleep_until(deadline) => return Err(START_TIMEOUT.into()),
             action = rx.recv() => match action {
                 None => return Ok(Delivery::Closed),
-                Some(Action::Stop) => return Ok(Delivery::Stopped),
-                Some(action) => refuse(action, emit),
+                Some(Action::Interrupt) if claude => interrupt = true,
+                Some(Action::Stop | Action::Interrupt) => return Ok(Delivery::Stopped),
+                Some(action) => refuse(&action, emit),
             },
             result = &mut send => {
-                result.map_err(|_| "Could not deliver the message.")?;
-                return Ok(Delivery::Sent);
+                result?;
+                return Ok(Delivery::Sent { interrupt });
             }
         }
     }
+}
+
+// Fern validates its own tool arguments. A handoff only proposes a call and
+// still needs a separate, single-use approval before the other client starts.
+fn fern_request(request: &Value) -> bool {
+    let Some(tool) = request["tool_name"].as_str() else {
+        return false;
+    };
+    if tool == fern::handoff::TOOL {
+        return fern::handoff::acknowledge(&request["input"]).is_ok();
+    }
+    request["input"].is_object()
+        && tool
+            .strip_prefix(activity::FERN)
+            .is_some_and(permissions::identifier)
 }
 
 // Describe one Claude tool call as the matching Codex prompt. The same display filter
@@ -170,8 +195,8 @@ fn approval(request: &Value) -> Option<Value> {
             }
             call(page)
         }
-        // An approval cannot carry the user's answers.
-        "AskUserQuestion" => return None,
+        // Only Respond can answer this tool.
+        questions::TOOL => return None,
         // Do not forward arbitrary connector arguments, typed values or request bodies
         // into the approval surface. An unknown operation needs the original client.
         _ => {
@@ -215,18 +240,42 @@ fn control(request: &Value, allow: bool) -> Value {
     json!({"type":"control_response","response":{"request_id":request["request_id"],"subtype":"success","response":reply}})
 }
 
-async fn send_control(
-    input: &mut (impl AsyncWrite + Unpin),
-    request: &Value,
-    allow: bool,
-) -> Result<()> {
-    time::timeout(
-        Duration::from_secs(2),
-        write(input, control(request, allow)),
-    )
-    .await
-    .map_err(|_| "The approval channel timed out.")?
-    .map_err(|_| "The approval channel closed.".into())
+async fn send_control(input: &mut (impl AsyncWrite + Unpin), reply: Value) -> Result<()> {
+    time::timeout(Duration::from_secs(2), write(input, reply))
+        .await
+        .map_err(|_| "The approval channel timed out.")?
+        .map_err(|_| "The approval channel closed.".into())
+}
+
+async fn request_interrupt(input: &mut ChildStdin) -> Result<String> {
+    let id = Uuid::new_v4().to_string();
+    let request =
+        json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}});
+    write(input, request).await?;
+    Ok(id)
+}
+
+fn background_row(row: &Value, idle: bool) -> bool {
+    row["parent_tool_use_id"].is_null()
+        && row["agent_id"].is_null()
+        && (row["type"] == "system"
+            && (row["subtype"] == "task_notification" || idle && row["subtype"] == "init")
+            || matches!(
+                row["type"].as_str(),
+                Some("stream_event" | "assistant" | "control_request")
+            ))
+}
+
+// The child and its pipes live across turns. Each turn still has its own decoder,
+// prompts, usage and output IDs.
+struct ClaudeLead {
+    model: String,
+    effort: String,
+    child: Child,
+    group: Group,
+    stderr: stderr::Stderr,
+    input: ChildStdin,
+    lines: FramedRead<ChildStdout, LinesCodec>,
 }
 
 pub(super) async fn drive(
@@ -237,136 +286,253 @@ pub(super) async fn drive(
     emit: &(impl Fn(Value) + Sync),
 ) -> Result<()> {
     let driver = opts.driver.as_str();
-    let exe = match driver {
-        "claude" => tools
-            .claude
-            .as_deref()
-            .ok_or("Install Claude Code to use this harness.")?,
-        "agy" => tools
-            .agy
-            .as_deref()
-            .ok_or("Install Antigravity CLI to use this harness.")?,
-        _ => return Err("Unknown harness.".into()),
-    };
+    if !matches!(driver, "claude" | "agy") {
+        return Err("Unknown harness.".into());
+    }
+    let orchestrate = !env::args_os().any(|s| s == "--no-orchestrator");
     let mut session = opts.thread.map(|id| id.to_string());
+    let mut idle: Option<ClaudeLead> = None;
+    let mut resume = None;
     let mut token = 0u64;
     emit(json!({"type":"ready","thread":session,"run":run,"items":[]}));
-    while let Some(action) = rx.recv().await {
-        let (text, images, model, effort) = match action {
-            Action::Send {
+    'chat: loop {
+        let mut first = None;
+        let action = if let Some(action) = resume.take() {
+            Some(action)
+        } else if let Some(lead) = idle.as_mut() {
+            tokio::select! {
+                biased;
+                line = lead.lines.try_next() => {
+                    let Ok(Some(raw)) = line else {
+                        idle = None;
+                        continue;
+                    };
+                    let Ok(row) = serde_json::from_str::<Value>(&raw) else {continue};
+                    if !background_row(&row, true) {
+                        continue;
+                    }
+                    // Reuse the same decoder and permission path as a user turn.
+                    first = Some(raw);
+                    None
+                }
+                _ = lead.child.wait() => {
+                    idle = None;
+                    continue;
+                }
+                action = rx.recv() => action,
+            }
+        } else {
+            rx.recv().await
+        };
+        let (model, effort, message) = match action.as_ref() {
+            Some(Action::Send {
                 text,
                 images,
                 model,
                 effort,
-            } => (text, images, model, effort),
-            other => {
+            }) => {
+                if text.trim().is_empty() && images.is_empty()
+                    || !input_fits(text, images)
+                    || !models().iter().any(|m| {
+                        m["harness"] == driver
+                            && m["id"] == *model
+                            && m["efforts"]
+                                .as_array()
+                                .is_some_and(|xs| xs.iter().any(|x| *x == *effort))
+                    })
+                {
+                    emit(
+                        json!({"type":"error","message":"Check the selected model, effort and message size."}),
+                    );
+                    continue;
+                }
+                let content = if driver == "claude" {
+                    images::claude(text, images)
+                } else {
+                    images::agy(text, images)
+                };
+                match content {
+                    Ok(value) => (
+                        model.clone(),
+                        effort.clone(),
+                        Some(user_message(driver, value)),
+                    ),
+                    Err(reason) => {
+                        emit(json!({"type":"error","message":reason}));
+                        continue;
+                    }
+                }
+            }
+            Some(Action::Stop) => {
+                idle = None;
+                continue;
+            }
+            Some(other) => {
                 refuse(other, emit);
                 continue;
             }
+            None if first.is_some() => {
+                let lead = idle.as_ref().unwrap();
+                (lead.model.clone(), lead.effort.clone(), None)
+            }
+            None => return Ok(()),
         };
-        if text.trim().is_empty() && images.is_empty()
-            || text.len() > LIMIT
-            || !models().iter().any(|m| {
-                m["harness"] == driver
-                    && m["id"] == model
-                    && m["efforts"]
-                        .as_array()
-                        .is_some_and(|xs| xs.iter().any(|x| *x == effort))
-            })
+        let previous = idle
+            .take()
+            .filter(|lead| lead.model == model && lead.effort == effort);
+        let reused = previous.is_some();
+        let mut prepared;
+        let (mut child, mut group, mut stderr, mut input, mut lines) = if let Some(lead) = previous
         {
-            emit(
-                json!({"type":"error","message":"Check the selected model, effort and message size."}),
-            );
-            continue;
-        }
-        let content = if driver == "claude" {
-            images::claude(&text, &images)
+            (lead.child, lead.group, lead.stderr, lead.input, lead.lines)
         } else {
-            images::agy(&text, &images)
+            prepared = match desktop_stream(StreamTurn {
+                exe: tools.exe(driver),
+                path: &tools.path,
+                fern: &tools.fern,
+                cwd: &opts.workspace,
+                harness: driver,
+                run,
+                model: &model,
+                effort: &effort,
+                resume: session.as_deref(),
+                orchestrate,
+            })
+            .await
+            {
+                Ok(prepared) => prepared,
+                Err(reason) => {
+                    let reason = reason.to_string();
+                    let mut message = reason.trim_start_matches("fern: ").to_owned();
+                    if let Some(first) = message.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    if !message.ends_with(['.', '!', '?']) {
+                        message.push('.');
+                    }
+                    emit(json!({"type":"error","message":message}));
+                    continue;
+                }
+            };
+            let mut child = prepared
+                .cmd
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .map_err(|_| "Could not start the selected harness.")?;
+            let group = Group::of(&child);
+            let stderr = stderr::Stderr::drain(&mut child)?;
+            let input = child.stdin.take().ok_or("No input channel.")?;
+            let output = child.stdout.take().ok_or("No response channel.")?;
+            let lines = FramedRead::new(output, LinesCodec::new_with_max_length(32 * 1024 * 1024));
+            (child, group, stderr, input, lines)
         };
-        let content = match content {
-            Ok(content) => content,
-            Err(reason) => {
-                emit(json!({"type":"error","message":reason}));
-                continue;
-            }
-        };
-        let mut prepared = desktop_stream(StreamTurn {
-            exe,
-            fern: &tools.fern,
-            cwd: &opts.workspace,
-            harness: driver,
-            run,
-            model: &model,
-            effort: &effort,
-            resume: session.as_deref(),
-            orchestrate: !env::args_os().any(|s| s == "--no-orchestrator"),
-        })
-        .map_err(|_| "Could not configure the chat harness.")?;
-        let mut child = prepared
-            .cmd
-            .env("PATH", &tools.path)
-            .process_group(0)
-            .spawn()
-            .map_err(|_| "Could not start the selected harness.")?;
-        let mut group = Group::of(&child);
-        let mut input = child.stdin.take().ok_or("No input channel.")?;
-        let output = child.stdout.take().ok_or("No response channel.")?;
         let timeout = time::Instant::now() + Duration::from_secs(90);
-        let message = user_message(driver, content);
-        match send_initial(&mut input, message, &mut rx, timeout, emit).await? {
-            Delivery::Closed => return Ok(()),
-            Delivery::Stopped => {
-                group.stop(&mut child).await;
-                emit(json!({"type":"done","status":"interrupted"}));
-                continue;
+        let mut awaiting = message.is_some();
+        let mut interrupt = None;
+        if let Some(message) = message {
+            match send_initial(&mut input, message, &mut rx, timeout, emit).await {
+                Err(reason) if reused && reason == GONE => {
+                    // The idle lead exited between the liveness check and the first write.
+                    resume = action;
+                    continue;
+                }
+                Err(reason) => {
+                    drop(input);
+                    group.finish(&mut child).await;
+                    let message = stderr.explain(&mut child, reason).await;
+                    emit(json!({"type":"error","retryable":true,"message":message}));
+                    continue;
+                }
+                Ok(Delivery::Closed) => return Ok(()),
+                Ok(Delivery::Stopped) => {
+                    group.stop(&mut child).await;
+                    emit(json!({"type":"done","status":"interrupted"}));
+                    continue;
+                }
+                Ok(Delivery::Sent { interrupt: true }) => {
+                    interrupt = Some(request_interrupt(&mut input).await?)
+                }
+                Ok(Delivery::Sent { interrupt: false }) => {}
             }
-            Delivery::Sent => {}
         }
-        let turn = Uuid::new_v4().simple().to_string();
-        emit(json!({"type":"sent","turn":turn}));
-        let mut lines = FramedRead::new(output, LinesCodec::new_with_max_length(32 * 1024 * 1024));
+        let mut turn = Uuid::new_v4().simple().to_string();
+        let mut background = first.is_some();
+        if background {
+            emit(json!({"type":"background","turn":turn}));
+        }
+        let mut steer: Option<String> = None;
+        let mut unconfirmed = None;
         let mut progress = progress::Progress::default();
         let mut claude = claude::Decoder::default();
         let mut agy = agy::Decoder::default();
-        let mut pending = HashMap::new();
+        let mut pending = HashMap::<u64, Value>::new();
         let mut started = false;
-        let done = 'response: loop {
+        let interrupt_failed = || {
+            emit(
+                json!({"type":"interrupt_failed","message":"Claude could not interrupt this turn. Your draft is still in the composer."}),
+            );
+            time::Instant::now() + Duration::from_secs(90)
+        };
+        let mut deadline = if interrupt.is_some() {
+            time::Instant::now() + INTERRUPT_TIMEOUT
+        } else {
+            timeout
+        };
+        let mut done = 'response: loop {
             tokio::select! {
-                _=time::sleep_until(timeout),if !started=>return Err(START_TIMEOUT.into()),
-                action=rx.recv()=>match action {
-                    None=>return Ok(()),
-                    Some(Action::Stop)=>{
-                        group.stop(&mut child).await;
-                        break json!({"type":"done","status":"interrupted"});
-                    }
-                    Some(Action::Decide{request,allow,choice,..})=>{
-                        if let Some(row)=pending.remove(&request){
-                            // These prompts only offer a single use.
-                            let allow=allow && choice.is_none_or(|c|c=="once");
-                            send_control(&mut input,&row,allow).await?;
+                // Finish rows already on the pipe before accepting a late stop or interrupt.
+                biased;
+                next=async { if let Some(raw)=first.take(){Ok(Some(raw))}else{lines.try_next().await} }=>{
+                    let raw=match next {
+                        Ok(Some(raw))=>raw,
+                        Ok(None) if reused && awaiting && !started && interrupt.is_none() => {
+                            // The old process closed its pipe without echoing this input.
+                            // Retry once on a new process with the exact session ID.
+                            resume=action;
+                            continue 'chat;
                         }
-                    }
-                    Some(action)=>refuse(action,emit),
-                },
-                next=lines.try_next()=>{
-                    let raw=next.map_err(|_|"Invalid or oversized response.")?.ok_or("The harness closed without returning a result. Check sign-in and model access in Settings → Advanced.")?;
+                        Ok(None)=>break unconfirmed.unwrap_or_else(||json!({"type":"done","status":"failed","message":claude.failure().unwrap_or("The harness closed without returning a result.")})),
+                        Err(_)=>break json!({"type":"done","status":"failed","message":"Invalid or oversized response."}),
+                    };
                     if raw.trim().is_empty(){continue;}
-                    let row:Value=serde_json::from_str(&raw).map_err(|_|"The harness returned malformed JSON.")?;
-                    if !row.is_object(){return Err("Unexpected response from the harness.".into());}
+                    let Ok(row @ Value::Object(_))=serde_json::from_str(&raw) else {
+                        break json!({"type":"done","status":"failed","message":"The harness returned malformed JSON."});
+                    };
                     started=true;
+                    // A task can finish between writing stdin and Claude consuming it.
+                    // Keep its output in its own turn until the real replay arrives.
+                    if reused && awaiting && !background && background_row(&row,false) {
+                        background=true;
+                        emit(json!({"type":"background","turn":turn}));
+                    }
+                    if interrupt.as_ref().is_some_and(|id|row["response"]["request_id"]==*id)
+                        && row["response"]["subtype"]=="error" {
+                        interrupt=None;
+                        deadline=interrupt_failed();
+                        continue;
+                    }
                     if driver=="claude" && row["type"]=="control_cancel_request" {
                         withdraw(&row,&mut pending,emit);
                         continue;
                     }
                     if driver=="claude" && row["type"]=="control_request" {
                         // Two open prompts with the same request ID cannot be answered safely.
-                        let safe=!withdraw(&row,&mut pending,emit) && row["request"]["subtype"]=="can_use_tool"
+                        let unique=!withdraw(&row,&mut pending,emit) && pending.len()<OPEN_PROMPTS
                             && row["request_id"].as_str().is_some_and(permissions::identifier);
-                        // This Garden request only proposes a call. A separate, single-use
-                        // approval in the desktop is required before any other client starts.
-                        if safe && row["request"]["tool_name"]==fern::handoff::TOOL && fern::handoff::acknowledge(&row["request"]["input"]).is_ok() {
-                            send_control(&mut input,&row,true).await?;
+                        let safe=unique && row["request"]["subtype"]=="can_use_tool";
+                        if safe && fern_request(&row["request"]) {
+                            send_control(&mut input,control(&row,true)).await?;
+                        }else if unique && let Some(view)=questions::view(&row["request"],token+1) {
+                            token+=1;
+                            let interactive=view["type"]=="questions";
+                            emit(view);
+                            if interactive {
+                                pending.insert(token,row);
+                            }else{
+                                let note="Fern showed the questions and options as text. Wait for the user's reply in chat.";
+                                send_control(&mut input,questions::decline(&row,note)).await?;
+                            }
                         }else if let Some(mut view)=approval(&row["request"]).filter(|_|safe) {
                             token+=1;
                             view["type"]="approval".into();
@@ -374,7 +540,7 @@ pub(super) async fn drive(
                             emit(view);
                             pending.insert(token,row);
                         }else{
-                            send_control(&mut input,&row,false).await?;
+                            send_control(&mut input,control(&row,false)).await?;
                             emit(json!({"type":"notice","approval":true,"message":"Unsupported Claude prompt declined. Open Settings → Advanced for the full client."}));
                         }
                         continue;
@@ -394,10 +560,48 @@ pub(super) async fn drive(
                                     && row["mcp_servers"].is_array() {
                                     event["servers"]=fern::connections::claude_session(&row);
                                 }
+                                if driver=="agy" && awaiting {
+                                    awaiting=false;
+                                    emit(json!({"type":"sent","turn":turn}));
+                                }
                                 session=Some(id);
                             }
+                            Some("echo")=>{
+                                if awaiting {
+                                    awaiting=false;
+                                    unconfirmed=None;
+                                    emit(json!({"type":"sent","turn":turn,"steer":steer.take()}));
+                                }else if let Some(id)=steer.take(){
+                                    emit(steered(&id,&turn,true));
+                                }
+                                continue;
+                            }
+                            Some("done") if awaiting && !background && driver=="claude"=>{
+                                // An error can precede any consumption. Keep it for EOF.
+                                if event["status"]=="failed" {unconfirmed=Some(event);}
+                                claude=claude::Decoder::default();
+                                continue;
+                            }
+                            Some("done") if steer.is_some() || background && awaiting=>{
+                                // The final answer had started. The outstanding echo belongs to
+                                // a new turn on this pipe, with its own output IDs and usage.
+                                if interrupt.take().is_some() && event["status"]!="completed" {
+                                    event=json!({"type":"done","status":"interrupted"});
+                                }
+                                event["continuing"]=true.into();
+                                stderr.settle(&mut event);
+                                emit(event);
+                                pending.clear();
+                                turn=Uuid::new_v4().simple().to_string();
+                                awaiting=true;
+                                background=false;
+                                deadline=time::Instant::now()+Duration::from_secs(90);
+                                claude=claude::Decoder::default();
+                                progress=progress::Progress::default();
+                                continue;
+                            }
                             Some("done")=>break 'response event,
-                            Some("delta"|"item")=>{
+                            Some("delta"|"item"|"progress")=>{
                                 let field=if event["type"]=="item"{&mut event["item"]}else{&mut event};
                                 let id=field["id"].as_str().ok_or("Missing output ID.")?;
                                 field["id"]=format!("{turn}/{id}").into();
@@ -406,17 +610,104 @@ pub(super) async fn drive(
                         }
                         emit(event);
                     }
-                }
+                },
+                _=time::sleep_until(deadline),if !started || awaiting && !background || interrupt.is_some()=>{
+                    if interrupt.is_none(){
+                        if let Some(event)=unconfirmed {break event;}
+                        return Err(START_TIMEOUT.into());
+                    }
+                    interrupt=None;
+                    deadline=interrupt_failed();
+                },
+                action=rx.recv()=>match action {
+                    None=>return Ok(()),
+                    Some(Action::Steer{text,images,turn:expected,id})=>{
+                        let live=driver=="claude" && !awaiting && steer.is_none() && interrupt.is_none()
+                            && expected==turn && pending.is_empty() && permissions::identifier(&id)
+                            && input_fits(&text,&images) && (!text.trim().is_empty() || !images.is_empty());
+                        if live && let Ok(content)=images::claude(&text,&images) {
+                            write(&mut input,user_message(driver,content)).await
+                                .map_err(|_|"Claude could not receive the follow-up.")?;
+                            steer=Some(id);
+                        }else{
+                            emit(steered(&id,&expected,false));
+                        }
+                    }
+                    Some(Action::Interrupt) if driver=="claude"=>{
+                        if interrupt.is_some(){continue;}
+                        // The control response alone does not end a turn. Drain through
+                        // the result following the last echo before reusing this pipe.
+                        interrupt=Some(request_interrupt(&mut input).await?);
+                        deadline=time::Instant::now()+INTERRUPT_TIMEOUT;
+                    }
+                    Some(Action::Stop|Action::Interrupt)=>{
+                        group.stop(&mut child).await;
+                        break json!({"type":"done","status":"interrupted"});
+                    }
+                    Some(Action::Decide{request,allow,choice,..})=>{
+                        if pending.get(&request).is_some_and(|row|row["request"]["tool_name"]!=questions::TOOL)
+                            && let Some(row)=pending.remove(&request){
+                            // These prompts only offer a single use.
+                            let allow=allow && choice.is_none_or(|c|c=="once");
+                            send_control(&mut input,control(&row,allow)).await?;
+                        }
+                    }
+                    Some(Action::Respond{request,answers})=>{
+                        if pending.get(&request).is_some_and(|row|row["request"]["tool_name"]==questions::TOOL)
+                            && let Some(row)=pending.remove(&request){
+                            send_control(&mut input,questions::respond(row,answers)).await?;
+                        }
+                    }
+                    // A Send can cross the background turn's opening event on its way from the UI.
+                    Some(send @ Action::Send{..}) if background && !awaiting && steer.is_none() && resume.is_none()=>{
+                        resume=Some(send);
+                    }
+                    Some(send @ Action::Send{..})=>refuse(&send,emit)
+                },
             }
         };
+        if interrupt.is_some() && done["status"] != "completed" {
+            done = json!({"type":"done","status":"interrupted"});
+        }
+        if resume.is_some() {
+            done["continuing"] = true.into();
+        }
+        // A failed result can be followed immediately by a process error. Give it
+        // a chance to exit so the failure still reports the exit code and stderr.
+        let exited = done["status"] == "failed"
+            && claude.finished()
+            && time::timeout(Duration::from_millis(250), child.wait())
+                .await
+                .is_ok();
+        if claude.finished() && session.is_some() && !exited {
+            stderr.settle(&mut done);
+            idle = Some(ClaudeLead {
+                model,
+                effort,
+                child,
+                group,
+                stderr,
+                input,
+                lines,
+            });
+            emit(done);
+            continue;
+        }
         drop(input);
         group.finish(&mut child).await;
+        if done["status"] == "failed" {
+            let reason = done["message"]
+                .as_str()
+                .unwrap_or("Turn failed.")
+                .to_owned();
+            done["message"] = stderr.explain(&mut child, reason).await.into();
+        }
+        let completed = done["status"] == "completed";
         emit(done);
-        if session.is_none() {
+        if completed && session.is_none() {
             return Err("This turn ended without a saved session. Start a new chat.".into());
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -480,6 +771,7 @@ mod tests {
             },
             Action::Steer {
                 text: "PRIVATE".into(),
+                images: Vec::new(),
                 turn: "past".into(),
                 id: "s".into(),
             },
@@ -488,7 +780,7 @@ mod tests {
         }
         let mut wire = String::new();
         let (result, read) = tokio::join!(send, reader.read_to_string(&mut wire));
-        assert_eq!(result, Ok(Delivery::Sent));
+        assert_eq!(result, Ok(Delivery::Sent { interrupt: false }));
         read.unwrap();
         assert_eq!(wire, expected);
         assert_eq!(*seen.lock().unwrap(), [steered("s", "past", false)]);
@@ -585,10 +877,10 @@ mod tests {
                 "example.org/docs",
             ),
             (
-                "mcp__garden__worker_stop",
+                "mcp__fern__worker_stop",
                 json!({"worker":"w1"}),
                 "mcp",
-                "mcp__garden__worker_stop",
+                "mcp__fern__worker_stop",
                 r#"{"worker":"w1"}"#,
             ),
         ] {
@@ -599,6 +891,20 @@ mod tests {
             // Each prompt gets its own single answer.
             assert!(view["session"].is_null() && view["batch"].is_null());
             assert!(!view.to_string().contains("PRIVATE"), "{view}");
+        }
+    }
+
+    #[test]
+    fn fern_tool_approval_is_scoped_to_its_server_and_valid_proposals() {
+        let request = |tool| json!({"tool_name":tool,"input":{"message":"answer","re":7}});
+        assert!(fern_request(&request("mcp__fern__worker_send")));
+        for tool in [
+            "mcp__fern__",
+            "mcp__fern_extra__worker_send",
+            "mcp__mail__send",
+            fern::handoff::TOOL,
+        ] {
+            assert!(!fern_request(&request(tool)));
         }
     }
 

@@ -1,11 +1,14 @@
 //! Clients for the two loopback listeners. No redirects or proxies for local requests.
-use crate::{GARDEN_URL, VERSION, client, state_dir};
+use crate::{VERSION, client, daemon_url, state_dir};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -21,7 +24,7 @@ async fn get(base: &str, path: &str) -> Result<Value> {
         .json()
         .await?)
 }
-fn launch() -> Result<()> {
+fn launch(mut command: Command) -> Result<()> {
     let dir = state_dir();
     fs::create_dir_all(&dir)?;
     let path = dir.join("daemon.log");
@@ -34,7 +37,6 @@ fn launch() -> Result<()> {
         .append(true)
         .create(true)
         .open(path)?;
-    let mut command = Command::new(env::current_exe()?);
     command
         .arg("daemon")
         .stdin(Stdio::null())
@@ -50,9 +52,7 @@ fn launch() -> Result<()> {
             }
         });
     }
-    let mut child = command
-        .spawn()
-        .context("could not start the garden daemon")?;
+    let mut child = command.spawn().context("could not start the Fern daemon")?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -65,38 +65,83 @@ fn version(v: &str) -> Option<[u64; 3]> {
         .try_into()
         .ok()
 }
-async fn retire(base: &str, v: &str) -> bool {
-    let Ok(s) = get(base, "status").await else {
-        return false;
-    };
-    let Some(workers) = s["workers"].as_array() else {
-        return false;
-    };
+fn older(v: &str) -> bool {
+    version(v).zip(version(VERSION)).is_some_and(|(a, b)| a < b)
+}
+
+async fn retire(base: &str, v: &str) -> Result<bool> {
+    let s = get(base, "status").await?;
+    let workers = s["workers"].as_array().context("Missing worker status.")?;
+    ensure!(
+        workers
+            .iter()
+            .all(|w| w["status"].is_string() && w.get("pid").is_some()),
+        "Missing worker status."
+    );
     if !workers.iter().all(|w| {
         w.get("pid") == Some(&Value::Null)
             && matches!(w["status"].as_str(), Some("idle" | "failed" | "stopped"))
     }) {
-        return false;
+        return Ok(false);
     }
-    client()
+    let reply = client()
         .post(format!("{base}/stop"))
         .timeout(Duration::from_secs(1))
         .header("x-fern-stop", "1")
         .header("x-fern-if-idle", v)
         .send()
-        .await
-        .is_ok_and(|r| r.status() == 204)
+        .await?;
+    match reply.status().as_u16() {
+        204 => Ok(true),
+        409 => Ok(false), // A worker may have started since /status.
+        _ => bail!("The old Fern daemon declined the upgrade."),
+    }
 }
-pub async fn ensure_daemon() -> Result<Value> {
-    let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
-    let health = ensure_at(GARDEN_URL, ms, launch).await?;
+
+async fn verify(health: &Value) -> Result<()> {
     ensure!(
-        health["protocol"] == crate::local::PROTOCOL && crate::local::ready().await,
+        health["fern"] == VERSION
+            && health["protocol"] == crate::local::PROTOCOL
+            && crate::local::ready().await,
         "Fern daemon version or home mismatch. Finish active work, then restart with the matching CLI and FERN_HOME."
     );
+    Ok(())
+}
+
+pub async fn ensure_daemon() -> Result<Value> {
+    let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
+    let health = ensure_at(daemon_url(), ms, false, || {
+        launch(Command::new(env::current_exe()?))
+    })
+    .await?;
+    verify(&health).await?;
     Ok(health)
 }
-async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Result<Value> {
+
+/// Desktop launches its bundled engine. A busy older daemon can be retried after a pause.
+pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> {
+    let health = ensure_at(daemon_url(), 3750, true, || {
+        let mut command = Command::new(engine);
+        command
+            .env("PATH", path)
+            .env_remove("FERN_AGENT")
+            .env_remove("FERN_RUN");
+        launch(command)
+    })
+    .await?;
+    if health["fern"].as_str().is_some_and(older) {
+        return Ok(false);
+    }
+    verify(&health).await?;
+    Ok(true)
+}
+
+async fn ensure_at(
+    base: &str,
+    ms: u64,
+    desktop: bool,
+    start: impl Fn() -> Result<()>,
+) -> Result<Value> {
     ensure!(
         (1..=9_007_199_254_740_991).contains(&ms),
         "FERN_DAEMON_TIMEOUT_MS must be a positive integer."
@@ -108,13 +153,15 @@ async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Resul
             if let Ok(health) = get(base, "health").await
                 && let Some(v) = health["fern"].as_str()
             {
-                if health.get("protocol").is_some()
-                    || version(v).zip(version(VERSION)).is_none_or(|(a, b)| a >= b)
-                {
+                if !older(v) || !desktop && health.get("protocol").is_some() {
                     return Ok(health);
                 }
                 if !retiring {
-                    retiring = retire(base, v).await;
+                    retiring = match retire(base, v).await {
+                        Ok(stopped) => stopped,
+                        Err(error) if desktop => return Err(error),
+                        Err(_) => return Ok(health),
+                    };
                     if !retiring {
                         return Ok(health);
                     }
@@ -128,11 +175,11 @@ async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Resul
     })
     .await
     .with_context(|| {
-        format!("the garden daemon did not answer within {ms} ms. Check ports 4318 and 4319.")
+        format!("the Fern daemon did not answer within {ms} ms. Check ports 4318 and 4319.")
     })?
 }
 pub async fn stop() -> Result<()> {
-    let Some(health) = get(GARDEN_URL, "health")
+    let Some(health) = get(daemon_url(), "health")
         .await
         .ok()
         .filter(|h| h["fern"].is_string())
@@ -140,7 +187,7 @@ pub async fn stop() -> Result<()> {
         println!("  Nothing running.");
         return Ok(());
     };
-    let state = get(GARDEN_URL, "status").await.unwrap_or_default();
+    let state = get(daemon_url(), "status").await.unwrap_or_default();
     let working = state["workers"]
         .as_array()
         .into_iter()
@@ -148,14 +195,14 @@ pub async fn stop() -> Result<()> {
         .filter(|w| w["status"] == "working" || w["pid"].is_number())
         .count();
     let response = client()
-        .post(format!("{GARDEN_URL}/stop"))
+        .post(format!("{}/stop", daemon_url()))
         .header("x-fern-stop", "1")
         .timeout(Duration::from_secs(3))
         .send()
         .await?;
     ensure!(response.status() == 204, "the daemon refused to stop");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while get(GARDEN_URL, "health").await.is_ok() {
+    while get(daemon_url(), "health").await.is_ok() {
         if Instant::now() > deadline {
             bail!("the daemon is still running")
         }
@@ -171,7 +218,7 @@ pub async fn stop() -> Result<()> {
 pub async fn hook(run: &str) -> Result<()> {
     let body = crate::wire::single(tokio::io::stdin()).await?;
     let msg: Value = serde_json::from_str(&body)?;
-    if msg["tool_name"] == "mcp__garden__milestones" {
+    if msg["tool_name"] == "mcp__fern__milestones" {
         if msg["agent_id"].is_string() && msg["tool_input"].get("agent").is_none() {
             let mut input = msg["tool_input"].as_object().cloned().unwrap_or_default();
             input.insert("agent".into(), msg["agent_id"].clone());
@@ -182,7 +229,7 @@ pub async fn hook(run: &str) -> Result<()> {
         }
     } else {
         client()
-            .post(format!("{GARDEN_URL}/hook"))
+            .post(format!("{}/hook", daemon_url()))
             .header("x-fern-run", run)
             .header("content-type", "application/json")
             .body(body)
@@ -209,7 +256,7 @@ pub async fn statusline() -> Result<()> {
     }
     if !rows.is_empty() {
         let _ = client()
-            .post(format!("{GARDEN_URL}/usage"))
+            .post(format!("{}/usage", daemon_url()))
             .header("x-fern-claude", "1")
             .timeout(Duration::from_secs(2))
             .json(&json!({"version":1,"rows":rows}))
@@ -223,78 +270,590 @@ pub async fn statusline() -> Result<()> {
     Ok(())
 }
 
+enum Credentials {
+    Fixed(String),
+    Lead(tokio::sync::Mutex<crate::local::Registration>),
+}
+
 async fn send_rpc(
     url: &str,
     run: &str,
     agent: Option<&str>,
-    worker_cwd: Option<&str>,
-    mut line: String,
+    worker_cwd: &str,
+    credentials: &Credentials,
+    mut msg: Value,
 ) -> Option<Value> {
-    let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
-        return Some(
-            json!({"id":null,"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}),
-        );
-    };
-    let mut request = client()
-        .post(format!("{url}/mcp"))
-        .header("content-type", "application/json")
-        .header("x-fern-run", run);
-    if worker_cwd.is_some() && agent.is_none() {
-        request = request.header("x-fern-desktop", "1");
-    }
-    if let Some(w) = agent {
-        request = request.header("x-fern-agent", w)
-    } else if let Some(cwd) = worker_cwd
+    if agent.is_none()
         && msg["method"] == "tools/call"
         && msg["params"]["name"] == "worker_start"
         && let Some(args) = msg.pointer_mut("/params/arguments")
         && args.is_object()
-        && !args["cwd"].is_string()
     {
-        args["cwd"] = cwd.into();
-        line = msg.to_string();
+        // A long-lived daemon may have started in a different repository.
+        // Resolve relative overrides beside the lead as well.
+        args["cwd"] = match args["cwd"].as_str() {
+            Some(path) => json!(std::path::Path::new(worker_cwd).join(path)),
+            None => worker_cwd.into(),
+        };
     }
-    let response = request.body(line).send().await;
-    let id = msg.get("id")?;
-    if let Ok(response) = response.and_then(reqwest::Response::error_for_status)
-        && let Ok(answer) = response.json::<Value>().await
-    {
-        return Some(answer);
+    let id = msg.get("id");
+    let send = async |secret: &str| {
+        let mut request = client()
+            .post(format!("{url}/mcp"))
+            .header("x-fern-run", run)
+            .header("x-fern-token", secret);
+        if let Some(w) = agent {
+            request = request.header("x-fern-agent", w);
+        }
+        request
+            .json(&msg)
+            .send()
+            .await
+            .context("Could not reach the Fern daemon.")
+    };
+    let exchange = async {
+        let (token, instance) = match credentials {
+            Credentials::Fixed(token) => (token.clone(), None),
+            Credentials::Lead(state) => {
+                let lead = state.lock().await;
+                (lead.token.clone(), Some(lead.instance.clone()))
+            }
+        };
+        let mut response = send(&token).await?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            let denied = response.json::<Value>().await.unwrap_or_default();
+            // A rejected call never reached dispatch. Do not replay an ambiguous
+            // network failure or a refusal from the original daemon.
+            let renewed = match credentials {
+                Credentials::Lead(state)
+                    if denied["instance"].is_string()
+                        && denied["instance"].as_str() != instance.as_deref() =>
+                {
+                    let mut lead = state.lock().await;
+                    if lead.token == token {
+                        *lead = crate::local::lead(run, lead.desktop.then_some(worker_cwd)).await?;
+                    }
+                    lead.token.clone()
+                }
+                _ => bail!(
+                    "{}",
+                    denied["reason"]
+                        .as_str()
+                        .unwrap_or("The daemon refused this relay.")
+                ),
+            };
+            response = send(&renewed).await?;
+        }
+        ensure!(
+            response.status().is_success(),
+            "The Fern daemon returned {}.",
+            response.status()
+        );
+        if id.is_none() {
+            return Ok::<_, anyhow::Error>(Value::Null);
+        }
+        response
+            .json::<Value>()
+            .await
+            .context("Invalid reply from the Fern daemon.")
     }
-    Some(
-        json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the garden daemon is not running"}}),
-    )
+    .await;
+    let id = id?;
+    Some(exchange.unwrap_or_else(
+        |e| json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":e.to_string()}}),
+    ))
 }
-fn resolve_worker_cwd(path: &str) -> Result<String> {
-    Ok(std::path::absolute(path)?
+fn resolve_worker_cwd(path: Option<&str>) -> Result<String> {
+    Ok(std::path::absolute(path.unwrap_or("."))?
         .to_str()
         .context("the workspace must be UTF-8")?
         .to_owned())
 }
 
-pub async fn relay(run: &str, agent: Option<&str>, worker_cwd: Option<&str>) -> Result<()> {
+pub async fn relay(
+    run: &str,
+    agent: Option<&str>,
+    worker_cwd: Option<&str>,
+    channel: bool,
+) -> Result<()> {
+    ensure!(
+        !channel || (agent.is_none() && worker_cwd.is_none()),
+        "Only a terminal Orchestrator can enable --claude-channel."
+    );
+    let root = resolve_worker_cwd(worker_cwd)?;
+    let credentials = if agent.is_some() {
+        Credentials::Fixed(env::var("FERN_WORKER_TOKEN").context("Missing worker identity.")?)
+    } else {
+        ensure!(
+            env::var_os("FERN_WORKER_TOKEN").is_none(),
+            "Workers cannot register as the Orchestrator."
+        );
+        let lead = crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
+        Credentials::Lead(tokio::sync::Mutex::new(lead))
+    };
+    relay_io(
+        tokio::io::stdin(),
+        channel,
+        |msg| send_rpc(daemon_url(), run, agent, &root, &credentials, msg),
+        |reply| {
+            use std::io::Write;
+            let mut output = std::io::stdout().lock();
+            writeln!(output, "{reply}")?;
+            output.flush()
+        },
+    )
+    .await
+}
+
+fn batch(reply: &Value) -> Result<Vec<Value>> {
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .context("Missing batch")?;
+    Ok(serde_json::from_str(text)?)
+}
+
+async fn relay_io<F: Future<Output = Option<Value>>>(
+    input: impl tokio::io::AsyncRead + Unpin,
+    channel: bool,
+    send: impl Fn(Value) -> F,
+    mut emit: impl FnMut(Value) -> std::io::Result<()>,
+) -> Result<()> {
     use futures_util::{StreamExt, stream::FuturesUnordered};
-    let worker_cwd = worker_cwd.map(resolve_worker_cwd).transpose()?;
-    let mut lines = crate::wire::lines(tokio::io::stdin());
+    use tokio_util::sync::CancellationToken;
+    let mut lines = crate::wire::lines(input);
     let mut requests = FuturesUnordered::new();
-    let mut open = true;
-    while open || !requests.is_empty() {
-        tokio::select! {
-            line=lines.try_next(),if open && requests.len()<64=>match line?{
-                Some(line) if !line.trim().is_empty() => {
-                    requests.push(send_rpc(GARDEN_URL, run, agent, worker_cwd.as_deref(), line))
+    let mut acknowledgements = FuturesUnordered::new();
+    let mut acknowledged = CancellationToken::new();
+    acknowledged.cancel();
+    let mut active = std::collections::HashMap::<Value, CancellationToken>::new();
+    let mut waiting_id = None;
+    let mut capable = false;
+    let mut initialized = false;
+    let send = &send;
+    let notifications = async_stream::stream! {
+        let wait = json!({"jsonrpc":"2.0","id":"channel","method":"tools/call",
+            "params":{"name":"worker_wait","arguments":{"timeout_s":20}}});
+        loop {
+            let response = send(wait.clone()).await.unwrap_or_default();
+            match batch(&response) {
+                Ok(rows) if !rows.is_empty() => {
+                    let notification = json!({"jsonrpc":"2.0","method":"notifications/claude/channel",
+                        "params":{"content":serde_json::to_string(&rows).unwrap()}});
+                    yield (notification, rows)
+                },
+                Ok(_) => {},
+                // An upgrade can interrupt a poll before the next daemon is ready.
+                Err(_) => sleep(Duration::from_secs(1)).await,
+            }
+        }
+    };
+    tokio::pin!(notifications);
+    loop {
+        let (mut reply, rows) = tokio::select! {
+            biased;
+            line=lines.try_next(),if requests.len()<64=>{
+                // EOF drops every forwarded request, including an outstanding long poll.
+                let Some(line) = line? else {return Ok(())};
+                if line.trim().is_empty() {continue}
+                let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
+                    emit(json!({"id":null,"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}))?;
+                    continue;
+                };
+                match msg["method"].as_str() {
+                    Some("initialize") => {
+                        capable = channel && msg["params"]["capabilities"]["experimental"]["claude/channel"].is_object();
+                    }
+                    Some("notifications/initialized") => initialized = capable,
+                    Some("notifications/cancelled") => {
+                        if let Some(cancel) = active.get(&msg["params"]["requestId"]) {
+                            cancel.cancel();
+                        }
+                    }
+                    Some("fern/ack") => continue,
+                    _ => {}
                 }
-                Some(_)=>(),
-                None=>open=false,
+                // Describe the delivery mode only when negotiated. This metadata
+                // changes instructions and tool visibility, never authorization.
+                if matches!(msg["method"].as_str(), Some("initialize" | "tools/list"))
+                    && (msg["params"].is_null() || msg["params"].is_object())
+                    && (msg["params"]["_meta"].is_null() || msg["params"]["_meta"].is_object())
+                {
+                    msg["params"]["_meta"]["fern/push"] = (if msg["method"] == "initialize" { capable } else { initialized }).into();
+                }
+                let waiting = msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait";
+                let cancel = CancellationToken::new();
+                let id = msg.get("id").cloned();
+                if waiting {
+                    if initialized || waiting_id.is_some() {
+                        emit(json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"This Orchestrator already has an inbox consumer."}}))?;
+                        continue
+                    }
+                    waiting_id = id.clone();
+                }
+                if let Some(id) = &id {
+                    active.insert(id.clone(), cancel.clone());
+                }
+                let ready = acknowledged.clone();
+                requests.push(async move {
+                    let reply = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => None,
+                        reply = async {
+                            if waiting {
+                                ready.cancelled().await;
+                            }
+                            send(msg).await
+                        } => reply,
+                    };
+                    (id, waiting, reply)
+                });
+                continue
             },
-            Some(reply)=requests.next(),if !requests.is_empty()=>if let Some(v)=reply{println!("{v}")},
+            Some((id,waiting,reply))=requests.next(),if !requests.is_empty()=>{
+                if let Some(id) = id {
+                    active.remove(&id);
+                }
+                if waiting {
+                    waiting_id = None;
+                }
+                let Some(reply) = reply else {continue};
+                let rows = if waiting {batch(&reply).unwrap_or_default()} else {Vec::new()};
+                (reply, rows)
+            },
+            Some(())=acknowledgements.next(),if !acknowledgements.is_empty()=>continue,
+            row=notifications.next(),if initialized && waiting_id.is_none() && acknowledged.is_cancelled()=>match row {
+                Some(row) => row,
+                None => { initialized = false; continue; }
+            },
+        };
+        if channel && reply["result"]["protocolVersion"].is_string() {
+            reply["result"]["capabilities"]["experimental"]["claude/channel"] = json!({});
+        }
+        emit(reply)?;
+        if let Some(last) = rows.last() {
+            // Failed output or a cancelled request never reaches this point.
+            let ack = json!({"jsonrpc":"2.0","id":"ack","method":"fern/ack","params":{"through":last["seq"]}});
+            // Retrying this cursor is idempotent. Pause only inbox reads,
+            // leaving the rest of the lead's tools and EOF responsive.
+            acknowledged = CancellationToken::new();
+            let ready = acknowledged.clone();
+            acknowledgements.push(async move {
+                loop {
+                    let reply =
+                        tokio::time::timeout(Duration::from_secs(5), send(ack.clone())).await;
+                    if matches!(reply, Ok(Some(ref m)) if m["result"].is_object()) {
+                        ready.cancel();
+                        break;
+                    }
+                    sleep(Duration::from_secs(1)).await;
+                }
+            });
         }
     }
-    Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn slow_and_failed_acks_pause_only_the_inbox() {
+        use tokio::io::AsyncWriteExt;
+        let (input, mut client) = tokio::io::duplex(512);
+        let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let relay = tokio::spawn(async move {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            relay_io(
+                input,
+                false,
+                |msg| {
+                    let count = &count;
+                    let attempt = &attempt;
+                    async move {
+                        match msg["method"].as_str().unwrap() {
+                            "tools/call" if msg["id"] == 1 => Some(
+                                json!({"id":1,"result":{"content":[{"text":"[{\"seq\":7}]"}]}}),
+                            ),
+                            "tools/call" => {
+                                assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+                                Some(json!({"id":3,"result":{"content":[{"text":"[]"}]}}))
+                            }
+                            "fern/ack" => {
+                                assert_eq!(msg["params"]["through"], 7);
+                                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                                attempt.send(n).unwrap();
+                                match n {
+                                    1 => std::future::pending().await,
+                                    2 => Some(json!({"error":{}})),
+                                    _ => Some(json!({"result":{}})),
+                                }
+                            }
+                            "ping" => Some(json!({"id":2,"result":{}})),
+                            _ => unreachable!(),
+                        }
+                    }
+                },
+                |row| {
+                    tx.send(row).unwrap();
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap()
+        });
+        let wait = |id| {
+            format!(
+                "{}\n",
+                json!({"id":id,"method":"tools/call","params":{"name":"worker_wait"}})
+            )
+        };
+        client.write_all(wait(1).as_bytes()).await.unwrap();
+        assert_eq!(output.recv().await.unwrap()["id"], 1);
+        assert_eq!(attempts.recv().await, Some(1));
+        client.write_all(wait(3).as_bytes()).await.unwrap();
+        client
+            .write_all(b"{\"id\":2,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        assert_eq!(output.recv().await.unwrap()["id"], 2);
+        assert!(attempts.try_recv().is_err());
+        assert_eq!(attempts.recv().await, Some(2));
+        assert_eq!(attempts.recv().await, Some(3));
+        assert_eq!(output.recv().await.unwrap()["id"], 3);
+        drop(client);
+        relay.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn channel_requires_opt_in_and_initialization_and_ends_on_eof() {
+        use tokio::io::AsyncWriteExt;
+        for (enabled, declared) in [(false, true), (true, false), (true, true)] {
+            let (input, mut client) = tokio::io::duplex(512);
+            let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
+            let relay = tokio::spawn(async move {
+                let polls = std::sync::atomic::AtomicUsize::new(0);
+                relay_io(input, enabled, |msg| {
+                    let polls = &polls;
+                    async move {
+                    match msg["method"].as_str().unwrap() {
+                        "initialize" => {
+                            assert_eq!(msg["params"]["_meta"]["fern/push"], enabled && declared);
+                            Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}))
+                        },
+                        "notifications/initialized" => None,
+                        "fern/ack" => {
+                            assert_eq!(msg["params"]["through"],2);
+                            Some(json!({"result":{}}))
+                        }
+                        "tools/call" => {
+                            assert!(enabled && declared);
+                            assert_eq!(msg["params"]["name"],"worker_wait");
+                            if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                                return Some(json!({"error":{"message":"daemon restarting"}}));
+                            }
+                            tokio::task::yield_now().await;
+                            let batch = json!([{"kind":"note","seq":1},{"kind":"question","seq":2}]);
+                            Some(json!({"result":{"content":[{"type":"text","text":batch.to_string()}]}}))
+                        }
+                        _ => unreachable!(),
+                    }
+                }}, |reply| {tx.send(reply).unwrap(); Ok(())}).await.unwrap()
+            });
+            client
+                .write_all(if declared {
+                    br#"{"id":1,"method":"initialize","params":{"capabilities":{"experimental":{"claude/channel":{}}}}}
+"#
+                } else {
+                    br#"{"id":1,"method":"initialize"}
+"#
+                })
+                .await
+                .unwrap();
+            let init = output.recv().await.unwrap();
+            assert_eq!(
+                init["result"]["capabilities"]["experimental"]["claude/channel"].is_object(),
+                enabled
+            );
+            // Keep stdin open and let the notification future run. Immediate
+            // EOF wins the biased select and would mask an unauthorized poll.
+            let quiet = Duration::from_secs(2);
+            assert!(tokio::time::timeout(quiet, output.recv()).await.is_err());
+            client
+                .write_all(b"{\"method\":\"notifications/initialized\"}\n")
+                .await
+                .unwrap();
+            if enabled && declared {
+                let row = tokio::time::timeout(quiet, output.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row["method"], "notifications/claude/channel");
+                assert!(row.get("id").is_none());
+                let batch: Vec<Value> =
+                    serde_json::from_str(row["params"]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(batch.len(), 2);
+                assert_eq!(batch[1]["kind"], "question");
+            } else {
+                assert!(tokio::time::timeout(quiet, output.recv()).await.is_err());
+            }
+            drop(client);
+            tokio::time::timeout(Duration::from_secs(1), relay)
+                .await
+                .unwrap()
+                .unwrap();
+            if !enabled || !declared {
+                assert!(output.recv().await.is_none());
+            }
+        }
+        assert!(relay("r", Some("w1"), None, true).await.is_err());
+        assert!(relay("r", None, Some("/workspace"), true).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelled_and_unflushed_waits_survive_and_idle_upgrade_ends_a_poll() -> Result<()> {
+        use crate::{
+            daemon::{self, messages::message},
+            store::Store,
+        };
+        use tokio::io::AsyncWriteExt;
+        let app = daemon::Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            Default::default(),
+            None,
+        );
+        let lead = app.connect_lead("r", false, std::process::id() as i32)?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let router = daemon::routes(app.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let watch = |n: usize| {
+            let url = &url;
+            async move {
+                while get(url, "health").await.unwrap()["viewers"] != n {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        let poll = |id: i32| {
+            format!(
+                "{}\n",
+                json!({"id":id,"method":"tools/call","params":{"name":"worker_wait","arguments":{"timeout_s":600}}})
+            )
+        };
+        let auth = Credentials::Fixed(lead.secret.clone());
+        let send = |msg| send_rpc(&url, "r", None, ".", &auth, msg);
+        let (input, mut client) = tokio::io::duplex(512);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let exchange = relay_io(input, false, send, |row| {
+            tx.send(row).unwrap();
+            Ok(())
+        });
+        let caller = async {
+            client.write_all(poll(1).as_bytes()).await?;
+            watch(1).await;
+            client
+                .write_all(
+                    b"{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+                )
+                .await?;
+            watch(0).await;
+            app.record(|_| Ok(vec![message("r", "w1", "lead", "question", "still here")]))
+                .await?;
+            let (broken, mut caller) = tokio::io::duplex(512);
+            caller.write_all(poll(2).as_bytes()).await?;
+            let failed = relay_io(broken, false, send, |_| {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            })
+            .await;
+            assert!(failed.is_err());
+            client.write_all(poll(3).as_bytes()).await?;
+            let received = rx.recv().await.unwrap();
+            assert_eq!(received["id"], 3);
+            assert_eq!(batch(&received)?[0]["text"], "still here");
+            client.write_all(poll(4).as_bytes()).await?;
+            watch(1).await;
+            assert!(
+                app.store
+                    .pending_messages("r".into(), crate::now_ms())
+                    .await?
+                    .0
+                    .is_empty()
+            );
+            assert!(retire(&url, VERSION).await?);
+            let ended = rx.recv().await.unwrap();
+            assert_eq!(ended["id"], 4);
+            assert!(batch(&ended)?.is_empty());
+            drop(client);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::try_join!(exchange, caller)
+        })
+        .await??;
+        server.abort();
+        app.store.close().await
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_renews_one_lead_for_concurrent_calls() -> Result<()> {
+        use crate::{daemon, local, store::Store};
+        let cwd = tempfile::tempdir()?;
+        let path = cwd.path().to_str().unwrap();
+        let first = daemon::Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            Default::default(),
+            None,
+        );
+        let old = tokio::spawn(local::serve(local::listen(&state_dir())?, first.clone()));
+        let auth = Credentials::Lead(tokio::sync::Mutex::new(local::lead("r", Some(path)).await?));
+        first.stop.cancel();
+        old.abort();
+        first.store.close().await?;
+
+        let app = daemon::Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            Default::default(),
+            None,
+        );
+        let ipc = tokio::spawn(local::serve(local::listen(&state_dir())?, app.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(axum::serve(listener, daemon::routes(app.clone())).into_future());
+        let call = |id| {
+            send_rpc(
+                &url,
+                "r",
+                None,
+                path,
+                &auth,
+                json!({"id":id,"method":"ping"}),
+            )
+        };
+        let (a, b) = tokio::join!(call(1), call(2));
+        assert_eq!(a.unwrap()["result"], json!({}));
+        assert_eq!(b.unwrap()["result"], json!({}));
+        let Credentials::Lead(state) = &auth else {
+            unreachable!()
+        };
+        {
+            let mut lead = state.lock().await;
+            assert_eq!(lead.instance, app.instance);
+            assert!(lead.desktop);
+            lead.token = "revoked".into();
+        }
+        let refused = call(3).await.unwrap();
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no longer registered"),
+            "{refused}"
+        );
+        server.abort();
+        ipc.abort();
+        app.stop.cancel();
+        app.store.close().await
+    }
+
     #[tokio::test]
     async fn relay_attaches_scope_and_handles_notifications() {
         use axum::{Json, Router, http::HeaderMap, routing::post};
@@ -303,6 +862,7 @@ mod tests {
             post(|h: HeaderMap, Json(msg): Json<Value>| async move {
                 assert_eq!(h["x-fern-run"], "r1");
                 assert_eq!(h["x-fern-agent"], "w2");
+                assert_eq!(h["x-fern-token"], "worker");
                 Json(json!({"id":msg["id"],"result":{}}))
             }),
         );
@@ -310,46 +870,63 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         assert_eq!(
-            send_rpc(&url, "r1", Some("w2"), None, json!({"id":"a"}).to_string())
-                .await
-                .unwrap()["id"],
+            send_rpc(
+                &url,
+                "r1",
+                Some("w2"),
+                ".",
+                &Credentials::Fixed("worker".into()),
+                json!({"id":"a"})
+            )
+            .await
+            .unwrap()["id"],
             "a"
         );
         assert!(
-            send_rpc(&url, "r1", Some("w2"), None, "{}".into())
-                .await
-                .is_none()
+            send_rpc(
+                &url,
+                "r1",
+                Some("w2"),
+                ".",
+                &Credentials::Fixed("worker".into()),
+                json!({})
+            )
+            .await
+            .is_none()
         );
         server.abort();
     }
 
     #[tokio::test]
-    async fn relay_defaults_only_desktop_worker_starts_to_the_chat_workspace() {
+    async fn terminal_and_desktop_worker_starts_use_the_lead_directory() {
         use axum::{Json, Router, routing::post};
         let app = Router::new().route("/mcp", post(|msg: Json<Value>| async move { msg }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, msg.to_string());
+        let auth = Credentials::Fixed("key".into());
+        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, &auth, msg.clone());
         let mut start = json!({
             "id":7, "jsonrpc":"2.0", "method":"tools/call",
             "params":{"name":"worker_start","arguments":{
                 "title":"Edit","prompt":"Fix this","task":"implement"
             }}
         });
-        let local = resolve_worker_cwd(".").unwrap();
+        let local = resolve_worker_cwd(None).unwrap();
         assert_eq!(std::path::Path::new(&local), env::current_dir().unwrap());
-        for cwd in [local.as_str(), "/another chat/文"] {
+        let chat = resolve_worker_cwd(Some("/another chat/文")).unwrap();
+        for cwd in [local.as_str(), chat.as_str()] {
             let mut expected = start.clone();
             expected["params"]["arguments"]["cwd"] = cwd.into();
-            assert_eq!(send(&start, None, Some(cwd)).await.unwrap(), expected);
+            assert_eq!(send(&start, None, cwd).await.unwrap(), expected);
         }
-        let cwd = Some("/chat");
-        assert_eq!(send(&start, None, None).await.unwrap(), start);
+        let cwd = "/chat";
         assert_eq!(send(&start, Some("w2"), cwd).await.unwrap(), start);
         for path in ["/other worktree", "../sibling"] {
             start["params"]["arguments"]["cwd"] = path.into();
-            assert_eq!(send(&start, None, cwd).await.unwrap(), start);
+            let mut expected = start.clone();
+            expected["params"]["arguments"]["cwd"] = json!(std::path::Path::new(cwd).join(path));
+            assert_eq!(send(&start, None, cwd).await.unwrap(), expected);
         }
         start["params"]["arguments"] = json!([]);
         assert_eq!(send(&start, None, cwd).await.unwrap(), start);
@@ -374,6 +951,7 @@ mod startup {
         workers: Value,
         stops: usize,
         launches: usize,
+        protocol: bool,
     }
     type Shared = Arc<Mutex<Service>>;
 
@@ -384,14 +962,22 @@ mod startup {
             workers: Value::Null,
             stops: 0,
             launches: 0,
+            protocol: false,
         }));
         let app = Router::new()
             .route(
                 "/health",
                 get(|State(s): State<Shared>| async move {
-                    let version = s.lock().unwrap().version;
-                    version
-                        .map(|v| Json(json!({"fern":v,"viewers":2})))
+                    let service = s.lock().unwrap();
+                    service
+                        .version
+                        .map(|v| {
+                            let mut health = json!({"fern":v,"viewers":2});
+                            if service.protocol {
+                                health["protocol"] = crate::local::PROTOCOL.into();
+                            }
+                            Json(health)
+                        })
                         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
                 }),
             )
@@ -406,7 +992,14 @@ mod startup {
                 post(|State(s): State<Shared>, headers: HeaderMap| async move {
                     assert_eq!(headers["x-fern-stop"], "1");
                     assert_eq!(headers["x-fern-if-idle"], "0.9.0");
-                    s.lock().unwrap().stops += 1;
+                    let mut service = s.lock().unwrap();
+                    if service.protocol && !service.workers.as_array().unwrap().is_empty() {
+                        // Work began between the status check and the guarded stop.
+                        service.workers = json!([]);
+                        return StatusCode::CONFLICT;
+                    }
+                    service.stops += 1;
+                    drop(service);
                     tokio::spawn(async move {
                         sleep(Duration::from_millis(60)).await;
                         s.lock().unwrap().version = None;
@@ -433,23 +1026,49 @@ mod startup {
         ] {
             state.lock().unwrap().workers = workers;
             assert_eq!(
-                ensure_at(&base, 2000, launch).await.unwrap()["fern"],
+                ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
                 "0.9.0"
             );
         }
         state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
         for version in [VERSION, "999.0.0", "unknown"] {
             state.lock().unwrap().version = Some(version);
-            assert_eq!(ensure_at(&base, 2000, launch).await.unwrap()["viewers"], 2);
+            assert_eq!(
+                ensure_at(&base, 2000, false, launch).await.unwrap()["viewers"],
+                2
+            );
         }
         assert_eq!(state.lock().unwrap().stops, 0);
         state.lock().unwrap().version = Some("0.9.0");
         assert_eq!(
-            ensure_at(&base, 2000, launch).await.unwrap()["fern"],
+            ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
+            VERSION
+        );
+        {
+            let mut s = state.lock().unwrap();
+            assert_eq!((s.stops, s.launches), (1, 1));
+            // An old Desktop daemon can speak the same IPC protocol.
+            s.protocol = true;
+            s.version = Some("0.9.0");
+            s.workers = json!([{"status":"working","pid":7}]);
+        }
+        assert_eq!(
+            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
+            "0.9.0"
+        );
+        assert_eq!(state.lock().unwrap().stops, 1);
+        state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
+        assert_eq!(
+            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
+            "0.9.0"
+        );
+        assert_eq!(state.lock().unwrap().launches, 1);
+        assert_eq!(
+            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
             VERSION
         );
         let s = state.lock().unwrap();
-        assert_eq!((s.stops, s.launches), (1, 1));
+        assert_eq!((s.stops, s.launches), (2, 2));
         server.abort();
     }
 
@@ -464,8 +1083,8 @@ mod startup {
             count.set(count.get() + 1);
             Ok(())
         };
-        assert!(ensure_at(&base, 0, launch).await.is_err());
-        let err = ensure_at(&base, 250, launch).await.unwrap_err();
+        assert!(ensure_at(&base, 0, false, launch).await.is_err());
+        let err = ensure_at(&base, 250, false, launch).await.unwrap_err();
         assert!(err.to_string().contains("within 250 ms"));
         assert_eq!(count.get(), 1);
         server.abort();

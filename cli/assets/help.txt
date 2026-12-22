@@ -2,15 +2,22 @@ fern {version}
 
   fern            start your default, or pick a harness and model
   fern desktop    open chat in this directory [--attach <run>]
-  fern garden     watch the crew (Enter for details, p for plans)
+  fern models check  check the catalog for missing model IDs
   fern pref       see and change your default
+  fern config set workspace <path>  choose the workspace root
   fern status     what is running and who you are signed in as
+  fern files --run <run> [--agent <id>] [--after <seq>]  list file changes
   fern failures   recent failures by worker and driver model
   fern history    search or export local workspace activity
   fern memory     list or recall confirmed workspace preferences
   fern stop       bring everything down
   fern login      sign in
   fern logout     sign out
+  fern mcp --run <run> [--claude-channel]  relay tools to a terminal lead
 
   without a terminal: fern pref <harness> <model>, fern pref --clear, fern pref --share-failures on|off
-  flags: --new, --continue, --resume, --garden desktop, --no-garden, --no-orchestrator, --version, -- <harness args>
+  flags: --new, --continue, --resume, --no-orchestrator, --version, -- <harness args>
+
+  FERN_HTTP_PORT and FERN_OTLP_PORT override the CLI loopback ports (4319 and 4318).
+  FERN_MIN_FREE_GB sets the minimum free space on the worker workspace volume (default 5 GB).
+  FERN_CLAUDE_CHANNEL=1 enables Claude channel notifications for terminal leads (off by default).

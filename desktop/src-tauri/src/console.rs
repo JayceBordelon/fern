@@ -24,7 +24,7 @@ impl Launch {
     fn arguments(&self, run: &str) -> Result<Vec<String>, String> {
         let mode = self.mode.as_str();
         match mode {
-            "pref" | "failures" | "status" | "garden" | "login" | "logout" | "stop" | "help" => {
+            "pref" | "failures" | "status" | "login" | "logout" | "stop" | "help" => {
                 return Ok(vec![mode.to_owned()]);
             }
             "new" | "continue" | "resume" => {}
@@ -51,7 +51,6 @@ impl Launch {
             &self.model,
             "--run",
             run,
-            "--no-garden",
         ]
         .map(str::to_owned)
         .into();
@@ -86,6 +85,14 @@ pub async fn console_open(
     let run = format!("r{}", Uuid::new_v4().simple());
     let args = options.arguments(&run)?;
     let follow = args[0] == "session";
+    let path = if follow {
+        tools
+            .harness(&options.driver, &options.model, &options.workspace)
+            .await?
+            .path
+    } else {
+        tools.path
+    };
     let mut command = Command::new(tools.fern);
     command
         .args(args)
@@ -97,7 +104,7 @@ pub async fn console_open(
         .env_remove("TERM_PROGRAM")
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
-        .env("PATH", tools.path);
+        .env("PATH", path);
     let driver = if follow {
         options.driver
     } else {
@@ -182,7 +189,9 @@ mod tests {
         );
         session.mode = "status".into();
         assert_eq!(session.arguments("run").unwrap(), ["status"]);
-        session.mode = "sh".into();
-        assert!(session.arguments("run").is_err());
+        for mode in ["sh", "garden"] {
+            session.mode = mode.into();
+            assert!(session.arguments("run").is_err(), "{mode}");
+        }
     }
 }

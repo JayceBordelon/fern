@@ -1,4 +1,4 @@
-//! The searchable record of what happened in a workspace. Garden telemetry and desktop events share the
+//! The searchable record of what happened in a workspace. Daemon telemetry and desktop events share the
 //! `events` table and its sequence, so one cursor orders both and a deletion leaves no second copy.
 //!
 //! A request is one flat object with an `op`, its `workspace_id` and its `profile_id`.
@@ -14,15 +14,15 @@ use sha2::{Digest, Sha256};
 
 use crate::store::query_json;
 
-/// How long desktop events stay. Garden telemetry keeps its shorter limit in the store.
+/// How long desktop events stay. Daemon telemetry keeps its shorter limit in the store.
 const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const PAGE: i64 = 100;
 const MAX_PAGE: i64 = 500;
 const MAX_WORD: usize = 128;
 /// The source of Fern's own telemetry. No caller can claim it.
-const GARDEN: &str = "garden";
+const TELEMETRY: &str = "garden";
 
-/// What v10 adds. Every event stored before it came from Garden.
+/// What v10 adds. Every event stored before it was telemetry. Preserve its stored source name.
 pub(crate) const SCHEMA: &str = "
 ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'garden';
 ALTER TABLE events ADD COLUMN source_seq INTEGER;
@@ -89,8 +89,8 @@ pub(crate) fn append_in(tx: &Transaction<'_>, request: &Value) -> Result<Value> 
     let id = word(request, "event_id")?;
     word(request, "kind")?;
     ensure!(
-        word(request, "source")? != GARDEN,
-        "ledger: only Fern records Garden events"
+        !matches!(word(request, "source")?, TELEMETRY | "message"),
+        "ledger: only Fern records telemetry and agent messages"
     );
     let mut row = Vec::with_capacity(FIELDS.len() + 5);
     for field in FIELDS {
@@ -142,7 +142,7 @@ pub(crate) fn append_in(tx: &Transaction<'_>, request: &Value) -> Result<Value> 
         return Ok(json!({"event_id": id, "seq": seq, "created": false}));
     };
     if let Some(run) = request["run_id"].as_str() {
-        // Garden calls the driver main.
+        // Telemetry calls the driver main.
         let agent = request["agent_id"]
             .as_str()
             .filter(|agent| *agent != "driver")
@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(ids(&search("c").await?), ["resumed", "next"]);
         assert_eq!(ids(&search("a").await?), whole);
 
-        // Garden viewers replay telemetry alone, and no caller can pose as its source.
+        // Stream subscribers replay telemetry, and no caller can pose as its source.
         assert_eq!(store.replay_page(0, 99, None).await?.len(), 7);
         let run = store.replay_page(0, 99, Some("r1".to_owned())).await?;
         assert_eq!(run.len(), 6);
@@ -608,9 +608,9 @@ mod tests {
         };
         let run = json!({"run_id": "CANARY-run", "turn_id": "CANARY-turn"});
         let private = event("a", "e1", run);
-        let garden = telemetry("CANARY-run", "g1", json!({}));
+        let row = telemetry("CANARY-run", "g1", json!({}));
         store.ledger(private.clone()).await?;
-        store.write(vec![garden.clone()]).await?;
+        store.write(vec![row.clone()]).await?;
         store
             .ledger(event("a", "e2", json!({"turn_id": "t2"})))
             .await?;
@@ -640,7 +640,7 @@ mod tests {
             store.ledger(private).await?,
             json!({"event_id": "e1", "seq": null, "created": false})
         );
-        assert!(store.write(vec![garden]).await?.is_empty());
+        assert!(store.write(vec![row]).await?.is_empty());
         let found = store.ledger(request("a", "search", json!({}))).await?;
         assert_eq!(ids(&found), ["e2"]);
 
@@ -670,7 +670,7 @@ mod tests {
             ])
             .await?;
 
-        // The run leaves the Garden with its telemetry, although the ledger still knows about it.
+        // The run expires with its telemetry, although the ledger still knows about it.
         assert_eq!(store.prune(now, Vec::new()).await?, ["r1"]);
         let found = store.ledger(request("a", "search", json!({}))).await?;
         assert_eq!(ids(&found), ["recent"]);

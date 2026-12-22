@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(super) const GARDEN: &str = "mcp__garden__";
+pub(super) const FERN: &str = "mcp__fern__";
 const HIDDEN: &str = "[hidden]";
 const MAX_TEXT: usize = 4096;
 const MAX_ROWS: usize = 16;
@@ -261,7 +261,7 @@ fn visible(c: char) -> bool {
 
 /// Hide credentials in a command, query, path or URL and drop invisible characters.
 /// Nothing can recognize every secret, so this prefers to hide too much.
-fn redact(text: &str) -> String {
+pub(super) fn redact(text: &str) -> String {
     if text.contains("PRIVATE KEY") {
         return HIDDEN.into();
     }
@@ -492,8 +492,8 @@ pub(super) fn workers(rows: &Value) -> Option<String> {
     (!names.is_empty()).then(|| clip(&names.join(", "), 96))
 }
 
-/// Garden answers in JSON text. Take the worker, its model and its status.
-pub(super) fn garden(content: &Value) -> Value {
+/// Fern answers in JSON text. Take the worker, its model and its status.
+pub(super) fn fern_reply(content: &Value) -> Value {
     let text = content.as_str().or_else(|| content[0]["text"].as_str());
     let reply: Value = serde_json::from_str(text.unwrap_or_default()).unwrap_or_default();
     let report = match reply["tasks"].as_array() {
@@ -548,7 +548,8 @@ pub(super) fn sources(value: &Value) -> Value {
 /// file contents and credentials.
 pub(super) fn failure(message: &str) -> Value {
     // A status, the reason to show, then the words that point to it.
-    const REASONS: [&str; 12] = [
+    const REASONS: [&str; 13] = [
+        "failed|No available route|no available route for",
         "interrupted|Interrupted|interrupted|aborted",
         "interrupted|Canceled|cancel",
         "failed|Access denied|eacces|eperm|not permitted|permission denied|forbidden",
@@ -754,8 +755,8 @@ pub(super) fn codex(item: &Value, mut view: Value) -> Value {
             let tool = item["tool"].as_str().unwrap_or_default();
             let mut fields = arguments(&format!("mcp__{server}__{tool}"), &item["arguments"]);
             merge(&mut fields, sources(&item["result"]["structuredContent"]));
-            if server == "garden" {
-                merge(&mut fields, garden(&item["result"]["content"]));
+            if server == "fern" {
+                merge(&mut fields, fern_reply(&item["result"]["content"]));
             }
             if let Some(message) = item["error"]["message"].as_str() {
                 merge(&mut fields, failure(message));
@@ -1080,7 +1081,7 @@ mod tests {
         let reply =
             r#"{"worker":"w3","model":"claude-sonnet-5-5","status":"working","reason":"PRIVATE"}"#;
         let worker = codex_fields(
-            json!({"type":"mcpToolCall","server":"garden","tool":"worker_start",
+            json!({"type":"mcpToolCall","server":"fern","tool":"worker_start",
             "arguments":{"task":"review","title":"Check links","prompt":"Check every link"},
             "result":{"content":[{"type":"text","text":reply}]}}),
         );
@@ -1131,6 +1132,11 @@ mod tests {
             ),
             ("\nFile does not exist. PRIVATE", "failed", "Not found"),
             ("Command timed out PRIVATE", "failed", "Timed out"),
+            (
+                "No available route for PRIVATE. Check quota.",
+                "failed",
+                "No available route",
+            ),
             ("Request failed with status code 404", "failed", "HTTP 404"),
             (
                 "String to replace not found in file.\nString: PRIVATE",

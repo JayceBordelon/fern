@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs fern: curl -fsSL https://fern-agent.com/install | sh
-# FERN_VERSION=1.5.0 pins a version. Running it again upgrades to the latest release.
+# FERN_VERSION=1.0.1 pins this release. Omit it to install the latest release.
 set -eu
 
 REPO=JayceBordelon/fern

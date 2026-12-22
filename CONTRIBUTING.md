@@ -28,24 +28,21 @@ Install Rust 1.90 or newer with rustup and a C compiler for bundled SQLite. From
 ```sh
 ./scripts/setup
 cargo run -- --help
-cargo run -- garden --replay cli/tests/fixtures/run.jsonl
 ```
 
-Replay works offline. Resize the terminal to see how the crew fits in smaller panes. Press `q` to quit.
-
 ## Before you open a pull request
+
+Keep Cargo’s default `target/` directory in each checkout. If `CARGO_TARGET_DIR` points several worktrees at the same directory, Cargo can reuse a test binary compiled from a different revision. The package registry and download cache can stay shared.
 
 1. Run `./scripts/check`. It checks formatting, runs Clippy and the Rust tests, builds a release archive, unpacks it and tests that binary in a terminal. The archive and checksums appear in `dist/`. Nothing is installed.
 2. Follow [DESIGN.md](DESIGN.md) for tokens, glyphs and motion.
 3. For server changes, also run the [local server tests](server/README.md#test-locally).
 
-The loopback tests use private homes, ephemeral ports and fake providers. For a manual live run, check ports 4318 and 4319 first. Changing `FERN_HOME` alone still lets a launcher reach a running daemon. Use a separate environment for upgrade tests.
+The loopback tests use private homes, ephemeral ports and fake providers. For a manual live run, check ports 4318 and 4319 first. Use private `HOME` and `FERN_HOME` directories. Set `FERN_OTLP_PORT` and `FERN_HTTP_PORT` to two different free loopback ports for the CLI and daemon.
 
 ## Runtime
 
-Cargo builds one `fern` executable for the launcher, viewer, MCP relay and daemon. SQLite runs on its own thread. Claude Code and Codex replace the launcher process. The Antigravity launcher stays to remove its temporary workspace when the session exits. Coding harnesses still need their own installations.
-
-The [garden artwork](cli/assets/README.md) is packaged by Cargo. The README art scripts use the Rust renderer through the optional `pane_frames` example.
+Cargo builds one `fern` executable for the launcher, MCP relay and daemon. SQLite runs on its own thread. Claude Code and Codex replace the launcher process. The Antigravity launcher stays to remove its temporary workspace when the session exits. Coding harnesses still need their own installations.
 
 ## Website
 

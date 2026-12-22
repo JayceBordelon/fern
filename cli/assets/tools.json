@@ -1,7 +1,7 @@
 [
   {
     "name": "milestones",
-    "description": "Report progress as milestones so the person watching the garden sees a track fill. Call it with done 0, total and the first milestone as label before starting, then again each time one is reached. Pass optional title to set or refine the task title. Workers started by Fern are known by their own id, so agent can be left out there.",
+    "description": "Report completed milestones and the current step for this participant. Call it with done 0, total and the first milestone as label before starting, then again each time one is reached. Pass optional title to set or refine the task title. Workers started by Fern are known by their own id, so agent can be left out there.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -43,7 +43,7 @@
   },
   {
     "name": "worker_start",
-    "description": "Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. Check on it with worker_status. Set full_access only when the user asked for it for this task.",
+    "description": "The result gives the worker ID, title, status, task, role, harness, model, effort and source, access and workspace. Workers have full access by default.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -73,16 +73,22 @@
           ],
           "description": "Expected scope of work, medium by default"
         },
-        "role": {
+        "effort": {
           "type": "string",
-          "description": "Optional prompt from roles_list"
+          "enum": ["low", "medium", "high", "xhigh", "max"],
+          "description": "Set an exact supported level. Omit it for the model's default on a new task. A retry matches the latest worker in this run by task type and original or current title, ignoring extra whitespace but keeping case. After a failed attempt or report_failure, Fern keeps an explicit effort unless you choose another. Otherwise, on that retry it raises the previous effort one level, capped at the selected model's limit."
         },
-        "specialist": {
+        "role": {
           "type": "string",
           "enum": [
             "researcher",
-            "coder",
+            "explorer",
+            "implementer",
+            "implementer-hard",
             "reviewer",
+            "long-horizon",
+            "quick-lookup",
+            "coder",
             "debugger",
             "tester",
             "profiler",
@@ -90,13 +96,12 @@
             "writer",
             "animator",
             "planner",
-            "explorer",
             "architect",
             "analyst",
             "operator",
             "librarian"
           ],
-          "description": "Optional specialty that adds a focused brief and picks the worker's character in the garden. It never changes the role, model or access"
+          "description": "Choose a brief and avatar from roles_list. Defaults to the task's role."
         },
         "model": {
           "type": "string",
@@ -106,13 +111,19 @@
           "type": "string",
           "description": "The task"
         },
+        "workspace": {
+          "type": "string",
+          "enum": ["own", "shared"],
+          "description": "Writers get their own worktree or directory. Other tasks share the lead directory by default."
+        },
         "full_access": {
           "type": "boolean",
-          "description": "Only when the user asked for full access for this task"
+          "default": true,
+          "description": "Set false to sandbox file access. Claude still has WebFetch and WebSearch, but Bash has no general internet access. Include each required HTTP or HTTPS URL in the launch or resume message."
         },
         "cwd": {
           "type": "string",
-          "description": "The workspace, default the garden's working directory"
+          "description": "The lead directory used as the workspace or worktree base. Relative paths resolve from the lead directory."
         }
       },
       "required": [
@@ -124,7 +135,7 @@
   },
   {
     "name": "task_list",
-    "description": "List this run's Fern tasks by worker ID, title and model. Each task shows its status (working, waiting, idle, failed or stopped), whether it is on stage, milestone progress and stage label. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
+    "description": "List workers with their task, role, resolved model, effort, access and workspace. Each task shows its status (working, waiting, idle, failed or stopped), milestone progress and current step. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -137,7 +148,7 @@
   },
   {
     "name": "worker_status",
-    "description": "A worker's status (working, idle, failed or stopped), its last reply once idle, and its error once failed.",
+    "description": "A worker's status, latest reply, full reply history, pending sequences, last delivered sequence and error.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -152,26 +163,57 @@
   },
   {
     "name": "worker_send",
-    "description": "Send an idle worker a follow-up message in the same session. Check on it with worker_status.",
+    "description": "Message a working or waiting worker, or resume an idle one. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. Set re when answering a question.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "worker": {
-          "type": "string"
+          "type": "string",
+          "description": "A worker id or * for working, waiting and resumable idle workers in this run"
         },
         "message": {
-          "type": "string"
+          "type": "string",
+          "description": "Up to 16 KiB of UTF-8",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "wake": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set false to queue for an idle worker without starting a turn."
+        },
+        "re": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Sequence number of the question being answered"
         }
       },
       "required": [
         "worker",
         "message"
-      ]
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "worker_wait",
+    "description": "Wait for a batch of worker messages only when push delivery is unavailable. Questions and final replies wake you immediately. Urgent messages include earlier notes. Notes alone are bundled at most once every 30 seconds. Returns an empty list on timeout.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 20
+        }
+      }
     }
   },
   {
     "name": "worker_stop",
-    "description": "Stop a working worker.",
+    "description": "Stop a working or waiting worker.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -260,8 +302,50 @@
     }
   },
   {
+    "name": "tell_worker",
+    "description": "Send another worker in this run a note, question or answer. The lead gets a copy. Unanswered questions go to the lead after two minutes. Use re to answer a question.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": { "type": "string", "description": "Another worker id in this run" },
+        "kind": { "type": "string", "enum": ["note", "question", "answer"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 16384 },
+        "re": { "type": "integer", "minimum": 1, "description": "Required for answers" }
+      },
+      "required": ["to", "kind", "text"]
+    }
+  },
+  {
+    "name": "tell_lead",
+    "description": "Send the lead a progress note or a question. When blocked, ask a question and follow your harness instructions for receiving the answer.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "note",
+            "question"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "description": "Up to 16 KiB of UTF-8",
+          "minLength": 1,
+          "maxLength": 16384
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ]
+    }
+  },
+  {
     "name": "say",
-    "description": "Show one short sentence over your character for four seconds. Fern leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
+    "description": "Set your one-line participant status. Fern leaves it out of replay. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -280,7 +364,7 @@
   },
   {
     "name": "worker_state",
-    "description": "Tell the garden whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Fern keeps your latest state for viewers who connect later and clears it when your turn ends. Fern knows which worker you are, so there is no worker argument.",
+    "description": "Report whether you are waiting or working. Set waiting when you are blocked on something slow or outside your control, and set working when you carry on. Fern keeps your latest state for viewers who connect later and clears it when your turn ends. Fern knows which worker you are, so there is no worker argument.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

@@ -1,102 +1,160 @@
 {
-  "version": "2026-12-19",
+  "version": "2026-12-21",
   "routes": [
     {
       "id": "claude-fable-5-2", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40}
     },
     {
-      "id": "claude-opus-5-5", "harness": "claude", "quota": "claude",
+      "id": "claude-opus-5-6", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
+      "id": "claude-opus-5-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 4, "output": 20}
+    },
+    {
+      "id": "claude-sonnet-5-6", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 2, "output": 10}
+    },
+    {
       "id": "claude-sonnet-5-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "claude-haiku-5-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
       "long": {"above": 100000, "input": 0.5, "output": 2.5}
     },
     {
       "id": "claude-fable-5-1", "harness": "claude", "quota": "claude",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 10, "output": 50}
     },
     {
       "id": "claude-opus-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 5, "output": 25}
     },
     {
       "id": "claude-sonnet-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "gpt-6.3-astra", "harness": "codex", "quota": "codex",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40},
       "long": {"above": 272000, "input": 16, "output": 60}
     },
     {
       "id": "gpt-6.2-astra", "harness": "codex", "quota": "codex",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40},
       "long": {"above": 272000, "input": 16, "output": 60}
     },
     {
       "id": "gpt-6.2-sol", "harness": "codex", "quota": "codex",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10},
       "long": {"above": 272000, "input": 4, "output": 15}
     },
     {
       "id": "gpt-6-luna", "harness": "codex", "quota": "codex",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
       "long": {"above": 272000, "input": 0.2, "output": 0.75}
     },
     {
       "id": "gemini-4-neon", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh"],
       "usdPerMillion": {"input": 3, "output": 15}
     },
     {
       "id": "gemini-4-carbon", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "gemini-4-hydrogen", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh"],
       "usdPerMillion": {"input": 1.5, "output": 7.5}
     },
     {
       "id": "gemini-helium", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh"],
       "usdPerMillion": {"input": 1.5, "output": 7.5}
     },
     {
       "id": "gemini-4-argon", "harness": "agy", "quota": "gemini", "available": false,
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "agy:claude-opus-5-5", "harness": "agy", "quota": "3p",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "agy:claude-sonnet-5-5", "harness": "agy", "quota": "3p",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 2, "output": 10}
     }
   ],
+  "notes": {
+    "defaultEffort": [
+      {
+        "note": "Follow Claude Code's session defaults. Fable 5.2, Opus and Sonnet 5.5 and 5.6, and Haiku 5.5 start at medium. Fable 5.1, Opus 5 and Sonnet 5 start at high.",
+        "source": "https://code.claude.com/docs/en/model-config"
+      },
+      {
+        "note": "For Codex workers, use medium on GPT-6.3 Astra to balance planning and speed. Start GPT-6 Luna at high as the Codex guide recommends.",
+        "source": "https://learn.chatgpt.com/docs/models"
+      },
+      {
+        "note": "Use OpenAI's medium starting point for GPT-6.2 Astra integrations.",
+        "source": "https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra"
+      },
+      {
+        "note": "Use medium for general GPT-6.2 Sol workflows.",
+        "source": "https://developers.openai.com/api/docs/guides/model-selection"
+      },
+      {
+        "note": "Antigravity starts Helium at high. Use medium for Neon, Carbon, Hydrogen and the disabled Argon route.",
+        "source": "https://antigravity.google/docs/models/"
+      },
+      {
+        "note": "Hosted Claude Opus and Sonnet 5.5 use Antigravity's medium default.",
+        "source": "https://antigravity.google/docs/business/models.md"
+      }
+    ]
+  },
   "sources": {
     "prices": [
       "https://aistudio.google.com/docs/models/gemini-4-argon",
@@ -114,24 +172,43 @@
       "https://developers.openai.com/api/docs/pricing?context-length=long&latest-pricing-expanded=true",
       "https://developers.openai.com/api/docs/pricing?context-length=short&latest-pricing-expanded=true",
       "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
-      "https://platform.claude.com/docs/en/about-claude/pricing"
+      "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "https://platform.claude.com/docs/en/about-claude/pricing",
+      "https://platform.claude.com/docs/en/models/opus-5-6/overview"
     ],
     "harnesses": [
-      "https://antigravity.google/docs/business/models/",
-      "https://antigravity.google/docs/cli/commands/effort/",
-      "https://antigravity.google/docs/cli/commands/usage/",
+      "https://antigravity.google/docs/business/models.md",
       "https://antigravity.google/docs/models/",
-      "https://antigravity.google/docs/plans/",
-      "https://code.claude.com/docs/en/model-config",
+      "https://code.claude.com/docs/en/model-config.md",
       "https://developers.openai.com/codex/models/",
-      "https://github.com/JayceBordelon/fern/blob/f46e64a238196843acbdca0a2ec430c28d20e9f4/cli/workers.ts#L119-L122",
-      "https://github.com/dorukardahan/headless-relay/blob/main/references/cli-reference.md",
-      "https://github.com/google-antigravity/antigravity-cli/issues/2280",
-      "https://help.openai.com/en/articles/20001275-agentic-tools-in-chatgpt",
-      "https://platform.claude.com/docs/en/about-claude/model-deprecations",
-      "https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan",
-      "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan"
+      "https://platform.claude.com/docs/en/models/overview.md"
     ],
+    "known": {
+      "claude-fable-5": "Fern routes the newer Fable 5.1 and 5.2 releases.",
+      "claude-haiku-4-5": "Claude Code uses this older Haiku in a thinking example. Fern routes Haiku 5.5.",
+      "claude-opus-4-1": "Claude Code redirects this retired Opus ID to its current alias.",
+      "claude-opus-4-6": "Older Opus used in Claude Code context and provider examples.",
+      "claude-opus-4-7": "Older Opus used in Claude Code provider overrides.",
+      "claude-opus-4-8": "Older Opus used in Claude Code provider pinning examples.",
+      "claude-sonnet-4-5": "Retired Sonnet used in Claude Code allowlist examples.",
+      "claude-sonnet-4-5-20250929": "Dated Sonnet snapshot used in a Claude Code allowlist example.",
+      "claude-sonnet-4-6": "Older Sonnet removed from the Claude Code Pro, Max and Ultra picker.",
+      "gemini-3.1-pro-preview": "Older Pro preview available only on Antigravity Enterprise.",
+      "gemini-3.6-flash": "Older Flash available only on Antigravity Enterprise.",
+      "gemini-3.7-flash": "Older Flash available only on Antigravity Enterprise.",
+      "gemini-3.8-flash": "Older Flash available only on Antigravity Enterprise.",
+      "gemini-pro-orchestrator": "Antigravity pairs a planner and an executor for this option.",
+      "gpt-5.2": "Deprecated in Codex with ChatGPT sign-in.",
+      "gpt-5.3-codex": "Deprecated in Codex with ChatGPT sign-in.",
+      "gpt-5.3-codex-spark": "Retired from Codex.",
+      "gpt-5.4": "Retired from Codex with ChatGPT sign-in.",
+      "gpt-5.4-mini": "Retired from Codex with ChatGPT sign-in.",
+      "gpt-5.5": "Retired from Codex with ChatGPT sign-in.",
+      "gpt-6-astra": "Fern routes Astra 6.2 and 6.3.",
+      "gpt-6-sol": "Fern routes Sol 6.2.",
+      "gpt-6.1-sol": "Fern routes Sol 6.2.",
+      "gpt-6.1-terra": "Fern's Codex lineup covers Astra, Sol and Luna."
+    },
     "capability": [
       "https://arena.ai/leaderboard/chat/text/industry-writing-and-literature-and-language",
       "https://arena.ai/leaderboard/code/webdev/frontend",

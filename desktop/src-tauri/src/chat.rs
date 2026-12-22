@@ -8,6 +8,7 @@ pub(crate) mod inventory;
 mod permissions;
 mod progress;
 pub mod reference;
+mod stderr;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -34,7 +35,7 @@ use tokio_util::codec::{FramedRead, LinesCodec};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, String>;
-const GONE: &str = "Codex disconnected. Reopen the chat to continue.";
+const GONE: &str = "Chat disconnected. Reopen the chat to continue.";
 const LIMIT: usize = 128 * 1024;
 const SERVER_PAGES: usize = 32;
 const SERVER_ROWS: usize = 512;
@@ -47,7 +48,12 @@ pub(crate) fn models() -> Vec<Value> {
         .unwrap()
         .iter()
         .filter(|m| m["available"] != false)
-        .map(|m| json!({"id":m["id"],"name":fern::commands::model_name(m["id"].as_str().unwrap()), "harness":m["harness"],"efforts":m["efforts"]}))
+        .map(|m| {
+            json!({
+                "id":m["id"],"name":fern::commands::model_name(m["id"].as_str().unwrap()),
+                "harness":m["harness"],"efforts":m["efforts"],"defaultEffort":m["defaultEffort"]
+            })
+        })
         .collect()
 }
 
@@ -59,9 +65,9 @@ pub fn chat_info() -> Value {
         .find(|w| w[0] == "--workspace")
         .map(|w| PathBuf::from(&w[1]))
         .filter(|p| p.is_absolute() && p.is_dir());
-    let attach = crate::garden::attachment(args.iter().cloned(), None);
+    let attach = crate::live::attachment(args.iter().cloned(), None);
     json!({"models":models(),"workspace":workspace,"attach":attach,"problem":Tools::find().err(),
-           "solo":args.iter().any(|a|a=="--no-orchestrator"),"gardenOnly":args.iter().any(|a|a=="--garden-only")})
+           "solo":args.iter().any(|a|a=="--no-orchestrator")})
 }
 
 #[tauri::command]
@@ -123,10 +129,13 @@ pub enum Action {
     },
     Steer {
         text: String,
+        #[serde(default)]
+        images: Vec<String>,
         turn: String,
         id: String,
     },
     Stop,
+    Interrupt,
     Decide {
         request: u64,
         allow: bool,
@@ -181,6 +190,7 @@ impl Drop for Session {
 #[tauri::command]
 pub async fn chat_open(
     chat: State<'_, Chat>,
+    code: State<'_, crate::code::Code>,
     window: WebviewWindow,
     mut options: Open,
 ) -> Result<()> {
@@ -197,6 +207,7 @@ pub async fn chat_open(
     };
     let key = options.key;
     let workspace = options.workspace.clone();
+    let code = code.inner().clone();
     let mut session = chat.0.lock().await;
     let (tx, rx) = mpsc::channel(16);
     let local_scope =
@@ -212,6 +223,8 @@ pub async fn chat_open(
     let observed = desk.clone();
     let recording = capture.clone();
     let task = tokio::spawn(async move {
+        // Capture the baseline before the first prompt, without holding the session lock.
+        code.start(&run, &options.workspace).await;
         let emit = |mut row: Value| {
             if row["type"] == "handoff_request" {
                 // The raw row never leaves this process.
@@ -266,6 +279,19 @@ pub async fn chat_open(
     Ok(())
 }
 
+const CLAUDE_HANDOFF: (&str, &str) = ("claude-opus-5-6", "max");
+const CODEX_HANDOFF: (&str, &str) = ("gpt-6.3-astra", "xhigh");
+
+fn handoff_labels() -> Value {
+    let label = |provider: &str, (model, effort): (&str, &str)| {
+        format!(
+            "{provider} {} · {effort}",
+            fern::commands::model_name(model)
+        )
+    };
+    json!({"claude": label("Claude", CLAUDE_HANDOFF), "codex": label("Codex", CODEX_HANDOFF)})
+}
+
 fn handoff_event(
     window: &WebviewWindow,
     key: u64,
@@ -274,6 +300,9 @@ fn handoff_event(
 ) {
     if capture.is_some_and(|c| !c.record(&event)) {
         let _=window.emit("chat-event",json!({"key":key,"type":"notice","message":"Could not save this handoff in local history."}));
+    }
+    if event["state"] == "ask" {
+        event["routes"] = handoff_labels();
     }
     event["key"] = key.into();
     let _ = window.emit("chat-event", event);
@@ -289,6 +318,28 @@ pub async fn chat_handoff(
     client: Option<String>,
 ) -> Result<()> {
     use fern::handoff::{Place, run};
+    // Keep version probes outside the session and handoff locks.
+    let target = if action == "approve" && !crate::history::FIXTURE {
+        let client = client.as_deref().ok_or("Choose a client.")?;
+        let route = match client {
+            "claude" => CLAUDE_HANDOFF,
+            "codex" => CODEX_HANDOFF,
+            _ => return Err("Choose a client.".into()),
+        };
+        let cwd = chat
+            .0
+            .lock()
+            .await
+            .as_ref()
+            .filter(|s| s.key == key)
+            .ok_or(GONE)?
+            .workspace
+            .clone();
+        let chosen = Tools::find()?.harness(client, route.0, &cwd).await?;
+        Some((chosen, route))
+    } else {
+        None
+    };
     let guard = chat.0.lock().await;
     let session = guard
         .as_ref()
@@ -303,14 +354,8 @@ pub async fn chat_handoff(
         }
         "stop" => desk.stop(request),
         "approve" if !crate::history::FIXTURE => {
-            let tools = Tools::find()?;
             let client = client.as_deref().ok_or("Choose a client.")?;
-            let (exe, model, effort) = match client {
-                "claude" => (tools.claude, "claude-opus-5-5", "max"),
-                "codex" => (tools.codex, "gpt-6.3-astra", "xhigh"),
-                _ => return Err("This client cannot verify its tools.".into()),
-            };
-            let exe = exe.ok_or("Install this client and connect the server first.")?;
+            let (chosen, (model, effort)) = target.ok_or("Choose a client.")?;
             let cwd = session.workspace.clone();
             if fern::local::workspace_id(&cwd).ok().as_ref() != Some(&session.scope) {
                 return Err("Workspace changed. Reopen this chat.".into());
@@ -321,8 +366,8 @@ pub async fn chat_handoff(
                 run(
                     grant,
                     Place {
-                        exe: &exe,
-                        path: &tools.path,
+                        exe: &chosen.exe,
+                        path: &chosen.path,
                         cwd: &cwd,
                         model,
                         effort,
@@ -370,6 +415,7 @@ pub async fn chat_action(chat: State<'_, Chat>, key: u64, action: Action) -> Res
 }
 
 fn failure_code(reason: &str) -> (&'static str, &'static str) {
+    let reason = reason.lines().next().unwrap_or_default();
     if reason.starts_with("Interrupt failed") {
         ("interrupt", "interrupt_failed")
     } else if reason.starts_with("Install ") {
@@ -392,48 +438,28 @@ fn failure_code(reason: &str) -> (&'static str, &'static str) {
     }
 }
 
-async fn daemon_ready() -> bool {
-    let response = fern::client()
-        .get(format!("{}/health", fern::GARDEN_URL))
-        .timeout(Duration::from_millis(750))
-        .send()
-        .await;
-    match response {
-        Ok(r) if r.status().is_success() => {
-            r.json::<Value>()
-                .await
-                .is_ok_and(|v| v["fern"] == fern::VERSION && v["protocol"] == fern::local::PROTOCOL)
-                && fern::local::ready().await
-        }
-        _ => false,
-    }
+pub(crate) async fn ensure_service(tools: &Tools) -> Result<bool> {
+    // Settings and a new conversation can both need the engine at startup.
+    static START: Mutex<()> = Mutex::const_new(());
+    let _guard = START.lock().await;
+    fern::transport::ensure_desktop_daemon(&tools.fern, &tools.path)
+        .await
+        .map_err(|_| {
+            "Could not start the matching Fern engine. Check the daemon version and FERN_HOME."
+                .into()
+        })
 }
 
-pub(crate) async fn ensure_service(tools: &Tools) -> Result<()> {
-    if daemon_ready().await {
-        return Ok(());
-    }
-    let mut child = Command::new(&tools.fern)
-        .arg("daemon")
-        .env("PATH", &tools.path)
-        .env_remove("FERN_AGENT")
-        .env_remove("FERN_RUN")
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Could not start the local Fern daemon.")?;
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
-    for _ in 0..30 {
-        time::sleep(Duration::from_millis(125)).await;
-        if daemon_ready().await {
-            return Ok(());
+async fn wait_for_service(tools: &Tools, emit: &impl Fn(Value)) -> Result<()> {
+    let mut waiting = false;
+    while !ensure_service(tools).await? {
+        if !waiting {
+            emit(json!({"type":"daemon_wait"}));
+            waiting = true;
         }
+        time::sleep(Duration::from_secs(1)).await;
     }
-    Err("Check the daemon version and FERN_HOME. Finish any active runs before restarting with the matching CLI.".into())
+    Ok(())
 }
 
 async fn drive(
@@ -443,7 +469,7 @@ async fn drive(
     rx: mpsc::Receiver<Action>,
     emit: &(impl Fn(Value) + Sync),
 ) -> Result<()> {
-    ensure_service(&tools).await?;
+    wait_for_service(&tools, emit).await?;
     run_driver(tools, options, run, rx, emit).await
 }
 
@@ -459,10 +485,7 @@ async fn run_driver(
     }
     let orchestrate = !env::args_os().any(|a| a == "--no-orchestrator");
     let mut command = fern::harness::desktop_codex(
-        tools
-            .codex
-            .as_deref()
-            .ok_or("Install Codex to start an Astra chat.")?,
+        tools.codex.as_deref(),
         &tools.fern,
         &options.workspace,
         run,
@@ -470,10 +493,16 @@ async fn run_driver(
         orchestrate,
     )
     .await
-    .map_err(
-        |_| "Could not configure Codex. Check the local Codex installation and project settings.",
-    )?;
+    .map_err(|error| {
+        if error.is::<time::error::Elapsed>() {
+            error.to_string()
+        } else {
+            "Could not configure Codex. Check the local Codex installation and project settings."
+                .into()
+        }
+    })?;
     let mut child = command
+        .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
         .spawn()
@@ -481,10 +510,18 @@ async fn run_driver(
     let stdin = child.stdin.take().ok_or(GONE)?;
     let stdout = child.stdout.take().ok_or(GONE)?;
     let mut group = stream::Group::of(&child);
-    let result = conversation(stdin, stdout, options, run, rx, emit).await;
+    let mut stderr = stderr::Stderr::drain(&mut child)?;
+    let result = conversation(stdin, stdout, options, run, rx, &|mut event| {
+        stderr.settle(&mut event);
+        emit(event);
+    })
+    .await;
     // Both pipes are closed, so Codex can exit by itself before its group is stopped.
     group.finish(&mut child).await;
-    result
+    match result {
+        Err(reason) => Err(stderr.explain(&mut child, reason).await),
+        Ok(()) => Ok(()),
+    }
 }
 
 fn request(id: u64, method: &str, params: Value) -> Value {
@@ -516,19 +553,23 @@ fn file_target<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     }
 }
 
+// Match echoed input using the same image placeholders as the transcript.
+fn user_text(parts: &[Value]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("image" | "localImage") => Some("[Image]"),
+            _ => part["text"].as_str(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn display_item(item: &Value) -> Option<Value> {
     let id = item["id"].as_str()?;
     let label = match item["type"].as_str()? {
         "userMessage" => {
-            let text = item["content"]
-                .as_array()?
-                .iter()
-                .filter_map(|part| match part["type"].as_str() {
-                    Some("image" | "localImage") => Some("[Image]"),
-                    _ => part["text"].as_str(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = user_text(item["content"].as_array()?);
             return Some(json!({"id":id,"role":"user","text":text}));
         }
         "agentMessage" | "plan" => {
@@ -588,13 +629,38 @@ fn display_item(item: &Value) -> Option<Value> {
     Some(activity::codex(item, row))
 }
 
+fn worker_relay(text: &str) -> bool {
+    text.starts_with("<fern source=\"workers\">\n") && text.ends_with("\n</fern>")
+}
+
+// A relay carries one full daemon record plus its sender and answering instructions.
+fn input_fits(text: &str, images: &[String]) -> bool {
+    text.len() <= LIMIT
+        || (images.is_empty() && text.len() <= crate::live::MAX_ROW + 4096 && worker_relay(text))
+}
+
 fn transcript(thread: &Value) -> Vec<Value> {
     thread["turns"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
-        .filter_map(display_item)
+        .flat_map(|turn| {
+            turn["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |raw| {
+                    let mut item = display_item(raw)?;
+                    if item["role"] == "user" {
+                        // Filter only on resume. Live user rows still confirm steer receipts.
+                        if worker_relay(item["text"].as_str()?) {
+                            return None;
+                        }
+                        item["turn"] = turn["id"].clone();
+                    }
+                    Some(item)
+                })
+        })
         .collect()
 }
 
@@ -893,7 +959,7 @@ async fn conversation(
                         if !turn.is_empty() || starting.is_some() || thread.is_empty() {
                             emit(json!({"type":"error","message":"Wait for the current turn to finish."}));continue;
                         }
-                        if text.trim().is_empty() && images.is_empty() || text.len()>LIMIT || !models().iter().any(|m|
+                        if text.trim().is_empty() && images.is_empty() || !input_fits(&text,&images) || !models().iter().any(|m|
                             m["harness"]=="codex" && m["id"]==model && m["efforts"].as_array().is_some_and(|xs|xs.iter().any(|x|*x==effort))) {
                             emit(json!({"type":"error","message":"Check the model and effort, and keep the message under 128 KiB."}));continue;
                         }
@@ -903,7 +969,7 @@ async fn conversation(
                         };
                         next+=1;
                         progress = progress::Progress::default();
-                        said=vec![(None,text)];
+                        said=vec![(None,user_text(input.as_array().unwrap()))];
                         starting=Some(next);
                         deadline=time::Instant::now()+Duration::from_secs(45);
                         let start=request(next,"turn/start",json!({"threadId":thread,"model":model,"effort":effort,"input":input}));
@@ -911,21 +977,22 @@ async fn conversation(
                         match stream::send_initial(&mut out,start,&mut rx,deadline,emit).await? {
                             stream::Delivery::Closed=>return Ok(()),
                             stream::Delivery::Stopped=>return Err("Stopped while sending. Reopen this conversation to continue.".into()),
-                            stream::Delivery::Sent=>{}
+                            stream::Delivery::Sent{..}=>{}
                         }
                     }
-                    Action::Steer{text,turn:expected,id}=>{
+                    Action::Steer{text,images,turn:expected,id}=>{
                         // An open prompt needs its own answer, and Stop always wins.
                         let live=!turn.is_empty() && expected==turn && !stop && pending.is_empty() && steering.is_none();
-                        let input=images::codex(&text,&[]).ok().filter(|_|
-                            live && !text.trim().is_empty() && text.len()<=LIMIT && permissions::identifier(&id));
+                        let input=images::codex(&text,&images).ok().filter(|_|
+                            live && (!text.trim().is_empty() || !images.is_empty()) && input_fits(&text,&images) && permissions::identifier(&id));
                         let Some(input)=input else {emit(steered(&id,&expected,false));continue;};
                         next+=1;
+                        let echo=user_text(input.as_array().unwrap());
                         write(&mut out,request(next,"turn/steer",json!({"threadId":thread,"expectedTurnId":expected,"clientUserMessageId":id,"input":input}))).await?;
-                        said.push((Some(id.clone()),text));
+                        said.push((Some(id.clone()),echo));
                         steering=Some(Steer{request:next,id,turn:expected});
                     }
-                    Action::Stop=> {stop=starting.is_some() || !turn.is_empty();}
+                    Action::Stop|Action::Interrupt=> {stop=starting.is_some() || !turn.is_empty();}
                     answer_action=> {
                         if let Some(reply)=answer(answer_action,&mut pending){ write(&mut out,reply).await?; }
                     }
@@ -975,7 +1042,7 @@ async fn conversation(
                         if starting==Some(id) {
                             starting=None;
                             stop=false;
-                            emit(json!({"type":"error","message":reason.chars().take(640).collect::<String>()}));
+                            emit(json!({"type":"error","retryable":true,"message":reason.chars().take(640).collect::<String>()}));
                         }
                         continue;
                     }
@@ -1021,7 +1088,10 @@ async fn conversation(
                             }
                         }
                         "turn/completed" if !turn.is_empty() && p["turn"]["id"]==turn=>{
-                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"]}));
+                            let accepted=!said.iter().any(|(id,_)|id.is_none())
+                                || p["turn"]["items"].as_array().is_some_and(|items|
+                                    items.iter().any(|item|item["type"]=="userMessage"));
+                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"],"accepted":accepted}));
                             pending.clear();
                             items=TurnItems::default();
                             said.clear();
@@ -1042,7 +1112,7 @@ async fn conversation(
                                 write(&mut out,reply).await?;
                             }
                             if method=="item/fileChange/patchUpdated"{continue;}
-                            if method=="item/completed" && p["item"]["server"]=="garden" && p["item"]["tool"]=="handoff" && !stop && !stopping {
+                            if method=="item/completed" && p["item"]["server"]=="fern" && p["item"]["tool"]=="handoff" && !stop && !stopping {
                                 emit(json!({"type":"handoff_request","source":msg}));
                             }
                             if let Some(mut item)=display_item(&p["item"]) {

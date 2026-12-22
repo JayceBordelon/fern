@@ -75,7 +75,7 @@ test("Tool icons follow resolved actions, survive sparse updates and never rende
   for(const name of ["read_file","Read","mcp__workspace__read_file"]){
     assert.equal(operation({text:name}).icon,"read");
   }
-  assert.equal(operation({text:"mcp__garden__worker_start"}).icon,"garden");
+  assert.equal(operation({text:"mcp__fern__worker_start"}).icon,"fern");
   assert.equal(operation({text:"Bash"}).icon,"commandExecution");
 });
 test("Actual phases survive tools, waiting for a decision, and plan text",t=>{
@@ -101,6 +101,23 @@ test("Actual phases survive tools, waiting for a decision, and plan text",t=>{
   assert.match(nodes.messages.textContent,/↑ 11.*↓ 0/);
   assert.equal(nodes.messages.querySelectorAll("details")[0].open,false);
 });
+test("A long lead turn shows each step as it arrives, and a finished response stops thinking",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  // The events the Claude decoder emits for the long fixture turn, in order.
+  tl.update({type:"progress",phase:"thinking"});
+  assert.equal(nodes.operation.textContent,"Thinking…");
+  tl.update({type:"progress",phase:"writing"});
+  tl.put({role:"assistant",id:"t/text-0",text:"Starting a worker."},true);
+  assert.match(nodes.messages.textContent,/Starting a worker\./);
+  tl.put({role:"activity",id:"t/tool-0",text:"mcp__fern__worker_start",status:"inProgress",target:"Check links"});
+  assert.match(nodes.messages.textContent,/Fern.*worker start · Check links/);
+  assert.equal(nodes.operation.textContent,"Fern · worker start…");
+  tl.put({role:"activity",id:"t/tool-0",text:"mcp__fern__worker_start",status:"completed",worker:"w1"});
+  tl.update({type:"progress",phase:""});
+  // The turn waits on its worker now. It is working, and says so.
+  assert.equal(nodes.operation.textContent,"Working…");
+  assert.equal(nodes.thinking.hidden,false);
+});
 test("Tool updates stay bounded and changes are reflected in place",t=>{
   const {timeline:tl,nodes}=setup(t);
   for(let i=0;i<1000;i++){
@@ -119,10 +136,10 @@ test("Tool updates stay bounded and changes are reflected in place",t=>{
 test("Calls use short action names and keep the provider's tool identifier",()=>{
   for(const [kind,text,label,detail,id=text] of [
     ["mcpToolCall","workspace · read_file","Read file","workspace"],
-    ["mcpToolCall","garden · worker_start","Garden","worker start"],
+    ["mcpToolCall","fern · worker_start","Fern","worker start"],
     ["dynamicToolCall","Tool · check_links","check links","","check_links"],
     ["collabAgentToolCall","Agent · spawnAgent","Agent","spawnAgent","spawnAgent"],
-    [null,"mcp__garden__task_list","Garden","task list"],
+    [null,"mcp__fern__task_list","Fern","task list"],
     [null,"mcp__workspace__read_file","Read file","workspace"],
     [null,"Read","Read file",""],[null,"view_file","Read file",""],
     [null,"Bash","Run command",""],[null,"run_command","Run command",""],
@@ -261,7 +278,7 @@ test("Browser, computer and delegated calls name their action, worker and model"
     [{text:"mcp__nodes__evacuate",target:"n1"},"evacuate","n1","tool"],
     [{text:"Agent",target:"Audit login",worker:"Explore",model:"Sonnet 5.5"},"Agent","Audit login · Explore · Sonnet 5.5","collabAgentToolCall"],
     [{kind:"collabAgentToolCall",text:"Agent · spawnAgent",target:"Audit login",model:"Astra 6.3"},"Agent","Audit login · Astra 6.3","collabAgentToolCall"],
-    [{kind:"mcpToolCall",text:"garden · worker_start",target:"CLI picker",worker:"w3"},"Garden","worker start · CLI picker · w3","garden"],
+    [{kind:"mcpToolCall",text:"fern · worker_start",target:"CLI picker",worker:"w3"},"Fern","worker start · CLI picker · w3","fern"],
     [{text:"tasks · 2 subagents",worker:"Researcher, Coder"},"Tasks","2 subagents · Researcher, Coder","tasks"],
     [{text:"Read",target:"a.rs",model:"Opus 5.5"},"Read file","a.rs","read"],
     [{kind:"webSearch",action:"openPage",text:"Web search",target:"https://example.org"},"Open page","https://example.org","openPage"],
@@ -315,4 +332,16 @@ test("Command keyboard navigation supports cancellation, history, and session re
   keys.remember("prior");field.value="";field.setSelectionRange(0);
   key("ArrowUp");assert.equal(field.value,"prior");
   keys.clear();field.value="";key("ArrowUp");assert.equal(field.value,"");
+});
+
+test("Tool progress belongs to its active call and disappears on completion",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  tl.put(tool("read","inProgress","Read"));tl.put(tool("test","inProgress"));
+  const progress={type:"progress",id:"read",detail:"Reading src/slug.py"};
+  tl.update(progress);tl.update({type:"progress",id:"test",detail:"3s"});
+  assert.match(nodes.messages.textContent,/Reading src\/slug.py.*3s/);
+  tl.state("turn",true);assert.doesNotMatch(nodes.messages.textContent,/Reading src\/slug.py/);
+  tl.state("turn");tl.put(tool("read","completed","Read"));tl.update(progress);
+  assert.doesNotMatch(nodes.messages.textContent,/Reading src\/slug.py/);
+  assert.match(nodes.messages.textContent,/3s/);
 });

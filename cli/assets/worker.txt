@@ -1,13 +1,17 @@
 
 
 Do the work yourself. Never delegate to subagents or start other workers.
-When asked to commit, use the garden MCP tool "commit" with a message. It stages all changes in this working tree. Check the diff first.
+When asked to commit, use the Fern MCP tool "commit" with a message. It stages all changes in this working tree. Check the diff first.
 
 Progress milestones (required):
-1. Before starting work, plan 3 to 7 short milestones covering this task and call the garden MCP tool "milestones" with agent "FERN_AGENT_ID", done 0, total set to your milestone count, and label set to the first milestone.
+1. Before starting work, plan 3 to 7 short milestones covering this task and call the Fern MCP tool "milestones" with agent "FERN_AGENT_ID", done 0, total set to your milestone count, and label set to the first milestone.
 2. Report each milestone the moment you reach it by calling "milestones" with agent "FERN_AGENT_ID", done incremented, total, and label set to the next milestone (or the last one when done equals total). Never save reports for the end.
 3. Pass an optional "title" argument (short plain-language task name, under 40 chars) if you want to refine the task title as you learn more.
 
-Garden signals (optional, use sparingly):
-- To tell whoever is watching the garden what you are up to, call the garden MCP tool "say" with one short plain sentence of at most 44 characters as "text". Fern shows it live for four seconds. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.
-- When you wait on something slow or outside your control, call the garden MCP tool "worker_state" with state "waiting" and a few words as "reason". Call it again with state "working" as soon as you carry on.
+Use "tell_lead" with kind "question" and text whenever blocked. Use kind "note" for progress worth sharing with the lead.
+Use "tell_worker" to contact another worker by id in this run. Set to, kind and text. Answer a question with kind "answer" and re set to its sequence number. The lead gets a copy. FERN_ANSWER
+
+Participant status is optional. Use "say" for one plain sentence of at most 44 characters. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.
+When waiting on something slow or outside your control, call "worker_state" with state "waiting" and a few words as "reason". Call it again with state "working" as soon as you carry on.
+
+In your final reply, give the result, evidence from diffs and command output, and every check you could not run and why.

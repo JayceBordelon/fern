@@ -5,8 +5,16 @@ import {setImmediate as turn} from "node:timers/promises";
 import {imageType,initImages} from "../ui/images.js";
 
 const limit=3.75*1024*1024;
-const samples={"image/png":"\x89PNG\r\n\x1a\n","image/jpeg":"\xff\xd8\xff\xe0",
-  "image/gif":"GIF89a","image/webp":"RIFF\x1a\0\0\0WEBP"};
+const word=n=>String.fromCharCode(n>>>8,n&255);
+const size=n=>word(n>>>16)+word(n);
+const pngSize=(w,h)=>"\x89PNG\r\n\x1a\n"+size(13)+"IHDR"+size(w)+size(h);
+const jpegSize=(w,h)=>"\xff\xd8\xff\xe0"+word(4)+"JF\xff\xc0"+word(11)+"\x08"+word(h)+word(w);
+const box=(name,data)=>size(8+data.length)+name+data;
+const ispe=(w,h)=>box("ispe",size(0)+size(w)+size(h));
+const heic=(w,h)=>box("ftyp","heic"+size(0))+box("meta",size(0)+box("iprp",box("ipco",ispe(512,512)+ispe(w,h))));
+const samples={"image/png":pngSize(1000,1000),"image/jpeg":jpegSize(1000,1000),
+  "image/gif":"GIF89a\x01\0\x01\0","image/webp":"RIFF\x1a\0\0\0WEBPVP8L"+size(8)+"\x2f"+size(0),
+  "image/heic":heic(4000,3000)};
 const png=samples["image/png"];
 const bytes=text=>Uint8Array.from(Buffer.from(text,"latin1"));
 const file=(name,type="image/png",content=samples[type])=>new File([bytes(content)],name,{type});
@@ -31,9 +39,9 @@ class Picture extends Element {
   set src(value){
     this.url=value;
     this.content=Buffer.from(value.split(",")[1],"base64").toString("latin1");
-    this.naturalWidth=this.content.includes("wide")?8001:8000;
-    this.naturalHeight=this.content.includes("tall")?8001:8000;
-    queueMicrotask(()=>this.content.includes("broken")?this.onerror(new Event("error")):this.onload());
+    this.naturalWidth=this.content.includes("wide")?10000:1000;
+    this.naturalHeight=this.content.includes("tall")?10000:1000;
+    queueMicrotask(()=>this.content.includes("broken")?this.onerror(new Event("error")):this.onload?.());
   }
   async decode(){
     this.decoded=true;
@@ -85,7 +93,7 @@ test("The first bytes decide whether a file is an image",()=>{
   for(const [type,content] of Object.entries(samples))assert.equal(imageType(bytes(content)),type);
   assert.equal(imageType(bytes("GIF87a")),"image/gif");
   for(const other of ["","\x89PNG"," "+png,"\xff\xd8","GIF88a","RIFF\x1a\0\0\0WAVE",
-    "<svg onload='x'>","<!doctype html>","%PDF-1.7","BM\0\0","\0\0\0\x18ftypheic"])
+    "<svg onload='x'>","<!doctype html>","%PDF-1.7","BM\0\0"])
     assert.equal(imageType(bytes(other)),undefined,JSON.stringify(other));
 });
 
@@ -95,7 +103,7 @@ test("Chosen images keep their order and exact bytes, and a wrong extension is c
   picker.click=()=>opened++;
   images.browse();
   assert.equal(opened,1);
-  assert.equal(picker.accept,"image/png,image/jpeg,image/gif,image/webp");
+  assert.equal(picker.accept,"image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif");
   // Longer than one encoding step, with every byte value.
   const long=png+String.fromCharCode(...Array.from({length:20001},(_,i)=>i*7%256));
   picker.value="chosen";
@@ -128,7 +136,8 @@ test("A copied picture attaches while text, documents and pictures of text paste
   await settle();
   assert.deepEqual(images.values(),[url("image/png")]);
   assert.equal(paste("",file("photo.heic","image/heic","ftypheic")),true);
-  assert.equal(note.textContent,"photo.heic is not a PNG, JPEG, GIF or WebP image.");
+  await settle();
+  assert.match(note.textContent,/HEIC.*Export it as JPEG or PNG/);
 });
 
 test("Files drop anywhere over the chat and never open in place of the app",async()=>{
@@ -167,13 +176,11 @@ test("Files drop anywhere over the chat and never open in place of the app",asyn
   assert.equal(images.values().length,2);
 });
 
-test("A file ruled out by its type, size or the count is refused without being read",async()=>{
+test("Type and count are checked before reading and a file exactly at the limit stays intact",async()=>{
   const {images,note,choose,settle}=setup();
   const unread=(name,type="image/png",size=8)=>({name,type,size,arrayBuffer(){assert.fail("read "+name);}});
   choose(unread("notes.pdf","application/pdf"),unread("logo.svg","image/svg+xml"),unread("folder",""));
-  assert.equal(note.textContent,"notes.pdf is not a PNG, JPEG, GIF or WebP image. 2 more skipped.");
-  choose(unread("huge.png","image/png",limit+1));
-  assert.equal(note.textContent,"huge.png is over 3.75 MB.");
+  assert.equal(note.textContent,"notes.pdf is not a PNG, JPEG, GIF, WebP or HEIC image. 2 more skipped.");
   choose(file("full.png","image/png",png.padEnd(limit,"x")));
   assert.equal(note.textContent,"");
   await settle();
@@ -189,12 +196,10 @@ test("A file ruled out by its type, size or the count is refused without being r
 test("Content that is not a sound image is refused before it can stall the conversation",async()=>{
   const page=setup(), {images,list,note,pictures,choose,settle}=page;
   for(const [name,content,problem] of [
-    ["page.png","<!doctype html>","is not a PNG, JPEG, GIF or WebP image"],
-    ["empty.png","","is not a PNG, JPEG, GIF or WebP image"],
+    ["page.png","<!doctype html>","is not a PNG, JPEG, GIF, WebP or HEIC image"],
+    ["empty.png","","is not a PNG, JPEG, GIF, WebP or HEIC image"],
     ["broken.png",png+"broken","could not be opened"],
-    ["torn.png",png+"torn","could not be opened"],
-    ["wide.png",png+"wide","is over 8,000 pixels on a side"],
-    ["tall.png",png+"tall","is over 8,000 pixels on a side"]
+    ["torn.png",png+"torn","could not be opened"]
   ]){
     choose(file(name,"image/png",content));
     await settle();
@@ -206,7 +211,88 @@ test("Content that is not a sound image is refused before it can stall the conve
   await settle();
   assert.equal(note.textContent,"gone.png could not be opened.");
   assert.deepEqual([images.values(),list.children],[[],[]]);
-  assert.deepEqual(pictures.filter(p=>p.decoded).map(p=>p.alt),["torn.png"],"oversized images are never decoded");
+  assert.deepEqual(pictures.filter(p=>p.decoded).map(p=>p.alt),["torn.png"]);
+});
+
+function canvasPage(oversize=0){
+  const page=setup(), create=document.createElement;
+  page.draws=[];page.closed=0;
+  page.decodes=[];
+  globalThis.createImageBitmap=async(file,options)=>{
+    page.decodes.push([file.name,options]);
+    const [width,height]=file.name==="wide.png"?[7000,700]:file.name==="tall.png"?[700,7000]:[4000,3000];
+    return {width,height,close(){page.closed++;}};
+  };
+  document.createElement=tag=>tag!=="canvas"?create(tag):{
+    getContext(){return {drawImage(source,x,y,w,h){page.draws.push([w,h]);}};},
+    toDataURL(type){return oversize-- > 0?url(type).padEnd(5*1024*1024+100,"A"):url(type);}
+  };
+  return page;
+}
+
+test("Large images shrink proportionally until their encoded body fits and preview the sent data",async()=>{
+  const page=canvasPage(1), {images,choose,settle,list}=page;
+  choose(file("large.jpg","image/jpeg",samples["image/jpeg"].padEnd(limit+1,"x")));
+  assert.ok(images.busy());
+  await settle();
+  assert.deepEqual(page.draws,[[1568,1176],[1176,882]]);
+  assert.deepEqual(page.decodes,[["large.jpg",{imageOrientation:"from-image"}]]);
+  assert.equal(page.closed,1);
+  assert.deepEqual(images.values(),[url("image/jpeg")]);
+  assert.equal(list.children[0].children[0].url,images.values()[0]);
+  const sent=images.values();
+  images.clear();images.restore(sent);
+  assert.deepEqual(images.values(),sent);
+});
+
+test("Even small files with long edges are resized in either orientation",async()=>{
+  const page=canvasPage();
+  page.choose(file("wide.png","image/png",pngSize(7000,700)),file("tall.png","image/png",pngSize(700,7000)));
+  await page.settle();
+  assert.deepEqual(page.draws,[[1568,157],[157,1568]]);
+  assert.deepEqual(page.images.values(),[url("image/png"),url("image/png")]);
+});
+
+test("Oversized dimensions are refused before creating an image or bitmap",async()=>{
+  const page=canvasPage();
+  for(const [type,content] of [
+    ["image/png",pngSize(8001,2)],["image/png",pngSize(5000,5000).padEnd(limit+1,"x")],
+    ["image/jpeg",jpegSize(2,9000)],["image/gif","GIF87a\xff\xff\x01\0"],
+    ["image/webp",samples["image/webp"].slice(0,21)+"\xff\x3f\0\0"],
+    ["image/webp","RIFFxxxxWEBPVP8X"+size(10)+size(0)+"\0\0\0\xff\xff\0"],
+    ["image/webp","RIFFxxxxWEBPVP8 "+size(10)+"xxxxxx\xff\x3f\x01\0"],
+    ["image/heic",heic(8001,1)]
+  ]){
+    page.choose(file("huge",type,content));
+    await page.settle();
+    assert.match(page.note.textContent,/8,000 pixels.*24 megapixels/,type);
+  }
+  page.choose(file("short.png","image/png",png.slice(0,19)));
+  await page.settle();
+  assert.match(page.note.textContent,/dimensions/);
+  assert.deepEqual([page.decodes,page.pictures,page.images.values()],[[],[],[]]);
+});
+
+test("HEIC is converted to JPEG or reports a clear decoder error",async()=>{
+  const page=canvasPage();
+  page.choose(file("photo.heic","image/heic"));
+  await page.settle();
+  assert.deepEqual(page.decodes,[["photo.heic",{imageOrientation:"from-image"}]]);
+  assert.deepEqual(page.images.values(),[url("image/jpeg")]);
+  globalThis.createImageBitmap=async()=>{throw new Error("Unsupported format");};
+  page.choose(file("another.heic","image/heic"));
+  await page.settle();
+  assert.match(page.note.textContent,/HEIC.*Export it as JPEG or PNG/);
+  assert.equal(page.images.values().length,1);
+});
+
+test("An encoder that cannot fit the cap releases the bitmap and unblocks the composer",async()=>{
+  const page=canvasPage(Infinity);
+  page.choose(file("large.png","image/png",png.padEnd(limit+1,"x")));
+  await page.settle();
+  assert.equal(page.closed,1);
+  assert.match(page.note.textContent,/large.png.*5 MiB.*after resizing/);
+  assert.deepEqual(page.seen,[false,0]);
 });
 
 test("Removing an image moves focus along and drops only that image",async()=>{
@@ -268,7 +354,7 @@ test("A problem leaves with the next message and keeps the attached images",asyn
   const {images,field,note,choose,settle}=setup();
   choose(file("a.png"),file("b.txt","text/plain"," "));
   await settle();
-  assert.equal(note.textContent,"b.txt is not a PNG, JPEG, GIF or WebP image.");
+  assert.equal(note.textContent,"b.txt is not a PNG, JPEG, GIF, WebP or HEIC image.");
   field.form.dispatchEvent(new Event("submit"));
   assert.equal(note.textContent,"");
   assert.deepEqual(images.values(),[url("image/png")]);

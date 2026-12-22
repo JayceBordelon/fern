@@ -61,7 +61,7 @@ async function until(label,condition,timeout=12000){
   checks++;
 }
 const key=(key,opts={})=>document.dispatchEvent(new KeyboardEvent("keydown",{key,...opts,bubbles:true,cancelable:true}));
-const workers=()=>all("#stage .worker");
+const workers=()=>all("#crew .crew-node:not(.crew-lead)");
 const transcript=()=>$("messages").textContent;
 const idle=()=>$("composer").getAttribute("aria-busy")==="false";
 const canSend=()=>$("composer").dataset.ready==="true";
@@ -81,7 +81,7 @@ async function send(text){
 }
 async function fresh(){
   $("compose").click();
-  await until("chat cleared",()=>!transcript()&&!visible($("garden"))&&idle());
+  await until("chat cleared",()=>!transcript()&&!visible($("crew"))&&idle());
 }
 async function demo(model){
   if(model){
@@ -93,16 +93,19 @@ async function demo(model){
     check($("model").value===model,"provider selected");
   }
   await send("demo");
-  await until("live roster",()=>workers().length===3&&visible($("garden")));
-  check(workers().every(node=>[".task",".model",".speech",".cost"].every(s=>node.querySelector(s)?.textContent)),"worker details");
-  check(workers().every(node=>node.querySelector(".cost").textContent.includes("$")),"estimates");
-  for(const selector of [".model",".cost",".task"]){
-    await until("readable worker "+selector,()=>workers().length===3&&workers().every(node=>{
-      const text=node.querySelector(selector);
-      return text.clientWidth>0&&text.scrollWidth<=text.clientWidth+1&&text.scrollHeight<=text.clientHeight+1;
-    }),2500);
-  }
-  check(new Set(workers().map(node=>node.dataset.theme)).size===3,"worker variation");
+  await until("live roster",()=>workers().length===3&&visible($("crew")));
+  check(workers().every(node=>node.querySelector(".crew-name").textContent&&node.querySelector(".crew-hit").getAttribute("aria-label")),"worker details");
+  await until("readable workers",()=>workers().length===3&&workers().every(node=>{
+    const face=node.querySelector(".crew-avatar"), name=node.querySelector(".crew-name");
+    return face.clientWidth>0&&(!visible(name)||name.clientWidth>0&&name.scrollHeight<=name.clientHeight+1);
+  }),2500);
+  check(new Set(workers().map(node=>node.dataset.family)).size===3,"worker variation");
+  workers()[0].querySelector(".crew-messages").click();
+  const card=document.querySelector(".crew-card");
+  await until("worker card with estimate",()=>visible(card)&&card.textContent.includes("Est. $"));
+  await capture("worker-card");
+  key("Escape");
+  check(!visible(card)&&!idle(),"escape closes the card before it stops a turn");
   await until("progress ticker",()=>visible($("thinking"))&&$("operation").textContent);
   await until("partial text during turn",()=>!idle()&&transcript().includes("slugify"));
   await capture("stream-"+$("model").value.replaceAll(".","-"));
@@ -117,7 +120,7 @@ async function demo(model){
   check(reduced ? !leaf.getAnimations().length : leaf.getAnimations().some(a=>
     a.playState==="running" && a.effect.getTiming().iterations===Infinity),"live leaf respects motion setting");
   check(!document.querySelector("#composer button,#composer select,#steer,#stop,#send"),"keyboard only composer while running");
-  // The background gradient intentionally extends under the edge of the Garden.
+  // The background gradient intentionally extends past the right edge of the chat.
   for(const id of ["transcript","dock","composer"]){
     check($(id).scrollWidth<=$(id).clientWidth+2,"no horizontal overflow in "+id);
   }
@@ -126,6 +129,16 @@ async function demo(model){
   check(!visible(ticker),"ticker rests after completion");
   check($("chat-error").hidden,"no driver error");
   check(all(".assistant table").length===1&&all(".assistant pre").length===1,"one code block and table");
+  const table=document.querySelector(".assistant table"), scroll=table.parentElement;
+  check(table.offsetWidth<scroll.clientWidth,"short table keeps its natural width");
+  const cell=table.querySelector("td"), original=[...cell.childNodes], range=document.createRange();
+  const lines=()=>{range.selectNodeContents(cell);return range.getClientRects().length;};
+  cell.textContent="Words wrap inside the available space. ".repeat(12);
+  check(lines()>1&&scroll.scrollWidth<=scroll.clientWidth+1,"table prose wraps");
+  cell.textContent="unbroken".repeat(40);
+  check(scroll.scrollWidth>scroll.clientWidth,"wide table scrolls");
+  check(lines()===1,"long word stays on one line");
+  cell.replaceChildren(...original);
   check(transcript().split("Slug tests passed").length===2&&!/wrong turn|late duplicate/.test(transcript()),"no repeated answer");
   check(all(".turn-end[data-status=completed]").length===1&&transcript().includes("↑"),"completion and usage");
   const name=all(".assistant").at(-1).getAttribute("aria-label");
@@ -220,7 +233,7 @@ async function suite(){
   let frames=0;
   requestAnimationFrame(()=>{frames++;requestAnimationFrame(()=>frames++);});
   await until("visible animation frames",()=>!document.hidden&&frames===2);
-  check(!visible($("garden")),"no idle garden");
+  check(!visible($("crew")),"no idle layer");
   $("settings").click();
   for(const id of ["connections-panel","learning-panel","permissions-panel","history-panel"]){
     check(visible($(id)),"settings includes "+id);
@@ -264,9 +277,18 @@ async function suite(){
   enter();
   await until("first message prompts for routing",()=>$("preferences").hasAttribute("data-routing"));
   await capture("choose-model");
+  check([...$("model").options].find(row=>row.text.includes("Claude Code")).value==="claude-opus-5-6","Opus first for Claude");
   document.querySelector("#model + .picker").click();
   await until("routing picker is usable",()=>visible($("picker-list")));
+  check(all(".picker-option").every(row=>row.textContent.endsWith(" default")),"model effort defaults");
+  all(".picker-option").find(row=>row.textContent.includes("Luna")).click();
+  check($("effort").value==="high","Luna catalog effort");
+  document.querySelector("#effort + .picker").click();
+  check(all(".picker-option").filter(row=>row.textContent.includes("Default")).map(row=>row.textContent).join()==="High · Default","one marked effort");
+  document.querySelector("#effort + .picker").click();
+  document.querySelector("#model + .picker").click();
   [...$("picker-list").children].find(row=>row.textContent.includes("Sonnet")).click();
+  check($("model").value==="claude-sonnet-5-6"&&$("effort").value==="medium","Claude 5.6 default effort");
   $("preferences").close();
   await until("cancel preserves draft",()=>!$("preferences").hasAttribute("data-routing")&&$("message").value==="choose a route"&&idle());
   $("message").value="";
@@ -306,7 +328,10 @@ async function suite(){
   await recallProbe();
   await fresh();
   await demo(null);
-  await until("finished workers hidden",()=>!visible($("garden"))&&!workers().length);
+  await until("finished workers leave the stage",()=>!workers().length);
+  document.querySelector(".crew-lead .crew-hit").click();
+  check(all(".crew-finished .crew-row-link[data-state=done]").length===3,"all three workers in Finished");
+  key("Escape");
   await send("connector");
   await until("exact connector request",()=>idle()&&$("handoffs").textContent.includes("get_issue"));
   await capture("handoff");
@@ -436,6 +461,13 @@ async function suite(){
   await until("resumed Codex thread",()=>idle()&&transcript().includes("Resumed fixture 🌿"));
   check(!transcript().includes("wrong turn"),"clean resumed thread");
   await fresh();await demo("claude-sonnet-5-5");
+  await send("late-steer");
+  await until("Claude final answer",()=>transcript().includes("First answer"));
+  $("message").value="more";
+  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  enter();
+  await until("Claude follow-up result",()=>idle()&&transcript().includes("Second answer"));
+  check($("outbox").hidden&&all(".user").at(-1).textContent==="more","late Claude input opens its own turn");
   await sendImage();
   await recallProbe();
   await fresh();await demo("gemini-4-neon");
@@ -453,7 +485,7 @@ async function suite(){
 try{await suite();}catch(error){
   results.failure=String(error);
   results.state={busy:!idle(),operation:$("operation")?.textContent,problem:$("chat-error")?.textContent,workers:workers().length,
-    tasks:all("#stage .task").map(n=>[n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight]),
+    names:all("#crew .crew-name").map(n=>[n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight]),
     bounds:["chat","transcript","dock","composer"].map(id=>[id,$(id)?.clientWidth,$(id)?.scrollWidth]),tail:transcript().slice(-145)};
 }
 await window.__TAURI__.core.invoke("fixture_done",{ok:!results.failure,summary:JSON.stringify({checks,...results})});

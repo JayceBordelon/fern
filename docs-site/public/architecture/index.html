@@ -1,0 +1,979 @@
+<!doctype html>
+<!-- Built from docs-site/architecture/page.html by docs-site/architecture/build.mjs. Edit those, then run: node docs-site/architecture/build.mjs -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Fern’s processes talk to each other</title>
+<meta name="description" content="An architecture diagram of Fern: Desktop, the Orchestrator, the daemon and the workers, and every way they exchange messages.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18' fill='none' stroke='%237BD88F' stroke-width='7' stroke-linecap='round'/%3E%3Ccircle cx='39.82' cy='27.18' r='4.3' fill='%23C8A66B'/%3E%3C/svg%3E">
+<script>
+  // Inside the docs site the frame takes its theme from the docs page and hides the page chrome.
+  (() => {
+    const query = new URLSearchParams(location.search);
+    if (!query.has("embed")) return;
+    document.documentElement.classList.add("embed");
+    document.documentElement.dataset.theme = query.get("theme") === "light" ? "light" : "dark";
+  })();
+</script>
+<style>
+/* Colors are Fern’s own tokens (cli/assets/palette.json). Light mixes follow desktop/ui/themes.css. */
+:root {
+  color-scheme: light dark;
+  --ink: #090e13; --paper: #f2f4f4; --mist: #b1c9c5; --slate: #36484c; --shoot: #b8f2c2; --leaf: #7bd88f; --tan: #c8a66b;
+
+  --midnight: light-dark(color-mix(in srgb, var(--paper) 94%, var(--mist)), #101e31);
+  --sky: light-dark(color-mix(in srgb, var(--paper) 88%, var(--mist)), #0d202b);
+  --forest: light-dark(color-mix(in srgb, var(--paper) 84%, var(--shoot)), #0b2225);
+  --ground: light-dark(var(--paper), #090e13);
+  --glow: light-dark(color-mix(in srgb, var(--paper) 52%, var(--shoot)), #16433e);
+
+  --title: light-dark(var(--ink), var(--paper));
+  --text: light-dark(#1f2d30, #c5c9c7);
+  --soft: light-dark(#4b5759, #a9b1af);
+  --line: light-dark(color-mix(in srgb, var(--paper) 62%, var(--mist)), #22323a);
+  --track: light-dark(color-mix(in srgb, var(--mist) 78%, #6f7472), #36484c);
+  --wire: light-dark(#5f7174, #7f9594);
+
+  --box: light-dark(color-mix(in srgb, var(--paper) 96%, var(--shoot)), #0a1b23);
+  --part: light-dark(color-mix(in srgb, var(--paper) 74%, var(--shoot)), #14313a);
+  --daemon: light-dark(color-mix(in srgb, var(--paper) 46%, var(--shoot)), #17443d);
+  --inside: light-dark(color-mix(in srgb, var(--paper) 92%, var(--shoot)), #0c232a);
+  --disk: light-dark(color-mix(in srgb, var(--paper) 66%, var(--tan)), #33332c);
+  --disk-edge: light-dark(color-mix(in srgb, var(--tan) 80%, var(--ink)), #7d6d4c);
+
+  --frond: light-dark(#2f6b3f, #7bd88f);
+  --sprout: light-dark(#1f4530, #b8f2c2);
+  --crozier: light-dark(#9a7a41, #c8a66b);
+  --cream: light-dark(#675740, #ffefbd);
+  --ember: light-dark(#a04e56, #ff958c);
+  --opus: light-dark(color-mix(in srgb, #a582f5 58%, var(--ink)), #a582f5);
+  --gpt: light-dark(color-mix(in srgb, #ea5fd2 56%, var(--ink)), #ea5fd2);
+  --gemini: light-dark(color-mix(in srgb, #6f9cf7 54%, var(--ink)), #6f9cf7);
+
+  --ui: -apple-system, BlinkMacSystemFont, "DejaVu Sans", sans-serif;
+  --prose: Georgia, "DejaVu Serif", serif;
+  --code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+.h-frond { --hue: var(--frond); }
+.h-opus { --hue: var(--opus); }
+.h-gpt { --hue: var(--gpt); }
+.h-gemini { --hue: var(--gemini); }
+
+* { box-sizing: border-box; }
+html { background: var(--ground); }
+body {
+  margin: 0;
+  color: var(--text);
+  font: 400 15px/1.5 var(--ui);
+  font-variant-numeric: tabular-nums;
+  background:
+    radial-gradient(1000px 560px at 28% 620px, color-mix(in srgb, var(--glow) 78%, transparent), transparent 74%),
+    linear-gradient(180deg, var(--midnight), var(--sky) 520px, var(--forest) 980px, var(--ground) 1600px);
+  background-repeat: no-repeat;
+}
+h1, h2, h3, p, ul, ol, dl, dd, figure, table { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--sprout); outline-offset: 3px; border-radius: 6px; }
+code { font: .9em var(--code); color: var(--title); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.wrap { max-width: 1440px; margin: 0 auto; padding-inline: 48px; }
+[hidden] { display: none !important; }
+
+/* Header */
+header { display: grid; grid-template-columns: 461px minmax(0, 1fr) auto; gap: 0 40px; align-items: start; padding-top: 26px; }
+h1 { position: relative; padding-left: 74px; font: 400 35px/1.14 var(--prose); letter-spacing: -.012em; color: var(--title); text-wrap: balance; }
+h1 svg { position: absolute; left: 0; top: 5px; height: 71px; }
+.lede { font: 400 16px/1.55 var(--prose); max-width: 70ch; padding-top: 3px; text-wrap: pretty; }
+#theme { display: flex; align-items: center; gap: 7px; color: var(--soft); font-size: 13px; padding: 6px 2px; }
+#theme:hover { color: var(--title); }
+#theme svg { width: 16px; }
+
+/* The stage: diagram beside its guide */
+.stage { display: grid; grid-template: "map tabs" auto "map guide" 1fr / minmax(0, 850px) minmax(414px, 1fr); gap: 0 48px; margin-top: 18px; }
+figure { grid-area: map; min-width: 0; }
+.scroll { overflow-x: auto; }
+#diagram { display: block; width: 100%; height: auto; min-width: 660px; overflow: visible; }
+
+#diagram text { font: 400 12.2px var(--ui); fill: var(--soft); }
+#diagram .t { font-weight: 600; font-size: 13px; fill: var(--title); }
+#diagram .big { font-size: 14.5px; }
+#diagram .c { font: 500 11.6px var(--code); fill: var(--text); }
+.proc > rect, .proc > path { fill: var(--box); stroke: var(--track); }
+.daemon > rect { fill: var(--daemon); stroke: color-mix(in srgb, var(--frond) 55%, transparent); stroke-width: 1.25; }
+#diagram .daemon .s, #diagram .daemon .c { fill: var(--text); }
+.part rect { fill: var(--part); stroke: var(--track); }
+.part:is([data-node=bus], [data-node=ledger], [data-node=supervisor], [data-node=tools]) rect { fill: var(--inside); stroke: color-mix(in srgb, var(--frond) 38%, transparent); }
+.disk path { fill: var(--disk); stroke: var(--disk-edge); }
+#diagram .disk :is(.s, .c) { fill: var(--text); }
+.agent .disc { fill: color-mix(in srgb, var(--hue) 17%, var(--box)); stroke: var(--hue); stroke-width: 1.5; }
+#diagram .letter { font-weight: 700; font-size: 13px; fill: var(--hue); }
+.agent .mark { fill: var(--hue); stroke: var(--hue); stroke-width: 1.4; stroke-linecap: round; }
+.agent .ring { fill: none; stroke: var(--cream); stroke-width: 2.2; opacity: 0; }
+.badge { opacity: 0; }
+.badge circle { fill: var(--cream); stroke: var(--box); stroke-width: 2; }
+#diagram .badge .ask { font-weight: 800; font-size: 11px; fill: light-dark(var(--paper), var(--ink)); }
+.asking .ring, .asking .badge { opacity: 1; }
+.gone .disc { fill: var(--box); stroke-dasharray: 2.5 3; }
+#diagram .gone .letter { opacity: .72; }
+
+.line { fill: none; stroke: var(--wire); stroke-width: 1.5; stroke-linecap: round; }
+.tip { fill: var(--wire); }
+.pipe .line { stroke-width: 2.6; }
+.sock .line { stroke-width: 2.4; stroke-dasharray: .1 5.4; }
+.side .line { stroke-width: 1; }
+.side .tip { opacity: .85; }
+.daemon-line, .stem path { fill: none; stroke: color-mix(in srgb, var(--frond) 78%, var(--daemon)); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+.stem circle { fill: var(--crozier); }
+
+/* While a flow is open, whatever it does not use steps back */
+.node, .wire, .stem { transition: opacity .18s; }
+.flowing .wire:not(.in) { opacity: .68; }
+.flowing .stem path { stroke: color-mix(in srgb, var(--frond) 40%, var(--daemon)); }
+.tip.now { fill: var(--lit); opacity: 1; }
+.flowing .node:not(.in):not(.proc):not(.disk) { opacity: .74; }
+.flowing .disk:not(.in) { opacity: .8; }
+.part.now rect { stroke: var(--lit); stroke-width: 1.8; }
+.disk.now path { stroke: var(--lit); stroke-width: 1.8; }
+.agent.now .disc { stroke-width: 2.8; }
+.flow { display: none; }
+.flow.active { display: inline; }
+.off { display: none !important; }
+.route { fill: none; stroke: var(--hue); stroke-width: 3.2; stroke-linecap: round; opacity: 0; }
+.route.now { opacity: 1; }
+.bead circle { fill: var(--box); stroke: var(--wire); stroke-width: 1.4; }
+#diagram .bead text { font: 650 11px var(--ui); fill: var(--text); }
+.bead.past circle { stroke: var(--hue); }
+.bead.now circle { fill: var(--hue); stroke: var(--hue); r: 11px; }
+#diagram .bead.now text { fill: light-dark(#fff, var(--ink)); font-weight: 750; }
+.pulse .glow { fill: var(--hue); opacity: .24; }
+.pulse .dot { fill: var(--hue); }
+.pulse .hole { fill: var(--box); stroke: var(--hue); }
+
+/* Legend */
+.legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 12px; color: var(--soft); font-size: 12.5px; line-height: 20px; }
+.legend + .legend { margin-top: 6px; }
+.legend li { display: flex; align-items: center; gap: 7px; }
+.legend svg { width: 26px; height: 16px; flex: none; overflow: visible; }
+.legend .proc rect { stroke: var(--wire); stroke-width: 1.2; }
+.legend .disk rect { fill: var(--disk); stroke: var(--disk-edge); stroke-width: 1.2; }
+.legend .agent { --hue: var(--wire); }
+.legend .k { --hue: var(--text); }
+
+/* Guide */
+.tabs { grid-area: tabs; display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); }
+.tabs button { position: relative; padding: 5px 0 11px; font-size: 14px; font-weight: 500; color: var(--soft); white-space: nowrap; }
+.tabs button:hover { color: var(--title); }
+.tabs [aria-selected=true] { color: var(--title); font-weight: 600; }
+.tabs [aria-selected=true]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1.5px; height: 2.5px; border-radius: 2px; background: var(--frond); }
+.guide { grid-area: guide; padding-top: 16px; }
+.guide > section > p:first-child { max-width: 60ch; text-wrap: pretty; }
+
+.pieces { margin-top: 14px; }
+.pieces button { display: block; width: 100%; text-align: left; padding: 9px 12px; margin: 0 -12px; border-radius: 10px; }
+.pieces strong { display: block; color: var(--title); font-weight: 600; }
+.pieces span { display: block; color: var(--soft); font-size: 14px; line-height: 1.46; }
+.pieces button:is(:hover, .lit) { background: color-mix(in srgb, var(--part) 80%, transparent); }
+.pieces button:is(:hover, .lit) span { color: var(--text); }
+.gist { font: 400 17px/1.5 var(--prose); color: var(--title); margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); max-width: 48ch; }
+
+.choices { display: grid; gap: 8px; margin-top: 12px; }
+.choices fieldset { border: 0; margin: 0; padding: 0; display: flex; align-items: center; gap: 12px; }
+.choices legend { float: left; width: 84px; padding: 0; font-size: 13px; color: var(--soft); }
+.choices div { display: flex; border: 1px solid var(--track); border-radius: 9px; padding: 2px; }
+.choices label { position: relative; font-size: 13px; line-height: 24px; padding: 0 11px; border-radius: 7px; color: var(--soft); cursor: pointer; white-space: nowrap; }
+.choices label:hover { color: var(--title); }
+.choices input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.choices label:has(:checked) { background: var(--part); color: var(--title); font-weight: 600; }
+.choices label:has(:focus-visible) { outline: 2px solid var(--sprout); outline-offset: 2px; }
+
+.steps { counter-reset: step; margin-top: 12px; position: relative; }
+.steps li { position: relative; }
+.steps li:not(.last)::before { content: ""; position: absolute; left: 10.5px; top: 27px; bottom: -5px; width: 1px; background: var(--track); }
+.steps button { display: grid; grid-template-columns: 22px 1fr; gap: 0 12px; align-items: start; width: 100%; text-align: left; padding: 5px 0; color: var(--soft); font-size: 14.5px; line-height: 22px; border-radius: 8px; }
+.steps button:hover { color: var(--title); }
+.num { width: 22px; height: 22px; border-radius: 50%; border: 1.4px solid var(--wire); font: 650 11.5px/19px var(--ui); text-align: center; color: var(--text); background: var(--box); }
+html:not(.js) .num::before { counter-increment: step; content: counter(step); }
+.past .num { border-color: var(--hue); }
+.steps .now button { color: var(--title); font-weight: 600; }
+.steps .now .num { background: var(--hue); border-color: var(--hue); color: light-dark(#fff, var(--ink)); }
+.steps .body { display: none; padding: 0 0 10px 34px; font-size: 14.5px; line-height: 1.5; max-width: 56ch; }
+.steps .now .body, html:not(.js) .steps .body { display: block; }
+.via { display: flex; align-items: center; gap: 8px; margin-top: 7px; font: 500 12px/18px var(--code); color: var(--soft); }
+.k { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--hue); }
+.k-question { width: 11px; height: 11px; background: none; border: 2.4px solid var(--hue); }
+.k-answer { width: 12px; height: 12px; background: radial-gradient(circle, var(--hue) 0 2.6px, transparent 3.1px); border: 1.7px solid var(--hue); }
+.k-done { width: 13px; height: 13px; }
+.nav { display: flex; gap: 10px; margin-top: 10px; padding-left: 34px; }
+.nav button { font-size: 14px; font-weight: 600; line-height: 20px; padding: 7px 15px; border-radius: 10px; border: 1px solid var(--track); color: var(--text); }
+.nav button:hover { border-color: var(--frond); color: var(--title); }
+.nav .next { background: var(--frond); border-color: var(--frond); color: light-dark(#fff, var(--ink)); }
+.nav .next:hover { background: var(--sprout); border-color: var(--sprout); color: light-dark(#fff, var(--ink)); }
+.nav [disabled] { opacity: .45; pointer-events: none; }
+html:not(.js) :is(.tabs, .nav, .choices, #theme) { display: none; }
+html:not(.js) .name[data-when]::after { content: attr(data-when); }
+
+/* Reference: one stem, a leaf at every section */
+.ref { position: relative; margin-top: 64px; padding-left: 34px; }
+.ref::before { content: ""; position: absolute; left: 7px; top: 10px; bottom: 60px; width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--frond) 52%, transparent); }
+.ref > section { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 16px 48px; padding-bottom: 60px; }
+.ref h2 { position: relative; font: 400 23px/1.22 var(--prose); color: var(--title); }
+.ref h2 svg { position: absolute; left: -27px; top: 3px; width: 23px; height: 19px; fill: var(--frond); }
+.about { font-size: 14px; line-height: 1.5; color: var(--soft); margin-top: 8px; }
+.ref h3 { font-size: 14px; font-weight: 600; color: var(--title); margin-bottom: 8px; }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 56px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.48; }
+th { text-align: left; vertical-align: bottom; font-weight: 600; color: var(--soft); font-size: 13px; padding: 0 24px 8px 0; }
+td { vertical-align: top; padding: 9px 24px 9px 0; border-top: 1px solid var(--line); }
+td:last-child, th:last-child { padding-right: 0; }
+td code { overflow-wrap: anywhere; }
+td:first-child { color: var(--title); }
+td strong { font-weight: 600; }
+.channels td:first-child :is(strong, code, span) { display: block; white-space: nowrap; line-height: 21px; }
+.channels td:first-child span { font: 12.5px/21px var(--code); color: var(--soft); }
+.channels :is(th, td):nth-child(1) { width: 19%; }
+.channels :is(th, td):nth-child(2) { width: 24%; }
+.channels :is(th, td):nth-child(3) { width: 30%; }
+.harnesses { table-layout: fixed; }
+.harnesses :is(th, td) { padding-right: 20px; }
+.harnesses th:first-child { width: 13%; }
+.files { table-layout: fixed; }
+.files :is(th, td):nth-child(1) { width: 24%; }
+.files :is(th, td):nth-child(2) { width: 44%; }
+.channels { border-bottom: 1px solid var(--line); }
+.after { font-size: 14px; line-height: 1.55; margin-top: 14px; max-width: 80ch; }
+.after strong { color: var(--title); font-weight: 600; }
+
+.wire-format { background: color-mix(in srgb, var(--box) 86%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 14px 20px; }
+.wire-format div { display: grid; grid-template-columns: minmax(0, 25em) minmax(0, 1fr); gap: 0 28px; align-items: baseline; padding: 3px 0; }
+.wire-format code { white-space: pre-wrap; font-size: 13px; line-height: 1.5; color: var(--text); }
+.wire-format code b { font-weight: 500; color: var(--frond); }
+.wire-format code i { font-style: normal; color: var(--cream); }
+.wire-format span { font-size: 14px; color: var(--soft); }
+.extras { margin-top: 18px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 20px; font-size: 14px; }
+.extras dd { color: var(--text); }
+
+.wake li { display: grid; grid-template-columns: minmax(0, 290px) minmax(0, 1fr); gap: 0 40px; }
+.wake p { align-self: center; padding: 11px 0; font-size: 14.5px; text-wrap: pretty; }
+.time { position: relative; min-height: 72px; border-right: 1px solid var(--line); background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 25% 100%; }
+.time > * { position: absolute; left: calc(var(--a) / 60 * 100%); top: var(--y); }
+.time .k { translate: -50% -50%; }
+.time .k-question { background: var(--ground); }
+.held { right: calc((60 - var(--b)) / 60 * 100%); border-top: 2px dotted var(--wire); translate: 0 -1px; }
+.up { top: 9px; bottom: 9px; width: 2.6px; translate: -50%; border-radius: 2px; background: var(--frond); }
+.up svg { position: absolute; left: 1px; top: -5px; width: 19px; height: 15px; fill: var(--frond); }
+.axis { min-height: 0; height: 26px; background: none; border: 0; font-size: 12.5px; color: var(--soft); }
+.axis span { top: 7px; translate: -50%; white-space: nowrap; }
+.axis span:first-child { translate: 0; }
+.axis span:last-child { translate: -100%; }
+
+.tools { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 20px; font-size: 14px; line-height: 1.48; align-items: baseline; }
+.tools dd { color: var(--text); }
+.tools em { font-style: normal; color: var(--soft); }
+
+.checked { font-size: 13px; color: var(--soft); padding: 0 0 48px 34px; }
+
+/* A laptop half screen: one column. The steps move above the diagram, so the text and the path stay together. */
+@media (max-width: 1359px) {
+  .wrap { padding-inline: 24px; }
+  header { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; padding-top: 20px; }
+  h1 { font-size: 30px; padding-left: 42px; }
+  h1 svg { height: 38px; top: -3px; }
+  #theme { grid-area: 1 / 2; }
+  .lede { grid-area: 2 / 1 / 3 / -1; font-size: 15.5px; line-height: 1.5; padding: 0; max-width: 100ch; }
+  .stage { grid-template: none / minmax(0, 1fr); margin: 12px auto 0; max-width: 940px; }
+  .stage > *, .guide > * { grid-area: auto; }
+  .tabs { justify-content: flex-start; gap: 28px; }
+  .guide { display: contents; }
+  .guide > section { order: 1; padding-top: 12px; }
+  figure { order: 2; padding-top: 12px; }
+  .guide > #p-overview { order: 3; padding-top: 24px; }
+  .pieces { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; }
+  .gist { max-width: 66ch; }
+  .choices { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 10px; }
+  .choices legend { width: auto; }
+  .js .walk { display: grid; }
+  .js .walk > p:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .js .walk > :is(.steps, .nav) { grid-area: 2 / 1; margin: 0; }
+  .js .nav { justify-self: end; align-self: start; padding: 0; position: relative; }
+  .nav button { padding: 5px 14px; }
+  .js .steps { display: flex; flex-wrap: wrap; align-content: flex-start; min-height: 146px; }
+  .js .steps li { display: contents; }
+  .js .steps li::before { content: none; }
+  .js .steps button { display: block; width: auto; padding: 3px 8px 3px 0; }
+  .js .steps .num { display: block; width: 26px; height: 26px; line-height: 23px; font-size: 13px; }
+  .js .steps .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .js .steps .body { order: 1; flex: 0 0 100%; padding: 10px 0 0; max-width: none; }
+  .js .steps .body p:first-child { max-width: 88ch; }
+  .js .steps .body::before { content: attr(data-title); display: block; font-weight: 600; font-size: 16px; color: var(--title); margin-bottom: 2px; }
+  .ref { margin-top: 48px; }
+  .ref > section { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-bottom: 48px; }
+  .about { max-width: 70ch; margin-top: 4px; }
+  .pair { gap: 24px 36px; }
+}
+/* The diagram shrinks with the window. Its words shrink less. */
+@media (max-width: 860px) {
+  #diagram text { font-size: 13px; }
+  #diagram .t { font-size: 13.8px; }
+  #diagram .big { font-size: 15.2px; }
+  #diagram .c { font-size: 12.5px; }
+  #diagram .bead text { font-size: 11.8px; }
+  figcaption { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 12px; }
+  .legend { display: contents; }
+}
+@media (max-width: 719px) {
+  .wrap { padding-inline: 16px; }
+  .tabs { gap: 18px; overflow-x: auto; }
+  .pieces, .pair, .wake li, .wire-format div { grid-template-columns: minmax(0, 1fr); }
+  .js .walk > .nav { grid-area: 3 / 1; justify-self: start; margin-top: 10px; }
+  .ref table { display: block; overflow-x: auto; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* Embedded in the docs: the page around the diagram supplies the title and theme, and the frame fits its content. */
+html.embed { background: transparent; overflow: hidden; }
+html.embed body { background: none; }
+html.embed .wrap { padding-inline: 0; }
+html.embed header, html.embed .ref, html.embed .checked { display: none; }
+html.embed .stage { margin: 0; }
+</style>
+</head>
+<body>
+<header class="wrap">
+  <h1><svg viewBox="8 6 46 52" aria-hidden="true"><g transform="translate(0.4 0)"><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="var(--frond)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="var(--frond)"/><circle cx="39.82" cy="27.18" r="4.3" fill="var(--crozier)"/></g></svg>How Fern’s processes talk to each other</h1>
+  <p class="lede">Fern is several programs working side by side on your computer. You talk to the Orchestrator in Desktop. It asks the daemon, a small background program, to start workers, and each worker is a separate coding agent. Workers never talk to anyone directly. Every message goes to the daemon, which saves it and then passes it on.</p>
+  <button id="theme" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.6a6.4 6.4 0 0 1 0 12.8Z" fill="currentColor"/></svg><span>Light</span></button>
+</header>
+
+<main class="wrap">
+<div class="stage">
+  <div class="tabs" role="tablist" aria-label="What to show on the diagram">
+    <button type="button" role="tab" id="t-overview" aria-controls="p-overview" aria-selected="true">Overview</button>
+    <button type="button" role="tab" id="t-start" aria-controls="p-start" aria-selected="false" tabindex="-1">Start a worker</button>
+    <button type="button" role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Ask a question</button>
+    <button type="button" role="tab" id="t-peer" aria-controls="p-peer" aria-selected="false" tabindex="-1">Worker to worker</button>
+  </div>
+
+  <figure>
+    <div class="scroll">
+<svg id="diagram" viewBox="-1 -1 802 650" role="img" aria-labelledby="map-title map-desc">
+<title id="map-title">The programs in one Fern run and how they talk</title>
+<desc id="map-desc">Fern Desktop talks to the Orchestrator over stdio. The Orchestrator’s relay sends tool calls to the daemon over HTTP. The daemon saves each message in SQLite, publishes it to Desktop over HTTP streams, and talks to each worker over stdio. Each worker calls tools through its own relay. The Orchestrator’s relay registers over a private Unix socket, and your own replies to workers use the same socket. Every agent also reports its usage to the daemon. The step lists and tables on this page describe these lines in words.</desc>
+<g class="node proc" data-node="desktop"><rect x="0" y="0" width="344" height="184" rx="16"/><text x="16" y="23"><tspan class="t big">Fern Desktop</tspan><tspan class="s" dx="8">the app</tspan></text></g>
+<g class="node proc" data-node="orch"><rect x="472" y="0" width="328" height="184" rx="16"/></g>
+<g class="node proc daemon" data-node="daemon"><rect x="0" y="292" width="800" height="152" rx="22"/><text x="270" y="315"><tspan class="t big">Daemon</tspan><tspan class="c" dx="9">fern daemon</tspan><tspan class="s" dx="9">one per computer</tspan></text></g>
+<g class="node proc" data-node="w1"><path d="M48 608V534a14 14 0 0 1 14-14h188a14 14 0 0 1 14 14v74Z"/></g>
+<g class="node proc" data-node="w2"><path d="M292 608V534a14 14 0 0 1 14-14h188a14 14 0 0 1 14 14v74Z"/></g>
+<g class="node proc" data-node="w3"><path d="M536 608V534a14 14 0 0 1 14-14h188a14 14 0 0 1 14 14v74Z"/></g>
+<g class="node disk" data-node="tree"><path d="M48 608h216v28a12 12 0 0 1-12 12H60a12 12 0 0 1-12-12Z"/><text class="t" x="64" y="625">Its own git worktree</text><text class="c" x="64" y="640">runs/r7/w1</text></g>
+<g class="node disk" data-node="project"><path d="M292 608h460v28a12 12 0 0 1-12 12H304a12 12 0 0 1-12-12Z"/><text class="t" x="308" y="625">Your project folder</text><text class="s" x="308" y="640">shared by the Orchestrator and workers without a worktree</text></g>
+<g class="wire pipe" data-ends="chat orch" id="wire-chat-orch"><path class="line" d="M338 60L476 60"/><path class="tip" id="leaf-1" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(330 60) rotate(180)"/><path class="tip" id="leaf-2" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(484 60) rotate(0)"/><text class="c" x="408" y="44" text-anchor="middle">spawn, stdio</text><text class="s" x="408" y="85" text-anchor="middle">messages in,</text><text class="s" x="408" y="100" text-anchor="middle">replies out</text></g>
+<g class="wire inner" data-ends="inbox chat" id="wire-inbox-chat"><path class="line" d="M128 116L128 108A8 8 0 0 1 136 100L209 100A3 3 0 0 0 212 97L212 94"/><path class="tip" id="leaf-3" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(212 86) rotate(-90)"/></g>
+<g class="wire pipe" data-ends="orch relay" id="wire-orch-relay"><path class="line" d="M508 84L508 114"/><path class="tip" id="leaf-4" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(508 122) rotate(90)"/><text class="c" x="526" y="100">MCP over stdio</text></g>
+<g class="wire http" data-ends="bus inbox" id="wire-mail"><path class="line" d="M88 328L88 178"/><path class="tip" id="leaf-5" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(88 170) rotate(-90)"/><text class="c" x="102" y="234">GET /stream</text><text class="s" x="102" y="249">worker mail</text></g>
+<g class="wire http" data-ends="bus live code" id="wire-activity"><path class="line" d="M212 328L212 178"/><path class="tip" id="leaf-6" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(212 170) rotate(-90)"/><text class="c" x="226" y="234">GET /stream</text><text class="s" x="226" y="249">all activity</text></g>
+<g class="wire sock" data-ends="live supervisor" id="wire-reply"><path class="line" d="M316 168L316 256A16 16 0 0 0 332 272L540 272A16 16 0 0 1 556 288L556 318"/><path class="tip" id="leaf-7" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(556 326) rotate(90)"/><text class="c" x="330" y="234">Unix socket</text><text class="s" x="330" y="249">your replies</text></g>
+<g class="wire sock" data-ends="relay tools" id="wire-register"><path class="line" d="M612 168L612 318"/><path class="tip" id="leaf-8" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(612 326) rotate(90)"/><text class="c" x="599" y="234" text-anchor="end">Unix socket</text><text class="s" x="599" y="249" text-anchor="end">gets a token</text></g>
+<g class="wire http" data-ends="relay tools" id="wire-call"><path class="line" d="M668 168L668 318"/><path class="tip" id="leaf-9" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(668 326) rotate(90)"/><text class="c" x="682" y="234">POST /mcp</text><text class="s" x="682" y="249">tool calls</text></g>
+<g class="wire side" data-ends="orch daemon" id="wire-usage"><path class="line" d="M788 184L788 282"/><path class="tip" id="leaf-10" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(788 290) rotate(90)"/><text class="c" x="777" y="277" text-anchor="end">OTLP usage</text></g>
+<g class="wire inner" data-ends="tools supervisor" id="wire-tools-supervisor"><path class="line" d="M598 354L580 354"/><path class="tip" id="leaf-11" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(570 354) rotate(180)"/></g>
+<g class="wire inner" data-ends="supervisor ledger" id="wire-supervisor-ledger"><path class="line" d="M432 354L414 354"/><path class="tip" id="leaf-12" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(404 354) rotate(180)"/><path class="tip" id="leaf-13" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(442 354) rotate(0)"/></g>
+<g class="wire inner" data-ends="ledger bus" id="wire-ledger-bus"><path class="line" d="M258 354L240 354"/><path class="tip" id="leaf-14" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(230 354) rotate(180)"/></g>
+<g class="wire pipe" data-ends="supervisor w1" id="wire-pipe-w1"><path class="line" d="M112 416L92 416A16 16 0 0 0 76 432L76 524"/><path class="tip" id="leaf-15" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(76 533) rotate(90)"/><path class="tip" id="leaf-16" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(76 446) rotate(-90)"/><text class="c" x="93" y="476">spawn, stdio</text><text class="s" x="93" y="491">prompts, events</text></g>
+<g class="wire pipe" data-ends="supervisor w2" id="wire-pipe-w2"><path class="line" d="M356 416L336 416A16 16 0 0 0 320 432L320 524"/><path class="tip" id="leaf-17" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(320 533) rotate(90)"/><path class="tip" id="leaf-18" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(320 446) rotate(-90)"/><text class="c" x="337" y="476">spawn, stdio</text></g>
+<g class="wire pipe" data-ends="supervisor w3" id="wire-pipe-w3"><path class="line" d="M528 416L548 416A16 16 0 0 1 564 432L564 524"/><path class="tip" id="leaf-19" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(564 533) rotate(90)"/><path class="tip" id="leaf-20" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(564 446) rotate(-90)"/><text class="c" x="581" y="476">spawn, stdio</text></g>
+<g class="wire http" data-ends="w1 tools" id="wire-call-w1"><path class="line" d="M212 538L212 432A16 16 0 0 1 228 416L248 416"/><path class="tip" id="leaf-21" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(212 446) rotate(-90)"/><text class="c" x="227" y="476">POST /mcp</text><text class="s" x="227" y="491">tool calls</text></g>
+<g class="wire http" data-ends="w2 tools" id="wire-call-w2"><path class="line" d="M456 538L456 432A16 16 0 0 1 472 416L492 416"/><path class="tip" id="leaf-22" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(456 446) rotate(-90)"/><text class="c" x="471" y="476">POST /mcp</text></g>
+<g class="wire http" data-ends="w3 tools" id="wire-call-w3"><path class="line" d="M700 538L700 380"/><path class="tip" id="leaf-23" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(700 446) rotate(-90)"/><text class="c" x="715" y="476">POST /mcp</text></g>
+<g class="wire pipe" data-ends="w1" id="wire-mcp-w1"><path class="line" d="M93 552L162 552"/><path class="tip" id="leaf-24" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(170 552) rotate(0)"/><text class="c" x="116" y="545" text-anchor="middle">MCP</text></g>
+<g class="wire pipe" data-ends="w2" id="wire-mcp-w2"><path class="line" d="M337 552L406 552"/><path class="tip" id="leaf-25" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(414 552) rotate(0)"/><text class="c" x="360" y="545" text-anchor="middle">MCP</text></g>
+<g class="wire pipe" data-ends="w3" id="wire-mcp-w3"><path class="line" d="M581 552L650 552"/><path class="tip" id="leaf-26" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(658 552) rotate(0)"/><text class="c" x="604" y="545" text-anchor="middle">MCP</text></g>
+<g class="wire side" data-ends="supervisor tree" id="wire-git"><path class="line" d="M60 416L36 416A16 16 0 0 0 20 432L20 622A8 8 0 0 0 28 630L36 630"/><path class="tip" id="leaf-27" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(45 630) rotate(0)"/><text class="c" x="33" y="476">git</text></g>
+<g class="wire side" data-ends="w3 daemon" id="wire-usage-w3"><path class="line" d="M752 552L772 552A16 16 0 0 0 788 536L788 456"/><path class="tip" id="leaf-28" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(788 446) rotate(-90)"/><text class="c" x="777" y="506" text-anchor="end">OTLP</text></g>
+<g class="stem" id="stem"><path d="M500 380L500 400A16 16 0 0 1 484 416L36 416"/><path d="M500 384V400a16 16 0 0 0 16 16H746a14 14 0 0 0 14-14a10 10 0 0 0-10-10a7 7 0 0 0-7 7a4.5 4.5 0 0 0 1.32 3.18"/><path d="M700 380L700 400A16 16 0 0 1 684 416L660 416"/><circle cx="744.32" cy="402.18" r="4.3"/></g>
+<g class="flow" data-flow="start"><path class="route h-frond" data-step="start-0" d="M508 60L508 146"/><path class="route h-frond" data-step="start-1" d="M668 146L668 354"/><path class="route h-frond" data-step="start-2" d="M700 354L500 354"/><path class="route h-frond" data-step="start-3" d="M500 354L500 400A16 16 0 0 1 484 416L36 416A16 16 0 0 0 20 432L20 622A8 8 0 0 0 28 630L60 630"/><path class="route h-frond" data-step="start-4" d="M500 354L500 400A16 16 0 0 1 484 416L92 416A16 16 0 0 0 76 432L76 552"/><path class="route h-frond" data-step="start-5" d="M668 354L668 162A16 16 0 0 0 652 146L524 146A16 16 0 0 1 508 130L508 60"/><path class="route h-opus" data-step="start-6" d="M76 552L196 552A16 16 0 0 0 212 536L212 432A16 16 0 0 1 228 416L684 416A16 16 0 0 0 700 400L700 354"/><path class="route h-opus" data-step="start-7" d="M700 354L228 354A16 16 0 0 1 212 338L212 142"/><path class="route h-opus" data-step="start-8" d="M76 552L76 432A16 16 0 0 1 92 416L484 416A16 16 0 0 0 500 400L500 370A16 16 0 0 0 484 354L336 354"/><path class="route h-opus" data-step="start-9" d="M336 354L104 354A16 16 0 0 1 88 338L88 158A16 16 0 0 1 104 142L112 142A16 16 0 0 0 128 126L128 108A8 8 0 0 1 136 100L204 100A8 8 0 0 0 212 92L212 76A16 16 0 0 1 228 60L508 60"/></g>
+<g class="flow" data-flow="ask"><path class="route h-opus" data-step="ask-0" d="M76 552L196 552A16 16 0 0 0 212 536L212 432A16 16 0 0 1 228 416L684 416A16 16 0 0 0 700 400L700 354"/><path class="route h-gpt" data-step="ask-1" d="M320 552L440 552A16 16 0 0 0 456 536L456 432A16 16 0 0 1 472 416L684 416A16 16 0 0 0 700 400L700 354"/><path class="route h-opus" data-step="ask-2" d="M700 354L336 354"/><path class="route h-gpt" data-step="ask-3" d="M700 354L336 354"/><path class="route h-opus" data-step="ask-4" d="M700 354L700 400A16 16 0 0 1 684 416L228 416A16 16 0 0 0 212 432L212 536A16 16 0 0 1 196 552L76 552"/><path class="route h-gpt" data-step="ask-5" d="M700 354L700 400A16 16 0 0 1 684 416L472 416A16 16 0 0 0 456 432L456 536A16 16 0 0 1 440 552L320 552"/><path class="route h-opus" data-step="ask-6" d="M336 354L104 354A16 16 0 0 1 88 338L88 142"/><path class="route h-opus" data-step="ask-6" d="M336 354L228 354A16 16 0 0 1 212 338L212 142"/><path class="route h-gpt" data-step="ask-7" d="M336 354L104 354A16 16 0 0 1 88 338L88 142"/><path class="route h-gpt" data-step="ask-7" d="M336 354L228 354A16 16 0 0 1 212 338L212 142"/><path class="route h-opus" data-step="ask-8" d="M88 142L112 142A16 16 0 0 0 128 126L128 108A8 8 0 0 1 136 100L204 100A8 8 0 0 0 212 92L212 76A16 16 0 0 1 228 60L508 60"/><path class="route h-gpt" data-step="ask-9" d="M88 142L112 142A16 16 0 0 0 128 126L128 108A8 8 0 0 1 136 100L204 100A8 8 0 0 0 212 92L212 76A16 16 0 0 1 228 60L508 60"/><path class="route h-frond" data-step="ask-10" d="M508 60L508 130A16 16 0 0 0 524 146L652 146A16 16 0 0 1 668 162L668 338A16 16 0 0 1 652 354L336 354"/><path class="route h-frond" data-step="ask-11" d="M508 60L508 130A16 16 0 0 0 524 146L652 146A16 16 0 0 1 668 162L668 338A16 16 0 0 1 652 354L336 354"/><path class="route h-frond" data-step="ask-12" d="M316 142L316 256A16 16 0 0 0 332 272L540 272A16 16 0 0 1 556 288L556 338A16 16 0 0 1 540 354L336 354"/><path class="route h-frond" data-step="ask-13" d="M316 142L316 256A16 16 0 0 0 332 272L540 272A16 16 0 0 1 556 288L556 338A16 16 0 0 1 540 354L336 354"/><path class="route h-frond" data-step="ask-14" d="M336 354L484 354A16 16 0 0 1 500 370L500 400A16 16 0 0 1 484 416L92 416A16 16 0 0 0 76 432L76 552"/><path class="route h-opus" data-step="ask-15" d="M76 552L76 432A16 16 0 0 1 92 416L484 416A16 16 0 0 0 500 400L500 354"/><path class="route h-frond" data-step="ask-16" d="M336 354L484 354A16 16 0 0 1 500 370L500 400A16 16 0 0 1 484 416L336 416A16 16 0 0 0 320 432L320 552"/><path class="route h-gpt" data-step="ask-17" d="M320 552L320 432A16 16 0 0 1 336 416L484 416A16 16 0 0 0 500 400L500 354"/><path class="route h-frond" data-step="ask-18" d="M88 142L112 142A16 16 0 0 0 128 126L128 108A8 8 0 0 1 136 100L204 100A8 8 0 0 0 212 92L212 76A16 16 0 0 1 228 60L508 60"/></g>
+<g class="flow" data-flow="peer"><path class="route h-opus" data-step="peer-0" d="M76 552L196 552A16 16 0 0 0 212 536L212 432A16 16 0 0 1 228 416L684 416A16 16 0 0 0 700 400L700 354"/><path class="route h-opus" data-step="peer-1" d="M700 354L500 354"/><path class="route h-opus" data-step="peer-2" d="M500 354L336 354"/><path class="route h-opus" data-step="peer-3" d="M336 354L228 354A16 16 0 0 1 212 338L212 142"/><path class="route h-opus" data-step="peer-4" d="M336 354L484 354A16 16 0 0 1 500 370L500 400A16 16 0 0 1 484 416L336 416A16 16 0 0 0 320 432L320 552"/><path class="route h-opus" data-step="peer-5" d="M336 354L104 354A16 16 0 0 1 88 338L88 158A16 16 0 0 1 104 142L112 142A16 16 0 0 0 128 126L128 108A8 8 0 0 1 136 100L204 100A8 8 0 0 0 212 92L212 76A16 16 0 0 1 228 60L508 60"/><path class="route h-gpt" data-step="peer-6" d="M320 552L440 552A16 16 0 0 0 456 536L456 432A16 16 0 0 1 472 416L684 416A16 16 0 0 0 700 400L700 370A16 16 0 0 0 684 354L336 354"/><path class="route h-gpt" data-step="peer-7" d="M336 354L484 354A16 16 0 0 1 500 370L500 400A16 16 0 0 1 484 416L92 416A16 16 0 0 0 76 432L76 552"/><path class="route h-opus" data-step="peer-8" d="M336 354L104 354A16 16 0 0 1 88 338L88 158A16 16 0 0 1 104 142L112 142A16 16 0 0 0 128 126L128 108A8 8 0 0 1 136 100L204 100A8 8 0 0 0 212 92L212 76A16 16 0 0 1 228 60L508 60"/><path class="route h-opus" data-step="peer-8" d="M336 354L228 354A16 16 0 0 1 212 338L212 142"/></g>
+<g id="pulses"></g>
+<g class="node part" data-node="code"><rect x="16" y="36" width="144" height="48" rx="9"/><text class="t" x="28" y="56">Code view</text><text class="s" x="28" y="72">diffs by author</text></g>
+<g class="node part" data-node="chat"><rect x="176" y="36" width="152" height="48" rx="9"/><text class="t" x="188" y="56">Chat</text><text class="s" x="188" y="72">runs the Orchestrator</text></g>
+<g class="node part" data-node="inbox"><rect x="16" y="116" width="144" height="52" rx="9"/><text class="t" x="28" y="138">Inbox</text><text class="s" x="28" y="154">holds worker mail</text></g>
+<g class="node part" data-node="live"><rect x="176" y="116" width="152" height="52" rx="9"/><text class="t" x="188" y="138">Live layer</text><text class="s" x="188" y="154">shows the team</text></g>
+<g class="node agent h-frond" data-node="orch"><circle class="disc" cx="508" cy="60" r="22"/><path class="mark" d="M11.5 21v-8M11.5 17Q2 17 2 8Q11.5 8 11.5 17ZM11.5 13Q11.5 2.5 22 2.5Q22 13 11.5 13Z" transform="translate(495.2 48) scale(1.03)"/><text class="t big" x="542" y="57">Orchestrator</text><text class="s" x="542" y="74">Claude Code, Codex or Antigravity</text></g>
+<g class="node part" data-node="relay"><rect x="488" y="124" width="296" height="44" rx="9"/><text x="500" y="142"><tspan class="t">Relay</tspan><tspan class="c" dx="7">fern mcp --run r7</tspan></text><text class="s" x="500" y="158">adds the run and its token to each call</text></g>
+<g class="node part" data-node="bus"><rect x="24" y="328" width="204" height="52" rx="9"/><text class="t" x="36" y="350">Bus</text><text class="s" x="36" y="366">sends it to every open stream</text></g>
+<g class="node part" data-node="ledger"><rect x="258" y="328" width="144" height="52" rx="9"/><text class="t" x="270" y="350">Ledger</text><text class="s" x="270" y="366">saves it to SQLite</text></g>
+<g class="node part" data-node="supervisor"><rect x="444" y="328" width="124" height="52" rx="9"/><text class="t" x="456" y="350">Supervisor</text><text class="s" x="456" y="366">runs the workers</text></g>
+<g class="node part" data-node="tools"><rect x="598" y="328" width="178" height="52" rx="9"/><text class="t" x="610" y="350">Tools</text><text class="s" x="610" y="366">checks and runs each call</text></g>
+<g class="node agent h-opus" data-node="w1"><circle class="ring" cx="76" cy="552" r="21"/><circle class="disc" cx="76" cy="552" r="16"/><text class="letter" x="76" y="556.6" text-anchor="middle">C</text><g class="badge"><circle cx="90" cy="565" r="8"/><text class="ask" x="90" y="569" text-anchor="middle">?</text></g><text x="62" y="595"><tspan class="t">w1 Coder</tspan><tspan class="s" dx="7">Claude Code</tspan></text></g>
+<g class="node agent h-gpt" data-node="w2"><circle class="ring" cx="320" cy="552" r="21"/><circle class="disc" cx="320" cy="552" r="16"/><text class="letter" x="320" y="556.6" text-anchor="middle">R</text><g class="badge"><circle cx="334" cy="565" r="8"/><text class="ask" x="334" y="569" text-anchor="middle">?</text></g><text x="306" y="595"><tspan class="t">w2 Researcher</tspan><tspan class="s" dx="7">Codex</tspan></text></g>
+<g class="node agent h-gemini" data-node="w3"><circle class="ring" cx="564" cy="552" r="21"/><circle class="disc" cx="564" cy="552" r="16"/><text class="letter" x="564" y="556.6" text-anchor="middle">T</text><g class="badge"><circle cx="578" cy="565" r="8"/><text class="ask" x="578" y="569" text-anchor="middle">?</text></g><text x="550" y="595"><tspan class="t">w3 Tester</tspan><tspan class="s" dx="7">Antigravity</tspan></text></g>
+<g class="node part" data-node="w1-relay"><rect x="172" y="538" width="80" height="28" rx="8"/><text class="t" x="212" y="556.5" text-anchor="middle">Relay</text></g>
+<g class="node part" data-node="w2-relay"><rect x="416" y="538" width="80" height="28" rx="8"/><text class="t" x="456" y="556.5" text-anchor="middle">Relay</text></g>
+<g class="node part" data-node="w3-relay"><rect x="660" y="538" width="80" height="28" rx="8"/><text class="t" x="700" y="556.5" text-anchor="middle">Relay</text></g>
+<g class="flow" data-flow="start"><g class="bead h-frond" data-step="start-0" transform="translate(508 96)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="start-1" transform="translate(668 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="start-2" transform="translate(583 336)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="start-3" transform="translate(20 540)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="start-4" transform="translate(76 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="start-5" transform="translate(668 270)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="start-6" transform="translate(212 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="start-7" transform="translate(212 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="start-8" transform="translate(76 471)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="start-9" transform="translate(88 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g></g>
+<g class="flow" data-flow="ask"><g class="bead h-opus" data-step="ask-0" transform="translate(212 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="ask-1" transform="translate(456 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="ask-2" transform="translate(423 336)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="ask-3" transform="translate(423 336)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="ask-4" transform="translate(146 552)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="ask-5" transform="translate(390 552)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="ask-6" transform="translate(88 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="ask-7" transform="translate(88 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="ask-8" transform="translate(442 60)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="ask-9" transform="translate(442 60)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="ask-10" transform="translate(668 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="ask-11" transform="translate(668 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="ask-12" transform="translate(316 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="ask-13" transform="translate(316 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="ask-14" transform="translate(76 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="ask-15" transform="translate(76 471)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="ask-16" transform="translate(320 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="ask-17" transform="translate(320 471)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-frond" data-step="ask-18" transform="translate(442 60)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g></g>
+<g class="flow" data-flow="peer"><g class="bead h-opus" data-step="peer-0" transform="translate(212 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="peer-1" transform="translate(583 336)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="peer-2" transform="translate(423 336)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="peer-3" transform="translate(212 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="peer-4" transform="translate(320 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="peer-5" transform="translate(88 206)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="peer-6" transform="translate(456 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-gpt" data-step="peer-7" transform="translate(76 506)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g><g class="bead h-opus" data-step="peer-8" transform="translate(88 270)"><circle r="9.5"/><text y="3.9" text-anchor="middle"></text></g></g>
+</svg>
+    </div>
+    <figcaption>
+      <ul class="legend" aria-label="Legend: lines">
+        <li><svg viewBox="0 0 26 16" class="pipe"><path class="line" d="M1 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>stdio, parent and child</li>
+        <li><svg viewBox="0 0 26 16" class="http"><path class="line" d="M1 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>Local HTTP</li>
+        <li><svg viewBox="0 0 26 16" class="sock"><path class="line" d="M1.5 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>Private Unix socket</li>
+        <li><svg viewBox="0 0 26 16" class="side"><path class="line" d="M1 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>Git and usage reports</li>
+      </ul>
+      <ul class="legend" aria-label="Legend: shapes and messages">
+        <li><svg viewBox="0 0 26 16" class="proc"><rect x="1" y="1" width="24" height="14" rx="4"/></svg>Program</li>
+        <li><svg viewBox="0 0 18 16" class="agent" style="width:18px"><circle class="disc" cx="9" cy="8" r="7"/></svg>Agent</li>
+        <li><svg viewBox="0 0 26 16" class="disk"><rect x="1" y="2" width="24" height="12" rx="2.5"/></svg>Folder on disk</li>
+        <li><i class="k k-note"></i>Note</li>
+        <li><i class="k k-question"></i>Question</li>
+        <li><i class="k k-answer"></i>Answer</li>
+        <li><i class="k k-done"></i>Result</li>
+        <li>Color shows who sent it</li>
+      </ul>
+    </figcaption>
+  </figure>
+
+  <div class="guide">
+    <section id="p-overview" role="tabpanel" aria-labelledby="t-overview">
+      <p>Point at a piece to see what it talks to, or open a flow to follow one message.</p>
+      <ul class="pieces">
+        <li><button type="button" data-nodes="desktop code chat inbox live" data-wires="chat-orch inbox-chat mail activity reply"><strong>Fern Desktop</strong><span>The app. It runs the Orchestrator, shows the team, decides when worker mail should wake the Orchestrator, and shows who changed which code.</span></button></li>
+        <li><button type="button" data-nodes="orch" data-wires="chat-orch orch-relay usage"><strong>Orchestrator</strong><span>The agent you chat with, in Claude Code, Codex or Antigravity. It plans, hands out work and puts the results together.</span></button></li>
+        <li><button type="button" data-nodes="relay w1-relay w2-relay w3-relay" data-wires="orch-relay register call mcp-w1 mcp-w2 mcp-w3 call-w1 call-w2 call-w3"><strong>Relay</strong><span>A small helper beside every agent. It turns the agent’s calls to Fern tools into HTTP requests and adds the token that says who is calling.</span></button></li>
+        <li><button type="button" data-nodes="daemon bus ledger supervisor tools" data-wires="mail activity reply register call usage usage-w3 git pipe-w1 pipe-w2 pipe-w3 call-w1 call-w2 call-w3 tools-supervisor supervisor-ledger ledger-bus"><strong>Daemon</strong><span>One background process per computer. Desktop starts it when it is not running. It saves every message, runs the workers and passes mail along.</span></button></li>
+        <li><button type="button" data-nodes="w1 w2 w3 w1-relay w2-relay w3-relay tree project" data-wires="pipe-w1 pipe-w2 pipe-w3 mcp-w1 mcp-w2 mcp-w3 call-w1 call-w2 call-w3 usage-w3 git"><strong>Worker</strong><span>A separate agent with one task. It has its own process and session. If it writes code, it gets its own copy of the project by default, usually a git worktree.</span></button></li>
+      </ul>
+      <p class="gist">Every agent is wired the same way. Whoever started it talks to it over stdio, in both directions. When it calls a Fern tool, the call goes through its relay to the daemon.</p>
+    </section>
+
+    <section id="p-start" class="walk" role="tabpanel" aria-labelledby="t-start">
+      <p>The Orchestrator hands off a task, keeps working, and gets the result back.</p>
+      <ol class="steps">
+<li data-step="start-0" class="h-frond" data-nodes="orch relay" data-wires="orch-relay" data-leaves="leaf-4">
+<button type="button"><b class="num"></b><span class="name">The Orchestrator calls <code>worker_start</code></span></button>
+<div class="body" data-title="The Orchestrator calls worker_start"><p>It writes a brief and names the kind of task. Like every call to a Fern tool, it goes to the relay that sits beside the agent.</p><p class="via">MCP over stdio</p></div></li>
+<li data-step="start-1" class="h-frond" data-nodes="relay tools" data-wires="call" data-leaves="leaf-9">
+<button type="button"><b class="num"></b><span class="name">Its relay passes the call on</span></button>
+<div class="body" data-title="Its relay passes the call on"><p>The relay adds the run, its token and the project folder, then posts the call to the daemon.</p><p class="via">POST /mcp</p></div></li>
+<li data-step="start-2" class="h-frond" data-nodes="tools supervisor" data-wires="tools-supervisor" data-leaves="leaf-11">
+<button type="button"><b class="num"></b><span class="name">The daemon picks a model</span></button>
+<div class="body" data-title="The daemon picks a model"><p>It checks free disk space and your plan limits. Then the router chooses the harness, the model and the effort, unless the Orchestrator named them.</p><p class="via">inside the daemon</p></div></li>
+<li data-step="start-3" class="h-frond" data-nodes="supervisor tree" data-wires="git" data-leaves="leaf-27">
+<button type="button"><b class="num"></b><span class="name">The worker gets its own copy of the code</span></button>
+<div class="body" data-title="The worker gets its own copy of the code"><p>By default, a task that writes code gets a git worktree on a new branch, cut from the Orchestrator’s last commit. In a project without git it gets a plain copy instead. Other tasks work in the project folder.</p><p class="via">git worktree add</p></div></li>
+<li data-step="start-4" class="h-frond" data-nodes="supervisor w1" data-wires="pipe-w1" data-leaves="leaf-15">
+<button type="button"><b class="num"></b><span class="name">The worker starts</span></button>
+<div class="body" data-title="The worker starts"><p>The daemon launches the harness in its own process group, with full access by default, and writes the brief to its stdin.</p><p class="via">process spawn, stdio, stream-json</p></div></li>
+<li data-step="start-5" class="h-frond" data-nodes="tools relay orch" data-wires="call orch-relay" data-leaves="">
+<button type="button"><b class="num"></b><span class="name">The Orchestrator hears back at once</span></button>
+<div class="body" data-title="The Orchestrator hears back at once"><p>The call returns the worker’s name, model, effort, folder and branch. The Orchestrator does not wait for the work, so it can start more workers.</p><p class="via">the reply to POST /mcp</p></div></li>
+<li data-step="start-6" class="h-opus" data-nodes="w1 w1-relay tools" data-wires="mcp-w1 call-w1" data-leaves="leaf-21 leaf-24" data-kind="note">
+<button type="button"><b class="num"></b><span class="name">The worker reports as it goes</span></button>
+<div class="body" data-title="The worker reports as it goes"><p>It calls <code>milestones</code>, <code>say</code> and <code>tell_lead</code> through its own relay, with a token made for that one process.</p><p class="via"><i class="k k-note"></i>MCP over stdio, POST /mcp</p></div></li>
+<li data-step="start-7" class="h-opus" data-nodes="tools ledger bus live" data-wires="activity ledger-bus supervisor-ledger tools-supervisor" data-leaves="leaf-6 leaf-11 leaf-12 leaf-14" data-kind="note">
+<button type="button"><b class="num"></b><span class="name">You see it in the live layer</span></button>
+<div class="body" data-title="You see it in the live layer"><p>Notes are saved in the ledger before they are published. Milestones and the one line status from <code>say</code> skip the ledger and are only shown live.</p><p class="via"><i class="k k-note"></i>GET /stream</p></div></li>
+<li data-step="start-8" class="h-opus" data-nodes="w1 supervisor ledger" data-wires="pipe-w1 supervisor-ledger" data-leaves="leaf-12 leaf-16" data-kind="done">
+<button type="button"><b class="num"></b><span class="name">The worker finishes</span></button>
+<div class="body" data-title="The worker finishes"><p>Its last reply comes out on stdout. The daemon saves it as a <code>done</code> message, with a status of idle, failed or stopped. If Claude Code still has background work, the daemon waits for that first, until 10 minutes pass without output.</p><p class="via"><i class="k k-done"></i>stdio, stream-json</p></div></li>
+<li data-step="start-9" class="h-opus" data-nodes="ledger bus inbox chat orch" data-wires="ledger-bus mail inbox-chat chat-orch" data-leaves="leaf-2 leaf-3 leaf-5 leaf-14" data-kind="done">
+<button type="button"><b class="num"></b><span class="name">The result wakes the Orchestrator</span></button>
+<div class="body" data-title="The result wakes the Orchestrator"><p>A result skips the 30 second wait. Desktop gets it on the mail stream and hands it to the Orchestrator on stdin, in the middle of a turn if the harness allows that. The Orchestrator is told to check the work itself before it relies on it.</p><p class="via"><i class="k k-done"></i>GET /stream, stdio</p></div></li>
+      </ol>
+    </section>
+
+    <section id="p-ask" class="walk" role="tabpanel" aria-labelledby="t-ask">
+      <p>A worker gets stuck and needs an answer.</p>
+      <div class="choices">
+        <fieldset><legend>Worker uses</legend><div>
+          <label><input type="radio" name="worker" value="claude" checked>Claude Code</label>
+          <label><input type="radio" name="worker" value="queue">Codex or Antigravity</label></div></fieldset>
+        <fieldset><legend>Answered by</legend><div>
+          <label><input type="radio" name="by" value="orch" checked>Orchestrator</label>
+          <label><input type="radio" name="by" value="you">You</label></div></fieldset>
+      </div>
+      <ol class="steps">
+<li data-step="ask-0" class="h-opus" data-nodes="w1 w1-relay tools" data-wires="mcp-w1 call-w1" data-leaves="leaf-21 leaf-24" data-on="claude" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code)">The worker asks</span></button>
+<div class="body" data-title="The worker asks"><p>It calls <code>tell_lead</code> with the kind set to question. The call goes through its relay to the daemon.</p><p class="via"><i class="k k-question"></i>MCP over stdio, POST /mcp</p></div></li>
+<li data-step="ask-1" class="h-gpt" data-nodes="w2 w2-relay tools" data-wires="mcp-w2 call-w2" data-leaves="leaf-22 leaf-25" data-on="queue" data-kind="question" data-ask="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity)">The worker asks</span></button>
+<div class="body" data-title="The worker asks"><p>It calls <code>tell_lead</code> with the kind set to question. The call goes through its relay to the daemon.</p><p class="via"><i class="k k-question"></i>MCP over stdio, POST /mcp</p></div></li>
+<li data-step="ask-2" class="h-opus" data-nodes="tools supervisor ledger" data-wires="tools-supervisor supervisor-ledger" data-leaves="leaf-11 leaf-12" data-on="claude" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code)">The question gets a number</span></button>
+<div class="body" data-title="The question gets a number"><p>The daemon saves it in the ledger, here as number 812. The answer will point back to that number.</p><p class="via"><i class="k k-question"></i>SQLite</p></div></li>
+<li data-step="ask-3" class="h-gpt" data-nodes="tools supervisor ledger" data-wires="tools-supervisor supervisor-ledger" data-leaves="leaf-11 leaf-12" data-on="queue" data-kind="question" data-ask="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity)">The question gets a number</span></button>
+<div class="body" data-title="The question gets a number"><p>The daemon saves it in the ledger, here as number 812. The answer will point back to that number.</p><p class="via"><i class="k k-question"></i>SQLite</p></div></li>
+<li data-step="ask-4" class="h-opus" data-nodes="tools w1 w1-relay" data-wires="mcp-w1 call-w1" data-leaves="" data-on="claude" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code)">The worker keeps its turn open</span></button>
+<div class="body" data-title="The worker keeps its turn open"><p>The tool returns the number. Fern told the worker to stay available while its turn runs, so an answer can still reach it on stdin. If the turn ends first, the worker keeps waiting, and an answer resumes its session.</p><p class="via">the reply to POST /mcp</p></div></li>
+<li data-step="ask-5" class="h-gpt" data-nodes="tools w2 w2-relay" data-wires="mcp-w2 call-w2" data-leaves="" data-on="queue" data-ask="w2" data-gone="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity)">The worker ends its turn</span></button>
+<div class="body" data-title="The worker ends its turn"><p>Fern does not send Codex and Antigravity workers anything in the middle of a turn. The tool asks the worker to end its turn. Its process then exits, and the daemon keeps the session ID.</p><p class="via">the reply to POST /mcp</p></div></li>
+<li data-step="ask-6" class="h-opus" data-nodes="ledger bus inbox live" data-wires="ledger-bus mail activity" data-leaves="leaf-5 leaf-14 leaf-6" data-on="claude" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code)">Desktop hears about it right away</span></button>
+<div class="body" data-title="Desktop hears about it right away"><p>The live layer shows the worker as waiting, with a Reply button. The same question goes to the inbox. A question never waits for the 30 second bundle.</p><p class="via"><i class="k k-question"></i>GET /stream, twice</p></div></li>
+<li data-step="ask-7" class="h-gpt" data-nodes="ledger bus inbox live" data-wires="ledger-bus mail activity" data-leaves="leaf-5 leaf-14 leaf-6" data-on="queue" data-kind="question" data-ask="w2" data-gone="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity)">Desktop hears about it right away</span></button>
+<div class="body" data-title="Desktop hears about it right away"><p>The live layer shows the worker as waiting, with a Reply button. The same question goes to the inbox. A question never waits for the 30 second bundle.</p><p class="via"><i class="k k-question"></i>GET /stream, twice</p></div></li>
+<li data-step="ask-8" class="h-opus" data-nodes="inbox chat orch" data-wires="inbox-chat chat-orch" data-leaves="leaf-2 leaf-3" data-on="claude orch" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code, the Orchestrator answers)">The Orchestrator reads it</span></button>
+<div class="body" data-title="The Orchestrator reads it"><p>Desktop writes the question to its stdin. Your own queued messages and open approvals go first.</p><p class="via"><i class="k k-question"></i>stdio</p></div></li>
+<li data-step="ask-9" class="h-gpt" data-nodes="inbox chat orch" data-wires="inbox-chat chat-orch" data-leaves="leaf-2 leaf-3" data-on="queue orch" data-kind="question" data-ask="w2" data-gone="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity, the Orchestrator answers)">The Orchestrator reads it</span></button>
+<div class="body" data-title="The Orchestrator reads it"><p>Desktop writes the question to its stdin. Your own queued messages and open approvals go first.</p><p class="via"><i class="k k-question"></i>stdio</p></div></li>
+<li data-step="ask-10" class="h-frond" data-nodes="orch relay tools supervisor ledger" data-wires="orch-relay call tools-supervisor supervisor-ledger" data-leaves="leaf-4 leaf-9 leaf-11 leaf-12" data-on="claude orch" data-kind="answer" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code, the Orchestrator answers)">The Orchestrator answers</span></button>
+<div class="body" data-title="The Orchestrator answers"><p>It calls <code>worker_send</code> with <code>re</code> set to 812. The daemon checks that this worker asked question 812, then saves the answer.</p><p class="via"><i class="k k-answer"></i>MCP over stdio, POST /mcp</p></div></li>
+<li data-step="ask-11" class="h-frond" data-nodes="orch relay tools supervisor ledger" data-wires="orch-relay call tools-supervisor supervisor-ledger" data-leaves="leaf-4 leaf-9 leaf-11 leaf-12" data-on="queue orch" data-kind="answer" data-ask="w2" data-gone="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity, the Orchestrator answers)">The Orchestrator answers</span></button>
+<div class="body" data-title="The Orchestrator answers"><p>It calls <code>worker_send</code> with <code>re</code> set to 812. The daemon checks that this worker asked question 812, then saves the answer.</p><p class="via"><i class="k k-answer"></i>MCP over stdio, POST /mcp</p></div></li>
+<li data-step="ask-12" class="h-frond" data-nodes="live supervisor ledger" data-wires="reply supervisor-ledger" data-leaves="leaf-7 leaf-12" data-on="claude you" data-kind="answer" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code, you answer)">You press Reply</span></button>
+<div class="body" data-title="You press Reply"><p>Your answer does not go through the Orchestrator. Desktop sends it over the private Unix socket. The daemon checks the question number, then saves the answer with a mark that it came from you.</p><p class="via"><i class="k k-answer"></i>Unix socket</p></div></li>
+<li data-step="ask-13" class="h-frond" data-nodes="live supervisor ledger" data-wires="reply supervisor-ledger" data-leaves="leaf-7 leaf-12" data-on="queue you" data-kind="answer" data-ask="w2" data-gone="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity, you answer)">You press Reply</span></button>
+<div class="body" data-title="You press Reply"><p>Your answer does not go through the Orchestrator. Desktop sends it over the private Unix socket. The daemon checks the question number, then saves the answer with a mark that it came from you.</p><p class="via"><i class="k k-answer"></i>Unix socket</p></div></li>
+<li data-step="ask-14" class="h-frond" data-nodes="ledger supervisor w1" data-wires="pipe-w1 supervisor-ledger" data-leaves="leaf-13 leaf-15" data-on="claude" data-kind="answer" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code)">The answer goes in on stdin</span></button>
+<div class="body" data-title="The answer goes in on stdin"><p>The daemon writes it into the running process. For now it only counts as pending.</p><p class="via"><i class="k k-answer"></i>stdio, stream-json</p></div></li>
+<li data-step="ask-15" class="h-opus" data-nodes="w1 supervisor" data-wires="pipe-w1" data-leaves="leaf-16" data-on="claude" data-kind="note">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Claude Code)">The echo confirms it</span></button>
+<div class="body" data-title="The echo confirms it"><p>When Claude reads the message, it repeats it on stdout. Only that echo marks the answer as delivered.</p><p class="via"><i class="k k-note"></i>stdio, stream-json</p></div></li>
+<li data-step="ask-16" class="h-frond" data-nodes="ledger supervisor w2" data-wires="pipe-w2 supervisor-ledger" data-leaves="leaf-13 leaf-17" data-on="queue" data-kind="answer" data-ask="w2">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity)">A new process resumes the session</span></button>
+<div class="body" data-title="A new process resumes the session"><p>The daemon starts the harness again with the saved session ID. The answer is its next prompt.</p><p class="via"><i class="k k-answer"></i>process spawn, stdio</p></div></li>
+<li data-step="ask-17" class="h-gpt" data-nodes="w2 supervisor" data-wires="pipe-w2" data-leaves="leaf-18" data-on="queue" data-kind="note">
+<button type="button"><b class="num"></b><span class="name" data-when=" (Codex or Antigravity)">The first event confirms it</span></button>
+<div class="body" data-title="The first event confirms it"><p>Codex reports <code>thread.started</code>. Antigravity reports <code>init</code>. Either one marks the answer as delivered, and the worker carries on.</p><p class="via"><i class="k k-note"></i>stdio</p></div></li>
+<li data-step="ask-18" class="h-frond" data-nodes="inbox chat orch" data-wires="inbox-chat chat-orch" data-leaves="leaf-2 leaf-3" data-on="you" data-kind="note">
+<button type="button"><b class="num"></b><span class="name" data-when=" (you answer)">The Orchestrator gets a note</span></button>
+<div class="body" data-title="The Orchestrator gets a note"><p>If the question is still in the inbox, Desktop takes it out. Either way it leaves a note there with what you said. Like any note, it can wait up to 30 seconds.</p><p class="via"><i class="k k-note"></i>stdio</p></div></li>
+      </ol>
+    </section>
+
+    <section id="p-peer" class="walk" role="tabpanel" aria-labelledby="t-peer">
+      <p>Two workers talk. You and the Orchestrator see all of it.</p>
+      <ol class="steps">
+<li data-step="peer-0" class="h-opus" data-nodes="w1 w1-relay tools" data-wires="mcp-w1 call-w1" data-leaves="leaf-21 leaf-24" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">One worker writes to another</span></button>
+<div class="body" data-title="One worker writes to another"><p>w1 calls <code>tell_worker</code> with a question for w2. It can only reach workers in the same run.</p><p class="via"><i class="k k-question"></i>MCP over stdio, POST /mcp</p></div></li>
+<li data-step="peer-1" class="h-opus" data-nodes="tools supervisor" data-wires="tools-supervisor" data-leaves="leaf-11" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">The daemon checks the limits</span></button>
+<div class="body" data-title="The daemon checks the limits"><p>A worker can send 10 of these a minute, and a run can send 200 in total. A refusal says why.</p><p class="via"><i class="k k-question"></i>inside the daemon</p></div></li>
+<li data-step="peer-2" class="h-opus" data-nodes="supervisor ledger" data-wires="supervisor-ledger" data-leaves="leaf-12" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">It saves two messages together</span></button>
+<div class="body" data-title="It saves two messages together"><p>One is for w2. The other is a copy for the Orchestrator. Both go into the ledger in the same transaction.</p><p class="via"><i class="k k-question"></i>SQLite</p></div></li>
+<li data-step="peer-3" class="h-opus" data-nodes="ledger bus live" data-wires="ledger-bus activity" data-leaves="leaf-6 leaf-14" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">You see it in the live layer</span></button>
+<div class="body" data-title="You see it in the live layer"><p>The live layer draws a pulse from w1 to w2, and both of them light up. It does not draw the Orchestrator’s copy, so you see each message once.</p><p class="via"><i class="k k-question"></i>GET /stream</p></div></li>
+<li data-step="peer-4" class="h-opus" data-nodes="ledger supervisor w2" data-wires="pipe-w2 supervisor-ledger" data-leaves="leaf-13 leaf-17" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">w2 reads it on its next turn</span></button>
+<div class="body" data-title="w2 reads it on its next turn"><p>w2 runs in Codex, so the question waits for the current turn to end. If w2 is idle, the daemon resumes it. A worker in Claude Code would read it during its turn.</p><p class="via"><i class="k k-question"></i>process spawn, stdio</p></div></li>
+<li data-step="peer-5" class="h-opus" data-nodes="ledger bus inbox chat orch" data-wires="ledger-bus mail inbox-chat chat-orch" data-leaves="leaf-2 leaf-3 leaf-5 leaf-14" data-kind="note" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">The Orchestrator gets the copy</span></button>
+<div class="body" data-title="The Orchestrator gets the copy"><p>The copy counts as a note, so it can wait up to 30 seconds and arrive together with others.</p><p class="via"><i class="k k-note"></i>GET /stream, stdio</p></div></li>
+<li data-step="peer-6" class="h-gpt" data-nodes="w2 w2-relay tools supervisor ledger" data-wires="mcp-w2 call-w2 tools-supervisor supervisor-ledger" data-leaves="leaf-11 leaf-12 leaf-22 leaf-25" data-kind="answer" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">w2 answers</span></button>
+<div class="body" data-title="w2 answers"><p>It calls <code>tell_worker</code> with the kind set to answer and <code>re</code> set to the question’s number. The live layer draws this one too, and the Orchestrator gets a copy.</p><p class="via"><i class="k k-answer"></i>MCP over stdio, POST /mcp</p></div></li>
+<li data-step="peer-7" class="h-gpt" data-nodes="ledger supervisor w1" data-wires="pipe-w1 supervisor-ledger" data-leaves="leaf-13 leaf-15" data-kind="answer">
+<button type="button"><b class="num"></b><span class="name">The answer reaches w1</span></button>
+<div class="body" data-title="The answer reaches w1"><p>w1 runs in Claude Code and is still in its turn, so the answer goes in on stdin and the echo confirms it.</p><p class="via"><i class="k k-answer"></i>stdio, stream-json</p></div></li>
+<li data-step="peer-8" class="h-opus" data-nodes="ledger bus inbox chat orch live" data-wires="ledger-bus mail activity inbox-chat chat-orch" data-leaves="leaf-2 leaf-3 leaf-5 leaf-14 leaf-6" data-kind="question" data-ask="w1">
+<button type="button"><b class="num"></b><span class="name">No answer after 2 minutes?</span></button>
+<div class="body" data-title="No answer after 2 minutes?"><p>Then the daemon sends the question to the Orchestrator, as a new question from w1. The Orchestrator can answer it with <code>worker_send</code>, or you can answer it with Reply.</p><p class="via"><i class="k k-question"></i>GET /stream, stdio</p></div></li>
+      </ol>
+    </section>
+
+    <div class="nav"><button type="button" class="back">Back</button><button type="button" class="next">Next step</button></div>
+    <p class="sr" aria-live="polite" id="said"></p>
+  </div>
+</div>
+
+<div class="ref">
+  <section>
+    <div>
+      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>One message</h2>
+      <p class="about">Every message between agents has this shape. It is saved first, then sent as one line of JSON on <code>/stream</code>.</p>
+    </div>
+    <div>
+      <div class="wire-format">
+        <div><code>{"msg": {</code></div>
+        <div><code>  <b>"v"</b>: 1,</code><span>Version of the format.</span></div>
+        <div><code>  <b>"seq"</b>: 812,</code><span>Its number in the ledger. An answer points back to it.</span></div>
+        <div><code>  <b>"run"</b>: "r7",</code><span>The run it belongs to. Messages never cross runs.</span></div>
+        <div><code>  <b>"from"</b>: "w2",</code><span>Who sent it.</span></div>
+        <div><code>  <b>"to"</b>: "lead",</code><span>Who gets it. This is how the Orchestrator is named on the wire. A star means every worker.</span></div>
+        <div><code>  <b>"kind"</b>: <i>"question"</i>,</code><span>Note, question, answer or done. A done message is a result.</span></div>
+        <div><code>  <b>"text"</b>: "Which config file should I edit?",</code><span>Up to 16 KiB. A result can be longer.</span></div>
+        <div><code>  <b>"re"</b>: null,</code><span>On an answer, the number of the question.</span></div>
+        <div><code>  <b>"ts_ms"</b>: 1797886924322</code><span>When it was sent.</span></div>
+        <div><code>}}</code></div>
+      </div>
+      <dl class="extras">
+        <dt><code>status</code></dt><dd>On a done message: idle, failed or stopped.</dd>
+        <dt><code>recipients</code></dt><dd>On a message to every worker: the ones that could take it when it was sent.</dd>
+        <dt><code>copy_of</code>, <code>recipient</code></dt><dd>On the Orchestrator’s copy of a message between two workers.</dd>
+        <dt><code>escalated_from</code></dt><dd>On a worker’s question that another worker left unanswered for 2 minutes.</dd>
+        <dt><code>by</code></dt><dd>Set to <code>user</code> when you answered from the live layer yourself.</dd>
+      </dl>
+    </div>
+  </section>
+
+  <section>
+    <div>
+      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>When the Orchestrator wakes up</h2>
+      <p class="about">Desktop applies this rule in its inbox. Your own queued messages and open approvals go first. In a terminal the daemon applies the same rule when the Orchestrator calls <code>worker_wait</code>.</p>
+    </div>
+    <ul class="wake">
+      <li><p>A question wakes it at once, and every waiting note comes along with it, in order.</p>
+        <div class="time" role="img" aria-label="Notes at 4 and 11 seconds wait. A question at 16 seconds wakes the Orchestrator, and both notes come along."><i class="held" style="--a:4;--b:16;--y:26%"></i><i class="held" style="--a:11;--b:16;--y:50%"></i><i class="up" style="--a:16"><svg viewBox="0 0 19 15" aria-hidden="true"><path d="M0 14Q1.5 1 18 1Q16.5 14 0 14Z"/></svg></i><i class="k k-note h-opus" style="--a:4;--y:26%"></i><i class="k k-note h-opus" style="--a:11;--y:50%"></i><i class="k k-question h-gpt" style="--a:16;--y:74%"></i></div></li>
+      <li><p>Notes on their own go in one bundle, at most every 30 seconds.</p>
+        <div class="time" role="img" aria-label="Notes at 24 and 35 seconds go together at 46 seconds, 30 seconds after the last bundle."><i class="held" style="--a:24;--b:46;--y:36%"></i><i class="held" style="--a:35;--b:46;--y:62%"></i><i class="up" style="--a:46"><svg viewBox="0 0 19 15" aria-hidden="true"><path d="M0 14Q1.5 1 18 1Q16.5 14 0 14Z"/></svg></i><i class="k k-note h-opus" style="--a:24;--y:36%"></i><i class="k k-note h-opus" style="--a:35;--y:62%"></i></div></li>
+      <li><p>A result wakes it at once too, with any waiting notes.</p>
+        <div class="time" role="img" aria-label="A result at 52 seconds wakes the Orchestrator at once."><i class="up" style="--a:52"><svg viewBox="0 0 19 15" aria-hidden="true"><path d="M0 14Q1.5 1 18 1Q16.5 14 0 14Z"/></svg></i><i class="k k-done h-gemini" style="--a:52;--y:50%"></i></div></li>
+      <li aria-hidden="true"><p></p><div class="time axis"><span style="--a:0">0 s</span><span style="--a:15">15 s</span><span style="--a:30">30 s</span><span style="--a:45">45 s</span><span style="--a:60">60 s</span></div></li>
+    </ul>
+  </section>
+
+  <section>
+    <div>
+      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>The channels</h2>
+      <p class="about">Nothing here is reachable from another computer. The checks prevent mix-ups. Fern trusts every program that runs under your user account.</p>
+    </div>
+    <div>
+    <table class="channels">
+      <thead><tr><th>Channel</th><th>Who uses it</th><th>What it carries</th><th>What guards it</th></tr></thead>
+      <tbody>
+        <tr><td><strong>stdio</strong></td><td>Desktop and the Orchestrator, the daemon and each worker, every agent and its relay</td><td>Prompts in and events out, mostly as lines of JSON. Between an agent and its relay it is MCP.</td><td>Only the parent and the child hold the ends.</td></tr>
+        <tr><td><code>POST /mcp</code><span>127.0.0.1:4319</span></td><td>Every relay</td><td>Tool calls and their results</td><td>A run and a token on each request. A worker’s token lasts as long as its process.</td></tr>
+        <tr><td><code>GET /stream</code><span>127.0.0.1:4319</span></td><td>Desktop, on two connections</td><td>One line of JSON per event. The first connection carries all activity, the second only the Orchestrator’s mail. After a break, both pick up where they left off.</td><td>No token. Requests that name a web origin are refused, and each run has one mail reader.</td></tr>
+        <tr><td><strong>Unix socket</strong><code>ipc/desktop.sock</code></td><td>The Orchestrator’s relay, Desktop, and some <code>fern</code> commands, such as <code>files</code> and <code>history</code></td><td>The Orchestrator’s token, your own replies, worktree locations for the Code view, local history</td><td>Only your user account can open it. A worker’s shell is refused if it tries to register as the Orchestrator. Each run has one Orchestrator relay at a time.</td></tr>
+        <tr><td><code>POST /hook</code><code>POST /usage</code><span>127.0.0.1:4319</span></td><td>Claude Code, as the Orchestrator</td><td>When its session and its subagents start and stop, and your plan limits from its status line</td><td>No token. Requests that name a web origin are refused.</td></tr>
+        <tr><td><code>POST /v1/logs</code><span>127.0.0.1:4318</span></td><td>Every agent</td><td>Token counts, model and tool names, as OpenTelemetry logs</td><td>Prompts are switched off at the source. The daemon keeps only a fixed list of fields.</td></tr>
+      </tbody>
+    </table>
+    <p class="after"><strong>If the daemon restarts</strong>, it reads the ledger first. Idle workers and open questions come back. A worker that was in the middle of a turn comes back as idle, and one that failed or was stopped does not come back. Only undelivered mail makes a worker start again on its own. The Orchestrator’s relay registers again on its next call.</p>
+    <p class="after"><strong>In a terminal</strong>, <code>fern status</code>, <code>failures</code> and <code>stop</code> talk to the same daemon over HTTP. You can also run the Orchestrator there, without Desktop. It uses the same relay and collects its mail with <code>worker_wait</code>, at most 20 seconds per call. With <code>FERN_CLAUDE_CHANNEL=1</code>, Claude Code gets its mail pushed instead.</p>
+    <p class="after"><strong>The Code view</strong> hears on <code>/stream</code> which files changed, because the daemon watches the project folder and each worktree. It asks the socket where each worktree is, and Desktop then reads the changes itself, with git. It does not work in a project without git.</p>
+    <p class="after"><strong>On disk</strong>, the ledger is one SQLite file, <code>fern.db</code> (schema 17), with messages, deliveries, changed files and usage. Each run also has a folder. It holds the worktrees, on branches such as <code>fern/r7/w1</code>. A project without git is copied there instead, unless the copy would exceed 100 MiB or 10,000 files and folders. Then its workers share the original. The whole run also shares a temp folder, which survives a daemon restart. Each worker builds in the folder it works in.</p>
+    </div>
+  </section>
+
+  <section>
+    <div>
+      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>What each harness speaks</h2>
+      <p class="about">Fern runs three coding agents. Each one takes messages in its own way, so delivery differs too.</p>
+    </div>
+    <div>
+    <table class="harnesses">
+      <thead><tr><th>Harness</th><th>As the Orchestrator, in Desktop</th><th>As a worker</th><th>New mail during a turn</th><th>A worker’s mail is delivered</th></tr></thead>
+      <tbody>
+        <tr><td>Claude Code</td><td>One process for the chat, with <code>stream-json</code> both ways. Stop, or a new model or effort, starts a new one that resumes the session.</td><td>One process until it finishes, with <code>stream-json</code> both ways</td><td>It reads the mail in the same turn, in both roles. If it is already writing its last answer, the mail starts a new turn.</td><td>When Claude repeats the message on stdout</td></tr>
+        <tr><td>Codex</td><td>One <code>codex app-server</code> for the whole chat, with JSON-RPC both ways</td><td>A new <code>codex exec</code> for each turn, with text in and JSON events out</td><td>The Orchestrator gets it through <code>turn/steer</code>. A worker gets it on its next turn.</td><td>When the next process reports <code>thread.started</code></td></tr>
+        <tr><td>Antigravity</td><td>A new process for each turn, with <code>stream-json</code> both ways</td><td>A new process for each turn, with <code>stream-json</code> both ways</td><td>It waits for the next turn, in both roles.</td><td>When the next process reports <code>init</code></td></tr>
+      </tbody>
+    </table>
+    <p class="after"><strong>A new Orchestrator process</strong> brings a new relay. It registers with the daemon, gets a new token and reaches the same workers. A saved chat keeps its run, so this also works when you reopen one.</p>
+    <p class="after"><strong>Claude Code can start a turn by itself</strong>, when its own background work ends. Desktop shows that as a separate turn.</p>
+    </div>
+  </section>
+
+  <section>
+    <div>
+      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>Tools</h2>
+      <p class="about">Agents act on Fern only through these. The daemon decides who sees which ones, and all three harnesses load them on the first turn.</p>
+    </div>
+    <div class="pair">
+      <div>
+        <h3>The Orchestrator can call</h3>
+        <dl class="tools">
+          <dt><code>worker_start</code></dt><dd>Start a worker and return at once.</dd>
+          <dt><code>worker_send</code></dt><dd>Message one worker or all of them, or answer a question.</dd>
+          <dt><code>worker_status</code></dt><dd>See one worker’s replies and pending mail.</dd>
+          <dt><code>worker_stop</code></dt><dd>Stop a worker.</dd>
+          <dt><code>worker_wait</code></dt><dd>Collect mail. <em>Terminal only.</em></dd>
+          <dt><code>task_list</code></dt><dd>List every worker with its model, effort and folder.</dd>
+          <dt><code>report_failure</code></dt><dd>Say a result was wrong, so routing learns from it.</dd>
+          <dt><code>routing_guide</code></dt><dd>Read advice on models. It does not change routing.</dd>
+          <dt><code>roles_list</code></dt><dd>List the worker roles.</dd>
+          <dt><code>milestones</code></dt><dd>Report progress.</dd>
+          <dt><code>handoff</code></dt><dd>Propose a connector action for you to approve. <em>Desktop only.</em></dd>
+        </dl>
+      </div>
+      <div>
+        <h3>A worker can call</h3>
+        <dl class="tools">
+          <dt><code>tell_lead</code></dt><dd>Send the Orchestrator a note or a question.</dd>
+          <dt><code>tell_worker</code></dt><dd>Send another worker a note, a question or an answer.</dd>
+          <dt><code>say</code></dt><dd>Set a one line status, up to 44 characters.</dd>
+          <dt><code>worker_state</code></dt><dd>Say it is waiting, or working again.</dd>
+          <dt><code>milestones</code></dt><dd>Report progress.</dd>
+          <dt><code>commit</code></dt><dd>Commit everything in the folder it works in.</dd>
+          <dt><code>roles_list</code></dt><dd>List the worker roles.</dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div>
+      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>Where to look in the code</h2>
+      <p class="about">Paths start at the root of the repository.</p>
+    </div>
+    <table class="files">
+      <thead><tr><th>Part</th><th>File</th><th>Start at</th></tr></thead>
+      <tbody>
+        <tr><td>Chat with the Orchestrator</td><td><code>desktop/src-tauri/src/chat.rs</code><br><code>desktop/src-tauri/src/chat/stream.rs</code></td><td><code>conversation</code> for Codex, <code>drive</code> for Claude Code and Antigravity</td></tr>
+        <tr><td>How each harness is launched</td><td><code>cli/src/harness.rs</code></td><td><code>desktop_codex</code>, <code>desktop_stream</code>, <code>worker_input</code></td></tr>
+        <tr><td>Relay</td><td><code>cli/src/transport.rs</code><br><code>cli/src/daemon/relay.rs</code></td><td><code>relay</code>, <code>connect_lead</code>, <code>authorize</code></td></tr>
+        <tr><td>HTTP server and streams</td><td><code>cli/src/daemon.rs</code></td><td><code>routes</code>, <code>dispatch</code>, <code>record</code>, <code>stream</code></td></tr>
+        <tr><td>Private Unix socket</td><td><code>cli/src/local.rs</code></td><td><code>serve_one</code>, <code>request</code></td></tr>
+        <tr><td>Tool list</td><td><code>cli/assets/tools.json</code><br><code>cli/src/handoff.rs</code></td><td>Each tool’s <code>description</code></td></tr>
+        <tr><td>Messages and mailboxes</td><td><code>cli/src/workers/mailbox.rs</code><br><code>cli/src/daemon/messages.rs</code></td><td><code>send_worker</code>, <code>tell_worker</code>, <code>deliver</code>, <code>escalate_questions</code></td></tr>
+        <tr><td>Supervisor</td><td><code>cli/src/workers.rs</code></td><td><code>start_worker</code>, <code>launch</code>, <code>monitor</code></td></tr>
+        <tr><td>Starting and restarting the daemon</td><td><code>cli/src/transport.rs</code><br><code>cli/src/workers/recovery.rs</code></td><td><code>ensure_desktop_daemon</code>, <code>initialize_workers</code></td></tr>
+        <tr><td>Worktrees and run folders</td><td><code>cli/src/workspace.rs</code></td><td><code>plan</code>, <code>create</code>, <code>prune</code></td></tr>
+        <tr><td>Ledger</td><td><code>cli/src/store.rs</code><br><code>cli/src/store/messages.rs</code></td><td><code>write</code>, <code>check_peer</code></td></tr>
+        <tr><td>Wake rule</td><td><code>desktop/ui/inbox.js</code><br><code>cli/src/store/messages.rs</code></td><td><code>createInbox</code>, <code>pending_messages</code></td></tr>
+        <tr><td>Live layer and your replies</td><td><code>desktop/src-tauri/src/live.rs</code><br><code>desktop/ui/app.js</code>, <code>crew.js</code>, <code>live.js</code></td><td><code>roster</code>, <code>mailbox</code>, <code>reply</code>, <code>travel</code></td></tr>
+        <tr><td>Code view</td><td><code>desktop/src-tauri/src/code.rs</code><br><code>desktop/ui/code.js</code></td><td><code>code_files</code>, <code>code_preview</code></td></tr>
+        <tr><td>File watcher</td><td><code>cli/src/daemon/files.rs</code></td><td><code>watch_files</code></td></tr>
+        <tr><td>Model choice</td><td><code>cli/src/router.rs</code><br><code>cli/models.json</code></td><td><code>worker_route</code></td></tr>
+        <tr><td>Usage reports</td><td><code>cli/src/ingest.rs</code></td><td><code>decode_logs</code>, <code>apply_logs</code></td></tr>
+        <tr><td>Tests that show it working</td><td><code>cli/src/daemon/integration/delivery.rs</code></td><td><code>claude_delivery</code></td></tr>
+        <tr><td>Written guide</td><td><code>docs/messages.md</code></td><td>Messages</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+<p class="checked">Checked against the Fern 1.0.1 code, 21 December 2026.</p>
+</main>
+
+<script>
+(() => {
+  const root = document.documentElement;
+  const $ = s => document.querySelector(s), $$ = (s, from = document) => [...from.querySelectorAll(s)];
+  root.classList.add("js");
+  const embedded = root.classList.contains("embed");
+
+  // Theme: follow the system until the reader picks one. Embedded, the docs page sets it.
+  const night = matchMedia("(prefers-color-scheme: dark)"), toggle = $("#theme"), key = "fern-architecture-theme";
+  const saved = () => { try { return localStorage.getItem(key); } catch { return null; } };
+  const dark = () => (root.dataset.theme || (night.matches ? "dark" : "light")) === "dark";
+  const labelTheme = () => {
+    toggle.lastElementChild.textContent = dark() ? "Light" : "Dark";
+    toggle.setAttribute("aria-label", "Switch to the " + (dark() ? "light" : "dark") + " theme");
+  };
+  if (!embedded && ["light", "dark"].includes(saved())) root.dataset.theme = saved();
+  labelTheme();
+  night.addEventListener("change", labelTheme);
+  toggle.onclick = () => {
+    root.dataset.theme = dark() ? "light" : "dark";
+    try { localStorage.setItem(key, root.dataset.theme); } catch { /* The choice lasts until the page closes. */ }
+    labelTheme();
+  };
+
+  const svg = $("#diagram"), pulses = $("#pulses"), still = matchMedia("(prefers-reduced-motion: reduce)");
+  const tabs = $$("[role=tab]"), nav = $(".nav"), back = $(".back"), next = $(".next");
+  const state = {flow: "overview", step: 0, worker: "claude", by: "orch"};
+  const words = value => (value || "").split(" ").filter(Boolean);
+  const node = id => svg.querySelectorAll(`[data-node="${id}"]`);
+  const chosen = li => words(li.dataset.on).every(on => on === state.worker || on === state.by);
+  const steps = () => $$(`#p-${state.flow} .steps li`).filter(chosen);
+
+  function clear() {
+    cancelAnimationFrame(frame);
+    pulses.replaceChildren();
+    $$(".route[style]", svg).forEach(route => route.removeAttribute("style"));
+    svg.classList.remove("flowing");
+    svg.querySelectorAll(".in, .now, .past, .asking, .gone").forEach(x => x.classList.remove("in", "now", "past", "asking", "gone"));
+  }
+  function light(from, name) {
+    for (const id of words(from.dataset.nodes)) node(id).forEach(x => x.classList.add(name));
+    for (const id of words(from.dataset.wires)) $("#wire-" + id).classList.add(name);
+    if (name === "now") for (const id of words(from.dataset.leaves)) $("#" + id).classList.add(name);
+  }
+
+  function render(move) {
+    clear();
+    const overview = state.flow === "overview";
+    for (const tab of tabs) {
+      const on = tab.id === "t-" + state.flow;
+      tab.setAttribute("aria-selected", on);
+      tab.tabIndex = on ? 0 : -1;
+      $("#" + tab.getAttribute("aria-controls")).hidden = !on;
+    }
+    nav.hidden = overview;
+    $$(".flow", svg).forEach(g => g.classList.toggle("active", g.dataset.flow === state.flow));
+    if (overview) return;
+
+    const walk = $(`#p-${state.flow} .steps`);
+    if (nav.previousElementSibling !== walk) walk.after(nav);
+    const all = $$("li", walk), list = steps();
+    state.step = Math.max(0, Math.min(state.step, list.length - 1));
+    svg.classList.add("flowing");
+    for (const li of all) {
+      const i = list.indexOf(li), place = {off: i < 0, past: i >= 0 && i < state.step, now: i === state.step, last: i === list.length - 1};
+      for (const x of [li, ...$$(`[data-step="${li.dataset.step}"]`, svg)])
+        for (const [name, on] of Object.entries(place)) x.classList.toggle(name, on);
+      if (i < 0) continue;
+      const button = li.querySelector("button");
+      button.firstElementChild.textContent = i + 1;
+      place.now ? button.setAttribute("aria-current", "step") : button.removeAttribute("aria-current");
+      const bead = svg.querySelector(`.bead[data-step="${li.dataset.step}"]`);
+      bead.lastElementChild.textContent = i + 1;
+      if (place.now) bead.parentNode.append(bead);
+      light(li, "in");
+    }
+    const now = list[state.step];
+    svg.style.setProperty("--lit", getComputedStyle(now).getPropertyValue("--hue"));
+    if (now.dataset.ask) node(now.dataset.ask).forEach(x => x.classList.add("asking"));
+    if (now.dataset.gone) node(now.dataset.gone).forEach(x => x.classList.add("gone"));
+    back.disabled = state.step === 0;
+    next.textContent = state.step === list.length - 1 ? "Start over" : "Next step";
+    if (move) $("#said").textContent = `Step ${state.step + 1} of ${list.length}. ${now.querySelector(".body").dataset.title}`;
+    if (!move || still.matches) return light(now, "now");
+    // The sender lights up first, everyone else when the message lands.
+    node(words(now.dataset.nodes)[0]).forEach(x => x.classList.add("now"));
+    travel($$(`.route[data-step="${now.dataset.step}"]`, svg), now);
+  }
+
+  // The line draws itself behind one pulse, once per step. The pulse has the shape of its message.
+  let frame = 0;
+  const heads = {question: [["hole", 6, 2.6]], answer: [["hole", 6.4, 1.9], ["dot", 2.8]], done: [["dot", 7.5]]};
+  function travel(routes, step) {
+    const hue = [...step.classList].find(c => c.startsWith("h-"));
+    const runs = routes.map(route => {
+      const head = document.createElementNS("http://www.w3.org/2000/svg", "g"), length = route.getTotalLength();
+      head.setAttribute("class", "pulse " + hue);
+      for (const [name, r, stroke] of [["glow", 12], ...(heads[step.dataset.kind] || [["dot", 5]])]) {
+        const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        c.setAttribute("class", name);
+        c.setAttribute("r", r);
+        if (stroke) c.setAttribute("stroke-width", stroke);
+        head.append(c);
+      }
+      route.style.strokeDasharray = route.style.strokeDashoffset = length;
+      pulses.append(head);
+      return {route, head, length};
+    });
+    const time = Math.min(2000, 420 + Math.max(...runs.map(r => r.length)) * 1.35);
+    let start = 0;
+    const draw = now => {
+      start ||= now;
+      const t = Math.min(1, (now - start) / time), eased = t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
+      for (const {route, head, length} of runs) {
+        const p = route.getPointAtLength(eased * length);
+        head.setAttribute("transform", `translate(${p.x} ${p.y})`);
+        route.style.strokeDashoffset = length * (1 - eased);
+      }
+      if (t < 1) return frame = requestAnimationFrame(draw);
+      pulses.replaceChildren();
+      for (const {route} of runs) route.removeAttribute("style");
+      light(step, "now");
+    };
+    draw(performance.now());
+  }
+
+  // The address keeps the place, so a step can be linked: #start/4 or #ask/queue/you/6
+  function remember() {
+    const {flow, worker, by, step} = state;
+    const place = flow === "overview" ? "" : flow === "ask" ? `${flow}/${worker}/${by}/${step + 1}` : `${flow}/${step + 1}`;
+    try { history.replaceState(null, "", place ? "#" + place : location.pathname + location.search); } catch { /* The page works without it. */ }
+    if (embedded) parent.postMessage({type: "fern-diagram-place", place}, location.origin);
+  }
+  function recall() {
+    const place = location.hash.slice(1).split("/");
+    if (!["start", "ask", "peer"].includes(place[0])) { state.flow = "overview"; return; }
+    state.flow = place[0];
+    if (place[0] === "ask") {
+      if (place[1] === "queue" || place[1] === "claude") state.worker = place[1];
+      if (place[2] === "you" || place[2] === "orch") state.by = place[2];
+      $(`[name=worker][value=${state.worker}]`).checked = $(`[name=by][value=${state.by}]`).checked = true;
+    }
+    state.step = Math.max(0, (parseInt(place.at(-1), 10) || 1) - 1);
+  }
+  function go(change) {
+    Object.assign(state, change);
+    render(true);
+    remember();
+  }
+
+  $(".tabs").addEventListener("click", e => { const tab = e.target.closest("[role=tab]"); if (tab) go({flow: tab.id.slice(2), step: 0}); });
+  $(".tabs").addEventListener("keydown", e => {
+    const move = {ArrowRight: 1, ArrowLeft: -1}[e.key];
+    if (!move) return;
+    e.preventDefault();
+    const tab = tabs[(tabs.findIndex(t => t.tabIndex === 0) + move + tabs.length) % tabs.length];
+    go({flow: tab.id.slice(2), step: 0});
+    tab.focus();
+  });
+  back.onclick = () => go({step: state.step - 1});
+  next.onclick = () => go({step: (state.step + 1) % steps().length});
+  $(".guide").addEventListener("click", e => {
+    const li = e.target.closest(".steps li");
+    if (li && e.target.closest("button")) go({step: steps().indexOf(li)});
+  });
+  $(".guide").addEventListener("keydown", e => {
+    if (state.flow === "overview" || e.target.matches("input")) return;
+    const move = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key], count = steps().length;
+    if (!move || state.step + move < 0 || state.step + move >= count) return;
+    e.preventDefault();
+    go({step: state.step + move});
+    if (e.target.closest(".steps")) steps()[state.step].querySelector("button").focus();
+  });
+  $(".choices").addEventListener("change", e => go({[e.target.name]: e.target.value, step: 0}));
+  addEventListener("hashchange", () => { recall(); render(true); });
+
+  // Embedded in the docs: the docs page owns the theme and the address, and the frame reports its height.
+  if (embedded) {
+    addEventListener("message", e => {
+      const msg = e.data || {};
+      if (e.source !== parent || e.origin !== location.origin) return;
+      if (msg.type === "fern-diagram-theme") root.dataset.theme = msg.theme === "light" ? "light" : "dark";
+      if (msg.type === "fern-diagram-place" && msg.place !== location.hash.slice(1)) {
+        history.replaceState(history.state, "", msg.place ? "#" + msg.place : location.pathname + location.search);
+        recall();
+        render(true);
+      }
+    });
+    new ResizeObserver(() => parent.postMessage({type: "fern-diagram-height", height: Math.ceil(document.body.getBoundingClientRect().height)}, location.origin)).observe(document.body);
+    parent.postMessage({type: "fern-diagram-ready"}, location.origin);
+  }
+
+  // Overview: point at a piece, in the list or on the diagram, to see its connections.
+  const pieces = $$(".pieces button");
+  let pinned = null;
+  function show(piece) {
+    if (state.flow !== "overview") return;
+    clear();
+    pieces.forEach(p => p.classList.toggle("lit", p === piece));
+    if (!piece) return;
+    svg.classList.add("flowing");
+    light(piece, "in");
+  }
+  for (const piece of pieces) {
+    piece.onpointerenter = piece.onfocus = () => show(piece);
+    piece.onpointerleave = piece.onblur = () => show(pinned);
+    piece.onclick = () => { pinned = pinned === piece ? null : piece; show(pinned || piece); };
+  }
+  svg.addEventListener("pointerover", e => {
+    const id = e.target.closest("[data-node]")?.dataset.node;
+    if (state.flow === "overview") show(id ? pieces.find(p => words(p.dataset.nodes).includes(id)) || pinned : pinned);
+  });
+  svg.addEventListener("pointerleave", () => show(pinned));
+
+  recall();
+  render(false);
+})();
+</script>
+</body>
+</html>

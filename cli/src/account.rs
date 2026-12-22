@@ -519,8 +519,8 @@ fn pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
-fn authorize_url(host: &str, challenge: &str, state: &str, garden: &str) -> Result<Url> {
-    let redirect = format!("{garden}/auth/callback?state={state}");
+fn authorize_url(host: &str, challenge: &str, state: &str, daemon_url: &str) -> Result<Url> {
+    let redirect = format!("{daemon_url}/auth/callback?state={state}");
     let mut url = endpoint(host, "/auth/v1/authorize")?;
     url.query_pairs_mut()
         .append_pair("provider", "google")
@@ -588,35 +588,35 @@ async fn start_daemon() -> Result<()> {
 fn parse_arrival(value: &Value) -> Result<(String, bool)> {
     let object = value
         .as_object()
-        .ok_or_else(|| anyhow!("fern: the garden daemon returned a malformed sign-in."))?;
+        .ok_or_else(|| anyhow!("fern: the Fern daemon returned a malformed sign-in."))?;
     if object.len() == 1 && object.get("error").and_then(Value::as_str).is_some() {
         bail!("fern: Google sign-in did not finish. Run fern login to try again.");
     }
     if object.len() != 2 {
-        bail!("fern: the garden daemon returned a malformed sign-in.");
+        bail!("fern: the Fern daemon returned a malformed sign-in.");
     }
     let code = object
         .get("code")
         .and_then(Value::as_str)
         .filter(|code| !code.is_empty())
-        .ok_or_else(|| anyhow!("fern: the garden daemon returned a malformed sign-in."))?;
+        .ok_or_else(|| anyhow!("fern: the Fern daemon returned a malformed sign-in."))?;
     let consent = object
         .get("consent")
         .and_then(Value::as_object)
-        .ok_or_else(|| anyhow!("fern: the running garden daemon is older than this Fern and cannot record your choice. Run fern stop once its workers finish, then fern login."))?;
+        .ok_or_else(|| anyhow!("fern: the running Fern daemon is older than this Fern and cannot record your choice. Run fern stop once its workers finish, then fern login."))?;
     if consent.len() != 1 {
-        bail!("fern: the garden daemon returned a malformed consent choice.");
+        bail!("fern: the Fern daemon returned a malformed consent choice.");
     }
     let share_failures = consent
         .get("share_failures")
         .and_then(Value::as_bool)
-        .ok_or_else(|| anyhow!("fern: the running garden daemon is older than this Fern and cannot record your choice. Run fern stop once its workers finish, then fern login."))?;
+        .ok_or_else(|| anyhow!("fern: the running Fern daemon is older than this Fern and cannot record your choice. Run fern stop once its workers finish, then fern login."))?;
     Ok((code.to_owned(), share_failures))
 }
 
 async fn sign_in(
     host: &str,
-    garden: &str,
+    daemon_url: &str,
     ready: impl Future<Output = Result<()>>,
     open: impl AsyncFn(&Url) -> Result<()>,
 ) -> Result<Value> {
@@ -637,7 +637,7 @@ async fn sign_in(
     ready.await?;
     let (verifier, challenge) = pkce_pair();
     let state = random_b64();
-    let mut wait_url = endpoint(garden, "/auth/wait")?;
+    let mut wait_url = endpoint(daemon_url, "/auth/wait")?;
     wait_url.query_pairs_mut().append_pair("state", &state);
     let wait = crate::client()
         .get(wait_url)
@@ -649,12 +649,12 @@ async fn sign_in(
         })?;
     if wait.status() == reqwest::StatusCode::NOT_FOUND {
         bail!(
-            "fern: the running garden daemon is older than this Fern and cannot take a sign-in. Run fern stop once its workers finish, then fern login."
+            "fern: the running Fern daemon is older than this Fern and cannot take a sign-in. Run fern stop once its workers finish, then fern login."
         );
     }
     if !wait.status().is_success() {
         bail!(
-            "fern: the garden daemon refused the sign-in ({}).",
+            "fern: the Fern daemon refused the sign-in ({}).",
             wait.status()
         );
     }
@@ -665,11 +665,11 @@ async fn sign_in(
         != Some(&NOTICE_VERSION.to_string())
     {
         bail!(
-            "fern: the running garden daemon has a different consent notice. Restart it once its workers finish, then run fern login."
+            "fern: the running Fern daemon has a different consent notice. Restart it once its workers finish, then run fern login."
         );
     }
 
-    let url = authorize_url(host, &challenge, &state, garden)?;
+    let url = authorize_url(host, &challenge, &state, daemon_url)?;
     println!("\n  fern sign in\n");
     println!("  Sign in with your Google account. Your browser is opening.");
     println!("  If it does not, open this link:\n  {url}\n");
@@ -678,10 +678,10 @@ async fn sign_in(
         anyhow!("fern: no sign-in arrived within 5 minutes. Run fern login to try again.")
     })?;
     if text.trim().is_empty() {
-        bail!("fern: the garden daemon stopped during sign-in. Run fern login to try again.");
+        bail!("fern: the Fern daemon stopped during sign-in. Run fern login to try again.");
     }
     let arrival: Value = serde_json::from_str(text.trim())
-        .map_err(|_| anyhow!("fern: the garden daemon returned a malformed sign-in."))?;
+        .map_err(|_| anyhow!("fern: the Fern daemon returned a malformed sign-in."))?;
     let (code, share_failures) = parse_arrival(&arrival)?;
     let exchanged = exchange(host, &code, &verifier).await?;
 
@@ -766,7 +766,7 @@ pub async fn signed_in() -> Result<(Value, bool)> {
     Ok((
         sign_in(
             SUPABASE_URL,
-            crate::GARDEN_URL,
+            crate::daemon_url(),
             start_daemon(),
             open_browser,
         )
@@ -886,7 +886,7 @@ mod tests {
             challenge,
             URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
         );
-        let authorize = authorize_url(SUPABASE_URL, &challenge, "state", crate::GARDEN_URL)?;
+        let authorize = authorize_url(SUPABASE_URL, &challenge, "state", crate::daemon_url())?;
         assert_eq!(
             authorize
                 .query_pairs()

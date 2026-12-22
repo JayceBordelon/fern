@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use fern::{
-    GARDEN_URL, VERSION, account, client, commands, daemon, ensure_daemon, garden, harness,
-    transport,
+    VERSION, account, client, commands, daemon, daemon_url, ensure_daemon, harness, transport,
 };
 use serde_json::json;
 use std::{
@@ -16,15 +15,14 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{
-    process::Command,
-    time::{Instant, sleep},
-};
+use tokio::process::Command;
+
+mod models;
 
 const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help.txt"));
 // Flags that take no value. Other supported options take the next argument.
 const BOOLEAN: [&str; 8] = [
-    "no-garden",
+    "claude-channel",
     "no-orchestrator",
     "new",
     "continue",
@@ -57,8 +55,8 @@ impl Args {
             let key = match arg.as_str() {
                 "-v" => "version",
                 "-h" => "help",
-                "--full" => bail!("unknown option --full. The full garden opens by default."),
                 s if s.starts_with("--") => &s[2..],
+                s if s.starts_with('-') && s != "-" => bail!("unknown option {s}."),
                 _ => {
                     parsed.positional.push(arg);
                     continue;
@@ -66,59 +64,36 @@ impl Args {
             };
             let value = if BOOLEAN.contains(&key) {
                 String::new()
-            } else {
+            } else if matches!(
+                key,
+                "attach"
+                    | "driver"
+                    | "model"
+                    | "run"
+                    | "agent"
+                    | "worker-cwd"
+                    | "after"
+                    | "share-failures"
+            ) {
                 it.next()
+                    .filter(|v| !v.starts_with('-'))
                     .with_context(|| format!("--{key} needs a value"))?
+            } else {
+                bail!("unknown option --{key}. Put harness flags after --.");
             };
-            if key == "garden" {
-                ensure!(value == "desktop", "expected --garden desktop");
-            }
             parsed.flags.insert(key.into(), value);
         }
+        ensure!(
+            !parsed.has("claude-channel") || parsed.positional.first().is_some_and(|s| s == "mcp"),
+            "--claude-channel is only for fern mcp. Set FERN_CLAUDE_CHANNEL=1 for a terminal Claude Orchestrator."
+        );
         Ok(parsed)
     }
 }
-fn pane_target(value: Option<String>) -> Vec<String> {
-    match value {
-        Some(s)
-            if s.strip_prefix('%')
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
-        {
-            vec!["-t".into(), s]
-        }
-        _ => Vec::new(),
-    }
-}
-#[derive(Debug, PartialEq)]
-enum GardenAction {
-    Skip,
-    Desktop,
-    Hint,
-    Tmux,
-    Ghostty,
-}
-fn garden_action(ghostty: bool, tmux: bool, viewers: Option<u64>, args: &Args) -> GardenAction {
-    if args.has("no-garden") {
-        GardenAction::Skip
-    } else if args.has("garden") {
-        GardenAction::Desktop
-    } else if viewers != Some(0) {
-        GardenAction::Skip
-    } else if tmux {
-        GardenAction::Tmux
-    } else if ghostty {
-        GardenAction::Ghostty
-    } else {
-        GardenAction::Hint
-    }
-}
-enum Desktop<'a> {
-    Chat {
-        workspace: &'a Path,
-        attach: Option<&'a str>,
-        solo: bool,
-    },
-    Garden(&'a str),
+struct Desktop<'a> {
+    workspace: &'a Path,
+    attach: Option<&'a str>,
+    solo: bool,
 }
 fn desktop_command(mode: Desktop<'_>, bin: Option<OsString>, fern: Option<&Path>) -> Command {
     const APP: &str = "fern-desktop";
@@ -132,23 +107,12 @@ fn desktop_command(mode: Desktop<'_>, bin: Option<OsString>, fern: Option<&Path>
         })
         .unwrap_or_else(|| APP.into());
     let mut command = Command::new(program);
-    match mode {
-        Desktop::Chat {
-            workspace,
-            attach,
-            solo,
-        } => {
-            if solo {
-                command.arg("--no-orchestrator");
-            }
-            command.arg("--workspace").arg(workspace);
-            if let Some(run) = attach {
-                command.args(["--attach", run]);
-            }
-        }
-        Desktop::Garden(run) => {
-            command.args(["--garden-only", "--attach", run]);
-        }
+    if mode.solo {
+        command.arg("--no-orchestrator");
+    }
+    command.arg("--workspace").arg(mode.workspace);
+    if let Some(run) = mode.attach {
+        command.args(["--attach", run]);
     }
     command
         .process_group(0)
@@ -171,99 +135,9 @@ fn launch_desktop(mode: Desktop<'_>) -> Result<()> {
     }
     Ok(())
 }
-// Ghostty runs the command in a fresh login shell whose PATH may not reach fern, so the arguments are absolute paths.
-fn ghostty_script(command: &[String]) -> String {
-    let shell = command
-        .iter()
-        .map(|arg| format!("'{}'", arg.replace('\'', r"'\''")))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('\\', r"\\")
-        .replace('"', r#"\""#);
-    format!(
-        r#"tell application "Ghostty"
-  set chatTerminal to focused terminal of selected tab of front window
-  set cfg to new surface configuration
-  set command of cfg to "{shell}"
-  split chatTerminal direction right with configuration cfg
-  focus chatTerminal
-end tell"#
-    )
-}
-// The new pane runs this binary's garden command in a new right pane. Ghostty chooses its own split size.
-async fn split_garden(action: &GardenAction) -> Result<&'static str> {
-    let garden = [env::current_exe()?.display().to_string(), "garden".into()];
-    let out = if *action == GardenAction::Ghostty {
-        let script = ghostty_script(&garden);
-        Command::new("osascript")
-            .args(["-e", &script])
-            .output()
-            .await?
-    } else {
-        Command::new("tmux")
-            .args(["split-window", "-h", "-d", "-l", "40%"])
-            .args(pane_target(env::var("TMUX_PANE").ok()))
-            .args(&garden)
-            .output()
-            .await?
-    };
-    let terminal = if *action == GardenAction::Ghostty {
-        "ghostty"
-    } else {
-        "tmux"
-    };
-    ensure!(
-        out.status.success(),
-        "could not open the garden in {terminal}: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(terminal)
-}
-async fn wait_for_garden(terminal: &str) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if let Ok(r) = client()
-            .get(format!("{GARDEN_URL}/health"))
-            .timeout(Duration::from_millis(500))
-            .send()
-            .await
-            && let Ok(v) = r.json::<serde_json::Value>().await
-            && v["viewers"].as_u64().unwrap_or(0) > 0
-        {
-            return Ok(());
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-    let cause = if terminal == "ghostty" {
-        "Ghostty may need Automation permission or its new shell may not have reached fern"
-    } else {
-        "the new tmux pane may have exited before fern garden connected"
-    };
-    bail!("garden did not connect within 5000 ms ({cause}). Pass --no-garden to launch without it.")
-}
-async fn garden_beside(args: &Args, run: &str, viewers: Option<u64>) -> Result<()> {
-    let tmux = env::var_os("TMUX").is_some_and(|v| !v.is_empty());
-    let ghostty =
-        cfg!(target_os = "macos") && env::var_os("TERM_PROGRAM").is_some_and(|v| v == "ghostty");
-    let action = garden_action(ghostty, tmux, viewers, args);
-    match action {
-        GardenAction::Skip => {}
-        GardenAction::Desktop => {
-            if let Err(err) = launch_desktop(Desktop::Garden(run)) {
-                eprintln!("fern: warning: {err}");
-            }
-        }
-        GardenAction::Hint => eprintln!("Open the garden beside this: fern garden"),
-        GardenAction::Tmux | GardenAction::Ghostty => {
-            let terminal = split_garden(&action).await?;
-            wait_for_garden(terminal).await?;
-        }
-    }
-    Ok(())
-}
 async fn pull() {
     let _ = client()
-        .post(format!("{GARDEN_URL}/sync/pull"))
+        .post(format!("{}/sync/pull", daemon_url()))
         .timeout(Duration::from_secs(5))
         .send()
         .await;
@@ -376,7 +250,7 @@ async fn start(args: &Args) -> Result<i32> {
         )
         .await?
     };
-    let health = ensure_daemon().await?;
+    ensure_daemon().await?;
     if let Ok(workspace) =
         env::current_dir().and_then(|dir| fern::local::workspace_id(&dir).map_err(io::Error::other))
     {
@@ -388,7 +262,6 @@ async fn start(args: &Args) -> Result<i32> {
         }
     }
     let refresh = tokio::spawn(pull());
-    garden_beside(args, &run, health["viewers"].as_u64()).await?;
     eprintln!(
         "fern: {} · {} · run {run}",
         commands::driver_name(&driver),
@@ -421,10 +294,16 @@ async fn start(args: &Args) -> Result<i32> {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
 }
 async fn run() -> Result<i32> {
+    fern::configure_ports()?;
     let args = Args::parse(env::args().skip(1))?;
     let command = args.positional.first().map(String::as_str);
     if args.has("help") || command == Some("help") {
-        println!("{HELP}");
+        let help = if command == Some("models") {
+            models::USAGE
+        } else {
+            HELP
+        };
+        println!("{help}");
         return Ok(0);
     }
     if args.has("version") {
@@ -433,11 +312,20 @@ async fn run() -> Result<i32> {
     }
     match command {
         None | Some("session") => return start(&args).await,
-        Some("desktop") => launch_desktop(Desktop::Chat {
+        Some("desktop") => launch_desktop(Desktop {
             workspace: &env::current_dir()?,
             attach: args.get("attach"),
             solo: args.has("no-orchestrator"),
         })?,
+        Some("config") => match &args.positional[1..] {
+            [set, key, value] if set == "set" && key == "workspace" => {
+                println!("{}", fern::workspace::set_root(Path::new(value))?.display());
+            }
+            [get, key] if get == "get" && key == "workspace" => {
+                println!("{}", fern::workspace::root()?.display());
+            }
+            _ => bail!("Use fern config set workspace <path> or fern config get workspace."),
+        },
         Some("pref") => {
             commands::pref(
                 &args.positional[1..],
@@ -445,6 +333,29 @@ async fn run() -> Result<i32> {
                 args.get("share-failures"),
             )
             .await?
+        }
+        Some("files") => {
+            let run = args
+                .get("run")
+                .context("Use fern files --run <run> [--agent <id>] [--after <seq>]")?;
+            let mut after = args.get("after").unwrap_or("0").parse::<i64>()?;
+            ensure!(after >= 0, "Choose a nonnegative sequence.");
+            ensure_daemon().await?;
+            loop {
+                let page = fern::local::request(
+                    "files",
+                    json!({"run":run,"agent":args.get("agent"),"after":after}),
+                )
+                .await?;
+                let rows = page.as_array().context("Invalid file list")?;
+                for row in rows {
+                    println!("{row}");
+                    after = row["seq"].as_i64().context("Missing file sequence")?;
+                }
+                if rows.len() < 256 {
+                    break;
+                }
+            }
         }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
@@ -522,19 +433,12 @@ async fn run() -> Result<i32> {
             [s] if s == "stop" => transport::stop().await?,
             _ => bail!("fern daemon [stop]"),
         },
-        Some("garden") => {
-            let replay = args.get("replay").map(str::to_owned);
-            let note = if replay.is_some() {
-                String::new()
-            } else {
-                ensure_daemon().await?["note"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            };
-            let attach = args.get("attach").map(str::to_owned);
-            garden::garden(attach, replay, note).await?
-        }
+        Some("models") => match &args.positional[1..] {
+            [s] if s == "check" && args.flags.is_empty() && args.rest.is_empty() => {
+                models::check().await?
+            }
+            _ => bail!(models::USAGE),
+        },
         Some("login") => {
             let (session, fresh) = account::signed_in().await?;
             if !fresh {
@@ -554,6 +458,7 @@ async fn run() -> Result<i32> {
                 args.get("run").context("fern mcp --run <run>")?,
                 args.get("agent"),
                 args.get("worker-cwd"),
+                args.has("claude-channel"),
             )
             .await?
         }
@@ -564,7 +469,11 @@ async fn run() -> Result<i32> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
-    match run().await {
+    exit_code(run().await)
+}
+
+fn exit_code(result: Result<i32>) -> std::process::ExitCode {
+    match result {
         Ok(code) => std::process::ExitCode::from(code as u8),
         Err(err) => {
             let message = format!("{err:#}");
@@ -609,7 +518,7 @@ mod tests {
         let args = Args::parse(
             [
                 "--continue",
-                "--no-garden",
+                "--no-orchestrator",
                 "--",
                 "--version",
                 "--full",
@@ -618,49 +527,14 @@ mod tests {
             .map(str::to_owned),
         )
         .unwrap();
-        assert!(args.has("continue") && args.has("no-garden") && !args.has("version"));
+        assert!(args.has("continue") && args.has("no-orchestrator") && !args.has("version"));
         assert_eq!(args.rest, ["--version", "--full", "a b"]);
-    }
-    #[test]
-    fn target_only_valid_tmux_pane_ids() {
-        assert_eq!(pane_target(Some("%13".into())), ["-t", "%13"]);
-        assert!(pane_target(Some("%3 ;".into())).is_empty());
-    }
-    #[test]
-    fn split_by_default_only_when_no_viewer() {
-        use GardenAction::*;
-        let args = Args::default();
-        let disabled = Args::parse(["--no-garden"].map(str::to_owned)).unwrap();
-        assert_eq!(garden_action(false, true, Some(0), &args), Tmux);
-        assert_eq!(garden_action(true, true, Some(0), &args), Tmux);
-        assert_eq!(garden_action(true, false, Some(0), &args), Ghostty);
-        assert_eq!(garden_action(false, false, Some(0), &args), Hint);
-        for (ghostty, tmux) in [(true, false), (false, true), (false, false)] {
-            assert_eq!(garden_action(ghostty, tmux, Some(0), &disabled), Skip);
-            assert_eq!(garden_action(ghostty, tmux, Some(1), &args), Skip);
-            assert_eq!(garden_action(ghostty, tmux, None, &args), Skip);
-        }
-    }
-    #[test]
-    fn desktop_is_explicit_and_no_garden_wins() {
-        use GardenAction::*;
-        let args = Args::parse(["--garden", "desktop"].map(str::to_owned)).unwrap();
-        assert_eq!(garden_action(false, false, Some(0), &args), Desktop);
-        assert_eq!(garden_action(true, true, Some(0), &args), Desktop);
-        assert_eq!(garden_action(false, false, Some(1), &args), Desktop);
-        let disabled =
-            Args::parse(["--no-garden", "--garden", "desktop"].map(str::to_owned)).unwrap();
-        assert_eq!(garden_action(true, true, Some(0), &disabled), Skip);
-        let rest = Args::parse(["--", "--garden", "desktop"].map(str::to_owned)).unwrap();
-        assert_eq!(garden_action(false, false, Some(0), &rest), Hint);
-        assert!(Args::parse(["--garden"].map(str::to_owned)).is_err());
-        assert!(Args::parse(["--garden", "other"].map(str::to_owned)).is_err());
     }
     #[test]
     fn desktop_chat_passes_workspace_and_optional_run() {
         let command = |attach| {
             desktop_command(
-                Desktop::Chat {
+                Desktop {
                     workspace: Path::new("/my project"),
                     solo: false,
                     attach,
@@ -674,7 +548,7 @@ mod tests {
             ["--workspace", "/my project"]
         );
         let solo = desktop_command(
-            Desktop::Chat {
+            Desktop {
                 workspace: Path::new("/project"),
                 attach: None,
                 solo: true,
@@ -698,43 +572,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fern = dir.path().join("fern");
         let sibling = dir.path().join("fern-desktop");
-        let command = |bin| desktop_command(Desktop::Garden("r123"), bin, Some(&fern));
+        let command = |bin| {
+            desktop_command(
+                Desktop {
+                    workspace: dir.path(),
+                    attach: Some("r123"),
+                    solo: false,
+                },
+                bin,
+                Some(&fern),
+            )
+        };
         fs::write(&sibling, "").unwrap();
         assert_eq!(command(None).as_std().get_program(), "fern-desktop");
         fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(command(None).as_std().get_program(), sibling.as_os_str());
-        let custom = command(Some("/my build/garden".into()));
-        assert_eq!(custom.as_std().get_program(), "/my build/garden");
+        let custom = command(Some("/my build/desktop".into()));
+        assert_eq!(custom.as_std().get_program(), "/my build/desktop");
         assert_eq!(
             custom.as_std().get_args().collect::<Vec<_>>(),
-            ["--garden-only", "--attach", "r123"]
+            [
+                "--workspace",
+                dir.path().to_str().unwrap(),
+                "--attach",
+                "r123"
+            ]
         );
     }
     #[test]
-    fn ghostty_script_quotes_each_argument_as_text() {
-        let script = ghostty_script(&["/opt/tools/it's fern".into(), "garden".into()]);
-        assert!(script.starts_with("tell application \"Ghostty\""));
-        assert!(script.contains(r#"set command of cfg to "'/opt/tools/it'\\''s fern' 'garden'""#));
-        assert!(script.contains("split chatTerminal direction right with configuration cfg"));
-        assert!(script.ends_with("end tell"));
-        let quoted = ghostty_script(&["a\"b".into()]);
-        assert!(quoted.contains(r#"set command of cfg to "'a\"b'""#));
-    }
-    #[test]
-    fn unknown_flags_take_a_value() {
-        let args =
-            Args::parse(["--widget", "x", "garden", "--attach", "s1"].map(str::to_owned)).unwrap();
-        assert_eq!(args.get("widget"), Some("x"));
-        assert_eq!(args.get("attach"), Some("s1"));
-        assert_eq!(args.positional, ["garden"]);
-        assert!(Args::parse(["--widget"].map(str::to_owned)).is_err());
+    fn unknown_flags_fail_before_consuming_a_command() {
+        for flag in ["--widget", "--no-garden", "-x"] {
+            let error = Args::parse([flag, "desktop"].map(str::to_owned))
+                .err()
+                .unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("unknown option {flag}"))
+            );
+        }
         assert!(Args::parse(["--attach"].map(str::to_owned)).is_err());
+        assert!(Args::parse(["--claude-channel"].map(str::to_owned)).is_err());
+        assert!(Args::parse(["mcp", "--claude-channel"].map(str::to_owned)).is_ok());
     }
     #[test]
     fn short_flags_and_bare_dashes_preserve_positionals() {
-        let args = Args::parse(["-v", "-h", "-", "-x", "--", "-v"].map(str::to_owned)).unwrap();
+        let args = Args::parse(["-v", "-h", "-", "--", "-v"].map(str::to_owned)).unwrap();
         assert!(args.has("version") && args.has("help"));
-        assert_eq!(args.positional, ["-", "-x"]);
+        assert_eq!(args.positional, ["-"]);
         assert_eq!(args.rest, ["-v"]);
     }
 }
