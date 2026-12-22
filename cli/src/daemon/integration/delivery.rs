@@ -988,8 +988,12 @@ async fn soak_200_workers() {
     })
     .await
     .unwrap();
+    let tasks = app.store.tasks(Some("r".into())).await.unwrap();
+    assert_eq!(tasks.len(), 200);
+    assert!(tasks.iter().all(|t| !t.state.open()));
     let workers = app.workers.list();
     assert_eq!(workers.len(), 200);
+    assert!(workers.iter().all(|w| w["pid"].is_null()));
     assert!(
         workers
             .iter()

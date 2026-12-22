@@ -14,6 +14,7 @@ IFS= read -r record || exit 2
 replay() { printf '{"isReplay":true,%s\n' "${1#?}"; }
 replay "$record"
 task=${record%%"Do your task yourself"*}
+if [ "$resumed" ] && [ "$FERN_AGENT" ]; then printf '%s\n' "$record" >> "$FERN_AGENT.resumed"; fi
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
   1:*) echo '{"type":"result","result":"corrected"}' ;;
@@ -59,6 +60,9 @@ case "$resumed:$task" in
     "$FIXTURE_BIN" --exact daemon::integration::delivery::tool_in_a_private_group &
     wait ;;
   *orphan*) /bin/sleep 6 & echo '{"type":"result","result":"child exited"}' ;;
+  *hold-for-go*)
+    while [ ! -f "$FERN_AGENT.go" ]; do /bin/sleep 0.02; done
+    echo '{"type":"result","result":"went"}' ;;
   *linger*) exec /bin/sleep 30 ;;
   *reject*) echo '{"type":"result","result":"permission denied","is_error":true}'; exit 1 ;;
   *) echo '{"type":"result","result":"first"}' ;;
@@ -77,6 +81,8 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
     let run = |resumed: bool, prompt: &str| {
         let mut command = std::process::Command::new(&script);
         command.args(["-p", "--model", "m", "--effort", "low"]);
+        // The checks may themselves run under a Fern worker.
+        command.env_remove("FERN_AGENT");
         if resumed {
             command.args(["--resume", "test-session"]);
         }
@@ -119,7 +125,7 @@ fn isolated(test: &str) -> String {
     let bin = home.path().join("claude");
     fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-    if test.ends_with("failed_workspace_start") {
+    if test.ends_with("failed_workspace_start") || test.contains("::queue::") {
         let git = env::split_paths(&env::var_os("PATH").unwrap())
             .map(|path| path.join("git"))
             .find(|path| path.is_file())
@@ -870,3 +876,4 @@ async fn signals() {
 }
 
 mod delivery;
+mod queue;

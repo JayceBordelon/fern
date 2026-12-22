@@ -1919,6 +1919,37 @@ mod tests {
     }
 
     #[test]
+    fn subagents_hang_from_whoever_spawned_them() {
+        let mut ingest = Ingest::new(HashMap::new());
+        let spawn = |agent: Option<&str>, title: &str| {
+            json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Task",
+                "agent_id":agent,"tool_input":{"description":title,"subagent_type":"Explore"}})
+        };
+        let start = |agent: &str| {
+            json!({"hook_event_name":"SubagentStart","session_id":"s","agent_id":agent,
+                "agent_type":"Explore"})
+        };
+        let parent_of = |ingest: &mut Ingest, worker: Option<&str>, call: Value, id: &str| {
+            ingest.hook_from(&call, Some("r"), worker, 1).unwrap();
+            let rows = ingest.hook_from(&start(id), Some("r"), worker, 2).unwrap();
+            // A worker's hooks never create the Orchestrator or change the run's harness.
+            if worker.is_some() {
+                assert!(rows.iter().all(|r| r.get("run").is_none()), "{rows:?}");
+                assert!(rows.iter().all(|r| r["agent"]["agent_id"] != MAIN));
+            }
+            let agent = rows.iter().find(|r| r["agent"]["agent_id"] == id);
+            agent.unwrap()["agent"]["parent_id"].clone()
+        };
+        let worker = Some("w3");
+        assert_eq!(parent_of(&mut ingest, worker, spawn(None, "a"), "a1"), "w3");
+        assert_eq!(
+            parent_of(&mut ingest, worker, spawn(Some("a1"), "b"), "a2"),
+            "a1"
+        );
+        assert_eq!(parent_of(&mut ingest, None, spawn(None, "c"), "a3"), "lead");
+    }
+
+    #[test]
     fn pending_titles_pair_with_agent_and_task_calls_and_expire() {
         let mut ingest = Ingest::new(HashMap::new());
         let agent_call = |description: &str, kind: &str| {
