@@ -40,6 +40,29 @@ function checkLayout(Crew,createLayer,wide,tall){
   close.focus();
   layer.render(crew.view());
   check(document.activeElement===close,"Close lost focus");
+  start(2);
+  layer.render(crew.view());
+  check(get(".crew-reply textarea").getAttribute("aria-label").includes("w1"),"Ambiguous reply after another reviewer joins");
+  layer.close();
+  for(let i=3;i<=11;i++){
+    start(i);
+    if(i<10)continue;
+    layer.render(crew.view());
+    const first=get('[data-id="w1"]');
+    check(first?.innerText.includes("! full"),"Missing full access at "+i);
+    check(first?.innerText.includes("w1")&&get('[data-id="w2"]').innerText.includes("w2"),"Missing worker IDs at "+i);
+    check(mount.querySelectorAll(".crew-node:not(.crew-lead,.crew-more)").length===i,"Missing active workers at "+i);
+    check(get(".crew-row").scrollWidth<=mount.clientWidth,"Overflow at "+i);
+    check(!get(".crew-more button")?.title.includes("finished"),"Active worker described as finished");
+  }
+  crew.row({agent:{run_id:"test",agent_id:"w1",specialist:"W".repeat(48)}});
+  layer.render(crew.view());
+  check(get(".crew-ask button").getBoundingClientRect().right<=wide,"Long name pushes Reply off screen");
+  get(".crew-ask button").click();
+  crew.message({seq:21,from:"lead",to:"w1",kind:"answer",re:20,text:"Read the diff"});
+  layer.render(crew.view());
+  get(".crew-close").click();
+  check(document.activeElement===get('[data-id="w1"] button'),"Focus lost when the question is answered");
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 

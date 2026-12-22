@@ -36,11 +36,14 @@ export function density(width,count){
   return each>=148?"full":each>=86?"short":"dots";
 }
 
-// Launch order stays put. Past the limit, the oldest finished workers fold into a count.
+// Only fold finished workers without questions or access warnings.
 export function visible(workers,max=MAX_SHOWN){
-  let extra=Math.max(0,workers.length-max);
-  const shown=workers.filter(w=>!(extra>0&&finals.has(w.state)&&extra--));
-  return {shown:shown.slice(-max),folded:workers.length-Math.min(shown.length,max)};
+  const shown=[], hidden=[];
+  for(const w of workers){
+    if(hidden.length<workers.length-max&&finals.has(w.state)&&!w.question&&!w.full)hidden.push(w);
+    else shown.push(w);
+  }
+  return {shown,folded:hidden.length,hidden};
 }
 
 export function statusLine(w){
@@ -52,15 +55,15 @@ export function statusLine(w){
   return w.say||w.step||w.title||"Working";
 }
 
-// With only avatars on the line, one sentence counts who is in which state.
+// A compact summary also accounts for the workers folded into the lead's roster.
 export function tally(workers){
   const counts=new Map();
   for(const w of workers)counts.set(w.state,(counts.get(w.state)||0)+1);
   return Object.keys(states).filter(state=>counts.has(state)).map(state=>counts.get(state)+" "+states[state]).join(" · ");
 }
 
-export function label(w){
-  const parts=[w.name+(w.name==="Worker"?" "+w.id:""),modelName(w.model),states[w.state]];
+export function label(w,name=w.name){
+  const parts=[name,modelName(w.model),states[w.state]];
   if(w.progress)parts.push(w.progress.join(" of "));
   if(w.full)parts.push("full access");
   parts.push(statusLine(w));
@@ -95,6 +98,8 @@ function leafMark(){
 export function createLayer(mount,actions={}){
   const band=el("div","","crew-band"), rail=el("div","","crew-rail"), row=el("ol","","crew-row");
   const flight=el("div","","crew-flight"), caption=el("p","","crew-caption");
+  const access=el("strong","","crew-full"), summary=el("span");
+  caption.append(access,summary);
   const ask=el("div","","crew-ask"), card=el("div","","crew-card");
   const voice=el("span","","crew-voice");
   const connection=el("p","","crew-connection");
@@ -113,8 +118,13 @@ export function createLayer(mount,actions={}){
   band.append(rail,row,flight);
   mount.append(connection,band,caption,ask,card,voice);
 
-  const nodes=new Map(), queued=[], centers=new Map(), forms=new Map();
+  const nodes=new Map(), queued=[], centers=new Map(), forms=new Map(), names=new Map();
   let view=null, open=null, opener=null, announced=null;
+
+  function nameOf(w){
+    if(w.name==="Worker")return w.id;
+    return names.get(w.name)>1?w.id+" · "+w.name:w.name;
+  }
 
   function node(id,lead=false){
     let n=nodes.get(id);
@@ -129,7 +139,8 @@ export function createLayer(mount,actions={}){
     face.append(badge);
     name.append(who,meta);
     status.append(full,state,chip,say);
-    text.append(name,status);
+    const compact=el("span",lead?"Lead":id==="more"?"More":id.startsWith("new:")?"New":id,"crew-id");
+    text.append(name,compact,status);
     hit.append(face,text);item.append(hit);
     hit.onclick=()=>open===id?close(true):show(id,{focus:false});
     item.dataset.id=id;
@@ -158,7 +169,9 @@ export function createLayer(mount,actions={}){
     if(mount.hidden){reset();return;}
     connection.hidden=!next.connection||next.connection==="live";
     set(connection,connection.hidden?"":next.connection==="disconnected"?"Workers disconnected":"Connecting to workers…");
-    const {shown,folded}=visible(workers);
+    names.clear();
+    for(const w of workers)names.set(w.name,(names.get(w.name)||0)+1);
+    const {shown,folded,hidden}=visible(workers);
     const items=[];
     const head=node("lead",true);
     const leadState=lead.state==="working"?"working":"idle";
@@ -171,8 +184,8 @@ export function createLayer(mount,actions={}){
       const more=node("more");
       more.item.className="crew-node crew-more";
       more.face.dataset.mono="+"+folded;
-      fill(more,{name:"Earlier",meta:"",state:folded+" finished",chip:"",say:"",fam:"other",
-        title:folded+" earlier workers finished. Open the lead to see them all."});
+      fill(more,{name:"Earlier",meta:"",state:tally(hidden),chip:"",say:"",fam:"other",
+        title:tally(hidden)+". Open the lead to see them all."});
       more.hit.onclick=()=>show("lead",{focus:false});
       items.push(more.item);
     }
@@ -180,8 +193,8 @@ export function createLayer(mount,actions={}){
       const n=node(w.id);
       n.item.dataset.state=w.state;
       n.face.dataset.mono=monogram(w.name==="Worker"?w.id.replace(/^w/,""):w.name);
-      fill(n,{name:w.name==="Worker"?w.id:w.name,meta:modelName(w.model),state:states[w.state],
-        chip:w.progress?w.progress.join("/"):"",say:statusLine(w),full:w.full,fam:family(w.model),title:label(w)});
+      fill(n,{name:nameOf(w),meta:modelName(w.model),state:states[w.state],
+        chip:w.progress?w.progress.join("/"):"",say:statusLine(w),full:w.full,fam:family(w.model),title:label(w,nameOf(w))});
       items.push(n.item);
     }
     for(const s of starting){
@@ -196,7 +209,10 @@ export function createLayer(mount,actions={}){
     for(const [id,n] of nodes)if(!keep.has(n.item))nodes.delete(id);
     syncChildren(row,items);
     mount.dataset.density=density(band.clientWidth||mount.clientWidth||730,shown.length+starting.length+(folded?1:0));
-    set(caption,tally(workers));
+    const full=workers.filter(w=>w.full).length;
+    access.hidden=!full;
+    set(access,full?"! full × "+full+" · ":"");
+    set(summary,tally(workers));
     renderAsk(questions);
     layout();
     if(open)fillCard();
@@ -209,7 +225,7 @@ export function createLayer(mount,actions={}){
     if(!first){announced=null;set(voice,"");return;}
     ask.dataset.family=family(first.model);
     askFace.dataset.mono=monogram(first.name);
-    set(asker,(first.name==="Worker"?first.id:first.name)+" asks");
+    set(asker,nameOf(first)+" asks");
     set(quote,line(first.question.text,240));
     moreQuestions.hidden=questions.length<2;
     set(moreQuestions,moreQuestions.hidden?"":"+"+(questions.length-1)+" more");
@@ -217,7 +233,7 @@ export function createLayer(mount,actions={}){
     ask.title=first.question.text;
     if(announced!==first.question.seq){
       announced=first.question.seq;
-      set(voice,(first.name==="Worker"?first.id:first.name)+" asks: "+line(first.question.text,200));
+      set(voice,nameOf(first)+" asks: "+line(first.question.text,200));
     }
   }
 
@@ -229,7 +245,7 @@ export function createLayer(mount,actions={}){
     for(const [id,n] of nodes){
       if(!n.item.isConnected)continue;
       const r=n.face.getBoundingClientRect();
-      centers.set(id,r.left+r.width/2-box.left);
+      centers.set(id,r.left+r.width/2-box.left+(band.scrollLeft||0));
     }
     const xs=[...centers.values()];
     const first=centers.get("lead")??0, last=Math.max(first,...xs);
@@ -299,21 +315,19 @@ export function createLayer(mount,actions={}){
   function message(entry,w){
     const item=el("li","","crew-msg");
     item.dataset.dir=entry.dir;
-    const who=entry.dir==="in"?(w.name==="Worker"?w.id:w.name):entry.by==="you"?"You":"Lead";
+    const who=entry.dir==="in"?nameOf(w):entry.by==="you"?"You":"Lead";
     const kind=entry.kind==="done"&&entry.status&&entry.status!=="idle"?entry.status[0].toUpperCase()+entry.status.slice(1):kinds[entry.kind]||entry.kind;
     const head=el("span",who+" · "+kind+(entry.answered?" · answered":"")+(entry.failed?" · not delivered":""),"crew-msg-head");
     head.append(el("time",ago(entry.at)));
     item.append(head,el("p",entry.text||"(no text)"));
     return item;
   }
-  function questionSection(w,{seq,text}){
-    if(forms.has(seq))return forms.get(seq).part;
+  function questionSection(worker,{seq,text}){
     const node=el("form","","crew-reply"), field=el("textarea"), send=el("button","Send reply","positive");
-    const note=el("small","Goes straight to "+(w.name==="Worker"?w.id:w.name)+" as an answer to this question.");
+    const note=el("small");
     const problem=el("p","","crew-problem");
     problem.setAttribute("role","alert");problem.hidden=true;
-    field.rows=2;field.maxLength=65536;field.placeholder="Reply to "+(w.name==="Worker"?w.id:w.name);
-    field.setAttribute("aria-label","Reply to "+(w.name==="Worker"?w.id:w.name)+" about question #"+seq);
+    field.rows=2;field.maxLength=65536;
     send.type="submit";
     const sync=()=>{send.disabled=!field.value.trim()||node.dataset.busy==="true";};
     field.oninput=sync;sync();
@@ -321,7 +335,6 @@ export function createLayer(mount,actions={}){
       if(composing(event))return;
       if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();if(!event.repeat)node.requestSubmit();}
     };
-    const worker=w.id;
     node.onsubmit=async event=>{
       event.preventDefault();
       const value=field.value.trim();
@@ -337,8 +350,7 @@ export function createLayer(mount,actions={}){
     };
     node.append(field,send,note,problem);
     const part=section("Question #"+seq,el("p",text,"crew-quote"),node);
-    forms.set(seq,{part,field});
-    return part;
+    return {part,field,note};
   }
 
   function workerCard(w){
@@ -357,7 +369,15 @@ export function createLayer(mount,actions={}){
     if(facts.length){const row=el("p","","crew-facts");row.append(...facts);parts.push(row);}
     if(w.say&&!finals.has(w.state)&&w.state!=="offline")parts.push(el("p",w.say,"crew-now"));
     for(const seq of forms.keys())if(!w.questions.has(seq))forms.delete(seq);
-    for(const question of w.questions.values())parts.push(questionSection(w,question));
+    for(const question of w.questions.values()){
+      const {seq}=question;
+      if(!forms.has(seq))forms.set(seq,questionSection(w.id,question));
+      const {part,field,note}=forms.get(seq);
+      field.placeholder="Reply to "+nameOf(w);
+      field.setAttribute("aria-label",field.placeholder+" about question #"+seq);
+      set(note,"Goes straight to "+nameOf(w)+" as an answer to this question.");
+      parts.push(part);
+    }
     if(w.reply)parts.push(section(w.reply.status==="failed"?"Failed":w.reply.status==="stopped"?"Stopped":"Final reply",el("p",w.reply.text||"(no reply)","crew-quote")));
     if(w.note&&w.note.seq!==w.reply?.seq)parts.push(section("Latest note",el("p",w.note.text,"crew-quote")));
     const history=el("ol","","crew-history");
@@ -384,7 +404,8 @@ export function createLayer(mount,actions={}){
     if(held.length){
       heldList.replaceChildren(...held.map(m=>{
         const item=el("li","","crew-msg");item.dataset.dir="in";
-        const head=el("span",(view.workers.find(w=>w.id===m.from)?.name||m.from)+" · "+(kinds[m.kind]||m.kind),"crew-msg-head");
+        const w=view.workers.find(w=>w.id===m.from);
+        const head=el("span",(w?nameOf(w):m.from)+" · "+(kinds[m.kind]||m.kind),"crew-msg-head");
         item.append(head,el("p",m.text));
         return item;
       }));
@@ -402,7 +423,7 @@ export function createLayer(mount,actions={}){
       const {item,go,face,name,detail}=links.get(w.id);
       face.dataset.mono=monogram(w.name);
       go.dataset.family=family(w.model);go.dataset.state=w.state;
-      set(name,w.name==="Worker"?w.id:w.name);
+      set(name,nameOf(w));
       set(detail,[modelName(w.model),states[w.state],w.progress?.join("/")].filter(Boolean).join(" · "));
       return item;
     }));
@@ -419,7 +440,7 @@ export function createLayer(mount,actions={}){
     card.dataset.family=open==="lead"?"lead":family(w.model);
     card.dataset.state=open==="lead"?"":w.state;
     syncChildren(body,open==="lead"?leadCard():workerCard(w));
-    card.setAttribute("aria-label",open==="lead"?"Lead":(w.name==="Worker"?w.id:w.name));
+    card.setAttribute("aria-label",open==="lead"?"Lead":nameOf(w));
     body.scrollTop=scroll;
     if(focused&&!body.contains(document.activeElement))shut.focus({preventScroll:true});
     place();
@@ -427,7 +448,7 @@ export function createLayer(mount,actions={}){
 
   function place(){
     if(!open)return;
-    const x=centers.get(open==="lead"?"lead":open)??0;
+    const x=(centers.get(open)??0)-(band.scrollLeft||0);
     const width=mount.clientWidth||400, size=Math.min(400,width);
     const left=Math.max(0,Math.min(width-size,x-34));
     card.style.left=left+"px";
@@ -459,6 +480,7 @@ export function createLayer(mount,actions={}){
   function close(restore=false){
     if(!open)return;
     const inside=card.contains(document.activeElement);
+    if(opener===replyButton&&view?.questions?.[0]?.id!==open)opener=nodes.get(open)?.hit;
     open=null;forms.clear();card.hidden=true;body.replaceChildren();
     links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the lead now");
     for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
@@ -478,6 +500,7 @@ export function createLayer(mount,actions={}){
     size.observe(card);size.observe(mount.parentNode);
   }
   globalThis.addEventListener?.("resize",place);
+  band.addEventListener("scroll",place);
 
   function pulse(p){
     // A fast start can return its worker ID before the placeholder gets a frame.
@@ -490,7 +513,7 @@ export function createLayer(mount,actions={}){
   function reset(){
     close();view=null;queued.length=0;announced=null;set(voice,"");
     for(const animation of flight.getAnimations?.({subtree:true})??[])animation.cancel();
-    flight.replaceChildren();row.replaceChildren();centers.clear();nodes.clear();
+    flight.replaceChildren();row.replaceChildren();centers.clear();nodes.clear();names.clear();
     mount.hidden=true;ask.hidden=true;
   }
   return {

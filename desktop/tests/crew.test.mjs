@@ -345,7 +345,7 @@ test("The layer shows the lead, ten workers, their states and the open question"
   assert.match(w1.find("crew-hit").attributes["aria-label"],/^Researcher, Haiku 5\.5, done, 1 of 3, Two helpers are unused/);
   assert.equal(nodes[2].find("crew-full").hidden,false);
   assert.equal(nodes[1].find("crew-full").hidden,true);
-  // Ten workers do not fit a line of text each, so only the stem of avatars shows.
+  // Ten workers share a compact row of avatars, IDs and access marks.
   assert.equal(mount.dataset.density,"dots");
   assert.equal(density(730,3),"full");
   assert.equal(density(564,4),"short");
@@ -378,6 +378,32 @@ test("The layer shows the lead, ten workers, their states and the open question"
   // No workers, no layer.
   layer.render({workers:[],starting:[],questions:[],lead:{}});
   assert.equal(mount.hidden,true);
+});
+
+test("Crowded rows keep active workers, open questions, full access and distinct names",async()=>{
+  const {createLayer}=await import("../ui/live.js");
+  const mount=dom(), crew=new Crew(run), layer=createLayer(mount);
+  for(let n=1;n<=11;n++){
+    const agent={run_id:run,agent_id:"w"+n,specialist:"reviewer",access:n===2?"full":null};
+    crew.row({agent});
+    crew.row({event:{...agent,kind:"agent_start",seq:n}});
+  }
+  crew.message(msg(12,"w1","lead","question","Ship?"));
+  layer.render(crew.view());
+  const nodes=mount.all("crew-node");
+  assert.equal(nodes.length,12);
+  for(let i=1;i<=11;i++){
+    assert.equal(nodes[i].dataset.id,"w"+i);
+    assert.match(nodes[i].find("crew-hit").getAttribute("aria-label"),new RegExp("w"+i+"\\b"));
+    assert.ok(nodes[i].find("crew-name").textContent.includes("w"+i));
+  }
+  assert.match(mount.find("crew-ask").textContent,/w1/);
+  assert.match(mount.find("crew-caption").textContent,/! full/);
+  crew.message(msg(13,"w2","lead","done","Finished",{status:"idle"}));
+  crew.message(msg(14,"w3","lead","done","Failure",{status:"failed"}));
+  layer.render(crew.view());
+  assert.ok(mount.all("crew-node").some(node=>node.dataset.id==="w2"));
+  assert.match(mount.find("crew-more").find("crew-hit").title,/1 failed/);
 });
 
 test("A start shows a new seat until the worker joins",async()=>{
