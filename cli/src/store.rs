@@ -316,8 +316,15 @@ impl Db {
                 upsert_agent(&tx, agent)?;
             } else if msg.get("msg").is_some() {
                 // Resume data stays on the store thread and never goes on the wire.
-                let recipients = msg.as_object_mut().unwrap().remove("recipients");
+                let recipients = msg.as_object_mut().unwrap().remove("resume");
                 let message = &mut msg["msg"];
+                if message["to"] == "*" {
+                    let workers = recipients
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .context("A broadcast requires recipients.")?;
+                    message["recipients"] = workers.iter().map(|w| w["id"].clone()).collect();
+                }
                 let seq = messages::insert(&tx, message)?;
                 messages::track(&tx, message, seq, recipients)?;
                 message["seq"] = seq.into();

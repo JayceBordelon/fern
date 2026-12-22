@@ -131,6 +131,13 @@ struct Output {
     ended: bool,
 }
 
+struct Launch {
+    child: Child,
+    input: String,
+    token: String,
+    workspace: Option<tempfile::TempDir>,
+}
+
 struct Process {
     run: String,
     id: String,
@@ -615,11 +622,16 @@ impl Daemon {
     /// Starts one attempt. The ledger files it under `kind`, which says how it came about.
     async fn spawn_worker(
         self: &Arc<Self>,
-        mut w: Worker,
+        w: Worker,
         prompt: &str,
         kind: &str,
         batch: &[Delivery],
     ) -> Result<()> {
+        let launch = self.launch(&w, prompt).await?;
+        self.activate(w, launch, kind, batch).await
+    }
+
+    async fn launch(&self, w: &Worker, prompt: &str) -> Result<Launch> {
         let mut prepared = harness::worker(
             w.harness(),
             &w.run,
@@ -635,17 +647,39 @@ impl Daemon {
         disk::guard(&w.cwd).await?;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let input = prepared.input.take().context("Missing worker input")?;
-        w.token = uuid::Uuid::new_v4().to_string();
-        let mut child = prepared
+        let token = uuid::Uuid::new_v4().to_string();
+        let child = prepared
             .cmd
             .current_dir(&w.cwd)
             .process_group(0)
-            .env("FERN_WORKER_TOKEN", &w.token)
+            .env("FERN_WORKER_TOKEN", &token)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+        Ok(Launch {
+            child,
+            input,
+            token,
+            workspace: prepared.workspace,
+        })
+    }
+
+    async fn activate(
+        self: &Arc<Self>,
+        mut w: Worker,
+        launch: Launch,
+        kind: &str,
+        batch: &[Delivery],
+    ) -> Result<()> {
+        let Launch {
+            mut child,
+            input,
+            token,
+            workspace,
+        } = launch;
+        w.token = token;
         let pid = child.id().context("Worker process has no pid")? as i32;
         w.pid = Some(pid);
         let (inbox, input) = Mailbox::open(w.harness(), input, batch);
@@ -691,7 +725,7 @@ impl Daemon {
             done,
             child,
             input,
-            workspace: prepared.workspace,
+            workspace,
         });
         Ok(())
     }

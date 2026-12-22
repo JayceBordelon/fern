@@ -152,6 +152,7 @@ async fn claude_delivery() {
         .await
         .unwrap();
     let answer = line.last().unwrap();
+    assert!(answer.get("recipients").is_none());
     assert_eq!(answer["re"], question["seq"]);
     assert_eq!(answer["kind"], "answer");
     tool(
@@ -588,8 +589,10 @@ async fn claude_echo_across_result_and_slow_exit() {
 }
 
 #[tokio::test]
-async fn broadcasts_skip_final_workers_and_failures_explain_missing_messages() {
-    if !isolated_here("broadcasts_skip_final_workers_and_failures_explain_missing_messages") {
+async fn broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopped_workers() {
+    if !isolated_here(
+        "broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopped_workers",
+    ) {
         return;
     }
     let app = fixture().await;
@@ -639,10 +642,56 @@ async fn broadcasts_skip_final_workers_and_failures_explain_missing_messages() {
     .await
     .unwrap();
     let before = app.sync.failures().await.len();
+    let mut live = Viewer::open(&app, Some("r")).await;
     let sent = tool(&app, "worker_send", json!({"worker":"*","message":"all"})).await;
-    assert_eq!(sent["workers"].as_array().unwrap().len(), 1);
-    assert_eq!(sent["workers"][0]["worker"], active);
+    assert_eq!(sent["workers"].as_array().unwrap().len(), 2);
+    assert_eq!(sent["workers"][0]["worker"], idle);
+    assert_eq!(sent["workers"][0]["delivery"], "resumed");
+    assert_eq!(sent["workers"][1]["worker"], active);
+    let broadcast = |row: &Value| row["msg"]["seq"] == sent["seq"];
+    let rows = live.until(broadcast).await;
+    let delivered = rows.last().unwrap();
+    assert_eq!(delivered["msg"]["recipients"], json!([idle, active]));
+    assert!(delivered.get("resume").is_none());
+    assert!(!delivered.to_string().contains("test-session"));
+    assert!(
+        rows.iter()
+            .filter_map(|row| row.get("msg"))
+            .filter(|m| m["to"] != "*")
+            .all(|m| m.get("recipients").is_none())
+    );
+    assert_eq!(wait(&app).await[0]["text"], "corrected");
     assert_eq!(app.sync.failures().await.len(), before);
+    tool(&app, "worker_stop", json!({"worker":active})).await;
+    let later = start(&app, model, "edit later").await;
+    let mut replay = Viewer::open(&app, Some("r")).await;
+    let rows = replay.until(broadcast).await;
+    assert_eq!(rows.last().unwrap(), delivered);
+    assert!(!messages::addressed(&delivered["msg"], Some(&later)));
+    assert!(!messages::addressed(&delivered["msg"], Some(&stopped)));
+    assert!(!messages::addressed(&delivered["msg"], Some(&failed)));
+    app.shutdown_workers().await;
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn broadcast_excludes_an_idle_worker_that_cannot_resume() {
+    if !isolated_here("broadcast_excludes_an_idle_worker_that_cannot_resume") {
+        return;
+    }
+    let app = fixture().await;
+    let model = "claude-sonnet-5-5";
+    let idle = start(&app, model, "edit").await;
+    assert_eq!(wait(&app).await[0]["status"], "idle");
+    let active = start(&app, model, "linger active").await;
+    fs::remove_file("claude").unwrap();
+    let mut live = Viewer::open(&app, Some("r")).await;
+    let sent = tool(&app, "worker_send", json!({"worker":"*","message":"all"})).await;
+    assert_eq!(sent["workers"][0]["worker"], idle);
+    assert!(sent["workers"][0]["error"].is_string());
+    let rows = live.until(|r| r["msg"]["seq"] == sent["seq"]).await;
+    assert_eq!(rows.last().unwrap()["msg"]["recipients"], json!([active]));
+    assert_eq!(app.store.worker_pending("r".into()).await.unwrap().len(), 1);
     tool(&app, "worker_stop", json!({"worker":active})).await;
     app.store.close().await.unwrap();
 }

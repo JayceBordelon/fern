@@ -46,19 +46,24 @@ pub(super) fn track(
     Ok(())
 }
 
+fn check_reply(tx: &Connection, run: &str, to: &str, re: i64) -> Result<()> {
+    ensure!(
+        tx.prepare_cached(
+            "SELECT 1 FROM events WHERE seq = ?1 AND run_id = ?2 AND kind = 'question'
+                 AND message IS NOT NULL AND (agent_id = ?3 OR ?3 = '*')"
+        )?
+        .exists(params![re, run, to])?,
+        "Reply to a question from this worker in this run."
+    );
+    Ok(())
+}
+
 pub(super) fn insert(tx: &Transaction<'_>, msg: &Value) -> Result<i64> {
     let run = msg["run"].as_str().context("Missing run")?;
     let from = msg["from"].as_str().context("Missing sender")?;
     let to = msg["to"].as_str().context("Missing recipient")?;
     if let Some(re) = msg["re"].as_i64() {
-        ensure!(
-            tx.prepare_cached(
-                "SELECT 1 FROM events WHERE seq = ?1 AND run_id = ?2 AND kind = 'question'
-                 AND message IS NOT NULL AND (agent_id = ?3 OR ?3 = '*')"
-            )?
-            .exists(params![re, run, to])?,
-            "Reply to a question from this worker in this run."
-        );
+        check_reply(tx, run, to, re)?;
     }
     // A run without a registered driver still has a worker workspace.
     // Prefer the driver's scope for broadcasts when it exists.
@@ -82,6 +87,11 @@ pub(super) fn decode(seq: i64, body: &str) -> Result<Value> {
 }
 
 impl Store {
+    pub(crate) async fn validate_reply(&self, run: String, to: String, seq: i64) -> Result<()> {
+        self.call(move |db| check_reply(&db.conn, &run, &to, seq))
+            .await
+    }
+
     pub(crate) async fn worker_cursor(&self) -> Result<u64> {
         self.call(|db| {
             Ok(db.conn.query_row(

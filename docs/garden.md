@@ -5,7 +5,7 @@ description: Follow progress, answer questions and inspect local activity.
 
 ## Messages
 
-The lead can send a message to a worker by ID. A broadcast reaches only working and waiting workers. Messages are limited to 16 KiB of UTF-8. Use `worker_status` to see the latest reply, the full reply history, pending sequence numbers and the last delivered sequence.
+The lead can send a message to a worker by ID. A broadcast reaches working, waiting and resumable idle workers. Its `recipients` field lists the worker IDs that accepted the message at send time. Replay uses the same list. Messages are limited to 16 KiB of UTF-8. Use `worker_status` to see the latest reply, the full reply history, pending sequence numbers and the last delivered sequence.
 
 Claude workers can receive a message during a turn. Delivery remains pending until Claude echoes the message. Codex and Antigravity workers finish the current turn first. Fern sends their replies to the lead and starts the next turn with the queued messages. An idle worker resumes its session when addressed directly.
 

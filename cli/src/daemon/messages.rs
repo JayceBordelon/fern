@@ -4,7 +4,13 @@ use super::*;
 use tokio::time::{Instant, sleep_until};
 
 pub(super) fn addressed(msg: &Value, to: Option<&str>) -> bool {
-    to.is_none_or(|id| msg["to"] == id || (id.starts_with('w') && msg["to"] == "*"))
+    to.is_none_or(|id| {
+        msg["to"] == id
+            || (msg["to"] == "*"
+                && msg["recipients"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|recipient| recipient == id)))
+    })
 }
 
 pub(crate) fn message(run: &str, from: &str, to: &str, kind: &str, text: &str) -> Value {
@@ -115,7 +121,8 @@ mod tests {
         q["msg"]["ts_ms"] = 42.into();
         let note = message("r1", "w2", "lead", "note", "working");
         let other = message("r2", "w1", "lead", "question", "elsewhere");
-        let all = message("r1", "lead", "*", "note", "everyone");
+        let mut all = message("r1", "lead", "*", "note", "everyone");
+        all["resume"] = json!([{"id":"w1","session":"private"}]);
         let only = message("r1", "lead", "w2", "note", "private");
         let event = json!({"event":{"run_id":"r1","agent_id":"w2","kind":"tool"}});
         app.record(|_| {
@@ -148,8 +155,13 @@ mod tests {
         q["msg"]["seq"] = 4.into();
         assert_eq!(next(&mut lead).await, q);
         assert_eq!(next(&mut lead).await["msg"]["seq"], 11);
-        assert_eq!(next(&mut worker).await["msg"]["seq"], 5);
-        assert_eq!(next(&mut worker).await["msg"]["seq"], 10);
+        for seq in [5, 10] {
+            let row = next(&mut worker).await;
+            assert_eq!(row["msg"]["seq"], seq);
+            assert_eq!(row["msg"]["recipients"], json!(["w1"]));
+            assert!(!row.to_string().contains("private"));
+            assert!(!addressed(&row["msg"], Some("w2")));
+        }
         assert_eq!(next(&mut raw).await["event"]["seq"], 2);
         assert_eq!(next(&mut raw).await, q);
         for n in [5, 6, 7, 9, 10, 11] {
@@ -334,7 +346,7 @@ mod tests {
         let seq = app
             .record(|_| {
                 let mut row = message("run", "lead", "*", "note", "broadcast");
-                row["recipients"] = json!([{"id":"w1","session":"private"}]);
+                row["resume"] = json!([{"id":"w1","session":"private"}]);
                 Ok(vec![row])
             })
             .await?

@@ -148,7 +148,7 @@ impl Daemon {
         let mut row = message(run, id, "lead", "question", text);
         let queued = self.workers.with(run, id, |w| w.harness() != "claude")?;
         if queued {
-            row["recipients"] = json!([self.workers.with(run, id, |w| w.resume_info())?]);
+            row["resume"] = json!([self.workers.with(run, id, |w| w.resume_info())?]);
         }
         let seq = self
             .record(|_| Ok(vec![row]))
@@ -208,13 +208,18 @@ impl Daemon {
                     .context("Set re to the sequence number of a question.")
             })
             .transpose()?;
+        if let Some(seq) = re {
+            self.store
+                .validate_reply(run.into(), target.into(), seq)
+                .await?;
+        }
         let ids = if target == "*" {
             self.workers
                 .list()
                 .into_iter()
                 .filter(|w| {
                     w["run"] == run
-                        && (w["status"] == "waiting"
+                        && (matches!(w["status"].as_str(), Some("waiting" | "idle"))
                             || (w["status"] == "working" && w["pid"].is_number()))
                 })
                 .map(|w| w["id"].as_str().unwrap().to_owned())
@@ -222,12 +227,12 @@ impl Daemon {
         } else {
             vec![target.to_owned()]
         };
-        ensure!(!ids.is_empty(), "No active workers in this run.");
+        ensure!(!ids.is_empty(), "No available workers in this run.");
         let mut ready = Vec::new();
         let mut reports = Vec::new();
         for id in ids {
-            match self.can_send(run, &id).await {
-                Ok(()) => ready.push(id),
+            match self.reserve_delivery(run, &id, text).await {
+                Ok(launch) => ready.push((id, launch)),
                 Err(e) if target == "*" => {
                     reports.push(json!({"worker":id, "error":e.to_string()}))
                 }
@@ -241,20 +246,21 @@ impl Daemon {
         let kind = if re.is_some() { "answer" } else { "note" };
         let mut row = message(run, "lead", target, kind, text);
         row["msg"]["re"] = re.into();
-        row["recipients"] = ready
+        row["resume"] = ready
             .iter()
-            .map(|id| self.workers.with(run, id, |w| w.resume_info()))
+            .map(|(id, _)| self.workers.with(run, id, |w| w.resume_info()))
             .collect::<Result<Vec<_>>>()?
             .into();
         let seq = self
             .record(|_| Ok(vec![row]))
             .await?
             .context("Missing message sequence")?;
-        for id in ready {
+        for (id, launch) in ready {
             match self
                 .deliver(
                     run,
                     &id,
+                    launch,
                     Delivery {
                         seq,
                         text: text.into(),
@@ -283,8 +289,10 @@ impl Daemon {
         }
     }
 
-    async fn can_send(&self, run: &str, id: &str) -> Result<()> {
-        let cwd = self.workers.with(run, id, |w| -> Result<_> {
+    // Reserve a mailbox slot or open the resume process before freezing
+    // the recipient list. Input waits until the message is durable.
+    async fn reserve_delivery(&self, run: &str, id: &str, text: &str) -> Result<Option<Launch>> {
+        let resume = self.workers.with(run, id, |w| -> Result<_> {
             if let Some(inbox) = &w.inbox {
                 ensure!(!w.cancel.is_cancelled(), "{id} is stopping.");
                 inbox.check()?;
@@ -295,31 +303,33 @@ impl Daemon {
                 w.output.session.is_some(),
                 "{id} never started a session, so there is nothing to resume."
             );
-            Ok(Some(w.cwd.clone()))
+            Ok(Some(w.clone()))
         })??;
-        if let Some(path) = cwd {
-            disk::guard(&path).await?;
+        match resume {
+            Some(w) => self.launch(&w, text).await.map(Some),
+            None => Ok(None),
         }
-        Ok(())
     }
 
     async fn deliver(
         self: &Arc<Self>,
         run: &str,
         id: &str,
+        launch: Option<Launch>,
         item: Delivery,
     ) -> Result<&'static str> {
-        if let Some(result) = self.workers.with(run, id, |w| {
-            if w.delivered_seq.is_some_and(|seq| seq >= item.seq) {
-                return Some(Ok("delivered"));
-            }
-            w.inbox.as_mut().map(|inbox| inbox.send(item.clone()))
-        })? {
-            return result;
+        if let Some(launch) = launch {
+            let w = self.workers.with(run, id, |w| w.clone())?;
+            self.activate(w, launch, "worker.followed_up", &[item])
+                .await?;
+            return Ok("resumed");
         }
-        let w = self.workers.with(run, id, |w| w.clone())?;
-        self.resume_queued(&w, &[item]).await?;
-        Ok("resumed")
+        self.workers.with(run, id, |w| {
+            if w.delivered_seq.is_some_and(|seq| seq >= item.seq) {
+                return Ok("delivered");
+            }
+            w.inbox.as_mut().context("Worker inbox closed.")?.send(item)
+        })?
     }
 }
 

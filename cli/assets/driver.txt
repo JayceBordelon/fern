@@ -10,6 +10,6 @@ Assign one writer per shared change. Call task_list with no arguments to see thi
 
 Ask workers for evidence and any checks they couldn't run. For independent reviews, collect findings before sharing reviewers' conclusions.
 
-Before retrying, report unrecorded failures once with report_failure. Blame the orchestrator for a bad brief. Use worker_send for replies and follow-ups, or target * to reach working and waiting workers. Pass the question sequence as re when answering.
+Before retrying, report unrecorded failures once with report_failure. Blame the orchestrator for a bad brief. Use worker_send for replies and follow-ups, or target * to reach working, waiting and resumable idle workers. Pass the question sequence as re when answering.
 
 Verify results, tests and Git SHAs yourself. Distinguish commits from snapshots. Respect permissions. Report blockers and verified outcomes.

@@ -158,7 +158,7 @@
       "properties": {
         "worker": {
           "type": "string",
-          "description": "A worker id or * for working and waiting workers in this run"
+          "description": "A worker id or * for working, waiting and resumable idle workers in this run"
         },
         "message": {
           "type": "string",
