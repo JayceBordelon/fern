@@ -73,8 +73,8 @@ const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?
 const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source FROM agents";
 const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source FROM agents WHERE run_id = ?1";
 // Only daemon telemetry, relative file changes and agent messages may be replayed over loopback.
-const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
-const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
+const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR (?3 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
+const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR (?4 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
 
 /// Work sent to the store thread. Each call runs to completion before the next one starts.
 enum Job {
@@ -149,7 +149,17 @@ impl Store {
         last: i64,
         run: Option<String>,
     ) -> Result<Vec<Value>> {
-        self.call(move |db| db.replay_page(after, last, run.as_deref()))
+        self.stream_page(after, last, run, true).await
+    }
+
+    pub(crate) async fn stream_page(
+        &self,
+        after: i64,
+        last: i64,
+        run: Option<String>,
+        files: bool,
+    ) -> Result<Vec<Value>> {
+        self.call(move |db| db.replay_page(after, last, run.as_deref(), files))
             .await
     }
 
@@ -373,10 +383,20 @@ impl Db {
         Ok((runs, agents, last))
     }
 
-    fn replay_page(&self, after: i64, last: i64, run: Option<&str>) -> Result<Vec<Value>> {
+    fn replay_page(
+        &self,
+        after: i64,
+        last: i64,
+        run: Option<&str>,
+        files: bool,
+    ) -> Result<Vec<Value>> {
         let mut page = match run {
-            None => query_json(&self.conn, REPLAY_PAGE, params![after, last]),
-            Some(run) => query_json(&self.conn, REPLAY_PAGE_OF_RUN, params![run, after, last]),
+            None => query_json(&self.conn, REPLAY_PAGE, params![after, last, files]),
+            Some(run) => query_json(
+                &self.conn,
+                REPLAY_PAGE_OF_RUN,
+                params![run, after, last, files],
+            ),
         }?;
         for row in &mut page {
             if let Some(Value::String(path)) = row.as_object_mut().unwrap().remove("file_path") {

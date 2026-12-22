@@ -235,6 +235,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         None
     };
     let plans = to.is_none() && params.contains_key("usage");
+    let files = to.is_none() && (run.is_some() || params.get("files").is_some_and(|v| v == "1"));
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
     let log = app.log.lock().await;
@@ -270,7 +271,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         }
         let mut seq=after;
         while seq<last && !app.stop.is_cancelled(){
-            match app.store.replay_page(seq,last,run.clone()).await {
+            match app.store.stream_page(seq,last,run.clone(),files).await {
                 Ok(page) if page.is_empty()=>break,
                 Ok(page) => for row in page {
                     seq = row["seq"].as_i64().unwrap_or(last);
