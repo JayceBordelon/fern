@@ -706,7 +706,7 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         "-c".to_owned(),
         format!("mcp_servers.fern.args={}", serde_json::to_string(args)?),
         "-c".to_owned(),
-        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
+        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_OTLP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
         "-c".to_owned(),
         "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
     ])
@@ -1940,6 +1940,9 @@ done
             json!(["mcp", "--run", "r7", "--worker-cwd", cwd])
         );
         assert_eq!(server["default_tools_approval_mode"], "approve");
+        for key in ["FERN_HOME", "FERN_HTTP_PORT", "FERN_OTLP_PORT"] {
+            assert!(server["env_vars"].as_array().unwrap().contains(&json!(key)));
+        }
         assert_eq!(config["otel"]["log_user_prompt"], false);
         assert_eq!(
             config["otel"]["exporter"]["otlp-http"],
