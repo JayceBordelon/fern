@@ -201,11 +201,15 @@ async fn crew_list() {
     rows.extend(viewer.until(spoke("I found the bug.")).await);
     assert_eq!(said(&rows), ["I found the bug."]);
     assert_eq!(reports(&rows)[0]["reason"], "Waiting for logs");
+    let (_, replay, _) = app.store.replay_start(Some("crew".into())).await.unwrap();
     for (id, role) in [("w1", "researcher"), ("w2", "coder"), ("w3", "reviewer")] {
-        assert!(
-            rows.iter()
-                .any(|m| m["agent"]["agent_id"] == id && m["agent"]["role"] == role)
-        );
+        let live = rows.iter().find(|m| m["agent"]["agent_id"] == id).unwrap();
+        let saved = replay.iter().find(|m| m["agent_id"] == id).unwrap();
+        for agent in [&live["agent"], saved] {
+            assert_eq!(agent["role"], role);
+            assert_eq!(agent["effort"], "medium");
+            assert_eq!(agent["effort_source"], "default");
+        }
     }
     for who in ["w1", "w2"] {
         invoke(

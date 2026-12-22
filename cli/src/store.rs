@@ -16,7 +16,7 @@ mod messages;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -41,7 +41,7 @@ CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id);
 ";
 
 const UPSERT_RUN: &str = "INSERT INTO runs (run_id, harness, started_ms) VALUES (?1, ?2, ?3) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness";
-const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), access = COALESCE(excluded.access, agents.access)";
+const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), effort_source = COALESCE(excluded.effort_source, agents.effort_source), access = COALESCE(excluded.access, agents.access)";
 /// Also fills in what the ledger needs, with the model and workspace as they are at this point in the batch.
 /// An agent without a workspace of its own is filed with the driver.
 const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code, estimated_usd, event_id, status, model, scope)
@@ -70,9 +70,8 @@ const EVENT_FIELDS: [&str; 16] = [
 ];
 const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY started_ms";
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
-const AGENTS: &str =
-    "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms FROM agents";
-const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms FROM agents WHERE run_id = ?1";
+const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source FROM agents";
+const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source FROM agents WHERE run_id = ?1";
 // Only daemon telemetry, relative file changes and agent messages may be replayed over loopback.
 const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
 const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
@@ -551,7 +550,7 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9..=14 => {}
+        9..=15 => {}
         _ => upgrade(&tx)?,
     }
     if from < 10 {
@@ -575,7 +574,10 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             '$.specialist') WHERE json_type(resume,'$.specialist') IS NOT NULL;",
     )?;
     }
-    tx.execute_batch(messages::PEERS)?;
+    if from < 15 {
+        tx.execute_batch(messages::PEERS)?;
+    }
+    tx.execute_batch("ALTER TABLE agents ADD COLUMN effort_source TEXT")?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -672,6 +674,7 @@ fn upsert_agent(tx: &Transaction<'_>, agent: &Value) -> Result<()> {
         field(agent, "effort"),
         field(agent, "access"),
         field(agent, "first_ms"),
+        field(agent, "effort_source"),
     ])?;
     Ok(())
 }
@@ -918,7 +921,7 @@ PRAGMA user_version = 7;
         }
         assert_eq!(
             column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("first_ms")
+            Some("effort_source")
         );
         let conn = Connection::open(&path)?;
         let mode = conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?;
@@ -968,6 +971,24 @@ PRAGMA user_version = 7;
             .await?;
         let (_, agents, _) = store.replay_start(None).await?;
         assert_eq!(agents[0]["title"], "Retitled");
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v15_agents_keep_their_effort_without_inventing_a_source() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let store = Store::open(&path).await?;
+        store.write(vec![agent("r", "w1", Value::Null, 1)]).await?;
+        store.close().await?;
+        Connection::open(&path)?.execute_batch(
+            "ALTER TABLE agents DROP COLUMN effort_source;
+             PRAGMA user_version = 15;",
+        )?;
+        let store = Store::open(&path).await?;
+        let (_, agents, _) = store.replay_start(None).await?;
+        assert_eq!(agents[0]["effort"], "xhigh");
+        assert_eq!(agents[0].get("effort_source"), Some(&Value::Null));
         store.close().await
     }
 
@@ -1138,8 +1159,16 @@ PRAGMA user_version = 7;
         assert_eq!(
             column_names_of(&path, "agents")?,
             [
-                "run_id", "agent_id", "role", "title", "family", "model", "effort", "access",
-                "first_ms"
+                "run_id",
+                "agent_id",
+                "role",
+                "title",
+                "family",
+                "model",
+                "effort",
+                "access",
+                "first_ms",
+                "effort_source"
             ]
         );
         assert!(
@@ -1251,7 +1280,7 @@ PRAGMA user_version = 7;
             json!({
                 "run_id": "r7", "agent_id": "w1", "role": "implementer", "title": "Wire the tool",
                 "family": "openai", "model": "gpt-6.3-astra", "effort": "xhigh", "access": "full",
-                "first_ms": 710
+                "first_ms": 710, "effort_source": null
             })
         );
         assert_eq!(last, 4);
@@ -1282,7 +1311,7 @@ PRAGMA user_version = 7;
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         assert_eq!(
             column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("first_ms")
+            Some("effort_source")
         );
         // Opening the migrated database again changes nothing.
         let store = Store::open(&path).await?;
