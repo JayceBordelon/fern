@@ -149,6 +149,15 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
         "agy" => {
             let (dir, _) = agy_workspace_at(&config, orchestrate)?;
             cmd.args(["--no-server", "--add-dir"]).arg(dir.path());
+            if orchestrate {
+                // Headless Antigravity cannot prompt for MCP permission.
+                let settings = json!({"permissions":{"allow":[
+                    "mcp(fern/roles_list)", "mcp(fern/routing_guide)", "mcp(fern/task_list)",
+                    "mcp(fern/worker_start)", "mcp(fern/worker_status)", "mcp(fern/worker_send)",
+                    "mcp(fern/worker_stop)", "mcp(fern/milestones)"
+                ]}});
+                cmd.args(["--settings", &settings.to_string()]);
+            }
             workspace = Some(dir);
             if let Some(id) = resume {
                 cmd.args(["--conversation", id]);
@@ -706,7 +715,7 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         "-c".to_owned(),
         format!("mcp_servers.fern.args={}", serde_json::to_string(args)?),
         "-c".to_owned(),
-        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
+        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_OTLP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
         "-c".to_owned(),
         "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
     ])
@@ -1896,6 +1905,49 @@ done
     }
 
     #[tokio::test]
+    async fn desktop_agy_grants_only_fern_orchestration_in_headless_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("agy");
+        executable(&stub, "#!/bin/sh\nexit 1\n");
+        for orchestrate in [true, false] {
+            let prepared = desktop_stream(StreamTurn {
+                exe: Some(&stub),
+                path: dir.path().as_os_str(),
+                fern: Path::new("/opt/Fern Desktop/fern"),
+                cwd: Path::new("/work/chat"),
+                harness: "agy",
+                run: "r7",
+                model: "gemini-4-neon",
+                effort: "medium",
+                resume: Some("saved"),
+                orchestrate,
+            })
+            .await
+            .unwrap();
+            let args = strings(&prepared.cmd);
+            assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+            let settings = args.windows(2).find(|a| a[0] == "--settings");
+            assert_eq!(settings.is_some(), orchestrate);
+            if let Some(pair) = settings {
+                let config: Value = serde_json::from_str(&pair[1]).unwrap();
+                let rules = config["permissions"]["allow"].as_array().unwrap();
+                for tool in [
+                    "worker_start",
+                    "worker_send",
+                    "worker_status",
+                    "worker_stop",
+                ] {
+                    assert!(rules.contains(&json!(format!("mcp(fern/{tool})"))));
+                }
+                assert!(rules.iter().all(|r| {
+                    let rule = r.as_str().unwrap();
+                    rule.starts_with("mcp(fern/") && !rule.contains('*')
+                }));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn desktop_codex_uses_the_cli_and_inherits_project_instructions() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().as_os_str();
@@ -1940,6 +1992,9 @@ done
             json!(["mcp", "--run", "r7", "--worker-cwd", cwd])
         );
         assert_eq!(server["default_tools_approval_mode"], "approve");
+        for key in ["FERN_HOME", "FERN_HTTP_PORT", "FERN_OTLP_PORT"] {
+            assert!(server["env_vars"].as_array().unwrap().contains(&json!(key)));
+        }
         assert_eq!(config["otel"]["log_user_prompt"], false);
         assert_eq!(
             config["otel"]["exporter"]["otlp-http"],

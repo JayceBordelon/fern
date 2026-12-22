@@ -9,9 +9,9 @@ Fern Desktop includes the matching engine. You can use the app on its own.
 - Follow workers above the chat, read their messages and reply directly to an open question. Workers can also ask each other questions and keep the lead informed.
 - Open **Code** to review changes by worker, compare files with their starting commit and jump from a diff to the source.
 - Writing workers get separate Git worktrees and branches by default. Outside a repository, each gets a separate directory. Workers have full access by default. Use `full_access: false` in `worker_start` to request a sandbox.
-- Fern chooses the newest installed provider client and checks model compatibility. Each model has a default effort. Retrying a failed or incomplete task can raise the effort one level. Explicit choices stay fixed.
+- Fern chooses the newest installed provider client and checks model compatibility. Desktop shows the model’s default effort and how each worker’s effort was chosen. Retrying a failed or incomplete task can raise the effort one level. Explicit choices stay fixed.
 - Fern tracks message delivery across turns and recovers pending messages after a daemon restart. Desktop waits for workers to finish before upgrading the daemon.
-- **Before upgrading**, finish active work, quit Fern and back up the stopped daemon’s database and WAL files. The engine upgrades the ledger from v10 to v15. To roll back, restore the matching backup with the previous app.
+- **Before upgrading**, finish active work, quit Fern and back up the stopped daemon’s database and WAL files. The engine upgrades the ledger from v10 to v16. To roll back, restore the matching backup with the previous app.
 
 ## [1.0.0] - 2026-12-21
 

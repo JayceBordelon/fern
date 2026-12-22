@@ -6,16 +6,19 @@ export const sync = () => document.dispatchEvent(new Event("fern-sync"));
 export const follow = run => document.dispatchEvent(new CustomEvent("fern-follow",{detail:run}));
 export function setOptions(select, rows, preferred) {
   const choice = preferred || select.value;
-  select.replaceChildren(...rows.map(({id,name})=>new Option(name,id)));
+  select.replaceChildren(...rows.map(({id,name,hint})=>{
+    const option=new Option(name,id);
+    if(hint)option.dataset.hint=hint;
+    return option;
+  }));
   if (rows.some(r=>r.id===choice)) select.value=choice;
   sync();
 }
 export function efforts(models,model,id,preferred) {
-  const levels=models.find(m=>m.id===model)?.efforts || [];
+  const {efforts:levels=[],defaultEffort}=models.find(m=>m.id===model)||{};
   const names={low:"Low",medium:"Medium",high:"High",xhigh:"Extra high",max:"Max"};
-  const wanted=preferred || $(id).value || "xhigh";
-  const selected=levels.includes(wanted)?wanted:levels.includes("high")?"high":levels.at(-1);
-  setOptions($(id),levels.map(id=>({id,name:names[id]||id})),selected);
+  const selected=levels.includes(preferred)?preferred:defaultEffort;
+  setOptions($(id),levels.map(id=>({id,name:names[id]||id,hint:id===defaultEffort?"Default":""})),selected);
 }
 
 async function setupDockIcon() {

@@ -4,7 +4,7 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 
 **Version 1.0.1.** Desktop bundles its own engine. If you also use the standalone CLI, keep it at the same version. Desktop verifies the daemon protocol and local home before chat starts.
 
-**Database compatibility.** The new daemon upgrades the ledger to v15. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
+**Database compatibility.** The new daemon upgrades the ledger to v16. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. For isolated tests, set `FERN_HOME` to a new absolute directory and choose two distinct, unused ports with `FERN_HTTP_PORT` and `FERN_OTLP_PORT`.
 
 ## Start a chat
 
@@ -55,7 +55,7 @@ After an automatic decline, choose **Open client settings** or go to **Settings 
 
 The [Codex app server](https://developers.openai.com/codex/app-server/) reports Computer Use availability. Fern cannot install plugins or grant OS access.
 
-Antigravity can deny actions that need interactive review. Select an Antigravity model and choose **Settings > Advanced > Open Agent View** to review them.
+In Orchestrator mode, Antigravity can start, message, inspect and stop Fern workers without prompting. This permission applies only to the current session. Antigravity can deny actions that need interactive review. Select an Antigravity model and choose **Settings > Advanced > Open Agent View** to review them.
 
 ### Local controls
 

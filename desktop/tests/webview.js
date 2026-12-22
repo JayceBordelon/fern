@@ -280,6 +280,13 @@ async function suite(){
   check([...$("model").options].find(row=>row.text.includes("Claude Code")).value==="claude-opus-5-6","Opus first for Claude");
   document.querySelector("#model + .picker").click();
   await until("routing picker is usable",()=>visible($("picker-list")));
+  check(all(".picker-option").every(row=>row.textContent.endsWith(" default")),"model effort defaults");
+  all(".picker-option").find(row=>row.textContent.includes("Luna")).click();
+  check($("effort").value==="high","Luna catalog effort");
+  document.querySelector("#effort + .picker").click();
+  check(all(".picker-option").filter(row=>row.textContent.includes("Default")).map(row=>row.textContent).join()==="High · Default","one marked effort");
+  document.querySelector("#effort + .picker").click();
+  document.querySelector("#model + .picker").click();
   [...$("picker-list").children].find(row=>row.textContent.includes("Sonnet")).click();
   check($("model").value==="claude-sonnet-5-6"&&$("effort").value==="medium","Claude 5.6 default effort");
   $("preferences").close();

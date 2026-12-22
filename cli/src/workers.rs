@@ -279,7 +279,8 @@ Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you creat
             "neutral"
         };
         json!({"run_id":self.run,"agent_id":self.id,"role":self.role,"title":self.title,"family":family,"model":self.model(),
-            "effort":self.route["effort"],"access":self.full.then_some("full"),"first_ms":now_ms()})
+            "effort":self.route["effort"],"effort_source":self.route["effort_source"],
+            "access":self.full.then_some("full"),"first_ms":now_ms()})
     }
 }
 impl Workers {
@@ -1404,6 +1405,7 @@ mod tests {
         );
         assert!(!app.lead_connected("missing"));
 
+        // The workers belong to this process's lead session, so it may attach as their lead.
         let session = crate::process::lead_session(std::process::id() as i32, &[])?;
         for (run, id, cwd) in [
             ("r", "w1", "/project"),
@@ -1417,8 +1419,8 @@ mod tests {
                 run_dir: format!("/runs/{run}").into(),
                 branch: Some(format!("fern/{run}/{id}")),
                 base: Some("original".into()),
-                lead_session: Some(session.clone()),
                 prompt: "private".into(),
+                lead_session: Some(session.clone()),
                 ..Default::default()
             };
             app.workers.all.lock().unwrap().insert(id.into(), worker);
