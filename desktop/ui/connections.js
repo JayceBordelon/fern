@@ -13,7 +13,7 @@ const states={
   disabled:["Off","off"],
   failed:["Not working","bad"],
 };
-const problems={missing:"Not installed",timeout:"No answer in time",failed:"No answer"};
+const problems={missing:"Not installed",timeout:"No answer in time",config:"Bad settings file",workspace:"No workspace",failed:"No answer"};
 const setup={
   codex:"Add a server with `codex mcp add`, then sign in with `codex mcp login`.",
   claude:"Add a server with `claude mcp add`. Open Claude Code in this workspace to trust the folder and approve its servers, then use `/mcp` to sign in.",
@@ -82,7 +82,9 @@ function outcome(harness){
   const {state,servers}=seen.get(harness), name=clients[harness];
   if(state==="missing")return name+" was not found. Install it, then check again.";
   if(state==="timeout")return name+" did not answer in time. Try again.";
-  if(state!=="ok")return "Could not check "+name+". Choose a workspace, then try again.";
+  if(state==="config")return "Antigravity could not read its settings file ~/.gemini/config/mcp_config.json. Fix or remove it, then check again.";
+  if(state==="workspace")return "Choose a workspace, then check again.";
+  if(state!=="ok")return "Could not check "+name+". Open "+name+" in this workspace to see why.";
   const waiting=[...servers.values()].filter(({status})=>states[status]?.[1]==="act").length;
   return name+" lists "+servers.size+(servers.size===1?" server.":" servers.")+
     (waiting?" "+waiting+(waiting===1?" needs":" need")+" you. See Set up access.":"");
