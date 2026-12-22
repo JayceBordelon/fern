@@ -258,7 +258,12 @@ impl Worker {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
     }
     fn prompt(&self, prompt: &str) -> String {
-        format!("{prompt}
+        let network = if !self.full && self.harness() == "claude" {
+            "\n\nBash has no general internet access. Only HTTP and HTTPS destinations listed by URL at launch can be preapproved. Use WebFetch or WebSearch for other sites."
+        } else {
+            ""
+        };
+        format!("{prompt}{network}
 
 Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
     }
@@ -1554,6 +1559,22 @@ mod tests {
         drop(pause);
         assert_eq!(report.await?["recorded"], true);
         app.store.close().await
+    }
+
+    #[test]
+    fn only_sandboxed_claude_warns_about_restricted_shell_network() {
+        for (harness, full, restricted) in [
+            ("claude", false, true),
+            ("claude", true, false),
+            ("codex", false, false),
+            ("agy", false, false),
+        ] {
+            let prompt = started(harness, "test", full).prompt("task");
+            assert_eq!(
+                prompt.contains("Bash has no general internet access"),
+                restricted
+            );
+        }
     }
 
     #[test]

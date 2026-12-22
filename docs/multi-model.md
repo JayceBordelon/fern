@@ -72,4 +72,8 @@ Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<r
 
 A running worker can use `commit` to stage its changes and return the commit ID for the lead to integrate.
 
-Workers run with full access by default. Set `full_access: false` for sandboxed file access with internet. For shell commands in sandboxed Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available.
+Workers run with full access by default. Set `full_access: false` to sandbox file access. Sandboxed Codex and Antigravity workers can use the network.
+
+**Sandboxed Claude has no general shell network access.** WebFetch and WebSearch remain available. For Bash commands such as `curl`, Fern preapproves up to 128 HTTP or HTTPS host and port pairs from URLs in the current launch text. Include every required URL, including redirect destinations, in the task or resume message. Repeat them on each resume. A mid-turn message cannot change a running sandbox.
+
+The [Claude Code sandbox settings](https://code.claude.com/docs/en/settings-reference#sandbox-network-alloweddomains) support individual domains and subdomains. A bare wildcard does not grant general outbound access. The start result’s `access.internet` includes web tools.
