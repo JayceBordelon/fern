@@ -35,8 +35,35 @@ async function controller(name){
   const connection=status=>events["live-connection"]({payload:{run,status}});
   connection("live");
   frame();
-  return {mount,chat,frame,fire,start,events,run,connection,animations};
+  return {mount,chat,frame,frames,fire,start,events,run,connection,animations};
 }
+
+test("Streaming text leaves Reply alone and live updates keep the focused controls",async()=>{
+  const {mount,events,run,chat,frame,frames}=await controller("focus");
+  const mail=(seq,kind)=>events["live-msg"]({payload:{run,replay:false,
+    msg:{seq,kind,from:"w1",to:"lead",text:"New message"}}});
+  mail(1,"question");frame();
+  const reply=mount.find("crew-ask").children.at(-1);
+  reply.focus();
+  chat("delta",{id:"m",text:"Partial text"});
+  assert.equal(frames.length,0);
+  mail(2,"note");frame();
+  assert.ok(reply.isConnected);
+  reply.onclick();
+  const close=mount.find("crew-close"), field=mount.find("crew-reply").children[0];
+  field.value="Draft";
+  close.focus();
+  mail(3,"question");frame();
+  assert.ok(close.isConnected);
+  assert.equal(mount.find("crew-reply").children[0],field);
+  assert.equal(field.value,"Draft");
+  close.onclick();
+  mount.find("crew-lead").find("crew-hit").onclick();
+  const link=mount.find("crew-row-link");
+  link.focus();
+  mail(4,"note");frame();
+  assert.ok(link.isConnected);
+});
 
 test("Starts completing before paint still travel to the assigned worker",async()=>{
   const {start,frame,mount,animations}=await controller("fast");

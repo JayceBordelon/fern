@@ -134,6 +134,7 @@ document.addEventListener("fern-follow", ({detail: run}) => {
 
 // Every event of this chat, before the chat handles it.
 document.addEventListener("fern-chat", ({detail: m}) => {
+  if (m.type === "delta") return;
   if (["done", "error", "closed"].includes(m.type)) crew.finishTurn();
   switch (m.type) {
     case "ready":
