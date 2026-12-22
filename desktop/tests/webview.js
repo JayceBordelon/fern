@@ -100,7 +100,7 @@ async function demo(model){
     return face.clientWidth>0&&(!visible(name)||name.clientWidth>0&&name.scrollHeight<=name.clientHeight+1);
   }),2500);
   check(new Set(workers().map(node=>node.dataset.family)).size===3,"worker variation");
-  workers()[0].querySelector(".crew-hit").click();
+  workers()[0].querySelector(".crew-messages").click();
   const card=document.querySelector(".crew-card");
   await until("worker card with estimate",()=>visible(card)&&card.textContent.includes("Est. $"));
   await capture("worker-card");
