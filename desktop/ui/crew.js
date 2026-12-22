@@ -81,13 +81,15 @@ export class Crew {
     this.sent=-1;
     this.after=-1;
     this.joined=0;
+    this.subagents=0;
   }
 
+  // Fern workers keep their id. Other agents, such as Claude subagents, get s1, s2, ... as they join.
   worker(id){
     let w=this.workers.get(id);
     if(!w){
       const number=/^w(\d{1,9})$/.exec(id);
-      w={id,name:"Worker",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
+      w={id,alias:/^w\d+$/.test(id)?id:"s"+(++this.subagents),name:"Worker",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
         step:"",progress:null,cost:null,unpriced:false,questions:new Map(),peerQuestion:null,note:null,reply:null,end:null,
         get question(){return this.questions.values().next().value??null;},
         history:[],seq:-1,changed:0,order:number?Number(number[1]):1e9+this.joined++};
@@ -332,9 +334,15 @@ export class Crew {
     return [{from:"lead",to:id,kind:"answer"}];
   }
 
+  // The name a person reads for an agent. Lookups and routes keep the real id.
+  // Read only: an agent not yet seen in the roster keeps its id until it joins.
+  alias(id){
+    return this.workers.get(id)?.alias??id;
+  }
+
   describe(id){
     const w=this.workers.get(id);
-    return [id,w?.name!=="Worker"&&w?.name,modelName(w?.model)].filter(Boolean).join(" · ");
+    return [w?.alias??id,w?.name!=="Worker"&&w?.name,modelName(w?.model)].filter(Boolean).join(" · ");
   }
 
   view(connection="live",liveThrough=this.received){
@@ -351,8 +359,8 @@ export class Crew {
         // A local worker_start can return before the roster subscription opens.
         return {...w,state:connection==="connecting"&&w.seq<0?"starting":"offline"};
       });
-    const questions=workers.flatMap(({id,name,model,questions})=>
-      Array.from(questions.values(),question=>({id,name,model,question}))).sort((a,b)=>a.question.seq-b.question.seq);
+    const questions=workers.flatMap(({id,alias,name,model,questions})=>
+      Array.from(questions.values(),question=>({id,alias,name,model,question}))).sort((a,b)=>a.question.seq-b.question.seq);
     const counts={working:0,waiting:0,done:0,failed:0,stopped:0};
     for(const w of workers)counts[w.state]=(counts[w.state]||0)+1;
     return {run:this.run,connection,workers,starting:[...this.starting.values()],questions,counts};

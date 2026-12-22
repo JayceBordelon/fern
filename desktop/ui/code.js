@@ -3,11 +3,11 @@ import {createEdits} from "./edits.js"
 
 const $ = id => document.getElementById(id)
 const rank = id => id === "lead" ? 0 : Number(id.slice(1))
-const authorName = id => id === "lead" ? "Orchestrator" : id
 const key = ({author, path}) => author + "/" + path
 const status = {A:"Added", "?":"Untracked", D:"Deleted", M:"Modified", T:"Type changed"}
 
-export function createCode(invoke, layer, describe) {
+export function createCode(invoke, layer, describe, alias) {
+  const authorName = id => id === "lead" ? "Orchestrator" : alias(id)
   const views = $("run-views"), panel = $("code"), agents = $("agents-view"), code = $("code-view")
   const side = element("aside", "code-sidebar")
   const header = element("div", "files-head"), count = element("span", "files-count")
