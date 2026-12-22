@@ -27,9 +27,9 @@ Codex receives the combined developer instructions in a `-c` argument. Anyone wh
 | `say` | A running worker can show a one-line status. |
 | `worker_state` | A running worker can report `waiting` with an optional reason, then return to `working`. |
 
-### Specialists and status
+### Roles and status
 
-Set the optional `specialist` on `worker_start` to give the worker a focused brief. Its role, model routing and permissions still apply.
+Use the optional `role` on worker_start to select the brief and avatar. The task still determines routing and the default workspace.
 
 - Build with `researcher`, `coder` or `reviewer`.
 - Check quality with `debugger`, `tester` or `profiler`.

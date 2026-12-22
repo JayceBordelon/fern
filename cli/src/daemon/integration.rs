@@ -166,12 +166,12 @@ async fn crew_list() {
         None,
     );
     let mut viewer = Viewer::open(&app, Some("crew")).await;
-    for (specialist, prompt) in [
+    for (role, prompt) in [
         ("researcher", "linger on research"),
         ("coder", "linger on coding"),
         ("reviewer", "review"),
     ] {
-        let request = json!({"task":"implement","workspace":"shared","specialist":specialist,
+        let request = json!({"task":"implement","workspace":"shared","role":role,
             "title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         invoke(&app, Some("crew"), None, "worker_start", &request)
             .await
@@ -201,10 +201,10 @@ async fn crew_list() {
     rows.extend(viewer.until(spoke("I found the bug.")).await);
     assert_eq!(said(&rows), ["I found the bug."]);
     assert_eq!(reports(&rows)[0]["reason"], "Waiting for logs");
-    for (id, specialty) in [("w1", "researcher"), ("w2", "coder"), ("w3", "reviewer")] {
+    for (id, role) in [("w1", "researcher"), ("w2", "coder"), ("w3", "reviewer")] {
         assert!(
             rows.iter()
-                .any(|m| m["agent"]["agent_id"] == id && m["agent"]["specialist"] == specialty)
+                .any(|m| m["agent"]["agent_id"] == id && m["agent"]["role"] == role)
         );
     }
     for who in ["w1", "w2"] {

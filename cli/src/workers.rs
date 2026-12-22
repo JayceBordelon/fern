@@ -31,8 +31,6 @@ mod recovery;
 use mailbox::{Delivery, Input, Mailbox};
 #[cfg(test)]
 mod lifecycle;
-mod specialists;
-use specialists::Specialist;
 
 const RECONNECT: &str = "Reconnecting...";
 
@@ -90,8 +88,6 @@ struct Worker {
     start_title: String,
     task: String,
     role: String,
-    /// What the driver asked it to be good at. It never changes the role, the access or the route.
-    specialist: Option<&'static Specialist>,
     size: String,
     prompt: String,
     full: bool,
@@ -207,9 +203,6 @@ impl Worker {
         if let (Value::Object(route), Value::Object(fields)) = (&mut v, fields) {
             route.extend(fields);
         }
-        if let Some(s) = self.specialist {
-            v["specialist"] = s.name.into();
-        }
         v
     }
     fn failure(&self, at: i64) -> Value {
@@ -225,7 +218,7 @@ impl Worker {
             "neutral"
         };
         json!({"run_id":self.run,"agent_id":self.id,"role":self.role,"title":self.title,"family":family,"model":self.model(),
-            "effort":self.route["effort"],"access":self.full.then_some("full"),"specialist":self.specialist.map(|s|s.name),"first_ms":now_ms()})
+            "effort":self.route["effort"],"access":self.full.then_some("full"),"first_ms":now_ms()})
     }
 }
 impl Workers {
@@ -417,7 +410,15 @@ impl Daemon {
             "Give the worker a short plain-language title."
         );
         let task = text(&args["task"]);
-        let role = args["role"].as_str().unwrap_or(role_name(task)?);
+        ensure!(
+            args.get("specialist").is_none(),
+            "Choose a role with role, using roles_list."
+        );
+        let role = args
+            .get("role")
+            .map(|v| v.as_str().context("Choose a role from roles_list."))
+            .transpose()?
+            .unwrap_or(role_name(task)?);
         let roles: Value = serde_json::from_str(include_str!("../roles.default.json"))?;
         let spec = roles["roles"]
             .as_array()
@@ -425,7 +426,6 @@ impl Daemon {
             .iter()
             .find(|r| r["name"] == role)
             .context("Unknown role. Call roles_list to see them.")?;
-        let specialist = specialists::named(args)?;
         let size = args["size"].as_str().unwrap_or("medium");
         let cwd = match args["cwd"].as_str() {
             Some(s) => s.to_string(),
@@ -518,7 +518,7 @@ impl Daemon {
         let workspace = std::path::absolute(&cwd)
             .ok()
             .and_then(|path| local::workspace_id(&path).ok());
-        let request = specialists::brief(text(&spec["preamble"]), specialist, prompt);
+        let request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
         let w = Worker {
             id: id.clone(),
             run: run.into(),
@@ -527,7 +527,6 @@ impl Daemon {
             task: task.into(),
             size: size.into(),
             role: role.into(),
-            specialist,
             prompt: prompt.into(),
             full,
             run_dir,
@@ -1408,39 +1407,29 @@ mod tests {
     }
 
     #[test]
-    fn a_specialist_changes_only_its_own_field_of_the_agent_record() {
-        for (harness, model, family, full) in [
-            ("claude", "claude-sonnet-5-5", "anthropic", true),
-            ("codex", "gpt-6.3-astra", "openai", false),
-            ("agy", "gemini-4-neon", "neutral", false),
-        ] {
-            let plain = started(harness, model, full);
-            let before = plain.agent();
-            assert_eq!(before["specialist"], Value::Null);
-            assert_eq!(before["family"], family);
-            assert_eq!(
-                before["access"],
-                if full { json!("full") } else { Value::Null }
-            );
-            for s in &specialists::SPECIALISTS {
-                let tagged = Worker {
-                    specialist: Some(s),
-                    ..plain.clone()
-                };
-                let after = tagged.agent();
-                assert_eq!(after["specialist"], s.name);
-                assert_eq!(tagged.status()["specialist"], s.name);
-                for key in [
-                    "run_id", "agent_id", "role", "title", "family", "model", "effort", "access",
-                ] {
-                    assert_eq!(before[key], after[key], "{} changed {key}", s.name);
-                }
-                assert_eq!(after["role"], "implementer");
-                assert_eq!(after["model"], model);
-                // A resumed turn rebuilds the record from the same worker.
-                let again = tagged.clone().agent();
-                assert_eq!(again["specialist"], after["specialist"]);
-            }
+    fn role_catalog_and_avatar_match_the_start_schema() {
+        let roles: Value = serde_json::from_str(include_str!("../roles.default.json")).unwrap();
+        let tools: Value = serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+        let schema = &tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "worker_start")
+            .unwrap()["inputSchema"]["properties"];
+        assert!(schema.get("specialist").is_none());
+        let names = roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|role| role["name"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(schema["role"]["enum"], json!(names));
+        for name in names {
+            let mut worker = started("codex", "gpt-6-luna", true);
+            worker.role = name.as_str().unwrap().into();
+            assert_eq!(worker.agent()["role"], name);
+            assert_eq!(worker.status()["role"], name);
+            assert!(worker.agent().get("specialist").is_none());
         }
     }
 }

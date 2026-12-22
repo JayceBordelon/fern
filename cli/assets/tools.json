@@ -75,14 +75,15 @@
         },
         "role": {
           "type": "string",
-          "description": "Optional prompt from roles_list"
-        },
-        "specialist": {
-          "type": "string",
           "enum": [
             "researcher",
-            "coder",
+            "explorer",
+            "implementer",
+            "implementer-hard",
             "reviewer",
+            "long-horizon",
+            "quick-lookup",
+            "coder",
             "debugger",
             "tester",
             "profiler",
@@ -90,13 +91,12 @@
             "writer",
             "animator",
             "planner",
-            "explorer",
             "architect",
             "analyst",
             "operator",
             "librarian"
           ],
-          "description": "Optional specialty that adds a focused brief. It never changes the role, model or access."
+          "description": "Choose a brief and avatar from roles_list. Defaults to the task's role."
         },
         "model": {
           "type": "string",
