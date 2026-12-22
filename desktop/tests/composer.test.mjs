@@ -77,7 +77,13 @@ async function setup(t,driver="codex",mac=true,live=false){
     const event={key:"Enter",...flags,preventDefault(){this.prevented=true;}};
     field.onkeydown(event);await settle();return event.prevented;
   };
-  const ready=(items=[])=>emit("ready",{run,thread:"thread",items});
+  const ready=(items=[])=>{
+    emit("ready",{run,thread:"thread",items})
+    if(live){
+      events["live-connection"]({payload:{run,status:"live"}})
+      events["live-mail"]({payload:{run,status:"live"}})
+    }
+  }
   await key("start");ready();emit("sent",{turn:"one"});await settle();
   assert.equal(actions.shift().text,"start");
   const mail=(seq,replay=false)=>{
@@ -486,3 +492,44 @@ test("Disconnect releases an unconfirmed worker steer for the same lead to take 
   emit("sent",{turn:"two"});await tick();
   assert.equal(mark(),1);
 });
+
+test("A busy chat without steering leaves the relay in the mailbox",async t=>{
+  const {mail,emit,nodes,actions}=await setup(t,"agy",false,true)
+  mail(1)
+  await tick()
+  assert.equal(nodes.outbox.hidden,true)
+  assert.deepEqual(actions,[])
+  emit("done",{status:"completed"})
+  await tick()
+  assert.match(actions[0].text,/Question 1/)
+})
+
+test("A draft note is user input and can be sent again after an unconfirmed send",async t=>{
+  const {emit,actions,ready,nodes,signals}=await setup(t,"claude",true,true)
+  emit("done",{status:"completed"})
+  await tick()
+  const detail={text:"About w2’s question #7\nKeep the backup",run:liveRun}
+  document.dispatchEvent(new CustomEvent("fern-note",{detail}))
+  const receipts=[]
+  detail.delivery.then(result=>receipts.push(result))
+  await tick()
+  assert.equal(actions[0].text,detail.text)
+  emit("closed",{message:"Disconnected"})
+  await tick()
+  ready()
+  await tick()
+  assert.deepEqual(receipts,[])
+  assert.equal(actions.length,1)
+  const again=nodes.outbox.lastElementChild.lastElementChild.lastElementChild.children[0]
+  assert.equal(again.textContent,"Send again")
+  assert.equal(again.hidden,false)
+  again.onclick()
+  await tick()
+  assert.equal(actions[1].text,detail.text)
+  emit("sent",{turn:"two"})
+  await tick()
+  assert.deepEqual(receipts,["sent"])
+  assert.ok(nodes.outbox.hidden)
+  assert.equal(signals.some(event=>event.type==="fern-delivery"),false)
+  assert.match(nodes.messages.textContent,/Keep the backup/)
+})

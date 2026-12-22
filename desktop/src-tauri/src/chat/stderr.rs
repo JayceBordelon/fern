@@ -63,11 +63,11 @@ impl Stderr {
         let fd = stderr
             .as_fd()
             .try_clone_to_owned()
-            .map_err(|_| "Cannot read lead stderr.")?;
+            .map_err(|_| "Cannot read the Orchestrator's error output.")?;
         drop(stderr);
         // SAFETY: The File owns this descriptor for the lifetime of the registration.
         let pipe = unsafe { AsyncFd::register_with_interest(File::from(fd), Interest::READABLE) }
-            .map_err(|_| "Cannot watch lead stderr.")?;
+            .map_err(|_| "Cannot monitor the Orchestrator's error output.")?;
         let pipe = Arc::new(pipe);
         let tail = Arc::new(Mutex::new(Tail::default()));
         let (reader, data) = (pipe.clone(), tail.clone());

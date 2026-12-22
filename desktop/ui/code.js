@@ -160,8 +160,7 @@ export function createCode(invoke, layer, describe) {
   document.addEventListener("keydown", () => { delete chat.dataset.codePointer }, true)
   document.addEventListener("keydown", event => {
     if (!run || event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.metaKey ||
-        event.shiftKey || event.key !== (event.ctrlKey ? "`" : "c") ||
-        !event.ctrlKey && event.target.closest("input,textarea,select,[contenteditable]") ||
+        event.shiftKey || !event.ctrlKey || event.key !== "`" ||
         !$("terminal").hidden || document.querySelector("dialog[open],.picker-list")) return
     event.preventDefault()
     if (panel.hidden) show()

@@ -32,7 +32,7 @@ export function monogram(name){
 
 // How much each worker can show, from the room it gets on one line.
 export function density(width,count){
-  const each=(width-130)/Math.max(1,count);
+  const each=(width-16*count)/(count+1)
   return each>=148?"full":each>=86?"short":"dots";
 }
 
@@ -61,10 +61,12 @@ export function tally(workers){
 }
 
 export function label(w,name=w.name){
-  const parts=[name,modelName(w.model),states[w.state]];
+  const state=states[w.state], status=statusLine(w)
+  const parts=[name,modelName(w.model)]
+  if(status.toLowerCase().split(/\b/,1)[0]!==state)parts.push(state)
   if(w.progress)parts.push(w.progress.join(" of "));
   if(w.full)parts.push("full access");
-  parts.push(statusLine(w));
+  parts.push(status)
   return parts.filter(Boolean).join(", ");
 }
 
@@ -159,7 +161,7 @@ export function createLayer(mount,actions={}){
       item.append(messages)
     }
     messages.setAttribute("aria-haspopup","dialog")
-    messages.onclick=()=>open===id?close(true):show(id,{focus:false})
+    messages.onclick=event=>open===id?close(true):show(id,{focus:event?.detail===0})
     item.dataset.id=id;
     n={item,hit,messages,face,badge,who,meta,state,chip,say,full}
     nodes.set(id,n);
@@ -182,7 +184,7 @@ export function createLayer(mount,actions={}){
   const dismissed=new WeakSet(), returned=new WeakSet(), departures=new Map(), exchanges=new Set();
   function onStage(w){
     return departures.has(w.id)||w.state==="starting"||w.state==="working"||
-      w.state==="waiting"&&(w.question||w.peerQuestion!=null)||
+      w.state==="waiting"||
       w.state==="failed"&&!w.end.replay&&!dismissed.has(w.end);
   }
   const archived=w=>finals.has(w.state)&&!onStage(w);
@@ -222,8 +224,8 @@ export function createLayer(mount,actions={}){
     const finishedCount=workers.filter(archived).length;
     names.clear();
     for(const w of stage)names.set(w.name,(names.get(w.name)||0)+1);
-    // Reserve 76px for Orchestrator, then 36px and a 4px gap per worker.
-    const width=band.clientWidth, columns=1+Math.max(1,Math.floor((width-10-76)/(36+4)));
+    // Allow for the row padding, a 36px Orchestrator seat and a 4px gap per worker.
+    const width=band.clientWidth, columns=1+Math.max(1,Math.floor((width-50-36)/(36+4)))
     const peers=new Set();
     for(const p of exchanges){peers.add(p.from);peers.add(p.to);}
     const {shown,folded,hidden}=visible(stage,columns-1-starting.length,
@@ -245,7 +247,10 @@ export function createLayer(mount,actions={}){
       set(more.face,"+"+folded);
       fill(more,{name:"More",meta:"",state:tally(hidden),chip:"",say:"",fam:"other",
         title:"+"+folded+" more, "+tally(hidden)+". Open the orchestrator to see them all."});
-      more.hit.onclick=()=>{show("lead",{focus:false});opener=more.hit;};
+      more.hit.onclick=event=>{
+        show("lead",{focus:event?.detail===0})
+        opener=more.hit
+      }
       items.push(more.item);
     }
     for(const w of shown){
@@ -280,7 +285,7 @@ export function createLayer(mount,actions={}){
     renderAsk(questions);
     layout();
     if(open)fillCard();
-    while(queued.length)play(queued.shift());
+    for(const p of queued.splice(0))play(p)
   }
 
   function renderAsk(questions){
@@ -464,6 +469,12 @@ export function createLayer(mount,actions={}){
     if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
     if(p.kind==="start"&&p.to!=="new"&&!p.arrive){arrive(p.to,reduced()?"is-lit":"is-hit");return;}
     if(exchanges.has(p)){
+      // A worker_send call can precede the resumed worker's agent_start by several
+      // frames. Wait for that seat instead of routing both ends to the Orchestrator.
+      if(p.from==="lead"&&!nodes.has(p.to)){
+        queued.push(p)
+        return
+      }
       const send=()=>{
         if(!exchanges.has(p))return;
         travel(p.from,p.to,p);
@@ -538,10 +549,12 @@ export function createLayer(mount,actions={}){
       try{
         if(!form.closed)await actions.reply(worker,value,seq);
         else if(view.lead?.own){
-          const detail={run:view.run,label:"Note for the orchestrator",id:null,
-            text:"The user left a note about "+worker+"’s question #"+seq+":\n"+value};
-          document.dispatchEvent(new CustomEvent("fern-deliver",{detail}));
-          if(!detail.id)throw new Error("The orchestrator is busy. Try again when the chat is ready.");
+          const detail={run:view.run,text:"About "+worker+"’s question #"+seq+"\n"+value}
+          document.dispatchEvent(new CustomEvent("fern-note",{detail}))
+          if(!detail.delivery)throw new Error("Try again when the chat is ready.")
+          field.readOnly=discard.disabled=true
+          form.update(view.workers.find(w=>w.id===worker))
+          if(await detail.delivery==="removed")return
         }else{
           await navigator.clipboard.writeText(value);
           set(note,"Note copied.");
@@ -552,7 +565,12 @@ export function createLayer(mount,actions={}){
       }catch(reason){
         problem.textContent=String(reason?.message||reason||"Could not send the reply.");
         problem.hidden=false;
-      }finally{delete node.dataset.busy;sync();}
+      }finally{
+        delete node.dataset.busy
+        field.readOnly=discard.disabled=false
+        sync()
+        if(form.closed&&forms.get(seq)===form)fillCard()
+      }
     };
     node.append(field,send,note,problem,discard);
     form.update=w=>{
@@ -569,6 +587,7 @@ export function createLayer(mount,actions={}){
       discard.hidden=false;
       const answered=w.history.some(entry=>entry.seq===seq&&entry.answered);
       set(note,answered?"Already answered. Your draft is still here.":"Question closed. Your draft is still here.");
+      if(field.readOnly)set(note,"Waiting for confirmation. Check your follow-ups.")
       set(send,view.lead?.own?"Send note to orchestrator":"Copy note");
     };
     return form;
@@ -617,7 +636,8 @@ export function createLayer(mount,actions={}){
   const heldList=el("ol","","crew-history"), now=el("button","Send to the orchestrator now");
   now.type="button";
   now.onclick=()=>{if(!actions.flush?.())now.textContent="The orchestrator is busy. Sending when it can.";};
-  const heldPart=section("Held for the orchestrator",heldList,el("small","Notes go with the next question or result, or after 30 seconds."),now);
+  const delivery="Questions and results bring all earlier notes with them. Notes alone go in batches every 30 seconds."
+  const heldPart=section("Held for the orchestrator",heldList,el("small",delivery),now)
   function leadCard(){
     const {lead={},workers=[]}=view||{};
     const head=el("header");
@@ -636,7 +656,7 @@ export function createLayer(mount,actions={}){
         return item;
       }));
       parts.push(heldPart);
-    }else if(lead.own)parts.push(el("p","Questions and results reach the orchestrator at once. Notes follow within 30 seconds.","crew-now"));
+    }else if(lead.own)parts.push(el("p",delivery,"crew-now"))
     else parts.push(el("p","This run’s orchestrator works outside this chat. This chat shows worker messages without forwarding them.","crew-now"));
     const past=workers.filter(archived).sort((a,b)=>b.end.seq-a.end.seq);
     const current=workers.filter(w=>!archived(w));
@@ -685,13 +705,8 @@ export function createLayer(mount,actions={}){
     const left=Math.max(0,Math.min(width-size,x-34));
     card.style.left=left+"px";
     card.style.setProperty("--point",Math.max(14,Math.min(size-14,x-left))+"px");
-    const box=mount.getBoundingClientRect();
-    const gap=10, height=card.offsetHeight, above=box.top-gap-height, below=box.bottom+gap;
-    const limit=globalThis.innerHeight-height-gap;
-    const side=above>=gap?"above":below<=limit?"below":"over";
-    const top=side==="above"?above:side==="below"?below:Math.max(gap,Math.min(limit,box.top-height/2));
-    card.dataset.side=side;
-    card.style.top=top-box.top+"px";
+    // Keep the stage, question and composer clear. Scroll inside the card instead.
+    card.style.setProperty("--room",Math.max(0,mount.getBoundingClientRect().top-22)+"px")
   }
 
   function show(id,{reply=false,focus=true}={}){
@@ -703,7 +718,7 @@ export function createLayer(mount,actions={}){
     const first=forms.get(view.questions?.find(q=>q.id===id)?.question.seq);
     if(reply&&first){
       first.field.focus({preventScroll:true});
-      first.part.scrollIntoView({block:"nearest"});
+      first.field.scrollIntoView({block:"nearest"})
     }
     else if(focus)card.focus({preventScroll:true});
   }
@@ -741,7 +756,8 @@ export function createLayer(mount,actions={}){
       if(seat){seat.to=p.to;seat.arrive=true;return;}
     }
     const trip={...p,at:Date.now()};
-    if(p.from.startsWith("w")&&p.to.startsWith("w"))exchanges.add(trip);
+    const resume=p.from==="lead"&&p.kind!=="start"&&!nodes.has(p.to)
+    if(p.to.startsWith("w")&&(p.from.startsWith("w")||resume))exchanges.add(trip)
     queued.push(trip);
   }
   function clearPulses(){

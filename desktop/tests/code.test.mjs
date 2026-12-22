@@ -43,6 +43,8 @@ test("The diff highlights source, keeps old and new coordinates and counts edits
   assert.equal(plus,3)
   assert.equal(minus,2)
   const rows = body.all("source-line")
+  assert.deepEqual(rows.slice(0,3).map(row=>row.getAttribute("aria-label").split(".")[0]),
+    ["Unchanged","Removed","Added"])
   assert.deepEqual(rows.map(n => [n.dataset.side,n.dataset.line]),[
     ["file","1"],["base","2"],["file","2"],["file","3"],["file","4"],["base","30"],["file","31"]
   ])

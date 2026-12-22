@@ -52,12 +52,15 @@ impl Turn {
                 self.session = public_id(&row["id"]);
                 "session.bound"
             }
-            "sent" => {
+            "background" | "sent" => {
                 self.id = public_id(&row["turn"]);
                 self.seen.clear();
                 self.usage = None;
                 self.calls.clear();
                 self.parent = None;
+                if row["type"] == "background" {
+                    return None;
+                }
                 "message.sent"
             }
             "included" => "message.included",

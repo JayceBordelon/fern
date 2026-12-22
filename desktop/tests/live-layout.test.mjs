@@ -61,6 +61,10 @@ function checkLayout(Crew,createLayer,wide,tall){
   layer.render(crew.view());
   check(document.activeElement===reply,"Reply lost focus");
   get(".crew-ask button").click();
+  const card=get(".crew-card").getBoundingClientRect()
+  for(const selector of ['[data-id="w1"] .crew-avatar',".crew-ask button","#message"]){
+    check(card.bottom<document.querySelector(selector).getBoundingClientRect().top,"Card covers "+selector)
+  }
   for(const selector of [".crew-card",".crew-close",".crew-reply textarea",".crew-reply button"]){
     const rect=get(selector).getBoundingClientRect();
     check(rect.top>=0&&rect.bottom<=tall&&rect.left>=0&&rect.right<=wide,selector+" outside window");
@@ -84,6 +88,8 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(get(".crew-reply textarea").getAttribute("aria-label").includes("w1"),"Ambiguous reply after another reviewer joins");
   layer.close();
   const worker=get('[data-id="w2"] button');
+  const faces=[...mount.querySelectorAll(".crew-row .crew-avatar")].map(n=>n.getBoundingClientRect().left)
+  check(Math.abs(faces[1]-faces[0]-(faces[2]-faces[1]))<1,"Uneven first gap")
   checkFocus(worker);
   worker.click()
   check(codeWorker==="w2"&&!layer.open,"Worker did not open Code")
@@ -109,6 +115,7 @@ function checkLayout(Crew,createLayer,wide,tall){
   const capacity=wide===580?11:16
   for(let i=3;i<=capacity;i++){
     start(i);
+    if(i===3)crew.row({milestone:{run_id:"test",agent_id:"w3",done:1,total:3,label:"Reviewing changes"}})
     if(i<10)continue;
     layer.render(crew.view());
     const first=get('[data-id="w1"]');
@@ -123,6 +130,11 @@ function checkLayout(Crew,createLayer,wide,tall){
     check(first.offsetTop===get(".crew-lead").offsetTop && get('[data-id="w'+i+'"]').offsetTop===first.offsetTop,
       "Wrapped too soon at "+i)
     checkMessages()
+    const buttons=[...mount.querySelectorAll(".crew-messages")].map(n=>n.getBoundingClientRect().top)
+    check(Math.max(...buttons)-Math.min(...buttons)<1,"Uneven message buttons at "+i)
+    for(const say of mount.querySelectorAll('[data-id^="w"] .crew-say')){
+      check(say.innerText&&say.offsetWidth>0&&say.offsetHeight===16,"Missing one-line status at "+i)
+    }
     check(!get(".crew-more button")?.title.includes("finished"),"Active worker described as finished");
   }
   crew.row({agent:{run_id:"test",agent_id:"w1",specialist:"W".repeat(48)}});
@@ -221,9 +233,10 @@ function checkLayout(Crew,createLayer,wide,tall){
   peers.message({seq:6,from:"w2",to:"lead",kind:"done",status:"idle",text:"OK"},{replay:true});
   layer.render(peers.view());
   layer.show("lead");
+  const entry=get(".crew-finished .crew-row-link");
+  entry.scrollIntoView({block:"nearest"})
   send({seq:7,from:"w1",to:"w2",kind:"note",text:"Thanks"});
   layer.render(peers.view());
-  const entry=get(".crew-finished .crew-row-link");
   check(!seat("w2")&&entry?.classList.contains("is-lit"),"Finished worker should light in the list only");
   checkFlight("note",seat("w1"),entry,"in");
   layer.close();
@@ -312,6 +325,9 @@ function checkLayout(Crew,createLayer,wide,tall){
   small.row({agent:{...agent(2),specialist:"reviewer"}});
   small.message({seq:6,from:"w2",to:"lead",kind:"done",status:"failed",text:"Check failed"});
   layer.render(small.view());
+  for(const say of mount.querySelectorAll('[data-id^="w"] .crew-say')){
+    check(say.offsetWidth>0&&say.offsetHeight===16,"Missing compact status")
+  }
   checkMessages()
   const name=get('[data-id="w2"] .crew-name span').getBoundingClientRect();
   const button=get(".crew-dismiss").getBoundingClientRect();
