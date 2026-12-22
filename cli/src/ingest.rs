@@ -21,7 +21,14 @@ const COMMON_KEYS: [&str; 5] = [
 ];
 const MAIN: &str = "main";
 /// What a later record for a known agent can fill in. A field it omits or sets to null keeps its value.
-const LATER_FIELDS: [&str; 5] = ["model", "effort", "role", "title", "access"];
+const LATER_FIELDS: [&str; 6] = [
+    "model",
+    "effort",
+    "effort_source",
+    "role",
+    "title",
+    "access",
+];
 const DEFAULT_SUBAGENT: &str = "general-purpose";
 const PENDING_TTL_MS: i64 = 30_000;
 const MAX_GZIP_BYTES: usize = 64 * 1024 * 1024;

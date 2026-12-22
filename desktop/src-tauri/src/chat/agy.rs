@@ -125,24 +125,35 @@ impl Decoder {
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             });
+        // Parameters can be an object or JSON text.
+        let parsed: Option<Value> = tool["parameters"]
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok());
+        let mut input = parsed.as_ref().unwrap_or(&tool["parameters"]);
         row.agents = agents["subagents"].as_array().map_or(row.agents, Vec::len);
         row.name = match name {
+            Some("call_mcp_tool") if input.is_null() && row.name.starts_with(activity::FERN) => {
+                row.name.clone()
+            }
             Some(name) => name.into(),
             None if !row.name.is_empty() => row.name.clone(),
             None if row.agents > 0 => "Tasks".into(),
             None if step["step_type"] == "tool" => "Tool".into(),
             None => "Subagent".into(),
         };
+        // Antigravity 1.6.1 wraps Fern calls. Leave other servers' arguments private.
+        if row.name == "call_mcp_tool"
+            && input["ServerName"] == "fern"
+            && let Some(method @ ("worker_start" | "worker_send")) = input["ToolName"].as_str()
+        {
+            row.name = format!("{}{method}", activity::FERN);
+            input = &input["Arguments"];
+        }
         let mut next = row.item.clone();
         next["text"] = match row.agents as u64 {
             0 => row.name.clone().into(),
             n => format!("{} · {}", row.name, activity::count(n, "subagent")).into(),
         };
-        // Parameters can be an object or JSON text.
-        let parsed: Option<Value> = tool["parameters"]
-            .as_str()
-            .and_then(|text| serde_json::from_str(text).ok());
-        let input = parsed.as_ref().unwrap_or(&tool["parameters"]);
         activity::merge(&mut next, activity::arguments(&row.name, input));
         let workers = activity::workers(&agents["subagents"]);
         activity::merge(&mut next, json!({"worker":workers}));
@@ -493,6 +504,37 @@ mod tests {
         assert_eq!(events[0]["item"]["target"], "/work/a.rs");
         assert_eq!(events[0]["item"]["status"], "interrupted");
         assert_eq!(events[1]["status"], "failed");
+    }
+
+    #[test]
+    fn fern_calls_keep_their_names_and_worker_across_sparse_updates() {
+        let step = |server: &str, tool: &str, args: Value| {
+            json!({"event":"step_update","step_update":{"step_type":"tool","step_index":1,
+            "state":"ACTIVE","tool_name":"call_mcp_tool","tool_info":{"parameters":{
+                "ServerName":server,"ToolName":tool,"Arguments":args
+            }}}})
+        };
+        let mut d = start();
+        let opened = d.push(&step("fern", "worker_start", json!({"title":"Pine"})));
+        assert_eq!(opened[0]["item"]["text"], "mcp__fern__worker_start");
+        assert_eq!(opened[0]["item"]["target"], "Pine");
+        let done = d.push(&json!({"event":"step_update","step_update":{
+            "step_type":"tool","step_index":1,"state":"DONE","tool_name":"call_mcp_tool",
+            "tool_info":{"output":r#"{"worker":"w1","status":"working","extra":"PRIVATE"}"#}
+        }}));
+        assert_eq!(done[0]["item"]["text"], opened[0]["item"]["text"]);
+        assert_eq!(done[0]["item"]["worker"], "w1");
+        assert!(!done[0].to_string().contains("PRIVATE"));
+        let send = start().push(&step(
+            "fern",
+            "worker_send",
+            json!({"worker":"w1","message":"Hello"}),
+        ));
+        assert_eq!(send[0]["item"]["worker"], "w1");
+        assert_eq!(send[0]["item"]["target"], "Hello");
+        let other = start().push(&step("other", "worker_start", json!({"title":"PRIVATE"})));
+        assert_eq!(other[0]["item"]["text"], "call_mcp_tool");
+        assert!(!other[0].to_string().contains("PRIVATE"));
     }
 
     #[test]

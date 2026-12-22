@@ -8,6 +8,20 @@ A change must introduce no new unsafe action or regression in the fixed cases, b
 
 **TODO for the local model.** Implement `memory::recall::Ranker` on the local GPU only after separate opt-in. Score only eligible notes, return human-readable reasons, and keep explicit exclusions and budgets outside the model. Compare with the shipped ranker on unseen sessions split by time and workspace. Track user corrections, useful ratings per added token, false positives, unsafe actions and p95 latency. Require a repeatable improvement with zero permission or scope violations before enabling it. No model conversion, download, training or deployment runs today.
 
+## Native Orchestrator test on macOS
+
+This opt-in test uses the signed-in clients and consumes quota. Each run opens a debug webview, starts the bundled engine on two private ports and creates a new Fern home with a disposable Git repository. Keep the window visible while the test runs. WebKit suspends painting in a minimized window.
+
+```sh
+app=$(python3 desktop/tests/build-fixture.py --native)
+output=$(mktemp -d)
+for harness in claude codex agy; do
+  python3 desktop/tests/native.py "$app" "$output" "$harness"
+done
+```
+
+The webview sends two turns, waits for a question to reach the lead, and submits the answer from the worker card. The test checks two worktrees, the peer copy and completed replies, effort labels, state changes, pulses, the daemon PID and Claude process reuse. Each harness directory retains the stream, webview receipts, DOM, screenshots and `report.json`. Keep it private and use a fresh directory for a rerun.
+
 ## December 21 release checks
 
 On 66 synthetic tasks, offering the selected notes gave the simulator 56 correct actions, compared with 27 without notes and 28 with all notes. It corrected 35 choices and spoiled six compared with the empty prompt. Offers added 4,289 bytes in total. Including every note added 59,434. Keep review explicit. These numbers describe the simulator only.

@@ -279,7 +279,8 @@ Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you creat
             "neutral"
         };
         json!({"run_id":self.run,"agent_id":self.id,"role":self.role,"title":self.title,"family":family,"model":self.model(),
-            "effort":self.route["effort"],"access":self.full.then_some("full"),"first_ms":now_ms()})
+            "effort":self.route["effort"],"effort_source":self.route["effort_source"],
+            "access":self.full.then_some("full"),"first_ms":now_ms()})
     }
 }
 impl Workers {

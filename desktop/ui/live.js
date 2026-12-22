@@ -448,7 +448,8 @@ export function createLayer(mount,actions={}){
     const head=el("header");
     const face=avatar();face.dataset.mono=monogram(w.name);face.append(el("span","","crew-badge"));
     const names=el("div","","crew-who");
-    names.append(el("strong",w.name==="Worker"?w.id:w.name),el("span",[modelName(w.model),w.effort,w.id].filter(Boolean).join(" · ")));
+    const effort=w.effort&&w.effortSource?w.effort+" ("+w.effortSource+")":w.effort;
+    names.append(el("strong",w.name==="Worker"?w.id:w.name),el("span",[modelName(w.model),effort,w.id].filter(Boolean).join(" · ")));
     const state=el("span",states[w.state],"crew-pill");
     head.append(face,names,state);
     const parts=[head];

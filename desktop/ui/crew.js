@@ -103,6 +103,7 @@ export class Crew {
       const w=this.worker(id);
       w.name=roleName(item,w.name);
       for(const field of ["model","effort","title"])if(item[field]!=null)w[field]=line(item[field],field==="title"?200:64);
+      if(Object.hasOwn(item,"effort_source"))w.effortSource=["default","explicit","climbed"].includes(item.effort_source)?item.effort_source:"";
       if(Object.hasOwn(item,"access"))w.full=item.access==="full";
       return {id};
     }
