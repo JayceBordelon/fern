@@ -198,6 +198,11 @@ function checkLayout(Crew,createLayer,wide,tall){
       const rect=dot.getBoundingClientRect(), face=node.querySelector(".crew-avatar").getBoundingClientRect();
       check(Math.abs(rect.left+rect.width/2-face.left-face.width/2)<1&&
         Math.abs(rect.top+rect.height/2-face.top-face.height/2)<1,kind+" missed the avatar at "+at);
+      if(node.classList.contains("crew-row-link")){
+        dot.style.pointerEvents="auto";
+        check(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)===dot,
+          "Stage clipped the flight to Finished");
+      }
     }
     flight.onfinish();
   }
@@ -286,10 +291,16 @@ function checkLayout(Crew,createLayer,wide,tall){
     check(!get('[data-id="w20"]')&&document.activeElement===get(".crew-lead .crew-hit"),"Failed worker did not dismiss cleanly");
     layer.show("lead");
     check(get(".crew-finished")?.innerText.includes("w20"),"Dismiss lost the failure");
+    const link=get(".crew-finished .crew-row-link");
+    link.scrollIntoView({block:"nearest"});
+    for(const p of crowd.message({seq:51,from:"w2",to:"w20",kind:"note",text:"Ready"}))layer.pulse(p);
+    layer.render(crowd.view());
+    check(link.classList.contains("is-lit"),"Crowded stage missed the visible Finished entry");
+    checkFlight("note",seat("w2"),link,"in");
     layer.close();
   }
   const last=get('[data-id="w19"]');
-  for(const p of crowd.message({seq:51,from:"w19",to:"lead",kind:"done",status:"idle",text:"Ready"}))layer.pulse(p);
+  for(const p of crowd.message({seq:52,from:"w19",to:"lead",kind:"done",status:"idle",text:"Ready"}))layer.pulse(p);
   layer.render(crowd.view());
   const wrapped=get('.crew-pulse[data-kind="done"]');
   check(wrapped&&last.offsetTop>get(".crew-lead").offsetTop,"Missing return from the second row");

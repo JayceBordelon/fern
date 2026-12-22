@@ -120,7 +120,7 @@
 
 /* Traffic along the stem: out in the lead's green, back in the sender's color. */
 .crew-flight { position:absolute; inset:0; pointer-events:none; }
-.crew-to-list { z-index:21; }
+.crew-pulse.crew-to-list { position:fixed; z-index:21; }
 .crew-destinations { display:flex; flex-wrap:wrap; }
 #chat #crew .crew-destinations button.crew-row-link { width:auto; margin-top:6px; }
 .crew-pulse {

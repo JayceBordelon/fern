@@ -431,10 +431,12 @@ export function createLayer(mount,actions={}){
     dot.dataset.from=p.from;dot.dataset.to=p.to;
     const dir=x1>=x0?1:-1;
     dot.dataset.dir=dir===1?"out":"in";
-    if(start.finished||end.finished)dot.classList.add("crew-to-list");
     if(status)dot.dataset.status=status;
-    dot.style.left=x0+"px";
-    dot.style.marginTop=y0+"px";
+    // A compact stage scrolls. Its clipping edge must not hide a flight into the card.
+    const box=start.finished||end.finished?flight.getBoundingClientRect():null;
+    if(box)dot.classList.add("crew-to-list");
+    dot.style.left=x0+(box?.left??0)+"px";
+    dot.style.marginTop=y0+(box?.top??0)+"px";
     let distance=x1-x0;
     if(y0!==y1){
       // Rotate the pulse and its trail together when protected seats wrap to another row.
