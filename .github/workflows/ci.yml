@@ -3,9 +3,11 @@
 # A push to main publishes v<version> from cli/Cargo.toml once that version has no release: the four
 # fern binaries, the Linux desktop archive and SHA256SUMS, tagged on the merged commit, with that
 # version's notes from CHANGELOG.md. The install script downloads from the latest release, and the
-# Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY. Tests run on pull requests,
-# so main only lints, compiles and builds. A manual run tests everything and rehearses the release without
-# publishing.
+# Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
+#
+# A push that releases runs every test first and publishes only if all pass. Other pushes to main only
+# lint, compile and build, since their pull requests ran the tests. A manual run tests everything and
+# rehearses the release without publishing.
 #
 # Linux builds and tests run in the image from ci/Dockerfile, through scripts/ci.
 name: ci
@@ -205,9 +207,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci lint
 
-  # On main this only compiles, which writes the cache that pull requests read.
+  # On main this only compiles, which writes the cache that pull requests read. A push that
+  # releases a new version runs the tests.
   test:
-    needs: [changes, image]
+    needs: [changes, version, image]
     if: needs.changes.outputs.cli == 'true'
     strategy:
       fail-fast: false
@@ -232,12 +235,12 @@ jobs:
         with:
           shared-key: test-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: ./scripts/ci test ${{ github.event_name == 'push' && '--no-run' || '' }}
+      - run: ./scripts/ci test ${{ github.event_name == 'push' && needs.version.outputs.new != 'true' && '--no-run' || '' }}
 
   # The one macOS job of most pull requests. macOS cannot run in Docker.
   # Code behind cfg(target_os = "macos") only lints here.
   test-darwin:
-    needs: changes
+    needs: [changes, version]
     if: needs.changes.outputs.cli == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 30
@@ -251,7 +254,7 @@ jobs:
           shared-key: test-darwin-x64
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci lint
-      - run: ./scripts/ci test ${{ github.event_name == 'push' && '--no-run' || '' }}
+      - run: ./scripts/ci test ${{ github.event_name == 'push' && needs.version.outputs.new != 'true' && '--no-run' || '' }}
 
   # Pull requests that skip the tests still run the repository rules, which read docs and every tracked file.
   repository:
@@ -348,7 +351,7 @@ jobs:
           retention-days: 3
 
   desktop-check:
-    needs: [changes, image]
+    needs: [changes, version, image]
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -368,7 +371,7 @@ jobs:
           shared-key: desktop-check
           workspaces: desktop/src-tauri -> ../../target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: ./scripts/ci desktop-check ${{ github.event_name == 'push' && '--no-run' || '' }}
+      - run: ./scripts/ci desktop-check ${{ github.event_name == 'push' && needs.version.outputs.new != 'true' && '--no-run' || '' }}
 
   desktop-package:
     needs: [changes, image]
@@ -402,8 +405,8 @@ jobs:
 
   # Reads the release cache that desktop-package writes on main.
   desktop-selftest:
-    needs: [changes, image]
-    if: github.event_name != 'push' && needs.changes.outputs.selftest == 'true'
+    needs: [changes, version, image]
+    if: needs.changes.outputs.selftest == 'true' && (github.event_name != 'push' || needs.version.outputs.new == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:
@@ -476,8 +479,9 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # A skipped job here skips the release, so it publishes only after every test ran and passed.
   release:
-    needs: [version, release-check]
+    needs: [version, release-check, test, test-darwin, desktop-check, desktop-selftest]
     if: (github.event_name == 'push' && needs.version.outputs.new == 'true') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
