@@ -267,13 +267,18 @@ export function createLayer(mount,actions={}){
     return nodes.get(id)?.item.dataset.family||"other";
   }
 
+  const highlights=new Map();
+  function highlight(ms,finish){
+    const timer=setTimeout(()=>{highlights.delete(timer);finish();},ms);
+    highlights.set(timer,finish);
+  }
   function arrive(id,cls){
     const n=nodes.get(id);
     if(!n)return;
     n.item.classList.remove(cls);
     void n.item.offsetWidth;
     n.item.classList.add(cls);
-    setTimeout(()=>n.item.classList.remove(cls),cls==="is-lit"?1400:700);
+    highlight(cls==="is-lit"?1400:700,()=>n.item.classList.remove(cls));
   }
 
   function seat(id){
@@ -293,7 +298,7 @@ export function createLayer(mount,actions={}){
       span.dataset.family=hueOf(from==="lead"?to:from);
       span.style.left=Math.min(x0,x1)+"px";span.style.width=Math.abs(x1-x0)+"px";
       flight.append(span);
-      setTimeout(()=>span.remove(),1400);
+      highlight(1400,()=>span.remove());
       arrive(from,"is-lit");arrive(to,"is-lit");
       return;
     }
@@ -577,14 +582,20 @@ export function createLayer(mount,actions={}){
     }
     queued.push({...p,at:Date.now()});
   }
-  function reset(){
-    close();forms.clear();view=null;queued.length=0;announced=-1;set(voice,"");
+  function clearPulses(){
+    queued.length=0;
+    for(const [timer,finish] of highlights){clearTimeout(timer);finish();}
+    highlights.clear();
     for(const animation of flight.getAnimations({subtree:true}))animation.cancel();
-    flight.replaceChildren();row.replaceChildren();centers.clear();nodes.clear();names.clear();
+    flight.replaceChildren();
+  }
+  function reset(){
+    close();forms.clear();view=null;clearPulses();announced=-1;set(voice,"");
+    row.replaceChildren();centers.clear();nodes.clear();names.clear();
     mount.hidden=true;ask.hidden=true;
   }
   return {
-    render,pulse,show,close,reset,
+    render,pulse,show,close,reset,clearPulses,
     get open(){return open;}
   };
 }

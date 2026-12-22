@@ -4,7 +4,7 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 
 **Version 1.0.0.** This is the first Desktop release after the CLI previews. Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
 
-**Database compatibility.** The new daemon upgrades the ledger to v10. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
+**Database compatibility.** The new daemon upgrades the ledger to v11. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
 
 ## Start a chat
 
@@ -28,9 +28,9 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 
 Escape stops the current reply and leaves the editor open. A new message can go out immediately while earlier queued messages stay paused.
 
-Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it. If a turn fails before using any tokens, Fern retries once. A second failure returns the draft automatically and shows the client’s error in the thread.
+Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it. Fern retries once when a failed turn reports zero input and output tokens and there is no sign the request was used. A second failure shows the client’s error and returns the prompt to the editor once any newer draft has been sent.
 
-Fern resizes large images locally to fit the 5 MiB encoded limit and a 1,568-pixel long edge. Resizing an animated image sends a still frame.
+Fern resizes large images locally to fit the 5 MiB encoded limit and a 1,568-pixel long edge. Resize images over 8,000 pixels on a side or 24 megapixels before attaching them. Fern converts HEIC to JPEG when the system supports it. Resizing an animated image sends a still frame.
 
 Select a source link to reveal the file in your workspace. Fern asks before opening a web link. Replies support nested lists, tables, checklists, JSON, diffs and display equations. **Copy** below a reply keeps the original Markdown.
 
@@ -62,7 +62,7 @@ Antigravity can deny actions that need interactive review. Select an Antigravity
 
 **Permissions** shows the scopes the client can actually offer. Review each operation before approving. A provider or operating system may still require another decision. Closing a session does not undo an operation already performed.
 
-**Local activity** keeps up to 30 days of searchable workspace metadata. Export or delete it here. The ledger excludes message text and images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
+**Local activity** keeps up to 30 days of searchable workspace metadata. Export or delete it here. The local ledger also stores the full text of messages between agents so Fern can replay them. Exports and sync omit that text. The ledger excludes images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
 
 **Personalization** keeps notes on this computer, scoped to this workspace or all workspaces in your Fern home. Save a preference such as “Use pnpm for package installs.” Type “Install a package” in chat. Expand **Fern recalled** to see its source, scope, matching words and estimated cost. Check only what you want this provider to receive. Nothing is selected by default. A receipt under the message lets you rate the note.
 
@@ -74,7 +74,7 @@ The seven-day summary counts messages with selected notes, skipped offers, estim
 
 **Connector handoffs** start with one proposed operation. Review the destination, arguments and recipient before allowing a separate client to check for the tool. The receiving client uses its own account and native rules. If its policy allows a different action without asking, detection may come too late to prevent it. Review the result before choosing to send an update back. Use **Connections** to set up future access. A declined or uncertain action needs human review.
 
-**Follow-ups** join the current Codex or Claude turn when possible. Otherwise they wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text, reattach any images and check the provider transcript before resending a message whose delivery is uncertain.
+**Follow-ups** join the current Codex or Claude turn when possible. Claude confirms delivery when it reads the message. If the final answer has started, the follow-up opens its own turn. Other messages wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text, reattach any images and check the provider transcript before resending a message whose delivery is uncertain.
 
 ### Settings > Advanced
 

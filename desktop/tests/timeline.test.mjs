@@ -333,3 +333,15 @@ test("Command keyboard navigation supports cancellation, history, and session re
   key("ArrowUp");assert.equal(field.value,"prior");
   keys.clear();field.value="";key("ArrowUp");assert.equal(field.value,"");
 });
+
+test("Tool progress belongs to its active call and disappears on completion",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  tl.put(tool("read","inProgress","Read"));tl.put(tool("test","inProgress"));
+  const progress={type:"progress",id:"read",detail:"Reading src/slug.py"};
+  tl.update(progress);tl.update({type:"progress",id:"test",detail:"3s"});
+  assert.match(nodes.messages.textContent,/Reading src\/slug.py.*3s/);
+  tl.state("turn",true);assert.doesNotMatch(nodes.messages.textContent,/Reading src\/slug.py/);
+  tl.state("turn");tl.put(tool("read","completed","Read"));tl.update(progress);
+  assert.doesNotMatch(nodes.messages.textContent,/Reading src\/slug.py/);
+  assert.match(nodes.messages.textContent,/3s/);
+});

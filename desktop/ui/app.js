@@ -11,24 +11,26 @@ for (const [name, value] of Object.entries(colors)) {
   document.documentElement.style.setProperty("--" + name, value);
 }
 
-// Only sequence numbers and run IDs are kept, so a restart neither repeats nor drops a message.
+// Store delivery positions and the note window locally. Message text stays in the ledger.
 const marksKey = "fern.lead.v1";
 function loadMark(run) {
   try {
     const row = JSON.parse(localStorage.getItem(marksKey))?.find?.(r => r?.run === run);
-    return Number.isSafeInteger(row?.seq) ? row.seq : null;
+    if (!Number.isSafeInteger(row?.seq)) return null;
+    return {seq: row.seq, gaps: Array.isArray(row.gaps) ? row.gaps.filter(Number.isSafeInteger) : [],
+      lastNote: Number.isFinite(row.lastNote) ? row.lastNote : null};
   } catch { return null; }
 }
-function saveMark(run, seq) {
+function saveMark(run, seq, {gaps, lastNote}) {
   try {
     const rows = JSON.parse(localStorage.getItem(marksKey));
     const rest = Array.isArray(rows) ? rows.filter(r => r?.run !== run) : [];
-    localStorage.setItem(marksKey, JSON.stringify([{run, seq}, ...rest].slice(0, 32)));
+    localStorage.setItem(marksKey, JSON.stringify([{run, seq, gaps, lastNote}, ...rest].slice(0, 32)));
   } catch { /* Delivery still works until Fern closes. */ }
 }
 
 let crew = new Crew(), followed = "", connection = "connecting", generation = 0;
-let own = null, leadState = "idle", cause = null, frame = 0, poking = 0;
+let own = null, leadState = "idle", frame = 0, poking = 0;
 
 const layer = createLayer($("crew"), {reply, flush: () => inbox.flush()});
 const inbox = createInbox({deliver, describe: id => crew.describe(id), store: saveMark});
@@ -45,6 +47,7 @@ function redraw() {
 // Let the chat finish handling its own event before asking it to take another message.
 function later() {
   clearTimeout(poking);
+  if (!own || own !== followed) return;
   poking = setTimeout(() => inbox.poke(), 0);
 }
 
@@ -60,19 +63,27 @@ function summary(batch) {
 }
 
 function deliver(text, batch) {
-  if (!own || own !== followed) return false;
+  if (!own || own !== followed) return null;
   const detail = {run: own, text, label: "For the lead: " + summary(batch), id: null};
   document.dispatchEvent(new CustomEvent("fern-deliver", {detail}));
   if (!detail.id) return false;
-  cause = {id: detail.id, batch};
   leadState = "working";
   layer.pulse({from: "lead", to: "lead", kind: "wake"});
   redraw();
-  return true;
+  return detail.id;
 }
+document.addEventListener("fern-available", later);
+document.addEventListener("fern-delivery", ({detail: {id, result}}) => {
+  const batch = inbox.finish(id, result);
+  const token = generation;
+  if (batch && result === "sent") queueMicrotask(() => {
+    if (token === generation && own === followed) credit(batch);
+  });
+  later();
+});
 
 // The turn a worker started says so beside the model name. It opens that worker.
-function credit({batch}) {
+function credit(batch) {
   const lines = document.querySelectorAll("#messages .identity-line");
   const target = lines[lines.length - 1];
   const real = batch.filter(m => !m.local), first = real[0];
@@ -92,10 +103,11 @@ function credit({batch}) {
 async function reply(worker, text, re) {
   if (!bridge) throw new Error("Fern is not connected.");
   const run = followed;
-  await bridge.core.invoke("live_reply", {run, worker, message: text, re});
+  const seq = await bridge.core.invoke("live_reply", {run, worker, message: text, re});
   if (run !== followed) return;
-  for (const p of crew.replied(worker, re, text)) layer.pulse(p);
-  if (own === run) {
+  for (const p of crew.replied(worker, re, text, seq)) layer.pulse(p);
+  if (inbox.run === run) {
+    inbox.answered(re);
     const said = text.length > 600 ? text.slice(0, 600) + "…" : text;
     inbox.note("The user answered question #" + re + " from " + crew.describe(worker) + " directly in Fern: " + said);
   }
@@ -104,10 +116,10 @@ async function reply(worker, text, re) {
 
 async function follow(run) {
   const token = ++generation;
+  clearTimeout(poking);
   followed = run;
   crew = new Crew(run);
   connection = "connecting";
-  cause = null;
   layer.reset();
   inbox.reset(run && run === own ? run : null, run ? loadMark(run) : null);
   redraw();
@@ -140,23 +152,21 @@ document.addEventListener("fern-chat", ({detail: m}) => {
     case "ready":
       own = m.run || null;
       leadState = "idle";
-      if (own && own === followed && inbox.run !== own) inbox.reset(own, loadMark(own));
+      if (own && own === followed && inbox.run !== own) void follow(own);
+      else if (own === followed) inbox.connected(true);
       break;
     case "sent":
       leadState = "working";
-      if (cause) { const c = cause; cause = null; setTimeout(() => credit(c), 0); }
-      break;
-    case "steered":
-      // A refused steer stays queued and starts the next turn, which still gets the credit.
-      if (cause?.id === m.id && m.ok) cause = null;
       break;
     case "done": case "error":
       leadState = "idle";
       break;
     case "closed":
       leadState = "idle";
+      // The subscription keeps advancing while disconnected. Keep collecting its mail.
       own = null;
-      inbox.reset(null);
+      inbox.connected(false);
+      layer.clearPulses();
       break;
     case "item":
       if (m.item?.role === "activity") for (const p of crew.call(m.item)) layer.pulse(p);
@@ -186,14 +196,16 @@ async function start() {
   });
   await bridge.event.listen("live-msg", ({payload}) => {
     if (payload.run !== followed) return;
+    if (payload.msg.from === "lead" && payload.msg.kind === "answer") inbox.answered(payload.msg.re);
     for (const p of crew.message(payload.msg, {replay: payload.replay})) layer.pulse(p);
-    if (inbox.add(payload.msg, {replay: payload.replay})) later();
     redraw();
   });
   await bridge.event.listen("live-mail", ({payload}) => {
     if (payload.run !== followed) return;
-    inbox.settle();
-    later();
+    if (payload.status === "live") inbox.settle();
+    else if (!inbox.add(payload.msg, payload.replay)) return;
+    if (!payload.replay) later();
+    redraw();
   });
   await scopeReady;
   ready = true;

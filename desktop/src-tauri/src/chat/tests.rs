@@ -533,7 +533,7 @@ async fn a_long_claude_turn_shows_text_and_calls_before_it_ends() {
                 .position(|l| l.contains("inProgress"))
                 .unwrap()
     );
-    assert!(before("phase ") >= Duration::from_millis(900));
+    assert!(end - seen[waiting].1 >= Duration::from_millis(900));
     assert!(before("delta The worker finished.") < Duration::from_millis(900));
     assert!(!format!("{labels:?}").contains("PRIVATE"));
 }
@@ -559,6 +559,7 @@ async fn demo_from_all_three_clients_reaches_one_final_answer() {
         let mut text = HashMap::<String, String>::new();
         let mut tools = HashMap::<String, String>::new();
         let mut phases = Vec::new();
+        let mut details = Vec::new();
         let mut plan = Value::Null;
         let mut usage = Value::Null;
         let mut chunks = 0;
@@ -566,6 +567,10 @@ async fn demo_from_all_three_clients_reaches_one_final_answer() {
             let event = client.events.recv().await.unwrap();
             match event["type"].as_str() {
                 Some("session") => {}
+                Some("progress") if event["detail"].is_string() => {
+                    assert_eq!(tools[&event["id"].to_string()], "inProgress");
+                    details.push(event["detail"].clone());
+                }
                 Some("progress") => phases.push(event["phase"].clone()),
                 Some("usage") => usage = event,
                 Some("plan") => plan = event,
@@ -611,7 +616,11 @@ async fn demo_from_all_three_clients_reaches_one_final_answer() {
             assert_eq!(phases[0], "thinking");
         }
         if driver == "codex" {
+            assert_eq!(phases[1], "");
+            assert_eq!(details, [json!("Reading src/slug.py")]);
             assert_eq!(plan["steps"][1]["status"], "completed");
+        } else if driver == "claude" {
+            assert_eq!(details, [json!("1s")]);
         }
         assert_eq!(
             usage["input"],
@@ -674,6 +683,31 @@ async fn codex_takes_a_steer_into_the_running_turn() {
     assert_eq!(client.event("done").await["status"], "interrupted");
     client.tx.send(steer("hold", turn, "late")).await.unwrap();
     assert_eq!(client.event("steered").await, steered("late", turn, false));
+}
+
+#[tokio::test]
+async fn codex_echoes_image_only_and_mixed_steers() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    for (id, text) in [("only", ""), ("mixed", "look")] {
+        wire.act(Action::Steer {
+            text: text.into(),
+            turn: "one".into(),
+            id: id.into(),
+            images: vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==".into()],
+        })
+        .await;
+        let request = wire.recv().await;
+        wire.send(json!({"id":request["id"],"result":{"turnId":"one"}}))
+            .await;
+        assert_eq!(wire.event().await, steered(id, "one", true));
+        wire.send(json!({"method":"item/completed","params":{"threadId":"t","turnId":"one",
+            "item":{"type":"userMessage","id":id,"clientId":id,"content":request["params"]["input"]}}})).await;
+        assert_eq!(
+            wire.event().await,
+            json!({"type":"included","id":id,"turn":"one"})
+        );
+    }
 }
 
 #[tokio::test]
@@ -968,6 +1002,11 @@ async fn claude_questions_bind_answers_to_the_original_request_and_question_text
     assert_eq!(view["questions"][0]["multiSelect"], false);
     assert_eq!(view["questions"][1]["multiSelect"], true);
     assert_eq!(view["questions"][0]["options"][0]["description"], "Stable");
+    assert_eq!(view["questions"][0]["header"], "Branch");
+    assert_eq!(
+        view["questions"][0]["options"][0]["preview"],
+        "git switch main"
+    );
     let request = view["request"].as_u64().unwrap();
     // A generic approval or a stale answer cannot grant this request.
     client
@@ -993,6 +1032,15 @@ async fn claude_questions_bind_answers_to_the_original_request_and_question_text
             .await
             .unwrap();
     }
+    let partial = client.event("questions").await;
+    client
+        .tx
+        .send(Action::Respond {
+            request: partial["request"].as_u64().unwrap(),
+            answers: HashMap::from([("1".into(), "Lint".into())]),
+        })
+        .await
+        .unwrap();
     let skip = client.event("questions").await;
     client
         .tx
@@ -1010,6 +1058,14 @@ async fn claude_questions_bind_answers_to_the_original_request_and_question_text
     assert_eq!(client.event("done").await["status"], "completed");
 }
 
+#[test]
+fn diagnostics_ignore_stderr_when_classifying_the_failure() {
+    assert_eq!(
+        failure_code("Chat disconnected.\nInvalid response timed out"),
+        ("transport", "connection_closed")
+    );
+}
+
 #[tokio::test]
 async fn a_running_codex_reports_only_the_failed_turns_stderr() {
     let mut client = Client::start("codex").await;
@@ -1017,6 +1073,7 @@ async fn a_running_codex_reports_only_the_failed_turns_stderr() {
     client.event("sent").await;
     client.event("usage").await;
     let failure = client.event("done").await;
+    assert_eq!(failure["accepted"], true);
     let message = failure["message"].as_str().unwrap();
     assert!(message.contains("Model unavailable") && !message.contains("PRIVATE"));
     client.send("fail").await;
@@ -1051,7 +1108,22 @@ async fn failed_leads_report_exit_code_and_only_a_redacted_stderr_tail() {
 }
 
 #[tokio::test]
-async fn claude_takes_a_live_message_then_interrupts_before_the_next_turn() {
+async fn a_failed_claude_steer_write_never_confirms_delivery() {
+    let mut client = Client::start("claude").await;
+    client.send("closed-input").await;
+    let sent = client.event("sent").await;
+    client.event("session").await;
+    client
+        .tx
+        .send(steer("more", sent["turn"].as_str().unwrap(), "s"))
+        .await
+        .unwrap();
+    let reason = client.event("closed").await;
+    assert_eq!(reason["message"], "Claude could not receive the follow-up.");
+}
+
+#[tokio::test]
+async fn claude_echoes_a_steer_and_reads_the_interrupt_result_before_the_next_turn() {
     let mut client = Client::start("claude").await;
     client.send("steer").await;
     let sent = client.event("sent").await;
@@ -1070,6 +1142,96 @@ async fn claude_takes_a_live_message_then_interrupts_before_the_next_turn() {
     );
     assert_eq!(client.event("session").await, session);
     assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_claude_steer_during_the_final_answer_gets_its_own_turn_and_result() {
+    let mut client = Client::start("claude").await;
+    client.send("late-steer").await;
+    let first = client.event("sent").await;
+    let session = client.event("session").await;
+    let answer = client.event("item").await;
+    assert_eq!(answer["item"]["text"], "First answer");
+    client
+        .tx
+        .send(steer("more", first["turn"].as_str().unwrap(), "s"))
+        .await
+        .unwrap();
+    assert_eq!(client.event("usage").await["input"], 4);
+    assert_eq!(client.event("done").await["continuing"], true);
+    let next = client.event("sent").await;
+    assert_ne!(next["turn"], first["turn"]);
+    assert_eq!(next["steer"], "s");
+    assert_eq!(client.event("session").await, session);
+    let reply = client.event("item").await;
+    assert_eq!(reply["item"]["text"], "Second answer");
+    assert_ne!(reply["item"]["id"], answer["item"]["id"]);
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn interrupt_drains_a_queued_claude_steer_before_sending_the_replacement() {
+    let mut client = Client::start("claude").await;
+    client.send("queued-interrupt").await;
+    let first = client.event("sent").await;
+    client.event("session").await;
+    client
+        .tx
+        .send(steer("more", first["turn"].as_str().unwrap(), "s"))
+        .await
+        .unwrap();
+    client.tx.send(Action::Interrupt).await.unwrap();
+    let end = client.event("done").await;
+    assert_eq!(end["status"], "interrupted");
+    assert_eq!(end["continuing"], true);
+    assert_eq!(client.event("sent").await["steer"], "s");
+    client.event("session").await;
+    assert_eq!(client.event("item").await["item"]["text"], "Queued answer");
+    assert_eq!(client.event("done").await["status"], "completed");
+    client.send("instead").await;
+    assert!(client.event("sent").await["steer"].is_null());
+    assert_eq!(
+        client.event("item").await["item"]["text"],
+        "Replaced in place"
+    );
+    client.event("session").await;
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_late_interrupt_preserves_the_final_answer_and_usage() {
+    let mut client = Client::start("claude").await;
+    client.send("late-interrupt").await;
+    client.event("sent").await;
+    client.event("session").await;
+    client.tx.send(Action::Interrupt).await.unwrap();
+    assert_eq!(client.event("item").await["item"]["text"], "Already done");
+    assert_eq!(
+        client.event("usage").await,
+        json!({"type":"usage","input":11,"output":2})
+    );
+    assert_eq!(client.event("done").await["status"], "completed");
+    client.send("instead").await;
+    client.event("sent").await;
+    assert_eq!(
+        client.event("item").await["item"]["text"],
+        "Replaced in place"
+    );
+    client.event("session").await;
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn claude_reports_the_api_error_with_the_results_usage() {
+    let mut client = Client::start("claude").await;
+    client.send("api-failure").await;
+    client.event("sent").await;
+    client.event("session").await;
+    assert_eq!(client.event("usage").await["input"], 0);
+    let failure = client.event("done").await;
+    assert_eq!(failure["status"], "failed");
+    let message = failure["message"].as_str().unwrap();
+    assert!(message.contains("Model retired.") && !message.contains("PRIVATE"));
 }
 
 #[tokio::test]
@@ -1251,4 +1413,43 @@ async fn each_driver_can_propose_a_handoff_but_never_grant_one() {
         }
         assert_eq!(seen, 1, "{driver}");
     }
+}
+
+#[tokio::test]
+async fn claude_preapproves_only_the_fern_server_for_worker_messages() {
+    let mut client = Client::start("claude").await;
+    client.send("worker-tools").await;
+    client.event("sent").await;
+    client.event("session").await;
+    assert_eq!(client.event("item").await["item"]["text"], "Sent");
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[test]
+fn worker_envelopes_never_enter_resumed_prompts() {
+    let user = |id: &str, text: &str| json!({"id":id,"type":"userMessage","content":[{"type":"text","text":text}]});
+    let items = transcript(&json!({"turns":[{"id":"t","items":[
+        user("a", "<fern source=\"workers\">\nQuestion #1\n</fern>"),
+        user("b", "Explain <fern source=\"workers\">"),
+        {"id":"c","type":"agentMessage","text":"The answer"}
+    ]}]}));
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "b");
+    assert_eq!(items[1]["role"], "assistant");
+}
+
+#[tokio::test]
+async fn agy_cannot_confirm_delivery_before_it_opens_the_session() {
+    let mut client = Client::start("agy").await;
+    client.send("refused").await;
+    assert_eq!(client.event("done").await["status"], "failed");
+}
+
+#[test]
+fn a_full_question_fits_without_raising_the_user_draft_limit() {
+    let text = "🌿".repeat(50000);
+    let relay = format!("<fern source=\"workers\">\n{text}\n</fern>");
+    assert!(input_fits(&relay, &[]));
+    assert!(!input_fits(&text, &[]));
+    assert!(!input_fits(&relay, &["picture".into()]));
 }

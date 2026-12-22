@@ -36,7 +36,7 @@ async fn live_reply(
     worker: String,
     message: String,
     re: i64,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     live.reply(&run, &worker, &message, re).await
 }
 

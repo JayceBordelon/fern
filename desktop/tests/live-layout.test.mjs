@@ -59,7 +59,8 @@ function checkLayout(Crew,createLayer,wide,tall){
     crew.row({event:{...agent,kind:"agent_start",seq:i}});
   };
   start(1);
-  crew.message({seq:20,from:"w1",to:"lead",kind:"question",text:"Which file? ".repeat(120)});
+  const question="Which file? ".repeat(1000)+"\nFinal line";
+  crew.message({seq:20,from:"w1",to:"lead",kind:"question",text:question});
   layer.render(crew.view());
   checkFocus(get('[data-id="w1"] button'));
   const reply=get(".crew-ask button");
@@ -72,6 +73,7 @@ function checkLayout(Crew,createLayer,wide,tall){
     check(rect.top>=0&&rect.bottom<=tall&&rect.left>=0&&rect.right<=wide,selector+" outside window");
   }
   const quote=get(".crew-quote");
+  check(quote.textContent===question,"Missing part of the question");
   check(quote.scrollHeight>quote.clientHeight,"Long question must scroll");
   const editing=get(".crew-reply textarea");
   editing.value="Keep the current file";

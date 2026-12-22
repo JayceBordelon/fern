@@ -27,9 +27,8 @@ const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);
 
 let key=0,workspace=null,thread=null,run=null,ready=false,phase="",pending=null,title="New chat",models=[];
 let recents=[],toolStatus="",queued=0,fromQueue=false,workspaceId=null;
-const included=new Set();
-// Steers that carried workers' messages, not the person's words.
-const relayed=new Set();
+// Only the latest user follow-up has a receipt that a Codex echo can update.
+let receiptId=null;
 function bindQueue(){
   queue.bind({key,run,thread,scope:JSON.stringify([workspaceId,driver.value,model.value,effort.value])});
 }
@@ -38,13 +37,14 @@ function unconfirmed(){
   steering?.resolve(null);
   steering=null;
 }
-function receipt(value){
+function receipt(value,id=null){
+  receiptId=id;
   $("receipt").textContent=value;
   $("receipt").hidden=!value;
 }
 let recall,selection=null,reviewing=false;
 let historyPanel, memory, handoffs, queue, attachments, activeTurn="", inFlightImages=[], steering=null;
-let sendAfterStop=false, submission=null;
+let sendAfterStop=null, submission=null, recovered=null, composingDraft=false;
 async function local(area,body){
   if(!workspace)throw new Error("Choose a workspace first.");
   const scope=workspace, currentKey=key;
@@ -53,16 +53,17 @@ async function local(area,body){
   return response;
 }
 function canSend(){
-  return !reviewing&&!attachments?.busy()&&!!model.value&&!sendAfterStop&&phase!=="opening"&&
+  return !reviewing&&!composingDraft&&!attachments?.busy()&&!!model.value&&!sendAfterStop&&phase!=="opening"&&
     (pending===null||fromQueue)&&(!!message.value.trim()||!!attachments?.values().length);
 }
 function updateCompose(){
   $("composer").setAttribute("aria-busy",String(!!phase));
   $("composer").dataset.ready=String(canSend());
 }
+const canSteer=()=>phase==="turn"&&driver.value!=="agy"&&!!activeTurn&&!steering;
 function busyState(){
-  queue?.state({busy:!!phase,approval:prompts.size>0||!!handoffs?.size,connected:ready,
-    canSteer:phase==="turn"&&driver.value!=="agy"&&!!activeTurn&&!steering});
+  queue?.state({busy:!!phase,approval:reviewing||prompts.size>0||!!handoffs?.size,connected:ready,
+    canSteer:canSteer()});
 }
 const prompts=createApprovals({
   mount:box,thread:$("messages"),grants:$("grants"),error,changed:render,
@@ -77,7 +78,8 @@ const timeline=new Timeline({
     error("Showing plain text because formatting failed.");
   },
   restore(value){
-    if(pending)return;
+    if(pending!==null||sendAfterStop||composingDraft)return;
+    if(recovered?.prompt===value)recovered=null;
     message.setRangeText(value,message.selectionStart,message.selectionEnd,"end");
     message.oninput();message.focus();
   }
@@ -148,7 +150,7 @@ function render(){
   const rect=before && busy ? $("composer").getBoundingClientRect() : null;
   $("subject").textContent=title;
   const pinned=!!run||!!thread;
-  message.readOnly=sendAfterStop||pending!==null&&!fromQueue;
+  message.readOnly=!!sendAfterStop||pending!==null&&!fromQueue;
   const hint=driver.value==="agy"?"Approvals in the interactive client":toolStatus;
   $("driver-state").textContent=hint;
   $("scope-hint").textContent=pinned?"This conversation stays with "+driverName()+".":"The model and effort you choose here become your default for new chats.";
@@ -203,36 +205,52 @@ if(!nativeSizing){
     autosize();
   }).observe($("composer"));
 }
-// Keep the original display text and the exact approved wire input until this turn settles.
-function retryEmpty(){
-  if(!submission||submission.retried||submission.used||phase!=="turn"||steering)return false;
-  submission.retried=true;
-  activeTurn="";included.clear();hidePrompts();error(null);
+// An absent token count says nothing about whether a client processed a message.
+function canRetry(m){
+  return submission?.empty&&!submission.used&&!submission.retried&&!m.accepted&&
+    phase==="turn"&&!steering&&(m.type==="done"&&m.status==="failed"||
+      m.type==="closed"&&thread||m.type==="error"&&m.retryable);
+}
+function retryEmpty(reason){
+  submission.retried=true;submission.failure=reason;
+  activeTurn="";hidePrompts();error(null);
   timeline.update({type:"progress",phase:"retrying"});
   receipt("No tokens used. Retrying once…");
   if(ready)void send(true);
-  else void openChat();
-  return true;
+  else{
+    // End the old queue turn before disconnecting so reconnect keeps its waiting drafts live.
+    queue.completed();
+    void openChat();
+  }
+}
+// A newer draft owns the editor, including its selection and any active IME composition.
+// Restore the failed request by itself once the newer message has left.
+function restoreFailed(){
+  if(!recovered||message.value||pending!==null||sendAfterStop||reviewing||composingDraft||
+    attachments.busy()||attachments.values().length)return;
+  const {prompt,request}=recovered;
+  recovered=null;
+  message.value=prompt;
+  if(request.images.length)attachments.restore(request.images);
+  message.oninput();
 }
 function finish(status,reason){
   if(status==="failed"&&submission?.retried&&!submission.sent)
-    timeline.begin(submission.prompt||"Image",current()?.name||driverName(),effortName());
+    timeline.begin(source==="worker"?"":submission.prompt||"Image",current()?.name||driverName(),effortName());
   timeline.finish(status,reason);
   if(submission?.retried){
     receipt("");
-    if(status==="failed"&&submission.sent){
-      const {prompt,request}=submission;
-      if(prompt)message.value=message.value?prompt+"\n"+message.value:prompt;
-      if(request.images.length)attachments.restore(request.images);
-      autosize();message.focus();
+    if(status==="failed"&&submission.sent&&source==="user"){
+      recovered=submission;
+      restoreFailed();
     }
   }
   submission=null;
 }
 function fail(reason){
-  sendAfterStop=false;
+  sendAfterStop=null;
   queue?.failed("Check the conversation before sending again.");
-  activeTurn="";unconfirmed();included.clear();
+  activeTurn="";unconfirmed();
   finish("failed",reason);phase="";
   if(pending && !fromQueue && !message.value)message.value=pending;
   fromQueue=false;selection=null;
@@ -250,10 +268,12 @@ async function send(retry=false){
 }
 function receive(m){
   if(m.key!==key)return;
-  document.dispatchEvent(new CustomEvent("fern-chat",{detail:m}));
-  // A dead lead can close before reporting usage. Never replay visible work or tool calls.
+  const retry=canRetry(m);
+  document.dispatchEvent(new CustomEvent("fern-chat",{detail:retry?{...m,retrying:true}:m}));
+  if(submission&&m.type==="usage")submission.empty=m.input===0&&m.output===0;
+  // Never replay visible work or tool calls.
   if(submission && (m.type==="usage"&&(m.input>0||m.output>0) ||
-    ["item","delta","approval","questions","handoff","included"].includes(m.type) ||
+    ["item","delta","approval","questions","handoff","included","plan"].includes(m.type) ||
     m.type==="steered"&&m.ok))submission.used=true;
   switch(m.type){
     case "ready":
@@ -261,7 +281,14 @@ function receive(m){
       bindQueue();
       if(driver.value!=="codex")toolStatus="";
       follow(run);options(model.value,effort.value);
-      if(submission?.retried){void send(true);break;}
+      if(submission?.retried){
+        const {request,turn,failure}=submission;
+        const echo=[request.text.trim()?request.text:"",...request.images.map(()=>"[Image]")].filter(Boolean).join("\n");
+        if(m.items.some(item=>item.role==="user"&&(item.turn?item.turn===turn:item.text===echo))){
+          fail((failure||"The lead disconnected.")+" This request is already in the saved conversation.");
+        }else void send(true);
+        break;
+      }
       timeline.clear();keys.clear();
       for(const item of m.items){timeline.put(item);if(item.role==="user")keys.remember(item.text);}
       if(thread && driver.value!=="codex" && !m.items.length)
@@ -278,9 +305,9 @@ function receive(m){
           steering.resolve(m.turn);
           receipt("Follow-up delivered to the previous turn.");
         }else if(m.ok){
-          if(!relayed.has(m.id)){
-            timeline.put({id:"steer-"+m.id,role:"user",text:steering.text});
-            receipt(included.has(m.id)?"Applied to current turn input":"Delivered to current turn");
+          if(steering.origin!=="worker"){
+            timeline.put({id:"steer-"+m.id,role:"user",text:steering.text||"Image"});
+            receipt(steering.included?"Applied to current turn input":"Delivered to current turn",m.id);
           }
           steering.resolve(m.turn);
         }else{
@@ -292,13 +319,21 @@ function receive(m){
       break;
     case "included":
       if(m.turn===activeTurn){
-        included.add(m.id);
-        if(!relayed.has(m.id))receipt("Applied to current turn input");
+        if(steering?.id===m.id)steering.included=true;
+        if(receiptId===m.id)receipt("Applied to current turn input",m.id);
       }
       break;
     case "sent":
+      if(m.steer&&steering?.id===m.steer){
+        // Claude consumed this follow-up after its previous result. It opens a new turn.
+        pending=steering.text;source=steering.origin;fromQueue=true;
+        steering.resolve(m.turn);steering=null;
+      }
       activeTurn=m.turn;
-      if(submission)submission.sent=true;
+      if(submission){
+        submission.sent=true;submission.turn=m.turn;
+        if(driver.value==="claude")submission.used=true; // Sent only on the input echo.
+      }
       queue.delivered(m.turn);
       if(pending!==null){
         // Workers' messages start the turn without speaking for the person. The live layer shows them.
@@ -319,7 +354,7 @@ function receive(m){
         if(!fromQueue&&message.value===pending){message.value="";autosize();}
         if(!fromQueue&&inFlightImages.length)attachments.clear();
         fromQueue=false;
-        inFlightImages=[];pending=null;remember();
+        inFlightImages=[];pending=null;remember();restoreFailed();
       }
       break;
     case "progress":case "usage":case "plan":timeline.update(m);return;
@@ -350,39 +385,54 @@ function receive(m){
       }
       break;
     case "error":
-      if(m.retryable&&retryEmpty())return;
+      if(retry)return retryEmpty(m.message);
       fail(m.message);break;
     case "closed":
       handoffs.reset();observeConnections();prompts.reset();ready=false;toolStatus="Disconnected";
-      if(retryEmpty())return;
+      if(retry)return retryEmpty(m.message);
+      queue.disconnect();
       fail(m.message);break;
     case "done":
-      if(m.status==="failed"&&retryEmpty())return;
+      if(m.continuing){
+        activeTurn="";hidePrompts();
+        finish(m.status,m.message);
+        // Keep the queue and any interrupt pending until the outstanding echo and result.
+        break;
+      }
+      if(retry)return retryEmpty(m.message);
       if(m.status==="completed")queue.completed();
       else if(m.status!=="interrupted")queue.failed("Turn failed.");
-      if(included.size && !steering && $("receipt").textContent==="Applied to current turn input"){
+      if(receiptId && !steering && $("receipt").textContent==="Applied to current turn input"){
         receipt(m.status==="interrupted"?"Follow-up included before the turn stopped.":"Follow-up included in this turn.");
       }
-      activeTurn="";included.clear();
+      activeTurn="";
       if(steering){
         receipt("The turn ended before steering was confirmed. Check the transcript.");
-        const attempt=steering;
-        attempt.timer=setTimeout(()=>{if(steering===attempt){unconfirmed();render();}},15000);
+        if(driver.value==="claude"&&m.status!=="completed")unconfirmed();
+        else{
+          const attempt=steering;
+          attempt.timer=setTimeout(()=>{if(steering===attempt){unconfirmed();render();}},15000);
+        }
       }
       fromQueue=false;selection=null;
-      if(message.value&&!queued)recall.draft(message.value);
+      if(message.value&&!queued&&!reviewing&&!sendAfterStop)recall.draft(message.value);
       hidePrompts();phase="";pending=null;inFlightImages=[];
       finish(m.status,m.message);
       if(sendAfterStop){
-        sendAfterStop=false;
+        const next=sendAfterStop;sendAfterStop=null;
         busyState();
-        pending=message.value;inFlightImages=attachments.values();source="user";
-        error(null);void send();return;
+        if(handoffs.size){error("Finish the handoff before sending.");break;}
+        void sendDraft(next);return;
       }
       if(m.message || m.status==="failed")error(m.message||"Turn failed.");
       break;
   }
   render();
+}
+async function sendDraft({original,images,chosen}){
+  pending=original;inFlightImages=images;selection=chosen;source="user";
+  error(null);keys.hide();
+  if(!ready)await openChat();else await send();
 }
 async function openChat(){
   const token=++key;
@@ -392,8 +442,8 @@ async function openChat(){
 }
 function reset(){
   const old=key++;
-  sendAfterStop=false;submission=null;
-  queue?.bind(null);activeTurn="";unconfirmed();included.clear();relayed.clear();
+  sendAfterStop=null;submission=null;recovered=null;composingDraft=false;
+  queue?.bind(null);activeTurn="";unconfirmed();
   queued=0;fromQueue=false;inFlightImages=[];attachments?.clear();receipt("");
   historyPanel?.reset();handoffs?.reset();prompts.reset();observeConnections();recall?.reset();selection=null;
   void invoke("chat_close",{key:old}).catch(error);
@@ -432,7 +482,7 @@ async function start(){
   document.dispatchEvent(new CustomEvent("fern-scope",{detail:info}));
   document.addEventListener("keydown",event=>{
     if(event.defaultPrevented||composing(event)||document.querySelector("dialog[open],.picker-list")||!$("terminal").hidden)return;
-    if(event.key==="Escape" && phase && phase!=="stop"){event.preventDefault();void interrupt();}
+    if(event.key==="Escape" && phase && !prompts.size && phase!=="stop"){event.preventDefault();void interrupt();}
     if(event.key==="," && (event.metaKey||event.ctrlKey)){event.preventDefault();$("settings").click();}
     if(event.ctrlKey && event.key==="o"){event.preventDefault();timeline.expand();}
     if((event.metaKey||event.ctrlKey) && event.key==="n" && !phase){event.preventDefault();reset();}
@@ -468,6 +518,7 @@ async function start(){
     handoffs.observe(list);
     return list;
   });
+  const wake=()=>document.dispatchEvent(new CustomEvent("fern-available"));
   handoffs=createHandoffs({
     mount:$("handoffs"),error,
     answer:({request,client})=>invoke("chat_handoff",{key,request,client,action:client?"approve":"decline"}),
@@ -490,7 +541,7 @@ async function start(){
       $("messages").append(panel);
       return true;
     },
-    changed:()=>{busyState();updateCompose();}
+    changed:()=>{busyState();updateCompose();if(!handoffs.size)wake();}
   });
   attachments=initImages($("attachments"),$("chat"),message,updateCompose);
   queue=createFollowups({
@@ -502,28 +553,31 @@ async function start(){
       await send();
     },
     steer:({id,text,images,turn,origin},binding)=>new Promise((resolve,reject)=>{
-      if(binding.key!==key||binding.run!==run||turn!==activeTurn||driver.value==="agy"||prompts.size||steering){
+      if(binding.key!==key||binding.run!==run||turn!==activeTurn||!canSteer()||prompts.size){
         reject(new Error("Steering unavailable."));return;
       }
-      if(origin==="worker")relayed.add(id);
-      steering={id,text:text||"Image",turn,resolve,reject};
+      steering={id,text,turn,origin,resolve,reject};
       updateCompose();
       action({type:"steer",turn,id,text,images}).catch(reason=>{
         if(steering?.id===id){steering=null;reject(reason);render();}
       });
     }),
+    settled:(id,result)=>document.dispatchEvent(new CustomEvent("fern-delivery",{detail:{id,result}})),
     changed:({count})=>{
       queued=count;
+      if(!count)wake();
       for(const id of ["model","effort"])$(id).disabled=!!phase||!!count||!!handoffs.size;
       updateCompose();
     },
   });
   // Workers' messages for this chat's lead take the follow-up path once the person's own
-  // follow-ups and decisions are clear: a steer into a live Codex turn, or a new turn when idle.
+  // follow-ups and decisions are clear. Both Codex and Claude can take live input.
   document.addEventListener("fern-deliver",({detail})=>{
-    if(detail.run!==run||!ready||queued||pending!==null||prompts.size||handoffs.size||steering)return;
-    if(phase&&!(phase==="turn"&&driver.value==="codex"&&activeTurn))return;
-    detail.id=queue.submit(detail.text,[],"worker",detail.label);
+    if(detail.run!==run||!ready||queued||reviewing||pending!==null||prompts.size||handoffs.size||steering)return;
+    if(phase&&!canSteer())return;
+    // Codex persists relays as user input. Keep them identifiable when resuming a chat.
+    const body='<fern source="workers">\n'+detail.text+'\n</fern>';
+    detail.id=queue.submit(body,[],"worker",detail.label);
   });
   try{
     const saved=JSON.parse(localStorage.getItem(routeKey));
@@ -549,11 +603,11 @@ async function start(){
     attach:["Attach an image",()=>attachments.browse()],
     settings:["Open Settings",()=>$("settings").click()],
     model:["Model and settings",()=>$("settings").click()],
-    resume:["Recent chats",()=>$("recents").click()],
-    new:["Start a new chat",reset],
+    resume:["Recent chats",()=>phase?error("Finish this reply before switching chats."):$("recents").click()],
+    new:["Start a new chat",()=>phase?error("Finish this reply before starting a new chat."):reset()],
     tools:["Interactive clients and tools",()=>{$("settings").click();$("advanced").open=true;}],
     transcript:["Expand or collapse tool calls",()=>timeline.expand()]
-  },()=>!phase);
+  },()=>phase!=="opening");
   $("diagnostics").onclick=async()=>{
     const list=$("error-list");
     list.replaceChildren();
@@ -602,9 +656,14 @@ async function start(){
     if(path)resume({workspace:path,thread:id.value.trim()});
   };
   $("thread-id").oninput=()=>{ $("thread-id").setCustomValidity(""); };
+  message.addEventListener("compositionstart",()=>{composingDraft=true;updateCompose();});
+  message.addEventListener("compositionend",()=>{
+    composingDraft=false;updateCompose();
+    queueMicrotask(restoreFailed);
+  });
   message.oninput=()=>{
     autosize();keys.input();updateCompose();
-    if(!phase&&!queued&&!handoffs.size&&workspace)recall.draft(message.value);
+    if(!handoffs.size&&workspace)recall.draft(message.value);
     else recall.clear();
   };
   const mac=/Mac/.test(navigator.platform);
@@ -615,49 +674,49 @@ async function start(){
     if(e.key==="Enter"&&!e.shiftKey){
       e.preventDefault();
       if(e.repeat)return;
-      if(phase==="turn"&&(mac?e.metaKey:e.ctrlKey)){
-        if(canSend()&&supportedImages())void interrupt(true);
-      }else $("composer").requestSubmit();
+      if(phase==="turn"&&(mac?e.metaKey:e.ctrlKey))void submit(true);
+      else $("composer").requestSubmit();
     }
   };
   function supportedImages(){
     if(!attachments.values().length||driver.value!=="agy")return true;
     error("Image input is unavailable for this Antigravity client.");return false;
   }
-  $("composer").onsubmit=async e=>{
-    e.preventDefault();
-    if(!canSend()||!supportedImages())return;
-    if(phase==="stop"){sendAfterStop=true;render();return;}
-    if(phase||(queued&&!queue.paused)||handoffs.size){
+  $("composer").onsubmit=e=>{e.preventDefault();return submit(false);};
+  async function submit(replace){
+    if(!canSend()||keys.select()||!supportedImages())return;
+    const immediate=replace||phase==="stop";
+    if(immediate&&handoffs.size){error("Finish the handoff before sending.");return;}
+    if(!immediate&&(phase||(queued&&!queue.paused)||handoffs.size)){
       const value=message.value;
       try{
         if(!queue.submit(value,attachments.values()))return;
         attachments.clear();
         if(message.value===value)message.value="";
-        message.oninput();
+        message.oninput();restoreFailed();
       }catch(reason){error(reason);}
       return;
     }
-    if(keys.select())return;
     if(needsRoute&&!thread&&!run){askRoute();return;}
     const token=key;
     if(!workspace)await choose();
-    if(!workspace || phase || token!==key || !canSend())return;
-    inFlightImages=attachments.values();
-    const original=message.value;
-    reviewing=true;updateCompose();
+    if(!workspace||token!==key||!canSend()||phase&&!immediate)return;
+    const original=message.value, images=attachments.values(), turn=submission;
+    reviewing=true;updateCompose();busyState();
+    let chosen;
     try{
-      const chosen=await recall.prepare(original);
-      if(phase||token!==key||original!==message.value||attachments.busy()||
-        JSON.stringify(inFlightImages)!==JSON.stringify(attachments.values()))return;
-      selection=chosen;
+      chosen=await recall.prepare(original);
+      if(token!==key||phase&&(!immediate||turn!==submission)||handoffs.size||composingDraft||
+        original!==message.value||attachments.busy()||JSON.stringify(images)!==JSON.stringify(attachments.values()))return;
     }catch(reason){error(reason);return;}
-    finally{reviewing=false;updateCompose();}
-    error(null);pending=original;source="user";keys.hide();
-    if(!ready)await openChat();else await send();
-  };
-  async function interrupt(sendNext=false){
-    sendAfterStop=sendNext;
+    finally{reviewing=false;updateCompose();busyState();}
+    const draft={original,images,chosen};
+    if(!phase)return sendDraft(draft);
+    sendAfterStop=draft;
+    if(phase==="turn")await interrupt();
+    else render();
+  }
+  async function interrupt(){
     queue?.pause();
     message.focus();
     if(phase==="opening"){
@@ -666,7 +725,7 @@ async function start(){
       await invoke("chat_close",{key:old}).catch(error);
     }else{
       phase="stop";render();
-      try{await action({type:sendNext?"interrupt":"stop"});}catch(reason){fail(reason);}
+      try{await action({type:sendAfterStop?"interrupt":"stop"});}catch(reason){fail(reason);}
     }
   };
   if(info.problem)error(info.problem);

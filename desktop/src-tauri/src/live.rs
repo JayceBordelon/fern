@@ -10,11 +10,10 @@ use tokio_util::{
     io::StreamReader,
 };
 
-const DAEMON: &str = fern::GARDEN_URL;
+const DAEMON: &str = fern::DAEMON_URL;
 const TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_ROW: usize = 8 * 1024 * 1024;
-/// A final reply can be long. The webview never receives more than this per message.
-const MAX_TEXT: usize = 64 * 1024;
+// The CLI bounds the whole JSON record, including the message, at 8 MiB.
+pub(crate) const MAX_ROW: usize = 8 * 1024 * 1024;
 
 fn valid_run(run: &str) -> bool {
     run.len() <= 128
@@ -49,11 +48,8 @@ fn party(id: &str) -> bool {
 
 /// Keep line breaks and tabs. Other controls and direction overrides become spaces.
 fn clean(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(MAX_TEXT));
+    let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if out.len() + c.len_utf8() > MAX_TEXT {
-            break;
-        }
         let hidden = c.is_control() && !matches!(c, '\n' | '\t')
             || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         out.push(if hidden { ' ' } else { c });
@@ -91,8 +87,12 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
         && from != to
         && (kind == "done" || !text.trim().is_empty());
     valid.then(|| {
-        json!({"seq":seq,"from":from,"to":to,"kind":kind,"text":text,"re":re,"status":status,
-               "ts_ms":m.get("ts_ms").and_then(Value::as_i64)})
+        let mut msg = json!({"seq":seq,"from":from,"to":to,"kind":kind,"text":text,"re":re,"status":status,
+               "ts_ms":m.get("ts_ms").and_then(Value::as_i64)});
+        if to == "*" && let Some(recipients @ Value::Array(_)) = m.get("recipients") {
+            msg["recipients"] = recipients.clone();
+        }
+        msg
     })
 }
 
@@ -122,7 +122,6 @@ struct Lines<R> {
     lines: FramedRead<R, LinesCodec>,
     marked: bool,
     catching_up: bool,
-    deadline: time::Instant,
 }
 
 async fn open(
@@ -137,7 +136,6 @@ async fn open(
         ),
         marked: false,
         catching_up: true,
-        deadline: time::Instant::now() + Duration::from_secs(2),
     })
 }
 
@@ -146,26 +144,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
     /// when the replay ends.
     async fn next(&mut self, live: &impl Fn()) -> Option<(String, bool)> {
         loop {
-            // Only older daemons lack the explicit snapshot boundary.
-            let line = if self.catching_up && !self.marked {
-                let until = self
-                    .deadline
-                    .min(time::Instant::now() + Duration::from_millis(80));
-                match time::timeout_at(until, self.lines.try_next()).await {
-                    Ok(line) if time::Instant::now() < self.deadline => line,
-                    result => {
-                        live();
-                        self.catching_up = false;
-                        match result {
-                            Ok(line) => line,
-                            Err(_) => continue,
-                        }
-                    }
-                }
-            } else {
-                self.lines.try_next().await
-            };
-            let Ok(Some(line)) = line else { return None };
+            let line = self.lines.try_next().await.ok()??;
             if line == r#"{"snapshot":"begin"}"# {
                 self.marked = true;
                 continue;
@@ -201,7 +180,7 @@ async fn roster(
                 };
                 emit("live-row", row);
             } else if let Some(msg) = parse_msg(&line, run) {
-                // A daemon that also publishes messages here shows traffic in both directions.
+                // The roster is the layer's single ordered source for lifecycle and traffic.
                 emit("live-msg", json!({"run":run,"replay":replay,"msg":msg}));
             }
         }
@@ -228,7 +207,7 @@ async fn mailbox(
                 continue;
             }
             after = seq;
-            emit("live-msg", json!({"run":run,"replay":replay,"msg":msg}));
+            emit("live-mail", json!({"run":run,"replay":replay,"msg":msg}));
         }
     }
     after
@@ -238,21 +217,30 @@ fn reply_request(worker: &str, message: &str, re: i64) -> Result<Value, &'static
     if !party(worker) || matches!(worker, "lead" | "*") {
         return Err("Choose one worker to answer.");
     }
-    if message.trim().is_empty() || message.len() > MAX_TEXT {
-        return Err("Write a reply under 64 KiB.");
+    if message.trim().is_empty() {
+        return Err("Write a reply.");
     }
     if re < 0 {
         return Err("This question is no longer open.");
     }
-    Ok(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"worker_send","arguments":{"worker":worker,"message":message,"re":re}}}))
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"worker_send","arguments":{"worker":worker,"message":message,"re":re}}});
+    if body.to_string().len() > MAX_ROW {
+        return Err("Keep the reply under 8 MiB.");
+    }
+    Ok(body)
 }
 
 /// A refused call comes back as text. Show only a short, plain reason.
-fn outcome(answer: &Value) -> Result<(), String> {
+fn outcome(answer: &Value) -> Result<i64, String> {
     let refused = answer["result"]["isError"] == true || !answer["error"].is_null();
     if !refused && answer["result"].is_object() {
-        return Ok(());
+        return answer["result"]["content"][0]["text"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|report| report["seq"].as_i64())
+            .filter(|seq| *seq > 0)
+            .ok_or_else(|| "Fern did not confirm the reply.".to_owned());
     }
     let reason = answer
         .pointer("/result/content/0/text")
@@ -327,7 +315,7 @@ impl Live {
         worker: &str,
         message: &str,
         re: i64,
-    ) -> Result<(), String> {
+    ) -> Result<i64, String> {
         let shown = self.current.lock().await.as_ref().map(|(r, _)| r.clone());
         if shown.as_deref() != Some(run) {
             return Err("This run is no longer shown.".into());
@@ -463,6 +451,7 @@ mod tests {
             ]
         );
         assert_eq!(msgs[2]["re"], 9);
+        assert_eq!(msgs[3]["recipients"], json!(["w1", "w2", "w3"]));
         assert_eq!(msgs[4]["status"], "failed");
         assert_eq!(msgs[5]["status"], "idle");
         assert!(
@@ -474,7 +463,10 @@ mod tests {
         // A bell and a direction override never reach the webview.
         assert_eq!(msgs[7]["text"], "Empty state drafted   in two sizes.");
         for m in &msgs {
-            let mut keys: Vec<_> = m.as_object().unwrap().keys().collect();
+            let mut keys: Vec<_> = m.as_object().unwrap().keys().map(String::as_str).collect();
+            if m["to"] == "*" {
+                keys.retain(|key| *key != "recipients");
+            }
             keys.sort();
             assert_eq!(
                 keys,
@@ -489,12 +481,40 @@ mod tests {
         );
         assert!(parse_msg(&lines[11], "another").is_none());
         let long = json!({"msg":{"v":1,"seq":1,"run":"r","from":"w1","to":"lead","kind":"done",
-            "status":"idle","text":"é".repeat(MAX_TEXT)}});
+            "status":"idle","text":"é".repeat(65536)}});
         let text = parse_msg(&long.to_string(), "r").unwrap()["text"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(text.len() <= MAX_TEXT && text.len() > MAX_TEXT - 2);
+        assert_eq!(text.len(), 131072);
+    }
+
+    #[test]
+    fn broadcast_recipients_survive_snapshot_and_live_delivery() {
+        let broadcast = |seq: i64, recipients: Value| {
+            json!({"msg":{"v":1,"seq":seq,"run":"r","from":"lead","to":"*",
+                "kind":"note","text":"Update","recipients":recipients}})
+            .to_string()
+        };
+        let lines = body(&[
+            r#"{"snapshot":"begin"}"#,
+            &broadcast(1, json!(["w3", "w1"])),
+            r#"{"snapshot":"end"}"#,
+            &broadcast(2, json!(["w2"])),
+            &broadcast(3, json!([])),
+        ]);
+        let messages = RefCell::new(Vec::new());
+        block_on(roster("r", future::ready(Ok(lines)), |name, data| {
+            if name == "live-msg" {
+                messages
+                    .borrow_mut()
+                    .push(json!([data["replay"], data["msg"]["recipients"]]));
+            }
+        }));
+        assert_eq!(
+            Value::Array(messages.into_inner()),
+            json!([[true, ["w3", "w1"]], [false, ["w2"]], [false, []]])
+        );
     }
 
     #[test]
@@ -522,6 +542,31 @@ mod tests {
         assert!(parse_msg(&msg("lead", "*"), "r").is_some());
         assert!(parse_msg(&msg("*", "lead"), "r").is_none());
         assert!(parse_msg(&msg("w1", "w1"), "r").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_slow_snapshot_stays_replay_until_the_marker() {
+        let chunks = futures_util::stream::once(async {
+            time::sleep(Duration::from_millis(120)).await;
+            Ok::<_, io::Error>("{\"snapshot\":\"begin\"}\nhistory\n{\"snapshot\":\"end\"}\nnew\n")
+        });
+        let response = tauri::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let mut lines = open(future::ready(Ok(response.into()))).await.unwrap();
+        let live = std::cell::Cell::new(false);
+        let mark = || live.set(true);
+        assert_eq!(lines.next(&mark).await, Some(("history".into(), true)));
+        assert!(!live.get());
+        assert_eq!(lines.next(&mark).await, Some(("new".into(), false)));
+        assert!(live.get());
+    }
+
+    #[test]
+    fn questions_keep_every_character_up_to_the_stream_limit() {
+        let text = format!("{} end", "🌿".repeat(50000));
+        let row = json!({"msg":{"v":1,"seq":1,"run":"r","from":"w1","to":"lead",
+            "kind":"question","text":text}});
+        let msg = parse_msg(&row.to_string(), "r").unwrap();
+        assert!(msg["text"].as_str().unwrap().ends_with(" end"));
     }
 
     #[test]
@@ -640,7 +685,9 @@ mod tests {
             future::ready(Ok(body(&lines))),
             |name, data| {
                 events.borrow_mut().push(match name {
-                    "live-msg" => format!("{} {}", data["msg"]["seq"], data["replay"]),
+                    "live-mail" if data["msg"].is_object() => {
+                        format!("{} {}", data["msg"]["seq"], data["replay"])
+                    }
                     _ => data["status"].as_str().unwrap().to_owned(),
                 });
             },
@@ -683,9 +730,12 @@ mod tests {
                 "{worker} {message} {re}"
             );
         }
-        assert!(reply_request("w2", &"x".repeat(MAX_TEXT + 1), 1).is_err());
-        let ok = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}]}});
-        assert_eq!(outcome(&ok), Ok(()));
+        assert!(reply_request("w2", &"x".repeat(MAX_ROW), 1).is_err());
+        let mut ok =
+            json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}]}});
+        assert!(outcome(&ok).is_err());
+        ok["result"]["content"][0]["text"] = r#"{"worker":"w2","seq":10}"#.into();
+        assert_eq!(outcome(&ok), Ok(10));
         let refused = json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,
             "content":[{"type":"text","text":"w2 is\u{7} done.\n\nStart a new worker."}]}});
         assert_eq!(
