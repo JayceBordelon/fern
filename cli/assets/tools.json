@@ -177,6 +177,11 @@
           "minLength": 1,
           "maxLength": 16384
         },
+        "wake": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set false to queue for an idle worker without starting a turn."
+        },
         "re": {
           "type": "integer",
           "minimum": 1,

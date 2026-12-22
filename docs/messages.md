@@ -7,7 +7,7 @@ description: Follow progress, answer questions and inspect local activity.
 
 The lead can send a message to a worker by ID. A broadcast reaches working, waiting and resumable idle workers. Its `recipients` field lists the worker IDs that accepted the message at send time. Replay uses the same list. Messages are limited to 16 KiB of UTF-8. Use `worker_status` to see the latest reply, the full reply history, pending sequence numbers and the last delivered sequence.
 
-Claude workers can receive a message during a turn. Delivery remains pending until Claude echoes the message. Codex and Antigravity workers finish the current turn first. Fern sends their replies to the lead and starts the next turn with the queued messages. An idle worker resumes its session when addressed directly.
+Claude workers can receive a message during a turn. Delivery remains pending until Claude echoes the message. Codex and Antigravity workers finish the current turn first. Fern sends their replies to the lead and starts the next turn with the queued messages. By default a message wakes an idle worker. Set `wake: false` on `worker_send` to leave mail in an idle worker’s inbox until its next turn. This also works on broadcasts.
 
 When a Codex or Antigravity worker asks a question, it ends the turn. The worker stays in the waiting state until an answer resumes the session. Fern confirms queued delivery when the harness reports that the resume started.
 

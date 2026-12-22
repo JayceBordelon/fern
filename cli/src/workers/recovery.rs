@@ -25,9 +25,10 @@ impl Worker {
             workspace: owned("workspace"),
             branch: owned("branch"),
             base: owned("base"),
-            run_dir: owned("run_dir")
-                .map(Into::into)
-                .context("Missing run directory")?,
+            run_dir: match owned("run_dir") {
+                Some(dir) => dir.into(),
+                None => workspace::run_dir(run)?,
+            },
             full: info["full"] == true,
             attempt: owned("attempt"),
             route: info["route"].clone(),
@@ -59,9 +60,10 @@ impl Daemon {
             if self.workers.with(run, id, |_| ()).is_ok() {
                 continue;
             }
-            let (_, messages) = batches
+            let (latest, messages) = batches
                 .entry(id.to_owned())
-                .or_insert_with(|| (info.clone(), Vec::new()));
+                .or_insert_with(|| (Value::Null, Vec::new()));
+            *latest = info;
             messages.push(msg);
         }
         for (id, (info, messages)) in batches {
@@ -77,6 +79,10 @@ impl Daemon {
                         text: text(&msg["text"]).into(),
                     });
                 }
+            }
+            if info["held"] == true {
+                worker.status = "idle";
+                worker.held = std::mem::take(&mut pending);
             }
             self.restore_task(worker.agent()).await;
             self.workers.all.lock().unwrap().insert(id, worker.clone());

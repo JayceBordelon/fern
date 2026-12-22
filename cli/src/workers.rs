@@ -119,6 +119,7 @@ struct Worker {
     token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
+    held: Vec<Delivery>,
     cancel: CancellationToken,
     done: CancellationToken,
 }
@@ -205,7 +206,7 @@ impl Worker {
             "question":self.question,"reason":self.route["reason"],
             "session":self.output.session,"reply":self.output.reply,"error":self.output.error,
             "history":self.history,"delivered_seq":self.delivered_seq,
-            "pending":self.inbox.iter().flat_map(Mailbox::pending).collect::<Vec<_>>()
+            "pending":self.inbox.iter().flat_map(Mailbox::pending).chain(self.held.iter().map(|d| d.seq)).collect::<Vec<_>>()
         });
         if let (Value::Object(map), Value::Object(fields)) = (&mut status, fields) {
             map.extend(fields);
@@ -570,6 +571,7 @@ impl Daemon {
             token: String::new(),
             pid: None,
             inbox: None,
+            held: Vec::new(),
             cancel: CancellationToken::new(),
             done: CancellationToken::new(),
         };

@@ -319,6 +319,48 @@ async fn until(condition: impl Fn() -> bool) {
 }
 
 #[tokio::test]
+async fn restart_keeps_idle_mail_asleep_until_woken() {
+    if !isolated_here("restart_keeps_idle_mail_asleep_until_woken") {
+        return;
+    }
+    let app = reopen().await;
+    fs::write("release", "").unwrap();
+    let id = start(&app, "gpt-6.3-astra", "codex task").await;
+    assert_eq!(wait(&app).await[0]["kind"], "done");
+    let sent = tool(
+        &app,
+        "worker_send",
+        json!({"worker":id,"message":"first","wake":false}),
+    )
+    .await;
+    assert_eq!(sent["delivery"], "queued");
+    assert_eq!(sent["status"], "idle");
+    app.shutdown_workers().await;
+    app.store.close().await.unwrap();
+    let app = reopen().await;
+    let status = tool(&app, "worker_status", json!({"worker":id})).await;
+    assert_eq!(status["status"], "idle");
+    assert_eq!(status["pending"], json!([sent["seq"]]));
+    assert!(!fs::exists("w1.starts").unwrap());
+    let next = tool(&app, "worker_send", json!({"worker":id,"message":"second"})).await;
+    assert_eq!(next["delivery"], "resumed");
+    assert_eq!(wait(&app).await[0]["text"], "resumed");
+    assert!(
+        fs::read_to_string("w1.resume")
+            .unwrap()
+            .starts_with("first\n\nsecond")
+    );
+    assert!(
+        app.store
+            .worker_pending("r".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn restart_waiting_for_a_queued_answer() {
     if !isolated_here("restart_waiting_for_a_queued_answer") {
         return;

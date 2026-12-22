@@ -137,6 +137,12 @@ impl Input {
     }
 }
 
+enum Reservation {
+    Live,
+    Hold,
+    Resume(Box<Launch>),
+}
+
 impl Daemon {
     pub(crate) async fn ask_lead(&self, run: &str, id: &str, text: &str) -> Result<Value> {
         // Serialize the question with process exit and an immediate reply.
@@ -200,6 +206,11 @@ impl Daemon {
     pub(super) async fn send_worker(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
         let target = args["worker"].as_str().context("Name a worker or *.")?;
         let text = message_text(&args["message"])?;
+        let wake = args
+            .get("wake")
+            .map(|v| v.as_bool().context("Set wake to true or false."))
+            .transpose()?
+            .unwrap_or(true);
         let re = args
             .get("re")
             .map(|v| {
@@ -231,7 +242,7 @@ impl Daemon {
         let mut ready = Vec::new();
         let mut reports = Vec::new();
         for id in ids {
-            match self.reserve_delivery(run, &id, text).await {
+            match self.reserve_delivery(run, &id, text, wake).await {
                 Ok(launch) => ready.push((id, launch)),
                 Err(e) if target == "*" => {
                     reports.push(json!({"worker":id, "error":e.to_string()}))
@@ -248,7 +259,15 @@ impl Daemon {
         row["msg"]["re"] = re.into();
         row["resume"] = ready
             .iter()
-            .map(|(id, _)| self.workers.with(run, id, |w| w.resume_info()))
+            .map(|(id, slot)| {
+                self.workers.with(run, id, |w| {
+                    let mut info = w.resume_info();
+                    if matches!(slot, Reservation::Hold) {
+                        info["held"] = true.into();
+                    }
+                    info
+                })
+            })
             .collect::<Result<Vec<_>>>()?
             .into();
         let seq = self
@@ -256,6 +275,11 @@ impl Daemon {
             .await?
             .context("Missing message sequence")?;
         for (id, launch) in ready {
+            let status = if matches!(launch, Reservation::Hold) {
+                "idle"
+            } else {
+                "working"
+            };
             match self
                 .deliver(
                     run,
@@ -269,7 +293,7 @@ impl Daemon {
                 .await
             {
                 Ok(delivery) => reports
-                    .push(json!({"worker":id, "status":"working", "delivery":delivery, "seq":seq})),
+                    .push(json!({"worker":id, "status":status, "delivery":delivery, "seq":seq})),
                 Err(e) => {
                     // The lead gets an explicit rejection. Do not retry it on reconnect.
                     self.store
@@ -296,8 +320,9 @@ impl Daemon {
         run: &str,
         id: &str,
         text: &str,
-    ) -> Result<Option<Launch>> {
-        let resume = self.workers.with(run, id, |w| -> Result<_> {
+        wake: bool,
+    ) -> Result<Reservation> {
+        let Some(worker) = self.workers.with(run, id, |w| -> Result<_> {
             if let Some(inbox) = &w.inbox {
                 ensure!(!w.cancel.is_cancelled(), "{id} is stopping.");
                 inbox.check()?;
@@ -309,25 +334,50 @@ impl Daemon {
                 "{id} never started a session, so there is nothing to resume."
             );
             Ok(Some(w.clone()))
-        })??;
-        match resume {
-            Some(w) => self.launch(&w, text).await.map(Some),
-            None => Ok(None),
+        })??
+        else {
+            return Ok(Reservation::Live);
+        };
+        if !wake && worker.status == "idle" {
+            ensure!(
+                worker.held.len() < CAPACITY,
+                "Worker inbox is full. Wake the worker first."
+            );
+            return Ok(Reservation::Hold);
         }
+        let prompt = worker
+            .held
+            .iter()
+            .map(|d| d.text.as_str())
+            .chain([text])
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Ok(Reservation::Resume(Box::new(
+            self.launch(&worker, &prompt).await?,
+        )))
     }
 
     async fn deliver(
         self: &Arc<Self>,
         run: &str,
         id: &str,
-        launch: Option<Launch>,
+        launch: Reservation,
         item: Delivery,
     ) -> Result<&'static str> {
-        if let Some(launch) = launch {
-            let w = self.workers.with(run, id, |w| w.clone())?;
-            self.activate(w, launch, "worker.followed_up", &[item])
-                .await?;
-            return Ok("resumed");
+        match launch {
+            Reservation::Resume(launch) => {
+                let mut w = self.workers.with(run, id, |w| w.clone())?;
+                let mut batch = std::mem::take(&mut w.held);
+                batch.push(item);
+                self.activate(w, *launch, "worker.followed_up", &batch)
+                    .await?;
+                return Ok("resumed");
+            }
+            Reservation::Hold => {
+                self.workers.with(run, id, |w| w.held.push(item))?;
+                return Ok("queued");
+            }
+            Reservation::Live => {}
         }
         self.workers.with(run, id, |w| {
             if w.delivered_seq.is_some_and(|seq| seq >= item.seq) {
