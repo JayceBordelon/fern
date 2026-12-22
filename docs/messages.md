@@ -51,7 +51,7 @@ Run `fern status` to check the reported five-hour and weekly limits for each pro
 
 ## Local data
 
-Use `fern history search` in a workspace to inspect its local activity, or `fern history export` for a page of metadata. Use `--after` with the last sequence number to continue. Confirmed preferences are available with `fern memory list` and `fern memory recall`. The private Unix socket in the state directory connects these commands and Desktop Settings to the daemon’s SQLite writer. Set `FERN_HOME` consistently across clients to choose a different root. Do not move a database while Fern is running.
+Use `fern history search` in a workspace to inspect its local activity, or `fern history export` to print every metadata row. Add `--after <seq>` to start after a sequence number. Confirmed preferences are available with `fern memory list` and `fern memory recall`. The private Unix socket in the state directory connects these commands and Desktop Settings to the daemon’s SQLite writer. Set `FERN_HOME` consistently across clients to choose a different root. Do not move a database while Fern is running.
 
 Fern stores message text, including worker replies, in the local ledger for up to 30 days. History search and export include only metadata. Telemetry events expire after a day. One-line status updates go only to live subscribers. Harness providers may retain tool transcripts.
 
