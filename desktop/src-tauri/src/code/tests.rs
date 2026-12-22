@@ -86,6 +86,23 @@ async fn worker_compares_committed_staged_and_untracked_files_to_its_own_base() 
 }
 
 #[tokio::test]
+async fn a_failed_first_snapshot_is_retried_on_refresh() {
+    let repo = repo();
+    let root = repo.path().canonicalize().unwrap();
+    let code = Code::default();
+    fs::rename(root.join(".git"), root.join("offline")).unwrap();
+    code.start("r", &root).await;
+    assert!(code.trees("r", Some("lead")).await.unwrap()["lead"].is_err());
+    fs::rename(root.join("offline"), root.join(".git")).unwrap();
+    let trees = code.trees("r", Some("lead")).await.unwrap();
+    let tree = trees["lead"].as_ref().unwrap();
+    fs::write(root.join("old"), "after retry").unwrap();
+    let refreshed = code.trees("r", Some("lead")).await.unwrap();
+    assert!(Arc::ptr_eq(tree, refreshed["lead"].as_ref().unwrap()));
+    assert_eq!(tree.changes(".").await.unwrap()["old"], 'M');
+}
+
+#[tokio::test]
 async fn lead_preserves_initial_edits_and_untracked_files_across_turns() {
     let repo = repo();
     let root = repo.path().canonicalize().unwrap();

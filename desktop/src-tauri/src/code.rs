@@ -10,12 +10,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use tauri::State;
-use tokio::{sync::Mutex, time::timeout};
+use tokio::{
+    sync::{Mutex, OnceCell},
+    time::timeout,
+};
 
 type Result<T> = std::result::Result<T, &'static str>;
 type Tree = Result<Arc<Checkout>>;
@@ -30,26 +33,49 @@ pub enum Side {
     Base,
 }
 
-#[derive(Default)]
+struct Start {
+    run: String,
+    path: PathBuf,
+    tree: OnceCell<Arc<Checkout>>,
+}
+
+impl Start {
+    // Concurrent refreshes share the first successful snapshot. A timeout leaves it empty.
+    async fn snapshot(&self) -> Tree {
+        self.tree
+            .get_or_try_init(|| async {
+                timeout(Duration::from_secs(2), Checkout::start(&self.path))
+                    .await
+                    .unwrap_or(Err(TIMEOUT))
+                    .map(Arc::new)
+            })
+            .await
+            .cloned()
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct Code {
-    leads: Mutex<VecDeque<(String, Tree)>>,
+    leads: Arc<Mutex<VecDeque<Arc<Start>>>>,
 }
 
 impl Code {
     // A new prompt or a resumed chat must never advance the starting point.
     pub async fn start(&self, run: &str, path: &Path) {
         let mut leads = self.leads.lock().await;
-        if let Some(i) = leads.iter().position(|(id, _)| id == run) {
-            let entry = leads.remove(i).unwrap();
-            leads.push_front(entry);
-            return;
-        }
-        let start = timeout(Duration::from_secs(2), Checkout::start(path))
-            .await
-            .unwrap_or(Err(TIMEOUT))
-            .map(Arc::new);
-        leads.push_front((run.into(), start));
+        let start = if let Some(i) = leads.iter().position(|entry| entry.run == run) {
+            leads.remove(i).unwrap()
+        } else {
+            Arc::new(Start {
+                run: run.into(),
+                path: path.into(),
+                tree: OnceCell::new(),
+            })
+        };
+        leads.push_front(start.clone());
         leads.truncate(32);
+        drop(leads);
+        let _ = start.snapshot().await;
     }
 
     async fn trees(&self, run: &str, author: Option<&str>) -> Result<BTreeMap<String, Tree>> {
@@ -58,7 +84,7 @@ impl Code {
             .lock()
             .await
             .front()
-            .filter(|(id, _)| id == run)
+            .filter(|entry| entry.run == run)
             .cloned();
         if lead.is_none()
             && crate::live::attachment(std::env::args_os(), None).as_deref() != Some(run)
@@ -66,10 +92,10 @@ impl Code {
             return Err(CLOSED);
         }
         let mut trees = BTreeMap::new();
-        if let Some((_, tree)) = lead
+        if let Some(start) = lead
             && author.is_none_or(|id| id == "lead")
         {
-            trees.insert("lead".into(), tree);
+            trees.insert("lead".into(), start.snapshot().await);
             if author.is_some() {
                 return Ok(trees);
             }
