@@ -109,6 +109,7 @@ jobs:
   # One native build per architecture, only when the tag is missing.
   image-build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { host: ubuntu-24.04, arch: amd64 }
@@ -137,7 +138,12 @@ jobs:
             echo "A fork cannot push packages, so this run uses the image from main."
           else
             docker build --pull --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$ref-$ARCH" ci
-            docker push "$ref-$ARCH"
+            # The registry sometimes rejects a layer with "unknown blob". A second push finds it.
+            for _ in 1 2 3; do
+              docker push "$ref-$ARCH" && exit 0
+              sleep 15
+            done
+            exit 1
           fi
 
   # Joins the two architectures under one tag and hands every job the digest.
