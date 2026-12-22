@@ -72,7 +72,9 @@ Run `fern failures` to see recent counts by worker model and by driver model. Re
 
 The lead directory defaults to the terminal or chat workspace. An explicit `cwd` can point to another checkout. Relative paths resolve from the lead directory.
 
-Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the lead's HEAD. Outside a Git checkout they get an empty directory. Other tasks use the lead's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
+Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the Orchestrator's HEAD. Other tasks use the Orchestrator's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
+
+Outside Git, Fern copies the project into the worker directory and leaves results there for the Orchestrator to collect. Fern skips links, special files and common build and dependency directories. If the copy would exceed 100 MiB or 10,000 entries, the worker shares the original directory. The start result reports this in `workspace.shared` and `workspace.note`. Fern keeps and lists changed copies during pruning.
 
 A running worker can use `commit` to stage its changes and return the commit ID for the lead to integrate.
 

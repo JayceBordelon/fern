@@ -619,7 +619,10 @@ impl Daemon {
         let workspace = std::path::absolute(&cwd)
             .ok()
             .and_then(|path| local::workspace_id(&path).ok());
-        let request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
+        let mut request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
+        if let Some(note) = &place.note {
+            request.push_str(&format!("\n\n{note}"));
+        }
         let w = Worker {
             id: id.clone(),
             run: run.into(),
@@ -661,7 +664,12 @@ impl Daemon {
             done: CancellationToken::new(),
         };
         let _guard = self.workers.changes.lock().await;
-        let result = w.resolved();
+        let mut result = w.resolved();
+        if let Some(note) = place.note {
+            result["workspace"]["shared"] =
+                (w.run_dir.join(&id) != std::path::Path::new(&w.cwd)).into();
+            result["workspace"]["note"] = note.into();
+        }
         self.spawn_worker(w, &request, kind, &[]).await?;
         claim.previous = None;
         Ok(result)

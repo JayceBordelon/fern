@@ -10,6 +10,8 @@ use std::{
 };
 use tokio::process::Command;
 
+mod copy;
+
 const MARKER: &str = ".fern-run";
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
 
@@ -139,15 +141,19 @@ pub(crate) struct Place {
     pub path: String,
     pub branch: Option<String>,
     pub base: Option<String>,
+    pub note: Option<String>,
 }
 
 impl Place {
     pub async fn prepare(lead: &str, run_dir: &Path, id: &str, own: bool) -> Result<Self> {
         let cwd = tokio::fs::canonicalize(lead)
             .await
-            .context("Cannot open lead directory.")?;
+            .context("Cannot open the Orchestrator's directory.")?;
+        ensure!(cwd.is_dir(), "Choose an Orchestrator directory.");
         let lead = cwd.to_str().context("Workspace must be UTF-8")?;
-        let in_repo = cwd.ancestors().any(|p| p.join(".git").exists());
+        let in_repo = git(lead, &["rev-parse", "--is-inside-work-tree"])
+            .await
+            .is_ok_and(|v| v == "true");
         let base = if in_repo {
             let head = git(lead, &["rev-parse", "--verify", "HEAD^{commit}"]).await;
             if own {
@@ -170,29 +176,47 @@ impl Place {
                 path: lead.into(),
                 branch,
                 base,
+                note: None,
             });
         }
         let path = run_dir.join(id);
         let path = path.to_str().context("Workspace must be UTF-8")?;
         ensure!(
-            !tokio::fs::try_exists(path).await?,
+            tokio::fs::symlink_metadata(path)
+                .await
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound),
             "Worker directory already exists."
         );
-        let branch = if let Some(commit) = &base {
+        if let Some(commit) = &base {
             let run = run_dir.file_name().unwrap().to_str().unwrap();
             let name = format!("fern/{run}/{id}");
             git(lead, &["worktree", "add", "-b", &name, path, commit])
                 .await
                 .context("Could not create the worker worktree.")?;
-            Some(name)
+            return Ok(Self {
+                path: path.into(),
+                branch: Some(name),
+                base,
+                note: None,
+            });
+        }
+        let source = cwd.clone();
+        let dest = PathBuf::from(path);
+        let copied = tokio::task::spawn_blocking(move || copy::project(&source, &dest)).await??;
+        let note = if copied {
+            format!(
+                "The Orchestrator's project is at {lead}. Leave it unchanged. Save results in your copy at {path} and report which files to collect."
+            )
         } else {
-            tokio::fs::create_dir(path).await?;
-            None
+            format!(
+                "The project exceeds Fern's copy limits. You share the Orchestrator's directory at {lead}. Save results there."
+            )
         };
         Ok(Self {
-            path: path.into(),
-            branch,
-            base,
+            path: if copied { path } else { lead }.into(),
+            branch: None,
+            base: None,
+            note: Some(note),
         })
     }
 }
@@ -280,19 +304,39 @@ pub(crate) async fn prune(
             if name == MARKER {
                 continue;
             }
-            let worker = name
-                .strip_prefix('w')
-                .is_some_and(|n| n.parse::<u64>().is_ok());
+            let is_worker = |name: &str| {
+                name.strip_prefix('w')
+                    .is_some_and(|n| n.parse::<u64>().is_ok())
+            };
+            if let Some(id) = name.strip_suffix(".copy").filter(|id| is_worker(id)) {
+                if !path.join(id).is_dir() && child.path().try_exists()? {
+                    retain = true;
+                }
+                continue;
+            }
+            let worker = is_worker(&name);
             if !child.file_type().await?.is_dir()
                 || !(worker || name == "tmp" || name.starts_with(".tmp-"))
             {
                 retain = true;
                 continue;
             }
-            if worker && child.path().join(".git").symlink_metadata().is_ok() {
+            if worker {
                 let branch = format!("fern/{run}/{name}");
-                if let Err(e) = remove_tree(&child.path(), &branch).await {
-                    kept.push(format!("{branch} ({e})"));
+                let dir = child.path();
+                let (label, removed) = if !dir.with_extension("copy").exists()
+                    && dir.join(".git").symlink_metadata().is_ok()
+                {
+                    let removed = remove_tree(&dir, &branch).await;
+                    (branch, removed)
+                } else {
+                    let label = dir.display().to_string();
+                    let removed =
+                        tokio::task::spawn_blocking(move || copy::remove_unchanged(&dir)).await?;
+                    (label, removed)
+                };
+                if let Err(e) = removed {
+                    kept.push(format!("{label} ({e})"));
                     retain = true;
                 }
             } else {
@@ -354,6 +398,58 @@ mod tests {
         assert!(run.exists());
         prune(&root, future, |_| false).await?;
         assert!(lead.exists() && !run.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn project_copies_are_isolated_and_only_unchanged_copies_expire() -> Result<()> {
+        let root = root()?;
+        let run = run_dir("copies")?;
+        let source = root.join("repos");
+        let cwd = source.to_str().unwrap();
+        fs::create_dir(source.join("src"))?;
+        fs::write(source.join("src/main"), "original")?;
+        fs::write(source.join(".config"), "settings")?;
+        std::os::unix::fs::symlink(&source, source.join("loop"))?;
+        for dir in ["target", "src/node_modules", "dist", ".venv"] {
+            fs::create_dir(source.join(dir))?;
+        }
+        for id in ["w1", "w2", "w3", "w4"] {
+            let place = Place::prepare(cwd, &run, id, true).await?;
+            let note = place.note.unwrap();
+            assert!(note.contains(cwd) && note.contains(&place.path));
+            let copy = run.join(id);
+            assert_eq!(fs::read_to_string(copy.join("src/main"))?, "original");
+            assert_eq!(fs::read_to_string(copy.join(".config"))?, "settings");
+            for skipped in ["target", "src/node_modules", "dist", ".venv", "loop"] {
+                assert!(!copy.join(skipped).exists());
+            }
+        }
+        fs::write(run.join("w2/src/main"), "modified")?;
+        fs::remove_file(run.join("w3/.config"))?;
+        fs::create_dir(run.join("w4/build"))?;
+        fs::create_dir(run.join("w5"))?;
+        fs::write(run.join("w5/results"), "no baseline")?;
+        let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
+        let kept = prune(&root, future, |_| false).await?;
+        assert_eq!(kept.len(), 4, "{kept:?}");
+        for id in ["w2", "w3", "w4", "w5"] {
+            assert!(run.join(id).is_dir() && kept.iter().any(|s| s.contains(id)));
+        }
+        assert!(!run.join("w1").exists() && !run.join("w1.copy").exists());
+        assert_eq!(fs::read_to_string(source.join("src/main"))?, "original");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_projects_are_shared_without_partial_copies() -> Result<()> {
+        let source = root()?.join("repos");
+        let run = run_dir("large")?;
+        fs::File::create(source.join("big"))?.set_len(copy::MAX_BYTES + 1)?;
+        let place = Place::prepare(source.to_str().unwrap(), &run, "w1", true).await?;
+        assert_eq!(Path::new(&place.path), source);
+        assert!(place.note.unwrap().contains("share"));
+        assert!(!run.join("w1").exists() && !run.join("w1.copy").exists());
         Ok(())
     }
 
