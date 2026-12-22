@@ -63,8 +63,8 @@ function render() {
     row.setAttribute("aria-selected", String(option.selected));
     row.setAttribute("aria-disabled", String(option.matches(":disabled")));
     row.hidden = !!option.closest("[hidden]");
-    row.textContent = option.label;
-    row.title = option.title || option.label;
+    row.textContent = [option.label, option.dataset?.hint].filter(Boolean).join(" · ");
+    row.title = option.title || row.textContent;
     row.onpointermove = () => highlight(option, false);
     row.onclick = () => choose(option);
     return row;

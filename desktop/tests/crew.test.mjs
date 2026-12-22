@@ -504,6 +504,21 @@ test("Worker cards keep the whole question and its last line live and on replay"
   }
 });
 
+test("Worker cards show the reported effort source even when two routes use the same effort",async()=>{
+  const mount=dom();
+  const {createLayer}=await import("../ui/live.js");
+  const layer=createLayer(mount,{}),crew=new Crew(run);
+  crew.row({event:{run_id:run,agent_id:"w1",kind:"agent_start",seq:1}});
+  for(const source of ["explicit","default","climbed",null]){
+    crew.row({agent:{run_id:run,agent_id:"w1",effort:"high",effort_source:source}});
+    crew.row({agent:{run_id:run,agent_id:"w1",title:"Edited title"}});
+    layer.render(crew.view());
+    layer.show("w1");
+    assert.ok(mount.find("crew-who").textContent.includes(source?"high ("+source+")":"high · w1"));
+    layer.close();
+  }
+});
+
 test("The layer shows the lead, ten workers, their states and the open question",async()=>{
   const mount=dom();
   const {createLayer,density,visible,statusLine,monogram}=await import("../ui/live.js");

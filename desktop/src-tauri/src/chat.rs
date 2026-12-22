@@ -48,7 +48,12 @@ pub(crate) fn models() -> Vec<Value> {
         .unwrap()
         .iter()
         .filter(|m| m["available"] != false)
-        .map(|m| json!({"id":m["id"],"name":fern::commands::model_name(m["id"].as_str().unwrap()), "harness":m["harness"],"efforts":m["efforts"]}))
+        .map(|m| {
+            json!({
+                "id":m["id"],"name":fern::commands::model_name(m["id"].as_str().unwrap()),
+                "harness":m["harness"],"efforts":m["efforts"],"defaultEffort":m["defaultEffort"]
+            })
+        })
         .collect()
 }
 
