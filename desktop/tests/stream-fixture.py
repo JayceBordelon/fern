@@ -279,7 +279,6 @@ for line in sys.stdin:
             if value == "diagnostic":
                 print("Model unavailable API_KEY=PRIVATE", file=sys.stderr, flush=True)
                 codex_usage(0, 0)
-                pause(70)
                 event("turn/completed",turn=codex_turn("failed"))
                 continue
             if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):

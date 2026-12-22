@@ -1010,6 +1010,14 @@ async fn claude_questions_bind_answers_to_the_original_request_and_question_text
     assert_eq!(client.event("done").await["status"], "completed");
 }
 
+#[test]
+fn diagnostics_ignore_stderr_when_classifying_the_failure() {
+    assert_eq!(
+        failure_code("Chat disconnected.\nInvalid response timed out"),
+        ("transport", "connection_closed")
+    );
+}
+
 #[tokio::test]
 async fn a_running_codex_reports_only_the_failed_turns_stderr() {
     let mut client = Client::start("codex").await;
@@ -1017,6 +1025,7 @@ async fn a_running_codex_reports_only_the_failed_turns_stderr() {
     client.event("sent").await;
     client.event("usage").await;
     let failure = client.event("done").await;
+    assert_eq!(failure["accepted"], true);
     let message = failure["message"].as_str().unwrap();
     assert!(message.contains("Model unavailable") && !message.contains("PRIVATE"));
     client.send("fail").await;

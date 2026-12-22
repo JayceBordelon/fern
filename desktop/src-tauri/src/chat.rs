@@ -374,6 +374,7 @@ pub async fn chat_action(chat: State<'_, Chat>, key: u64, action: Action) -> Res
 }
 
 fn failure_code(reason: &str) -> (&'static str, &'static str) {
+    let reason = reason.lines().next().unwrap_or_default();
     if reason.starts_with("Interrupt failed") {
         ("interrupt", "interrupt_failed")
     } else if reason.starts_with("Install ") {
@@ -486,7 +487,7 @@ async fn run_driver(
     let stdin = child.stdin.take().ok_or(GONE)?;
     let stdout = child.stdout.take().ok_or(GONE)?;
     let mut group = stream::Group::of(&child);
-    let mut stderr = stderr::Stderr::drain(&mut child);
+    let mut stderr = stderr::Stderr::drain(&mut child)?;
     let result = conversation(stdin, stdout, options, run, rx, &|mut event| {
         stderr.settle(&mut event);
         emit(event);

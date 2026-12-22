@@ -347,7 +347,7 @@ pub(super) async fn drive(
                     .spawn()
                     .map_err(|_| "Could not start the selected harness.")?;
                 let group = Group::of(&child);
-                let stderr = stderr::Stderr::drain(&mut child);
+                let stderr = stderr::Stderr::drain(&mut child)?;
                 let input = child.stdin.take().ok_or("No input channel.")?;
                 let output = child.stdout.take().ok_or("No response channel.")?;
                 let lines =
