@@ -111,12 +111,27 @@ async fn newest_harness_and_model_minimum() {
         "claude",
         "2.1.354 (Claude Code)",
     );
+    // A graphical launch can discover an npm executable without its Node on PATH.
+    std::os::unix::fs::symlink("/bin/sh", latest.with_file_name("node")).unwrap();
+    fs::write(
+        &latest,
+        "#!/usr/bin/env node\necho '2.1.354 (Claude Code)'\n",
+    )
+    .unwrap();
     let model = "claude-opus-5-6";
     assert_eq!(worker("claude", model).await.unwrap(), latest);
     let driver = harness::driver("claude", "r", "new", model, &[], false)
         .await
         .unwrap();
-    assert_eq!(driver.cmd.as_std().get_program(), latest);
+    let worker_cmd = harness::worker("claude", "r", "w1", model, "low", "task", None, true)
+        .await
+        .unwrap();
+    for mut cmd in [driver.cmd, worker_cmd.cmd] {
+        assert_eq!(cmd.as_std().get_program(), latest);
+        let output = cmd.output().await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"2.1.354 (Claude Code)\n");
+    }
     assert_eq!(desktop(&root, model, None).await.unwrap(), latest);
     assert_eq!(
         desktop(&root, "claude-opus-5-5", Some(&old)).await.unwrap(),

@@ -502,7 +502,7 @@ async fn run_capture(
     if cancelled.is_cancelled() {
         return None;
     }
-    let mut command = Command::new(executable);
+    let mut command = crate::harness::command(executable).ok()?;
     command
         .args(args)
         .stdin(Stdio::null())
@@ -522,7 +522,7 @@ async fn codex_read(executable: &PathBuf, cancelled: &CancellationToken) -> Resu
     if cancelled.is_cancelled() {
         bail!("Codex app-server read cancelled");
     }
-    let mut command = Command::new(executable);
+    let mut command = crate::harness::command(executable)?;
     command
         .arg("app-server")
         .stdin(Stdio::piped())
