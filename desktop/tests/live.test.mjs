@@ -77,9 +77,13 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   events["live-msg"]({payload:{run:A,replay:true,msg:msg(12,"w2","done","Kept it.",{status:"idle"})}});
   await tick();
   assert.equal(delivered.length,1);
-  // The busy lead finishes. Its result and the person's answer go together.
+  // A retry reconnects the same lead. Its pending mail and the person's answer stay together.
+  fire("fern-chat",{type:"closed",key:1,retrying:true});
+  fire("fern-chat",{type:"ready",key:2,run:A});
+  fire("fern-follow",A);
+  await tick();
   accepting=true;
-  fire("fern-chat",{type:"done",status:"completed",key:1});
+  fire("fern-chat",{type:"done",status:"completed",key:2});
   await tick();
   assert.equal(delivered.length,2);
   assert.match(delivered[1].text,/w2 · Coder · Astra 6\.3 · done \(idle\) · #12\nKept it\.\n\nThe user answered question #9 from w2 · Coder · Astra 6\.3 directly in Fern: Keep it\.$/);
@@ -89,7 +93,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   const line=document.createElement("div");
   line.className="identity-line";
   node("messages").append(line);
-  fire("fern-chat",{type:"sent",turn:"t2",key:1});
+  fire("fern-chat",{type:"sent",turn:"t2",key:2});
   await tick();
   const credit=line.find("crew-cause");
   assert.equal(credit.textContent,"Coder finished");
@@ -98,7 +102,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   assert.equal(node("crew").find("crew-card").hidden,false);
 
   // A closed chat is no lead.
-  fire("fern-chat",{type:"closed",key:1});
+  fire("fern-chat",{type:"closed",key:2});
   events["live-msg"]({payload:{run:A,replay:false,msg:msg(13,"w2","question","Anyone?")}});
   await tick();
   assert.equal(delivered.length,2);

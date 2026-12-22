@@ -11,20 +11,22 @@ function element(localName){
     replaceChildren(...children){this.children=[];this.append(...children);},
     append(...children){for(const node of children){if(typeof node==="object")node.parent=this;this.children.push(node);}},
     remove(){this.parent.children=this.parent.children.filter(c=>c!==this);},
-    contains(){return false;},focus(){document.activeElement=this;},querySelectorAll(){return [];},
+    scrollIntoView(){},contains(){return false;},focus(){document.activeElement=this;},querySelectorAll(){return [];},
     get lastElementChild(){return this.children.at(-1);},
     get childNodes(){return this.children;},
     get textContent(){return this.children.map(child=>child.textContent??child).join("");},
     set textContent(value){this.children=value?[value]:[];},
-    addEventListener(){},requestSubmit(){void this.onsubmit({preventDefault(){}});}
+    addEventListener(name,fn){this["on"+name]=fn;},requestSubmit(){void this.onsubmit({preventDefault(){}});}
   };
 }
 let serial=0;
 async function setup(t,driver="codex",mac=true){
-  const nodes={},actions=[],events={},opens=[];
+  const nodes={},actions=[],events={},opens=[],prepared=[],signals=[];
+  globalThis.handoffs={size:0,reset(){}};
+  globalThis.recall={clear(){},draft(){},prepare(value){prepared.push(value);},delivered(){},reset(){}};
   const $=id=>nodes[id]??=element("div");
   globalThis.document={body:element("body"),getElementById:$,createElement:element,
-    querySelector:()=>null,addEventListener:(name,fn)=>events[name]=fn,dispatchEvent(){}};
+    querySelector:()=>null,addEventListener:(name,fn)=>events[name]=fn,dispatchEvent(event){signals.push(event);}};
   globalThis.matchMedia=()=>({matches:true});
   globalThis.ResizeObserver=class{observe(){}};
   globalThis.CSS={supports:()=>true};
@@ -40,13 +42,13 @@ async function setup(t,driver="codex",mac=true){
   }}}};
   t.mock.method(globalThis,"setInterval",()=>1);
   const stubs={
-    console:"export const setupConsole=()=>{},sync=()=>{},follow=()=>{},setOptions=(node,rows,id)=>node.value=id,efforts=(m,id,k,v)=>document.getElementById(k).value=v;",
+    console:"export const setupConsole=()=>{},sync=()=>{},follow=run=>document.dispatchEvent(new CustomEvent('fern-follow',{detail:run})),setOptions=(node,rows,id)=>node.value=id,efforts=(m,id,k,v)=>document.getElementById(k).value=v;",
     connections:"export const initConnections=()=>{},observeConnections=()=>{};",
     history:"export const initHistory=()=>({reset(){}});",
     memory:"export const initMemory=()=>({});",
     theme:"export const initTheme=()=>{};",
-    handoff:"export const createHandoffs=()=>({size:0,reset(){}});",
-    recall:"export const initRecall=()=>({clear(){},draft(){},prepare(){},delivered(){},reset(){}});"
+    handoff:"export const createHandoffs=()=>globalThis.handoffs;",
+    recall:"export const initRecall=()=>globalThis.recall;"
   };
   const hook=registerHooks({load(url,ctx,next){
     const source=stubs[url.match(/\/ui\/(\w+)\.js$/)?.[1]];
@@ -61,10 +63,10 @@ async function setup(t,driver="codex",mac=true){
     const event={key:"Enter",...flags,preventDefault(){this.prevented=true;}};
     field.onkeydown(event);await settle();return event.prevented;
   };
-  const ready=()=>emit("ready",{run:"run",thread:"thread",items:[]});
+  const ready=(items=[])=>emit("ready",{run:"run",thread:"thread",items});
   await key("start");ready();emit("sent",{turn:"one"});await settle();
   assert.equal(actions.shift().text,"start");
-  return {field,actions,emit,key,opens,ready,nodes,escape:()=>events.keydown({key:"Escape",preventDefault(){}})};
+  return {field,actions,emit,key,opens,ready,nodes,signals,prepared,deliver:detail=>events["fern-deliver"]({detail}),escape:()=>events.keydown({key:"Escape",preventDefault(){}})};
 }
 
 test("Enter steers where supported and a refusal queues the same draft exactly once",async t=>{
@@ -82,6 +84,60 @@ test("Enter steers where supported and a refusal queues the same draft exactly o
     assert.deepEqual(actions,[]);
     emit("done",{status:"completed"});await settle();
     assert.deepEqual(actions.map(a=>[a.type,a.text]),[["send","change"]]);
+  }
+});
+
+test("Claude confirms current-turn delivery only at the echo",async t=>{
+  const {key,emit,actions,nodes}=await setup(t,"claude");
+  await key("one more");
+  const [steer]=actions;
+  assert.equal(steer.type,"steer");
+  assert.match(nodes.outbox.textContent,/one more/);
+  assert.doesNotMatch(nodes.receipt.textContent,/delivered/i);
+  assert.doesNotMatch(nodes.messages.textContent,/one more/);
+  emit("steered",{turn:"one",id:steer.id,ok:true});await settle();
+  assert.equal(nodes.outbox.hidden,true);
+  assert.equal(nodes.receipt.textContent,"Delivered to current turn");
+  emit("done",{status:"completed"});await settle();
+  assert.equal(actions.length,1);
+});
+
+test("Claude's late echo opens a new turn without resending or losing either answer",async t=>{
+  for(const interrupt of [false,true]){
+    const {key,emit,actions,nodes}=await setup(t,"claude");
+    emit("item",{item:{role:"assistant",id:"final",text:"Original answer"}});
+    await key("one more");
+    const [steer]=actions;
+    if(interrupt)await key("instead",{metaKey:true});
+    emit("done",{status:"completed",continuing:true});await settle();
+    assert.match(nodes.outbox.textContent,/one more/);
+    assert.doesNotMatch(nodes.receipt.textContent,/delivered/i);
+    assert.equal(actions.length,interrupt?2:1);
+    emit("sent",{turn:"two",steer:steer.id});await settle();
+    assert.equal(nodes.outbox.hidden,true);
+    assert.doesNotMatch(nodes.receipt.textContent,/current turn/);
+    emit("item",{item:{role:"assistant",id:"next",text:"Next answer"}});
+    emit("done",{status:"completed"});await settle();
+    assert.match(nodes.messages.textContent,/Original answer.*one more.*Next answer/);
+    assert.deepEqual(actions.map(a=>a.type==="send"?a.text:a.type),interrupt?["steer","interrupt","instead"]:["steer"]);
+  }
+});
+
+test("Worker relays steer Claude and Codex and stay out of user bubbles",async t=>{
+  for(const driver of ["claude","codex"]){
+    const {deliver,emit,actions,nodes}=await setup(t,driver);
+    const detail={run:"run",text:"worker note",label:"From a worker"};
+    deliver(detail);
+    assert.ok(detail.id);
+    assert.equal(actions[0].type,"steer");
+    assert.deepEqual(actions[0].images,[]);
+    if(driver==="claude"){
+      emit("done",{status:"completed",continuing:true});
+      emit("sent",{turn:"two",steer:detail.id});
+    }else emit("steered",{id:detail.id,turn:"one",ok:true});
+    emit("done",{status:"completed"});await settle();
+    assert.equal(nodes.outbox.hidden,true);
+    assert.doesNotMatch(nodes.messages.textContent,/worker note/);
   }
 });
 
@@ -119,7 +175,7 @@ test("A zero-token failure retries once without duplicating the bubble or losing
     emit("usage",{input:0,output:0});
     emit("done",{status:"failed",message});
   };
-  field.value="work in progress";fail("first");
+  field.value="work in progress";field.selectionStart=3;field.selectionEnd=7;fail("first");
   assert.deepEqual(actions,[{type:"send",text:"start",images:[],model:"m",effort:"high"}]);
   assert.match(nodes.operation.textContent,/Retrying/);
   assert.doesNotMatch(nodes.messages.textContent,/Failed/);
@@ -128,17 +184,21 @@ test("A zero-token failure retries once without duplicating the bubble or losing
   assert.equal(actions.length,1);
   assert.equal(nodes.messages.children.filter(n=>n.className==="user").length,1);
   assert.match(nodes.messages.lastElementChild.textContent,/exit code 7.*\nNo model access/);
-  assert.equal(field.value,"start\nwork in progress");
+  assert.equal(field.value,"work in progress");
+  assert.deepEqual([field.selectionStart,field.selectionEnd],[3,7]);
   assert.equal(field.readOnly,false);
 });
 
 test("A dead lead reconnects once with the same thread, ignoring late events",async t=>{
-  const {opens,ready,emit,actions,field,nodes}=await setup(t);
+  const {opens,ready,emit,actions,field,nodes,signals}=await setup(t);
+  emit("usage",{input:0,output:0});
   emit("closed",{message:"Exited early."});
   assert.equal(opens.length,2);
   assert.equal(opens[1].thread,"thread");assert.equal(opens[1].run,"run");
   emit("closed",{key:opens[0].key,message:"stale"});
   ready();assert.equal(actions[0].text,"start");
+  assert.equal(signals.filter(e=>e.type==="fern-chat"&&e.detail.type==="ready").length,2);
+  assert.equal(signals.filter(e=>e.type==="fern-follow"&&e.detail==="run").length,2);
   emit("sent",{turn:"again"});
   emit("closed",{message:"Lead exit code 4."});
   assert.equal(opens.length,2);assert.equal(field.value,"start");
@@ -147,11 +207,11 @@ test("A dead lead reconnects once with the same thread, ignoring late events",as
 
 test("A successful retry settles normally and a later prompt can retry independently",async t=>{
   const {key,actions,emit,field,nodes}=await setup(t);
-  emit("done",{status:"failed"});
+  emit("usage",{input:0,output:0});emit("done",{status:"failed"});
   emit("sent",{turn:"two"});emit("done",{status:"completed"});
   assert.equal(field.value,"");assert.doesNotMatch(nodes.messages.textContent,/Failed/);
   await key("next");
-  emit("sent",{turn:"three"});emit("done",{status:"failed"});
+  emit("sent",{turn:"three"});emit("usage",{input:0,output:0});emit("done",{status:"failed"});
   assert.deepEqual(actions.map(a=>a.text),["start","next","next"]);
 });
 
@@ -164,4 +224,95 @@ test("A stopped turn, partial reply, approval or nonzero usage is never replayed
   }
   const {escape,actions,emit}=await setup(t);
   escape();emit("done",{status:"failed"});assert.deepEqual(actions,[{type:"stop"}]);
+});
+
+test("Missing or partial usage, accepted input and a stored prompt prevent replay",async t=>{
+  for(const failure of [{type:"closed"},{type:"done"},{type:"error",retryable:true},{type:"done",accepted:true}]){
+    const {emit,actions,opens}=await setup(t);
+    if(failure.accepted)emit("usage",{input:0,output:0});
+    else if(failure.type==="done")emit("usage",{input:0});
+    emit(failure.type,{status:"failed",...failure});
+    assert.deepEqual(actions,[]);assert.equal(opens.length,1);
+  }
+  const {emit,actions,ready,nodes}=await setup(t);
+  emit("usage",{input:0,output:0});emit("closed",{message:"Connection lost"});
+  ready([{role:"user",text:"start"}]);
+  assert.deepEqual(actions,[]);
+  assert.match(nodes.messages.textContent,/already in the saved conversation/);
+});
+
+test("Claude's confirmed input is never replayed after a zero usage failure",async t=>{
+  const {actions,emit}=await setup(t,"claude");
+  emit("usage",{input:0,output:0});
+  emit("done",{status:"failed",message:"Invalid model."});
+  assert.deepEqual(actions,[]);
+});
+
+test("Reconnecting for a zero-token retry keeps the same queue running in order",async t=>{
+  const {emit,actions,key,ready,nodes}=await setup(t);
+  await key("later");
+  const steer=actions.shift();
+  emit("steered",{turn:"one",id:steer.id,ok:false});await settle();
+  await key("and then");
+  emit("usage",{input:0,output:0});emit("closed");
+  await settle();ready();await settle();
+  assert.deepEqual(actions.map(a=>a.text),["start"]);
+  assert.doesNotMatch(nodes.outbox.textContent,/Paused/);
+  emit("sent",{turn:"retry"});emit("done",{status:"completed"});await settle();
+  emit("sent",{turn:"two"});emit("done",{status:"completed"});await settle();
+  assert.deepEqual(actions.map(a=>a.text),["start","later","and then"]);
+});
+
+test("The failed retry is restored separately after the replacement leaves",async t=>{
+  for(const stop of [false,true]){
+    const {emit,actions,field,key,escape}=await setup(t);
+    emit("usage",{input:0,output:0});emit("done",{status:"failed"});
+    emit("sent",{turn:"retry"});
+    if(stop)escape();
+    await key("replacement",{metaKey:!stop});
+    emit("done",{status:"failed",message:"failed again"});await settle();
+    assert.deepEqual(actions.map(a=>a.text||a.type),["start",stop?"stop":"interrupt","replacement"]);
+    assert.equal(field.value,"replacement");
+    emit("sent",{turn:"next"});
+    assert.equal(field.value,"start");
+  }
+});
+
+test("Automatic prompt restoration waits through IME composition",async t=>{
+  const {emit,field}=await setup(t);
+  emit("usage",{input:0,output:0});emit("done",{status:"failed"});
+  emit("sent",{turn:"retry"});
+  field.oncompositionstart();
+  emit("done",{status:"failed"});
+  assert.equal(field.value,"");
+  field.value="新しい";field.oncompositionend();await settle();
+  assert.equal(field.value,"新しい");
+});
+
+test("Escape leaves approvals and Claude's Other editor active",async t=>{
+  for(const prompt of [{type:"approval",kind:"command"},
+    {type:"questions",claude:true,questions:[{id:"q",question:"Which?",options:[]}]}]){
+    const {emit,actions,escape}=await setup(t,"claude");
+    emit(prompt.type,{request:5,...prompt});escape();
+    assert.deepEqual(actions,[]);
+  }
+});
+
+test("Immediate sends check slash commands, handoffs and the approved recall text",async t=>{
+  for(const stop of [true,false]){
+    const {key,emit,actions,escape,field,prepared}=await setup(t);
+    if(stop)escape();
+    const flags={metaKey:!stop},before=actions.length;
+    await key("/transcript",flags);
+    assert.equal(actions.length,before);assert.equal(field.value,"");
+    globalThis.handoffs.size=1;
+    await key("new",flags);
+    assert.equal(actions.length,before);assert.equal(field.value,"new");
+    globalThis.handoffs.size=0;
+    globalThis.recall.prepare=value=>{prepared.push(value);return {wire:value+" with notes"};};
+    await key("new",flags);
+    assert.equal(prepared.at(-1),"new");
+    emit("done",{status:"interrupted"});await settle();
+    assert.deepEqual(actions.map(a=>a.text||a.type),[stop?"stop":"interrupt","new with notes"]);
+  }
 });

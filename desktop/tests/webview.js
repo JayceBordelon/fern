@@ -439,6 +439,13 @@ async function suite(){
   await until("resumed Codex thread",()=>idle()&&transcript().includes("Resumed fixture 🌿"));
   check(!transcript().includes("wrong turn"),"clean resumed thread");
   await fresh();await demo("claude-sonnet-5-5");
+  await send("late-steer");
+  await until("Claude final answer",()=>transcript().includes("First answer"));
+  $("message").value="more";
+  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  enter();
+  await until("Claude follow-up result",()=>idle()&&transcript().includes("Second answer"));
+  check($("outbox").hidden&&all(".user").at(-1).textContent==="more","late Claude input opens its own turn");
   await sendImage();
   await recallProbe();
   await fresh();await demo("gemini-4-neon");

@@ -28,7 +28,7 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 
 Escape stops the current reply and leaves the editor open. A new message can go out immediately while earlier queued messages stay paused.
 
-Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it. If a turn fails before using any tokens, Fern retries once. A second failure returns the draft automatically and shows the client’s error in the thread.
+Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it. Fern retries once when a failed turn reports zero input and output tokens and there is no sign the request was used. A second failure shows the client’s error and returns the prompt to the editor once any newer draft has been sent.
 
 Fern resizes large images locally to fit the 5 MiB encoded limit and a 1,568-pixel long edge. Resizing an animated image sends a still frame.
 
@@ -74,7 +74,7 @@ The seven-day summary counts messages with selected notes, skipped offers, estim
 
 **Connector handoffs** start with one proposed operation. Review the destination, arguments and recipient before allowing a separate client to check for the tool. The receiving client uses its own account and native rules. If its policy allows a different action without asking, detection may come too late to prevent it. Review the result before choosing to send an update back. Use **Connections** to set up future access. A declined or uncertain action needs human review.
 
-**Follow-ups** join the current Codex or Claude turn when possible. Otherwise they wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text, reattach any images and check the provider transcript before resending a message whose delivery is uncertain.
+**Follow-ups** join the current Codex or Claude turn when possible. Claude confirms delivery when it reads the message. If the final answer has started, the follow-up opens its own turn. Other messages wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text, reattach any images and check the provider transcript before resending a message whose delivery is uncertain.
 
 ### Settings > Advanced
 

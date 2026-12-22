@@ -611,8 +611,19 @@ fn transcript(thread: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
-        .filter_map(display_item)
+        .flat_map(|turn| {
+            turn["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |raw| {
+                    let mut item = display_item(raw)?;
+                    if item["role"] == "user" {
+                        item["turn"] = turn["id"].clone();
+                    }
+                    Some(item)
+                })
+        })
         .collect()
 }
 
@@ -1040,7 +1051,10 @@ async fn conversation(
                             }
                         }
                         "turn/completed" if !turn.is_empty() && p["turn"]["id"]==turn=>{
-                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"]}));
+                            let accepted=!said.iter().any(|(id,_)|id.is_none())
+                                || p["turn"]["items"].as_array().is_some_and(|items|
+                                    items.iter().any(|item|item["type"]=="userMessage"));
+                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"],"accepted":accepted}));
                             pending.clear();
                             items=TurnItems::default();
                             said.clear();

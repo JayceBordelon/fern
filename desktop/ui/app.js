@@ -153,8 +153,10 @@ document.addEventListener("fern-chat", ({detail: m}) => {
       break;
     case "closed":
       leadState = "idle";
-      own = null;
-      inbox.reset(null);
+      if (!m.retrying) {
+        own = null;
+        inbox.reset(null);
+      }
       break;
     case "item":
       if (m.item?.role === "activity") for (const p of crew.call(m.item)) layer.pulse(p);
