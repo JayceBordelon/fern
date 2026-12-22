@@ -1392,6 +1392,8 @@ mod tests {
         );
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
+        // The workers belong to this process's lead session, so it may attach as their lead.
+        let session = crate::process::lead_session(std::process::id() as i32, &[])?;
         for (run, id, cwd) in [
             ("r", "w1", "/project"),
             ("r", "w2", "/runs/r/w2"),
@@ -1405,6 +1407,7 @@ mod tests {
                 branch: Some(format!("fern/{run}/{id}")),
                 base: Some("original".into()),
                 prompt: "private".into(),
+                lead_session: Some(session.clone()),
                 ..Default::default()
             };
             app.workers.all.lock().unwrap().insert(id.into(), worker);
