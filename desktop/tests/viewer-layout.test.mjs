@@ -182,6 +182,36 @@ test("Live diffs stay on the visible hunk and preserve the current worktree on r
   })
 })
 
+test("Open on a timeline edit carries the visible hunk into the viewer and returns focus", options, async t => {
+  const {run} = await page(t)
+  await run(async () => {
+    const {bindEdit} = await import("./edits.js")
+    const {viewer, $, check, data, groups, waitFor, pane} = fixture
+    await viewer.toggle()
+    check($(".viewer-document .code-notice").textContent === "No changes yet", "empty toolbar open")
+    viewer.close()
+    const path = "timeline.ts"
+    const hunks = Array.from({length:24}, (_, i) => "@@ -" + (i + 1) + " +" + (i + 1) + " @@\n-old\n+new " + i + "\n")
+    data.set(path, {kind:"diff", text:hunks.join("")})
+    groups.push({author:"lead", files:{[path]:"M"}})
+    const node = document.createElement("details")
+    $("main").append(node)
+    bindEdit({node, item:{}}, {icon:"edit", target:path})
+    node.open = true
+    await waitFor(() => $(".edit-diff .source-hunk"))
+    const scroll = $(".edit-diff .source-scroll")
+    scroll.scrollTop = scroll.querySelectorAll(".source-hunk")[8].offsetTop
+    const button = $(".source-open")
+    button.focus()
+    button.click()
+    await waitFor(() => pane.querySelector(".source-hunk"))
+    check($(".viewer-name").textContent === path, "wrong edit")
+    check(pane.scrollTop === pane.querySelectorAll(".source-hunk")[8].offsetTop, "wrong hunk")
+    viewer.close()
+    check(document.activeElement === button, "lost inline opener")
+  })
+})
+
 test("Markdown keeps relative links in the selected worktree and HTTPS in the confirmation flow", options, async t => {
   const {run} = await page(t)
   await run(async () => {
