@@ -73,6 +73,14 @@ fn launch_path(exe: &Path, path: &OsStr) -> Result<OsString> {
     })
 }
 
+/// Use the same runtime for a selected harness and its version probe.
+pub(crate) fn command(exe: &Path) -> Result<Command> {
+    let mut cmd = Command::new(exe);
+    let path = env::var_os("PATH").unwrap_or_default();
+    cmd.env("PATH", launch_path(exe, &path)?);
+    Ok(cmd)
+}
+
 // Refresh a cached result after an upgrade or a symlink change. Never cache
 // failed probes. The lock is released before waiting for the child.
 type Stamp = (u64, u64, i64, i64);
@@ -93,10 +101,7 @@ async fn probe(exe: &Path, path: &OsStr) -> Option<Version> {
         .arg("--version")
         .kill_on_drop(true)
         .stdin(Stdio::null());
-    let out = tokio::time::timeout(Duration::from_secs(3), command.output())
-        .await
-        .ok()?
-        .ok()?;
+    let out = command.output().await.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -122,7 +127,20 @@ async fn select(
     if choices.len() == 1 && required.is_none() {
         return Ok(first.clone());
     }
-    let versions = futures_util::future::join_all(choices.iter().map(|exe| probe(exe, path))).await;
+    // A slow copy could be the newest one. Never fall back to PATH order or
+    // suggest an upgrade based on an incomplete comparison.
+    let versions = futures_util::future::try_join_all(choices.iter().map(|exe| async move {
+        tokio::time::timeout(PROBE_TIMEOUT, probe(exe, path))
+            .await
+            .with_context(|| {
+                format!(
+                    "fern: unknown version for {}. The --version check timed out after {} seconds. Try again when the client is ready.",
+                    exe.display(),
+                    PROBE_TIMEOUT.as_secs()
+                )
+            })
+    }))
+    .await?;
     let mut chosen = first;
     let mut newest = None;
     for (exe, version) in choices.iter().zip(versions) {
@@ -175,7 +193,9 @@ pub async fn desktop(
         vec![exe.to_owned()]
     } else {
         let root = cwd.canonicalize()?;
-        let home = env::home_dir().is_some_and(|home| home.starts_with(&root));
+        let home = env::home_dir()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|home| home.starts_with(&root));
         let allowed = |p: &Path| {
             p.is_absolute()
                 && p.canonicalize()

@@ -328,7 +328,10 @@ async function suite(){
   await recallProbe();
   await fresh();
   await demo(null);
-  await until("finished workers settle",()=>workers().length===3&&workers().every(node=>node.dataset.state==="done"));
+  await until("finished workers leave the stage",()=>!workers().length);
+  document.querySelector(".crew-lead .crew-hit").click();
+  check(all(".crew-finished .crew-row-link[data-state=done]").length===3,"all three workers in Finished");
+  key("Escape");
   await send("connector");
   await until("exact connector request",()=>idle()&&$("handoffs").textContent.includes("get_issue"));
   await capture("handoff");

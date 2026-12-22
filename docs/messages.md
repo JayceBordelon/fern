@@ -11,7 +11,7 @@ Claude workers can receive a message during a turn. Delivery remains pending unt
 
 When a Codex or Antigravity worker asks a question, it ends the turn. The worker stays in the waiting state until an answer resumes the session. Fern confirms queued delivery when the harness reports that the resume started.
 
-At startup Fern restores waiting questions and retries pending messages across runs, even before a lead reconnects. A broadcast tracks each recipient separately. The local inbox holds the session ID and workspace information needed for recovery. If the session is missing or the workspace changed, the lead receives a failure with the undelivered messages.
+At startup Fern restores idle sessions and open questions across runs, including Claude questions. Answer with `worker_send` and the original question’s `seq` in `re`. Only pending messages start a process automatically. Each broadcast recipient has its own delivery record. Fern keeps the session ID and workspace information locally. If the session is missing or the workspace changed, the Orchestrator receives a failure with the undelivered messages.
 
 A worker can use `tell_worker` to send another worker in the same run a note, question or answer. An answer must set `re` to the sequence of a question addressed to that worker. Each worker can send ten messages per rolling minute, with a limit of 200 per run. The lead receives a note for each message. After two minutes without an answer, Fern sends the lead a question. Reply with `worker_send` using the sequence of that new question.
 
@@ -25,7 +25,7 @@ Direct messages use `from` and `to` for the two participants. Only broadcasts ha
 
 Fern trusts programs running as your operating system user, including full-access workers. The owner-only socket, relay credentials and worker ancestry checks prevent accidental mix-ups. Another process running as you can deliberately read environment tokens through tools such as `ps -E`. Use separate operating system accounts for mutually untrusted programs.
 
-The lead harness starts one relay per run with `fern mcp --run <run> --worker-cwd <absolute-workspace>`. Use the daemon’s `FERN_HOME` and port settings. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset. The workspace argument marks the lead as Desktop and supplies the default worker directory. A worker’s shell cannot claim a lead session, even in a different process group. A run with workers belongs to the relay process that created them.
+The lead harness starts one relay per run with `fern mcp --run <run> --worker-cwd <absolute-workspace>`. Use the daemon’s `FERN_HOME` and port settings. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset. The workspace argument marks the lead as Desktop and supplies the default worker directory. Once the relay disconnects, a new Orchestrator process can reconnect to the same run and reach its existing workers. A worker or its descendants cannot register as a lead for any run, even in another process group.
 
 Desktop sends user answers over the private socket with the `reply` operation and the fields `run`, `worker`, `message` and `re` (the question sequence). It must not open a second relay.
 
@@ -37,13 +37,13 @@ Send `handoff` as a Desktop lead `tools/call` on the same relay. Supply `server`
 
 ## File changes
 
-Run `fern files --run <run>` to list file changes as JSON lines. Use `--agent w2` to filter by worker or `--after <seq>` to continue. Desktop receives the same records under `file` on the unfiltered activity stream, live and on replay.
+Run `fern files --run <run>` to list file changes as JSON lines. Use `--agent w2` to filter by worker or `--after <seq>` to continue. Desktop receives live and replayed `file` records on `/stream?run=<run>`. An unfiltered stream includes live changes. Request `/stream?files=1` to include file history for all runs.
 
 ```json
 {"file":{"seq":81,"run_id":"r7","agent_id":"w2","path":"src/main.rs","kind":"change","ts_ms":1797886924322}}
 ```
 
-A path is relative to the worker's workspace root. The watcher reports `create`, `change` and `delete`. It stores paths and timing only. Use the worktree and its base commit for the actual diff. Shared-directory edits appear under `lead` because file events do not identify the author. Git internals, build targets and dependency trees are excluded.
+A path is relative to the worker's workspace root. The watcher reports `create`, `change` and `delete`. It stores paths and timing only. Use the worktree and its base commit for the actual diff. Shared-directory edits appear under `lead` because file events do not identify the author. Fern combines rapid writes to each path and skips common generated directories. In a Git checkout it also checks batches against Git’s ignore rules when Git is available.
 
 ## Plan usage
 

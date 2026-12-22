@@ -32,6 +32,8 @@ cargo run -- --help
 
 ## Before you open a pull request
 
+Keep Cargo’s default `target/` directory in each checkout. If `CARGO_TARGET_DIR` points several worktrees at the same directory, Cargo can reuse a test binary compiled from a different revision. The package registry and download cache can stay shared.
+
 1. Run `./scripts/check`. It checks formatting, runs Clippy and the Rust tests, builds a release archive, unpacks it and tests that binary in a terminal. The archive and checksums appear in `dist/`. Nothing is installed.
 2. Follow [DESIGN.md](DESIGN.md) for tokens, glyphs and motion.
 3. For server changes, also run the [local server tests](server/README.md#test-locally).

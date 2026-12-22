@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("app", type=Path, help="Bundle printed by build-fixture.py --native")
 parser.add_argument("output", type=Path, help="Parent of a new private directory per harness")
 parser.add_argument("harness", choices=["claude", "codex", "agy"])
+parser.add_argument("--first-tool", action="store_true", help="Check the first call without starting a worker")
 args = parser.parse_args()
 app = args.app.resolve()
 if app.name != "Fern Native Test.app" or not app.parent.name.startswith(".chat-test-"):
@@ -37,6 +38,12 @@ env = {k: v for k, v in os.environ.items() if not k.startswith(("FERN_", "OTEL_"
 env.pop("CLAUDECODE", None)
 env.update(FERN_HOME=str(home), FERN_WORKSPACE=str(home / "workspace"), TMPDIR=str(home / "tmp"),
            FERN_HTTP_PORT=str(http_port), FERN_OTLP_PORT=str(logs_port), FERN_TEST_HARNESS=args.harness)
+daemon_env = env
+if args.first_tool:
+    # Only the Orchestrator sees signed-in clients. The daemon has no available routes.
+    env["FERN_TEST_FIRST_TOOL"] = "1"
+    daemon_env = {k: v for k, v in env.items() if k.startswith("FERN_")}
+    daemon_env.update(HOME=str(home / "tmp"), TMPDIR=env["TMPDIR"], PATH="/usr/bin:/bin")
 
 
 def git(*command):
@@ -108,10 +115,15 @@ def observe():
             event = json.loads(line[7:])
             kind, data = event["type"], event.get("data")
             if kind == "dom":
-                if data["name"] in ("question", "final"):
+                if data["name"] in ("question", "final", "peer-light", "peer-dark"):
                     (home / (data["name"]+".html")).write_text(data["html"])
                 continue
             print(json.dumps(event, ensure_ascii=False), file=out)
+            if kind == "chat" and data["type"] == "item" and data["item"].get("role") == "activity":
+                item = data["item"]
+                if report.setdefault("first_tool_id", item["id"]) == item["id"]:
+                    report.setdefault("first_tool", item["text"])
+                    report["first_tool_status"] = item["status"]
             if kind == "chat" and data["type"] == "ready" and "run" not in report:
                 run = data["run"]
                 if not re.fullmatch("r[0-9a-f]{32}", run):
@@ -121,7 +133,7 @@ def observe():
             if kind == "turn":
                 report["turns"][str(data)] = children()
                 report["connected"] = check_engine()
-            if kind in ("turn", "state", "pulse", "card"):
+            if kind in ("turn", "state", "pulse", "card", "peer-frame"):
                 print(kind, data, flush=True)
             save()
 
@@ -141,18 +153,35 @@ def verify():
     save()
     assert "failure" not in report["webview"], report["webview"]["failure"]
     assert report["exit"] == 0
-    assert len(report["files"]) == 2 and all(report["files"].values()), "worker proof files"
     assert report["before"]["pid"] == report["connected"]["pid"] == report["after"]["pid"]
+    if args.first_tool:
+        name = "fern · worker_start" if args.harness == "codex" else "mcp__fern__worker_start"
+        assert report.get("first_tool") == name, report.get("first_tool")
+        if args.harness == "claude":
+            assert report["first_tool_id"].endswith("/tool-0")
+        assert report["first_tool_status"] == "failed", "Expected the isolated daemon to reject the call"
+        assert not report["status"]["workers"]
+        return
+    assert len(report["files"]) == 2 and all(report["files"].values()), "worker proof files"
     with (home / "stream.ndjson").open() as rows:
         mail = {r["msg"]["seq"]: r["msg"] for r in map(json.loads, rows) if "msg" in r}
     copy = next(m for m in mail.values() if "copy_of" in m and "IRIS_MAIL" in m["text"])
     peer = mail[copy["copy_of"]]
+    assert peer["kind"] == "question"
     assert (peer["from"], peer["to"]) == (copy["from"], copy["recipient"])
+    reply = next(m for m in mail.values() if m.get("re") == peer["seq"] and m["kind"] == "answer")
+    assert (reply["to"], reply["from"]) == (peer["from"], peer["to"])
+    reply_copy = next(m for m in mail.values() if m.get("copy_of") == reply["seq"])
+    for original, note in [(peer, copy), (reply, reply_copy)]:
+        assert note["to"] == "lead" and note["kind"] == "note" and note["recipient"] == original["to"]
+    for theme in ("light", "dark"):
+        assert (home / f"peer-{theme}.png").stat().st_size and (home / f"peer-{theme}.html").is_file()
     answer = next(m for m in mail.values() if m.get("by") == "user")
     question = mail[answer["re"]]
     assert question["kind"] == "question" and question["from"] == answer["to"]
     assert answer["text"] == "LILAC-718"
-    report["messages"] = dict(peer=peer["seq"], copy=copy["seq"], question=question["seq"],
+    report["messages"] = dict(peer=peer["seq"], copy=copy["seq"], reply=reply["seq"],
+                              reply_copy=reply_copy["seq"], question=question["seq"],
                               answer=answer["seq"], done={m["from"]: m["seq"] for m in mail.values()
                                                          if m["kind"] == "done" and m["status"] == "idle"})
     assert set(report["messages"]["done"]) == set(report["files"])
@@ -163,7 +192,7 @@ def verify():
 
 daemon = view = awake = None
 try:
-    daemon = subprocess.Popen([bin_dir/"fern", "daemon"], env=env, cwd=repo, start_new_session=True,
+    daemon = subprocess.Popen([bin_dir/"fern", "daemon"], env=daemon_env, cwd=repo, start_new_session=True,
                               stdout=(home/"daemon.log").open("w"), stderr=subprocess.STDOUT)
     report["daemon"] = daemon.pid
     save()

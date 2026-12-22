@@ -6,7 +6,6 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
     io::{self, IsTerminal, Write},
-    path::Path,
     process::Stdio,
     time::Duration,
 };
@@ -73,6 +72,7 @@ enum HarnessState {
     Account(Account),
     Out,
     Missing,
+    TimedOut(String),
 }
 
 #[derive(Clone, Debug)]
@@ -942,7 +942,7 @@ pub async fn harness_logins() -> Result<()> {
         if picker.select(&prompt, &["Yes", "No"]).await? != Some(0) {
             continue;
         }
-        let Ok(executable) = crate::harness::need(entry.name, "").await else {
+        let Ok(mut command) = login_command(entry.name).await else {
             continue;
         };
         let args = LOGIN_ARGS
@@ -950,7 +950,6 @@ pub async fn harness_logins() -> Result<()> {
             .find(|(name, _)| *name == entry.name)
             .map(|(_, args)| *args)
             .unwrap_or(&[]);
-        let mut command = login_command(&executable);
         let status = command
             .args(args)
             .stdin(Stdio::inherit())
@@ -993,6 +992,7 @@ fn harness_row(entry: &HarnessEntry) -> String {
                 dim(&format!("not installed · {install}"))
             )
         }
+        HarnessState::TimedOut(reason) => format!("  {} {}  {reason}", warn(), bold(&name)),
         HarnessState::Out => format!("  {} {}  not signed in", warn(), bold(&name)),
         HarnessState::Account(account) => format!(
             "  {} {}  {}{}",
@@ -1009,11 +1009,16 @@ fn harness_row(entry: &HarnessEntry) -> String {
 }
 
 async fn check_harness(name: &'static str) -> HarnessEntry {
-    let Ok(executable) = crate::harness::need(name, "").await else {
-        return HarnessEntry {
-            name,
-            state: HarnessState::Missing,
-        };
+    let mut command = match login_command(name).await {
+        Ok(command) => command,
+        Err(error) => {
+            let state = if error.is::<tokio::time::error::Elapsed>() {
+                HarnessState::TimedOut(error.to_string())
+            } else {
+                HarnessState::Missing
+            };
+            return HarnessEntry { name, state };
+        }
     };
     let args = STATUS_ARGS
         .iter()
@@ -1022,10 +1027,7 @@ async fn check_harness(name: &'static str) -> HarnessEntry {
         .unwrap_or(&[]);
     let result = timeout(
         Duration::from_secs(3),
-        login_command(&executable)
-            .args(args)
-            .stdin(Stdio::null())
-            .output(),
+        command.args(args).stdin(Stdio::null()).output(),
     )
     .await;
     let state = match result {
@@ -1088,22 +1090,11 @@ fn plan_label(tier: &str) -> String {
     capitalize(&words)
 }
 
-fn login_command(executable: &Path) -> Command {
-    let mut command = Command::new(executable);
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if matches!(
-            name.as_ref(),
-            "ANTHROPIC_API_KEY"
-                | "ANTHROPIC_AUTH_TOKEN"
-                | "CLAUDE_CODE_OAUTH_TOKEN"
-                | "ANTHROPIC_PROFILE"
-        ) || name.starts_with("CLAUDE_CODE_USE_")
-        {
-            command.env_remove(key);
-        }
-    }
-    command
+async fn login_command(name: &str) -> Result<Command> {
+    let exe = crate::harness::need(name, "").await?;
+    let mut command = crate::harness::command(&exe)?;
+    crate::harness::clean_env(&mut command);
+    Ok(command)
 }
 
 fn models_for(harness: &str) -> Vec<(&'static str, bool)> {
@@ -1871,10 +1862,16 @@ mod tests {
                 "db_bytes":51_200,
                 "last_error":"rate limited (429)"
             })),
-            harnesses: vec![HarnessEntry {
-                name: "codex",
-                state: HarnessState::Out,
-            }],
+            harnesses: vec![
+                HarnessEntry {
+                    name: "codex",
+                    state: HarnessState::Out,
+                },
+                HarnessEntry {
+                    name: "claude",
+                    state: HarnessState::TimedOut("unknown version".into()),
+                },
+            ],
         };
         let formatted = format_status(&data, now, 80);
         assert!(formatted.contains("CLI is v"));
@@ -1885,5 +1882,6 @@ mod tests {
         assert!(formatted.contains("local db 50.0 KB"));
         assert!(formatted.contains("error    rate limited (429)"));
         assert!(formatted.contains("! codex   not signed in"));
+        assert!(formatted.contains("! claude  unknown version"));
     }
 }

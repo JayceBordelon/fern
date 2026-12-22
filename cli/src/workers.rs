@@ -146,7 +146,6 @@ struct Worker {
     history: Vec<String>,
     delivered_seq: Option<i64>,
     question: Option<i64>,
-    lead_session: Option<String>,
     token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
@@ -226,7 +225,7 @@ impl Worker {
         started.into_iter().chain(granted).collect()
     }
     fn state(&self) -> &'static str {
-        if self.question.is_some() && self.status == "working" {
+        if self.question.is_some() && self.status == "working" && self.harness() != "claude" {
             "waiting"
         } else {
             self.status
@@ -267,8 +266,22 @@ impl Worker {
         };
         format!("{prompt}{network}
 
-Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
+Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the default build output and the supplied temporary directory.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
     }
+    async fn prepare(&self, prompt: &str) -> Result<harness::Prepared> {
+        harness::worker(
+            self.harness(),
+            &self.run,
+            &self.id,
+            self.model(),
+            text(&self.route["effort"]),
+            &self.prompt(prompt),
+            self.output.session.as_deref(),
+            self.full,
+        )
+        .await
+    }
+
     /// The agent record Fern stores for this worker. Each start and resume sends it again.
     fn agent(&self) -> Value {
         let family = if self.model().starts_with("claude-") {
@@ -303,24 +316,20 @@ impl Workers {
             .with_context(|| format!("No worker \"{id}\" in this run."))?;
         Ok(f(w))
     }
-    pub(crate) fn check_lead(&self, run: &str, pid: i32) -> Result<String> {
+    pub(crate) fn check_lead(&self, pid: i32) -> Result<()> {
         let workers = self.all.lock().unwrap();
         let pids: Vec<_> = workers.values().filter_map(|w| w.pid).collect();
-        let session = crate::process::lead_session(pid, &pids)?;
-        ensure!(
-            workers
-                .values()
-                .filter(|w| w.run == run)
-                .all(|w| w.lead_session.as_deref() == Some(&session)),
-            "This run has workers from another lead session. Start a new run."
-        );
-        Ok(session)
+        crate::process::check_lead(pid, &pids)
     }
     pub(crate) fn authenticated(&self, run: &str, id: &str, secret: &str) -> bool {
         self.with(run, id, |w| {
             w.token == secret && w.pid.is_some() && !w.cancel.is_cancelled()
         })
         .unwrap_or(false)
+    }
+    pub(crate) fn prepare_caches(&self, run: &str, id: &str) -> Result<()> {
+        let dir = self.with(run, id, |w| w.run_dir.clone())?;
+        workspace::prepare_caches(&dir)
     }
     pub(crate) fn clear_finished_mailboxes(&self, run: &str) -> bool {
         let mut all = self.all.lock().unwrap();
@@ -538,7 +547,8 @@ impl Daemon {
             .transpose()?
             .unwrap_or(true);
         disk::guard(&cwd).await?;
-        let available = self.usage.available().await?;
+        let model = args["model"].as_str();
+        let available = self.usage.available_for(model).await?;
         let guard = self.workers.changes.lock().await;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let mut past = self.sync.failures().await;
@@ -558,15 +568,7 @@ impl Daemon {
         {
             past.push(p.failure(now_ms()))
         }
-        let route = router::worker_route(
-            task,
-            size,
-            &available,
-            &past,
-            args["model"].as_str(),
-            effort,
-            now_ms(),
-        )?;
+        let route = router::worker_route(task, size, &available, &past, model, effort, now_ms())?;
         let (kind, attempt) = match &previous {
             Some(p) => ("worker.retried", p.attempt.clone()),
             None => ("worker.started", None),
@@ -602,24 +604,14 @@ impl Daemon {
         let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
         let run_dir = workspace::run_dir(run)?;
         disk::guard(run_dir.to_str().context("Invalid run directory")?).await?;
-        let place = workspace::Place::prepare(&cwd, &run_dir, &id, own).await?;
-        let cwd = place.path;
-        let base = place.base;
-        let (_, repo) = failures::inspect_git(&cwd).await;
-        let user = self.sync.sharing_user().await;
-        let before = if user.is_some() && base.is_none() {
-            failures::snapshot_files(&cwd).await?
-        } else {
-            Value::Null
-        };
-        let workspace = std::path::absolute(&cwd)
-            .ok()
-            .and_then(|path| local::workspace_id(&path).ok());
-        let request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
+        let place = workspace::Place::plan(&cwd, &run_dir, &id, own).await?;
+        let mut request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
+        if let Some(note) = &place.note {
+            request.push_str(&format!("\n\n{note}"));
+        }
         let w = Worker {
-            id: id.clone(),
+            id,
             run: run.into(),
-            lead_session: self.lead_session(run),
             start_title: title.clone(),
             title,
             task: task.into(),
@@ -628,40 +620,48 @@ impl Daemon {
             prompt: prompt.into(),
             full,
             run_dir,
-            branch: place.branch,
-            cwd,
-            workspace,
+            branch: place.branch.clone(),
+            cwd: place.path.clone(),
             attempt,
             route,
             available,
-            user,
-            base,
-            repo,
-            head: None,
-            before,
-            start: now_ms(),
-            events: vec![],
-            failure_record: FailureRecord::None,
-            retried: false,
-            committing: false,
+            base: place.base.clone(),
             status: "working",
-            output: Output::default(),
-            history: Vec::new(),
-            delivered_seq: None,
-            question: None,
-            token: String::new(),
-            pid: None,
-            inbox: None,
-            held: Vec::new(),
-            cancel: CancellationToken::new(),
-            done: CancellationToken::new(),
+            ..Default::default()
         };
-        let _guard = self.workers.changes.lock().await;
-        let result = w.resolved();
-        self.spawn_worker(w, &request, kind, &[]).await?;
+        let mut result = w.resolved();
+        if let Some(note) = &place.note {
+            result["workspace"]["shared"] = place.shared().into();
+            result["workspace"]["note"] = note.as_str().into();
+        }
+        let prepared = w.prepare(&request).await?;
+        ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
+        place.create(&cwd).await?;
+        if let Err(e) = self.start_prepared(w, prepared, kind).await {
+            return Err(place.rollback(&cwd, e).await);
+        }
         claim.previous = None;
         Ok(result)
     }
+
+    async fn start_prepared(
+        self: &Arc<Self>,
+        mut w: Worker,
+        prepared: harness::Prepared,
+        kind: &str,
+    ) -> Result<()> {
+        w.repo = failures::inspect_git(&w.cwd).await.1;
+        w.user = self.sync.sharing_user().await;
+        if w.user.is_some() && w.base.is_none() {
+            w.before = failures::snapshot_files(&w.cwd).await?;
+        }
+        w.workspace = local::workspace_id(std::path::Path::new(&w.cwd)).ok();
+        w.start = now_ms();
+        let _guard = self.workers.changes.lock().await;
+        let launch = self.launch_prepared(&w, prepared).await?;
+        self.activate(w, launch, kind, &[]).await
+    }
+
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {
         if self.capture(w, by, blame, kind, why).await.is_err() {
             eprintln!("fern: could not save a worker failure for sharing")
@@ -742,31 +742,15 @@ impl Daemon {
         }
     }
 
-    /// Starts one attempt. The ledger files it under `kind`, which says how it came about.
-    async fn spawn_worker(
-        self: &Arc<Self>,
-        w: Worker,
-        prompt: &str,
-        kind: &str,
-        batch: &[Delivery],
-    ) -> Result<()> {
-        let launch = self.launch(&w, prompt).await?;
-        self.activate(w, launch, kind, batch).await
+    async fn launch(self: &Arc<Self>, w: &Worker, prompt: &str) -> Result<Launch> {
+        self.launch_prepared(w, w.prepare(prompt).await?).await
     }
 
-    async fn launch(self: &Arc<Self>, w: &Worker, prompt: &str) -> Result<Launch> {
-        let prompt = w.prompt(prompt);
-        let mut prepared = harness::worker(
-            w.harness(),
-            &w.run,
-            &w.id,
-            w.model(),
-            text(&w.route["effort"]),
-            &prompt,
-            w.output.session.as_deref(),
-            w.full,
-        )
-        .await?;
+    async fn launch_prepared(
+        self: &Arc<Self>,
+        w: &Worker,
+        mut prepared: harness::Prepared,
+    ) -> Result<Launch> {
         // Routing, failure capture and earlier broadcasts can take time after
         // preflight. Recheck this particular volume at every spawn boundary.
         disk::guard(&w.cwd).await?;
@@ -826,6 +810,7 @@ impl Daemon {
         w.cancel = CancellationToken::new();
         let agent = w.agent();
         let opened = w.open(kind);
+        let resume = w.resume_info();
         let (run, id, harness, cancel, done) = (
             w.run.clone(),
             w.id.clone(),
@@ -835,7 +820,14 @@ impl Daemon {
         );
         let previous = self.workers.all.lock().unwrap().insert(id.clone(), w);
         if let Err(e) = self
-            .record(|i| Ok(i.worker_start(agent, source(&harness), now_ms())))
+            .record(|i| {
+                let mut rows = i.worker_start(agent, source(&harness), now_ms());
+                let start = rows
+                    .iter_mut()
+                    .find(|row| row["event"]["kind"] == "agent_start");
+                start.context("Missing worker start")?["resume"] = resume;
+                Ok(rows)
+            })
             .await
         {
             Descendants::of(pid).signal(libc::SIGKILL);
@@ -933,7 +925,7 @@ impl Daemon {
                 && snapshot.output.session.is_some();
             let suspend = app.stop.is_cancelled()
                 && !cancel.is_cancelled()
-                && (waiting || !pending.is_empty());
+                && (snapshot.output.session.is_some() || !pending.is_empty());
             if (status == "idle" && waiting) || suspend {
                 let _ = app.workers.with(&run, &id, |w| w.status = "waiting");
                 if let Some(reply) = &snapshot.output.reply
@@ -1030,7 +1022,8 @@ impl Daemon {
             "Cannot deliver queued messages without a session."
         );
         let prompt = Delivery::join(pending);
-        self.spawn_worker(w.clone(), &prompt, "worker.followed_up", pending)
+        let launch = self.launch(w, &prompt).await?;
+        self.activate(w.clone(), launch, "worker.followed_up", pending)
             .await
     }
 
@@ -1393,20 +1386,6 @@ mod tests {
         );
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
-        let root = tempfile::tempdir()?;
-        let missing = root.path().join("absent");
-        let error = local::lead("missing", Some(missing.to_str().unwrap()))
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(
-            error.to_string(),
-            missing.canonicalize().unwrap_err().to_string()
-        );
-        assert!(!app.lead_connected("missing"));
-
-        // The workers belong to this process's lead session, so it may attach as their lead.
-        let session = crate::process::lead_session(std::process::id() as i32, &[])?;
         for (run, id, cwd) in [
             ("r", "w1", "/project"),
             ("r", "w2", "/runs/r/w2"),
@@ -1420,7 +1399,6 @@ mod tests {
                 branch: Some(format!("fern/{run}/{id}")),
                 base: Some("original".into()),
                 prompt: "private".into(),
-                lead_session: Some(session.clone()),
                 ..Default::default()
             };
             app.workers.all.lock().unwrap().insert(id.into(), worker);
@@ -1435,8 +1413,6 @@ mod tests {
             attached["lead"]["path"],
             json!(std::env::current_dir()?.canonicalize()?)
         );
-        let head = crate::failures::git(".", &["rev-parse", "HEAD"]).await.ok();
-        assert_eq!(attached["lead"]["base"], json!(head));
         assert!(app.worktrees("s").get("lead").is_none());
         server.abort();
         Ok(())

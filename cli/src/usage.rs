@@ -3,7 +3,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -26,13 +26,15 @@ enum Finder {
     Fixture(PathBuf),
 }
 impl Finder {
-    async fn find(&self, name: &str) -> Option<PathBuf> {
+    async fn find(&self, name: &str) -> Result<PathBuf> {
         match self {
-            Self::Installed => crate::harness::need(name, "").await.ok(),
+            Self::Installed => crate::harness::need(name, "").await,
             #[cfg(test)]
             Self::Fixture(dir) => {
                 let path = dir.join(name);
-                path.is_file().then_some(path)
+                path.is_file()
+                    .then_some(path)
+                    .context("Missing test client")
             }
         }
     }
@@ -82,11 +84,12 @@ struct State {
     stopped: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Logins {
     claude: bool,
-    codex: bool,
-    agy: bool,
+    codex: Option<PathBuf>,
+    agy: Option<PathBuf>,
+    timeouts: Vec<(&'static str, String)>,
 }
 
 impl Default for Inner {
@@ -112,6 +115,10 @@ impl Default for Inner {
 impl Usage {
     // Routing always reads fresh quotas. A provider whose read failed is left out until a later read succeeds.
     pub async fn available(&self) -> Result<Value> {
+        self.available_for(None).await
+    }
+
+    pub(crate) async fn available_for(&self, model: Option<&str>) -> Result<Value> {
         if lock(&self.inner.state).stopped {
             return Ok(json!({}));
         }
@@ -126,16 +133,30 @@ impl Usage {
         if state.stopped {
             return Ok(json!({}));
         }
+        Self::routes(&state, logins, model)
+    }
+
+    fn routes(state: &State, logins: Logins, model: Option<&str>) -> Result<Value> {
         let mut available = serde_json::Map::new();
         if logins.claude {
             available.insert("claude".to_owned(), rows_value(&state.pools.claude));
         }
-        if logins.codex && state.codex_valid {
+        if logins.codex.is_some() && state.codex_valid {
             available.insert("codex".to_owned(), rows_value(&state.pools.codex));
         }
-        if logins.agy && state.agy_valid {
+        if logins.agy.is_some() && state.agy_valid {
             available.insert("gemini".to_owned(), rows_value(&state.pools.gemini));
             available.insert("3p".to_owned(), rows_value(&state.pools.third_party));
+        }
+        // Surface discovery failures for the requested model without disabling
+        // unrelated clients during automatic routing.
+        for (name, reason) in logins.timeouts {
+            if model.map_or_else(
+                || available.is_empty(),
+                |m| crate::router::driver_model(name, m),
+            ) {
+                bail!("{reason}");
+            }
         }
         Ok(Value::Object(available))
     }
@@ -291,8 +312,8 @@ async fn perform_refresh(
     }
 
     tokio::join!(
-        refresh_codex(&state, &cancelled, &finder, logins.codex),
-        refresh_agy(&state, &cancelled, &finder, logins.agy),
+        refresh_codex(&state, &cancelled, logins.codex.as_deref()),
+        refresh_agy(&state, &cancelled, logins.agy.as_deref()),
     );
     let mut guard = lock(&state);
     if !guard.stopped && !cancelled.is_cancelled() {
@@ -306,33 +327,50 @@ async fn check_logins(
     cancelled: &CancellationToken,
     finder: &Finder,
 ) -> Logins {
-    let (claude, codex, agy) = tokio::join!(
-        login_status("claude", cancelled, finder),
-        login_status("codex", cancelled, finder),
-        login_status("agy", cancelled, finder),
-    );
+    // Use the same executable for login and quota checks in this refresh.
+    let check = |name| async move {
+        let exe = tokio::select! {
+            _ = cancelled.cancelled() => return Ok(None),
+            result = finder.find(name) => result?,
+        };
+        let status = login_status(name, cancelled, &exe).await;
+        Ok(status.map(|s| (exe, s)))
+    };
+    let (claude, codex, agy) = tokio::join!(check("claude"), check("codex"), check("agy"));
+    let mut timeouts = Vec::new();
+    let mut record = |name, result: Result<_>| match result {
+        Ok(login) => login,
+        Err(error) => {
+            if error.is::<tokio::time::error::Elapsed>() {
+                timeouts.push((name, error.to_string()));
+            }
+            None
+        }
+    };
+    let claude = record("claude", claude);
     let logins = Logins {
         claude: claude.is_some(),
-        codex: codex.is_some(),
-        agy: agy.is_some(),
+        codex: record("codex", codex).map(|(path, _)| path),
+        agy: record("agy", agy).map(|(path, _)| path),
+        timeouts,
     };
     {
         let mut state = lock(state);
         if !state.stopped {
             if let Some(plan) = claude
                 .as_ref()
-                .and_then(|status| status.claude_plan.as_ref())
+                .and_then(|(_, status)| status.claude_plan.as_ref())
             {
                 state.claude_plan = plan.clone();
                 for row in &mut state.pools.claude {
                     row.plan = plan.clone();
                 }
             }
-            if !logins.codex {
+            if logins.codex.is_none() {
                 state.pools.codex.clear();
                 state.codex_valid = false;
             }
-            if !logins.agy {
+            if logins.agy.is_none() {
                 state.pools.gemini.clear();
                 state.pools.third_party.clear();
                 state.agy_valid = false;
@@ -349,16 +387,15 @@ struct LoginStatus {
 async fn login_status(
     name: &str,
     cancelled: &CancellationToken,
-    finder: &Finder,
+    executable: &Path,
 ) -> Option<LoginStatus> {
-    let executable = finder.find(name).await?;
     let args: &[&str] = match name {
         "claude" => &["auth", "status", "--json"],
         "codex" => &["login", "status"],
         "agy" => &["login", "--status"],
         _ => return None,
     };
-    let output = run_capture(&executable, args, cancelled, true).await?;
+    let output = run_capture(executable, args, cancelled, true).await?;
     if !output.status.success() {
         return None;
     }
@@ -386,16 +423,12 @@ async fn login_status(
 async fn refresh_codex(
     state: &Arc<Mutex<State>>,
     cancelled: &CancellationToken,
-    finder: &Finder,
-    logged_in: bool,
+    executable: Option<&Path>,
 ) {
-    if cancelled.is_cancelled() || !logged_in {
-        return;
-    }
-    let Some(executable) = finder.find("codex").await else {
+    let Some(executable) = executable.filter(|_| !cancelled.is_cancelled()) else {
         return;
     };
-    let snapshots = codex_read(&executable, cancelled).await;
+    let snapshots = codex_read(executable, cancelled).await;
     if cancelled.is_cancelled() {
         return;
     }
@@ -424,17 +457,13 @@ async fn refresh_codex(
 async fn refresh_agy(
     state: &Arc<Mutex<State>>,
     cancelled: &CancellationToken,
-    finder: &Finder,
-    logged_in: bool,
+    executable: Option<&Path>,
 ) {
-    if cancelled.is_cancelled() || !logged_in {
-        return;
-    }
-    let Some(executable) = finder.find("agy").await else {
+    let Some(executable) = executable.filter(|_| !cancelled.is_cancelled()) else {
         return;
     };
     let result = async {
-        let output = run_capture(&executable, &["usage", "--json"], cancelled, false)
+        let output = run_capture(executable, &["usage", "--json"], cancelled, false)
             .await
             .context("Antigravity usage command timed out or was cancelled")?;
         if !output.status.success() {
@@ -465,7 +494,7 @@ async fn refresh_agy(
 }
 
 async fn run_capture(
-    executable: &PathBuf,
+    executable: &Path,
     args: &[&str],
     cancelled: &CancellationToken,
     sanitize: bool,
@@ -473,7 +502,7 @@ async fn run_capture(
     if cancelled.is_cancelled() {
         return None;
     }
-    let mut command = Command::new(executable);
+    let mut command = crate::harness::command(executable).ok()?;
     command
         .args(args)
         .stdin(Stdio::null())
@@ -489,11 +518,11 @@ async fn run_capture(
     }
 }
 
-async fn codex_read(executable: &PathBuf, cancelled: &CancellationToken) -> Result<Vec<Value>> {
+async fn codex_read(executable: &Path, cancelled: &CancellationToken) -> Result<Vec<Value>> {
     if cancelled.is_cancelled() {
         bail!("Codex app-server read cancelled");
     }
-    let mut command = Command::new(executable);
+    let mut command = crate::harness::command(executable)?;
     command
         .arg("app-server")
         .stdin(Stdio::piped())
@@ -876,47 +905,6 @@ mod tests {
         ]
     }"#;
 
-    // One shell script serves as the claude, codex and agy fixtures. Each call is logged to `calls`,
-    // and `mode` picks the behavior, so no test reaches a real provider.
-    #[cfg(unix)]
-    const FIXTURE: &str = r#"#!/bin/sh
-DIR='__DIR__'
-name=$(basename "$0")
-echo "$name $*" >> "$DIR/calls"
-mode=$(cat "$DIR/mode")
-case "$name" in
-claude)
-  [ "$mode" = out ] && exit 1
-  printf '%s' '{"loggedIn":true,"planTier":"max"}'
-  ;;
-agy)
-  if [ "$1" = login ]; then
-    [ "$mode" = out ] && exit 1
-    exit 0
-  fi
-  [ "$mode" = agy-fail ] && exit 1
-  [ "$mode" = busy ] && exec sleep 30
-  printf '%s' '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.75,"reset_time":"2030-01-01T00:00:00Z"},{"id":"3p-weekly","remaining_fraction":0.5}]}]}}}'
-  ;;
-codex)
-  if [ "$1" = login ]; then
-    [ "$mode" = out ] && exit 1
-    exit 0
-  fi
-  read -r _initialize
-  printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
-  read -r _initialized
-  read -r _request
-  case "$mode" in
-  codex-fail) printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"down"}}' ;;
-  sparse) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":45,"resetsAt":null}}}}' ;;
-  moved) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"planType":"pro","primary":{"windowDurationMins":300,"usedPercent":40,"resetsAt":null},"secondary":{"windowDurationMins":10080,"usedPercent":13,"resetsAt":1893456000}}}}' ;;
-  *) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"planType":"pro","primary":{"windowDurationMins":300,"usedPercent":20,"resetsAt":null},"secondary":{"windowDurationMins":10080,"usedPercent":13,"resetsAt":1893456000}}}}' ;;
-  esac
-  ;;
-esac
-"#;
-
     #[cfg(unix)]
     struct Fixture {
         dir: tempfile::TempDir,
@@ -925,16 +913,12 @@ esac
     #[cfg(unix)]
     impl Fixture {
         fn new() -> Self {
-            use std::os::unix::fs::PermissionsExt;
-
             let dir = tempfile::tempdir().unwrap();
-            let script = FIXTURE.replace("__DIR__", &dir.path().display().to_string());
+            // A new executable per login can use up the cancellation test's
+            // deadline before the hung read starts on a busy Mac.
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/usage.sh");
             for name in ["claude", "codex", "agy"] {
-                let path = dir.path().join(name);
-                std::fs::write(&path, &script).unwrap();
-                let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-                permissions.set_mode(0o755);
-                std::fs::set_permissions(&path, permissions).unwrap();
+                std::os::unix::fs::symlink(script, dir.path().join(name)).unwrap();
             }
             let fixture = Self { dir };
             fixture.set_mode("in");
@@ -942,7 +926,7 @@ esac
         }
 
         fn set_mode(&self, mode: &str) {
-            std::fs::write(self.dir.path().join("mode"), mode).unwrap();
+            std::fs::write(self.dir.path().join("mode"), format!("{mode}\n")).unwrap();
         }
 
         fn calls(&self) -> Vec<String> {
@@ -1115,6 +1099,27 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
         usage.stop().await;
     }
 
+    #[test]
+    fn a_version_timeout_explains_a_missing_route_without_blocking_other_clients() {
+        let usage = Usage::default();
+        let state = lock(&usage.inner.state);
+        let reason = "unknown version for codex. The --version check timed out";
+        let mut logins = Logins {
+            timeouts: vec![("codex", reason.into())],
+            ..Default::default()
+        };
+        let route = |logins: &Logins, model| Usage::routes(&state, logins.clone(), model);
+        assert_eq!(route(&logins, None).unwrap_err().to_string(), reason);
+        logins.claude = true;
+        assert_eq!(
+            route(&logins, Some("gpt-6-luna")).unwrap_err().to_string(),
+            reason
+        );
+        for model in [None, Some("claude-haiku-5-5")] {
+            assert_eq!(route(&logins, model).unwrap(), json!({"claude":[]}));
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn failed_provider_is_left_out_and_its_rows_are_dropped() {
@@ -1232,12 +1237,13 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
             async move { usage.available().await }
         });
         timeout(Duration::from_secs(5), async {
-            while fixture.count("agy usage --json") == 0 {
+            while !fixture.dir.path().join("busy").exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .expect("agy usage never started");
+        assert_eq!(fixture.count("agy usage --json"), 1);
 
         timeout(Duration::from_secs(5), usage.stop())
             .await

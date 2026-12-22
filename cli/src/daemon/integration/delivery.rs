@@ -104,6 +104,55 @@ async fn wait(app: &App) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn failed_workspace_start() -> Result<()> {
+    use crate::failures::git;
+    if !isolated_here("failed_workspace_start") {
+        return Ok(());
+    }
+    let app = fixture().await;
+    git(".", &["init", "-b", "main"]).await?;
+    git(
+        ".",
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ],
+    )
+    .await?;
+    // If checkout happens, take the validated executable away before spawn.
+    let hook = ".git/hooks/post-checkout";
+    fs::write(
+        hook,
+        "#!/bin/sh\necho yes > \"$HOME/checkout\"\n/bin/rm \"$HOME/claude\"\n",
+    )?;
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o700))?;
+    let mut request = json!({"task":"implement","title":"Fix","prompt":"edit",
+        "model":"claude-sonnet-5-6"});
+    let error = invoke(&app, Some("r"), None, "worker_start", &request)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("needs Claude Code"), "{error}");
+    assert!(!fs::exists("checkout")?);
+
+    request["model"] = "claude-sonnet-5-5".into();
+    let error = invoke(&app, Some("r"), None, "worker_start", &request)
+        .await
+        .unwrap_err();
+    assert!(fs::exists("checkout")?, "{error}");
+    let run = crate::workspace::root()?.join("runs/r");
+    assert!(!run.join("w1").exists() && !run.join("w2").exists());
+    assert_eq!(git(".", &["worktree", "list"]).await?.lines().count(), 1);
+    assert!(git(".", &["branch", "--list", "fern/*"]).await?.is_empty());
+    app.store.close().await
+}
+
+#[tokio::test]
 async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
     if !isolated_here("retries_keep_explicit_effort_and_climb_after_failure_or_report") {
         return;
@@ -514,6 +563,89 @@ async fn restart_peer_question_uses_echo_and_resumes_the_asker() {
 }
 
 #[tokio::test]
+async fn restart_restores_claude_question_and_idle_session_without_replaying_work() {
+    if !isolated_here("restart_restores_claude_question_and_idle_session_without_replaying_work") {
+        return;
+    }
+    let app = reopen().await;
+    let model = "claude-sonnet-5-5";
+    let mut bus = app.publish.subscribe();
+    let idle = start(&app, model, "edit").await;
+    assert_eq!(wait(&app).await[0]["status"], "idle");
+    let stopped = start(&app, model, "linger").await;
+    tool(&app, "worker_stop", json!({"worker":stopped})).await;
+    assert_eq!(wait(&app).await[0]["status"], "stopped");
+    start(&app, model, "reject").await;
+    assert_eq!(wait(&app).await[0]["status"], "failed");
+    let id = start(&app, model, "interactive").await;
+    timeout(Duration::from_secs(5), async {
+        while tool(&app, "worker_status", json!({"worker":id})).await["session"].is_null() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let question = invoke(
+        &app,
+        Some("r"),
+        Some(&id),
+        "tell_lead",
+        &json!({"kind":"question","text":"Proceed?"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(wait(&app).await[0]["seq"], question["seq"]);
+    while let Ok(row) = bus.try_recv() {
+        assert!(row.get("resume").is_none());
+    }
+    app.shutdown_workers().await;
+    app.store.close().await.unwrap();
+
+    let app = reopen().await;
+    assert_eq!(app.workers.list().len(), 2);
+    assert_eq!(
+        tool(&app, "worker_status", json!({"worker":idle})).await["status"],
+        "idle"
+    );
+    let status = tool(&app, "worker_status", json!({"worker":id})).await;
+    assert_eq!(status["question"], question["seq"]);
+    assert_eq!(status["status"], "waiting");
+    let sent = tool(
+        &app,
+        "worker_send",
+        json!({"worker":id,"message":"yes","re":question["seq"]}),
+    )
+    .await;
+    assert_eq!(sent["delivery"], "resumed");
+    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    app.store.close().await.unwrap();
+
+    let app = reopen().await;
+    assert!(
+        app.store
+            .worker_pending("r".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let status = tool(&app, "worker_status", json!({"worker":id})).await;
+    assert_eq!(status["status"], "idle");
+    assert!(status["question"].is_null());
+    assert_eq!(status["delivered_seq"], sent["seq"]);
+    assert_eq!(
+        tool(
+            &app,
+            "worker_send",
+            json!({"worker":idle,"message":"again"})
+        )
+        .await["delivery"],
+        "resumed"
+    );
+    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn restart_keeps_idle_mail_asleep_until_woken() {
     if !isolated_here("restart_keeps_idle_mail_asleep_until_woken") {
         return;
@@ -532,13 +664,20 @@ async fn restart_keeps_idle_mail_asleep_until_woken() {
     assert_eq!(sent["status"], "idle");
     app.shutdown_workers().await;
     app.store.close().await.unwrap();
+    let tmp = crate::workspace::root().unwrap().join("runs/r/tmp");
+    if tmp.exists() {
+        fs::remove_dir(&tmp).unwrap();
+    }
     let app = reopen().await;
+    assert!(tmp.is_dir());
     let status = tool(&app, "worker_status", json!({"worker":id})).await;
     assert_eq!(status["status"], "idle");
     assert_eq!(status["pending"], json!([sent["seq"]]));
     assert!(!fs::exists("w1.starts").unwrap());
+    fs::remove_dir(&tmp).unwrap();
     let next = tool(&app, "worker_send", json!({"worker":id,"message":"second"})).await;
     assert_eq!(next["delivery"], "resumed");
+    assert!(tmp.is_dir());
     assert_eq!(wait(&app).await[0]["text"], "resumed");
     assert!(
         fs::read_to_string("w1.resume")
@@ -700,7 +839,13 @@ async fn restart_replays_only_unaccepted_messages_once_per_recipient() {
     }
     app.store.close().await.unwrap();
     let app = reopen().await;
-    assert!(app.workers.list().is_empty());
+    let restored = app.workers.list();
+    assert_eq!(restored.len(), 2);
+    assert!(
+        restored
+            .iter()
+            .all(|w| w["status"] == "idle" && w["pid"].is_null())
+    );
     assert!(
         app.store
             .worker_pending("r".into())

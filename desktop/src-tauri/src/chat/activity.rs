@@ -548,7 +548,8 @@ pub(super) fn sources(value: &Value) -> Value {
 /// file contents and credentials.
 pub(super) fn failure(message: &str) -> Value {
     // A status, the reason to show, then the words that point to it.
-    const REASONS: [&str; 12] = [
+    const REASONS: [&str; 13] = [
+        "failed|No available route|no available route for",
         "interrupted|Interrupted|interrupted|aborted",
         "interrupted|Canceled|cancel",
         "failed|Access denied|eacces|eperm|not permitted|permission denied|forbidden",
@@ -1131,6 +1132,11 @@ mod tests {
             ),
             ("\nFile does not exist. PRIVATE", "failed", "Not found"),
             ("Command timed out PRIVATE", "failed", "Timed out"),
+            (
+                "No available route for PRIVATE. Check quota.",
+                "failed",
+                "No available route",
+            ),
             ("Request failed with status code 404", "failed", "HTTP 404"),
             (
                 "String to replace not found in file.\nString: PRIVATE",

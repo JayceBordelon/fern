@@ -9,9 +9,9 @@ New, continued and resumed sessions get the [same prompt](../cli/assets/driver.t
 
 The driver assigns one writer per shared change and checks progress before reassigning it. It asks workers for evidence and any checks they could not run. Independent reviewers submit their findings before the driver shares their conclusions.
 
-Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
+Fern gives Codex up to 15 seconds to start and return the current developer instructions. If that request times out, Fern stops the launch so the existing instructions are preserved. Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
-Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later.
+Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later. Fern checks versions in parallel and allows 15 seconds for a newly installed client to start. If a check times out, Fern names the copy whose version is unknown and stops the comparison. Try again after the client finishes starting.
 
 ## Fern tools
 
@@ -72,7 +72,9 @@ Run `fern failures` to see recent counts by worker model and by driver model. Re
 
 The lead directory defaults to the terminal or chat workspace. An explicit `cwd` can point to another checkout. Relative paths resolve from the lead directory.
 
-Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the lead's HEAD. Outside a Git checkout they get an empty directory. Other tasks use the lead's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
+Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the Orchestrator's HEAD. Other tasks use the Orchestrator's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
+
+Outside Git, Fern copies the project into the worker directory and leaves results there for the Orchestrator to collect. Fern skips links, special files and common build and dependency directories. If the copy would exceed 100 MiB or 10,000 entries, the worker shares the original directory. The start result reports this in `workspace.shared` and `workspace.note`. Fern keeps and lists changed copies during pruning.
 
 A running worker can use `commit` to stage its changes and return the commit ID for the lead to integrate.
 

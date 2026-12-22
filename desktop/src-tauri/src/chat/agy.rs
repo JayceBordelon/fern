@@ -74,16 +74,17 @@ impl Decoder {
         let Some(index) = step["step_index"].as_u64() else {
             return;
         };
-        let done = match step["state"].as_str() {
-            Some("ACTIVE") => false,
-            Some("DONE") => true,
+        let status = match step["state"].as_str() {
+            Some("ACTIVE") => "inProgress",
+            Some("DONE") => "completed",
+            Some("ERROR") if step["step_type"] == "tool" => "failed",
             _ => return,
         };
         if step["step_type"] == "tool"
             || step["step_type"] == "subagent"
             || step["subagent_info"].is_object()
         {
-            self.activity(index, step, done, events);
+            self.activity(index, step, status, events);
             return;
         }
         if step["step_type"] != "agent_response" {
@@ -93,11 +94,11 @@ impl Decoder {
         if reply.done {
             return;
         }
-        reply.done = done;
+        reply.done = status == "completed";
         let mut text = step["text_delta"].as_str().unwrap_or_default();
         // DONE can carry a final fragment (even just a newline) or replay the step.
         // ACTIVE fragments can legitimately repeat.
-        if done {
+        if reply.done {
             text = text.strip_prefix(&reply.text).unwrap_or(text);
         }
         if !text.is_empty() {
@@ -106,7 +107,7 @@ impl Decoder {
         }
     }
 
-    fn activity(&mut self, index: u64, step: &Value, done: bool, events: &mut Vec<Value>) {
+    fn activity(&mut self, index: u64, step: &Value, status: &str, events: &mut Vec<Value>) {
         let tool = &step["tool_info"];
         let agents = &step["subagent_info"];
         let row = self.activities.entry(index).or_insert_with(|| Activity {
@@ -141,13 +142,18 @@ impl Decoder {
             None if step["step_type"] == "tool" => "Tool".into(),
             None => "Subagent".into(),
         };
-        // Antigravity 1.6.1 wraps Fern calls. Leave other servers' arguments private.
-        if row.name == "call_mcp_tool"
-            && input["ServerName"] == "fern"
-            && let Some(method @ ("worker_start" | "worker_send")) = input["ToolName"].as_str()
-        {
+        // Eager tools take direct parameters. The lazy wrapper nests them under Arguments.
+        let wrapped = row.name == "call_mcp_tool" && input["ServerName"] == "fern";
+        let method = if wrapped {
+            input["ToolName"].as_str()
+        } else {
+            row.name.strip_prefix("mcp_fern_")
+        };
+        if let Some(method @ ("worker_start" | "worker_send")) = method {
             row.name = format!("{}{method}", activity::FERN);
-            input = &input["Arguments"];
+            if wrapped {
+                input = &input["Arguments"];
+            }
         }
         let mut next = row.item.clone();
         next["text"] = match row.agents as u64 {
@@ -161,7 +167,7 @@ impl Decoder {
         if row.name.starts_with(activity::FERN) {
             activity::merge(&mut next, activity::fern_reply(&tool["output"]));
         }
-        next["status"] = if done { "completed" } else { "inProgress" }.into();
+        next["status"] = status.into();
         for error in [&tool["error"], &agents["error"]] {
             if !error.is_null() {
                 let kind = error["type"].as_str().unwrap_or_default();
@@ -504,6 +510,47 @@ mod tests {
         assert_eq!(events[0]["item"]["target"], "/work/a.rs");
         assert_eq!(events[0]["item"]["status"], "interrupted");
         assert_eq!(events[1]["status"], "failed");
+    }
+
+    #[test]
+    fn eager_fern_calls_identify_the_worker_and_use_direct_parameters() {
+        let step = |name: &str, input: Value| {
+            json!({"event":"step_update","step_update":{"step_type":"tool","step_index":2,
+            "state":"DONE","tool_name":name,"tool_info":{"name":name,"parameters":input,
+            "output":r#"{"worker":"w1","status":"working"}"#}}})
+        };
+        let opened = start().push(&step("mcp_fern_worker_start", json!({"title":"Pine"})));
+        assert_eq!(opened[0]["item"]["text"], "mcp__fern__worker_start");
+        assert_eq!(opened[0]["item"]["target"], "Pine");
+        assert_eq!(opened[0]["item"]["worker"], "w1");
+        let send = start().push(&step(
+            "mcp_fern_worker_send",
+            json!({"worker":"w1","message":"Go"}),
+        ));
+        assert_eq!(send[0]["item"]["text"], "mcp__fern__worker_send");
+        assert_eq!(send[0]["item"]["target"], "Go");
+        let other = start().push(&step("mcp_other_worker_start", json!({})));
+        assert!(other[0]["item"].get("worker").is_none());
+    }
+
+    #[test]
+    fn a_successful_turn_keeps_a_rejected_worker_start_failed() {
+        let mut d = start();
+        let mut row = json!({"event":"step_update","step_update":{
+            "step_index":2,"step_type":"tool","state":"ACTIVE","tool_name":"mcp_fern_worker_start",
+            "tool_info":{"parameters":{"title":"Pine"}}
+        }});
+        d.push(&row);
+        row["step_update"]["state"] = "ERROR".into();
+        row["step_update"]["tool_info"]["error"] =
+            json!({"type":"TOOL_ERROR","message":"No available route for PRIVATE."});
+        let failed = d.push(&row);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["item"]["status"], "failed");
+        assert_eq!(failed[0]["item"]["error"], "No available route");
+        assert!(!failed[0].to_string().contains("PRIVATE"));
+        d.push(&reply(3, "DONE", "ok"));
+        assert_eq!(d.push(&result("ok")), [done()]);
     }
 
     #[test]

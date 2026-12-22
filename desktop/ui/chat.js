@@ -295,7 +295,7 @@ function receive(m){
         const {request,turn,failure}=submission;
         const echo=[request.text.trim()?request.text:"",...request.images.map(()=>"[Image]")].filter(Boolean).join("\n");
         if(m.items.some(item=>item.role==="user"&&(item.turn?item.turn===turn:item.text===echo))){
-          fail((failure||"The lead disconnected.")+" This request is already in the saved conversation.");
+          fail((failure||"The orchestrator disconnected.")+" This request is already in the saved conversation.");
         }else void send(true);
         break;
       }

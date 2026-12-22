@@ -22,7 +22,10 @@ fn guard_native_test() {
 }
 
 #[tauri::command]
-fn native_event(event: serde_json::Value) -> String {
+fn native_event(event: serde_json::Value) -> serde_json::Value {
     println!("NATIVE {event}");
-    std::env::var("FERN_TEST_HARNESS").unwrap()
+    serde_json::json!({
+        "harness":std::env::var("FERN_TEST_HARNESS").unwrap(),
+        "firstTool":std::env::var_os("FERN_TEST_FIRST_TOOL").is_some()
+    })
 }

@@ -13,14 +13,17 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
 mod versions;
-pub(crate) use versions::need;
 pub use versions::{DesktopHarness, desktop as desktop_harness, search_dirs};
+pub(crate) use versions::{command, need};
 
 fn otlp_url() -> &'static str {
     &crate::ports().otlp_url
 }
 const MILESTONES_TOOL: &str = "mcp__fern__milestones";
 const ORCHESTRATOR_PROMPT: &str = include_str!("../assets/driver.txt");
+// A newly installed client can take several seconds to produce its first
+// output under load. Keep the same process alive for the whole probe.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CREDENTIAL_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -73,7 +76,7 @@ pub async fn desktop_codex(
     let chosen = versions::desktop("codex", "", codex, path, cwd).await?;
     let codex = chosen.exe.as_path();
     let path = chosen.path.as_os_str();
-    let mut command = codex_app_server(codex, cwd);
+    let mut command = codex_app_server(codex, cwd)?;
     let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
     command
         .env("PATH", path)
@@ -122,6 +125,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     let root = cwd.to_str().context("the workspace must be UTF-8")?;
     cmd.current_dir(cwd);
     let config = stdio_mcp(
+        harness,
         fern.to_str().context("Invalid CLI path")?,
         &desktop_mcp_args(run, root),
     );
@@ -297,7 +301,7 @@ async fn prepare_driver(
         (None, None)
     };
 
-    let mut command = Command::new(exe);
+    let mut command = command(exe)?;
     match harness {
         "claude" => {
             let self_exe = env::current_exe().context("fern: could not locate its executable")?;
@@ -586,8 +590,8 @@ fn codex_home_from_env() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
 }
 
-fn codex_app_server(exe: &Path, cwd: &Path) -> Command {
-    let mut command = Command::new(exe);
+fn codex_app_server(exe: &Path, cwd: &Path) -> Result<Command> {
+    let mut command = command(exe)?;
     command
         .arg("app-server")
         .current_dir(cwd)
@@ -595,7 +599,7 @@ fn codex_app_server(exe: &Path, cwd: &Path) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    command
+    Ok(command)
 }
 
 async fn codex_instructions(
@@ -604,7 +608,7 @@ async fn codex_instructions(
     overrides: &[String],
     path: Option<&OsStr>,
 ) -> Result<(Option<String>, Option<String>)> {
-    let mut command = codex_app_server(exe, cwd);
+    let mut command = codex_app_server(exe, cwd)?;
     if let Some(path) = path {
         command.env("PATH", path);
     }
@@ -614,16 +618,17 @@ async fn codex_instructions(
             exe.display()
         )
     })?;
-    let response =
-        tokio::time::timeout(Duration::from_secs(5), read_codex_config(&mut child, cwd)).await;
+    let response = tokio::time::timeout(PROBE_TIMEOUT, read_codex_config(&mut child, cwd)).await;
     let _ = child.kill().await;
     let _ = child.wait().await;
-    match response {
-        Ok(Ok(config)) => Ok(config),
-        _ => Err(anyhow!(
+    response
+        .with_context(|| format!(
+            "fern: timed out after {} seconds reading Codex developer instructions from {}. Try again when Codex is ready.",
+            PROBE_TIMEOUT.as_secs(), exe.display()
+        ))?
+        .map_err(|_| anyhow!(
             "fern: could not read Codex developer instructions. Use --no-orchestrator to launch without the Fern prompt."
-        )),
-    }
+        ))
 }
 
 async fn read_codex_config(
@@ -718,6 +723,9 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_OTLP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
         "-c".to_owned(),
         "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
+        // Keep Fern in the initial tool list without disabling search for other servers.
+        "-c".to_owned(),
+        r#"mcp_servers.fern.omit_tools_from=["deferred"]"#.to_owned(),
     ])
 }
 
@@ -740,8 +748,18 @@ fn desktop_mcp_args(run: &str, cwd: &str) -> Vec<String> {
     args
 }
 
-fn stdio_mcp(command: &str, args: &[String]) -> Value {
-    json!({ "mcpServers": { "fern": { "command": command, "args": args } } })
+fn stdio_mcp(harness: &str, command: &str, args: &[String]) -> Value {
+    let mut server = json!({ "command": command, "args": args });
+    if harness == "claude" {
+        server["alwaysLoad"] = true.into();
+    } else if harness == "agy" {
+        // Antigravity loads individual schemas. The relay still decides which tools to offer.
+        let tools: Vec<Value> = serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+        for tool in tools {
+            server["tools"][tool["name"].as_str().unwrap()] = json!({"eager":true});
+        }
+    }
+    json!({ "mcpServers": { "fern": server } })
 }
 
 fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
@@ -749,7 +767,7 @@ fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
     if channel {
         args.push("--claude-channel".into());
     }
-    stdio_mcp(&exe.to_string_lossy(), &args)
+    stdio_mcp("claude", &exe.to_string_lossy(), &args)
 }
 
 fn claude_settings(run: &str, exe: &Path) -> Value {
@@ -782,7 +800,7 @@ fn shell_quote(word: &str) -> String {
 }
 
 fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
-    let config = stdio_mcp(&fern_command()?, &mcp_args(run, agent));
+    let config = stdio_mcp("agy", &fern_command()?, &mcp_args(run, agent));
     agy_workspace_at(&config, agent.is_none() && orchestrate)
 }
 
@@ -872,9 +890,8 @@ fn set_content_off(command: &mut Command) {
     }
 }
 
-// Claude already allows reads (except protected files) and writes to cwd and its
-// own TMPDIR. A Cargo target under cwd needs no additional write grant. In
-// particular, never turn an inherited CARGO_TARGET_DIR into a writable root.
+// Cargo builds inside the worker's checkout. Claude already allows writes
+// there and in the run's temporary directory.
 fn claude_worker_settings(prompt: &str) -> Value {
     // Headless Claude cannot approve new shell destinations interactively.
     // Allow the HTTP endpoints in this task. Keep URL paths, userinfo and
@@ -969,7 +986,7 @@ fn worker_at(
     resume: Option<&str>,
     full: bool,
 ) -> Result<Prepared> {
-    let mut command = Command::new(exe);
+    let mut command = command(exe)?;
     let workspace = match harness {
         "agy" => Some(agy_workspace(run, Some(id), false)?.0),
         _ => None,
@@ -1008,13 +1025,13 @@ fn worker_at(
                     "--allowedTools",
                     concat!(
                         "Edit,Write,NotebookEdit,mcp__fern__*,WebSearch,WebFetch,",
-                        "Bash(cargo *),Bash(CARGO_TARGET_DIR=* cargo *),Bash(curl *)"
+                        "Bash(cargo *),Bash(curl *)"
                     ),
                 ]);
             }
             command
                 .arg("--mcp-config")
-                .arg(stdio_mcp(&fern_command()?, &mcp_args(run, Some(id))).to_string());
+                .arg(stdio_mcp(harness, &fern_command()?, &mcp_args(run, Some(id))).to_string());
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
@@ -1156,6 +1173,69 @@ mod tests {
         fs::set_permissions(path, permissions).unwrap();
     }
 
+    // Hold back the first reply while advancing only Tokio's clock.
+    fn gated_client(exe: &Path, body: &str) -> fs::File {
+        let gate = exe.with_extension("gate");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&gate)
+                .status()
+                .unwrap()
+                .success()
+        );
+        executable(
+            exe,
+            &format!("#!/bin/sh\nread -r _ < \"$0.gate\" || exit 1\n{body}\n"),
+        );
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(gate)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_slow_upgrade_wins_without_falling_back_or_caching_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        executable(&old.join("claude"), "#!/bin/sh\necho 2.1.353\n");
+        let latest = new.join("claude");
+        let mut gate = gated_client(&latest, "echo 2.1.354");
+        let path = env::join_paths([&old, &new]).unwrap();
+        let cwd = dir.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        let choose = |model| desktop_harness("claude", model, None, &path, &cwd);
+
+        // Get a known result for the original installation before pausing time.
+        let original = old.join("claude");
+        let error = desktop_harness("claude", "claude-opus-5-6", Some(&original), &path, &cwd)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("2.1.353"));
+        tokio::time::pause();
+        // The older copy is usable for this model. A timeout must still
+        // prevent Fern from picking it without a comparison.
+        let error = choose("claude-opus-5-5").await.err().unwrap();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        let detail = error.to_string();
+        assert!(detail.contains("unknown version") && detail.contains("timed out"));
+        assert!(detail.contains(latest.to_str().unwrap()), "{detail}");
+        assert!(!detail.contains("Update Claude"));
+
+        let choice = choose("claude-opus-5-6");
+        tokio::pin!(choice);
+        assert!(futures_util::poll!(&mut choice).is_pending());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert!(futures_util::poll!(&mut choice).is_pending());
+        tokio::time::resume();
+        writeln!(gate, "ready").unwrap();
+        assert_eq!(choice.await.unwrap().exe, latest);
+    }
+
     #[test]
     fn clean_env_removes_credentials_and_claude_switches_but_keeps_other_values() {
         let mut command = Command::new("stub");
@@ -1196,11 +1276,13 @@ mod tests {
     fn claude_channel_is_an_explicit_terminal_lead_option() {
         let exe = Path::new("/bin/fern");
         let default = claude_lead_mcp("r1", exe, false);
+        assert_eq!(default["mcpServers"]["fern"]["alwaysLoad"], true);
         assert_eq!(
             default["mcpServers"]["fern"]["args"],
             json!(["mcp", "--run", "r1"])
         );
         let enabled = claude_lead_mcp("r1", exe, true);
+        assert_eq!(enabled["mcpServers"]["fern"]["alwaysLoad"], true);
         assert_eq!(
             enabled["mcpServers"]["fern"]["args"],
             json!(["mcp", "--run", "r1", "--claude-channel"])
@@ -1354,6 +1436,27 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn workers_load_fern_tools_on_start_and_resume() {
+        for (resume, full) in [(None, false), (Some("saved"), true)] {
+            let worker = |harness: &str| {
+                let exe = Path::new("/stub").join(harness);
+                worker_at(&exe, harness, "r", "w1", "m", "low", "task", resume, full).unwrap()
+            };
+            let claude = worker("claude");
+            let args = strings(&claude.cmd);
+            let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+            let config: Value = serde_json::from_str(&args[at + 1]).unwrap();
+            assert_eq!(config["mcpServers"]["fern"]["alwaysLoad"], true);
+            assert!(env_value(&claude.cmd, "ENABLE_TOOL_SEARCH").is_none());
+
+            let codex = strings(&worker("codex").cmd);
+            assert!(codex.windows(2).any(|pair| {
+                pair == ["-c", r#"mcp_servers.fern.omit_tools_from=["deferred"]"#]
+            }));
+        }
     }
 
     #[test]
@@ -1666,7 +1769,6 @@ mod tests {
                     "WebSearch",
                     "WebFetch",
                     "Bash(cargo *)",
-                    "Bash(CARGO_TARGET_DIR=* cargo *)",
                     "Bash(curl *)",
                 ]
             );
@@ -1702,6 +1804,8 @@ mod tests {
             let worker = sandboxed_worker("agy", resume);
             let args = strings(&worker.cmd);
             let flag = |name| &args.windows(2).find(|a| a[0] == name).unwrap()[1];
+            let path = Path::new(flag("--add-dir")).join(".agents/mcp_config.json");
+            let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             let settings: Value = serde_json::from_str(flag("--settings")).unwrap();
             assert_eq!(settings["allowNonWorkspaceAccess"], false);
             let grants = settings["permissions"]["allow"].as_array().unwrap();
@@ -1715,6 +1819,7 @@ mod tests {
                 "say",
             ] {
                 assert!(grants.contains(&json!(format!("mcp(fern/{name})"))));
+                assert_eq!(config["mcpServers"]["fern"]["tools"][name]["eager"], true);
             }
             for rule in grants {
                 let rule = rule.as_str().unwrap();
@@ -1762,8 +1867,9 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_and_full_access_use_the_same_run_caches_across_attempts() {
+    fn attempts_share_run_tmp_and_build_in_their_own_checkout() {
         let dir = crate::workspace::run_dir("r1").unwrap();
+        assert!(!dir.join("target").exists());
         for harness in ["claude", "codex", "agy"] {
             for full in [true, false] {
                 for resume in [None, Some("s")] {
@@ -1779,15 +1885,13 @@ mod tests {
                         full,
                     )
                     .unwrap();
+                    worker.cmd.env("CARGO_TARGET_DIR", "/shared");
                     crate::workspace::environment(&mut worker.cmd, &dir);
-                    for (name, folder) in [
-                        ("TMPDIR", "tmp"),
-                        ("CLAUDE_CODE_TMPDIR", "tmp"),
-                        ("CARGO_TARGET_DIR", "target"),
-                    ] {
+                    assert_eq!(env_value(&worker.cmd, "CARGO_TARGET_DIR"), None);
+                    for name in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
                         assert_eq!(
                             env_value(&worker.cmd, name).unwrap(),
-                            dir.join(folder).to_str().unwrap()
+                            dir.join("tmp").to_str().unwrap()
                         );
                     }
                 }
@@ -1843,26 +1947,38 @@ mod tests {
         assert!(!root.exists());
     }
 
-    const CODEX_SERVER: &str = r##"if [ "$1" != "app-server" ]; then exit 2; fi
-value=user
-source=user
-if [ "${PWD##*/}" = project ]; then source=project; value=project; fi
-for arg in "$@"; do
-  case "$arg" in
-    developer_instructions=first) value=first ;;
-    developer_instructions=last) value=last ;;
-  esac
-done
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
-    *'"method":"config/read"'*) printf '{"id":2,"result":{"config":{"developer_instructions":"%s"},"origins":{"developer_instructions":{"name":{"type":"%s"}}}}}\n' "$value" "$source" ;;
-  esac
-done
-"##;
-
     fn codex_stub(exe: &Path) {
-        executable(exe, &format!("#!/bin/sh\n{CODEX_SERVER}"));
+        // Reuse the executable so cold script launches do not consume the
+        // config/read deadline when other tests are spawning processes.
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/codex-config.sh"
+        );
+        std::os::unix::fs::symlink(script, exe).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_codex_startup_preserves_instructions_and_reports_a_stalled_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("codex");
+        codex_stub(&exe.with_extension("server"));
+        let mut gate = gated_client(&exe, r#"exec "$0.server" "$@""#);
+        let read = || codex_instructions(&exe, dir.path(), &[], None);
+        let error = read().await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        let reason = error.to_string();
+        assert!(reason.contains("timed out") && reason.contains("developer instructions"));
+        assert!(reason.contains(exe.to_str().unwrap()));
+
+        let config = read();
+        tokio::pin!(config);
+        assert!(futures_util::poll!(&mut config).is_pending());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        writeln!(gate, "ready").unwrap();
+        let (instructions, source) = config.await.unwrap();
+        assert_eq!(instructions.as_deref(), Some("user"));
+        assert_eq!(source.as_deref(), Some("user"));
     }
 
     #[tokio::test]
@@ -1897,10 +2013,19 @@ done
                 serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
             };
             assert_eq!(prepared.cmd.as_std().get_current_dir(), Some(cwd));
-            assert_eq!(
-                config["mcpServers"]["fern"],
-                json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]})
-            );
+            let mut expected =
+                json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]});
+            if harness == "claude" {
+                expected["alwaysLoad"] = true.into();
+                assert!(env_value(&prepared.cmd, "ENABLE_TOOL_SEARCH").is_none());
+            } else {
+                let tools = &config["mcpServers"]["fern"]["tools"];
+                for name in ["worker_start", "worker_send", "worker_stop", "task_list"] {
+                    assert_eq!(tools[name]["eager"], true);
+                }
+                expected["tools"] = tools.clone();
+            }
+            assert_eq!(config, json!({"mcpServers":{"fern":expected}}));
         }
     }
 
@@ -1954,16 +2079,20 @@ done
         let codex = dir.path().join("codex stub");
         let fern = dir.path().join("fern \"cli\"");
         let cwd = dir.path().join("project");
-        // Keep the env/PATH lookup, with only one new executable script to
-        // load. Three nested scripts can exhaust the probe deadline on macOS.
-        std::os::unix::fs::symlink("/bin/sh", dir.path().join("node")).unwrap();
-        executable(&codex, &format!("#!/usr/bin/env node\n{CODEX_SERVER}"));
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("sh")).unwrap();
+        codex_stub(&codex);
+        let probe_path = codex.with_extension("path");
+        fs::write(&probe_path, "").unwrap();
         executable(&fern, "#!/bin/sh\nexit 1\n");
         fs::create_dir(&cwd).unwrap();
 
         let mut command = desktop_codex(Some(&codex), &fern, &cwd, "r7", path, true)
             .await
             .unwrap();
+        assert_eq!(
+            fs::read_to_string(probe_path).unwrap(),
+            path.to_str().unwrap()
+        );
         assert_eq!(command.as_std().get_program(), codex.as_os_str());
         assert_eq!(command.as_std().get_current_dir(), Some(cwd.as_path()));
         assert_eq!(env_value(&command, "PATH").as_deref(), path.to_str());
@@ -1992,6 +2121,7 @@ done
             json!(["mcp", "--run", "r7", "--worker-cwd", cwd])
         );
         assert_eq!(server["default_tools_approval_mode"], "approve");
+        assert_eq!(server["omit_tools_from"], json!(["deferred"]));
         for key in ["FERN_HOME", "FERN_HTTP_PORT", "FERN_OTLP_PORT"] {
             assert!(server["env_vars"].as_array().unwrap().contains(&json!(key)));
         }
@@ -2043,13 +2173,12 @@ done
         let cwd = dir.path();
         let path = cwd.as_os_str();
         let codex = cwd.join("codex");
-        codex_stub(&codex);
+        executable(&codex, "#!/bin/sh\nexit 1\n");
         let error = desktop_codex(Some(&codex), Path::new("fern"), cwd, "r7", path, true)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("absolute"));
 
-        executable(&codex, "#!/bin/sh\nexit 1\n");
         let fern = cwd.join("fern");
         let error = desktop_codex(Some(&codex), &fern, cwd, "r7", path, true)
             .await

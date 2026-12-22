@@ -18,7 +18,6 @@ impl Drop for Subscription {
 }
 
 struct Lead {
-    session: String,
     connection: std::sync::Weak<Connection>,
     secret: String,
     desktop: bool,
@@ -48,10 +47,22 @@ impl Drop for Connection {
 impl Daemon {
     // Desktop takes its own snapshot before opening a chat. A terminal lead
     // needs its starting commit even when Desktop attaches much later.
-    pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) -> Result<()> {
-        let root = std::path::Path::new(cwd).canonicalize()?;
-        self.watch_files(run, "lead", &root)?;
-        if !desktop {
+    pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) {
+        let path = std::path::Path::new(cwd);
+        if let Err(error) = self.watch_files(run, "lead", path) {
+            eprintln!("fern: cannot watch Orchestrator files for {run}: {error}");
+            let notice = messages::message(
+                run,
+                "fern",
+                "lead",
+                "note",
+                "File watching is unavailable for the Orchestrator. The file record may be incomplete.",
+            );
+            if let Err(error) = self.record(|_| Ok(vec![notice])).await {
+                eprintln!("fern: cannot record file watch notice: {error}");
+            }
+        }
+        if !desktop && let Ok(root) = path.canonicalize() {
             let head = crate::failures::git(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]);
             let base = tokio::time::timeout(Duration::from_secs(1), head)
                 .await
@@ -61,7 +72,6 @@ impl Daemon {
                 lead.checkout = Some(json!({"path":root,"base":base}));
             }
         }
-        Ok(())
     }
 
     // Absolute paths and base commits travel only over the private local socket.
@@ -87,18 +97,9 @@ impl Daemon {
         let mut streams = self.relays.streams.lock().unwrap();
         ensure!(
             leads.get(run).is_none_or(|lead| lead.desktop) && streams.insert(run.into()),
-            "The lead already has an inbox consumer."
+            "The Orchestrator already has an inbox consumer."
         );
         Ok(Subscription(self.clone(), run.into()))
-    }
-
-    pub(crate) fn lead_session(&self, run: &str) -> Option<String> {
-        self.relays
-            .leads
-            .lock()
-            .unwrap()
-            .get(run)
-            .map(|l| l.session.clone())
     }
 
     pub(crate) fn lead_connected(&self, run: &str) -> bool {
@@ -106,13 +107,18 @@ impl Daemon {
     }
 
     pub(crate) fn cleanup_disconnected_run(&self, run: &str) {
-        if !self.lead_connected(run) && self.workers.clear_finished_mailboxes(run) {
+        // Keep a reconnect from reusing tmp until the old directory has moved.
+        let leads = self.relays.leads.lock().unwrap();
+        if !leads.contains_key(run) && self.workers.clear_finished_mailboxes(run) {
             self.files.close(run);
             if crate::workspace::valid_run(run)
                 && let Ok(root) = crate::workspace::root()
-                && let Err(e) = crate::workspace::finish(&root.join("runs").join(run))
+                && let Err(e) = crate::workspace::disconnect(
+                    &root.join("runs").join(run),
+                    self.stop.is_cancelled(),
+                )
             {
-                eprintln!("fern: could not remove run temporary files: {e}");
+                eprintln!("fern: could not clean up the run directory: {e}");
             }
         }
     }
@@ -125,18 +131,19 @@ impl Daemon {
     ) -> Result<Arc<Connection>> {
         ensure!(crate::workspace::valid_run(run), "Invalid run.");
         let mut leads = self.relays.leads.lock().unwrap();
-        let session = self.workers.check_lead(run, pid)?;
+        self.workers.check_lead(pid)?;
         ensure!(
             !leads.contains_key(run),
-            "A lead relay is already connected."
+            "An Orchestrator relay is already connected."
         );
         if !desktop {
             let streams = self.relays.streams.lock().unwrap();
             ensure!(
                 !streams.contains(run),
-                "A stream already delivers this lead's inbox."
+                "A stream already delivers this Orchestrator's inbox."
             );
         }
+        crate::workspace::run_dir(run)?;
         let secret = uuid::Uuid::new_v4().to_string();
         let connection = Arc::new(Connection {
             app: self.clone(),
@@ -146,7 +153,6 @@ impl Daemon {
         leads.insert(
             run.into(),
             Lead {
-                session,
                 connection: Arc::downgrade(&connection),
                 secret,
                 desktop,
@@ -172,14 +178,14 @@ impl Daemon {
             let lead = leads
                 .get(run)
                 .filter(|lead| lead.secret == secret)
-                .context("This lead relay is no longer registered for this run.")?;
+                .context("This Orchestrator relay is no longer registered for this run.")?;
             if lead.desktop {
                 headers.insert("x-fern-desktop", "1".parse().unwrap());
             }
             Ok(Some(
                 lead.connection
                     .upgrade()
-                    .context("The lead relay disconnected.")?,
+                    .context("The Orchestrator relay disconnected.")?,
             ))
         }
     }
@@ -222,7 +228,7 @@ impl Daemon {
             let lead = leads
                 .get_mut(run)
                 .filter(|lead| lead.secret == secret && !lead.desktop)
-                .context("Only terminal leads can wait.")?;
+                .context("Only terminal Orchestrators can wait.")?;
             ensure!(lead.wait.is_none(), "A wait is already in progress.");
             lead.wait = Some((id.clone(), cancel.clone()));
         }
@@ -232,5 +238,39 @@ impl Daemon {
             _ = cancel.cancelled() => Ok(json!([])),
             result = self.worker_wait(run, args) => result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_preserves_tmp_and_reconnecting_repairs_it() -> Result<()> {
+        let pid = std::process::id() as i32;
+        let tmp = crate::workspace::root()?.join("runs/restart/tmp");
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let connection = app.connect_lead("restart", false, pid)?;
+        std::fs::write(tmp.join("scratch"), "open")?;
+        app.shutdown_workers().await;
+        drop(connection);
+        assert_eq!(std::fs::read_to_string(tmp.join("scratch"))?, "open");
+        app.store.close().await?;
+
+        std::fs::remove_dir_all(&tmp)?;
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let connection = app.connect_lead("restart", true, pid)?;
+        assert!(tmp.is_dir());
+        drop(connection);
+        assert!(!tmp.exists());
+        app.store.close().await
     }
 }

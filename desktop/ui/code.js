@@ -3,6 +3,7 @@ import {createEdits} from "./edits.js"
 
 const $ = id => document.getElementById(id)
 const rank = id => id === "lead" ? 0 : Number(id.slice(1))
+const authorName = id => id === "lead" ? "Orchestrator" : id
 const key = ({author, path}) => author + "/" + path
 const status = {A:"Added", "?":"Untracked", D:"Deleted", M:"Modified", T:"Type changed"}
 
@@ -43,7 +44,7 @@ export function createCode(invoke, layer, describe) {
     for (const {author, files:paths = {}, notice} of [...groups.values()].sort((a,b) => rank(a.author) - rank(b.author))) {
       if (filter && author !== filter || !notice && !Object.keys(paths).length) continue
       const group = element("section", "file-group")
-      const heading = element("h3", "file-author", author)
+      const heading = element("h3", "file-author", authorName(author))
       const name = describe(author)
       if (name) heading.append(element("span", "author-model", name))
       group.append(heading)
@@ -73,7 +74,7 @@ export function createCode(invoke, layer, describe) {
     list.replaceChildren(...sections)
     list.scrollTop = offset
     buttons.get(focused?.dataset?.file)?.focus({preventScroll:true})
-    count.textContent = (filter ? filter + " · " : "") + files.length + (files.length === 1 ? " file" : " files")
+    count.textContent = (filter ? authorName(filter) + " · " : "") + files.length + (files.length === 1 ? " file" : " files")
     all.hidden = !filter
     if (selected && buttons.has(key(selected))) {
       buttons.get(key(selected)).setAttribute("aria-current", "true")
@@ -82,7 +83,7 @@ export function createCode(invoke, layer, describe) {
     }
     const next = files.find(file => key(file) === last) || files[0]
     empty.textContent = files.length ? "" : sections.length ? "No preview available." :
-      filter ? "No file changes from " + filter + "." : "No files changed in this run."
+      filter ? "No file changes from " + authorName(filter) + "." : "No files changed in this run."
     const loaded = select(next, !!next && changes.has(key(next)))
     if (next) buttons.get(key(next)).scrollIntoView({block:"nearest"})
     return loaded
@@ -153,6 +154,10 @@ export function createCode(invoke, layer, describe) {
   }
   code.onclick = () => show()
   agents.onclick = hide
+  // A click on an already focused button can leave :focus-visible set.
+  const chat = $("chat")
+  chat.addEventListener("pointerdown", () => { chat.dataset.codePointer = "" }, true)
+  document.addEventListener("keydown", () => { delete chat.dataset.codePointer }, true)
   document.addEventListener("keydown", event => {
     if (!run || event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.metaKey ||
         event.shiftKey || event.key !== (event.ctrlKey ? "`" : "c") ||
