@@ -259,7 +259,8 @@ fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
             _ => continue,
         };
         for task in tasks {
-            if task.state != State::Queued
+            if task.run != done.run
+                || task.state != State::Queued
                 || !task.after.contains(&done.id)
                 || changed.iter().any(|t| t.id == task.id)
             {
@@ -611,7 +612,9 @@ impl Daemon {
             task.reason = Some(reason::INTERRUPTED.into());
             lost.push(task);
         }
+        let notes = dependents(&tasks, &mut lost);
         self.save_tasks(lost).await?;
+        self.tell(notes).await?;
         self.kick();
         Ok(())
     }
@@ -1087,6 +1090,7 @@ impl Daemon {
         task.attempt += 1;
         task.claimed_ms = Some(now_ms());
         task.reason = None;
+        task.extra.branch = None;
         let reply = json!({"task":task.id,"title":task.title,"prompt":task.brief});
         self.save_tasks(vec![task]).await?;
         Ok(reply)
@@ -1145,10 +1149,10 @@ impl Daemon {
             row["msg"]["status"] = if failed { "failed" } else { "idle" }.into();
             row
         });
-        self.save_tasks(vec![task]).await?;
-        if let Some(row) = row {
-            self.record(|_| Ok(vec![row])).await?;
-        }
+        let mut rows = vec![task];
+        let notes = dependents(&tasks, &mut rows);
+        self.save_tasks(rows).await?;
+        self.tell(row.into_iter().chain(notes).collect()).await?;
         self.kick();
         Ok(reply)
     }

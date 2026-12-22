@@ -824,7 +824,9 @@ impl Daemon {
         task.extra.route = Some(w.route.clone());
         task.extra.same_route = false;
         task.extra.output = false;
-        task.extra.branch = w.branch.clone();
+        // Only a worktree of its own has a branch somebody still has to merge.
+        let own = std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id);
+        task.extra.branch = w.branch.clone().filter(|_| own);
         let launch = self.launch_prepared(&w, prepared).await?;
         self.activate(w, launch, kind, &[]).await?;
         self.save_tasks(vec![task]).await?;

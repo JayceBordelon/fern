@@ -1383,3 +1383,71 @@ isolated_test!(
         assert!(told.contains("workspace was removed"), "{told}");
     }
 );
+
+isolated_test!(only_a_writer_with_a_branch_holds_its_dependents, async {
+    repo().await;
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    // Reads in the repository itself, on the Orchestrator's own branch.
+    let mut explore = read_only("hold-for-go explore");
+    explore.as_object_mut().unwrap().remove("workspace");
+    let mut build = writer("hold-for-go build");
+    build["after"] = json!(["#0"]);
+    queue(&app, "r", vec![explore, build]).await;
+    go("w1");
+    until(&app, "r", "t2", "state", "in_progress").await;
+    let told = notes(&app, "r").await;
+    assert!(!told.contains("is held until"), "{told}");
+});
+
+isolated_test!(
+    a_claimed_task_recorded_failed_explains_its_dependents,
+    async {
+        limits(json!({"running":1}));
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let mut mine = task("mine");
+        mine["hold"] = true.into();
+        let mut second = task("second");
+        second["after"] = json!(["#1"]);
+        queue(&app, "r", vec![task("hold-for-go busy"), mine, second]).await;
+        lead(&app, "r", "task_release", json!({"task":"t2"}))
+            .await
+            .unwrap();
+        lead(&app, "r", "task_claim", json!({"task":"t2"}))
+            .await
+            .unwrap();
+        let outcome = json!({"task":"t2","summary":"no","outcome":"failed"});
+        lead(&app, "r", "task_done", outcome).await.unwrap();
+        assert_eq!(row(&app, "r", "t3").await["reason"], "Dependency failed");
+        let told = notes(&app, "r").await;
+        assert!(told.contains("t3") && told.contains("t2 failed"), "{told}");
+    }
+);
+
+isolated_test!(a_task_lost_in_a_restart_explains_its_dependents, async {
+    let app = open("lost.db").await;
+    let connection = connect(&app, "r");
+    let mut second = task("second");
+    second["after"] = json!(["#0"]);
+    queue(&app, "r", vec![task("hold-for-go lost"), second]).await;
+    session(&app, "r", "w1").await;
+    app.shutdown_workers().await;
+    drop(connection);
+    app.store.close().await.unwrap();
+    // The record of the agent is gone, and it had done work.
+    let db = rusqlite::Connection::open("lost.db").unwrap();
+    db.execute("DELETE FROM worker_sessions", []).unwrap();
+    db.execute(
+        "UPDATE tasks SET extra = json_set(extra,'$.output',json('true')) WHERE task_id = 't1'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let app = open("lost.db").await;
+    let _lead = connect(&app, "r");
+    until(&app, "r", "t1", "state", "failed").await;
+    assert_eq!(row(&app, "r", "t2").await["reason"], "Dependency failed");
+    let told = notes(&app, "r").await;
+    assert!(told.contains("t2") && told.contains("t1 failed"), "{told}");
+});
