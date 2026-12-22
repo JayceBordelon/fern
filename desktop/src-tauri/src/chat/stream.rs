@@ -120,6 +120,9 @@ fn fern_request(request: &Value) -> bool {
     let Some(tool) = request["tool_name"].as_str() else {
         return false;
     };
+    if tool == fern::view::TOOL {
+        return fern::view::acknowledge(&request["input"]).is_ok();
+    }
     if tool == fern::handoff::TOOL {
         return fern::handoff::acknowledge(&request["input"]).is_ok();
     }
@@ -464,6 +467,7 @@ pub(super) async fn drive(
         let mut steer: Option<String> = None;
         let mut unconfirmed = None;
         let mut progress = progress::Progress::default();
+        let mut shown = show::Calls::default();
         let mut claude = claude::Decoder::default();
         let mut agy = agy::Decoder::default();
         let mut pending = HashMap::<u64, Value>::new();
@@ -544,6 +548,9 @@ pub(super) async fn drive(
                             emit(json!({"type":"notice","approval":true,"message":"Unsupported Claude prompt declined. Open Settings → Advanced for the full client."}));
                         }
                         continue;
+                    }
+                    if !awaiting && !background && interrupt.is_none() {
+                        shown.observe(driver,session.as_deref(),&row,emit);
                     }
                     if (driver=="claude" && row["type"]=="assistant" && row["message"]["content"].as_array().is_some_and(|a|a.iter().any(|b|b["name"]==fern::handoff::TOOL)))
                         || (driver=="agy" && row["step_update"]["tool_info"]["name"]==fern::handoff::TOOL) {
@@ -903,6 +910,7 @@ mod tests {
             "mcp__fern_extra__worker_send",
             "mcp__mail__send",
             fern::handoff::TOOL,
+            fern::view::TOOL,
         ] {
             assert!(!fern_request(&request(tool)));
         }

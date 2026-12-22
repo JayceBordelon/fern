@@ -1663,3 +1663,84 @@ fn a_full_question_fits_without_raising_the_user_draft_limit() {
     assert!(!input_fits(&text, &[]));
     assert!(!input_fits(&relay, &["picture".into()]));
 }
+
+#[tokio::test]
+async fn all_drivers_show_a_valid_request_once() {
+    for driver in ["codex", "claude", "agy"] {
+        let mut chat = Client::start(driver).await;
+        chat.send("show").await;
+        let mut requests = Vec::new();
+        loop {
+            let row = time::timeout(Duration::from_secs(10), chat.events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match row["type"].as_str().unwrap() {
+                "view_request" => requests.push(row["request"].clone()),
+                "done" => break,
+                "closed" | "error" | "approval" => panic!("{driver} {row}"),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            requests,
+            [json!({"agent":"w2","path":"src/main.rs","view":"file","line":5,"endLine":9})],
+            "{driver}"
+        );
+    }
+}
+
+#[test]
+fn replay_and_subagents_cannot_show_a_file() {
+    let item = json!({"id":"old","type":"mcpToolCall","status":"completed","server":"fern","tool":"show","arguments":{"path":"old.md"}});
+    let history = transcript(&json!({"turns":[{"id":"t","items":[item]}]}));
+    assert!(history.iter().all(|row| row["type"] != "view_request"));
+    let mut calls = show::Calls::default();
+    let unexpected = |row| panic!("Unexpected request {row}");
+    let mut row = json!({"type":"assistant","isReplay":true,"message":{"content":[
+        {"id":"old","type":"tool_use","name":fern::view::TOOL,"input":{"path":"old.md"}}]}});
+    calls.observe("claude", None, &row, &unexpected);
+    row["isReplay"] = false.into();
+    row["parent_tool_use_id"] = "agent".into();
+    calls.observe("claude", None, &row, &unexpected);
+    show::completed(
+        &json!({"type":"mcpToolCall","status":"failed","server":"fern","tool":"show","arguments":{"path":"old.md"}}),
+        &unexpected,
+    );
+}
+
+#[tokio::test]
+async fn viewer_rejects_foreign_runs_and_stale_chat_keys() {
+    let (tx, _rx) = mpsc::channel(1);
+    let workspace = env::current_dir().unwrap();
+    let chat = Chat(Mutex::new(Some(Session {
+        run: "run-a".into(),
+        key: 3,
+        scope: String::new(),
+        desk: std::sync::Arc::new(std::sync::Mutex::new(fern::handoff::Desk::new("codex"))),
+        capture: None,
+        workspace: workspace.clone(),
+        tx,
+        task: tokio::spawn(async {}),
+    })));
+    assert!(chat.workspace("run-b", Some(3)).await.is_err());
+    assert!(chat.workspace("run-a", Some(2)).await.is_err());
+    assert_eq!(
+        chat.workspace("run-a", None).await.unwrap(),
+        Some(workspace)
+    );
+    chat.shutdown().await;
+    assert!(chat.workspace("run-a", None).await.is_err());
+}
+
+#[test]
+fn task_action_can_only_list_the_current_runs_tasks() {
+    assert_eq!(
+        task_query("run-a", "tasks", &json!({})).unwrap(),
+        json!({"run":"run-a"})
+    );
+    assert!(task_query("run-a", "tasks", &json!({"run":"run-b"})).is_err());
+    for op in ["task_cancel", "task_queue", "reply", "worktrees"] {
+        assert!(task_query("run-a", op, &json!({})).is_err());
+    }
+}

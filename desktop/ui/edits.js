@@ -47,7 +47,11 @@ export function createEdits(invoke) {
         }
         visible.add(target)
         if (!target.reader) {
-          target.reader = createReader(invoke)
+          target.reader = createReader(invoke, selection => {
+            document.dispatchEvent(new CustomEvent("fern-view", {detail:{
+              run, agent:"lead", path:target.path, ...selection
+            }}))
+          })
           target.append(target.reader.node)
           target.reader.show({run, author:"lead", path:target.path})
         } else target.reader.refresh(false)

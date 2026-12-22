@@ -8,6 +8,7 @@ pub(crate) mod inventory;
 mod permissions;
 mod progress;
 pub mod reference;
+mod show;
 mod stderr;
 mod stream;
 #[cfg(test)]
@@ -164,6 +165,7 @@ impl fmt::Debug for Action {
 #[derive(Default)]
 pub struct Chat(Mutex<Option<Session>>);
 struct Session {
+    run: String,
     key: u64,
     scope: String,
     desk: std::sync::Arc<std::sync::Mutex<fern::handoff::Desk>>,
@@ -173,6 +175,21 @@ struct Session {
     task: JoinHandle<()>,
 }
 impl Chat {
+    pub(crate) async fn workspace(&self, run: &str, key: Option<u64>) -> Result<Option<PathBuf>> {
+        let current = self.0.lock().await;
+        match current.as_ref() {
+            Some(s) if s.run == run && key.is_none_or(|k| k == s.key) => {
+                Ok(Some(s.workspace.clone()))
+            }
+            None if key.is_none()
+                && crate::live::attachment(env::args_os(), None).as_deref() == Some(run) =>
+            {
+                Ok(None)
+            }
+            _ => Err("Reopen this chat to view files.".into()),
+        }
+    }
+
     pub async fn shutdown(&self) {
         let _ = time::timeout(Duration::from_millis(500), async {
             let session = self.0.lock().await.take();
@@ -226,6 +243,7 @@ pub async fn chat_open(
     )));
     let observed = desk.clone();
     let recording = capture.clone();
+    let session_run = run.clone();
     let task = tokio::spawn(async move {
         // Capture the baseline before the first prompt, without holding the session lock.
         code.start(&run, &options.workspace).await;
@@ -239,7 +257,8 @@ pub async fn chat_open(
                 }
                 return;
             }
-            if recording.as_ref().is_some_and(|c| !c.record(&row)) {
+            if row["type"] != "view_request" && recording.as_ref().is_some_and(|c| !c.record(&row))
+            {
                 let _=window.emit("chat-event",json!({"key":key,"type":"notice","message":"Local history is busy. This event was skipped."}));
             }
             let issue = match row["type"].as_str() {
@@ -272,6 +291,7 @@ pub async fn chat_open(
         }
     });
     *session = Some(Session {
+        run: session_run,
         scope,
         desk,
         capture,
@@ -398,6 +418,29 @@ pub async fn chat_close(chat: State<'_, Chat>, key: u64) -> Result<()> {
         *session = None;
     }
     Ok(())
+}
+
+// The tree may read the task list for this chat. Never forward a caller's
+// operation or an override for the run to the private daemon socket.
+fn task_query(run: &str, op: &str, args: &Value) -> Result<Value> {
+    if op != "tasks" || !args.as_object().is_some_and(|fields| fields.is_empty()) {
+        return Err("Only reading this run's tasks is supported.".into());
+    }
+    Ok(json!({"run":run}))
+}
+
+#[tauri::command]
+pub async fn task_action(
+    chat: State<'_, Chat>,
+    run: String,
+    op: String,
+    args: Value,
+) -> Result<Value> {
+    chat.workspace(&run, None).await?;
+    let query = task_query(&run, &op, &args)?;
+    fern::local::request("tasks", query)
+        .await
+        .map_err(|_| "Could not read this run's tasks.".into())
 }
 
 #[tauri::command]
@@ -1116,6 +1159,9 @@ async fn conversation(
                                 write(&mut out,reply).await?;
                             }
                             if method=="item/fileChange/patchUpdated"{continue;}
+                            if method=="item/completed" && !stop && !stopping {
+                                show::completed(&p["item"],emit);
+                            }
                             if method=="item/completed" && p["item"]["server"]=="fern" && p["item"]["tool"]=="handoff" && !stop && !stopping {
                                 emit(json!({"type":"handoff_request","source":msg}));
                             }
