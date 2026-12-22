@@ -226,7 +226,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         let run = run
             .as_deref()
             .filter(|id| crate::workspace::valid_run(id))
-            .ok_or_else(|| bad("Specify a valid run for the lead inbox."))?;
+            .ok_or_else(|| bad("Specify a valid run for the Orchestrator inbox."))?;
         Some(
             app.subscribe_lead(run)
                 .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?,

@@ -183,7 +183,7 @@ impl Daemon {
         let _guard = self.workers.changes.lock().await;
         ensure!(
             self.workers.running(run, id),
-            "Only a running worker can contact the lead."
+            "Only a running worker can contact the Orchestrator."
         );
         let mut row = message(run, id, "lead", "question", text);
         row["resume"] = json!([self.workers.with(run, id, |w| w.resume_info())?]);
@@ -191,7 +191,7 @@ impl Daemon {
             .record(|_| Ok(vec![row]))
             .await?
             .context("Missing question sequence")?;
-        self.wait_for_answer(run, id, seq, "the lead", json!({"seq":seq}))
+        self.wait_for_answer(run, id, seq, "the Orchestrator", json!({"seq":seq}))
             .await
     }
 
@@ -656,6 +656,7 @@ mod tests {
         let connection = app.connect_lead("owned", false, pid)?;
         let old_token = connection.secret.clone();
         let error = local::lead("owned", None).await.err().unwrap();
+        assert!(error.to_string().contains("Orchestrator"), "{error}");
         assert!(error.to_string().contains("already connected"), "{error}");
         let mut child = tokio::process::Command::new("/bin/sleep")
             .arg("30")
@@ -685,6 +686,7 @@ mod tests {
         app.workers.with("owned", "w1", |w| w.pid = Some(pid))?;
         for run in ["owned", "new"] {
             let reason = app.connect_lead(run, false, peer).err().unwrap();
+            assert!(reason.to_string().contains("Orchestrator"), "{reason}");
             assert!(
                 reason.to_string().contains("worker or its shell"),
                 "{reason}"

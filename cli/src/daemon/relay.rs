@@ -97,7 +97,7 @@ impl Daemon {
         let mut streams = self.relays.streams.lock().unwrap();
         ensure!(
             leads.get(run).is_none_or(|lead| lead.desktop) && streams.insert(run.into()),
-            "The lead already has an inbox consumer."
+            "The Orchestrator already has an inbox consumer."
         );
         Ok(Subscription(self.clone(), run.into()))
     }
@@ -129,13 +129,13 @@ impl Daemon {
         self.workers.check_lead(pid)?;
         ensure!(
             !leads.contains_key(run),
-            "A lead relay is already connected."
+            "An Orchestrator relay is already connected."
         );
         if !desktop {
             let streams = self.relays.streams.lock().unwrap();
             ensure!(
                 !streams.contains(run),
-                "A stream already delivers this lead's inbox."
+                "A stream already delivers this Orchestrator's inbox."
             );
         }
         let secret = uuid::Uuid::new_v4().to_string();
@@ -172,14 +172,14 @@ impl Daemon {
             let lead = leads
                 .get(run)
                 .filter(|lead| lead.secret == secret)
-                .context("This lead relay is no longer registered for this run.")?;
+                .context("This Orchestrator relay is no longer registered for this run.")?;
             if lead.desktop {
                 headers.insert("x-fern-desktop", "1".parse().unwrap());
             }
             Ok(Some(
                 lead.connection
                     .upgrade()
-                    .context("The lead relay disconnected.")?,
+                    .context("The Orchestrator relay disconnected.")?,
             ))
         }
     }
@@ -222,7 +222,7 @@ impl Daemon {
             let lead = leads
                 .get_mut(run)
                 .filter(|lead| lead.secret == secret && !lead.desktop)
-                .context("Only terminal leads can wait.")?;
+                .context("Only terminal Orchestrators can wait.")?;
             ensure!(lead.wait.is_none(), "A wait is already in progress.");
             lead.wait = Some((id.clone(), cancel.clone()));
         }

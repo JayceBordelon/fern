@@ -108,7 +108,7 @@ fn peer_pid(io: &UnixStream) -> Result<i32> {
     };
     ensure!(
         rc == 0 && pid > 0,
-        "Could not identify the local lead process."
+        "Could not identify the local Orchestrator process."
     );
     Ok(pid)
 }
@@ -118,7 +118,7 @@ fn peer_pid(io: &UnixStream) -> Result<i32> {
     // Tokio obtains SO_PEERCRED on Linux.
     io.peer_cred()?
         .pid()
-        .ok_or_else(|| anyhow::anyhow!("Could not identify the local lead process."))
+        .ok_or_else(|| anyhow::anyhow!("Could not identify the local Orchestrator process."))
 }
 
 async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<Connection>>> {
@@ -237,7 +237,7 @@ pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<Registra
         }
         let token = reply["token"]
             .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Lead registration failed."))?;
+            .ok_or_else(|| anyhow::anyhow!("Orchestrator registration failed."))?;
         let instance = reply["instance"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing daemon instance."))?;
