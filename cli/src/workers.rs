@@ -529,7 +529,8 @@ impl Daemon {
             .transpose()?
             .unwrap_or(true);
         disk::guard(&cwd).await?;
-        let available = self.usage.available().await?;
+        let model = args["model"].as_str();
+        let available = self.usage.available_for(model).await?;
         let guard = self.workers.changes.lock().await;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let mut past = self.sync.failures().await;
@@ -549,15 +550,7 @@ impl Daemon {
         {
             past.push(p.failure(now_ms()))
         }
-        let route = router::worker_route(
-            task,
-            size,
-            &available,
-            &past,
-            args["model"].as_str(),
-            effort,
-            now_ms(),
-        )?;
+        let route = router::worker_route(task, size, &available, &past, model, effort, now_ms())?;
         let (kind, attempt) = match &previous {
             Some(p) => ("worker.retried", p.attempt.clone()),
             None => ("worker.started", None),

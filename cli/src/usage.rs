@@ -26,13 +26,15 @@ enum Finder {
     Fixture(PathBuf),
 }
 impl Finder {
-    async fn find(&self, name: &str) -> Option<PathBuf> {
+    async fn find(&self, name: &str) -> Result<PathBuf> {
         match self {
-            Self::Installed => crate::harness::need(name, "").await.ok(),
+            Self::Installed => crate::harness::need(name, "").await,
             #[cfg(test)]
             Self::Fixture(dir) => {
                 let path = dir.join(name);
-                path.is_file().then_some(path)
+                path.is_file()
+                    .then_some(path)
+                    .context("Missing test client")
             }
         }
     }
@@ -82,11 +84,12 @@ struct State {
     stopped: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Logins {
     claude: bool,
-    codex: bool,
-    agy: bool,
+    codex: Option<PathBuf>,
+    agy: Option<PathBuf>,
+    timeouts: Vec<(&'static str, String)>,
 }
 
 impl Default for Inner {
@@ -112,6 +115,10 @@ impl Default for Inner {
 impl Usage {
     // Routing always reads fresh quotas. A provider whose read failed is left out until a later read succeeds.
     pub async fn available(&self) -> Result<Value> {
+        self.available_for(None).await
+    }
+
+    pub(crate) async fn available_for(&self, model: Option<&str>) -> Result<Value> {
         if lock(&self.inner.state).stopped {
             return Ok(json!({}));
         }
@@ -126,16 +133,30 @@ impl Usage {
         if state.stopped {
             return Ok(json!({}));
         }
+        Self::routes(&state, logins, model)
+    }
+
+    fn routes(state: &State, logins: Logins, model: Option<&str>) -> Result<Value> {
         let mut available = serde_json::Map::new();
         if logins.claude {
             available.insert("claude".to_owned(), rows_value(&state.pools.claude));
         }
-        if logins.codex && state.codex_valid {
+        if logins.codex.is_some() && state.codex_valid {
             available.insert("codex".to_owned(), rows_value(&state.pools.codex));
         }
-        if logins.agy && state.agy_valid {
+        if logins.agy.is_some() && state.agy_valid {
             available.insert("gemini".to_owned(), rows_value(&state.pools.gemini));
             available.insert("3p".to_owned(), rows_value(&state.pools.third_party));
+        }
+        // Surface discovery failures for the requested model without disabling
+        // unrelated clients during automatic routing.
+        for (name, reason) in logins.timeouts {
+            if model.map_or_else(
+                || available.is_empty(),
+                |m| crate::router::driver_model(name, m),
+            ) {
+                bail!("{reason}");
+            }
         }
         Ok(Value::Object(available))
     }
@@ -291,8 +312,8 @@ async fn perform_refresh(
     }
 
     tokio::join!(
-        refresh_codex(&state, &cancelled, &finder, logins.codex),
-        refresh_agy(&state, &cancelled, &finder, logins.agy),
+        refresh_codex(&state, &cancelled, logins.codex.as_ref()),
+        refresh_agy(&state, &cancelled, logins.agy.as_ref()),
     );
     let mut guard = lock(&state);
     if !guard.stopped && !cancelled.is_cancelled() {
@@ -306,33 +327,50 @@ async fn check_logins(
     cancelled: &CancellationToken,
     finder: &Finder,
 ) -> Logins {
-    let (claude, codex, agy) = tokio::join!(
-        login_status("claude", cancelled, finder),
-        login_status("codex", cancelled, finder),
-        login_status("agy", cancelled, finder),
-    );
+    // Use the same executable for login and quota checks in this refresh.
+    let check = |name| async move {
+        let exe = tokio::select! {
+            _ = cancelled.cancelled() => return Ok(None),
+            result = finder.find(name) => result?,
+        };
+        let status = login_status(name, cancelled, &exe).await;
+        Ok(status.map(|s| (exe, s)))
+    };
+    let (claude, codex, agy) = tokio::join!(check("claude"), check("codex"), check("agy"));
+    let mut timeouts = Vec::new();
+    let mut record = |name, result: Result<_>| match result {
+        Ok(login) => login,
+        Err(error) => {
+            if error.is::<tokio::time::error::Elapsed>() {
+                timeouts.push((name, error.to_string()));
+            }
+            None
+        }
+    };
+    let claude = record("claude", claude);
     let logins = Logins {
         claude: claude.is_some(),
-        codex: codex.is_some(),
-        agy: agy.is_some(),
+        codex: record("codex", codex).map(|(path, _)| path),
+        agy: record("agy", agy).map(|(path, _)| path),
+        timeouts,
     };
     {
         let mut state = lock(state);
         if !state.stopped {
             if let Some(plan) = claude
                 .as_ref()
-                .and_then(|status| status.claude_plan.as_ref())
+                .and_then(|(_, status)| status.claude_plan.as_ref())
             {
                 state.claude_plan = plan.clone();
                 for row in &mut state.pools.claude {
                     row.plan = plan.clone();
                 }
             }
-            if !logins.codex {
+            if logins.codex.is_none() {
                 state.pools.codex.clear();
                 state.codex_valid = false;
             }
-            if !logins.agy {
+            if logins.agy.is_none() {
                 state.pools.gemini.clear();
                 state.pools.third_party.clear();
                 state.agy_valid = false;
@@ -349,16 +387,15 @@ struct LoginStatus {
 async fn login_status(
     name: &str,
     cancelled: &CancellationToken,
-    finder: &Finder,
+    executable: &PathBuf,
 ) -> Option<LoginStatus> {
-    let executable = finder.find(name).await?;
     let args: &[&str] = match name {
         "claude" => &["auth", "status", "--json"],
         "codex" => &["login", "status"],
         "agy" => &["login", "--status"],
         _ => return None,
     };
-    let output = run_capture(&executable, args, cancelled, true).await?;
+    let output = run_capture(executable, args, cancelled, true).await?;
     if !output.status.success() {
         return None;
     }
@@ -386,16 +423,12 @@ async fn login_status(
 async fn refresh_codex(
     state: &Arc<Mutex<State>>,
     cancelled: &CancellationToken,
-    finder: &Finder,
-    logged_in: bool,
+    executable: Option<&PathBuf>,
 ) {
-    if cancelled.is_cancelled() || !logged_in {
-        return;
-    }
-    let Some(executable) = finder.find("codex").await else {
+    let Some(executable) = executable.filter(|_| !cancelled.is_cancelled()) else {
         return;
     };
-    let snapshots = codex_read(&executable, cancelled).await;
+    let snapshots = codex_read(executable, cancelled).await;
     if cancelled.is_cancelled() {
         return;
     }
@@ -424,17 +457,13 @@ async fn refresh_codex(
 async fn refresh_agy(
     state: &Arc<Mutex<State>>,
     cancelled: &CancellationToken,
-    finder: &Finder,
-    logged_in: bool,
+    executable: Option<&PathBuf>,
 ) {
-    if cancelled.is_cancelled() || !logged_in {
-        return;
-    }
-    let Some(executable) = finder.find("agy").await else {
+    let Some(executable) = executable.filter(|_| !cancelled.is_cancelled()) else {
         return;
     };
     let result = async {
-        let output = run_capture(&executable, &["usage", "--json"], cancelled, false)
+        let output = run_capture(executable, &["usage", "--json"], cancelled, false)
             .await
             .context("Antigravity usage command timed out or was cancelled")?;
         if !output.status.success() {
@@ -1068,6 +1097,27 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
         assert_eq!(second["codex"][0]["used"], json!(40));
         assert_eq!(fixture.count("codex app-server"), 2);
         usage.stop().await;
+    }
+
+    #[test]
+    fn a_version_timeout_explains_a_missing_route_without_blocking_other_clients() {
+        let usage = Usage::default();
+        let state = lock(&usage.inner.state);
+        let reason = "unknown version for codex. The --version check timed out";
+        let mut logins = Logins {
+            timeouts: vec![("codex", reason.into())],
+            ..Default::default()
+        };
+        let route = |logins: &Logins, model| Usage::routes(&state, logins.clone(), model);
+        assert_eq!(route(&logins, None).unwrap_err().to_string(), reason);
+        logins.claude = true;
+        assert_eq!(
+            route(&logins, Some("gpt-6-luna")).unwrap_err().to_string(),
+            reason
+        );
+        for model in [None, Some("claude-haiku-5-5")] {
+            assert_eq!(route(&logins, model).unwrap(), json!({"claude":[]}));
+        }
     }
 
     #[cfg(unix)]
