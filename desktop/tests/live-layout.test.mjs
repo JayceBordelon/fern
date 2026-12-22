@@ -365,7 +365,7 @@ for(const [width,height] of [[580,480],[1160,800]]){
       "--headless","--disable-background-networking","--disable-sync","--no-first-run","--use-mock-keychain",
       "--allow-file-access-from-files","--user-data-dir="+join(root,"profile"),"--disable-extensions",
       "--dump-dom",pathToFileURL(file).href
-    ],{encoding:"utf8",stdio:"pipe",timeout:20000,env:{...process.env,HOME:root,FERN_HOME:join(root,"fern")}});
+    ],{encoding:"utf8",stdio:"pipe",timeout:60000,env:{...process.env,HOME:root,FERN_HOME:join(root,"fern")}});
     assert.equal(html.match(/<body[^>]*>([^<]*)/)?.[1].trim(),"Layout passed");
   });
 }

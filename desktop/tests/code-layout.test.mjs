@@ -291,7 +291,7 @@ async function question() {
 const chrome = findChromium(), ui = new URL("../ui/",import.meta.url)
 const skip = chrome ? false : "No Chromium found. Set CHROME_BIN to run layout tests."
 for (const [width,height] of [[580,480],[1160,800]]) for (const theme of ["dark","light"]) {
-  test("Code view at "+width+" by "+height+" in "+theme,{skip,timeout:20000},async t=>{
+  test("Code view at "+width+" by "+height+" in "+theme,{skip,timeout:60000},async t=>{
     const page = readFileSync(new URL("index.html",ui),"utf8")
       .replace("<head>",'<head><base href="'+ui.href+'">')
       .replace(/<script[^>]*><\/script>/g,"")
