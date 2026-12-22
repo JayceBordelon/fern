@@ -37,7 +37,7 @@ let mailReady = false, initialRoster = true
 
 const layer = createLayer($("crew"), {reply, flush: () => inbox.flush(), code: id => code.worker(id)})
 const code = createCode((name, args) => bridge.core.invoke(name, args), layer,
-  id => modelName(id === "lead" ? $("model").value : crew.workers.get(id)?.model))
+  id => modelName(id === "lead" ? $("model").value : crew.workers.get(id)?.model), id => crew.alias(id))
 const inbox = createInbox({deliver, describe: id => crew.describe(id), store: saveMark});
 
 // The mailbox contains questions. Only the roster also contains their answers.
