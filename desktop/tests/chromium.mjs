@@ -79,7 +79,7 @@ export async function browser(t, chrome, html, width, height, reduce) {
   }
   await evaluate('new Promise(resolve=>document.readyState==="complete"?resolve():addEventListener("load",()=>resolve()))')
   return {
-    evaluate,
+    evaluate, send,
     async shot(name) {
       const dir = process.env.FERN_CODE_SHOTS
       if (!dir) return

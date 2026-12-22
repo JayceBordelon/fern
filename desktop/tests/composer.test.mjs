@@ -51,17 +51,22 @@ async function setup(t,driver="codex",mac=true,live=false){
   }}}};
   t.mock.method(globalThis,"setInterval",()=>1);
   const stubs={
-    console:"export const setupConsole=()=>{},sync=()=>{},follow=run=>document.dispatchEvent(new CustomEvent('fern-follow',{detail:run})),setOptions=(node,rows,id)=>node.value=id,efforts=(m,id,k,v)=>document.getElementById(k).value=v;",
+    console:"export const chatButtons=()=>{},setupConsole=()=>{},sync=()=>{},follow=run=>document.dispatchEvent(new CustomEvent('fern-follow',{detail:run})),setOptions=(node,rows,id)=>node.value=id,efforts=(m,id,k,v)=>document.getElementById(k).value=v",
     connections:"export const initConnections=()=>{},observeConnections=()=>{};",
     history:"export const initHistory=()=>({reset(){}});",
     memory:"export const initMemory=()=>({});",
     theme:"export const initTheme=()=>{};",
     handoff:"export const createHandoffs=({changed})=>Object.assign(globalThis.handoffs,{changed});",
     palette:"export const colors={};",
-    live:"export const createLayer=()=>({render(){},reset(){},pulse(){},clearPulses(){}});",
+    tree:"export const createTree=()=>({render(){},reset(){}})",
+    layout:"export const createLayout=()=>({viewer:{reset(){}}})",
+    questions:"export const createQuestions=()=>({update(){},answer(){},reset(){}})",
     recall:"export const initRecall=()=>globalThis.recall;"
   };
-  const hook=registerHooks({load(url,ctx,next){
+  const hook=registerHooks({resolve(specifier,ctx,next){
+    if(specifier==="./viewer.js")return {url:new URL("./pane.mjs",import.meta.url).href,shortCircuit:true}
+    return next(specifier,ctx)
+  },load(url,ctx,next){
     const source=stubs[url.match(/\/ui\/(\w+)\.js$/)?.[1]];
     return source?{format:"module",shortCircuit:true,source}:next(url,ctx);
   }});

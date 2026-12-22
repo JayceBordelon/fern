@@ -155,7 +155,7 @@ def verify():
     assert report["exit"] == 0
     assert report["before"]["pid"] == report["connected"]["pid"] == report["after"]["pid"]
     if args.first_tool:
-        name = "fern · worker_start" if args.harness == "codex" else "mcp__fern__worker_start"
+        name = "fern · task_queue" if args.harness == "codex" else "mcp__fern__task_queue"
         assert report.get("first_tool") == name, report.get("first_tool")
         if args.harness == "claude":
             assert report["first_tool_id"].endswith("/tool-0")
@@ -176,7 +176,7 @@ def verify():
         assert note["to"] == "lead" and note["kind"] == "note" and note["recipient"] == original["to"]
     for theme in ("light", "dark"):
         assert (home / f"peer-{theme}.png").stat().st_size and (home / f"peer-{theme}.html").is_file()
-    answer = next(m for m in mail.values() if m.get("by") == "user")
+    answer = next(m for m in mail.values() if m["from"] == "lead" and m["kind"] == "answer")
     question = mail[answer["re"]]
     assert question["kind"] == "question" and question["from"] == answer["to"]
     assert answer["text"] == "LILAC-718"

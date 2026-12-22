@@ -1,10 +1,9 @@
-// The run's lead and workers as the live layer shows them. Pure state: no DOM and no
-// timers. Each input returns the traffic it implies, so the view can show it travel.
+// One run of the ordered roster. Only confirmed messages enter the tree.
 const MAX_TEXT=8000, MAX_HISTORY=60;
 const finals=new Set(["done","failed","stopped"]);
 const kinds=new Set(["note","question","answer","done"]);
 const ended={idle:"done",failed:"failed",stopped:"stopped"};
-const roles={implementer:"Coder","implementer-hard":"Coder",explore:"Explorer",
+const roles={implement:"Coder",implement_hard:"Coder",quick:"Librarian",long_horizon:"Planner",implementer:"Coder","implementer-hard":"Coder",explore:"Explorer",
   "quick-lookup":"Librarian","long-horizon":"Planner"};
 
 const unsafe=/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
@@ -12,15 +11,12 @@ const cut=(text,max)=>text.length<=max?text:text.slice(0,max).replace(/[\ud800-\
 const safeText=value=>typeof value==="string"?value.replace(unsafe," "):"";
 export const clean=(value,max=MAX_TEXT)=>cut(safeText(value).trim(),max);
 export const line=(value,max=160)=>cut(clean(value,max*4).replace(/\s+/g," "),max);
-// A call's argument is clipped for display, so compare the start of two texts.
-const same=(a,b)=>line(a,240)===line(b,240);
-
 export function modelName(model){
   const id=line(model,64);
   if(!id)return "";
   return id.replace(/^(?:agy:)?claude-(\w+)-(\d+)(?:-(\d+))?$/,(_,name,major,minor)=>name+" "+major+(minor?"."+minor:""))
     .replace(/^gpt-([\d.]+)-(\w+)$/,"$2 $1")
-    .replace(/^gemini-\d+-/,"")
+    .replace(/^gemini-(?:\d+-)?/,"")
     .replace(/^./,c=>c.toUpperCase());
 }
 
@@ -29,27 +25,15 @@ export function family(model){
   const id=line(model,64).toLowerCase().replace(/^agy:/,"");
   const claude=/^(?:claude-)?(opus|sonnet|haiku|fable)\b/.exec(id);
   if(claude)return claude[1];
-  if(/^(?:gpt|codex|astra)\b|^o\d/.test(id))return "gpt";
-  if(id.startsWith("gemini"))return "gemini";
+  if(/^(?:gpt|codex|astra|sol|luna)\b|^o\d/.test(id))return "gpt"
+  if(/^(gemini|neon|carbon|helium|hydrogen|argon)\b/.test(id))return "gemini"
   return "other";
 }
 
-function roleName(item,previous){
+export function roleName(item,previous){
   const key=line(item.specialist||item.role,48).toLowerCase();
   if(!key)return previous;
   return Object.hasOwn(roles,key)?roles[key]:key[0].toUpperCase()+key.slice(1);
-}
-
-// Fern's tools as each client reports them: Claude and Antigravity by full name, Codex by server.
-export function fernTool(item){
-  const text=typeof item?.text==="string"?item.text:"";
-  const tool=/^mcp__fern__(\w+)$/.exec(text)?.[1] ?? (item.kind==="mcpToolCall"?/^fern · (\w+)$/.exec(text)?.[1]:null);
-  return tool==="worker_send"||tool==="worker_start"?tool:null;
-}
-
-function argument(item,label){
-  const row=Array.isArray(item.args)?item.args.find(pair=>Array.isArray(pair)&&pair[0]===label):null;
-  return typeof row?.[1]==="string"?row[1]:"";
 }
 
 function resetSignals(w){
@@ -74,9 +58,9 @@ export class Crew {
   constructor(run=""){
     this.run=run;
     this.workers=new Map();
-    this.starting=new Map();
-    this.calls=new Map();
-    this.finished=new Set();
+    this.tasks=new Map()
+    this.queue=null
+    this.traffic=[]
     this.received=-1;
     this.sent=-1;
     this.after=-1;
@@ -102,8 +86,33 @@ export class Crew {
   row(row,{now=Date.now(),replay=false,initialRoster=true}={}){
     const [kind,item]=Object.entries(row||{})[0]||[];
     if(!item||item.run_id!==this.run)return null;
-    const id=line(item.agent_id,64);
-    if(!id||id==="main")return null;
+    if(kind==="queue"){
+      this.queue=item
+      return {queue:true}
+    }
+    if(kind==="task"){
+      const id=line(item.task_id,64)
+      if(!id)return null
+      const old=this.tasks.get(id)
+      this.tasks.set(id,item)
+      const agent=item.claimed_by, creator=item.created_by || "lead"
+      if(agent && agent!==creator && old?.state!==item.state){
+        if(item.state==="in_progress" && !replay){
+          this.record({from:creator,to:agent,kind:"brief",text:clean(item.brief,16384)||line(item.title)})
+        }
+        if(item.state==="done" && !replay && !this.worker(agent).reply){
+          this.record({from:agent,to:creator,kind:"done",text:clean(item.result,16384)||line(item.title),task:id})
+        }
+      }
+      // A new attempt can reuse an existing agent, even after a finished result.
+      if(old && old.state!=="in_progress" && item.state==="in_progress"){
+        const worker=this.workers.get(item.claimed_by)
+        if(worker?.end)beginAttempt(worker)
+      }
+      return {task:id}
+    }
+    const id=line(item.agent_id,64)
+    if(!id||id==="main"||id==="lead")return null
     if(kind==="event"&&Number.isSafeInteger(item.seq)){
       if(item.seq<=this.after)return null;
       this.after=item.seq;
@@ -111,8 +120,13 @@ export class Crew {
     const time=Number.isFinite(item.ts_ms)?item.ts_ms:now;
     if(kind==="agent"){
       const w=this.worker(id);
-      w.name=roleName(item,w.name);
-      for(const field of ["model","effort","title"])if(item[field]!=null)w[field]=line(item[field],field==="title"?200:64);
+      w.name=roleName(item,w.name)
+      w.parent=item.parent_id||"lead"
+      w.task=item.task_id
+      w.access=item.access
+      w.harness=item.harness
+      w.workspace=item.workspace
+      for(const field of ["model","effort","title"])if(item[field]!=null)w[field]=line(item[field],field==="title"?MAX_TEXT:64)
       if(Object.hasOwn(item,"effort_source"))w.effortSource=["default","explicit","climbed"].includes(item.effort_source)?item.effort_source:"";
       if(Object.hasOwn(item,"access"))w.full=item.access==="full";
       return {id};
@@ -174,10 +188,6 @@ export class Crew {
 
   remember(w,entry){
     if(entry.seq!=null&&w.history.some(row=>row.seq===entry.seq))return false;
-    // The same send can show up as the lead's call and again as the daemon's message.
-    const twin=entry.seq!=null&&!entry.by&&!entry.peer&&entry.to!=="*"&&
-      w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
-    if(twin){twin.seq=entry.seq;return false;}
     w.history.push(entry);
     w.history.sort((a,b)=>(a.at-b.at)||((a.seq??Infinity)-(b.seq??Infinity)));
     if(w.history.length>MAX_HISTORY)w.history.splice(0,w.history.length-MAX_HISTORY);
@@ -193,45 +203,68 @@ export class Crew {
     if(!w.question&&w.state==="waiting")w.state="working";
   }
 
+  record(exchange){
+    this.traffic.push(exchange)
+    if(this.traffic.length>MAX_HISTORY)this.traffic.shift()
+  }
+
   // One protocol v1 message. Replayed history changes state but never travels.
   message(msg,{replay=false,initialRoster=true,now=Date.now()}={}){
     if(!msg||!Number.isSafeInteger(msg.seq)||!kinds.has(msg.kind))return [];
     if(msg.from!=="lead"&&!/^w\d{1,9}$/.test(msg.from)||msg.kind==="done"&&!Object.hasOwn(ended,msg.status))return [];
     // The inbox still delivers peer copies to the Orchestrator. Only the original travels.
-    if(msg.to==="lead"&&msg.copy_of!=null)return [];
+    if(msg.copy_of!=null || msg.run && msg.run!==this.run)return []
+    if(msg.to==="*" && !Array.isArray(msg.recipients))return []
     const peer=msg.from!=="lead"&&msg.to!=="lead";
-    if(peer&&(!/^w\d{1,9}$/.test(msg.to)||msg.from===msg.to||msg.kind==="done"))return [];
+    if(peer&&(!/^w\d{1,9}$/.test(msg.to)||msg.from===msg.to))return []
     const cursor=msg.to==="lead"?"received":"sent";
-    if(msg.seq<=this[cursor])return [];
+    if(msg.seq<=this[cursor]){
+      // refer_to_user updates an existing question with the same sequence.
+      // A late referral must never reopen an answered question or replay it.
+      if(msg.kind==="question"){
+        const w=this.workers.get(msg.from)
+        const open=w?.questions.get(msg.seq) || (w?.peerQuestion===msg.seq && w.history.find(m=>m.seq===msg.seq))
+        if(open)open.referred=msg.referred===true
+      }
+      return []
+    }
     this[cursor]=msg.seq;
     const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now;
     const text=msg.kind==="question"?safeText(msg.text):clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
+    const targets=msg.to==="*"?[...new Set(msg.recipients)].filter(id=>/^w\d{1,9}$/.test(id)):[msg.to]
+    if(!targets.length)return []
+    const exchange={...entry,from:msg.from,to:msg.to==="*"?targets:msg.to,replay}
+    const result=msg.kind==="done" && this.traffic.findLast(m=>m.task && m.from===msg.from)
+    if(result)Object.assign(result,exchange,{task:null})
+    else this.record(exchange)
     if(peer){
       const from=this.worker(msg.from), to=this.worker(msg.to);
-      this.remember(from,{...entry,dir:"in",peer:to.id});
-      this.remember(to,{...entry,dir:"out",peer:from.id});
-      // A peer question can put the sender into waiting without opening Reply.
-      if(msg.kind==="question")from.peerQuestion=msg.seq;
+      if(msg.kind==="question"){
+        from.peerQuestion=msg.seq
+        if(msg.referred===true)entry.referred=true
+      }
+      this.remember(from,{...entry,dir:"in",peer:to.id})
+      this.remember(to,{...entry,dir:"out",peer:from.id})
       if(msg.kind==="answer"&&msg.re!=null){
         this.answered(to,msg.re,at);
         this.answered(from,msg.re,at);
       }
-      return replay?[]:[{from:from.id,to:to.id,kind:msg.kind}];
+      if(msg.kind==="done"&&msg.seq>=from.seq){
+        from.seq=msg.seq
+        finishAttempt(from,ended[msg.status],msg.seq,replay,initialRoster)
+        from.reply=entry
+      }
+      return replay?[]:[exchange]
     }
     if(msg.from==="lead"){
       if(msg.kind==="answer"&&msg.by==="user")entry.by="you";
-      const targets=msg.to==="*"?msg.recipients:[msg.to];
-      if(!Array.isArray(targets))return [];
-      const pulses=[];
-      for(const id of new Set(targets)){
-        if(typeof id!=="string"||!/^w\d{1,9}$/.test(id))continue;
-        const w=this.worker(id);
-        const added=this.remember(w,{...entry,dir:"out",to:msg.to});
-        if(msg.re!=null)this.answered(w,msg.re,at);
-        if(!replay&&added)pulses.push({from:"lead",to:id,kind:msg.kind});
+      for(const id of targets){
+        const w=this.worker(id)
+        this.remember(w,{...entry,dir:"out",to:msg.to})
+        if(msg.re!=null)this.answered(w,msg.re,at)
       }
-      return pulses;
+      return replay?[]:[exchange]
     }
     const w=this.worker(msg.from);
     this.remember(w,{...entry,dir:"in"});
@@ -245,7 +278,9 @@ export class Crew {
       if(msg.kind!=="done"&&msg.escalated_from==null&&finals.has(w.state))beginAttempt(w);
       if(msg.kind==="question"){
         if(msg.escalated_from===w.peerQuestion)w.peerQuestion=null;
-        w.questions.set(msg.seq,{seq:msg.seq,text,at});
+        const question={seq:msg.seq,text,at}
+        if(msg.referred===true)question.referred=true
+        w.questions.set(msg.seq,question)
         if(!w.end)w.state="waiting";
         w.reason="";
       }else if(msg.kind==="done"){
@@ -256,82 +291,7 @@ export class Crew {
         w.state??="working";
       }
     }
-    return replay?[]:[{from:w.id,to:"lead",kind:msg.kind,status:msg.status??null}];
-  }
-
-  // The lead's own worker_start and worker_send calls, as the chat reports them.
-  call(item,now=Date.now()){
-    const tool=fernTool(item);
-    if(!tool||typeof item.id!=="string"||this.finished.has(item.id))return [];
-    const call=this.calls.get(item.id)??{tool,sent:false,worker:"",text:"",re:null,status:"inProgress"};
-    if(typeof item.worker==="string"&&item.worker)call.worker=line(item.worker,16);
-    const text=clean(argument(item,"Message")||argument(item,"Title")||item.target||"");
-    if(text)call.text=text;
-    const re=Number(argument(item,"Re"));
-    if(argument(item,"Re")&&Number.isSafeInteger(re))call.re=re;
-    const before=call.status;
-    if(typeof item.status==="string")call.status=item.status;
-    if(call.status==="inProgress")this.calls.set(item.id,call);
-    else{
-      this.calls.delete(item.id);
-      this.finished.add(item.id);
-      if(this.finished.size>MAX_HISTORY)this.finished.delete(this.finished.values().next().value);
-    }
-    const failed=["failed","declined","interrupted"].includes(call.status);
-    const pulses=[];
-    if(tool==="worker_start"){
-      if(call.status==="inProgress"){
-        // The worker has no ID until the call returns, so the pulse goes to a new seat.
-        if(!call.sent&&!call.worker){
-          call.sent=true;
-          pulses.push({from:"lead",to:"new",kind:"start",call:item.id});
-        }
-        if(call.sent)this.starting.set(item.id,{id:item.id,title:line(call.text,120)});
-        return pulses;
-      }
-      this.starting.delete(item.id);
-      if(call.status==="completed"&&/^w\d{1,9}$/.test(call.worker)){
-        const w=this.worker(call.worker);
-        if(!w.title&&call.text)w.title=line(call.text,200);
-        if(typeof item.model==="string"&&!w.model)w.model=line(item.model,64);
-        w.state??="working";
-        this.remember(w,{seq:null,at:now,dir:"out",kind:"start",text:call.text});
-        pulses.push({from:"lead",to:w.id,kind:"start",call:item.id,arrive:!call.sent});
-      }
-      return pulses;
-    }
-    // Only the daemon knows who received a broadcast. Wait for its recorded list.
-    if(call.worker==="*")return [];
-    const w=this.workers.get(call.worker);
-    const kind=call.re!=null?"answer":"note";
-    if(!call.sent&&call.worker&&!failed){
-      call.sent=true;
-      if(w)this.remember(w,{seq:null,at:now,dir:"out",kind,text:call.text,re:call.re});
-      pulses.push({from:"lead",to:call.worker,kind});
-    }
-    if(w&&before!==call.status&&call.sent){
-      if(call.status==="completed"&&call.re!=null)this.answered(w,call.re,now);
-      const sent=w.history.findLast(row=>row.dir==="out"&&!row.peer&&same(row.text,call.text));
-      if(sent&&failed)sent.failed=true;
-    }
-    return pulses;
-  }
-
-  finishTurn(){
-    this.starting.clear();
-    this.calls.clear();
-    this.finished.clear();
-  }
-
-  // The reply can beat earlier broadcasts. Only the ordered stream advances sent.
-  replied(id,re,text,seq,now=Date.now()){
-    const w=this.workers.get(id);
-    if(!w)return [];
-    const echo=w.history.find(row=>row.seq===seq);
-    if(echo){echo.by="you";return [];}
-    this.remember(w,{seq,at:now,dir:"out",kind:"answer",text:clean(text),re,by:"you"});
-    this.answered(w,re,now);
-    return [{from:"lead",to:id,kind:"answer"}];
+    return replay?[]:[exchange]
   }
 
   // The name a person reads for an agent. Lookups and routes keep the real id.
@@ -346,7 +306,7 @@ export class Crew {
   }
 
   view(connection="live",liveThrough=this.received){
-    const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order)
+    const workers=[...this.workers.values()].filter(w=>w.state||w.parent).sort((a,b)=>a.order-b.order)
       .map(w=>{
         if(connection==="live")return w;
         // Later replay rows can close these questions. Keep earlier drafts available.
@@ -356,13 +316,16 @@ export class Crew {
           return {...w,state,questions,question:questions.values().next().value??null}
         }
         if(w.state!=="working")return w;
-        // A local worker_start can return before the roster subscription opens.
         return {...w,state:connection==="connecting"&&w.seq<0?"starting":"offline"};
       });
-    const questions=workers.flatMap(({id,alias,name,model,questions})=>
-      Array.from(questions.values(),question=>({id,alias,name,model,question}))).sort((a,b)=>a.question.seq-b.question.seq);
+    const questions=workers.flatMap(({id,alias,name,model,questions,peerQuestion,history})=>{
+      const open=[...questions.values()]
+      const peer=peerQuestion && history.find(m=>m.seq===peerQuestion)
+      if(peer?.referred)open.push(peer)
+      return open.map(question=>({id,alias,name,model,question}))
+    }).sort((a,b)=>a.question.seq-b.question.seq)
     const counts={working:0,waiting:0,done:0,failed:0,stopped:0};
     for(const w of workers)counts[w.state]=(counts[w.state]||0)+1;
-    return {run:this.run,connection,workers,starting:[...this.starting.values()],questions,counts};
+    return {run:this.run,connection,workers,questions,counts,tasks:this.tasks,queue:this.queue,traffic:this.traffic}
   }
 }

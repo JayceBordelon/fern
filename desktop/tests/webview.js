@@ -61,7 +61,7 @@ async function until(label,condition,timeout=12000){
   checks++;
 }
 const key=(key,opts={})=>document.dispatchEvent(new KeyboardEvent("keydown",{key,...opts,bubbles:true,cancelable:true}));
-const workers=()=>all("#crew .crew-node:not(.crew-lead)");
+const workers=()=>all("#tree .node[data-state]:not([data-key=lead])")
 const transcript=()=>$("messages").textContent;
 const idle=()=>$("composer").getAttribute("aria-busy")==="false";
 const canSend=()=>$("composer").dataset.ready==="true";
@@ -81,7 +81,7 @@ async function send(text){
 }
 async function fresh(){
   $("compose").click();
-  await until("chat cleared",()=>!transcript()&&!visible($("crew"))&&idle());
+  await until("chat cleared",()=>!transcript()&&!workers().length&&idle())
 }
 async function demo(model){
   if(model){
@@ -93,19 +93,24 @@ async function demo(model){
     check($("model").value===model,"provider selected");
   }
   await send("demo");
-  await until("live roster",()=>workers().length===3&&visible($("crew")));
-  check(workers().every(node=>node.querySelector(".crew-name").textContent&&node.querySelector(".crew-hit").getAttribute("aria-label")),"worker details");
+  if($("outline").hidden)$("sidebar-toggle").click()
+  await until("live roster",()=>workers().length===3&&visible($("tree")))
+  check(workers().every(node=>node.querySelector(".row1").textContent&&node.getAttribute("aria-label")),"worker details")
   await until("readable workers",()=>workers().length===3&&workers().every(node=>{
-    const face=node.querySelector(".crew-avatar"), name=node.querySelector(".crew-name");
+    const face=node.querySelector(".face"), name=node.querySelector(".row1")
     return face.clientWidth>0&&(!visible(name)||name.clientWidth>0&&name.scrollHeight<=name.clientHeight+1);
   }),2500);
   check(new Set(workers().map(node=>node.dataset.family)).size===3,"worker variation");
-  workers()[0].querySelector(".crew-messages").click();
-  const card=document.querySelector(".crew-card");
+  workers()[0].click()
+  const card=$("card")
   await until("worker card with estimate",()=>visible(card)&&card.textContent.includes("Est. $"));
   await capture("worker-card");
   key("Escape");
-  check(!visible(card)&&!idle(),"escape closes the card before it stops a turn");
+  check(!visible(card)&&!idle(),"escape closes the card before it stops a turn")
+  $("sidebar-toggle").click()
+  check($("outline").hidden,"sidebar collapses during a turn")
+  if(innerWidth>=820)$("sidebar-toggle").click()
+  $("message").focus()
   await until("progress ticker",()=>visible($("thinking"))&&$("operation").textContent);
   await until("partial text during turn",()=>!idle()&&transcript().includes("slugify"));
   await capture("stream-"+$("model").value.replaceAll(".","-"));
@@ -120,7 +125,6 @@ async function demo(model){
   check(reduced ? !leaf.getAnimations().length : leaf.getAnimations().some(a=>
     a.playState==="running" && a.effect.getTiming().iterations===Infinity),"live leaf respects motion setting");
   check(!document.querySelector("#composer button,#composer select,#steer,#stop,#send"),"keyboard only composer while running");
-  // The background gradient intentionally extends past the right edge of the chat.
   for(const id of ["transcript","dock","composer"]){
     check($(id).scrollWidth<=$(id).clientWidth+2,"no horizontal overflow in "+id);
   }
@@ -151,7 +155,8 @@ async function demo(model){
     const [read,run]=all(".tool");
     check(all(".tools > summary svg").length>0 && all(".tool > summary svg").length===2,"tool symbols");
     check(read.querySelector("svg path").getAttribute("d")!==run.querySelector("svg path").getAttribute("d"),"distinct read and command icons");
-    check(document.querySelector(".tools > summary").textContent.includes("src/slug.py"),"tool target in closed group");
+    const tools=document.querySelector(".tools > summary")
+    check(tools.title.includes("src/slug.py") && tools.querySelector(".leaf-toggle"),"tool target and leaf on group")
     if(visual){read.scrollIntoView({block:"center"});await capture("expanded-tools");}
     check(read.textContent.includes("src/slug.py") && read.textContent.includes("900 ms"),"reported target and duration");
     check(run.textContent.includes("Exit code0") && run.textContent.includes("Run command"),"command exit code");
@@ -233,7 +238,8 @@ async function suite(){
   let frames=0;
   requestAnimationFrame(()=>{frames++;requestAnimationFrame(()=>frames++);});
   await until("visible animation frames",()=>!document.hidden&&frames===2);
-  check(!visible($("crew")),"no idle layer");
+  await until("idle tree",()=>!workers().length&&$("tree").textContent.includes("No tasks yet"))
+  check($("model").value==="claude-opus-5-6","new chats use Opus")
   $("settings").click();
   for(const id of ["connections-panel","learning-panel","permissions-panel","history-panel"]){
     check(visible($(id)),"settings includes "+id);
@@ -274,8 +280,7 @@ async function suite(){
   await checkComposer();
   $("message").value="choose a route";
   $("message").dispatchEvent(new Event("input",{bubbles:true}));
-  enter();
-  await until("first message prompts for routing",()=>$("preferences").hasAttribute("data-routing"));
+  $("settings").click()
   await capture("choose-model");
   check([...$("model").options].find(row=>row.text.includes("Claude Code")).value==="claude-opus-5-6","Opus first for Claude");
   document.querySelector("#model + .picker").click();
@@ -289,11 +294,12 @@ async function suite(){
   document.querySelector("#model + .picker").click();
   [...$("picker-list").children].find(row=>row.textContent.includes("Sonnet")).click();
   check($("model").value==="claude-sonnet-5-6"&&$("effort").value==="medium","Claude 5.6 default effort");
-  $("preferences").close();
-  await until("cancel preserves draft",()=>!$("preferences").hasAttribute("data-routing")&&$("message").value==="choose a route"&&idle());
+  document.querySelector("#model + .picker").click()
+  all(".picker-option").find(row=>row.textContent.includes("Astra 6.3")).click()
+  $("preferences").close()
+  check($("message").value==="choose a route"&&idle(),"choosing the model preserves a draft")
   $("message").value="";
   $("message").dispatchEvent(new Event("input",{bubbles:true}));
-  check(!localStorage.getItem("fern.defaultRoute.v1"),"cancel does not choose a default");
   const canvas=document.createElement("canvas");
   canvas.width=canvas.height=8;
   const brush=canvas.getContext("2d");brush.fillStyle="seagreen";brush.fillRect(0,0,8,8);
@@ -314,11 +320,6 @@ async function suite(){
     $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
     await until("image ready",()=>!!$("attachments").querySelector("img")&&canSend());
     enter();
-    if($("preferences").hasAttribute("data-routing")){
-      document.querySelector("#model + .picker").click();
-      [...$("picker-list").children].find(row=>row.textContent.includes("Astra")).click();
-      $("settings-done").click();
-    }
     await until("provider received image-only message",()=>idle()&&transcript().includes("Saw 1 image"));
     check(!$("attachments").querySelector("img"),"sent image released");
     check(!JSON.stringify(localStorage).includes("base64,"),"no image in local storage");
@@ -329,9 +330,11 @@ async function suite(){
   await fresh();
   await demo(null);
   await until("finished workers leave the stage",()=>!workers().length);
-  document.querySelector(".crew-lead .crew-hit").click();
-  check(all(".crew-finished .crew-row-link[data-state=done]").length===3,"all three workers in Finished");
-  key("Escape");
+  if($("outline").hidden)$("sidebar-toggle").click()
+  $("all-done").click()
+  check(all("#tree .node[data-state=done]").length===3,"all three workers in Finished")
+  $("all-done").click()
+  if(innerWidth<820)$("sidebar-toggle").click()
   await send("connector");
   await until("exact connector request",()=>idle()&&$("handoffs").textContent.includes("get_issue"));
   await capture("handoff");
@@ -485,7 +488,7 @@ async function suite(){
 try{await suite();}catch(error){
   results.failure=String(error);
   results.state={busy:!idle(),operation:$("operation")?.textContent,problem:$("chat-error")?.textContent,workers:workers().length,
-    names:all("#crew .crew-name").map(n=>[n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight]),
+    names:all("#tree .row1").map(n=>[n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight]),
     bounds:["chat","transcript","dock","composer"].map(id=>[id,$(id)?.clientWidth,$(id)?.scrollWidth]),tail:transcript().slice(-145)};
 }
 await window.__TAURI__.core.invoke("fixture_done",{ok:!results.failure,summary:JSON.stringify({checks,...results})});

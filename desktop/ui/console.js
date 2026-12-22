@@ -4,6 +4,12 @@ const $ = id => document.getElementById(id);
 const invoke = (...args) => window.__TAURI__.core.invoke(...args);
 export const sync = () => document.dispatchEvent(new Event("fern-sync"));
 export const follow = run => document.dispatchEvent(new CustomEvent("fern-follow",{detail:run}));
+export function chatButtons(busy) {
+  for (const id of ["recents","compose"]) {
+    $(id).disabled = busy
+    $(id).title = busy ? "Finish this reply first" : $(id).getAttribute("aria-label")
+  }
+}
 export function setOptions(select, rows, preferred) {
   const choice = preferred || select.value;
   select.replaceChildren(...rows.map(({id,name,hint})=>{
@@ -118,7 +124,7 @@ export async function setupConsole(info,chat) {
       dialog.close();
       $("terminal").hidden=$("end-client").hidden=false;
       $("transcript").hidden=$("dock").hidden=true;
-      $("recents").disabled=$("compose").disabled=true;
+      chatButtons(true)
       $("subject").textContent=session()?model.selectedOptions[0].text:mode.selectedOptions[0].text;
       note.textContent="Starting…";
       term.loadAddon(fit);

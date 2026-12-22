@@ -1,3 +1,4 @@
+import {icon} from "./marks.js"
 // Keep the select in the form. Only the open picker needs a listbox.
 const buttons = new Map();
 const list = document.createElement("div");
@@ -133,7 +134,7 @@ function enhance(select) {
   button.setAttribute("role", "combobox");
   button.setAttribute("aria-haspopup", "listbox");
   button.setAttribute("aria-expanded", "false");
-  button.append(document.createElement("span"));
+  button.append(document.createElement("span"),icon("choices"))
   button.onmousedown = event => event.preventDefault();
   button.onclick = () => current === select ? close() : open(select);
   button.onkeydown = event => keydown(event, select);

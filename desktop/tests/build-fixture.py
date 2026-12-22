@@ -52,6 +52,8 @@ if not args.native:
     for driver in ["codex", "claude", "agy"]:
         shutil.copyfile(desktop / "tests" / "stream-fixture.py", work / driver)
         (work / driver).chmod(0o700)
+    # The offline bridge cannot read worktrees or load files.
+    shutil.copyfile(desktop / "tests" / "pane.mjs", copy / "ui" / "viewer.js")
     shutil.copyfile(desktop / "tests" / "frame-probe.js", copy / "ui" / "probe.js")
     swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
          'import {probeBridge as bridge} from "./probe.js";')

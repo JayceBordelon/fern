@@ -1,0 +1,54 @@
+body {
+  --ui:-apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif;
+  --mono:"Geist Mono",Menlo,"DejaVu Sans Mono",monospace;
+  --rule:color-mix(in srgb,var(--track) 62%,var(--background));
+  --wash:color-mix(in srgb,var(--detail) 8%,transparent);
+  --accent:color-mix(in srgb,var(--frond) 11%,var(--dusk));
+  --side:328px; --view:0px;
+  position:relative; display:grid; grid-template-columns:var(--side) minmax(0,1fr) var(--view);
+  grid-template-rows:minmax(0,1fr)
+}
+.sr { position:absolute; width:100%; overflow-wrap:anywhere; height:1px; overflow:hidden; clip-path:inset(50%) }
+.glyph { display:inline-flex; align-items:center; flex:none }
+.sym { stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; fill:none; width:18px; height:18px; flex:none; vertical-align:middle }
+.sym .leaf { fill:currentColor; stroke:none }
+.sym .pale { color:var(--sprout) }
+.icon { padding:0; width:34px; height:34px; flex:none; color:var(--detail); border-radius:8px }
+#sidebar button:enabled:hover { background:var(--wash); color:var(--sprout) }
+#chat { grid-column:2; min-height:0; container:chat / inline-size }
+#viewer { grid-column:3; min-width:0; min-height:0 }
+.split { width:8px; position:absolute; top:0; bottom:0; touch-action:none; cursor:col-resize; z-index:5 }
+.split::before { display:block; content:""; width:1px; height:100%; margin-left:4px; background:var(--rule) }
+.split:is(:hover,:focus-visible,.sizing)::before { background:var(--green); width:2px }
+.split:focus-visible { outline:none }
+#resize-side { left:calc(var(--side) - 4px) }
+#resize-view { right:calc(var(--view) - 4px) }
+body:has(.sizing) * { cursor:col-resize!important; user-select:none }
+#viewer-toggle { margin-left:3px }
+#sidebar-toggle[aria-expanded=true] .sym,#viewer-toggle[aria-expanded=true] .sym { fill:var(--accent) }
+:is(#sidebar-toggle,#viewer-toggle)[aria-expanded=true] .sym path:last-child { fill:currentColor }
+body .leaf-toggle { display:inline-flex; align-items:center; flex:none }
+body .leaf-toggle .sym { width:18px; height:18px; stroke-width:2 }
+body .leaf-toggle .glyph:last-child,
+body [aria-expanded=true]>.leaf-toggle .glyph:first-child,
+body details[open] summary .leaf-toggle .glyph:first-child { display:none }
+body [aria-expanded=true]>.leaf-toggle .glyph:last-child,
+body details[open] summary .leaf-toggle .glyph:last-child { display:inline-block; color:var(--mint) }
+[data-overlay] #sidebar { width:var(--drawer); position:absolute; inset:0 auto 0 0; z-index:8; box-shadow:0 8px 44px var(--background) }
+[data-sheet] #viewer { width:var(--sheet); position:absolute; inset:0 0 0 auto; z-index:7; box-shadow:0 8px 44px var(--background) }
+#chat #messages details[open] > summary .leaf-toggle .sym { color:var(--mint) }
+#chat #messages summary .leaf-toggle .sym { width:18px; height:18px }
+#chat #messages summary .leaf-toggle { min-width:24px; min-height:24px; justify-content:center }
+#chat.empty:has(#terminal:not([hidden]))::after { display:none }
+#chat #requests { max-height:34vh; overflow:auto; overflow-wrap:anywhere }
+#chat:has(#question:not([hidden])) #requests { max-height:20vh }
+@container chat (max-width:565px) {
+  #chat nav { padding-inline:10px; gap:2px }
+  #subject { margin-inline:6px; min-width:0 }
+  #transcript { padding-top:10px; padding-bottom:14px }
+  #thinking { column-gap:6px }
+  #welcome h2 { font-size:26px }
+}
+@media(prefers-reduced-motion:reduce) {
+  *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important }
+}

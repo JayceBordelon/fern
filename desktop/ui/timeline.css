@@ -1,4 +1,4 @@
-/* Keep a single reading column, with room for the session's live workers. */
+/* A single reading column between the side panels. */
 #chat { --reading:730px; --mono:"Geist Mono",Menlo,"DejaVu Sans Mono",monospace; }
 #chat.empty #transcript { display:none; }
 #chat.empty::after { content:""; height:11vh; flex:0 1 auto; }
@@ -9,8 +9,6 @@
 .identity-line,.turn-end,#thinking { display:flex; align-items:center; gap:9px; color:var(--detail); font-size:12px; }
 .identity-line { margin-bottom:11px; color:var(--sprout); font-size:14px; font-weight:630; }
 .identity-line span { font-size:12px; color:var(--secondary); font-weight:450; }
-.identity-line::before { content:""; width:9px; height:9px; border-radius:8px 1px; background:var(--frond); }
-.identity-line:not(.settled)::before { animation:unfurl 1.6s ease-in-out infinite alternate; }
 .turn-end { margin:12px 0 2px; flex-wrap:wrap; gap:4px; color:var(--secondary); }
 .turn-end span { margin-right:5px; }
 .turn-error { flex-basis:100%; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
@@ -89,10 +87,9 @@ kbd { font:inherit; font-size:11px; border-radius:5px; border:1px solid var(--tr
   #messages summary { transition:color .16s,background-color .16s; }
   #messages summary svg { transition:color .18s,transform .2s; }
   #messages summary:hover svg { transform:translateY(-1px) scale(1.08); }
-  #messages .tools[open] > summary svg { transform:rotate(-12deg); }
+  #messages .tools[open] > summary > svg { transform:rotate(-12deg); }
   .tool .result { transition:color .2s; }
   #chat.empty #welcome,.tool[open]>dl,#chat #messages .assistant { animation:appear .16s ease-out; }
-  #chat::before { animation:appear .22s ease-out; }
   #chat dialog[open],#commands,#latest,#prompt-box:not([hidden]),#thinking:not([hidden]),#messages .user,.identity-line,.turn-end,details[open]>.branches,.picker-list { animation:appear .18s ease-out; }
   #chat button:not(:disabled) { transition:background-color .15s,color .15s,border-color .15s,transform .15s; }
   #chat button:enabled:active { transform:scale(.975); }

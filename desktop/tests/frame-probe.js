@@ -34,7 +34,7 @@ export const probeBridge={
       const percentile=n=>sorted[Math.floor(n*sorted.length)]?.toFixed(1);
       const stats=document.createElement("div");
       stats.className="frame-stats";
-      const visible=document.querySelectorAll("#crew .crew-node:not(.crew-lead)").length;
+      const visible=document.querySelectorAll("#tree .node[data-state]:not([data-key=lead])").length
       stats.textContent="Fixture · "+visible+" agents · "+deltas.length+" intervals · median "+percentile(.5)+" ms · p95 "+percentile(.95)+" ms · over 50 ms "+deltas.filter(n=>n>50).length;
       document.getElementById("messages").append(stats);
       setTimeout(()=>{
