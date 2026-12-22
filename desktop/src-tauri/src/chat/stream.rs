@@ -402,7 +402,15 @@ pub(super) async fn drive(
             {
                 Ok(prepared) => prepared,
                 Err(reason) => {
-                    emit(json!({"type":"error","message":reason.to_string()}));
+                    let reason = reason.to_string();
+                    let mut message = reason.trim_start_matches("fern: ").to_owned();
+                    if let Some(first) = message.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    if !message.ends_with(['.', '!', '?']) {
+                        message.push('.');
+                    }
+                    emit(json!({"type":"error","message":message}));
                     continue;
                 }
             };

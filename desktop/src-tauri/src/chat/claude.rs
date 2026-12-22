@@ -162,10 +162,17 @@ impl Decoder {
             "error_max_budget_usd" => "Claude reached the budget limit.",
             _ => "Claude could not complete the turn.",
         };
+        let public = |value: &Value| {
+            let text = value.as_str()?;
+            match text.split_once("[ede_diagnostic]") {
+                Some((message, _)) => activity::line(&json!(message), 640),
+                None => activity::line(value, 640),
+            }
+        };
         let detail = [&reason["message"], &detail["message"], detail]
             .into_iter()
-            .find_map(|v| activity::line(v, 640))
-            .or_else(|| activity::line(reason, 640).filter(|s| s.contains(' ')));
+            .find_map(public)
+            .or_else(|| public(reason).filter(|s| s.contains(' ')));
         if detail.is_some() || self.failure.is_none() {
             self.failure = Some(detail.unwrap_or_else(|| message.to_owned()));
         }
@@ -923,6 +930,21 @@ mod tests {
         assert_eq!(d.push(&row), [json!({"type":"echo"})]);
         assert!(d.push(&row).is_empty());
         assert!(d.push(&json!({"type":"user","message":{"content":[{"type":"tool_result","content":"PRIVATE"}]}})).is_empty());
+    }
+
+    #[test]
+    fn claude_diagnostics_never_reach_the_error_message() {
+        for (detail, expected) in [
+            ("Try again.\n[ede_diagnostic] PRIVATE", "Try again."),
+            (
+                "[ede_diagnostic] PRIVATE",
+                "Claude could not complete the turn.",
+            ),
+        ] {
+            let mut d = Decoder::default();
+            let events = d.push(&json!({"type":"result","is_error":true,"errors":[detail]}));
+            assert_eq!(events[0]["message"], expected);
+        }
     }
 
     #[test]

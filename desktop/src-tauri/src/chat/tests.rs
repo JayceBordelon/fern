@@ -439,6 +439,7 @@ async fn an_old_explicit_claude_reports_the_requirement_before_launch() {
     client.send("start").await;
     let error = client.event("error").await;
     let message = error["message"].as_str().unwrap();
+    assert!(!message.starts_with("fern:"), "{message}");
     assert!(message.contains("needs Claude Code 2.1.354 or later"));
     assert!(message.contains("2.1.353"), "{message}");
     assert!(!client.dir.0.join("launched").exists());
