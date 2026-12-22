@@ -27,9 +27,8 @@ const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);
 
 let key=0,workspace=null,thread=null,run=null,ready=false,phase="",pending=null,title="New chat",models=[];
 let recents=[],toolStatus="",queued=0,fromQueue=false,workspaceId=null;
-const included=new Set();
-// Steers that carried workers' messages, not the person's words.
-const relayed=new Set();
+// Only the latest user follow-up has a receipt that a Codex echo can update.
+let receiptId=null;
 function bindQueue(){
   queue.bind({key,run,thread,scope:JSON.stringify([workspaceId,driver.value,model.value,effort.value])});
 }
@@ -38,7 +37,8 @@ function unconfirmed(){
   steering?.resolve(null);
   steering=null;
 }
-function receipt(value){
+function receipt(value,id=null){
+  receiptId=id;
   $("receipt").textContent=value;
   $("receipt").hidden=!value;
 }
@@ -213,7 +213,7 @@ function canRetry(m){
 }
 function retryEmpty(reason){
   submission.retried=true;submission.failure=reason;
-  activeTurn="";included.clear();hidePrompts();error(null);
+  activeTurn="";hidePrompts();error(null);
   timeline.update({type:"progress",phase:"retrying"});
   receipt("No tokens used. Retrying once…");
   if(ready)void send(true);
@@ -250,7 +250,7 @@ function finish(status,reason){
 function fail(reason){
   sendAfterStop=null;
   queue?.failed("Check the conversation before sending again.");
-  activeTurn="";unconfirmed();included.clear();
+  activeTurn="";unconfirmed();
   finish("failed",reason);phase="";
   if(pending && !fromQueue && !message.value)message.value=pending;
   fromQueue=false;selection=null;
@@ -305,9 +305,9 @@ function receive(m){
           steering.resolve(m.turn);
           receipt("Follow-up delivered to the previous turn.");
         }else if(m.ok){
-          if(!relayed.has(m.id)){
+          if(steering.origin!=="worker"){
             timeline.put({id:"steer-"+m.id,role:"user",text:steering.text||"Image"});
-            receipt(included.has(m.id)?"Applied to current turn input":"Delivered to current turn");
+            receipt(steering.included?"Applied to current turn input":"Delivered to current turn",m.id);
           }
           steering.resolve(m.turn);
         }else{
@@ -319,8 +319,8 @@ function receive(m){
       break;
     case "included":
       if(m.turn===activeTurn){
-        included.add(m.id);
-        if(!relayed.has(m.id))receipt("Applied to current turn input");
+        if(steering?.id===m.id)steering.included=true;
+        if(receiptId===m.id)receipt("Applied to current turn input",m.id);
       }
       break;
     case "sent":
@@ -394,7 +394,7 @@ function receive(m){
       fail(m.message);break;
     case "done":
       if(m.continuing){
-        activeTurn="";included.clear();hidePrompts();
+        activeTurn="";hidePrompts();
         finish(m.status,m.message);
         // Keep the queue and any interrupt pending until the outstanding echo and result.
         break;
@@ -402,10 +402,10 @@ function receive(m){
       if(retry)return retryEmpty(m.message);
       if(m.status==="completed")queue.completed();
       else if(m.status!=="interrupted")queue.failed("Turn failed.");
-      if(included.size && !steering && $("receipt").textContent==="Applied to current turn input"){
+      if(receiptId && !steering && $("receipt").textContent==="Applied to current turn input"){
         receipt(m.status==="interrupted"?"Follow-up included before the turn stopped.":"Follow-up included in this turn.");
       }
-      activeTurn="";included.clear();
+      activeTurn="";
       if(steering){
         receipt("The turn ended before steering was confirmed. Check the transcript.");
         if(driver.value==="claude"&&m.status!=="completed")unconfirmed();
@@ -443,7 +443,7 @@ async function openChat(){
 function reset(){
   const old=key++;
   sendAfterStop=null;submission=null;recovered=null;composingDraft=false;
-  queue?.bind(null);activeTurn="";unconfirmed();included.clear();relayed.clear();
+  queue?.bind(null);activeTurn="";unconfirmed();
   queued=0;fromQueue=false;inFlightImages=[];attachments?.clear();receipt("");
   historyPanel?.reset();handoffs?.reset();prompts.reset();observeConnections();recall?.reset();selection=null;
   void invoke("chat_close",{key:old}).catch(error);
@@ -556,7 +556,6 @@ async function start(){
       if(binding.key!==key||binding.run!==run||turn!==activeTurn||!canSteer()||prompts.size){
         reject(new Error("Steering unavailable."));return;
       }
-      if(origin==="worker")relayed.add(id);
       steering={id,text,turn,origin,resolve,reject};
       updateCompose();
       action({type:"steer",turn,id,text,images}).catch(reason=>{
