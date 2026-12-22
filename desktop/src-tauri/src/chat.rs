@@ -530,19 +530,23 @@ fn file_target<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     }
 }
 
+// Match echoed input using the same image placeholders as the transcript.
+fn user_text(parts: &[Value]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("image" | "localImage") => Some("[Image]"),
+            _ => part["text"].as_str(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn display_item(item: &Value) -> Option<Value> {
     let id = item["id"].as_str()?;
     let label = match item["type"].as_str()? {
         "userMessage" => {
-            let text = item["content"]
-                .as_array()?
-                .iter()
-                .filter_map(|part| match part["type"].as_str() {
-                    Some("image" | "localImage") => Some("[Image]"),
-                    _ => part["text"].as_str(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = user_text(item["content"].as_array()?);
             return Some(json!({"id":id,"role":"user","text":text}));
         }
         "agentMessage" | "plan" => {
@@ -917,7 +921,7 @@ async fn conversation(
                         };
                         next+=1;
                         progress = progress::Progress::default();
-                        said=vec![(None,text)];
+                        said=vec![(None,user_text(input.as_array().unwrap()))];
                         starting=Some(next);
                         deadline=time::Instant::now()+Duration::from_secs(45);
                         let start=request(next,"turn/start",json!({"threadId":thread,"model":model,"effort":effort,"input":input}));
@@ -935,8 +939,9 @@ async fn conversation(
                             live && (!text.trim().is_empty() || !images.is_empty()) && text.len()<=LIMIT && permissions::identifier(&id));
                         let Some(input)=input else {emit(steered(&id,&expected,false));continue;};
                         next+=1;
+                        let echo=user_text(input.as_array().unwrap());
                         write(&mut out,request(next,"turn/steer",json!({"threadId":thread,"expectedTurnId":expected,"clientUserMessageId":id,"input":input}))).await?;
-                        said.push((Some(id.clone()),text));
+                        said.push((Some(id.clone()),echo));
                         steering=Some(Steer{request:next,id,turn:expected});
                     }
                     Action::Stop|Action::Interrupt=> {stop=starting.is_some() || !turn.is_empty();}

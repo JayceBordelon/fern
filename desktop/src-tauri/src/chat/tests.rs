@@ -677,6 +677,31 @@ async fn codex_takes_a_steer_into_the_running_turn() {
 }
 
 #[tokio::test]
+async fn codex_echoes_image_only_and_mixed_steers() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    for (id, text) in [("only", ""), ("mixed", "look")] {
+        wire.act(Action::Steer {
+            text: text.into(),
+            turn: "one".into(),
+            id: id.into(),
+            images: vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==".into()],
+        })
+        .await;
+        let request = wire.recv().await;
+        wire.send(json!({"id":request["id"],"result":{"turnId":"one"}}))
+            .await;
+        assert_eq!(wire.event().await, steered(id, "one", true));
+        wire.send(json!({"method":"item/completed","params":{"threadId":"t","turnId":"one",
+            "item":{"type":"userMessage","id":id,"clientId":id,"content":request["params"]["input"]}}})).await;
+        assert_eq!(
+            wire.event().await,
+            json!({"type":"included","id":id,"turn":"one"})
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_steer_needs_a_matching_acknowledgement_and_never_changes_the_turn() {
     let mut wire = Wire::open().await;
     wire.act(steer("go", "one", "early")).await;
