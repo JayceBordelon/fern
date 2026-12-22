@@ -8,6 +8,7 @@ pub(crate) mod inventory;
 mod permissions;
 mod progress;
 pub mod reference;
+mod stderr;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -34,7 +35,7 @@ use tokio_util::codec::{FramedRead, LinesCodec};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, String>;
-const GONE: &str = "Codex disconnected. Reopen the chat to continue.";
+const GONE: &str = "Chat disconnected. Reopen the chat to continue.";
 const LIMIT: usize = 128 * 1024;
 const SERVER_PAGES: usize = 32;
 const SERVER_ROWS: usize = 512;
@@ -59,9 +60,9 @@ pub fn chat_info() -> Value {
         .find(|w| w[0] == "--workspace")
         .map(|w| PathBuf::from(&w[1]))
         .filter(|p| p.is_absolute() && p.is_dir());
-    let attach = crate::garden::attachment(args.iter().cloned(), None);
+    let attach = crate::live::attachment(args.iter().cloned(), None);
     json!({"models":models(),"workspace":workspace,"attach":attach,"problem":Tools::find().err(),
-           "solo":args.iter().any(|a|a=="--no-orchestrator"),"gardenOnly":args.iter().any(|a|a=="--garden-only")})
+           "solo":args.iter().any(|a|a=="--no-orchestrator")})
 }
 
 #[tauri::command]
@@ -123,10 +124,13 @@ pub enum Action {
     },
     Steer {
         text: String,
+        #[serde(default)]
+        images: Vec<String>,
         turn: String,
         id: String,
     },
     Stop,
+    Interrupt,
     Decide {
         request: u64,
         allow: bool,
@@ -386,6 +390,7 @@ pub async fn chat_action(chat: State<'_, Chat>, key: u64, action: Action) -> Res
 }
 
 fn failure_code(reason: &str) -> (&'static str, &'static str) {
+    let reason = reason.lines().next().unwrap_or_default();
     if reason.starts_with("Interrupt failed") {
         ("interrupt", "interrupt_failed")
     } else if reason.starts_with("Install ") {
@@ -410,7 +415,7 @@ fn failure_code(reason: &str) -> (&'static str, &'static str) {
 
 async fn daemon_ready() -> bool {
     let response = fern::client()
-        .get(format!("{}/health", fern::GARDEN_URL))
+        .get(format!("{}/health", fern::DAEMON_URL))
         .timeout(Duration::from_millis(750))
         .send()
         .await;
@@ -490,6 +495,7 @@ async fn run_driver(
         |_| "Could not configure Codex. Check the local Codex installation and project settings.",
     )?;
     let mut child = command
+        .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
         .spawn()
@@ -497,10 +503,18 @@ async fn run_driver(
     let stdin = child.stdin.take().ok_or(GONE)?;
     let stdout = child.stdout.take().ok_or(GONE)?;
     let mut group = stream::Group::of(&child);
-    let result = conversation(stdin, stdout, options, run, rx, emit).await;
+    let mut stderr = stderr::Stderr::drain(&mut child)?;
+    let result = conversation(stdin, stdout, options, run, rx, &|mut event| {
+        stderr.settle(&mut event);
+        emit(event);
+    })
+    .await;
     // Both pipes are closed, so Codex can exit by itself before its group is stopped.
     group.finish(&mut child).await;
-    result
+    match result {
+        Err(reason) => Err(stderr.explain(&mut child, reason).await),
+        Ok(()) => Ok(()),
+    }
 }
 
 fn request(id: u64, method: &str, params: Value) -> Value {
@@ -532,19 +546,23 @@ fn file_target<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     }
 }
 
+// Match echoed input using the same image placeholders as the transcript.
+fn user_text(parts: &[Value]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("image" | "localImage") => Some("[Image]"),
+            _ => part["text"].as_str(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn display_item(item: &Value) -> Option<Value> {
     let id = item["id"].as_str()?;
     let label = match item["type"].as_str()? {
         "userMessage" => {
-            let text = item["content"]
-                .as_array()?
-                .iter()
-                .filter_map(|part| match part["type"].as_str() {
-                    Some("image" | "localImage") => Some("[Image]"),
-                    _ => part["text"].as_str(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = user_text(item["content"].as_array()?);
             return Some(json!({"id":id,"role":"user","text":text}));
         }
         "agentMessage" | "plan" => {
@@ -604,13 +622,38 @@ fn display_item(item: &Value) -> Option<Value> {
     Some(activity::codex(item, row))
 }
 
+fn worker_relay(text: &str) -> bool {
+    text.starts_with("<fern source=\"workers\">\n") && text.ends_with("\n</fern>")
+}
+
+// A relay carries one full daemon record plus its sender and answering instructions.
+fn input_fits(text: &str, images: &[String]) -> bool {
+    text.len() <= LIMIT
+        || (images.is_empty() && text.len() <= crate::live::MAX_ROW + 4096 && worker_relay(text))
+}
+
 fn transcript(thread: &Value) -> Vec<Value> {
     thread["turns"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
-        .filter_map(display_item)
+        .flat_map(|turn| {
+            turn["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |raw| {
+                    let mut item = display_item(raw)?;
+                    if item["role"] == "user" {
+                        // Filter only on resume. Live user rows still confirm steer receipts.
+                        if worker_relay(item["text"].as_str()?) {
+                            return None;
+                        }
+                        item["turn"] = turn["id"].clone();
+                    }
+                    Some(item)
+                })
+        })
         .collect()
 }
 
@@ -909,7 +952,7 @@ async fn conversation(
                         if !turn.is_empty() || starting.is_some() || thread.is_empty() {
                             emit(json!({"type":"error","message":"Wait for the current turn to finish."}));continue;
                         }
-                        if text.trim().is_empty() && images.is_empty() || text.len()>LIMIT || !models().iter().any(|m|
+                        if text.trim().is_empty() && images.is_empty() || !input_fits(&text,&images) || !models().iter().any(|m|
                             m["harness"]=="codex" && m["id"]==model && m["efforts"].as_array().is_some_and(|xs|xs.iter().any(|x|*x==effort))) {
                             emit(json!({"type":"error","message":"Check the model and effort, and keep the message under 128 KiB."}));continue;
                         }
@@ -919,7 +962,7 @@ async fn conversation(
                         };
                         next+=1;
                         progress = progress::Progress::default();
-                        said=vec![(None,text)];
+                        said=vec![(None,user_text(input.as_array().unwrap()))];
                         starting=Some(next);
                         deadline=time::Instant::now()+Duration::from_secs(45);
                         let start=request(next,"turn/start",json!({"threadId":thread,"model":model,"effort":effort,"input":input}));
@@ -930,18 +973,19 @@ async fn conversation(
                             stream::Delivery::Sent=>{}
                         }
                     }
-                    Action::Steer{text,turn:expected,id}=>{
+                    Action::Steer{text,images,turn:expected,id}=>{
                         // An open prompt needs its own answer, and Stop always wins.
                         let live=!turn.is_empty() && expected==turn && !stop && pending.is_empty() && steering.is_none();
-                        let input=images::codex(&text,&[]).ok().filter(|_|
-                            live && !text.trim().is_empty() && text.len()<=LIMIT && permissions::identifier(&id));
+                        let input=images::codex(&text,&images).ok().filter(|_|
+                            live && (!text.trim().is_empty() || !images.is_empty()) && input_fits(&text,&images) && permissions::identifier(&id));
                         let Some(input)=input else {emit(steered(&id,&expected,false));continue;};
                         next+=1;
+                        let echo=user_text(input.as_array().unwrap());
                         write(&mut out,request(next,"turn/steer",json!({"threadId":thread,"expectedTurnId":expected,"clientUserMessageId":id,"input":input}))).await?;
-                        said.push((Some(id.clone()),text));
+                        said.push((Some(id.clone()),echo));
                         steering=Some(Steer{request:next,id,turn:expected});
                     }
-                    Action::Stop=> {stop=starting.is_some() || !turn.is_empty();}
+                    Action::Stop|Action::Interrupt=> {stop=starting.is_some() || !turn.is_empty();}
                     answer_action=> {
                         if let Some(reply)=answer(answer_action,&mut pending){ write(&mut out,reply).await?; }
                     }
@@ -991,7 +1035,7 @@ async fn conversation(
                         if starting==Some(id) {
                             starting=None;
                             stop=false;
-                            emit(json!({"type":"error","message":reason.chars().take(640).collect::<String>()}));
+                            emit(json!({"type":"error","retryable":true,"message":reason.chars().take(640).collect::<String>()}));
                         }
                         continue;
                     }
@@ -1037,7 +1081,10 @@ async fn conversation(
                             }
                         }
                         "turn/completed" if !turn.is_empty() && p["turn"]["id"]==turn=>{
-                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"]}));
+                            let accepted=!said.iter().any(|(id,_)|id.is_none())
+                                || p["turn"]["items"].as_array().is_some_and(|items|
+                                    items.iter().any(|item|item["type"]=="userMessage"));
+                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"],"accepted":accepted}));
                             pending.clear();
                             items=TurnItems::default();
                             said.clear();
@@ -1058,7 +1105,7 @@ async fn conversation(
                                 write(&mut out,reply).await?;
                             }
                             if method=="item/fileChange/patchUpdated"{continue;}
-                            if method=="item/completed" && p["item"]["server"]=="garden" && p["item"]["tool"]=="handoff" && !stop && !stopping {
+                            if method=="item/completed" && p["item"]["server"]=="fern" && p["item"]["tool"]=="handoff" && !stop && !stopping {
                                 emit(json!({"type":"handoff_request","source":msg}));
                             }
                             if let Some(mut item)=display_item(&p["item"]) {

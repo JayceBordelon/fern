@@ -147,8 +147,8 @@ impl Decoder {
         let workers = activity::workers(&agents["subagents"]);
         activity::merge(&mut next, json!({"worker":workers}));
         activity::merge(&mut next, activity::sources(&tool["output"]));
-        if row.name.starts_with(activity::GARDEN) {
-            activity::merge(&mut next, activity::garden(&tool["output"]));
+        if row.name.starts_with(activity::FERN) {
+            activity::merge(&mut next, activity::fern_reply(&tool["output"]));
         }
         next["status"] = if done { "completed" } else { "inProgress" }.into();
         for error in [&tool["error"], &agents["error"]] {

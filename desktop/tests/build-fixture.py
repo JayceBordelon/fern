@@ -53,7 +53,7 @@ swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
 swap(src / "main.rs", "            console::console_open,", "")
 # Stand-ins must never talk to the installed daemon or inspect configured MCP servers.
 swap(src / "history.rs", "const FIXTURE: bool = false;", "const FIXTURE: bool = true;")
-swap(src / "garden.rs", "127.0.0.1:4319", "127.0.0.1:1")
+swap(src / "live.rs", "const DAEMON: &str = fern::DAEMON_URL;", 'const DAEMON: &str = "http://127.0.0.1:1";')
 quote = lambda path: json.dumps(str(path), ensure_ascii=False)
 swap(src / "diagnostics.rs", "fern::state_dir()", f"std::path::PathBuf::from({quote(home)})", expected=2)
 swap(src / "chat.rs", '"workspace":workspace', '"workspace":'+quote(home))
@@ -71,6 +71,7 @@ fn fixture_done(ok: bool, summary: String) {
 }
 fn main() {""")
     swap(src / "main.rs", "            render_failed,", "            fixture_done, render_failed,")
+    swap(src / "main.rs", "            let window = app.config()", "            let mut window = app.config()")
     swap(src / "main.rs", "            let _view = WebviewWindowBuilder::from_config", """            if std::env::args_os().any(|s| s == "--narrow") {
                 window.width = 620.;
                 window.height = 540.;

@@ -54,8 +54,8 @@ export function operation({kind,action:step,text="",target="",worker="",model=""
   const name=mcp?.[2] || (server || kind==="dynamicToolCall"?suffix:prefix) || "Tool";
   const tool=kind==="dynamicToolCall"?name:text;
   const action=name.replaceAll("_"," ").trim() || "Tool";
-  if(server.toLowerCase()==="garden")
-    return {label:"Garden",detail:join(action,target,worker,model),verb:"Garden · "+action,tool,target,icon:"garden"};
+  if(server.toLowerCase()==="fern")
+    return {label:"Fern",detail:join(action,target,worker,model),verb:"Fern · "+action,tool,target,icon:"fern"};
   const place=places.exec((server+" "+name).replace(/[_-]+/g," "));
   if(place){
     const icon=place[1]?"computer":"browser", [label,verb]=operations[icon];
@@ -89,7 +89,8 @@ function preview(detail){
   return chars.length<=56?text:chars.slice(0,32).join("")+"…"+chars.slice(-20).join("");
 }
 function showResult(row,waiting){
-  const outcome=waiting && row.status==="inProgress"?"Awaiting decision…":outcomes[row.status];
+  const outcome=row.status!=="inProgress"?outcomes[row.status]:
+    waiting?"Awaiting decision…":row.progress||outcomes.inProgress;
   set(row.result,outcome);
   row.title.setAttribute("aria-label",[row.label,row.detail.textContent,outcome].filter(Boolean).join(", "));
 }
@@ -253,7 +254,7 @@ export class Timeline {
     set($("elapsed"),duration(performance.now()-this.start));
     set($("metrics"),[turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
     $("thinking").classList.toggle("waiting",this.waiting && this.phase!=="stop");
-    $("escape").hidden=this.phase==="stop"||this.waiting;
+    $("escape").hidden=this.phase==="stop";
   }
   begin(prompt,model,effort){
     this.stream.clear();this.lastGroup=null;this.active.clear();
@@ -268,7 +269,12 @@ export class Timeline {
     if(!this.turn)return;
     if(event.type==="plan")this.plan(event.steps);
     if(event.type==="usage")this.turn.usage=event;
-    if(event.type==="progress")this.turn.phase=event.phase;
+    if(event.type==="progress"){
+      if(event.id){
+        const row=this.active.get(event.id);
+        if(row){row.progress=preview(event.detail);showResult(row,this.waiting);}
+      }else this.turn.phase=event.phase;
+    }
     this.tick();
   }
   plan(steps){
@@ -418,7 +424,7 @@ export class Timeline {
       if(!row.reported){row.reported=true;this.formatError();}
     }
   }
-  finish(status){
+  finish(status,reason){
     this.stream.flush();this.stream.clear();
     const turn=this.turn;
     if(!turn)return;
@@ -440,6 +446,7 @@ export class Timeline {
     footer.append(metadata);
     if(turn.answers.length)footer.append(copyButton(()=>turn.answers.map(r=>r.body).join("\n\n")));
     if(failed||stopped)footer.append(actionButton("Restore prompt",()=>this.restore(turn.prompt)));
+    if(failed&&reason)footer.append(el("div",reason,"turn-error"));
     turn.identity.classList.add("settled");
     this.root.append(footer);
     for(const step of turn.plan?.body.children||[]){

@@ -4,11 +4,11 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 
 **Version 1.0.0.** This is the first Desktop release after the CLI previews. Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
 
-**Database compatibility.** The new daemon upgrades the ledger to v10. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
+**Database compatibility.** The new daemon upgrades the ledger to v11. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
 
 ## Start a chat
 
-1. Open the app or run `fern desktop` from your workspace with this checkout’s CLI. See [launch options](../docs/garden.md#desktop-garden) if the CLI cannot find the app.
+1. Open the app or run `fern desktop` from your workspace with this checkout’s CLI. If the CLI cannot find the app, set `FERN_DESKTOP_BIN` to its executable. Otherwise Fern looks for `fern-desktop` beside `fern`, then on `PATH`.
 2. Type a message and press **Enter**. Fern asks for a default model, effort and workspace when needed. Change the default in **Settings** before starting a new conversation. Resumed chats stay with their original client.
 
 Finder and the Dock use the dark green icon when Fern is closed. While Fern runs, **Settings > Dock icon** lets you follow macOS appearance with **System** or choose **Light** or **Dark**.
@@ -17,6 +17,7 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 |---|---|
 | Insert a line break | Shift+Enter |
 | Send or follow up | Enter |
+| Interrupt and send the new message | Cmd+Enter on macOS, Ctrl+Enter elsewhere |
 | Attach an image | Drop, paste or `/attach` in a supported chat |
 | Open Settings | `/settings` |
 | Recall a prompt | ↑ |
@@ -25,7 +26,11 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 | Expand or collapse all tools and plans | Ctrl+O |
 | Interrupt a reply | Escape |
 
-Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it.
+Escape stops the current reply and leaves the editor open. A new message can go out immediately while earlier queued messages stay paused.
+
+Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it. Fern retries once when a failed turn reports zero input and output tokens and there is no sign the request was used. A second failure shows the client’s error and returns the prompt to the editor once any newer draft has been sent.
+
+Fern resizes large images locally to fit the 5 MiB encoded limit and a 1,568-pixel long edge. Resize images over 8,000 pixels on a side or 24 megapixels before attaching them. Fern converts HEIC to JPEG when the system supports it. Resizing an animated image sends a still frame.
 
 Select a source link to reveal the file in your workspace. Fern asks before opening a web link. Replies support nested lists, tables, checklists, JSON, diffs and display equations. **Copy** below a reply keeps the original Markdown.
 
@@ -38,7 +43,7 @@ The progress line shows elapsed time, active tools and reported phases. **Thinki
 | Client | In chat | Reopening a chat |
 |---|---|---|
 | Codex | Questions, command and file edit approvals, turn-scoped permissions and MCP forms | Close the other client first. Fern can replay the saved thread. |
-| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output) and tool decisions under your permission settings | Continues by session ID on the next message. |
+| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output), questions with selectable or custom answers, and tool decisions under your permission settings | Continues by session ID on the next message. |
 | Antigravity | Step updates and [headless replies](https://antigravity.google/docs/cli/headless/) | Continues by conversation ID on the next message. |
 
 For Claude and Antigravity, Fern shows a continuation marker. Read earlier messages in the native client.
@@ -57,7 +62,7 @@ Antigravity can deny actions that need interactive review. Select an Antigravity
 
 **Permissions** shows the scopes the client can actually offer. Review each operation before approving. A provider or operating system may still require another decision. Closing a session does not undo an operation already performed.
 
-**Local activity** keeps up to 30 days of searchable workspace metadata. Export or delete it here. The ledger excludes message text and images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
+**Local activity** keeps up to 30 days of searchable workspace metadata. Export or delete it here. The local ledger also stores the full text of messages between agents so Fern can replay them. Exports and sync omit that text. The ledger excludes images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
 
 **Personalization** keeps notes on this computer, scoped to this workspace or all workspaces in your Fern home. Save a preference such as “Use pnpm for package installs.” Type “Install a package” in chat. Expand **Fern recalled** to see its source, scope, matching words and estimated cost. Check only what you want this provider to receive. Nothing is selected by default. A receipt under the message lets you rate the note.
 
@@ -69,7 +74,7 @@ The seven-day summary counts messages with selected notes, skipped offers, estim
 
 **Connector handoffs** start with one proposed operation. Review the destination, arguments and recipient before allowing a separate client to check for the tool. The receiving client uses its own account and native rules. If its policy allows a different action without asking, detection may come too late to prevent it. Review the result before choosing to send an update back. Use **Connections** to set up future access. A declined or uncertain action needs human review.
 
-**Follow-ups** join the current Codex turn when possible. Otherwise they wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text and check the provider transcript before resending a message whose delivery is uncertain.
+**Follow-ups** join the current Codex or Claude turn when possible. Claude confirms delivery when it reads the message. If the final answer has started, the follow-up opens its own turn. Other messages wait in order, including during approvals. You can edit or cancel pending messages. Restart recovery keeps identifiers and lengths locally. Re-enter the text, reattach any images and check the provider transcript before resending a message whose delivery is uncertain.
 
 ### Settings > Advanced
 
@@ -79,13 +84,17 @@ Advanced also offers accounts, preferences, plan usage and shutdown. **Stop Fern
 
 **Desktop failures** groups up to 100 entries in `desktop-failures.json` in Fern’s state directory. Fern replaces this private file atomically. It stores only client, stage, code, latest timestamp and count. It excludes messages, paths and arguments. [Worker failure sharing](../docs/account.md#share-failures) is separate.
 
-## Garden
+## Workers
 
-Chat shows only workers active on its run. Select a worker for its task, model and estimated cost. Escape closes the inspector. The standalone Garden also shows waiting and completed tasks in **Run history**. Pausing motion keeps labels live. Reduced motion starts the Garden paused. Speech bubbles last up to four seconds.
+When the chat starts workers, the lead and each worker appear on one line above the message box. A worker shows its role, model, state, reported progress and latest status. Its color follows its model family. A message to a worker travels out from the lead, and a worker’s note, question or result travels back. Reduced motion highlights the path instead.
+
+Select a worker for its task, open question, final reply and messages. Escape closes it. When a worker asks a question, the question waits above the message box. **Reply** answers that worker directly.
+
+This chat’s lead receives workers’ messages after your own follow-ups. A question or a result goes to the lead at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the lead is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
 
 - Use `fern desktop --no-orchestrator` to omit the delegation prompt.
-- Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent.
-- In a Fern-launched Antigravity conversation, ask for Garden’s `task_list` to see worker titles, progress, states and estimates. This requires the updated daemon. Fern uses `--no-server` and does not publish tasks to Google’s conversation store.
+- Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent, and its lead receives its own messages.
+- In a Fern-launched Antigravity conversation, ask for Fern’s `task_list` to see worker titles, progress, states and estimates. This requires the updated daemon. Fern uses `--no-server` and does not publish tasks to Google’s conversation store.
 
 ### Worker estimates
 
