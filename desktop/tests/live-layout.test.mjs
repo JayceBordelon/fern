@@ -1,12 +1,36 @@
-// Run with CHROME_BIN set to a Chromium executable and node --test tests/live-layout.mjs.
 // The page loads the real styles and layer without connecting a client or a daemon.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {accessSync,constants,existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {homedir,tmpdir} from "node:os";
+import {delimiter,join} from "node:path";
 import {test} from "node:test";
 import {pathToFileURL} from "node:url";
+
+function findChromium(){
+  if(process.env.CHROME_BIN)return process.env.CHROME_BIN;
+  const cache=process.platform==="darwin"?join(homedir(),"Library/Caches"):process.env.XDG_CACHE_HOME||join(homedir(),".cache");
+  const browsers=process.env.PLAYWRIGHT_BROWSERS_PATH||join(cache,"ms-playwright");
+  const paths=[];
+  if(existsSync(browsers)){
+    const versions=readdirSync(browsers).filter(d=>/^chromium(_headless_shell)?-\d+$/.test(d)).sort().reverse();
+    for(const version of versions){
+      const root=join(browsers,version);
+      for(const dir of readdirSync(root)){
+        if(!dir.startsWith("chrome"))continue;
+        for(const bin of ["chrome-headless-shell","headless_shell","chrome","Chromium.app/Contents/MacOS/Chromium",
+          "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"])paths.push(join(root,dir,bin));
+      }
+    }
+  }
+  paths.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","/Applications/Chromium.app/Contents/MacOS/Chromium");
+  for(const dir of process.env.PATH.split(delimiter)){
+    for(const bin of ["chromium","chromium-browser","google-chrome","chrome-headless-shell"])paths.push(join(dir,bin));
+  }
+  return paths.find(path=>{
+    try{accessSync(path,constants.X_OK);return true;}catch{return false;}
+  });
+}
 
 function checkLayout(Crew,createLayer,wide,tall){
   const errors=[];
@@ -49,6 +73,13 @@ function checkLayout(Crew,createLayer,wide,tall){
   }
   const quote=get(".crew-quote");
   check(quote.scrollHeight>quote.clientHeight,"Long question must scroll");
+  const editing=get(".crew-reply textarea");
+  editing.value="Keep the current file";
+  editing.setSelectionRange(5,8);
+  crew.row({milestone:{run_id:"test",agent_id:"w1",done:1,total:2,label:"Checking"}});
+  layer.render(crew.view());
+  check(document.activeElement===editing&&editing.selectionStart===5&&editing.selectionEnd===8&&
+    editing.value==="Keep the current file","Reply lost editing focus or selection on redraw");
   const close=get(".crew-close");
   close.focus();
   layer.render(crew.view());
@@ -156,8 +187,10 @@ function checkLayout(Crew,createLayer,wide,tall){
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 
+const chrome=findChromium();
+const skip=chrome?false:"No Chromium found. Set CHROME_BIN to run the worker layout tests.";
 for(const [width,height] of [[580,480],[1160,800]]){
-  test("Worker layout at "+width+" by "+height,t=>{
+  test("Worker layout at "+width+" by "+height,{skip},t=>{
     const root=mkdtempSync(join(tmpdir(),"fern-live-"));
     t.after(()=>rmSync(root,{force:true,recursive:true}));
     const ui=new URL("../ui/",import.meta.url);
@@ -176,7 +209,7 @@ for(const [width,height] of [[580,480],[1160,800]]){
     const file=join(root,"window.html");
     writeFileSync(join(root,"layout.html"),page);
     writeFileSync(file,`<iframe width="${width}" height="${height}" src="layout.html"></iframe>`);
-    const html=execFileSync(process.env.CHROME_BIN,[
+    const html=execFileSync(chrome,[
       "--headless","--disable-background-networking","--disable-sync","--no-first-run","--use-mock-keychain",
       "--allow-file-access-from-files","--user-data-dir="+join(root,"profile"),"--disable-extensions",
       "--dump-dom",pathToFileURL(file).href

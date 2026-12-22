@@ -69,8 +69,11 @@ test("Streaming text leaves Reply alone and live updates keep the focused contro
   reply.onclick();
   const close=mount.find("crew-close"), field=mount.find("crew-reply").children[0];
   field.value="Draft";
-  close.focus();
   mail(3,"question");frame();
+  assert.equal(document.activeElement,field);
+  close.focus();
+  mail(4,"note");frame();
+  assert.equal(document.activeElement,close);
   assert.ok(close.isConnected);
   assert.equal(mount.find("crew-reply").children[0],field);
   assert.equal(field.value,"Draft");
@@ -78,7 +81,8 @@ test("Streaming text leaves Reply alone and live updates keep the focused contro
   mount.find("crew-lead").find("crew-hit").onclick();
   const link=mount.find("crew-row-link");
   link.focus();
-  mail(4,"note");frame();
+  mail(5,"note");frame();
+  assert.equal(document.activeElement,link);
   assert.ok(link.isConnected);
 });
 
