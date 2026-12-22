@@ -52,6 +52,9 @@ jobs:
             git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
             while IFS= read -r file; do
               case "$file" in
+                prompts/README.md | defaults/README.md) ;;
+                # Compiled into the binary, so even a new .md file here is code.
+                prompts/* | defaults/*) cli=true desktop=true ;;
                 docs/* | docs-site/* | server/* | site/* | *.md | .github/ISSUE_TEMPLATE/*) ;;
                 desktop/*) desktop=true ;;
                 *) cli=true desktop=true ;;
