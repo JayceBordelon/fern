@@ -168,6 +168,46 @@ test("Claude confirms current-turn delivery only at the echo",async t=>{
   assert.equal(actions.length,1);
 });
 
+test("Compaction shows the message at once, frees the composer and never repeats it",async t=>{
+  const {actions,emit,field,key,nodes}=await setup(t,"claude");
+  emit("done",{status:"completed"});
+  await key("long chat");
+  assert.equal(actions.shift().text,"long chat");
+  assert.equal(field.readOnly,true);
+  emit("progress",{phase:"compacting"});
+  const shown=()=>nodes.messages.textContent.split("long chat").length-1;
+  assert.equal(shown(),1);
+  assert.equal(field.value,"");
+  assert.equal(field.readOnly,false);
+  assert.match(nodes.operation.textContent,/Compacting/);
+  await key("next");
+  assert.equal(actions.length,0);
+  assert.match(nodes.outbox.textContent,/next/);
+  emit("progress",{phase:""});
+  emit("sent",{turn:"two"});
+  assert.equal(shown(),1);
+  emit("delta",{id:"two/a",text:"Answer"});
+  emit("done",{status:"completed"});await settle();
+  assert.match(nodes.messages.textContent,/Answer/);
+  assert.equal(actions.shift().text,"next");
+});
+test("A message stopped or lost during compaction returns to an empty composer",async t=>{
+  for(const lost of [false,true]){
+    const {actions,emit,field,key,escape}=await setup(t,"claude");
+    emit("done",{status:"completed"});
+    await key("long chat");actions.length=0;
+    emit("progress",{phase:"compacting"});
+    if(lost)emit("closed",{message:"Gone"});
+    else{
+      escape();await settle();
+      assert.equal(actions.shift().type,"stop");
+      emit("done",{status:"interrupted"});
+    }
+    await settle();
+    assert.equal(field.value,"long chat");
+    assert.equal(field.readOnly,false);
+  }
+});
 test("Claude's late echo opens a new turn without resending or losing either answer",async t=>{
   for(const interrupt of [false,true]){
     const {key,emit,actions,nodes}=await setup(t,"claude");

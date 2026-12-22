@@ -534,6 +534,23 @@ async fn claude_background_output_before_a_user_echo_has_its_own_turn() {
 }
 
 #[tokio::test]
+async fn claude_reports_compaction_before_it_confirms_the_message() {
+    let mut client = Client::start("claude").await;
+    client.send("compact").await;
+    client.event("session").await;
+    assert_eq!(client.event("progress").await["phase"], "compacting");
+    assert_eq!(client.event("progress").await["phase"], "");
+    client.event("sent").await;
+    assert_eq!(client.event("item").await["item"]["text"], "compact");
+    assert_eq!(client.event("done").await["status"], "completed");
+    client.send("compact-stop").await;
+    assert_eq!(client.event("session").await["type"], "session");
+    assert_eq!(client.event("progress").await["phase"], "compacting");
+    client.tx.send(Action::Stop).await.unwrap();
+    assert_eq!(client.event("done").await["status"], "interrupted");
+}
+
+#[tokio::test]
 async fn claude_resumes_the_same_session_on_exit_or_route_change() {
     let mut client = Client::start("claude").await;
     let mut last = None;

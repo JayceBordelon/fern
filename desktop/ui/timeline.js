@@ -13,6 +13,7 @@ const el=(tag, value="", cls="")=>{
   return node;
 };
 const $=id=>document.getElementById(id);
+const compacting="This can take a minute or two. Stopping starts it over.";
 const phases={thinking:"Thinking",writing:"Writing",planning:"Planning",compacting:"Compacting context",retrying:"Retrying"};
 const outcomes={inProgress:"Running",completed:"Succeeded",failed:"Failed",declined:"Declined",
   interrupted:"Interrupted",unknown:"No result reported"};
@@ -223,7 +224,7 @@ export class Timeline {
   clear(){
     this.stream.clear();this.items.clear();
     this.root.replaceChildren();this.sticky=true;
-    this.turn=null;this.lastGroup=null;this.sequence=0;this.active=new Map();
+    this.turn=null;this.lastGroup=null;this.sequence=0;this.active=new Map();this.early="";
     this.state("");
   }
   state(phase,waiting=false,driver=""){
@@ -234,6 +235,7 @@ export class Timeline {
     this.root.setAttribute("aria-busy",String(!!phase));
     $("thinking").hidden=!phase;
     if(!phase){
+      this.early="";
       clearInterval(this.timer);this.timer=null;
       return;
     }
@@ -248,14 +250,15 @@ export class Timeline {
   tick(){
     this.stream.flushIfStalled();
     const turn=this.turn;
+    const step=turn?turn.phase:this.early;
     const count=this.active.size, tool=this.active.values().next().value;
     const label=this.phase==="stop"?"Stopping":this.waiting?"Waiting for your answer":
       this.phase==="opening"?"Connecting to "+this.driver:
-      turn?.phase==="retrying"?"Retrying":count?tool.verb+(count>1?" +"+(count-1):""):
-      phases[turn?.phase]||"Working";
+      step==="retrying"?"Retrying":count?tool.verb+(count>1?" +"+(count-1):""):
+      phases[step]||"Working";
     set($("operation"),label+"…");
     set($("elapsed"),duration(performance.now()-this.start));
-    set($("metrics"),[turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
+    set($("metrics"),step==="compacting"&&this.phase!=="stop"?compacting:[turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
     $("thinking").classList.toggle("waiting",this.waiting && this.phase!=="stop");
     $("escape").hidden=this.phase==="stop";
   }
@@ -270,7 +273,11 @@ export class Timeline {
     this.tick();
   }
   update(event){
-    if(!this.turn)return;
+    if(!this.turn){
+      // A client can report what it is doing before it accepts the message.
+      if(event.type==="progress"&&!event.id){this.early=event.phase;this.tick();}
+      return;
+    }
     if(event.type==="plan")this.plan(event.steps);
     if(event.type==="usage")this.turn.usage=event;
     if(event.type==="progress"){

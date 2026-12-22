@@ -405,6 +405,18 @@ for line in sys.stdin:
             # The new user input is already on stdin when the background turn starts.
             notification()
             finish("Background answer")
+        if value.startswith("compact"):
+            # Claude compacts a long chat before it echoes the input.
+            send({"type":"system","subtype":"init","session_id":thread})
+            def status(**fields):
+                send(dict(type="system",subtype="status",session_id=thread,**fields))
+            status(status="requesting")
+            status(status="compacting")
+            if value == "compact-stop":
+                time.sleep(60)
+                break
+            status(status="compacting")
+            status(status=None,compact_result="success")
         replay(request)
         if value == "closed-input":
             os.close(0)
@@ -414,6 +426,9 @@ for line in sys.stdin:
         send({"type":"system","subtype":"init","session_id":thread})
         if value == "behind":
             finish("User answer")
+            continue
+        if value == "compact":
+            finish(value)
             continue
         if value == "notify":
             finish("Scheduled")
