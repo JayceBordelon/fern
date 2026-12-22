@@ -11,23 +11,25 @@ The driver assigns one writer per shared change and checks progress before reass
 
 Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
-## Garden tools
+## Fern tools
 
 | Tool | Use |
 | --- | --- |
 | `routing_guide` | The driver can read model recommendations by domain. Takes no arguments. |
-| `worker_start` | Give a task type, title and prompt. Fern returns a worker ID and explains its model and effort choice. |
-| `worker_status` | Check progress, the last reply or an error. |
+| `worker_start` | Give a task type, title and prompt. Fern returns the worker ID immediately. Questions and final replies arrive automatically with push delivery. |
+| `worker_status` | Check the latest reply, reply history, pending messages, last delivered sequence or error. |
 | `task_list` | List this run’s workers, progress and estimated costs. |
-| `worker_send` | Correct a finished worker in the same session. Start a new worker for unrelated work. |
+| `worker_send` | Send a message to one worker or `*` for active workers. Pass the question’s sequence in `re` to answer it. |
+| `tell_lead` | Workers send notes and questions to the lead. |
+| `worker_wait` | Leads without push delivery wait up to 20 seconds for messages. |
 | `worker_stop` | Stop a running worker and its child processes. |
 | `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
-| `say` | A running worker can show a short sentence above its character for four seconds. |
+| `say` | A running worker can show a one-line status. |
 | `worker_state` | A running worker can report `waiting` with an optional reason, then return to `working`. |
 
-### Specialists and speech
+### Specialists and status
 
-Set the optional `specialist` on `worker_start` to give the worker a focused brief and matching character. Its role, model routing and permissions still apply. With no specialty, the garden uses the existing role to choose a character.
+Set the optional `specialist` on `worker_start` to give the worker a focused brief. Its role, model routing and permissions still apply.
 
 - Build with `researcher`, `coder` or `reviewer`.
 - Check quality with `debugger`, `tester` or `profiler`.
@@ -35,7 +37,7 @@ Set the optional `specialist` on `worker_start` to give the worker a focused bri
 - Plan with `planner`, `explorer` or `architect`.
 - Operate with `analyst`, `operator` or `librarian`.
 
-Workers can call `say({"text":"I found the resize bug."})` independently of milestones. Keep it to one sentence of at most 44 characters. Use plain language that is safe for anyone watching. A new line replaces only that worker's previous bubble. Leave secrets, code and private inputs out. Neither tool accepts a target worker.
+Workers can call `say({"text":"I found the resize bug."})` independently of milestones. Keep it to one sentence of at most 44 characters. Use plain language that is safe for anyone watching. A new line replaces only that worker's previous status. Leave secrets, code and private inputs out. Neither tool accepts a target worker.
 
 ## Model selection
 
@@ -51,7 +53,7 @@ To override cost, failure history and minimum headroom, pass an exact [model ID]
 
 ## Failures
 
-Fern records a failure when a running worker fails or is stopped. An idle follow-up or a retry in the same run with the same title and task type also counts if that turn has no failure yet. Fern blames the driver for a recorded retry with a rewritten brief on the same model.
+Fern records a failure when a running worker fails or is stopped. A retry in the same run with the same title and task type also counts if that turn has no failure yet. A message that resumes a worker does not count as a retry. Fern blames the driver for a recorded retry with a rewritten brief on the same model.
 
 Before retrying a wrong, incomplete, broken, slow or costly result, the driver should call `report_failure` once if Fern has not already recorded it. Pass `worker`, `kind`, `explanation` and `blame`. Use `orchestrator` for a bad brief and `worker` for a worker error. Only worker blame affects model selection.
 
@@ -61,4 +63,4 @@ Run `fern failures` to see recent counts by worker model and by driver model. Re
 
 Assign each worker a clean Git worktree with `cwd`. A running worker can use `commit` with a message to stage all changes in that worktree and commit with the configured Git identity. The tool returns the commit ID.
 
-Codex workers can write in their workspace. Claude Code workers accept edits without prompting. Antigravity workers skip permission prompts. Authorize `full_access` per task to bypass Codex sandboxing and approvals or Claude Code permission checks. The garden marks those workers with `! full`.
+Workers can use the network with workspace access. Authorize `full_access` per task to bypass the harness sandbox and permission checks.
