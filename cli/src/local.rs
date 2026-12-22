@@ -90,7 +90,38 @@ async fn write(stream: &mut UnixStream, value: &Value, limit: usize) -> Result<(
     Ok(())
 }
 
-async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Connection>> {
+#[cfg(target_os = "macos")]
+fn peer_pid(io: &UnixStream) -> Result<i32> {
+    use std::os::fd::AsRawFd;
+    // Ask for the connecting process, even if it has a delegated effective PID.
+    let mut pid: libc::pid_t = 0;
+    let mut len = size_of_val(&pid) as libc::socklen_t;
+    // SAFETY: the socket remains open and the output buffer has the declared size.
+    let rc = unsafe {
+        libc::getsockopt(
+            io.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut len,
+        )
+    };
+    ensure!(
+        rc == 0 && pid > 0,
+        "Could not identify the local lead process."
+    );
+    Ok(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_pid(io: &UnixStream) -> Result<i32> {
+    // Tokio obtains SO_PEERCRED on Linux.
+    io.peer_cred()?
+        .pid()
+        .ok_or_else(|| anyhow::anyhow!("Could not identify the local lead process."))
+}
+
+async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<Connection>>> {
     let peer = io.peer_cred()?;
     // SAFETY: geteuid reads the effective process user without dereferencing pointers.
     ensure!(
@@ -105,17 +136,21 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Conn
     fields.remove("v");
     let area = fields.remove("area").unwrap_or_default();
     if area == "lead" {
-        let pid = peer
-            .pid()
-            .ok_or_else(|| anyhow::anyhow!("Unknown IPC peer."))?;
-        let lead = app.connect_lead(
-            request["run"].as_str().unwrap_or_default(),
-            request["desktop"] == true,
-            pid,
-        )?;
-        if let Some(cwd) = request["cwd"].as_str() {
-            app.watch_files(request["run"].as_str().unwrap(), "lead", Path::new(cwd))?;
-        }
+        let run = request["run"].as_str().unwrap_or_default();
+        let register = || {
+            let lead = app.connect_lead(run, request["desktop"] == true, peer_pid(io)?)?;
+            if let Some(cwd) = request["cwd"].as_str() {
+                app.watch_files(run, "lead", Path::new(cwd))?;
+            }
+            Ok::<_, anyhow::Error>(lead)
+        };
+        let lead = match register() {
+            Ok(lead) => lead,
+            Err(error) => {
+                write(io, &json!({"error":error.to_string()}), MAX_REPLY).await?;
+                return Ok(None);
+            }
+        };
         // Once a child has spawned, finish registering its monitor even if
         // this connection times out before the handshake is complete.
         let owner = app.clone();
@@ -192,6 +227,9 @@ pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<(UnixStr
         )
         .await?;
         let reply = read(&mut io, MAX_REPLY).await?;
+        if let Some(reason) = reply["error"].as_str() {
+            bail!("{reason}");
+        }
         let token = reply["token"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Lead registration failed."))?;

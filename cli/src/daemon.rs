@@ -356,17 +356,23 @@ async fn require_native(request: axum::extract::Request, next: axum::middleware:
     next.run(request).await
 }
 async fn rpc(State(app): State<App>, mut headers: HeaderMap, Json(msg): Json<Value>) -> Response {
-    if app.authorize(&mut headers).is_err() {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+    let registration = match app.authorize(&mut headers) {
+        Ok(lead) => lead,
+        Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+    };
     // A long poll owns its subscription only while the client is connected.
     if msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait" {
+        drop(registration);
         return dispatch(app, headers, msg).await;
     }
     // A disconnected client must not strand a child between spawn and monitor registration.
-    tokio::spawn(dispatch(app, headers, msg))
-        .await
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    tokio::spawn(async move {
+        // Keep the run reserved until any worker started by this call is registered.
+        let _registration = registration;
+        dispatch(app, headers, msg).await
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     struct Running<'a>(&'a AtomicUsize);
