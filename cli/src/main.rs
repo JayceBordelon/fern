@@ -53,8 +53,8 @@ impl Args {
             let key = match arg.as_str() {
                 "-v" => "version",
                 "-h" => "help",
-                "--full" => bail!("unknown option --full."),
                 s if s.starts_with("--") => &s[2..],
+                s if s.starts_with('-') && s != "-" => bail!("unknown option {s}."),
                 _ => {
                     parsed.positional.push(arg);
                     continue;
@@ -62,12 +62,29 @@ impl Args {
             };
             let value = if BOOLEAN.contains(&key) {
                 String::new()
-            } else {
+            } else if matches!(
+                key,
+                "attach"
+                    | "driver"
+                    | "model"
+                    | "run"
+                    | "agent"
+                    | "worker-cwd"
+                    | "after"
+                    | "share-failures"
+            ) {
                 it.next()
+                    .filter(|v| !v.starts_with('-'))
                     .with_context(|| format!("--{key} needs a value"))?
+            } else {
+                bail!("unknown option --{key}. Put harness flags after --.");
             };
             parsed.flags.insert(key.into(), value);
         }
+        ensure!(
+            !parsed.has("claude-channel") || parsed.positional.first().is_some_and(|s| s == "mcp"),
+            "--claude-channel is only for fern mcp. Set FERN_CLAUDE_CHANNEL=1 for a terminal Claude lead."
+        );
         Ok(parsed)
     }
 }
@@ -534,20 +551,26 @@ mod tests {
         );
     }
     #[test]
-    fn unknown_flags_take_a_value() {
-        let args =
-            Args::parse(["--widget", "x", "desktop", "--attach", "s1"].map(str::to_owned)).unwrap();
-        assert_eq!(args.get("widget"), Some("x"));
-        assert_eq!(args.get("attach"), Some("s1"));
-        assert_eq!(args.positional, ["desktop"]);
-        assert!(Args::parse(["--widget"].map(str::to_owned)).is_err());
+    fn unknown_flags_fail_before_consuming_a_command() {
+        for flag in ["--widget", "--no-garden", "-x"] {
+            let error = Args::parse([flag, "desktop"].map(str::to_owned))
+                .err()
+                .unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("unknown option {flag}"))
+            );
+        }
         assert!(Args::parse(["--attach"].map(str::to_owned)).is_err());
+        assert!(Args::parse(["--claude-channel"].map(str::to_owned)).is_err());
+        assert!(Args::parse(["mcp", "--claude-channel"].map(str::to_owned)).is_ok());
     }
     #[test]
     fn short_flags_and_bare_dashes_preserve_positionals() {
-        let args = Args::parse(["-v", "-h", "-", "-x", "--", "-v"].map(str::to_owned)).unwrap();
+        let args = Args::parse(["-v", "-h", "-", "--", "-v"].map(str::to_owned)).unwrap();
         assert!(args.has("version") && args.has("help"));
-        assert_eq!(args.positional, ["-", "-x"]);
+        assert_eq!(args.positional, ["-"]);
         assert_eq!(args.rest, ["-v"]);
     }
 }
