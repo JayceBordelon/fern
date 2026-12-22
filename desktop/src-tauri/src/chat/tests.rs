@@ -1732,3 +1732,15 @@ async fn viewer_rejects_foreign_runs_and_stale_chat_keys() {
     chat.shutdown().await;
     assert!(chat.workspace("run-a", None).await.is_err());
 }
+
+#[test]
+fn task_action_can_only_list_the_current_runs_tasks() {
+    assert_eq!(
+        task_query("run-a", "tasks", &json!({})).unwrap(),
+        json!({"run":"run-a"})
+    );
+    assert!(task_query("run-a", "tasks", &json!({"run":"run-b"})).is_err());
+    for op in ["task_cancel", "task_queue", "reply", "worktrees"] {
+        assert!(task_query("run-a", op, &json!({})).is_err());
+    }
+}

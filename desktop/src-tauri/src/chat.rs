@@ -420,6 +420,29 @@ pub async fn chat_close(chat: State<'_, Chat>, key: u64) -> Result<()> {
     Ok(())
 }
 
+// The tree may read the task list for this chat. Never forward a caller's
+// operation or an override for the run to the private daemon socket.
+fn task_query(run: &str, op: &str, args: &Value) -> Result<Value> {
+    if op != "tasks" || !args.as_object().is_some_and(|fields| fields.is_empty()) {
+        return Err("Only reading this run's tasks is supported.".into());
+    }
+    Ok(json!({"run":run}))
+}
+
+#[tauri::command]
+pub async fn task_action(
+    chat: State<'_, Chat>,
+    run: String,
+    op: String,
+    args: Value,
+) -> Result<Value> {
+    chat.workspace(&run, None).await?;
+    let query = task_query(&run, &op, &args)?;
+    fern::local::request("tasks", query)
+        .await
+        .map_err(|_| "Could not read this run's tasks.".into())
+}
+
 #[tauri::command]
 pub async fn chat_action(chat: State<'_, Chat>, key: u64, action: Action) -> Result<()> {
     let guard = chat.0.lock().await;

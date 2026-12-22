@@ -107,6 +107,7 @@ fn main() {
             history::local_data,
             history::discover_connections,
             chat::chat_action,
+            chat::task_action,
             chat::chat_handoff,
             chat::chat_close,
             chat::chat_info,
