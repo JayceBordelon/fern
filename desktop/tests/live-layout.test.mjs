@@ -1,12 +1,36 @@
-// Run with CHROME_BIN set to a Chromium executable and node --test tests/live-layout.mjs.
 // The page loads the real styles and layer without connecting a client or a daemon.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {accessSync,constants,existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {homedir,tmpdir} from "node:os";
+import {delimiter,join} from "node:path";
 import {test} from "node:test";
 import {pathToFileURL} from "node:url";
+
+function findChromium(){
+  if(process.env.CHROME_BIN)return process.env.CHROME_BIN;
+  const cache=process.platform==="darwin"?join(homedir(),"Library/Caches"):process.env.XDG_CACHE_HOME||join(homedir(),".cache");
+  const browsers=process.env.PLAYWRIGHT_BROWSERS_PATH||join(cache,"ms-playwright");
+  const paths=[];
+  if(existsSync(browsers)){
+    const versions=readdirSync(browsers).filter(d=>/^chromium(_headless_shell)?-\d+$/.test(d)).sort().reverse();
+    for(const version of versions){
+      const root=join(browsers,version);
+      for(const dir of readdirSync(root)){
+        if(!dir.startsWith("chrome"))continue;
+        for(const bin of ["chrome-headless-shell","headless_shell","chrome","Chromium.app/Contents/MacOS/Chromium",
+          "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"])paths.push(join(root,dir,bin));
+      }
+    }
+  }
+  paths.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","/Applications/Chromium.app/Contents/MacOS/Chromium");
+  for(const dir of process.env.PATH.split(delimiter)){
+    for(const bin of ["chromium","chromium-browser","google-chrome","chrome-headless-shell"])paths.push(join(dir,bin));
+  }
+  return paths.find(path=>{
+    try{accessSync(path,constants.X_OK);return true;}catch{return false;}
+  });
+}
 
 function checkLayout(Crew,createLayer,wide,tall){
   const errors=[];
@@ -51,6 +75,13 @@ function checkLayout(Crew,createLayer,wide,tall){
   const quote=get(".crew-quote");
   check(quote.textContent===question,"Missing part of the question");
   check(quote.scrollHeight>quote.clientHeight,"Long question must scroll");
+  const editing=get(".crew-reply textarea");
+  editing.value="Keep the current file";
+  editing.setSelectionRange(5,8);
+  crew.row({milestone:{run_id:"test",agent_id:"w1",done:1,total:2,label:"Checking"}});
+  layer.render(crew.view());
+  check(document.activeElement===editing&&editing.selectionStart===5&&editing.selectionEnd===8&&
+    editing.value==="Keep the current file","Reply lost editing focus or selection on redraw");
   const close=get(".crew-close");
   close.focus();
   layer.render(crew.view());
@@ -89,15 +120,79 @@ function checkLayout(Crew,createLayer,wide,tall){
   layer.render(crew.view());
   check(get(".crew-ask button").getBoundingClientRect().right<=wide,"Long name pushes Reply off screen");
   get(".crew-ask button").click();
+  const draft=get(".crew-reply textarea");
+  draft.value="Yes, keep";
+  draft.dispatchEvent(new Event("input"));
   crew.message({seq:21,from:"lead",to:"w1",kind:"answer",re:20,text:"Read the diff"});
   layer.render(crew.view());
+  check(document.activeElement===get(".crew-card"),"Lead answer moved focus to an action");
+  check(get(".crew-draft textarea")?.value==="Yes, keep","Lead answer lost the draft");
   get(".crew-close").click();
   check(document.activeElement===get('[data-id="w1"] button'),"Focus lost when the question is answered");
+  const long=Array.from({length:60},(_,i)=>"Line "+i+" of the message.").join("\n");
+  crew.message({seq:22,from:"w2",to:"lead",kind:"note",text:"Note\n"+long});
+  crew.message({seq:23,from:"w2",to:"lead",kind:"done",status:"idle",text:"Reply\n"+long});
+  layer.render(crew.view());
+  layer.show("w2");
+  for(const text of mount.querySelectorAll(".crew-quote,.crew-msg p")){
+    const title=text.closest(".crew-part").querySelector("h3").textContent;
+    const range=document.createRange();
+    range.selectNodeContents(text);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    const selected=getSelection().toString();
+    text.scrollTop=400;
+    crew.row({milestone:{run_id:"test",agent_id:"w3",label:"Tests",done:1,total:3}});
+    layer.render(crew.view());
+    check(text.isConnected&&text.scrollTop===400,"Lost scroll in "+title);
+    check(selected&&getSelection().toString()===selected,"Lost selection in "+title);
+  }
+  const old=get(".crew-msg p");
+  crew.message({seq:24,from:"lead",to:"w2",kind:"note",text:"Another message"});
+  layer.render(crew.view());
+  check(get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
+    "Appending history replaced earlier messages");
+  layer.close();
+  layer.reset();
+  const crowd=new Crew("test");
+  const agent=i=>({run_id:"test",agent_id:"w"+i});
+  function inBand(selector){
+    const node=get(selector), box=get(".crew-band").getBoundingClientRect();
+    const rect=node?.getBoundingClientRect();
+    return node?.checkVisibility()&&rect.width>0&&rect.left>=box.left&&rect.right<=box.right&&
+      rect.top>=0&&rect.bottom<=tall;
+  }
+  for(let i=1;i<=20;i++){
+    const full=[12,14,20].includes(i);
+    crowd.row({agent:{...agent(i),access:full?"full":null}});
+    crowd.row({event:{...agent(i),kind:"agent_start",seq:i}});
+    if([11,13,19].includes(i))crowd.row({worker_state:{...agent(i),state:"waiting",reason:"Building"}});
+    if(!full)continue;
+    crowd.row({milestone:{...agent(i),done:3,total:11,label:"Test"}});
+    layer.render(crowd.view());
+    const band=get(".crew-band"), count=mount.querySelectorAll(".crew-node:not(.crew-lead,.crew-more)").length;
+    check(band.scrollWidth<=band.clientWidth,"Band overflows at "+i);
+    check(inBand('[data-id="w'+i+'"] .crew-full'),"Offscreen access warning at "+i);
+    check(inBand('[data-id="w'+i+'"] .crew-chip'),"Missing progress at "+i);
+    check(inBand('[data-id="w'+(i-1)+'"] .crew-badge'),"Offscreen waiting badge at "+i);
+    if(wide===580||i===20){
+      const more=get(".crew-more button");
+      check(count<i&&more?.innerText.includes("+"+(i-count))&&inBand(".crew-more"),"Missing folded count at "+i);
+      more?.click();
+      check(mount.querySelectorAll(".crew-row-link").length===i,"Incomplete roster at "+i);
+      layer.close();
+    }
+  }
+  for(let i=1;i<=20;i++)crowd.row({agent:{...agent(i),access:"full"}});
+  layer.render(crowd.view());
+  for(let i=1;i<=20;i++)check(inBand('[data-id="w'+i+'"] .crew-full'),"Crowd hides full access for w"+i);
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 
+const chrome=findChromium();
+const skip=chrome?false:"No Chromium found. Set CHROME_BIN to run the worker layout tests.";
 for(const [width,height] of [[580,480],[1160,800]]){
-  test("Worker layout at "+width+" by "+height,t=>{
+  test("Worker layout at "+width+" by "+height,{skip},t=>{
     const root=mkdtempSync(join(tmpdir(),"fern-live-"));
     t.after(()=>rmSync(root,{force:true,recursive:true}));
     const ui=new URL("../ui/",import.meta.url);
@@ -116,7 +211,7 @@ for(const [width,height] of [[580,480],[1160,800]]){
     const file=join(root,"window.html");
     writeFileSync(join(root,"layout.html"),page);
     writeFileSync(file,`<iframe width="${width}" height="${height}" src="layout.html"></iframe>`);
-    const html=execFileSync(process.env.CHROME_BIN,[
+    const html=execFileSync(chrome,[
       "--headless","--disable-background-networking","--disable-sync","--no-first-run","--use-mock-keychain",
       "--allow-file-access-from-files","--user-data-dir="+join(root,"profile"),"--disable-extensions",
       "--dump-dom",pathToFileURL(file).href

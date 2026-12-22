@@ -129,7 +129,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
 
   const history=node("crew").find("crew-history");
   assert.equal(history.textContent.split("Keep it.").length,2);
-  assert.ok(history.all("crew-msg-head").some(head=>head.text==="You · Answer"));
+  assert.equal(history.all("crew-msg-head").filter(head=>head.children[0].textContent==="You · Answer").length,1);
 
   // A closed chat is no lead.
   fire("fern-chat",{type:"closed",key:2});

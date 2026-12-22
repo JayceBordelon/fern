@@ -39,7 +39,7 @@
   color:var(--tint); font:700 11.5px/1 -apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif;
 }
 .crew-avatar::before { content:attr(data-mono); }
-.crew-lead .crew-avatar::before { content:none; }
+:is(.crew-lead,.crew-more) .crew-avatar::before { content:none; }
 #chat .crew-avatar svg { width:15px; height:15px; color:var(--mark); }
 #chat .crew-avatar svg .leaf { fill:currentColor; stroke:none; }
 .crew-avatar::after { content:""; position:absolute; inset:-4px; border-radius:50%; pointer-events:none; }
@@ -84,14 +84,16 @@
 
 .crew-id { display:none; }
 #crew[data-density=short] :is(.crew-say,.crew-state,.crew-meta) { display:none; }
-#crew[data-density=dots] .crew-band { overflow-x:auto; padding-bottom:5px; }
-#crew[data-density=dots] .crew-row { gap:4px; padding:0 5px; }
-#crew[data-density=dots] .crew-node { flex:1 0 37px; }
+#crew[data-density=dots] .crew-band { padding-bottom:5px; }
+#crew[data-density=dots] .crew-row { display:grid; grid-template-columns:repeat(var(--columns),minmax(0,1fr)); gap:12px 4px; padding:0 5px; }
+#crew[data-density=dots] .crew-rail { display:none; }
+#crew[data-density=dots] .crew-joined::before { content:""; position:absolute; right:50%; top:calc(var(--face) / 2 - .5px); width:calc(100% + 4px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none; }
 #crew[data-density=dots] button.crew-hit { justify-items:center; padding-right:0; }
 #crew[data-density=dots] .crew-text { justify-items:center; }
 #crew[data-density=dots] .crew-id { display:block; font-size:11px; color:var(--title); }
-#crew[data-density=dots] :is(.crew-name,.crew-state,.crew-say,.crew-full:not([hidden]) ~ .crew-chip) { display:none; }
-#crew[data-density=dots] .crew-line { font-size:11px; }
+#crew[data-density=dots] :is(.crew-name,.crew-state,.crew-say) { display:none; }
+#crew[data-density=dots] .crew-line { flex-direction:column; align-items:center; gap:2px; font-size:11px; }
+#crew[data-density=dots] .crew-chip { padding:0 2px; font-size:10px; }
 .crew-caption { display:none; margin:3px 0 0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--secondary); }
 #crew[data-density=dots] .crew-caption { display:block; }
 
@@ -160,6 +162,8 @@
 #chat #crew .crew-reply textarea:focus { border-color:var(--cream); outline:0; }
 #chat #crew .crew-reply button { margin:0; }
 .crew-reply small,.crew-problem { grid-column:1 / -1; margin:0; }
+.crew-draft small { grid-column:1; align-self:center; }
+#chat #crew .crew-draft button[type=button] { grid-area:2 / 2; margin:0; color:var(--detail); }
 .crew-problem { color:var(--warning); }
 
 .crew-history,.crew-roster { display:grid; gap:9px; margin:0; padding:0; list-style:none; }

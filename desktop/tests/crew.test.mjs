@@ -100,6 +100,57 @@ test("Roster and mailbox replay agree when a worker resumes and asks again",()=>
   }
 });
 
+test("A delayed waiting signal cannot replace a resumed worker's mailbox state",()=>{
+  const agent={run_id:run,agent_id:"w1"};
+  const start={event:{...agent,kind:"agent_start",seq:1,ts_ms:1001}};
+  const waiting={worker_state:{...agent,state:"waiting",reason:"First build",ts_ms:1002}};
+  const end={event:{...agent,kind:"agent_end",seq:2,ts_ms:1003}};
+  const resume={event:{...start.event,seq:4,ts_ms:1005}};
+  const mail=[msg(3,"w1","lead","done","Finished",{status:"idle",ts_ms:1004}),
+    msg(5,"w1","lead","note","Resumed",{ts_ms:1006})];
+  for(const order of [[start,waiting,end,mail[0],resume,mail[1]],[start,...mail,waiting,end,resume]]){
+    const crew=new Crew(run);
+    for(const row of order)if(row.kind)crew.message(row,{replay:true});else crew.row(row);
+    const w=crew.workers.get("w1");
+    assert.equal(w.state,"working");
+    assert.equal(w.reason,"");
+    crew.row({speech:{...agent,text:"Old attempt",ts_ms:1002}});
+    assert.equal(w.say,"");
+    crew.row({worker_state:{...waiting.worker_state,ts_ms:1007,reason:"Next build"}});
+    assert.equal(w.reason,"Next build");
+  }
+});
+
+test("Notes preserve waiting within an attempt and a queued restart clears it",()=>{
+  const agent={run_id:run,agent_id:"w1"};
+  const event=(seq,kind)=>({event:{...agent,kind,seq,ts_ms:1000+seq}});
+  const waiting={worker_state:{...agent,state:"waiting",reason:"Build",ts_ms:1002}};
+  const note=msg(5,"w1","lead","note","Checking",{ts_ms:1005});
+  for(const restart of [false,true]){
+    const roster=[event(1,"agent_start"),waiting];
+    if(restart)roster.push(event(3,"agent_end"),event(4,"agent_start"));
+    for(let split=0;split<=roster.length;split++){
+      const crew=new Crew(run);
+      for(const row of roster.slice(0,split))crew.row(row);
+      crew.message(note,{replay:true});
+      for(const row of roster.slice(split))crew.row(row);
+      const w=crew.workers.get("w1");
+      assert.equal(w.state,restart?"working":"waiting","Mailbox after row "+split);
+      assert.equal(w.reason,restart?"":"Build");
+    }
+  }
+});
+
+test("A delayed answer marks history even when the mailbox already closed the question",()=>{
+  const crew=new Crew(run);
+  crew.message(msg(1,"w1","lead","question","Ship?"));
+  crew.message(msg(3,"w1","lead","done","Finished",{status:"idle"}));
+  crew.message(msg(2,"lead","w1","answer","Yes",{re:1}));
+  const w=crew.workers.get("w1");
+  assert.equal(w.history[0].answered,true);
+  assert.equal(w.state,"done");
+});
+
 test("An early mailbox replay keeps only the questions from a queued resume",()=>{
   const crew=new Crew(run);
   for(const seq of [2,5])crew.message(msg(seq,"w1","lead","question","Choice?"),{replay:true});
@@ -198,6 +249,32 @@ test("A question and the person's answer make a round trip",()=>{
   assert.deepEqual(crew.replied("w9",1,"Nobody",11),[]);
 });
 
+test("The live region announces every new question once even from the same worker",async()=>{
+  const crew=new Crew(run), mount=dom();
+  const {createLayer}=await import("../ui/live.js");
+  const layer=createLayer(mount), voice=mount.find("crew-voice");
+  const ask=(seq,id,text)=>crew.message(msg(seq,id,"lead","question",text));
+  ask(1,"w1","First?");
+  layer.render(crew.view());
+  assert.match(voice.textContent,/First/);
+  ask(2,"w1","Second?");
+  layer.render(crew.view());
+  assert.match(voice.textContent,/Second/);
+  const second=voice.textContent;
+  ask(3,"w1","Second?");
+  layer.render(crew.view());
+  assert.notEqual(voice.textContent,second);
+  ask(4,"w1","Fourth?");
+  ask(5,"w2","Fifth?");
+  layer.render(crew.view());
+  const batch=voice.textContent;
+  assert.match(batch,/Fourth.*Fifth/);
+  crew.message(msg(6,"lead","w1","answer","Yes",{re:1}));
+  layer.render(crew.view());
+  assert.equal(voice.textContent,batch);
+  assert.match(mount.find("crew-ask").textContent,/Second/);
+});
+
 test("Every open question has its own draft and reply until answered by sequence",async()=>{
   const crew=new Crew(run), mount=dom();
   const {createLayer}=await import("../ui/live.js");
@@ -226,7 +303,38 @@ test("Every open question has its own draft and reply until answered by sequence
   layer.render(crew.view());
   assert.equal(crew.workers.get("w1").state,"working");
   assert.equal(mount.find("crew-ask").hidden,true);
-  assert.equal(mount.all("crew-reply").length,0);
+  assert.equal(mount.find("crew-draft").children[0].value,"First answer");
+});
+
+test("A lead answer parks the draft without sending another answer or focusing Close",async()=>{
+  const crew=new Crew(run), mount=dom();
+  const {createLayer}=await import("../ui/live.js");
+  const replies=[], notes=[];
+  const layer=createLayer(mount,{reply:(...args)=>replies.push(args)});
+  const render=()=>layer.render({...crew.view(),lead:{own:true}});
+  crew.message(msg(1,"w1","lead","question","Keep it?"));
+  render();
+  mount.find("crew-ask").children.at(-1).onclick();
+  const field=mount.find("crew-reply").children[0];
+  field.value="Yes, keep";field.oninput();
+  crew.message(msg(2,"lead","w1","answer","Keep it.",{re:1}));
+  render();
+  assert.ok(document.activeElement===mount.find("crew-card"));
+  const draft=mount.find("crew-draft");
+  assert.match(draft.textContent,/already answered/i);
+  assert.match(draft.textContent,/note to lead/i);
+  assert.equal(draft.children[0].value,"Yes, keep");
+  assert.deepEqual(replies,[]);
+  layer.close();layer.show("w1");
+  assert.equal(mount.find("crew-draft").children[0].value,"Yes, keep");
+  await draft.onsubmit({preventDefault(){}});
+  assert.equal(draft.children[0].value,"Yes, keep","A busy lead leaves the draft intact");
+  document.addEventListener("fern-deliver",({detail})=>{notes.push(detail);detail.id=7;});
+  await draft.onsubmit({preventDefault(){}});
+  assert.deepEqual(replies,[]);
+  assert.equal(notes[0].run,run);
+  assert.match(notes[0].text,/w1.*#1[^]*Yes, keep/);
+  assert.equal(mount.find("crew-draft"),undefined);
 });
 
 function clock(){
@@ -409,11 +517,15 @@ test("The layer shows the lead, ten workers, their states and the open question"
   const w1=nodes[1];
   assert.equal(w1.find("crew-name").textContent,"Researcher · Haiku 5.5");
   assert.equal(w1.find("crew-chip").textContent,"1/3");
-  assert.match(w1.find("crew-hit").attributes["aria-label"],/^Researcher, Haiku 5\.5, done, 1 of 3, Two helpers are unused/);
+  assert.match(w1.find("crew-hit").attributes["aria-label"],/^w1 · Researcher, Haiku 5\.5, done, 1 of 3, Two helpers are unused/);
   assert.equal(nodes[2].find("crew-full").hidden,false);
   assert.equal(nodes[1].find("crew-full").hidden,true);
   // Ten workers share a compact row of avatars, IDs and access marks.
   assert.equal(mount.dataset.density,"dots");
+  for(const worker of nodes.slice(1)){
+    const id=worker.find("crew-id").textContent;
+    assert.ok(worker.find("crew-hit").getAttribute("aria-label").includes(id),"Missing compact ID "+id);
+  }
   assert.equal(density(730,3),"full");
   assert.equal(density(564,4),"short");
   // The question waits beside the composer with its Reply control.
@@ -471,6 +583,18 @@ test("Crowded rows keep active workers, open questions, full access and distinct
   layer.render(crew.view());
   assert.ok(mount.all("crew-node").some(node=>node.dataset.id==="w2"));
   assert.match(mount.find("crew-more").find("crew-hit").title,/1 failed/);
+});
+
+test("Folding reserves the count and keeps warnings, questions and the focused worker",async()=>{
+  const {visible}=await import("../ui/live.js");
+  const many=Array.from({length:14},(_,n)=>({id:"w"+(n+1),state:"working"}));
+  many[0].full=true;
+  many[1].state="waiting";
+  many[2].question={seq:10};
+  many[13].state="done";
+  const {shown,hidden}=visible(many,11,w=>w.id==="w4");
+  assert.deepEqual(ids(shown),["w1","w2","w3","w4","w8","w9","w10","w11","w12","w13"]);
+  assert.deepEqual(ids(hidden),["w14","w5","w6","w7"]);
 });
 
 test("A start shows a new seat until the worker joins",async()=>{

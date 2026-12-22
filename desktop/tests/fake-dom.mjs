@@ -1,11 +1,11 @@
 // A small DOM for tests of the live layer: elements, classes, attributes and events.
 export function fakeDom(){
-  const listeners={};
+  const listeners={}, animations=[];
   let root=null;
   class Node{
     constructor(tag){
       Object.assign(this,{localName:tag,children:[],parentNode:null,dataset:{},attributes:{},hidden:false,
-        text:"",value:"",classes:new Set()});
+        text:"",value:"",classes:new Set(),clientWidth:730,offsetHeight:70,offsetTop:0,scrollLeft:0,scrollTop:0,active:new Set()});
       this.style={setProperty:(k,v)=>{this.style[k]=v;}};
     }
     get className(){return [...this.classes].join(" ");}
@@ -22,7 +22,12 @@ export function fakeDom(){
       return node;
     }
     append(...nodes){for(const node of nodes)this.insertBefore(node,null);}
-    remove(){if(this.parentNode){this.parentNode.children.splice(this.parentNode.children.indexOf(this),1);this.parentNode=null;}}
+    remove(){
+      if(!this.parentNode)return;
+      if(this.contains(document.activeElement))document.activeElement=root;
+      this.parentNode.children.splice(this.parentNode.children.indexOf(this),1);
+      this.parentNode=null;
+    }
     replaceChildren(...nodes){for(const node of [...this.children])node.remove();this.text="";this.append(...nodes);}
     get textContent(){return this.children.length?this.children.map(n=>n.textContent).join(""):this.text;}
     set textContent(value){for(const node of [...this.children])node.remove();this.text=String(value);}
@@ -32,6 +37,19 @@ export function fakeDom(){
     contains(node){for(let n=node;n;n=n.parentNode)if(n===this)return true;return false;}
     addEventListener(){}
     focus(){globalThis.document.activeElement=this;}
+    requestSubmit(){this.onsubmit(new Event("submit",{cancelable:true}));}
+    scrollIntoView(){}
+    get offsetWidth(){return this.clientWidth;}
+    getBoundingClientRect(){return {left:0,top:400,bottom:400+this.offsetHeight,width:this.clientWidth,height:this.offsetHeight};}
+    animate(keys){
+      const animation={keys,cancel:()=>this.active.delete(animation)};
+      this.active.add(animation);
+      animations.push(animation);
+      return animation;
+    }
+    getAnimations({subtree=false}={}){
+      return subtree?[...this.active,...this.children.flatMap(n=>n.getAnimations({subtree}))]:[...this.active];
+    }
     querySelector(selector){return selector.startsWith(".")?this.children.map(n=>n.find(selector.slice(1))).find(Boolean)??null:null;}
     find(cls){return this.classes.has(cls)?this:this.children.map(n=>n.find(cls)).find(Boolean);}
     all(cls){return [...(this.classes.has(cls)?[this]:[]),...this.children.flatMap(n=>n.all(cls))];}
@@ -47,5 +65,9 @@ export function fakeDom(){
     dispatchEvent:event=>{for(const f of listeners[event.type]??[])f(event);return true;}
   };
   globalThis.matchMedia=()=>({matches:true,addEventListener(){}});
-  return {root,Node,node:id=>globalThis.document.getElementById(id)};
+  globalThis.innerHeight=800;
+  globalThis.ResizeObserver=class{observe(){}};
+  const events=new EventTarget();
+  globalThis.addEventListener=events.addEventListener.bind(events);
+  return {root,Node,animations,node:id=>globalThis.document.getElementById(id)};
 }
