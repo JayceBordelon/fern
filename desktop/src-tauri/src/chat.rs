@@ -8,6 +8,7 @@ pub(crate) mod inventory;
 mod permissions;
 mod progress;
 pub mod reference;
+mod show;
 mod stderr;
 mod stream;
 #[cfg(test)]
@@ -239,7 +240,8 @@ pub async fn chat_open(
                 }
                 return;
             }
-            if recording.as_ref().is_some_and(|c| !c.record(&row)) {
+            if row["type"] != "view_request" && recording.as_ref().is_some_and(|c| !c.record(&row))
+            {
                 let _=window.emit("chat-event",json!({"key":key,"type":"notice","message":"Local history is busy. This event was skipped."}));
             }
             let issue = match row["type"].as_str() {
@@ -1116,6 +1118,9 @@ async fn conversation(
                                 write(&mut out,reply).await?;
                             }
                             if method=="item/fileChange/patchUpdated"{continue;}
+                            if method=="item/completed" && !stop && !stopping {
+                                show::completed(&p["item"],emit);
+                            }
                             if method=="item/completed" && p["item"]["server"]=="fern" && p["item"]["tool"]=="handoff" && !stop && !stopping {
                                 emit(json!({"type":"handoff_request","source":msg}));
                             }

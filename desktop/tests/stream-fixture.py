@@ -40,6 +40,8 @@ PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", argumen
 
 SERVER = "fern"
 HANDOFF = f"mcp__{SERVER}__handoff"
+SHOW = f"mcp__{SERVER}__show"
+VIEW = dict(agent="w2", path="src/main.rs", view="file", line=5, end_line=9)
 
 def selected(value):
     explicit = "install a package\n\nMy saved notes:\n- Use pnpm for package installs."
@@ -286,6 +288,11 @@ for line in sys.stdin:
                 continue
             if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):
                 codex_demo()
+            elif value == "show":
+                for _ in range(2):
+                    event("item/completed", turnId=str(turn), item=dict(id="v", type="mcpToolCall",
+                          server=SERVER, tool="show", status="completed", arguments=VIEW))
+                done("Shown")
             elif value == "connector":
                 event("item/completed", turnId=str(turn), item=dict(id="h", type="mcpToolCall",
                       server=SERVER, tool="handoff", status="completed", arguments=PROPOSAL))
@@ -545,6 +552,15 @@ for line in sys.stdin:
             assert response["request_id"] == "repeated" and "as text" in response["response"]["message"]
             finish("Answered")
             break
+        if value == "show":
+            send(dict(type="control_request", request_id="show", request=dict(
+                subtype="can_use_tool", tool_name=SHOW, input=VIEW)))
+            assert answer("show") == "allow"
+            for _ in range(2):
+                send(dict(type="assistant", message=dict(id="v", content=[
+                    dict(type="tool_use", id="1", name=SHOW, input=VIEW)])))
+            finish("Shown")
+            break
         if value == "connector":
             send(dict(type="control_request", request_id="handoff", request=dict(
                 subtype="can_use_tool", tool_name=HANDOFF, input=PROPOSAL)))
@@ -622,6 +638,12 @@ for line in sys.stdin:
         send({"event":"init","conversation_id":thread})
         if request["message"]["content"] == "crash":
             crash()
+        if request["message"]["content"] == "show":
+            for _ in range(2):
+                send(dict(event="step_update", step_update=dict(step_index=1, step_type="tool",
+                     conversation_id=thread, state="DONE", tool_info=dict(name=SHOW, parameters=json.dumps(VIEW)))))
+            send(dict(event="result", result=dict(status="SUCCESS", conversation_id=thread, response="Shown")))
+            break
         if request["message"]["content"] == "connector":
             send({"event":"step_update","step_update":{"step_index":1,"step_type":"tool",
                   "conversation_id":thread,"state":"DONE","tool_info":{"name":HANDOFF,"parameters":PROPOSAL}}})
