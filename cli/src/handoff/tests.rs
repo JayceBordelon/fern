@@ -342,8 +342,9 @@ fn place(cwd: &Path) -> Place<'_> {
 #[test]
 fn only_the_tools_name_reaches_a_command_line() {
     let ask = ask();
+    let place = place(Path::new("/work"));
     for client in CLIENTS {
-        let command = command(client, &ask, &place(Path::new("/work")));
+        let command = command(client, &ask, &place);
         let command = command.as_std();
         let args: Vec<_> = command
             .get_args()
@@ -364,6 +365,8 @@ fn only_the_tools_name_reaches_a_command_line() {
             ["--permission-mode", "manual"],
             ["--permission-prompt-tool", "stdio"],
             ["--tools", ""],
+            ["--model", place.model],
+            ["--effort", place.effort],
             [
                 "--settings",
                 r#"{"permissions":{"ask":["mcp__mail__send"]}}"#,

@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-19",
+  "version": "2026-12-21",
   "routes": [
     {
       "id": "claude-fable-5-2", "harness": "claude", "quota": "claude",
@@ -7,9 +7,19 @@
       "usdPerMillion": {"input": 8, "output": 40}
     },
     {
+      "id": "claude-opus-5-6", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 4, "output": 20}
+    },
+    {
       "id": "claude-opus-5-5", "harness": "claude", "quota": "claude",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 4, "output": 20}
+    },
+    {
+      "id": "claude-sonnet-5-6", "harness": "claude", "quota": "claude",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "claude-sonnet-5-5", "harness": "claude", "quota": "claude",
@@ -114,24 +124,43 @@
       "https://developers.openai.com/api/docs/pricing?context-length=long&latest-pricing-expanded=true",
       "https://developers.openai.com/api/docs/pricing?context-length=short&latest-pricing-expanded=true",
       "https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
-      "https://platform.claude.com/docs/en/about-claude/pricing"
+      "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "https://platform.claude.com/docs/en/about-claude/pricing",
+      "https://platform.claude.com/docs/en/models/opus-5-6/overview"
     ],
     "harnesses": [
-      "https://antigravity.google/docs/business/models/",
-      "https://antigravity.google/docs/cli/commands/effort/",
-      "https://antigravity.google/docs/cli/commands/usage/",
+      "https://antigravity.google/docs/business/models.md",
       "https://antigravity.google/docs/models/",
-      "https://antigravity.google/docs/plans/",
-      "https://code.claude.com/docs/en/model-config",
+      "https://code.claude.com/docs/en/model-config.md",
       "https://developers.openai.com/codex/models/",
-      "https://github.com/JayceBordelon/fern/blob/f46e64a238196843acbdca0a2ec430c28d20e9f4/cli/workers.ts#L119-L122",
-      "https://github.com/dorukardahan/headless-relay/blob/main/references/cli-reference.md",
-      "https://github.com/google-antigravity/antigravity-cli/issues/2280",
-      "https://help.openai.com/en/articles/20001275-agentic-tools-in-chatgpt",
-      "https://platform.claude.com/docs/en/about-claude/model-deprecations",
-      "https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan",
-      "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan"
+      "https://platform.claude.com/docs/en/models/overview.md"
     ],
+    "known": {
+      "claude-fable-5": "Fern routes the newer Fable 5.1 and 5.2 releases.",
+      "claude-haiku-4-5": "Claude Code uses this older Haiku in a thinking example. Fern routes Haiku 5.5.",
+      "claude-opus-4-1": "Claude Code redirects this retired Opus ID to its current alias.",
+      "claude-opus-4-6": "Older Opus used in Claude Code context and provider examples.",
+      "claude-opus-4-7": "Older Opus used in Claude Code provider overrides.",
+      "claude-opus-4-8": "Older Opus used in Claude Code provider pinning examples.",
+      "claude-sonnet-4-5": "Retired Sonnet used in Claude Code allowlist examples.",
+      "claude-sonnet-4-5-20250929": "Dated Sonnet snapshot used in a Claude Code allowlist example.",
+      "claude-sonnet-4-6": "Older Sonnet removed from the Claude Code Pro, Max and Ultra picker.",
+      "gemini-3.1-pro-preview": "Older Pro preview available only on Antigravity Enterprise.",
+      "gemini-3.6-flash": "Older Flash available only on Antigravity Enterprise.",
+      "gemini-3.7-flash": "Older Flash available only on Antigravity Enterprise.",
+      "gemini-3.8-flash": "Older Flash available only on Antigravity Enterprise.",
+      "gemini-pro-orchestrator": "Antigravity pairs a planner and an executor for this option.",
+      "gpt-5.2": "Deprecated in Codex with ChatGPT sign-in.",
+      "gpt-5.3-codex": "Deprecated in Codex with ChatGPT sign-in.",
+      "gpt-5.3-codex-spark": "Retired from Codex.",
+      "gpt-5.4": "Retired from Codex with ChatGPT sign-in.",
+      "gpt-5.4-mini": "Retired from Codex with ChatGPT sign-in.",
+      "gpt-5.5": "Retired from Codex with ChatGPT sign-in.",
+      "gpt-6-astra": "Fern routes Astra 6.2 and 6.3.",
+      "gpt-6-sol": "Fern routes Sol 6.2.",
+      "gpt-6.1-sol": "Fern routes Sol 6.2.",
+      "gpt-6.1-terra": "Fern's Codex lineup covers Astra, Sol and Luna."
+    },
     "capability": [
       "https://arena.ai/leaderboard/chat/text/industry-writing-and-literature-and-language",
       "https://arena.ai/leaderboard/code/webdev/frontend",

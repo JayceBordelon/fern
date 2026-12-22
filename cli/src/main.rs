@@ -17,6 +17,8 @@ use std::{
 };
 use tokio::process::Command;
 
+mod models;
+
 const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help.txt"));
 // Flags that take no value. Other supported options take the next argument.
 const BOOLEAN: [&str; 8] = [
@@ -296,7 +298,12 @@ async fn run() -> Result<i32> {
     let args = Args::parse(env::args().skip(1))?;
     let command = args.positional.first().map(String::as_str);
     if args.has("help") || command == Some("help") {
-        println!("{HELP}");
+        let help = if command == Some("models") {
+            models::USAGE
+        } else {
+            HELP
+        };
+        println!("{help}");
         return Ok(0);
     }
     if args.has("version") {
@@ -394,6 +401,12 @@ async fn run() -> Result<i32> {
             [s] if s == "stop" => transport::stop().await?,
             _ => bail!("fern daemon [stop]"),
         },
+        Some("models") => match &args.positional[1..] {
+            [s] if s == "check" && args.flags.is_empty() && args.rest.is_empty() => {
+                models::check().await?
+            }
+            _ => bail!(models::USAGE),
+        },
         Some("login") => {
             let (session, fresh) = account::signed_in().await?;
             if !fresh {
@@ -424,7 +437,11 @@ async fn run() -> Result<i32> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
-    match run().await {
+    exit_code(run().await)
+}
+
+fn exit_code(result: Result<i32>) -> std::process::ExitCode {
+    match result {
         Ok(code) => std::process::ExitCode::from(code as u8),
         Err(err) => {
             let message = format!("{err:#}");

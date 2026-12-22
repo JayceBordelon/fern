@@ -266,6 +266,19 @@ pub async fn chat_open(
     Ok(())
 }
 
+const CLAUDE_HANDOFF: (&str, &str) = ("claude-opus-5-6", "max");
+const CODEX_HANDOFF: (&str, &str) = ("gpt-6.3-astra", "xhigh");
+
+fn handoff_labels() -> Value {
+    let label = |provider: &str, (model, effort): (&str, &str)| {
+        format!(
+            "{provider} {} · {effort}",
+            fern::commands::model_name(model)
+        )
+    };
+    json!({"claude": label("Claude", CLAUDE_HANDOFF), "codex": label("Codex", CODEX_HANDOFF)})
+}
+
 fn handoff_event(
     window: &WebviewWindow,
     key: u64,
@@ -274,6 +287,9 @@ fn handoff_event(
 ) {
     if capture.is_some_and(|c| !c.record(&event)) {
         let _=window.emit("chat-event",json!({"key":key,"type":"notice","message":"Could not save this handoff in local history."}));
+    }
+    if event["state"] == "ask" {
+        event["routes"] = handoff_labels();
     }
     event["key"] = key.into();
     let _ = window.emit("chat-event", event);
@@ -305,9 +321,9 @@ pub async fn chat_handoff(
         "approve" if !crate::history::FIXTURE => {
             let tools = Tools::find()?;
             let client = client.as_deref().ok_or("Choose a client.")?;
-            let (exe, model, effort) = match client {
-                "claude" => (tools.claude, "claude-opus-5-5", "max"),
-                "codex" => (tools.codex, "gpt-6.3-astra", "xhigh"),
+            let (exe, (model, effort)) = match client {
+                "claude" => (tools.claude, CLAUDE_HANDOFF),
+                "codex" => (tools.codex, CODEX_HANDOFF),
                 _ => return Err("This client cannot verify its tools.".into()),
             };
             let exe = exe.ok_or("Install this client and connect the server first.")?;

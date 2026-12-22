@@ -39,6 +39,17 @@ fn standalone_commands() {
     assert!(help.contains("fern models check") && help.contains("--no-orchestrator"));
     assert!(!help.contains("--full"));
     assert!(cli(&["--full", "--help"], false).contains("unknown option --full"));
+    let usage = cli(&["models", "check", "--help"], true);
+    assert!(usage.starts_with("Usage: fern models check\n"));
+    assert!(usage.contains("catalog") && usage.contains("partial results"));
+    assert_eq!(cli(&["models", "-h"], true), usage);
+    for args in [
+        &["models"][..],
+        &["models", "list"],
+        &["models", "check", "extra"],
+    ] {
+        assert_eq!(cli(args, false), format!("fern: {usage}"));
+    }
     assert!(cli(&["removed"], false).contains("no command"));
     cli(&["pref", "codex", "gpt-6.3-astra"], true);
     assert!(cli(&["pref"], true).contains("gpt-6.3-astra"));

@@ -1000,6 +1000,22 @@ fn sub_agent_activity_displays_path_and_reported_model_only() {
     assert!(!row.to_string().contains("PRIVATE"));
 }
 
+#[test]
+fn approval_labels_use_available_handoff_models_and_efforts() {
+    let labels = handoff_labels();
+    for (client, provider, (model, effort)) in [
+        ("claude", "Claude", CLAUDE_HANDOFF),
+        ("codex", "Codex", CODEX_HANDOFF),
+    ] {
+        let route = models().into_iter().find(|m| m["id"] == model).unwrap();
+        assert_eq!(route["harness"], client);
+        let levels = route["efforts"].as_array().unwrap();
+        assert!(levels.iter().any(|e| e == effort));
+        let name = route["name"].as_str().unwrap();
+        assert_eq!(labels[client], format!("{provider} {name} · {effort}"));
+    }
+}
+
 #[tokio::test]
 async fn each_driver_can_propose_a_handoff_but_never_grant_one() {
     for driver in ["codex", "claude", "agy"] {
