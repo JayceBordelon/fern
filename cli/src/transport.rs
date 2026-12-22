@@ -422,6 +422,9 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
     use tokio_util::sync::CancellationToken;
     let mut lines = crate::wire::lines(input);
     let mut requests = FuturesUnordered::new();
+    let mut acknowledgements = FuturesUnordered::new();
+    let mut acknowledged = CancellationToken::new();
+    acknowledged.cancel();
     let mut active = std::collections::HashMap::<Value, CancellationToken>::new();
     let mut waiting_id = None;
     let mut capable = false;
@@ -482,11 +485,17 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                 if let Some(id) = &id {
                     active.insert(id.clone(), cancel.clone());
                 }
+                let ready = acknowledged.clone();
                 requests.push(async move {
                     let reply = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => None,
-                        reply = send(msg) => reply,
+                        reply = async {
+                            if waiting {
+                                ready.cancelled().await;
+                            }
+                            send(msg).await
+                        } => reply,
                     };
                     (id, waiting, reply)
                 });
@@ -503,7 +512,8 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                 let rows = if waiting {batch(&reply).unwrap_or_default()} else {Vec::new()};
                 (reply, rows)
             },
-            row=notifications.next(),if initialized && waiting_id.is_none()=>match row {
+            Some(())=acknowledgements.next(),if !acknowledgements.is_empty()=>continue,
+            row=notifications.next(),if initialized && waiting_id.is_none() && acknowledged.is_cancelled()=>match row {
                 Some(row) => row,
                 None => { initialized = false; continue; }
             },
@@ -518,17 +528,96 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
         if let Some(last) = rows.last() {
             // Failed output or a cancelled request never reaches this point.
             let ack = json!({"jsonrpc":"2.0","id":"ack","method":"fern/ack","params":{"through":last["seq"]}});
-            let answer = tokio::time::timeout(Duration::from_secs(5), send(ack)).await?;
-            ensure!(
-                answer.is_some_and(|m| m["result"].is_object()),
-                "Could not acknowledge worker messages."
-            );
+            // Retrying this cursor is idempotent. Pause only inbox reads,
+            // leaving the rest of the lead's tools and EOF responsive.
+            acknowledged = CancellationToken::new();
+            let ready = acknowledged.clone();
+            acknowledgements.push(async move {
+                loop {
+                    let reply =
+                        tokio::time::timeout(Duration::from_secs(5), send(ack.clone())).await;
+                    if matches!(reply, Ok(Some(ref m)) if m["result"].is_object()) {
+                        ready.cancel();
+                        break;
+                    }
+                    sleep(Duration::from_secs(1)).await;
+                }
+            });
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn slow_and_failed_acks_pause_only_the_inbox() {
+        use tokio::io::AsyncWriteExt;
+        let (input, mut client) = tokio::io::duplex(512);
+        let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let relay = tokio::spawn(async move {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            relay_io(
+                input,
+                false,
+                |msg| {
+                    let count = &count;
+                    let attempt = &attempt;
+                    async move {
+                        match msg["method"].as_str().unwrap() {
+                            "tools/call" if msg["id"] == 1 => Some(
+                                json!({"id":1,"result":{"content":[{"text":"[{\"seq\":7}]"}]}}),
+                            ),
+                            "tools/call" => {
+                                assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+                                Some(json!({"id":3,"result":{"content":[{"text":"[]"}]}}))
+                            }
+                            "fern/ack" => {
+                                assert_eq!(msg["params"]["through"], 7);
+                                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                                attempt.send(n).unwrap();
+                                match n {
+                                    1 => std::future::pending().await,
+                                    2 => Some(json!({"error":{}})),
+                                    _ => Some(json!({"result":{}})),
+                                }
+                            }
+                            "ping" => Some(json!({"id":2,"result":{}})),
+                            _ => unreachable!(),
+                        }
+                    }
+                },
+                |row| {
+                    tx.send(row).unwrap();
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap()
+        });
+        let wait = |id| {
+            format!(
+                "{}\n",
+                json!({"id":id,"method":"tools/call","params":{"name":"worker_wait"}})
+            )
+        };
+        client.write_all(wait(1).as_bytes()).await.unwrap();
+        assert_eq!(output.recv().await.unwrap()["id"], 1);
+        assert_eq!(attempts.recv().await, Some(1));
+        client.write_all(wait(3).as_bytes()).await.unwrap();
+        client
+            .write_all(b"{\"id\":2,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        assert_eq!(output.recv().await.unwrap()["id"], 2);
+        assert!(attempts.try_recv().is_err());
+        assert_eq!(attempts.recv().await, Some(2));
+        assert_eq!(attempts.recv().await, Some(3));
+        assert_eq!(output.recv().await.unwrap()["id"], 3);
+        drop(client);
+        relay.await.unwrap();
+    }
+
     #[tokio::test]
     async fn channel_requires_opt_in_and_initialization_and_ends_on_eof() {
         use tokio::io::AsyncWriteExt;
