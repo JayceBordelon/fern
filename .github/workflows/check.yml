@@ -16,8 +16,9 @@ jobs:
         include:
           - { host: ubuntu-24.04, target: linux-x64 }
           - { host: ubuntu-24.04-arm, target: linux-arm64 }
-          # macos-latest now points at macOS 26, and macos-15 Arm runners often never start.
-          - { host: macos-26, target: darwin-arm64 }
+          # GitHub's macOS Arm runners are short on capacity and jobs often never start.
+          # Build the Apple Silicon package on Intel. The other three run the full tests.
+          - { host: macos-15-intel, target: darwin-arm64, triple: aarch64-apple-darwin }
           - { host: macos-15-intel, target: darwin-x64 }
     runs-on: ${{ matrix.host }}
     env:
@@ -27,7 +28,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
-      - run: ./scripts/check
+      - if: ${{ !matrix.triple }}
+        run: ./scripts/check
+      - if: ${{ matrix.triple }}
+        env:
+          FERN_PACKAGE_TRIPLE: ${{ matrix.triple }}
+        run: |
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" "$FERN_PACKAGE_TRIPLE"
+          ./scripts/package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fern-${{ matrix.target }}
