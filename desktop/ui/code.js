@@ -154,6 +154,10 @@ export function createCode(invoke, layer, describe) {
   }
   code.onclick = () => show()
   agents.onclick = hide
+  // A click on an already focused button can leave :focus-visible set.
+  const chat = $("chat")
+  chat.addEventListener("pointerdown", () => { chat.dataset.codePointer = "" }, true)
+  document.addEventListener("keydown", () => { delete chat.dataset.codePointer }, true)
   document.addEventListener("keydown", event => {
     if (!run || event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.metaKey ||
         event.shiftKey || event.key !== (event.ctrlKey ? "`" : "c") ||

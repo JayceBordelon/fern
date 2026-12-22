@@ -106,7 +106,19 @@ async function setup(theme) {
     check($(selector),"Missing "+selector)
   }
   const click = selector=>$(selector).click()
-  window.fixture = {check, visible, wait, click, $, ask:()=>{
+  function ring(selector, part) {
+    const control = $(selector), target = part ? control.querySelector(part) : control
+    control.focus({preventScroll:true})
+    const style = getComputedStyle(target)
+    check(style.outlineStyle==="solid" && style.outlineWidth==="1px" && style.outlineOffset==="-1px",
+      "Missing tight keyboard ring on "+selector)
+    control.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"mouse"}))
+    check(style.outlineStyle==="none","Pointer left a keyboard ring on "+selector)
+    control.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true}))
+    check(style.outlineStyle==="solid","Keyboard ring did not return on "+selector)
+    control.blur()
+  }
+  window.fixture = {check, visible, wait, click, $, ring, ask:()=>{
     emit("live-msg",{run,replay:false,msg:{seq:21,kind:"question",from:"w2",to:"lead",text:"Retry after 429?"}})
   }, change:()=>{
     latest = patch.replace("250","300")
@@ -116,8 +128,11 @@ async function setup(theme) {
 }
 
 async function inspect() {
-  const {check, visible, wait, click, $} = fixture
+  const {check, visible, wait, click, $, ring} = fixture
   await wait('[data-id="w2"] .crew-hit')
+  ring("#agents-view")
+  ring("#code-view")
+  ring('[data-id="w2"] .crew-messages')
   click('[data-id="w2"] .crew-messages')
   visible(".crew-card")
   click(".crew-close")
@@ -127,6 +142,7 @@ async function inspect() {
   check($(".file-author").textContent.startsWith("w2"),"Wrong worker")
   check($(".files-head").scrollWidth===$(".files-head").clientWidth,"Filter overflow")
   visible(".all-files")
+  ring(".all-files")
   click(".all-files")
   await wait('[data-file="lead/README.md"]')
   check($(".file-author").firstChild.textContent==="Orchestrator","Orchestrator label")
@@ -138,10 +154,9 @@ async function inspect() {
   check($(".source-body .tok-keyword"),"Syntax missing")
   const gutter = sign=>getComputedStyle($('[data-sign="'+sign+'"] .line-numbers')).backgroundColor
   check(gutter("+")!==gutter("-"),"Gutters match")
-  const item = $('[aria-current="true"]')
-  item.focus()
-  check(parseFloat(getComputedStyle(item).outlineOffset)<=0,"File ring")
-  item.blur()
+  ring('[aria-current="true"]')
+  ring(".source-scroll")
+  ring('#code [data-sign="-"]',".line-numbers")
   check(!$(".fresh"),"Replay marked as new")
 }
 
@@ -161,6 +176,7 @@ async function interact() {
   removed.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))
   await wait("#code .at-line")
   check($(".source-stats").textContent==="Original · 9","Original line")
+  fixture.ring(".source-back")
   click(".source-back")
   await wait("#code .source-hunk")
   check(document.activeElement===$('#code [data-sign="-"]'),"Lost line on return")
@@ -187,6 +203,7 @@ async function timeline() {
   click(".tools > summary")
   await wait(".edit-diff .source-hunk")
   check($(".edit-diff .tok-keyword"),"Timeline highlighting")
+  check(!/\blead\b/i.test($(".edit-diff").innerText),"Exposed wire name")
   check(!$("#messages").textContent.includes("NaN"),"Invalid elapsed time")
   $(".edit-diff").scrollIntoView({block:"center"})
   visible(".edit-diff .source-scroll")
@@ -227,6 +244,7 @@ for (const [width,height] of [[580,480],[1160,800]]) for (const theme of ["dark"
     if(width===580) await shot("source-"+size)
     await evaluate("("+timeline+")()")
     if(width===1160) await shot("edit-"+size)
+    await evaluate('fixture.ring(".edit-diff [data-line]",".line-numbers")')
     await evaluate("("+question+")()")
   })
 }

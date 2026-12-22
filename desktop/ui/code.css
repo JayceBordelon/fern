@@ -1,8 +1,8 @@
 /* Keep questions and the composer within reach in both views. */
 #run-views { display:flex; align-items:center; gap:2px; margin-right:9px; }
-#chat #run-views button { color:var(--secondary); font-size:13px; padding:4px 10px; min-height:28px; border-radius:7px; }
-#chat #run-views button:hover { color:var(--title); background:var(--line); }
-#chat #run-views [aria-pressed=true] { background:color-mix(in srgb,var(--detail) 12%,transparent); color:var(--title); }
+#chat #run-views button { color:var(--secondary); font-size:13px; padding:3px 11px; min-height:26px; border-radius:99px; }
+#chat #run-views button:hover { color:var(--title); background:color-mix(in srgb,var(--detail) 6%,transparent); }
+#chat #run-views button[aria-pressed=true] { background:color-mix(in srgb,var(--detail) 11%,transparent); color:var(--title); }
 #chat:has(#terminal:not([hidden])) :is(#run-views,#code),
 #chat:has(#code:not([hidden])) :is(#transcript,#welcome,#latest,.crew-band,.crew-caption),
 #chat.empty:has(#code:not([hidden]))::after { display:none; }
@@ -48,8 +48,18 @@
 .file-group .code-notice { margin:4px 6px; font-size:12px; text-align:left; }
 #chat button:is(.all-files,.source-back) { flex:none; min-height:24px; padding:2px 5px; color:var(--mint); border-radius:4px; font:inherit; }
 #chat :is(.all-files,.source-back):hover { background:var(--line); color:var(--sprout); }
-#chat :is(#run-views,#code,.source-reader) button:focus-visible { outline:2px solid var(--detail); outline-offset:-2px; }
-#chat .source-reader .source-scroll:focus-visible { outline:1px solid var(--track); outline-offset:-1px; }
+
+/* Keep the ring inside each control, including the sticky gutter. */
+#chat[data-code-pointer] { --code-ring:none; }
+#chat :is(#run-views,#code,.source-reader) button:focus-visible,
+#chat #crew:not([data-pointer]) .crew-messages:focus-visible,
+#chat .source-reader .source-scroll:focus-visible,
+.source-line:focus-visible .line-numbers {
+  outline:var(--code-ring,1px solid var(--detail)); outline-offset:-1px;
+}
+#chat .source-reader .source-scroll:focus-visible { outline-color:var(--track); }
+#chat .source-reader .source-line:focus-visible { outline:none; }
+.source-line:focus-visible .line-numbers { border-radius:4px; }
 
 /* The same source lines appear inside the timeline and the Code view. */
 .source-head { padding:0 6px; }
@@ -87,8 +97,6 @@
 .source-line.at-line .line-numbers { color:var(--cream); background:color-mix(in srgb,var(--crozier) 22%,var(--background)); }
 .source-line[role=button]:hover .source-text { color:var(--title); }
 .source-line[role=button]:hover .line-numbers { color:var(--title); background:var(--line); }
-#chat .source-reader .source-line:focus-visible { outline:none; }
-.source-line:focus-visible .line-numbers { outline:2px solid var(--detail); outline-offset:-2px; border-radius:4px; }
 
 @media (max-width:760px) {
   #code { margin-top:0; margin-bottom:12px; width:95%; }
