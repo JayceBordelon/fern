@@ -2,7 +2,7 @@
 async function nativeSuite(){
   const invoke=window.__TAURI__.core.invoke;
   const log=(type,data)=>invoke("native_event",{event:{type,data,at:Date.now()}});
-  const harness=await log("start");
+  const {harness,firstTool}=await log("start");
   const model={claude:"claude-opus-5-6",codex:"gpt-6.3-astra",agy:"gemini-4-neon"}[harness];
   const messages=[],pending=new Map(),received=new Set(),states=new Set(),pulses=[];
   const take=async name=>{
@@ -93,6 +93,13 @@ async function nativeSuite(){
     $("model").dispatchEvent(new Event("change",{bubbles:true}));
     $("preferences").close();
     check($("model").value===model,"model selected");
+    if(firstTool){
+      await send("Test Fern Desktop in this isolated chat. Call Fern's worker_start once with task quick, title Pine, model claude-haiku-5-5, full_access false and prompt 'Reply PINE_OK only.' Report the result briefly. No retries or other tasks.");
+      await wait("first response",()=>idle()&&all(".assistant").length);
+      await log("turn",1);
+      check(!results.errors.length,"no page errors");
+      return;
+    }
     await send("Reply with exactly CANOPY_READY. No tools or workers in this turn.");
     await wait("first response",()=>idle()&&all(".assistant").some(n=>n.textContent.includes("CANOPY_READY")));
     await log("turn",1);
