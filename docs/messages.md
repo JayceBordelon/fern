@@ -29,7 +29,7 @@ The lead harness starts one relay per run with `fern mcp --run <run> --worker-cw
 
 Desktop sends user answers over the private socket with the `reply` operation and the fields `run`, `worker`, `message` and `re` (the question sequence). It must not open a second relay.
 
-Only `POST /mcp` requires relay authentication. Send ordinary JSON-RPC over the relay’s stdin. The relay registers on the private IPC socket and adds `X-Fern-Run` and `X-Fern-Token` to every HTTP request. Closing the registration revokes the token. Worker relays use their own attempt token and add `X-Fern-Agent`. The daemon discards any caller-supplied `X-Fern-Desktop` header.
+Only `POST /mcp` requires relay authentication. Send ordinary JSON-RPC over the relay’s stdin. The relay registers on the private IPC socket and adds `X-Fern-Run` and `X-Fern-Token` to every HTTP request. Closing the registration revokes the token. An open lead relay registers again when a new daemon rejects its previous token. It never repeats a tool call after an ambiguous network failure. Worker relays use their own attempt token and add `X-Fern-Agent`. The daemon discards any caller-supplied `X-Fern-Desktop` header.
 
 From the native client, use the loopback host with an explicit port and no `Origin` header. Read `GET /stream?run=<encoded-run>&to=lead&after=<seq>` without a token. Advance the cursor after injecting each message and deduplicate by `(msg.run, msg.seq)`. A conflicting inbox subscription returns HTTP 409. Omit `to` for a separate activity viewer. Desktop owns its delivery cursor and does not call `worker_wait` or `fern/ack`.
 

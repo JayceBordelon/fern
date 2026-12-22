@@ -56,6 +56,7 @@ struct Log {
     turns: BTreeMap<(String, String), Turn>,
 }
 pub(crate) struct Daemon {
+    pub(crate) instance: String,
     log: Mutex<Log>,
     decoding: Arc<Mutex<()>>,
     pub(crate) store: Store,
@@ -74,6 +75,7 @@ pub(crate) struct Daemon {
 impl Daemon {
     pub(crate) fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
         Arc::new(Self {
+            instance: uuid::Uuid::new_v4().to_string(),
             decoding: Arc::default(),
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
@@ -358,7 +360,13 @@ async fn require_native(request: axum::extract::Request, next: axum::middleware:
 async fn rpc(State(app): State<App>, mut headers: HeaderMap, Json(msg): Json<Value>) -> Response {
     let registration = match app.authorize(&mut headers) {
         Ok(lead) => lead,
-        Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"instance":app.instance, "reason":e.to_string()})),
+            )
+                .into_response();
+        }
     };
     // A long poll owns its subscription only while the client is connected.
     if msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait" {

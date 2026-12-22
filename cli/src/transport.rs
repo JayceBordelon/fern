@@ -270,21 +270,21 @@ pub async fn statusline() -> Result<()> {
     Ok(())
 }
 
+enum Credentials {
+    Fixed(String),
+    Lead(tokio::sync::Mutex<crate::local::Registration>),
+}
+
 async fn send_rpc(
     url: &str,
     run: &str,
     agent: Option<&str>,
     worker_cwd: &str,
-    secret: &str,
+    credentials: &Credentials,
     mut msg: Value,
 ) -> Option<Value> {
-    let mut request = client()
-        .post(format!("{url}/mcp"))
-        .header("x-fern-run", run)
-        .header("x-fern-token", secret);
-    if let Some(w) = agent {
-        request = request.header("x-fern-agent", w)
-    } else if msg["method"] == "tools/call"
+    if agent.is_none()
+        && msg["method"] == "tools/call"
         && msg["params"]["name"] == "worker_start"
         && let Some(args) = msg.pointer_mut("/params/arguments")
         && args.is_object()
@@ -296,16 +296,72 @@ async fn send_rpc(
             None => worker_cwd.into(),
         };
     }
-    let response = request.json(&msg).send().await;
-    let id = msg.get("id")?;
-    if let Ok(response) = response.and_then(reqwest::Response::error_for_status)
-        && let Ok(answer) = response.json::<Value>().await
-    {
-        return Some(answer);
+    let id = msg.get("id");
+    let send = async |secret: &str| {
+        let mut request = client()
+            .post(format!("{url}/mcp"))
+            .header("x-fern-run", run)
+            .header("x-fern-token", secret);
+        if let Some(w) = agent {
+            request = request.header("x-fern-agent", w);
+        }
+        request
+            .json(&msg)
+            .send()
+            .await
+            .context("Could not reach the Fern daemon.")
+    };
+    let exchange = async {
+        let (token, instance) = match credentials {
+            Credentials::Fixed(token) => (token.clone(), None),
+            Credentials::Lead(state) => {
+                let lead = state.lock().await;
+                (lead.token.clone(), Some(lead.instance.clone()))
+            }
+        };
+        let mut response = send(&token).await?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            let denied = response.json::<Value>().await.unwrap_or_default();
+            // A rejected call never reached dispatch. Do not replay an ambiguous
+            // network failure or a refusal from the original daemon.
+            let renewed = match credentials {
+                Credentials::Lead(state)
+                    if denied["instance"].is_string()
+                        && denied["instance"].as_str() != instance.as_deref() =>
+                {
+                    let mut lead = state.lock().await;
+                    if lead.token == token {
+                        *lead = crate::local::lead(run, lead.desktop.then_some(worker_cwd)).await?;
+                    }
+                    lead.token.clone()
+                }
+                _ => bail!(
+                    "{}",
+                    denied["reason"]
+                        .as_str()
+                        .unwrap_or("The daemon refused this relay.")
+                ),
+            };
+            response = send(&renewed).await?;
+        }
+        ensure!(
+            response.status().is_success(),
+            "The Fern daemon returned {}.",
+            response.status()
+        );
+        if id.is_none() {
+            return Ok::<_, anyhow::Error>(Value::Null);
+        }
+        Ok(response
+            .json::<Value>()
+            .await
+            .context("Invalid reply from the Fern daemon.")?)
     }
-    Some(
-        json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the Fern daemon is not running"}}),
-    )
+    .await;
+    let id = id?;
+    Some(exchange.unwrap_or_else(
+        |e| json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":e.to_string()}}),
+    ))
 }
 fn resolve_worker_cwd(path: Option<&str>) -> Result<String> {
     Ok(std::path::absolute(path.unwrap_or("."))?
@@ -325,24 +381,20 @@ pub async fn relay(
         "Only a terminal lead can enable --claude-channel."
     );
     let root = resolve_worker_cwd(worker_cwd)?;
-    let (_connection, secret) = if agent.is_some() {
-        (
-            None,
-            env::var("FERN_WORKER_TOKEN").context("Missing worker identity.")?,
-        )
+    let credentials = if agent.is_some() {
+        Credentials::Fixed(env::var("FERN_WORKER_TOKEN").context("Missing worker identity.")?)
     } else {
         ensure!(
             env::var_os("FERN_WORKER_TOKEN").is_none(),
             "Workers cannot register as lead."
         );
-        let (connection, token) =
-            crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
-        (Some(connection), token)
+        let lead = crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
+        Credentials::Lead(tokio::sync::Mutex::new(lead))
     };
     relay_io(
         tokio::io::stdin(),
         channel,
-        |msg| send_rpc(daemon_url(), run, agent, &root, &secret, msg),
+        |msg| send_rpc(daemon_url(), run, agent, &root, &credentials, msg),
         |reply| {
             use std::io::Write;
             let mut output = std::io::stdout().lock();
@@ -387,8 +439,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                     yield (notification, rows)
                 },
                 Ok(_) => {},
-                // A retired daemon has revoked the relay credential.
-                Err(_) if response["error"].is_object() => break,
+                // An upgrade can interrupt a poll before the next daemon is ready.
                 Err(_) => sleep(Duration::from_secs(1)).await,
             }
         }
@@ -580,7 +631,8 @@ mod tests {
                 json!({"id":id,"method":"tools/call","params":{"name":"worker_wait","arguments":{"timeout_s":600}}})
             )
         };
-        let send = |msg| send_rpc(&url, "r", None, ".", &lead.secret, msg);
+        let auth = Credentials::Fixed(lead.secret.clone());
+        let send = |msg| send_rpc(&url, "r", None, ".", &auth, msg);
         let (input, mut client) = tokio::io::duplex(512);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let exchange = relay_io(input, false, send, |row| {
@@ -634,6 +686,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restarted_daemon_renews_one_lead_for_concurrent_calls() -> Result<()> {
+        use crate::{daemon, local, store::Store};
+        let cwd = tempfile::tempdir()?;
+        let path = cwd.path().to_str().unwrap();
+        let first = daemon::Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            Default::default(),
+            None,
+        );
+        let old = tokio::spawn(local::serve(local::listen(&state_dir())?, first.clone()));
+        let auth = Credentials::Lead(tokio::sync::Mutex::new(local::lead("r", Some(path)).await?));
+        first.stop.cancel();
+        old.abort();
+        first.store.close().await?;
+
+        let app = daemon::Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            Default::default(),
+            None,
+        );
+        let ipc = tokio::spawn(local::serve(local::listen(&state_dir())?, app.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(axum::serve(listener, daemon::routes(app.clone())).into_future());
+        let call = |id| {
+            send_rpc(
+                &url,
+                "r",
+                None,
+                path,
+                &auth,
+                json!({"id":id,"method":"ping"}),
+            )
+        };
+        let (a, b) = tokio::join!(call(1), call(2));
+        assert_eq!(a.unwrap()["result"], json!({}));
+        assert_eq!(b.unwrap()["result"], json!({}));
+        let Credentials::Lead(state) = &auth else {
+            unreachable!()
+        };
+        {
+            let mut lead = state.lock().await;
+            assert_eq!(lead.instance, app.instance);
+            assert!(lead.desktop);
+            lead.token = "revoked".into();
+        }
+        let refused = call(3).await.unwrap();
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no longer registered"),
+            "{refused}"
+        );
+        server.abort();
+        ipc.abort();
+        app.stop.cancel();
+        app.store.close().await
+    }
+
+    #[tokio::test]
     async fn relay_attaches_scope_and_handles_notifications() {
         use axum::{Json, Router, http::HeaderMap, routing::post};
         let app = Router::new().route(
@@ -649,15 +762,29 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         assert_eq!(
-            send_rpc(&url, "r1", Some("w2"), ".", "worker", json!({"id":"a"}))
-                .await
-                .unwrap()["id"],
+            send_rpc(
+                &url,
+                "r1",
+                Some("w2"),
+                ".",
+                &Credentials::Fixed("worker".into()),
+                json!({"id":"a"})
+            )
+            .await
+            .unwrap()["id"],
             "a"
         );
         assert!(
-            send_rpc(&url, "r1", Some("w2"), ".", "worker", json!({}))
-                .await
-                .is_none()
+            send_rpc(
+                &url,
+                "r1",
+                Some("w2"),
+                ".",
+                &Credentials::Fixed("worker".into()),
+                json!({})
+            )
+            .await
+            .is_none()
         );
         server.abort();
     }
@@ -669,7 +796,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, "key", msg.clone());
+        let auth = Credentials::Fixed("key".into());
+        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, &auth, msg.clone());
         let mut start = json!({
             "id":7, "jsonrpc":"2.0", "method":"tools/call",
             "params":{"name":"worker_start","arguments":{

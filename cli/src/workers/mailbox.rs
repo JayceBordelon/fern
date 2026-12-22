@@ -700,7 +700,7 @@ mod tests {
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
         for disconnect_first in [false, true] {
-            let (relay, _) = local::lead("r", None).await?;
+            let relay = local::lead("r", None).await?;
             let leftover = Worker {
                 lead_session: app.lead_session("r"),
                 id: "w1".into(),

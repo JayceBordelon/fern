@@ -151,7 +151,12 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
                 return Ok(None);
             }
         };
-        write(io, &json!({"token":lead.secret}), MAX_REPLY).await?;
+        write(
+            io,
+            &json!({"token":lead.secret,"instance":app.instance}),
+            MAX_REPLY,
+        )
+        .await?;
         return Ok(Some(lead));
     }
     let result = match area.as_str() {
@@ -208,7 +213,14 @@ async fn connect(path: &Path) -> Result<UnixStream> {
     Ok(UnixStream::connect(path).await?)
 }
 
-pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<(UnixStream, String)> {
+pub(crate) struct Registration {
+    _connection: UnixStream,
+    pub token: String,
+    pub instance: String,
+    pub desktop: bool,
+}
+
+pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<Registration> {
     timeout(TIMEOUT, async {
         let cwd = match worker_cwd {
             Some(cwd) => PathBuf::from(cwd),
@@ -228,7 +240,15 @@ pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<(UnixStr
         let token = reply["token"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Lead registration failed."))?;
-        Ok((io, token.into()))
+        let instance = reply["instance"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Missing daemon instance."))?;
+        Ok(Registration {
+            _connection: io,
+            token: token.into(),
+            instance: instance.into(),
+            desktop: worker_cwd.is_some(),
+        })
     })
     .await?
 }
