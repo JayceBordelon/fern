@@ -47,6 +47,7 @@ function redraw() {
 // Let the chat finish handling its own event before asking it to take another message.
 function later() {
   clearTimeout(poking);
+  if (!own || own !== followed) return;
   poking = setTimeout(() => inbox.poke(), 0);
 }
 
@@ -75,7 +76,9 @@ document.addEventListener("fern-available", later);
 document.addEventListener("fern-delivery", ({detail: {id, result}}) => {
   const batch = inbox.finish(id, result);
   const token = generation;
-  if (batch && result === "sent") setTimeout(() => { if (token === generation) credit(batch); }, 0);
+  if (batch && result === "sent") queueMicrotask(() => {
+    if (token === generation && own === followed) credit(batch);
+  });
   later();
 });
 
@@ -116,6 +119,7 @@ async function reply(worker, text, re) {
 
 async function follow(run) {
   const token = ++generation;
+  clearTimeout(poking);
   followed = run;
   crew = new Crew(run);
   connection = "connecting";
@@ -152,6 +156,7 @@ document.addEventListener("fern-chat", ({detail: m}) => {
       own = m.run || null;
       leadState = "idle";
       if (own && own === followed && inbox.run !== own) void follow(own);
+      else if (own === followed) inbox.connected(true);
       break;
     case "sent":
       leadState = "working";
@@ -163,6 +168,8 @@ document.addEventListener("fern-chat", ({detail: m}) => {
       leadState = "idle";
       // The subscription keeps advancing while disconnected. Keep collecting its mail.
       own = null;
+      inbox.connected(false);
+      layer.clearPulses();
       break;
     case "item":
       if (m.item?.role === "activity") for (const p of crew.call(m.item)) layer.pulse(p);

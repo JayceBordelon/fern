@@ -27,12 +27,12 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
   setTimer=(f,ms)=>setTimeout(f,ms),clearTimer=id=>clearTimeout(id)}){
   let run=null, mark=null, gaps=new Set(), held=[], flight=null, timer=null;
   const answered=new Set();
-  let since=0, lastNote=null, flush=false, replaying=false;
+  let since=0, lastNote=null, flush=false, replaying=false, paused=false;
   const due=()=>lastNote!==null&&lastNote+HOLD_MS>since?lastNote+HOLD_MS:since+HOLD_MS;
 
   function schedule(){
     clearTimer(timer);timer=null;
-    if(!held.length||flight||replaying)return;
+    if(!held.length||flight||replaying||paused)return;
     const wait=flush||held.some(urgent)?0:due()-now();
     // Chat events normally wake us immediately. Retry a blocked wake at most once a second.
     timer=setTimer(poke,wait>0?wait:1000);
@@ -50,7 +50,7 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
     return batch;
   }
   function poke(){
-    if(!run||flight||!held.length||replaying)return false;
+    if(!run||flight||!held.length||replaying||paused)return false;
     if(!flush&&!held.some(urgent)&&now()<due()){schedule();return false;}
     const batch=take();
     const id=deliver(format(batch,describe),batch);
@@ -89,8 +89,10 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
       clearTimer(timer);timer=null;
       answered.clear();
       run=next||null;mark=saved?.seq??null;gaps=new Set(saved?.gaps);
-      lastNote=saved?.lastNote??null;held=[];flight=null;flush=false;replaying=false;
+      lastNote=saved?.lastNote??null;held=[];flight=null;flush=false;replaying=false;paused=false;
     },
+    // Keep receiving mail across a disconnect, but only try delivery while connected.
+    connected(value){paused=!value;schedule();},
     settle(){replaying=false;schedule();},
     add(m,replay=false){
       if(!run||m?.to!=="lead"||!Number.isSafeInteger(m.seq))return false;

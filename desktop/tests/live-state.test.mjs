@@ -109,3 +109,26 @@ test("Disconnect suspends working indicators until the roster is live again",asy
   connection("live");frame();
   assert.equal(worker.dataset.state,"working");
 });
+
+test("A disconnected lead holds mail without timers and detaching cancels pending work",async t=>{
+  const {chat,run,events,fire,frame,start}=await controller("timers");
+  const timers=new Map();
+  t.mock.method(globalThis,"setTimeout",(fn,ms)=>{timers.set(fn,ms);return fn;});
+  t.mock.method(globalThis,"clearTimeout",id=>timers.delete(id));
+  const mail=seq=>events["live-mail"]({payload:{run,replay:false,
+    msg:{seq,kind:"question",from:"w1",to:"lead",text:"Waiting"}}});
+  chat("ready",{run});
+  mail(1);
+  assert.ok([...timers.values()].includes(1000));
+  chat("closed");
+  assert.equal(timers.size,0);
+  mail(2);
+  assert.equal(timers.size,0);
+  chat("ready",{run});
+  assert.ok([...timers.values()].includes(1000));
+  start("a");frame();
+  start("a","completed","w1");frame();
+  assert.ok([...timers.values()].includes(700));
+  fire("fern-follow","");
+  assert.equal(timers.size,0);
+});

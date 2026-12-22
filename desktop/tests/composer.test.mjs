@@ -54,7 +54,7 @@ async function setup(t,driver="codex",mac=true,live=false){
     theme:"export const initTheme=()=>{};",
     handoff:"export const createHandoffs=({changed})=>Object.assign(globalThis.handoffs,{changed});",
     palette:"export const colors={};",
-    live:"export const createLayer=()=>({render(){},reset(){},pulse(){}});",
+    live:"export const createLayer=()=>({render(){},reset(){},pulse(){},clearPulses(){}});",
     recall:"export const initRecall=()=>globalThis.recall;"
   };
   const hook=registerHooks({load(url,ctx,next){

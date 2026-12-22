@@ -4,7 +4,7 @@ import {test} from "node:test";
 import {fakeDom} from "./fake-dom.mjs";
 
 // The real controller, with the Tauri bridge and the chat replaced by recorders.
-test("A chat's lead gets its own run's messages once and in order, and never another run's",async()=>{
+test("A chat's lead gets its own run's messages once and in order, and never another run's",async t=>{
   const {node}=fakeDom();
   const events={}, calls=[], delivered=[], store=new Map();
   let accepting=true;
@@ -33,6 +33,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   };
 
   await import("../ui/app.js");
+  t.after(()=>fire("fern-follow",""));
   fire("fern-scope",{attach:""});
   await tick();
   fire("fern-chat",{type:"ready",run:A,key:1});
@@ -83,15 +84,22 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   message({run:A,replay:false,msg:msg(10,"w2","question","Which branch?")});
   await tick();
   node("crew").find("crew-ask").children.at(-1).onclick();
-  const form=node("crew").find("crew-reply");
+  // Delivery to the lead did not answer #9. Reply to the held question explicitly.
+  const forms=node("crew").all("crew-reply");
+  assert.equal(forms.length,2);
+  const form=forms.find(f=>f.children[0].getAttribute("aria-label").endsWith("#10"));
+  assert.ok(form);
   form.children[0].value="Keep it.";
   await form.onsubmit({preventDefault(){}});
   assert.deepEqual(calls.at(-1),["live_reply",{run:A,worker:"w2",message:"Keep it.",re:10}]);
   await tick();
-  assert.equal(node("crew").find("crew-ask").hidden,true);
+  assert.equal(node("crew").find("crew-ask").hidden,false);
+  assert.match(node("crew").find("crew-ask").textContent,/Keep the signature/);
+  assert.equal(node("crew").all("crew-reply").length,1);
   message({run:A,replay:true,msg:msg(12,"w2","done","Kept it.",{status:"idle"})});
   await tick();
   assert.equal(delivered.length,1);
+  assert.equal(node("crew").find("crew-ask").hidden,true);
   // A retry reconnects the same lead. Its pending mail and the person's answer stay together.
   fire("fern-chat",{type:"closed",key:1,retrying:true});
   fire("fern-chat",{type:"ready",key:2,run:A});
@@ -128,5 +136,4 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   message({run:A,replay:false,msg:msg(13,"w2","question","Anyone?")});
   await tick();
   assert.equal(delivered.length,2);
-  fire("fern-follow","");
 });
