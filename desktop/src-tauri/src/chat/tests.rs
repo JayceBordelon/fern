@@ -285,7 +285,7 @@ async fn codex_scoped_approval_interrupt_provider_error_and_malformed_wire() {
     client.send("malformed").await;
     assert_eq!(
         client.event("closed").await["message"],
-        "Invalid Codex response. Lead exit code 0."
+        "Invalid Codex response. Orchestrator exit code 0."
     );
 }
 

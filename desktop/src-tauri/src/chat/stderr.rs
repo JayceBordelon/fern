@@ -105,8 +105,8 @@ impl Stderr {
     pub(super) async fn explain(&mut self, child: &mut Child, mut message: String) -> String {
         if let Ok(Some(status)) = child.try_wait() {
             match status.code() {
-                Some(code) => message.push_str(&format!(" Lead exit code {code}.")),
-                None => message.push_str(&format!(" Lead exited with {status}.")),
+                Some(code) => message.push_str(&format!(" Orchestrator exit code {code}.")),
+                None => message.push_str(&format!(" Orchestrator exited with {status}.")),
             }
         }
         // A descendant may still hold the pipe open after the lead exits.
