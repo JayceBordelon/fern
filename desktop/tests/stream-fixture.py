@@ -35,19 +35,7 @@ def read(content):
 
 PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", arguments={"id":"abc"})
 
-def own_server():
-    # Follow the name the CLI gives Fern's MCP server in each client's configuration.
-    args = sys.argv[1:]
-    for arg, value in zip(args, args[1:] + [""]):
-        if arg.startswith("mcp_servers.") and ".command=" in arg:
-            return arg.split(".")[1]
-        if arg == "--mcp-config":
-            return next(iter(json.loads(value)["mcpServers"]))
-        if arg == "--add-dir" and (Path(value) / ".agents" / "mcp_config.json").exists():
-            return next(iter(json.loads((Path(value) / ".agents" / "mcp_config.json").read_text())["mcpServers"]))
-    return "fern"
-
-SERVER = own_server()
+SERVER = "fern"
 HANDOFF = f"mcp__{SERVER}__handoff"
 
 def selected(value):

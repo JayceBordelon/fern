@@ -10,7 +10,7 @@ use tokio_util::{
     io::StreamReader,
 };
 
-const DAEMON: &str = fern::GARDEN_URL;
+const DAEMON: &str = fern::DAEMON_URL;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ROW: usize = 8 * 1024 * 1024;
 /// A final reply can be long. The webview never receives more than this per message.
