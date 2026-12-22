@@ -114,7 +114,12 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Conn
             pid,
         )?;
         if let Some(cwd) = request["cwd"].as_str() {
-            app.watch_files(request["run"].as_str().unwrap(), "lead", Path::new(cwd))?;
+            app.watch_lead(
+                request["run"].as_str().unwrap(),
+                cwd,
+                request["desktop"] == true,
+            )
+            .await?;
         }
         // Once a child has spawned, finish registering its monitor even if
         // this connection times out before the handshake is complete.
@@ -127,6 +132,7 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Conn
     let result = match area.as_str() {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
         Some("files") => app.store.files(request).await,
+        Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
         Some("ledger") => app.store.ledger(request).await,
         Some("memory") => app.store.memory(request).await,
         _ => bail!("Unknown local request."),
