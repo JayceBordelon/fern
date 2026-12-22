@@ -11,6 +11,7 @@ Rules and non-obvious details for coding agents working on Fern.
 - Sign-in, failure sharing and sync: [docs/account.md](docs/account.md)
 - Multi-model workers, router and failure capture: [docs/multi-model.md](docs/multi-model.md)
 - Worker messages, local events and plan usage: [docs/messages.md](docs/messages.md)
+- Agent prompts, tool catalog and model guide: [prompts/README.md](prompts/README.md)
 - Visual tokens, glyphs, motion and layout: [DESIGN.md](DESIGN.md)
 - Hosted tables, RLS, API, local tests and deploy: [server/README.md](server/README.md)
 

@@ -20,7 +20,7 @@ fn otlp_url() -> &'static str {
     &crate::ports().otlp_url
 }
 const MILESTONES_TOOL: &str = "mcp__fern__milestones";
-const ORCHESTRATOR_PROMPT: &str = include_str!("../assets/driver.txt");
+const ORCHESTRATOR_PROMPT: &str = include_str!("../../prompts/driver.txt");
 // A newly installed client can take several seconds to produce its first
 // output under load. Keep the same process alive for the whole probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -754,7 +754,8 @@ fn stdio_mcp(harness: &str, command: &str, args: &[String]) -> Value {
         server["alwaysLoad"] = true.into();
     } else if harness == "agy" {
         // Antigravity loads individual schemas. The relay still decides which tools to offer.
-        let tools: Vec<Value> = serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+        let tools: Vec<Value> =
+            serde_json::from_str(include_str!("../../prompts/tools.json")).unwrap();
         for tool in tools {
             server["tools"][tool["name"].as_str().unwrap()] = json!({"eager":true});
         }
@@ -1140,7 +1141,7 @@ fn worker_note(id: &str, harness: &str) -> String {
     } else {
         "After asking, end your turn. The answer will resume your session."
     };
-    include_str!("../assets/worker.txt")
+    include_str!("../../prompts/worker.txt")
         .replace("FERN_AGENT_ID", id)
         .replace("FERN_ANSWER", answer)
 }

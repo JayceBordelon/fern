@@ -1709,7 +1709,7 @@ mod tests {
     #[test]
     fn role_catalog_and_avatar_match_the_start_schema() {
         let roles: Value = serde_json::from_str(include_str!("../roles.default.json")).unwrap();
-        let tools: Value = serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+        let tools: Value = serde_json::from_str(include_str!("../../prompts/tools.json")).unwrap();
         let schema = &tools
             .as_array()
             .unwrap()

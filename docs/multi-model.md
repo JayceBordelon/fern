@@ -5,7 +5,7 @@ description: Delegate tasks, choose models and report failures.
 
 Fern asks the main agent, called the Orchestrator, to start a worker early for substantive tasks and handle simple requests directly. To work alone, ask the Orchestrator to stay solo or pass `--no-orchestrator` to skip the prompt for this launch. Workers can use a different harness and cannot start or manage other Fern workers.
 
-New, continued and resumed sessions get the [same prompt](../cli/assets/driver.txt). Fern appends it to Claude Code's system prompt or Codex's developer instructions. Antigravity gets an `AGENTS.md` in a temporary workspace removed on exit. Fern leaves your project files and harness settings unchanged.
+New, continued and resumed sessions get the [same prompt](../prompts/driver.txt). Fern appends it to Claude Code's system prompt or Codex's developer instructions. Antigravity gets an `AGENTS.md` in a temporary workspace removed on exit. Fern leaves your project files and harness settings unchanged.
 
 The Orchestrator assigns one writer per shared change and checks progress before reassigning it. It asks workers for evidence and any checks they could not run. Independent reviewers submit their findings before the Orchestrator shares their conclusions.
 
@@ -47,7 +47,7 @@ Workers can call `say({"text":"I found the resize bug."})` independently of mile
 
 ## Model selection
 
-The Orchestrator can call `routing_guide` to load [model recommendations](../cli/routing-guide.json). They draw on external benchmarks, where models attempt a set of tasks and are scored against stated criteria. Fern does not grade each worker’s answer or use these scores for automatic routing. The Orchestrator should set `model` only when you name a model.
+The Orchestrator can call `routing_guide` to load [model recommendations](../prompts/routing-guide.json). They draw on external benchmarks, where models attempt a set of tasks and are scored against stated criteria. Fern does not grade each worker’s answer or use these scores for automatic routing. The Orchestrator should set `model` only when you name a model.
 
 Omit `effort` in `worker_start` to use the selected model’s [catalog default](../cli/models.json). Claude Opus 5.6 and Sonnet 5.6 both start at `medium`. Task size defaults to `medium` and affects the quota requirement and cost estimate. Fern compares costs at each candidate’s resolved effort.
 
