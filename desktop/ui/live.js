@@ -124,8 +124,8 @@ export function createLayer(mount,actions={}){
   let view=null, open=null, opener=null, announced=-1;
 
   function nameOf(w,showId=false){
-    if(w.name==="Worker")return w.id;
-    return showId||names.get(w.name)>1?w.id+" · "+w.name:w.name;
+    if(w.name==="Worker")return w.alias;
+    return showId||names.get(w.name)>1?w.alias+" · "+w.name:w.name;
   }
 
   function node(id,lead=false){
@@ -141,7 +141,7 @@ export function createLayer(mount,actions={}){
     if(id!=="more")face.append(badge);
     name.append(who,meta);
     status.append(full,state,chip,say);
-    const compact=el("span",lead?"Orchestrator":id==="more"?"More":id.startsWith("new:")?"New":id,"crew-id");
+    const compact=el("span",lead?"Orchestrator":id==="more"?"More":id.startsWith("new:")?"New":"","crew-id");
     text.append(name,compact,status);
     hit.append(face,text);item.append(hit);
     let messages=hit
@@ -163,7 +163,7 @@ export function createLayer(mount,actions={}){
     messages.setAttribute("aria-haspopup","dialog")
     messages.onclick=event=>open===id?close(true):show(id,{focus:event?.detail===0})
     item.dataset.id=id;
-    n={item,hit,messages,face,badge,who,meta,state,chip,say,full}
+    n={item,hit,messages,face,badge,who,meta,state,chip,say,full,compact}
     nodes.set(id,n);
     return n;
   }
@@ -256,7 +256,8 @@ export function createLayer(mount,actions={}){
     for(const w of shown){
       const n=node(w.id);
       n.item.dataset.state=w.state;
-      n.face.dataset.mono=monogram(w.name==="Worker"?w.id.replace(/^w/,""):w.name);
+      n.face.dataset.mono=monogram(w.name==="Worker"?w.alias.replace(/^w/,""):w.name);
+      set(n.compact,w.alias);
       fill(n,{name:nameOf(w),meta:modelName(w.model),state:states[w.state],
         chip:w.progress?w.progress.join("/"):"",say:statusLine(w),full:w.full,fam:family(w.model),title:label(w,nameOf(w,true))});
       failureControl(n,w);
@@ -398,7 +399,7 @@ export function createLayer(mount,actions={}){
       go.type="button";go.dataset.family=family(w.model);
       go.onclick=()=>show(id);
       face=avatar("crew-avatar crew-mini");face.dataset.mono=monogram(w.name);
-      go.append(face,el("span","Finished · "+id));
+      go.append(face,el("span","Finished · "+w.alias));
       destinations.append(go);
       highlight(LIT_MS,()=>go.remove());
     }
@@ -602,7 +603,7 @@ export function createLayer(mount,actions={}){
     const face=avatar();face.dataset.mono=monogram(w.name);face.append(el("span","","crew-badge"));
     const names=el("div","","crew-who");
     const effort=w.effort&&w.effortSource?w.effort+" ("+w.effortSource+")":w.effort;
-    names.append(el("strong",w.name==="Worker"?w.id:w.name),el("span",[modelName(w.model),effort,w.id].filter(Boolean).join(" · ")));
+    names.append(el("strong",w.name==="Worker"?w.alias:w.name),el("span",[modelName(w.model),effort,w.alias].filter(Boolean).join(" · ")));
     const state=el("span",states[w.state],"crew-pill");
     head.append(face,names,state);
     const parts=[head];

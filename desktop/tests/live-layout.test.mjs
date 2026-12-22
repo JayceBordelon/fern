@@ -334,6 +334,34 @@ function checkLayout(Crew,createLayer,wide,tall){
   const button=get(".crew-dismiss").getBoundingClientRect();
   check(button.left>=name.right&&button.left-name.right<=12&&button.top<=name.top&&button.bottom>=name.bottom,
     "Dismiss is separated from the worker name");
+  // Claude subagents carry long hex ids. People read s1, s2, ... and lookups keep the real ids.
+  layer.reset();
+  const subagents=["afdd8e1eb5321a4c","b07e2d9f4a6c81e3","c4e91f07d2a8b56d"];
+  const aliased=new Crew("test");
+  subagents.forEach((id,i)=>{
+    aliased.row({agent:{run_id:"test",agent_id:id,specialist:"general-purpose"}});
+    aliased.row({event:{run_id:"test",agent_id:id,kind:"agent_start",seq:i+1}});
+  });
+  aliased.row({agent:{run_id:"test",agent_id:"w1",specialist:"general-purpose"}});
+  aliased.row({event:{run_id:"test",agent_id:"w1",kind:"agent_start",seq:4}});
+  layer.render(aliased.view());
+  const labelOf=id=>get('[data-id="'+id+'"] .crew-name')?.textContent;
+  check(labelOf(subagents[0])==="s1 · General-purpose"&&labelOf(subagents[1])==="s2 · General-purpose"&&labelOf(subagents[2])==="s3 · General-purpose",
+    "Subagents not labeled s1, s2, s3");
+  check(labelOf("w1")==="w1 · General-purpose","Fern worker lost its id");
+  check(get('[data-id="'+subagents[0]+'"] .crew-id')?.textContent==="s1","Compact label shows the hex id");
+  const leaks=hex=>[...mount.querySelectorAll("*")].some(node=>node.textContent.includes(hex)||
+    [node.title,node.getAttribute("aria-label")].some(text=>text?.includes(hex)));
+  check(subagents.every(hex=>!leaks(hex)),"Hex id shown to a person");
+  get('[data-id="'+subagents[1]+'"] .crew-hit').click();
+  check(layer.open===subagents[1],"Lookup did not use the real agent id");
+  check(get(".crew-card")?.getAttribute("aria-label")==="s2 · General-purpose","Card not named by alias");
+  layer.close();
+  aliased.row({event:{run_id:"test",agent_id:subagents[2],kind:"agent_end",ok:true,seq:9}},{replay:true});
+  layer.render(aliased.view());
+  layer.show("lead");
+  check(get(".crew-finished")?.textContent.includes("s3 · General-purpose")&&!leaks(subagents[2]),"Finished list shows the hex id");
+  layer.close();
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 

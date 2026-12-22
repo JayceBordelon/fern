@@ -114,7 +114,7 @@ test("Only the active run and filter refresh, and duplicate file events coalesce
   const view = createCode(async (name, args) => {
     calls.push([name,args])
     return name === "code_files" ? rows.filter(r => !args.author || r.author === args.author) : patch
-  }, {close(){}}, () => "")
+  }, {close(){}}, () => "", id => id)
   const event = {run_id:"run", agent_id:"w2", seq:3, path:"main.js"}
   view.reset("run")
   view.file(event,false)
@@ -164,7 +164,7 @@ test("Writes during a slow preview queue one fresh read without starving the fir
     if (name === "code_files") return [{author:"w2",files:{"file.js":"M"}}]
     if (++reads === 1) return new Promise(resolve=>{finish = resolve})
     return sample.replace("a note","newer")
-  }, {close(){}}, ()=>"")
+  }, {close(){}}, ()=>"", id => id)
   view.reset("run")
   view.worker("w2")
   await nextTask()
