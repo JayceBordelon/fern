@@ -1,0 +1,44 @@
+// Puts the architecture diagram into the How it works page. The frame is same origin, so the two pages talk through postMessage.
+// The page owns the theme and the address. The frame sizes itself to its content and reports each step it takes.
+(() => {
+  const frame = document.querySelector("iframe[data-fern-diagram]");
+  const open = document.querySelector("a[data-fern-diagram-open]");
+  if (!frame || !open) return;
+
+  const SRC = "/docs/architecture/";
+  const root = document.documentElement;
+  const theme = () => (root.dataset.theme === "light" ? "light" : "dark");
+  const place = () => location.hash.slice(1);
+  const hashFor = value => (value ? "#" + value : "");
+
+  // The full screen link opens the same step.
+  function syncLink() {
+    open.href = SRC + hashFor(place());
+  }
+  function send(msg) {
+    frame.contentWindow?.postMessage(msg, location.origin);
+  }
+
+  frame.src = SRC + "?embed&theme=" + theme() + hashFor(place());
+  syncLink();
+
+  addEventListener("message", e => {
+    if (e.source !== frame.contentWindow || e.origin !== location.origin) return;
+    const msg = e.data || {};
+    if (msg.type === "fern-diagram-height") frame.style.height = Math.max(0, msg.height) + "px";
+    if (msg.type === "fern-diagram-ready") send({type: "fern-diagram-theme", theme: theme()});
+    if (msg.type === "fern-diagram-place" && msg.place !== place()) {
+      history.replaceState(history.state, "", location.pathname + location.search + hashFor(msg.place));
+      syncLink();
+    }
+  });
+
+  // Back and forward, or a typed address, move the diagram to the same step.
+  addEventListener("hashchange", () => {
+    syncLink();
+    send({type: "fern-diagram-place", place: place()});
+  });
+
+  // Switching the docs theme switches the diagram.
+  new MutationObserver(() => send({type: "fern-diagram-theme", theme: theme()})).observe(root, {attributes: true, attributeFilter: ["data-theme"]});
+})();

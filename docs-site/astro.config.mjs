@@ -102,6 +102,7 @@ export default defineConfig({
       },
       sidebar: [
         'index',
+        'how-it-works',
         { label: 'Guides', items: ['messages', 'multi-model'] },
         { label: 'Settings', items: ['config', 'account'] },
       ],
