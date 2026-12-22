@@ -118,6 +118,7 @@ pub mod handoff;
 pub mod harness;
 pub mod ingest;
 mod process;
+mod prompts;
 pub mod router;
 pub mod store;
 pub mod sync;

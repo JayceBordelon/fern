@@ -253,7 +253,8 @@ mod tests {
 
     #[test]
     fn limits_and_choices_match_the_tool_schemas() {
-        let catalog: Value = serde_json::from_str(include_str!("../../assets/tools.json")).unwrap();
+        let catalog: Value =
+            serde_json::from_str(include_str!("../../../prompts/tools.json")).unwrap();
         let schema = |name: &str| {
             catalog
                 .as_array()
@@ -279,7 +280,7 @@ mod tests {
         assert_eq!(say["required"], json!(["text"]));
         assert_eq!(report["required"], json!(["state"]));
         // What the worker is told to expect is what the daemon enforces.
-        let note = include_str!("../../assets/worker.txt");
+        let note = include_str!("../../../prompts/worker.txt");
         assert!(note.contains(&format!("at most {SPEECH_MAX} characters")));
     }
 

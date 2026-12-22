@@ -210,12 +210,14 @@ impl Place {
         let dest = PathBuf::from(path);
         let project = tokio::task::spawn_blocking(move || copy::project(&source, &dest)).await??;
         let note = if project.is_some() {
-            format!(
-                "The Orchestrator's project is at {lead}. Leave it unchanged. Save results in your copy at {path} and report which files to collect."
+            crate::prompts::fill(
+                include_str!("../../prompts/workspace-copy.txt"),
+                &[("FERN_LEAD", lead), ("FERN_PATH", path)],
             )
         } else {
-            format!(
-                "The project exceeds Fern's copy limits. You share the Orchestrator's directory at {lead}. Save results there."
+            crate::prompts::fill(
+                include_str!("../../prompts/workspace-shared.txt"),
+                &[("FERN_LEAD", lead)],
             )
         };
         Ok(Self {

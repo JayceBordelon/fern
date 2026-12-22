@@ -1,0 +1,1 @@
+Fern passes on only the approved call, with exactly the given arguments.

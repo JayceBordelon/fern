@@ -12,7 +12,7 @@ use tokio::{
 };
 
 const MAX_PAGES: usize = 32;
-const DECLINED: &str = "Fern passes on only the approved call, with exactly the given arguments.";
+const DECLINED: &str = include_str!("../../../prompts/handoff-declined.txt");
 
 /// A session can start servers of its own. Stop the whole group however the session ends.
 struct Group(i32);
