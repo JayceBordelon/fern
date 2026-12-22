@@ -25,7 +25,7 @@ Direct messages use `from` and `to` for the two participants. Only broadcasts ha
 
 Fern trusts programs running as your operating system user, including full-access workers. The owner-only socket, relay credentials and worker ancestry checks prevent accidental mix-ups. Another process running as you can deliberately read environment tokens through tools such as `ps -E`. Use separate operating system accounts for mutually untrusted programs.
 
-The lead harness starts one relay per run with `fern mcp --run <run> --worker-cwd <absolute-workspace>`. Use the daemon’s `FERN_HOME` and port settings. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset. The workspace argument marks the lead as Desktop and supplies the default worker directory. A worker’s shell cannot claim a lead session, even in a different process group. A run with workers belongs to the relay process that created them.
+The lead harness starts one relay per run with `fern mcp --run <run> --worker-cwd <absolute-workspace>`. Use the daemon’s `FERN_HOME` and port settings. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset. The workspace argument marks the lead as Desktop and supplies the default worker directory. Once the relay disconnects, a new Orchestrator process can reconnect to the same run and reach its existing workers. A worker or its descendants cannot register as a lead for any run, even in another process group.
 
 Desktop sends user answers over the private socket with the `reply` operation and the fields `run`, `worker`, `message` and `re` (the question sequence). It must not open a second relay.
 

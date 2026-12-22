@@ -73,6 +73,7 @@ enum HarnessState {
     Account(Account),
     Out,
     Missing,
+    TimedOut(String),
 }
 
 #[derive(Clone, Debug)]
@@ -993,6 +994,7 @@ fn harness_row(entry: &HarnessEntry) -> String {
                 dim(&format!("not installed · {install}"))
             )
         }
+        HarnessState::TimedOut(reason) => format!("  {} {}  {reason}", warn(), bold(&name)),
         HarnessState::Out => format!("  {} {}  not signed in", warn(), bold(&name)),
         HarnessState::Account(account) => format!(
             "  {} {}  {}{}",
@@ -1009,11 +1011,16 @@ fn harness_row(entry: &HarnessEntry) -> String {
 }
 
 async fn check_harness(name: &'static str) -> HarnessEntry {
-    let Ok(executable) = crate::harness::need(name, "").await else {
-        return HarnessEntry {
-            name,
-            state: HarnessState::Missing,
-        };
+    let executable = match crate::harness::need(name, "").await {
+        Ok(exe) => exe,
+        Err(error) => {
+            let state = if error.is::<tokio::time::error::Elapsed>() {
+                HarnessState::TimedOut(error.to_string())
+            } else {
+                HarnessState::Missing
+            };
+            return HarnessEntry { name, state };
+        }
     };
     let args = STATUS_ARGS
         .iter()
@@ -1871,10 +1878,16 @@ mod tests {
                 "db_bytes":51_200,
                 "last_error":"rate limited (429)"
             })),
-            harnesses: vec![HarnessEntry {
-                name: "codex",
-                state: HarnessState::Out,
-            }],
+            harnesses: vec![
+                HarnessEntry {
+                    name: "codex",
+                    state: HarnessState::Out,
+                },
+                HarnessEntry {
+                    name: "claude",
+                    state: HarnessState::TimedOut("unknown version".into()),
+                },
+            ],
         };
         let formatted = format_status(&data, now, 80);
         assert!(formatted.contains("CLI is v"));
@@ -1885,5 +1898,6 @@ mod tests {
         assert!(formatted.contains("local db 50.0 KB"));
         assert!(formatted.contains("error    rate limited (429)"));
         assert!(formatted.contains("! codex   not signed in"));
+        assert!(formatted.contains("! claude  unknown version"));
     }
 }

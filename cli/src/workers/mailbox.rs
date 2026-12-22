@@ -639,7 +639,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registration_checks_parents_and_the_original_lead_session() -> Result<()> {
+    async fn a_new_lead_can_reconnect_but_worker_shells_cannot_register() -> Result<()> {
         use crate::{local, store::Store};
         let app = Daemon::new(
             Store::open(":memory:".as_ref()).await?,
@@ -650,11 +650,9 @@ mod tests {
         let server = tokio::spawn(local::serve(listener, app.clone()));
         let pid = std::process::id() as i32;
         let connection = app.connect_lead("owned", false, pid)?;
-        let owner = app.lead_session("owned");
+        let old_token = connection.secret.clone();
         let error = local::lead("owned", None).await.err().unwrap();
         assert!(error.to_string().contains("already connected"), "{error}");
-        drop(connection);
-
         let mut child = tokio::process::Command::new("/bin/sleep")
             .arg("30")
             .env_remove("FERN_WORKER_TOKEN")
@@ -665,23 +663,30 @@ mod tests {
         app.workers.all.lock().unwrap().insert(
             "w1".into(),
             Worker {
+                id: "w1".into(),
                 run: "owned".into(),
-                lead_session: owner,
-                pid: Some(pid),
+                status: "waiting",
                 ..Default::default()
             },
         );
-        let reason = app.connect_lead("new", false, peer).err().unwrap();
-        assert!(
-            reason.to_string().contains("worker or its shell"),
-            "{reason}"
-        );
+        drop(connection);
+        let replacement = app.connect_lead("owned", true, peer)?;
+        assert_ne!(replacement.secret, old_token);
+        assert_eq!(app.workers.tasks("owned")[0]["worker"], "w1");
+        let error = local::lead("owned", None).await.err().unwrap();
+        assert!(error.to_string().contains("already connected"), "{error}");
+        drop(replacement);
+
+        // Make this test process the worker. Its child has its own process group.
+        app.workers.with("owned", "w1", |w| w.pid = Some(pid))?;
+        for run in ["owned", "new"] {
+            let reason = app.connect_lead(run, false, peer).err().unwrap();
+            assert!(
+                reason.to_string().contains("worker or its shell"),
+                "{reason}"
+            );
+        }
         app.workers.with("owned", "w1", |w| w.pid = None)?;
-        let reason = app.connect_lead("owned", false, peer).err().unwrap();
-        assert!(
-            reason.to_string().contains("another lead session"),
-            "{reason}"
-        );
         drop(app.connect_lead("owned", false, pid)?);
         drop(app.connect_lead("new", false, peer)?);
         child.kill().await?;
@@ -702,7 +707,6 @@ mod tests {
         for disconnect_first in [false, true] {
             let relay = local::lead("r", None).await?;
             let leftover = Worker {
-                lead_session: app.lead_session("r"),
                 id: "w1".into(),
                 run: "r".into(),
                 status: "idle",

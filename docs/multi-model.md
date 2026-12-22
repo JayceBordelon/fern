@@ -9,9 +9,9 @@ New, continued and resumed sessions get the [same prompt](../cli/assets/driver.t
 
 The driver assigns one writer per shared change and checks progress before reassigning it. It asks workers for evidence and any checks they could not run. Independent reviewers submit their findings before the driver shares their conclusions.
 
-Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
+Fern gives Codex up to 15 seconds to start and return the current developer instructions. If that request times out, Fern stops the launch so the existing instructions are preserved. Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
-Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later.
+Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later. Fern checks versions in parallel and allows 15 seconds for a newly installed client to start. If a check times out, Fern names the copy whose version is unknown and stops the comparison. Try again after the client finishes starting.
 
 ## Fern tools
 

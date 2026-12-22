@@ -704,9 +704,9 @@ async fn windows() -> (HashMap<String, i64>, Option<String>) {
             Some("codex debug models failed, so Codex fill is not shown".into()),
         )
     };
-    let output = match tokio::time::timeout(Duration::from_millis(1500), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => out,
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return (HashMap::new(), None),
+    let output = match cmd.output().await {
+        Ok(out) if out.status.success() => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (HashMap::new(), None),
         _ => return failed(),
     };
     let Ok(v) = serde_json::from_slice::<Value>(&output.stdout) else {
@@ -733,7 +733,16 @@ pub async fn run() -> Result<()> {
     let http = TcpListener::bind(("127.0.0.1", crate::ports().http)).await?;
     let home = crate::state_dir();
     let local = crate::local::listen(&home)?;
-    let (catalog, note) = windows().await;
+    // Optional model telemetry must fit inside the daemon readiness deadline,
+    // including version discovery when there are multiple copies of Codex.
+    let (catalog, note) = tokio::time::timeout(Duration::from_millis(1500), windows())
+        .await
+        .unwrap_or_else(|_| {
+            (
+                HashMap::new(),
+                Some("Codex model lookup timed out, so Codex fill is not shown".into()),
+            )
+        });
     let store = Store::open(&crate::state_dir().join("fern.db")).await?;
     let app = Daemon::new(store, catalog, note);
     app.initialize_workers().await?;

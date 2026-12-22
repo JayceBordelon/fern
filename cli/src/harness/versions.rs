@@ -93,10 +93,7 @@ async fn probe(exe: &Path, path: &OsStr) -> Option<Version> {
         .arg("--version")
         .kill_on_drop(true)
         .stdin(Stdio::null());
-    let out = tokio::time::timeout(Duration::from_secs(3), command.output())
-        .await
-        .ok()?
-        .ok()?;
+    let out = command.output().await.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -122,7 +119,20 @@ async fn select(
     if choices.len() == 1 && required.is_none() {
         return Ok(first.clone());
     }
-    let versions = futures_util::future::join_all(choices.iter().map(|exe| probe(exe, path))).await;
+    // A slow copy could be the newest one. Never fall back to PATH order or
+    // suggest an upgrade based on an incomplete comparison.
+    let versions = futures_util::future::try_join_all(choices.iter().map(|exe| async move {
+        tokio::time::timeout(PROBE_TIMEOUT, probe(exe, path))
+            .await
+            .with_context(|| {
+                format!(
+                    "fern: unknown version for {}. The --version check timed out after {} seconds. Try again when the client is ready.",
+                    exe.display(),
+                    PROBE_TIMEOUT.as_secs()
+                )
+            })
+    }))
+    .await?;
     let mut chosen = first;
     let mut newest = None;
     for (exe, version) in choices.iter().zip(versions) {

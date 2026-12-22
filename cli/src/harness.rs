@@ -21,6 +21,9 @@ fn otlp_url() -> &'static str {
 }
 const MILESTONES_TOOL: &str = "mcp__fern__milestones";
 const ORCHESTRATOR_PROMPT: &str = include_str!("../assets/driver.txt");
+// A newly installed client can take several seconds to produce its first
+// output under load. Keep the same process alive for the whole probe.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CREDENTIAL_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -614,16 +617,17 @@ async fn codex_instructions(
             exe.display()
         )
     })?;
-    let response =
-        tokio::time::timeout(Duration::from_secs(5), read_codex_config(&mut child, cwd)).await;
+    let response = tokio::time::timeout(PROBE_TIMEOUT, read_codex_config(&mut child, cwd)).await;
     let _ = child.kill().await;
     let _ = child.wait().await;
-    match response {
-        Ok(Ok(config)) => Ok(config),
-        _ => Err(anyhow!(
+    response
+        .with_context(|| format!(
+            "fern: timed out after {} seconds reading Codex developer instructions from {}. Try again when Codex is ready.",
+            PROBE_TIMEOUT.as_secs(), exe.display()
+        ))?
+        .map_err(|_| anyhow!(
             "fern: could not read Codex developer instructions. Use --no-orchestrator to launch without the Fern prompt."
-        )),
-    }
+        ))
 }
 
 async fn read_codex_config(
@@ -1154,6 +1158,69 @@ mod tests {
         let mut permissions = fs::metadata(path).unwrap().permissions();
         permissions.set_mode(0o700);
         fs::set_permissions(path, permissions).unwrap();
+    }
+
+    // Hold back the first reply while advancing only Tokio's clock.
+    fn gated_client(exe: &Path, body: &str) -> fs::File {
+        let gate = exe.with_extension("gate");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&gate)
+                .status()
+                .unwrap()
+                .success()
+        );
+        executable(
+            exe,
+            &format!("#!/bin/sh\nread -r _ < \"$0.gate\" || exit 1\n{body}\n"),
+        );
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(gate)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_slow_upgrade_wins_without_falling_back_or_caching_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        executable(&old.join("claude"), "#!/bin/sh\necho 2.1.353\n");
+        let latest = new.join("claude");
+        let mut gate = gated_client(&latest, "echo 2.1.354");
+        let path = env::join_paths([&old, &new]).unwrap();
+        let cwd = dir.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        let choose = |model| desktop_harness("claude", model, None, &path, &cwd);
+
+        // Get a known result for the original installation before pausing time.
+        let original = old.join("claude");
+        let error = desktop_harness("claude", "claude-opus-5-6", Some(&original), &path, &cwd)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("2.1.353"));
+        tokio::time::pause();
+        // The older copy is usable for this model. A timeout must still
+        // prevent Fern from picking it without a comparison.
+        let error = choose("claude-opus-5-5").await.err().unwrap();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        let detail = error.to_string();
+        assert!(detail.contains("unknown version") && detail.contains("timed out"));
+        assert!(detail.contains(latest.to_str().unwrap()), "{detail}");
+        assert!(!detail.contains("Update Claude"));
+
+        let choice = choose("claude-opus-5-6");
+        tokio::pin!(choice);
+        assert!(futures_util::poll!(&mut choice).is_pending());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert!(futures_util::poll!(&mut choice).is_pending());
+        tokio::time::resume();
+        writeln!(gate, "ready").unwrap();
+        assert_eq!(choice.await.unwrap().exe, latest);
     }
 
     #[test]
@@ -1851,6 +1918,30 @@ mod tests {
             "/tests/fixtures/codex-config.sh"
         );
         std::os::unix::fs::symlink(script, exe).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_codex_startup_preserves_instructions_and_reports_a_stalled_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("codex");
+        codex_stub(&exe.with_extension("server"));
+        let mut gate = gated_client(&exe, r#"exec "$0.server" "$@""#);
+        let read = || codex_instructions(&exe, dir.path(), &[], None);
+        let error = read().await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        let reason = error.to_string();
+        assert!(reason.contains("timed out") && reason.contains("developer instructions"));
+        assert!(reason.contains(exe.to_str().unwrap()));
+
+        let config = read();
+        tokio::pin!(config);
+        assert!(futures_util::poll!(&mut config).is_pending());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        writeln!(gate, "ready").unwrap();
+        let (instructions, source) = config.await.unwrap();
+        assert_eq!(instructions.as_deref(), Some("user"));
+        assert_eq!(source.as_deref(), Some("user"));
     }
 
     #[tokio::test]
