@@ -123,7 +123,7 @@
         },
         "cwd": {
           "type": "string",
-          "description": "The workspace, defaulting to the chat or daemon working directory"
+          "description": "The lead directory used as the workspace or worktree base. Relative paths resolve from the lead directory."
         }
       },
       "required": [
