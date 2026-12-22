@@ -126,6 +126,7 @@ async fn attempts() {
         // stdin, which closes only once the answer is in.
         let edit = start(&lead, "edit", "edit", false).await;
         assert_eq!(settled(&lead, &edit).await, finished);
+        assert!(given("args").contains("--effort\nmedium\n"));
         assert!(given("args").contains("--sandbox\n"));
         assert!(!given("args").contains("--dangerously"));
         assert!(!given("args").contains(CANARY));
@@ -155,6 +156,12 @@ async fn attempts() {
             ("failed".into(), Value::Null)
         );
         let retry = start(&lead, "fix", "linger", false).await;
+        let status = tool(&lead, "worker_status", json!({"worker":retry})).await;
+        assert_eq!(status["effort"], "high");
+        assert_eq!(status["effort_source"], "climbed");
+        while !fs::read_to_string("args").is_ok_and(|args| args.contains("--effort\nhigh\n")) {
+            sleep(Duration::from_millis(10)).await;
+        }
         tool(&lead, "worker_stop", json!({"worker":retry})).await;
         start(&lead, "wait", "linger", false).await;
         let stop = crate::client()

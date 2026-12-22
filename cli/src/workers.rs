@@ -80,6 +80,34 @@ pub(crate) struct Workers {
     all: Mutex<HashMap<String, Worker>>,
     changes: tokio::sync::Mutex<()>,
 }
+
+// Claim one predecessor while the changes lock is released for worktree setup.
+// Only a successful launch consumes the retry, even if the start is cancelled.
+struct RetryClaim<'a> {
+    workers: &'a Workers,
+    previous: Option<&'a Worker>,
+}
+
+impl Drop for RetryClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(p) = self.previous {
+            let _ = self.workers.with(&p.run, &p.id, |w| {
+                if w.attempt == p.attempt {
+                    w.retried = false;
+                }
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum FailureRecord {
+    #[default]
+    None,
+    Automatic,
+    Reported,
+}
+
 #[derive(Clone, Default)]
 struct Worker {
     id: String,
@@ -108,7 +136,7 @@ struct Worker {
     before: Value,
     start: i64,
     events: Vec<Value>,
-    captured: bool,
+    failure_record: FailureRecord,
     retried: bool,
     committing: bool,
     status: &'static str,
@@ -151,6 +179,18 @@ struct Process {
 }
 
 impl Worker {
+    fn number(&self) -> u64 {
+        self.id
+            .strip_prefix('w')
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn failed_route(&self) -> Option<&Value> {
+        (self.status == "failed" || self.failure_record == FailureRecord::Reported)
+            .then_some(&self.route)
+    }
+
     fn harness(&self) -> &str {
         text(&self.route["harness"])
     }
@@ -289,16 +329,31 @@ impl Workers {
             .filter(|w| w.inbox.is_some())
             .count()
     }
+    // Match only the latest worker. A later success or an active attempt
+    // must prevent climbing from an older failure with the same title.
+    fn previous(&self, run: &str, task: &str, title: &str) -> Option<Worker> {
+        self.all
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|w| {
+                w.run == run && w.task == task && (w.start_title == title || w.title == title)
+            })
+            .max_by_key(|w| w.number())
+            .filter(|w| !w.retried && !matches!(w.status, "working" | "waiting"))
+            .cloned()
+    }
+
     pub(crate) fn tasks(&self, run: &str) -> Vec<Value> {
         let all = self.all.lock().unwrap();
         let mut rows: Vec<_> = all.values().filter(|w| w.run == run).collect();
-        rows.sort_by_key(|w| w.id[1..].parse::<u64>().unwrap_or(0));
+        rows.sort_by_key(|w| w.number());
         rows.into_iter().map(Worker::resolved).collect()
     }
     pub(crate) fn list(&self) -> Vec<Value> {
         let all = self.all.lock().unwrap();
         let mut rows: Vec<_> = all.values().collect();
-        rows.sort_by_key(|w| w.id[1..].parse::<u64>().unwrap_or(0));
+        rows.sort_by_key(|w| w.number());
         rows.iter().map(|w|json!({"id":w.id,"run":w.run,"role":w.role,"harness":w.harness(),"model":w.model(),"status":w.state(),"pid":w.pid})).collect()
     }
     pub(crate) fn observe(&self, event: &Value) {
@@ -461,26 +516,18 @@ impl Daemon {
         let guard = self.workers.changes.lock().await;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let mut past = self.sync.failures().await;
-        let previous = self
-            .workers
-            .all
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|w| {
-                w.run == run
-                    && w.task == task
-                    && (w.title == title || w.start_title == title)
-                    && !matches!(w.status, "working" | "waiting")
-                    && !w.retried
-            })
-            .max_by_key(|w| w.start)
-            .cloned();
+        let previous = self.workers.previous(run, task, &title);
+        let effort = router::Effort::for_attempt(
+            args.get("effort")
+                .map(|v| v.as_str().context("Choose a named effort."))
+                .transpose()?,
+            previous.as_ref().and_then(Worker::failed_route),
+        )?;
         let rewritten = previous
             .as_ref()
             .is_some_and(|p| p.prompt.trim() != prompt.trim());
         if let Some(p) = &previous
-            && !p.captured
+            && p.failure_record == FailureRecord::None
             && !rewritten
         {
             past.push(p.failure(now_ms()))
@@ -491,9 +538,7 @@ impl Daemon {
             &available,
             &past,
             args["model"].as_str(),
-            args.get("effort")
-                .map(|v| v.as_str().context("Choose a named effort."))
-                .transpose()?,
+            effort,
             now_ms(),
         )?;
         let (kind, attempt) = match &previous {
@@ -503,16 +548,20 @@ impl Daemon {
         if let Some(p) = &previous {
             self.workers.with(run, &p.id, |w| w.retried = true)?;
         }
+        let mut claim = RetryClaim {
+            workers: &self.workers,
+            previous: previous.as_ref(),
+        };
         drop(guard);
-        if let Some(p) = previous
-            && !p.captured
+        if let Some(p) = claim.previous
+            && p.failure_record == FailureRecord::None
         {
             let brief = rewritten
                 && route["harness"] == p.route["harness"]
                 && route["model"] == p.route["model"];
             if brief {
                 self.capture_auto(
-                    &p,
+                    p,
                     "retry",
                     "orchestrator",
                     "incomplete",
@@ -520,7 +569,7 @@ impl Daemon {
                 )
                 .await
             } else {
-                self.capture_auto(&p, "retry", "worker", "wrong_result", "retried task")
+                self.capture_auto(p, "retry", "worker", "wrong_result", "retried task")
                     .await
             }
         }
@@ -565,7 +614,7 @@ impl Daemon {
             before,
             start: now_ms(),
             events: vec![],
-            captured: false,
+            failure_record: FailureRecord::None,
             retried: false,
             committing: false,
             status: "working",
@@ -583,6 +632,7 @@ impl Daemon {
         let _guard = self.workers.changes.lock().await;
         let result = w.resolved();
         self.spawn_worker(w, &request, kind, &[]).await?;
+        claim.previous = None;
         Ok(result)
     }
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {
@@ -618,8 +668,12 @@ impl Daemon {
         }
         self.sync.note_failure(failure.clone(), &id).await;
         self.workers.with(&w.run, &w.id, |worker| {
-            if worker.attempt == w.attempt {
-                worker.captured = true;
+            if worker.attempt == w.attempt && worker.failure_record != FailureRecord::Reported {
+                worker.failure_record = if by == "user" {
+                    FailureRecord::Reported
+                } else {
+                    FailureRecord::Automatic
+                };
             }
         })?;
         let mut shared = false;
@@ -739,7 +793,8 @@ impl Daemon {
         };
         w.status = "working";
         w.question = None;
-        w.captured = false;
+        w.failure_record = FailureRecord::None;
+        w.retried = false;
         w.done = CancellationToken::new();
         w.cancel = CancellationToken::new();
         let agent = w.agent();
@@ -836,7 +891,9 @@ impl Daemon {
                 if let Some(reply) = &w.output.reply {
                     w.history.push(reply.clone());
                 }
-                w.captured = status != "idle";
+                if status != "idle" {
+                    w.failure_record = FailureRecord::Automatic;
+                }
                 (w.activity(actor, kind, result), w.clone(), pending)
             }) else {
                 return;
@@ -1418,6 +1475,53 @@ mod tests {
             full,
             route: json!({"harness":harness,"model":model,"effort":"high"}),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn retry_identity_is_local_to_the_latest_matching_worker() {
+        let workers = Workers::default();
+        let mut failed = started("claude", "claude-sonnet-5-6", true);
+        failed.task = "implement".into();
+        failed.start_title = "First title".into();
+        failed.status = "failed";
+        workers
+            .all
+            .lock()
+            .unwrap()
+            .insert(failed.id.clone(), failed.clone());
+        for title in ["First title", "Edit"] {
+            assert!(
+                workers
+                    .previous("r", "implement", title)
+                    .unwrap()
+                    .failed_route()
+                    .is_some()
+            );
+        }
+        for (run, task, title) in [
+            ("other", "implement", "Edit"),
+            ("r", "review", "Edit"),
+            ("r", "implement", "edit"),
+        ] {
+            assert!(workers.previous(run, task, title).is_none());
+        }
+        let mut latest = failed;
+        latest.id = "w2".into();
+        for status in ["working", "waiting", "idle", "stopped"] {
+            latest.status = status;
+            workers
+                .all
+                .lock()
+                .unwrap()
+                .insert(latest.id.clone(), latest.clone());
+            assert!(
+                workers
+                    .previous("r", "implement", "Edit")
+                    .as_ref()
+                    .and_then(Worker::failed_route)
+                    .is_none()
+            );
         }
     }
 

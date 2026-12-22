@@ -76,7 +76,7 @@
         "effort": {
           "type": "string",
           "enum": ["low", "medium", "high", "xhigh", "max"],
-          "description": "Use this exact supported level. Omit it for the model's default."
+          "description": "Set an exact supported level. Omit it for the model's default on a new task. A retry matches the latest worker in this run by task type and original or current title, ignoring extra whitespace but keeping case. After a failed attempt or report_failure, Fern keeps an explicit effort unless you choose another. Otherwise, on that retry it raises the previous effort one level, capped at the selected model's limit."
         },
         "role": {
           "type": "string",

@@ -311,6 +311,61 @@ pub fn quota_reset(model: &str, available: &Value, message: &str, now: i64) -> O
         .map(|(_, reset)| reset)
 }
 
+/// A failure affects this attempt's effort independently of the model
+/// failure window, which is shared across tasks of the same type.
+#[derive(Clone, Copy)]
+pub(crate) enum Effort<'a> {
+    Default,
+    Explicit(&'a str),
+    Climb(usize),
+}
+
+impl<'a> Effort<'a> {
+    pub(crate) fn for_attempt(
+        requested: Option<&'a str>,
+        failed: Option<&'a Value>,
+    ) -> Result<Self> {
+        if let Some(level) = requested {
+            return Ok(Self::Explicit(level));
+        }
+        let Some(previous) = failed else {
+            return Ok(Self::Default);
+        };
+        let level = previous["effort"]
+            .as_str()
+            .context("Missing previous effort.")?;
+        if previous["effort_source"] == "explicit" {
+            return Ok(Self::Explicit(level));
+        }
+        let index = LEVELS
+            .iter()
+            .position(|(name, _)| *name == level)
+            .context("Unknown previous effort.")?;
+        Ok(Self::Climb((index + 1).min(LEVELS.len() - 1)))
+    }
+
+    fn resolve(self, entry: &'a Entry) -> Option<&'a str> {
+        let supports = |name: &str| entry.efforts.iter().any(|e| e == name);
+        match self {
+            Self::Default => Some(&entry.default_effort),
+            Self::Explicit(level) => supports(level).then_some(level),
+            Self::Climb(target) => LEVELS[..=target]
+                .iter()
+                .rev()
+                .find(|(name, _)| supports(name))
+                .map(|(name, _)| *name),
+        }
+    }
+
+    fn source(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Explicit(_) => "explicit",
+            Self::Climb(_) => "climbed",
+        }
+    }
+}
+
 pub fn route(
     task: &str,
     size: &str,
@@ -319,7 +374,7 @@ pub fn route(
     model: Option<&str>,
     now: i64,
 ) -> Result<Value> {
-    worker_route(task, size, available, failures, model, None, now)
+    worker_route(task, size, available, failures, model, Effort::Default, now)
 }
 
 pub(crate) fn worker_route(
@@ -328,7 +383,7 @@ pub(crate) fn worker_route(
     available: &Value,
     failures: &[Value],
     model: Option<&str>,
-    effort: Option<&str>,
+    effort: Effort<'_>,
     now: i64,
 ) -> Result<Value> {
     route_within(
@@ -506,7 +561,7 @@ fn route_within(
     size: &str,
     available: &Value,
     failures: &[Value],
-    (model, explicit): (Option<&str>, Option<&str>),
+    (model, effort): (Option<&str>, Effort<'_>),
     now: i64,
 ) -> Result<Value> {
     if !TASKS.contains(&task) {
@@ -516,17 +571,17 @@ fn route_within(
         .iter()
         .position(|name| *name == size)
         .ok_or_else(|| anyhow!("Choose a size from {}.", SIZES.join(", ")))?;
-    if let (Some(entry), Some(level)) = (model.and_then(catalog_entry), explicit)
+    if let (Some(entry), Effort::Explicit(level)) = (model.and_then(catalog_entry), effort)
         && !entry.efforts.iter().any(|e| e == level)
     {
         bail!(
-            "{} does not support effort {level}. Supported efforts are {}. Try {} or omit effort.",
+            "{} does not support effort {level}. Supported efforts are {}. Try {} or choose a model supporting {level}.",
             entry.id,
             entry.efforts.join(", "),
             entry.efforts.last().context("No supported efforts")?
         );
     }
-    if let Some(level) = explicit {
+    if let Effort::Explicit(level) = effort {
         output_budget(level)?;
     }
     let multiplier = if task == "long_horizon" || task == "implement_hard" {
@@ -614,10 +669,9 @@ fn route_within(
         if left <= 0.0 || (model.is_none() && left < headroom) {
             continue;
         }
-        let level = explicit.unwrap_or(&entry.default_effort);
-        if !entry.efforts.iter().any(|supported| supported == level) {
+        let Some(level) = effort.resolve(entry) else {
             continue;
-        }
+        };
         let budget = output_budget(level)?;
         candidates.push(Candidate {
             entry,
@@ -681,7 +735,7 @@ fn route_within(
         "harness": pick.entry.harness,
         "model": model_name,
         "effort": pick.effort,
-        "effort_source": if explicit.is_some() {"explicit"} else {"default"},
+        "effort_source": effort.source(),
         "reason": reason.join(", "),
     }))
 }
@@ -723,9 +777,86 @@ mod tests {
     }
 
     #[test]
+    fn retries_step_from_the_last_effort_and_price_the_new_level() {
+        let mut prior = route_now("quick", "small", &all(), &[], Some("claude-opus-5-6")).unwrap();
+        for (level, cost) in [
+            ("high", "$0.056"),
+            ("xhigh", "$0.096"),
+            ("max", "$0.176"),
+            ("max", "$0.176"),
+        ] {
+            let effort = Effort::for_attempt(None, Some(&prior)).unwrap();
+            prior = worker_route(
+                "quick",
+                "small",
+                &all(),
+                &[],
+                Some("claude-sonnet-5-6"),
+                effort,
+                NOW,
+            )
+            .unwrap();
+            assert_eq!(prior["effort"], level);
+            assert_eq!(prior["effort_source"], "climbed");
+            assert!(text(&prior, "reason").contains(cost), "{prior}");
+        }
+        // Switching models changes the ceiling, even on a lower-capacity route.
+        for (model, cap) in [
+            ("gemini-4-neon", "xhigh"),
+            ("gemini-4-carbon", "high"),
+            ("agy:claude-opus-5-5", "high"),
+        ] {
+            let effort = Effort::for_attempt(None, Some(&prior)).unwrap();
+            let pick =
+                worker_route("quick", "small", &all(), &[], Some(model), effort, NOW).unwrap();
+            assert_eq!(pick["effort"], cap);
+            assert_eq!(pick["effort_source"], "climbed");
+        }
+    }
+
+    #[test]
+    fn a_retry_keeps_explicit_effort_or_requires_a_new_choice() {
+        let prior = json!({"effort":"max","effort_source":"explicit"});
+        let previous = Effort::for_attempt(None, Some(&prior)).unwrap();
+        let error = worker_route(
+            "review",
+            "medium",
+            &all(),
+            &[],
+            Some("gemini-4-carbon"),
+            previous,
+            NOW,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("low, medium, high"));
+        let changed = Effort::for_attempt(Some("low"), Some(&prior)).unwrap();
+        let pick = worker_route(
+            "review",
+            "medium",
+            &all(),
+            &[],
+            Some("gemini-4-carbon"),
+            changed,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(pick["effort"], "low");
+        assert_eq!(pick["effort_source"], "explicit");
+    }
+
+    #[test]
     fn requested_effort_is_exact_or_explains_supported_levels() {
         for (name, _) in LEVELS {
-            let pick = worker_route("quick", "small", &all(), &[], None, Some(name), NOW).unwrap();
+            let pick = worker_route(
+                "quick",
+                "small",
+                &all(),
+                &[],
+                None,
+                Effort::Explicit(name),
+                NOW,
+            )
+            .unwrap();
             assert_eq!(pick["effort"], name);
             assert_eq!(pick["effort_source"], "explicit");
         }
@@ -735,7 +866,7 @@ mod tests {
             &all(),
             &[],
             Some("gemini-4-carbon"),
-            Some("max"),
+            Effort::Explicit("max"),
             NOW,
         )
         .unwrap_err()
@@ -772,7 +903,7 @@ mod tests {
             size,
             available,
             failures,
-            (model, None),
+            (model, Effort::Default),
             NOW,
         )
     }
@@ -849,7 +980,7 @@ mod tests {
                     "small",
                     &all(),
                     &failures,
-                    (None, None),
+                    (None, Effort::Default),
                     expiry
                 )
                 .unwrap(),
@@ -865,7 +996,7 @@ mod tests {
                     "small",
                     &all(),
                     &failures,
-                    (None, None),
+                    (None, Effort::Default),
                     expiry + 1
                 )
                 .unwrap(),
@@ -1235,7 +1366,7 @@ mod tests {
                     "small",
                     &plans,
                     &exhausted,
-                    (Some("claude-opus-5-5"), None),
+                    (Some("claude-opus-5-5"), Effort::Default),
                     NOW
                 )
                 .unwrap(),
@@ -1251,7 +1382,7 @@ mod tests {
                     "small",
                     &plans,
                     &exhausted,
-                    (Some(model), None),
+                    (Some(model), Effort::Default),
                     reset
                 )
                 .unwrap(),
@@ -1275,7 +1406,7 @@ mod tests {
             "small",
             &until_reset,
             &unreported,
-            (None, None),
+            (None, Effort::Default),
             reset,
         )
         .unwrap();
@@ -1291,7 +1422,7 @@ mod tests {
             "small",
             &next,
             &unreported,
-            (None, None),
+            (None, Effort::Default),
             reset + 1,
         )
         .unwrap();
