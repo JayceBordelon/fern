@@ -277,11 +277,11 @@ impl Daemon {
         if name == "worker_status" {
             return self.workers.with(run, id, |w| w.status());
         }
-        let _guard = self.workers.changes.lock().await;
-        ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         if name == "worker_start" {
             return self.start_worker(run, args).await;
         }
+        let _guard = self.workers.changes.lock().await;
+        ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         if name == "worker_send" {
             return self.send_worker(run, args).await;
         }
@@ -324,6 +324,7 @@ impl Daemon {
                     "Choose a failure kind."
                 );
                 ensure!(!explanation.is_empty(), "Explain what went wrong.");
+                drop(_guard);
                 let report = self.capture(&w, "user", blame, kind, explanation).await?;
                 // Hosted reports say "user" here, but only the driver can call this tool.
                 self.note(w.activity("orchestrator", "worker.failure_reported", "failed"))
@@ -364,6 +365,8 @@ impl Daemon {
         };
         disk::guard(&cwd).await?;
         let available = self.usage.available().await?;
+        let guard = self.workers.changes.lock().await;
+        ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let mut past = self.sync.failures().await;
         let previous = self
             .workers
@@ -401,25 +404,28 @@ impl Daemon {
             Some(p) => ("worker.retried", p.attempt.clone()),
             None => ("worker.started", None),
         };
-        if let Some(p) = previous {
+        if let Some(p) = &previous {
             self.workers.with(run, &p.id, |w| w.retried = true)?;
-            if !p.captured {
-                let brief = rewritten
-                    && route["harness"] == p.route["harness"]
-                    && route["model"] == p.route["model"];
-                if brief {
-                    self.capture_auto(
-                        &p,
-                        "retry",
-                        "orchestrator",
-                        "incomplete",
-                        "retried with rewritten brief",
-                    )
+        }
+        drop(guard);
+        if let Some(p) = previous
+            && !p.captured
+        {
+            let brief = rewritten
+                && route["harness"] == p.route["harness"]
+                && route["model"] == p.route["model"];
+            if brief {
+                self.capture_auto(
+                    &p,
+                    "retry",
+                    "orchestrator",
+                    "incomplete",
+                    "retried with rewritten brief",
+                )
+                .await
+            } else {
+                self.capture_auto(&p, "retry", "worker", "wrong_result", "retried task")
                     .await
-                } else {
-                    self.capture_auto(&p, "retry", "worker", "wrong_result", "retried task")
-                        .await
-                }
             }
         }
         let (base, repo) = failures::inspect_git(&cwd).await;
@@ -467,6 +473,7 @@ impl Daemon {
             cancel: CancellationToken::new(),
             done: CancellationToken::new(),
         };
+        let _guard = self.workers.changes.lock().await;
         self.spawn_worker(w, &request, kind).await?;
         let mut result = route;
         result["worker"] = id.into();
@@ -505,8 +512,11 @@ impl Daemon {
             failure["quotaUntil"] = t.into()
         }
         self.sync.note_failure(failure.clone(), &id).await;
-        self.workers
-            .with(&w.run, &w.id, |worker| worker.captured = true)?;
+        self.workers.with(&w.run, &w.id, |worker| {
+            if worker.attempt == w.attempt {
+                worker.captured = true;
+            }
+        })?;
         let mut shared = false;
         if let Some(user) = &w.user
             && self.sync.sharing_user().await.as_ref() == Some(user)
@@ -723,6 +733,7 @@ impl Daemon {
             if sent.is_err() {
                 eprintln!("fern: could not save worker completion");
             }
+            drop(_guard);
             if status != "idle" {
                 let why = snapshot.output.error.as_deref().unwrap_or("worker stopped");
                 let kind = match failure_code(why) {
@@ -873,7 +884,6 @@ impl Daemon {
             .lock()
             .unwrap()
             .values()
-            .filter(|w| w.status == "working")
             .map(|w| w.done.clone())
             .collect();
         drop(_guard);
