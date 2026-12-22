@@ -47,7 +47,10 @@ impl Decoder {
             id.clone_into(&mut self.session);
             out.push(json!({"type":"session","id":id}));
         }
-        if matches!(kind, "stream_event" | "assistant" | "user") {
+        if matches!(
+            kind,
+            "stream_event" | "assistant" | "user" | "tool_progress"
+        ) {
             if let Some(id) = row["session_id"].as_str()
                 && !self.session.is_empty()
                 && self.session != id
@@ -75,6 +78,16 @@ impl Decoder {
                 self.failed(&row["error"], &row["message"]["content"][0]["text"])
             }
             "assistant" => self.assistant(row, &mut out),
+            "tool_progress" => {
+                if let Some(id) = row["tool_use_id"].as_str()
+                    && let Some(tool) = self.tools.get(id)
+                    && tool.item["status"] == "inProgress"
+                    && let Some(seconds) = row["elapsed_time_seconds"].as_f64().filter(|s| *s >= 0.)
+                {
+                    out.push(json!({"type":"progress","id":tool.item["id"],
+                        "detail":format!("{}s",seconds as u64)}));
+                }
+            }
             "user" => {
                 let content = &row["message"]["content"];
                 // --replay-user-messages echoes stdin in order. Never forward the content.

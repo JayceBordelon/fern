@@ -559,6 +559,7 @@ async fn demo_from_all_three_clients_reaches_one_final_answer() {
         let mut text = HashMap::<String, String>::new();
         let mut tools = HashMap::<String, String>::new();
         let mut phases = Vec::new();
+        let mut details = Vec::new();
         let mut plan = Value::Null;
         let mut usage = Value::Null;
         let mut chunks = 0;
@@ -566,6 +567,10 @@ async fn demo_from_all_three_clients_reaches_one_final_answer() {
             let event = client.events.recv().await.unwrap();
             match event["type"].as_str() {
                 Some("session") => {}
+                Some("progress") if event["detail"].is_string() => {
+                    assert_eq!(tools[&event["id"].to_string()], "inProgress");
+                    details.push(event["detail"].clone());
+                }
                 Some("progress") => phases.push(event["phase"].clone()),
                 Some("usage") => usage = event,
                 Some("plan") => plan = event,
@@ -611,7 +616,11 @@ async fn demo_from_all_three_clients_reaches_one_final_answer() {
             assert_eq!(phases[0], "thinking");
         }
         if driver == "codex" {
+            assert_eq!(phases[1], "");
+            assert_eq!(details, [json!("Reading src/slug.py")]);
             assert_eq!(plan["steps"][1]["status"], "completed");
+        } else if driver == "claude" {
+            assert_eq!(details, [json!("1s")]);
         }
         assert_eq!(
             usage["input"],

@@ -477,7 +477,7 @@ pub(super) async fn drive(
                                 continue;
                             }
                             Some("done")=>break 'response event,
-                            Some("delta"|"item")=>{
+                            Some("delta"|"item"|"progress")=>{
                                 let field=if event["type"]=="item"{&mut event["item"]}else{&mut event};
                                 let id=field["id"].as_str().ok_or("Missing output ID.")?;
                                 field["id"]=format!("{turn}/{id}").into();
