@@ -87,6 +87,18 @@ async fn start(app: &App, model: &str, prompt: &str) -> String {
         .to_owned()
 }
 
+/// Returns once a worker's stub has named its session.
+async fn session(app: &App, worker: &str) {
+    for _ in 0..1000 {
+        let status = tool(app, "worker_status", json!({"worker":worker})).await;
+        if !status["session"].is_null() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no session from {worker}: {:?}", app.workers.list());
+}
+
 async fn wait(app: &App) -> Vec<Value> {
     let batch = tool(app, "worker_wait", json!({"timeout_s":5})).await;
     assert_ne!(batch, json!([]), "timed out: {:?}", app.workers.list());
@@ -1188,6 +1200,8 @@ async fn broadcast_excludes_an_idle_worker_that_cannot_resume() {
     let idle = start(&app, model, "edit").await;
     assert_eq!(wait(&app).await[0]["status"], "idle");
     let active = start(&app, model, "linger active").await;
+    // The shell has to have opened the stub before it goes, or the lingering worker fails too.
+    session(&app, &active).await;
     fs::remove_file("claude").unwrap();
     let mut live = Viewer::open(&app, Some("r")).await;
     let sent = tool(&app, "worker_send", json!({"worker":"*","message":"all"})).await;

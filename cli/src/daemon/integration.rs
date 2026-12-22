@@ -341,7 +341,11 @@ async fn loopback() {
         assert_eq!(w["effort"],"low");
         assert_eq!(w["effort_source"],"explicit");
         assert_eq!(first["access"],json!({"full":true,"internet":true}));
-        assert_eq!(w,json!({"worker":"w1","title":"edit","status":"working","task":"t1","state":"in_progress",
+        // The worker may already be done when the reply is written.
+        let mut reply=w.clone();
+        let timed=["status","state"].map(|field|reply.as_object_mut().unwrap().remove(field).unwrap());
+        assert!(timed==[json!("working"),json!("in_progress")] || timed==[json!("idle"),json!("done")],"{w}");
+        assert_eq!(reply,json!({"worker":"w1","title":"edit","task":"t1",
             "position":1,"reason":null,"role":"implementer",
             "harness":"claude","model":"claude-sonnet-5-5","effort":"low","effort_source":"explicit",
             "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null}}));
