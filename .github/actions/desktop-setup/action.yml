@@ -19,12 +19,24 @@ runs:
         cache-dependency-path: desktop/package-lock.json
     - shell: bash
       run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+    # The package mirror can be very slow, so keep the downloads. apt checks their hashes.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/apt-debs
+        key: apt-desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/desktop-setup/action.yml') }}
+        restore-keys: apt-desktop-${{ runner.os }}-${{ runner.arch }}-
     # A slow mirror once held apt-get update for over 20 minutes.
     - shell: bash
       run: |
-        apt() { sudo timeout "$1" apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${@:2}"; }
+        mkdir -p "$HOME/apt-debs/partial"
+        apt() {
+          sudo timeout "$1" apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            -o Dir::Cache::Archives="$HOME/apt-debs" -o APT::Keep-Downloaded-Packages=true "${@:2}"
+        }
         for attempt in 1 2 3; do
           if apt 180 update && apt 420 install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev dbus-x11 xvfb xauth; then
+            # The cache cannot read these root owned entries.
+            sudo rm -rf "$HOME/apt-debs/partial" "$HOME/apt-debs/lock"
             exit 0
           fi
           echo "::warning::apt attempt $attempt failed."
