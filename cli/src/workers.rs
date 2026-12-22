@@ -1392,6 +1392,19 @@ mod tests {
         );
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
+        let root = tempfile::tempdir()?;
+        let missing = root.path().join("absent");
+        let error = local::lead("missing", Some(missing.to_str().unwrap()))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            missing.canonicalize().unwrap_err().to_string()
+        );
+        assert!(!app.lead_connected("missing"));
+
+        let session = crate::process::lead_session(std::process::id() as i32, &[])?;
         for (run, id, cwd) in [
             ("r", "w1", "/project"),
             ("r", "w2", "/runs/r/w2"),
@@ -1404,6 +1417,7 @@ mod tests {
                 run_dir: format!("/runs/{run}").into(),
                 branch: Some(format!("fern/{run}/{id}")),
                 base: Some("original".into()),
+                lead_session: Some(session.clone()),
                 prompt: "private".into(),
                 ..Default::default()
             };
@@ -1419,6 +1433,8 @@ mod tests {
             attached["lead"]["path"],
             json!(std::env::current_dir()?.canonicalize()?)
         );
+        let head = crate::failures::git(".", &["rev-parse", "HEAD"]).await.ok();
+        assert_eq!(attached["lead"]["base"], json!(head));
         assert!(app.worktrees("s").get("lead").is_none());
         server.abort();
         Ok(())
