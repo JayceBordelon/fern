@@ -123,6 +123,7 @@ pub mod router;
 pub mod store;
 pub mod sync;
 pub mod usage;
+pub mod view;
 mod wire;
 mod workers;
 pub mod workspace;

@@ -18,6 +18,7 @@ These files hold the static text and catalogs that Fern sends to agents. The `fe
 | `question-sent.txt` | The result a worker gets after it asks a question. `FERN_SEQ` and `FERN_RECIPIENT` are filled in. | `cli/src/workers/mailbox.rs` |
 | `nudge-no-answer.txt` | The message to the Orchestrator when a question has no answer after two minutes. `FERN_TO`, `FERN_SEQ` and `FERN_TEXT` are the worker, the sequence number and the question. | `cli/src/workers/mailbox.rs` |
 | `handoff-tool.json` | The `handoff` tool definition, offered only to Fern Desktop drivers. | `cli/src/handoff.rs` |
+| `show-tool.json` | The `show` tool definition, offered only to Fern Desktop drivers. | `cli/src/view.rs` |
 | `handoff-brief.txt` | The brief the other signed-in client receives for one approved call. `FERN_SERVER`, `FERN_TOOL` and `FERN_ARGUMENTS` are the approved call. | `cli/src/handoff.rs` |
 | `handoff-acknowledged.txt` | The `next` step returned after a driver asks for a handoff. | `cli/src/handoff.rs` |
 | `handoff-declined.txt` | The reason sent to the other client when the user declines the call. | `cli/src/handoff/session.rs` |

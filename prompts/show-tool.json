@@ -1,0 +1,27 @@
+{
+  "name": "show",
+  "description": "Open a file, an agent's changes or a rendered result in the viewer on the right of Fern Desktop. Give path, agent or both. Call it when the user asks or agrees. Opening changes only the view.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096,
+        "description": "A file in the agent's workspace, or in the chat workspace when no agent is named"
+      },
+      "agent": {
+        "type": "string",
+        "description": "The worker whose workspace holds the path, such as w2. Alone, it shows that worker's changes"
+      },
+      "view": {
+        "type": "string",
+        "enum": ["file", "diff", "render"],
+        "description": "The source, the changes or the rendered result"
+      },
+      "line": { "type": "integer", "minimum": 1 },
+      "end_line": { "type": "integer", "minimum": 1 }
+    }
+  }
+}

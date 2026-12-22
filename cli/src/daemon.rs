@@ -491,10 +491,9 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     _ => agent.is_none(),
                 })
                 .collect();
-            let offer;
+            let offers = [crate::handoff::tool(), crate::view::tool()];
             if desktop {
-                offer = crate::handoff::tool();
-                tools.push(&offer);
+                tools.extend(&offers);
             }
             json!({"tools":tools})
         }
@@ -511,6 +510,8 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                 .await
             } else if desktop && name == "handoff" {
                 crate::handoff::acknowledge(args)
+            } else if desktop && name == "show" {
+                crate::view::acknowledge(args)
             } else {
                 call(&app, run, agent, name, args).await
             };
