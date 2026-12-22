@@ -202,7 +202,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: lint-linux-x64
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci lint
 
   # On main this only compiles, which writes the cache that pull requests read.
@@ -231,7 +231,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: test-${{ matrix.target }}
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci test ${{ github.event_name == 'push' && '--no-run' || '' }}
 
   # The one macOS job of most pull requests. macOS cannot run in Docker.
@@ -249,7 +249,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: test-darwin-x64
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci lint
       - run: ./scripts/ci test ${{ github.event_name == 'push' && '--no-run' || '' }}
 
@@ -301,7 +301,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: pkg-${{ matrix.target }}
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -327,7 +327,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: pkg-darwin-x64
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci package
       - run: ./scripts/ci package
         env:
@@ -367,7 +367,7 @@ jobs:
         with:
           shared-key: desktop-check
           workspaces: desktop/src-tauri -> ../../target
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci desktop-check ${{ github.event_name == 'push' && '--no-run' || '' }}
 
   desktop-package:
@@ -390,7 +390,7 @@ jobs:
         with:
           shared-key: desktop-release
           workspaces: desktop/src-tauri -> ../../target
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci desktop-package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
