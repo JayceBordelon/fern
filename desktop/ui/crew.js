@@ -51,6 +51,11 @@ function argument(item,label){
   return typeof row?.[1]==="string"?row[1]:"";
 }
 
+function beginAttempt(w){
+  w.questions.clear();
+  Object.assign(w,{state:"working",reply:null,reason:"",say:"",step:"",progress:null});
+}
+
 export class Crew {
   constructor(run=""){
     this.run=run;
@@ -67,7 +72,8 @@ export class Crew {
     if(!w){
       const number=/^w(\d{1,9})$/.exec(id);
       w={id,name:"Worker",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
-        step:"",progress:null,cost:null,unpriced:false,question:null,note:null,reply:null,
+        step:"",progress:null,cost:null,unpriced:false,questions:new Map(),note:null,reply:null,
+        get question(){return this.questions.values().next().value??null;},
         history:[],seq:-1,changed:0,order:number?Number(number[1]):1e9+this.joined++};
       this.workers.set(id,w);
     }
@@ -100,15 +106,22 @@ export class Crew {
         w.cost=w.unpriced?null:(w.cost??0)+usd;
         return {id};
       }
-      if(seq<w.seq)return null;
+      // A queued resume can have an end and start with no final message between them.
+      // Retire only questions older than that boundary when the mailbox ran ahead.
+      if(seq<w.seq){
+        if(!w.question||w.question.seq>=seq)return null;
+        for(const key of w.questions.keys())if(key<seq)w.questions.delete(key);
+        if(!w.question)w.state="working";
+        return {id};
+      }
       w.seq=seq;w.changed=time;
       if(item.kind==="agent_start"){
-        Object.assign(w,{state:"working",question:null,reason:"",say:"",step:"",progress:null});
+        beginAttempt(w);
         return {id,started:true};
       }
       if(item.kind==="agent_end"){
         if(!finals.has(w.state))w.state=item.ok===false||item.ok===0?"failed":"done";
-        w.question=null;w.reason="";
+        w.questions.clear();w.reason="";
         return {id};
       }
       return null;
@@ -146,11 +159,10 @@ export class Crew {
   }
 
   answered(w,re){
-    if(!w.question||(re!=null&&w.question.seq!==re))return;
-    const asked=w.history.find(row=>row.seq===w.question.seq);
+    if(!w.questions.delete(re))return;
+    const asked=w.history.find(row=>row.seq===re);
     if(asked)asked.answered=true;
-    w.question=null;
-    if(w.state==="waiting")w.state="working";
+    if(!w.question&&w.state==="waiting")w.state="working";
   }
 
   targets(to){
@@ -180,14 +192,17 @@ export class Crew {
     this.remember(w,{...entry,dir:"in"});
     if(msg.seq>=w.seq){
       w.seq=msg.seq;
-      if(msg.kind==="question"&&!finals.has(w.state)){
-        w.question={seq:msg.seq,text,at};
+      // The mailbox can pass the roster. A message newer than a final result belongs
+      // to the next attempt even if its agent_start is still in the other stream.
+      if(msg.kind!=="done"&&finals.has(w.state))beginAttempt(w);
+      if(msg.kind==="question"){
+        w.questions.set(msg.seq,{seq:msg.seq,text,at});
         w.state="waiting";
       }else if(msg.kind==="done"){
         w.state=ended[msg.status]||"done";
         w.reply={seq:msg.seq,text,status:msg.status||"idle",at};
-        w.question=null;w.reason="";
-      }else if(msg.kind!=="question"){
+        w.questions.clear();w.reason="";
+      }else{
         w.note={seq:msg.seq,text,at};
         w.state??="working";
       }
@@ -264,7 +279,8 @@ export class Crew {
 
   view(){
     const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order);
-    const questions=workers.filter(w=>w.question&&w.state==="waiting").sort((a,b)=>a.question.seq-b.question.seq);
+    const questions=workers.flatMap(({id,name,model,questions})=>
+      Array.from(questions.values(),question=>({id,name,model,question}))).sort((a,b)=>a.question.seq-b.question.seq);
     const counts={working:0,waiting:0,done:0,failed:0,stopped:0};
     for(const w of workers)counts[w.state]++;
     return {run:this.run,workers,starting:[...this.starting.values()],questions,counts};

@@ -78,6 +78,38 @@ test("Replayed history changes state but never travels, and a final state holds"
   assert.equal(stopped.row({event:{run_id:"other",agent_id:"w4",kind:"agent_start",seq:9}}),null);
 });
 
+test("Roster and mailbox replay agree when a worker resumes and asks again",()=>{
+  const start=seq=>({event:{run_id:run,agent_id:"w1",kind:"agent_start",seq}});
+  const mail=[
+    msg(2,"w1","lead","done","First result",{status:"idle"}),
+    msg(5,"w1","lead","question","Second task?"),
+    msg(6,"w1","lead","note","Waiting for input")
+  ];
+  const roster=[start(1),mail[0],{event:{...start(3).event,kind:"agent_end"}},start(4),...mail.slice(1)];
+  for(let split=0;split<=roster.length;split++){
+    const crew=new Crew(run);
+    for(const entry of [...roster.slice(0,split),...mail,...roster.slice(split)]){
+      if(entry.event)crew.row(entry);
+      else assert.deepEqual(crew.message(entry,{replay:true}),[]);
+    }
+    const {workers:[w],questions}=crew.view();
+    assert.equal(w.state,"waiting","mail after roster row "+split);
+    assert.equal(questions[0].question.seq,5);
+    assert.equal(w.note.seq,6);
+    assert.deepEqual(w.history.map(entry=>entry.seq),[2,5,6]);
+  }
+});
+
+test("An early mailbox replay keeps only the questions from a queued resume",()=>{
+  const crew=new Crew(run);
+  for(const seq of [2,5])crew.message(msg(seq,"w1","lead","question","Choice?"),{replay:true});
+  for(const [seq,kind] of [[1,"agent_start"],[3,"agent_end"],[4,"agent_start"]]){
+    crew.row({event:{run_id:run,agent_id:"w1",kind,seq}});
+  }
+  assert.deepEqual(crew.view().questions.map(w=>w.question.seq),[5]);
+  assert.equal(crew.workers.get("w1").state,"waiting");
+});
+
 test("The lead's calls travel out once, and the daemon's copy of a send does not travel again",()=>{
   const crew=new Crew(run);
   feed(crew,fixture.stream.slice(0,7));
@@ -126,6 +158,37 @@ test("A question and the person's answer make a round trip",()=>{
   assert.deepEqual(w2.history.map(row=>[row.dir,row.kind,row.by??"",!!row.answered]),
     [["in","question","",true],["out","answer","you",false]]);
   assert.deepEqual(crew.replied("w9",1,"Nobody"),[]);
+});
+
+test("Every open question has its own draft and reply until answered by sequence",async()=>{
+  const crew=new Crew(run), mount=dom();
+  const {createLayer}=await import("../ui/live.js");
+  const replies=[];
+  const layer=createLayer(mount,{reply:async(...args)=>{replies.push(args);crew.replied(...args);}});
+  const ask=seq=>crew.message(msg(seq,"w1","lead","question","Choice "+seq+"?"));
+  ask(1);
+  layer.render(crew.view());
+  mount.find("crew-ask").children.at(-1).onclick();
+  mount.find("crew-reply").children[0].value="First answer";
+  ask(2);
+  layer.render(crew.view());
+  assert.deepEqual(crew.view().questions.map(w=>w.question.seq),[1,2]);
+  assert.match(mount.find("crew-ask").textContent,/Choice 1\?.*\+1 more/);
+  const [first,second]=mount.all("crew-reply");
+  assert.equal(first.children[0].value,"First answer");
+  second.children[0].value="Second answer";
+  await second.onsubmit({preventDefault(){}});
+  assert.deepEqual(replies,[["w1","Second answer",2]]);
+  crew.message(msg(3,"lead","w1","answer","Second answer",{re:2}));
+  layer.render(crew.view());
+  assert.equal(crew.workers.get("w1").state,"waiting");
+  assert.equal(mount.find("crew-ask").hidden,false);
+  assert.deepEqual(mount.all("crew-reply"),[first]);
+  crew.message(msg(4,"lead","w1","answer","First answer",{re:1}));
+  layer.render(crew.view());
+  assert.equal(crew.workers.get("w1").state,"working");
+  assert.equal(mount.find("crew-ask").hidden,true);
+  assert.equal(mount.all("crew-reply").length,0);
 });
 
 function clock(){

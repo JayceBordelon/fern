@@ -95,8 +95,8 @@ export function createLayer(mount,actions={}){
   band.append(rail,row,flight);
   mount.append(band,caption,ask,card,voice);
 
-  const nodes=new Map(), queued=[], centers=new Map();
-  let view=null, open=null, opener=null, form=null, announced=new Set();
+  const nodes=new Map(), queued=[], centers=new Map(), forms=new Map();
+  let view=null, open=null, opener=null, announced=new Set();
 
   function node(id,lead=false){
     let n=nodes.get(id);
@@ -299,14 +299,14 @@ export function createLayer(mount,actions={}){
     item.append(head,el("p",entry.text||"(no text)"));
     return item;
   }
-  function replyForm(w){
-    if(form?.worker===w.id&&form.seq===w.question.seq)return form.node;
+  function questionSection(w,{seq,text}){
+    if(forms.has(seq))return forms.get(seq).part;
     const node=el("form","","crew-reply"), field=el("textarea"), send=el("button","Send reply","positive");
     const note=el("small","Goes straight to "+(w.name==="Worker"?w.id:w.name)+" as an answer to this question.");
     const problem=el("p","","crew-problem");
     problem.setAttribute("role","alert");problem.hidden=true;
     field.rows=2;field.maxLength=65536;field.placeholder="Reply to "+(w.name==="Worker"?w.id:w.name);
-    field.setAttribute("aria-label","Reply to "+(w.name==="Worker"?w.id:w.name));
+    field.setAttribute("aria-label","Reply to "+(w.name==="Worker"?w.id:w.name)+" about question #"+seq);
     send.type="submit";
     const sync=()=>{send.disabled=!field.value.trim()||node.dataset.busy==="true";};
     field.oninput=sync;sync();
@@ -314,7 +314,7 @@ export function createLayer(mount,actions={}){
       if(composing(event))return;
       if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();if(!event.repeat)node.requestSubmit();}
     };
-    const {seq}=w.question, worker=w.id;
+    const worker=w.id;
     node.onsubmit=async event=>{
       event.preventDefault();
       const value=field.value.trim();
@@ -329,8 +329,9 @@ export function createLayer(mount,actions={}){
       }finally{delete node.dataset.busy;sync();}
     };
     node.append(field,send,note,problem);
-    form={worker,seq,node,field};
-    return node;
+    const part=section("Question #"+seq,el("p",text,"crew-quote"),node);
+    forms.set(seq,{part,field});
+    return part;
   }
 
   function workerCard(w){
@@ -348,7 +349,8 @@ export function createLayer(mount,actions={}){
     if(Number.isFinite(w.cost))facts.push(el("span","Est. $"+w.cost.toFixed(w.cost>=.1?3:4),"crew-cost"));
     if(facts.length){const row=el("p","","crew-facts");row.append(...facts);parts.push(row);}
     if(w.say&&!finals.has(w.state))parts.push(el("p",w.say,"crew-now"));
-    if(w.question)parts.push(section("Question",el("p",w.question.text,"crew-quote"),replyForm(w)));
+    for(const seq of forms.keys())if(!w.questions.has(seq))forms.delete(seq);
+    for(const question of w.questions.values())parts.push(questionSection(w,question));
     if(w.reply)parts.push(section(w.reply.status==="failed"?"Failed":w.reply.status==="stopped"?"Stopped":"Final reply",el("p",w.reply.text||"(no reply)","crew-quote")));
     if(w.note&&w.note.seq!==w.reply?.seq)parts.push(section("Latest note",el("p",w.note.text,"crew-quote")));
     const history=el("ol","","crew-history");
@@ -399,7 +401,8 @@ export function createLayer(mount,actions={}){
     const w=view?.workers.find(x=>x.id===open);
     if(open!=="lead"&&!w){close();return;}
     // Updates arrive while someone reads or types here. Keep their place and their cursor.
-    const typing=!!form&&document.activeElement===form.field;
+    const form=[...forms.values()].find(entry=>entry.field===document.activeElement);
+    const typing=!!form;
     const [start,end]=typing?[form.field.selectionStart,form.field.selectionEnd]:[0,0];
     const scroll=card.querySelector?.(".crew-scroll")?.scrollTop??0;
     card.dataset.family=open==="lead"?"lead":family(w.model);
@@ -427,19 +430,20 @@ export function createLayer(mount,actions={}){
   }
 
   function show(id,{reply=false,focus=true}={}){
-    if(open!==id)form=null;
+    if(open!==id)forms.clear();
     opener=nodes.get(id)?.hit||document.activeElement;
     open=id;card.hidden=false;
     for(const [key,n] of nodes)n.hit.setAttribute("aria-expanded",String(key===id));
     fillCard();
-    if(reply&&form)form.field.focus({preventScroll:true});
+    const first=forms.values().next().value;
+    if(reply&&first)first.field.focus({preventScroll:true});
     else if(focus)card.focus({preventScroll:true});
   }
   // `restore` returns focus to the worker, unless the person clicked somewhere else.
   function close(restore=false){
     if(!open)return;
     const inside=card.contains(document.activeElement);
-    open=null;form=null;card.hidden=true;card.replaceChildren();
+    open=null;forms.clear();card.hidden=true;card.replaceChildren();
     for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
     if((restore||inside)&&opener?.isConnected)opener.focus?.({preventScroll:true});
   }
