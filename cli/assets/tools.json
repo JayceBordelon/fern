@@ -43,7 +43,7 @@
   },
   {
     "name": "worker_start",
-    "description": "worker_start returns at once. Questions and results arrive automatically. Answer with worker_send and set re to the question sequence. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. The result gives the worker ID, title, status, task, role, harness, model, effort and source, access and workspace. Workers have full access by default.",
+    "description": "The result gives the worker ID, title, status, task, role, harness, model, effort and source, access and workspace. Workers have full access by default.",
     "inputSchema": {
       "type": "object",
       "properties": {

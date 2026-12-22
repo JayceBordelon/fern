@@ -455,7 +455,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                 // EOF drops every forwarded request, including an outstanding long poll.
                 let Some(line) = line? else {return Ok(())};
                 if line.trim().is_empty() {continue}
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
                     emit(json!({"id":null,"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}))?;
                     continue;
                 };
@@ -471,6 +471,14 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                     }
                     Some("fern/ack") => continue,
                     _ => {}
+                }
+                // Describe the delivery mode only when negotiated. This metadata
+                // changes instructions and tool visibility, never authorization.
+                if matches!(msg["method"].as_str(), Some("initialize" | "tools/list"))
+                    && (msg["params"].is_null() || msg["params"].is_object())
+                    && (msg["params"]["_meta"].is_null() || msg["params"]["_meta"].is_object())
+                {
+                    msg["params"]["_meta"]["fern/push"] = (if msg["method"] == "initialize" { capable } else { initialized }).into();
                 }
                 let waiting = msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait";
                 let cancel = CancellationToken::new();
@@ -520,9 +528,6 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
         };
         if channel && reply["result"]["protocolVersion"].is_string() {
             reply["result"]["capabilities"]["experimental"]["claude/channel"] = json!({});
-        }
-        if initialized && let Some(tools) = reply["result"]["tools"].as_array_mut() {
-            tools.retain(|tool| tool["name"] != "worker_wait");
         }
         emit(reply)?;
         if let Some(last) = rows.last() {
@@ -630,7 +635,10 @@ mod tests {
                     let polls = &polls;
                     async move {
                     match msg["method"].as_str().unwrap() {
-                        "initialize" => Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}})),
+                        "initialize" => {
+                            assert_eq!(msg["params"]["_meta"]["fern/push"], enabled && declared);
+                            Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}))
+                        },
                         "notifications/initialized" => None,
                         "fern/ack" => {
                             assert_eq!(msg["params"]["through"],2);

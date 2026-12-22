@@ -296,10 +296,8 @@ async fn loopback() {
             .json(&json!({"id":7,"method":"initialize"})).send().await.unwrap().json().await.unwrap();
         let instructions=initialized["result"]["instructions"].as_str().unwrap();
         assert!(instructions.len()<=512);
-        let tools:Value=serde_json::from_str(include_str!("../../assets/tools.json")).unwrap();
-        let start=tools.as_array().unwrap().iter().find(|t|t["name"]=="worker_start").unwrap();
-        assert!(start["description"].as_str().unwrap().starts_with(instructions));
-        assert!(instructions.contains("worker_wait only") && instructions.contains("worker_status only"));
+        assert!(instructions.contains("Use worker_wait") && instructions.contains("worker_status only"));
+        assert!(!instructions.contains("automatically"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
         let request=|prompt:&str|json!({"task":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         let w=rpc_at(&base,token,"worker_start",request("edit")).await;
@@ -497,6 +495,30 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                 ]
             );
         } else {
+            let init: Value = request(run, key, agent)
+                .json(&json!({"id":32,"method":"initialize"}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let instructions = init["result"]["instructions"].as_str().unwrap();
+            assert!(instructions.len() <= 512);
+            assert_eq!(instructions.contains("automatically"), run == "desktop");
+            assert_eq!(instructions.contains("worker_wait"), run != "desktop");
+            let start = list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "worker_start")
+                .unwrap();
+            assert!(
+                start["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(instructions)
+            );
             let mut expected = vec![
                 "milestones",
                 "report_failure",

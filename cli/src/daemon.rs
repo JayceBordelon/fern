@@ -420,15 +420,24 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         }
         return StatusCode::ACCEPTED.into_response();
     };
+    let push = desktop || params["_meta"]["fern/push"] == true;
+    let instructions = || {
+        let common = include_str!("../assets/driver.txt")
+            .split_once("\n\n")
+            .unwrap()
+            .0;
+        let delivery = if push {
+            "Questions and results arrive automatically."
+        } else {
+            "Use worker_wait to receive questions and results."
+        };
+        format!("{common} {delivery}")
+    };
     let result = match msg["method"].as_str() {
         Some("initialize") => {
             let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}});
             if agent.is_none() {
-                init["instructions"] = include_str!("../assets/driver.txt")
-                    .split_once("\n\n")
-                    .unwrap()
-                    .0
-                    .into();
+                init["instructions"] = instructions().into();
             }
             init
         }
@@ -448,8 +457,18 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             json!({})
         }
         Some("tools/list") => {
-            let catalog: Value =
+            let mut catalog: Value =
                 serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+            for tool in catalog.as_array_mut().unwrap() {
+                if tool["name"] == "worker_start" {
+                    tool["description"] = format!(
+                        "{} {}",
+                        instructions(),
+                        tool["description"].as_str().unwrap()
+                    )
+                    .into();
+                }
+            }
             let mut tools: Vec<_> = catalog
                 .as_array()
                 .unwrap()
@@ -459,7 +478,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     Some("commit" | "say" | "worker_state" | "tell_lead" | "tell_worker") => {
                         agent.is_some() && run.is_some()
                     }
-                    Some("worker_wait") => agent.is_none() && run.is_some() && !desktop,
+                    Some("worker_wait") => agent.is_none() && run.is_some() && !push,
                     Some("routing_guide" | "report_failure" | "task_list") => {
                         agent.is_none() && run.is_some()
                     }

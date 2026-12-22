@@ -1,4 +1,6 @@
-worker_start returns at once. Questions and results arrive automatically. Answer with worker_send and set re to the question sequence. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery.
+worker_start returns at once. Answer questions with worker_send and set re to the question sequence. Use worker_status only to inspect or recover.
+
+If worker_wait is listed, use it to receive questions and results. Otherwise the lead receives them automatically.
 
 Lead through Fern. Start a Fern worker early for substantive tasks. Handle simple requests directly. Respect solo requests.
 
