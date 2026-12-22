@@ -23,7 +23,7 @@ function syncChildren(parent,children){
     if(parent.children[i]!==child)parent.insertBefore(child,parent.children[i]||null);
   });
 }
-const reduced=()=>!!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const reduced=()=>matchMedia("(prefers-reduced-motion: reduce)").matches;
 const composing=event=>event.isComposing||event.keyCode===229;
 
 export function monogram(name){
@@ -209,7 +209,7 @@ export function createLayer(mount,actions={}){
     const keep=new Set(items);
     for(const [id,n] of nodes)if(!keep.has(n.item))nodes.delete(id);
     syncChildren(row,items);
-    mount.dataset.density=density(band.clientWidth||mount.clientWidth||730,shown.length+starting.length+(folded?1:0));
+    mount.dataset.density=density(band.clientWidth,shown.length+starting.length+(folded?1:0));
     const full=workers.filter(w=>w.full).length;
     access.hidden=!full;
     set(access,full?"! full × "+full+" · ":"");
@@ -242,12 +242,11 @@ export function createLayer(mount,actions={}){
   // Avatar centers along the stem, for the rail and for pulses.
   function layout(){
     centers.clear();
-    const box=band.getBoundingClientRect?.();
-    if(!box)return;
+    const box=band.getBoundingClientRect();
     for(const [id,n] of nodes){
       if(!n.item.isConnected)continue;
       const r=n.face.getBoundingClientRect();
-      centers.set(id,r.left+r.width/2-box.left+(band.scrollLeft||0));
+      centers.set(id,r.left+r.width/2-box.left+band.scrollLeft);
     }
     const xs=[...centers.values()];
     const first=centers.get("lead")??0, last=Math.max(first,...xs);
@@ -289,14 +288,13 @@ export function createLayer(mount,actions={}){
     if(status)dot.dataset.status=status;
     dot.style.left=x0+"px";
     flight.append(dot);
-    const run=dot.animate?.([
+    const run=dot.animate([
       {transform:"translateX(0) scale(.6)",opacity:0},
       {transform:`translateX(${(x1-x0)*.08}px) scale(1)`,opacity:1,offset:.08},
       {transform:`translateX(${(x1-x0)*.92}px) scale(1)`,opacity:1,offset:.92},
       {transform:`translateX(${x1-x0}px) scale(.6)`,opacity:0}
     ],{duration:Math.min(1500,460+Math.abs(x1-x0)*1.3),easing:"cubic-bezier(.45,0,.25,1)"});
-    const land=()=>{if(dot.isConnected){dot.remove();arrive(to,"is-hit");}};
-    if(run)run.onfinish=land;else land();
+    run.onfinish=()=>{if(dot.isConnected){dot.remove();arrive(to,"is-hit");}};
   }
 
   function play(p){
@@ -501,15 +499,14 @@ export function createLayer(mount,actions={}){
 
   function place(){
     if(!open)return;
-    const x=(centers.get(open)??0)-(band.scrollLeft||0);
-    const width=mount.clientWidth||400, size=Math.min(400,width);
+    const x=(centers.get(open)??0)-band.scrollLeft;
+    const width=mount.clientWidth, size=Math.min(400,width);
     const left=Math.max(0,Math.min(width-size,x-34));
     card.style.left=left+"px";
     card.style.setProperty("--point",Math.max(14,Math.min(size-14,x-left))+"px");
-    const box=mount.getBoundingClientRect?.();
-    if(!box)return;
+    const box=mount.getBoundingClientRect();
     const gap=10, height=card.offsetHeight, above=box.top-gap-height, below=box.bottom+gap;
-    const limit=window.innerHeight-height-gap;
+    const limit=globalThis.innerHeight-height-gap;
     const side=above>=gap?"above":below<=limit?"below":"over";
     const top=side==="above"?above:side==="below"?below:Math.max(gap,Math.min(limit,box.top-height/2));
     card.dataset.side=side;
@@ -525,7 +522,7 @@ export function createLayer(mount,actions={}){
     const first=forms.get(view.questions?.find(q=>q.id===id)?.question.seq);
     if(reply&&first){
       first.field.focus({preventScroll:true});
-      first.part.scrollIntoView?.({block:"nearest"});
+      first.part.scrollIntoView({block:"nearest"});
     }
     else if(focus)card.focus({preventScroll:true});
   }
@@ -538,7 +535,7 @@ export function createLayer(mount,actions={}){
     history.replaceChildren();
     links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the lead now");
     for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
-    if((restore||inside)&&opener?.isConnected)opener.focus?.({preventScroll:true});
+    if((restore||inside)&&opener?.isConnected)opener.focus({preventScroll:true});
   }
 
   // Escape stops the lead's turn elsewhere. While the card is open it closes the card first.
@@ -551,12 +548,10 @@ export function createLayer(mount,actions={}){
     if(open||mount.contains(event.target))mount.dataset.pointer="";
     if(open&&!card.contains(event.target)&&!band.contains(event.target)&&!ask.contains(event.target))close();
   },true);
-  globalThis.ResizeObserver&&new ResizeObserver(()=>{if(view)render(view);}).observe(mount);
-  if(globalThis.ResizeObserver){
-    const size=new ResizeObserver(place);
-    size.observe(card);size.observe(mount.parentNode);
-  }
-  globalThis.addEventListener?.("resize",place);
+  new ResizeObserver(()=>{if(view)render(view);}).observe(mount);
+  const size=new ResizeObserver(place);
+  size.observe(card);size.observe(mount.parentNode);
+  globalThis.addEventListener("resize",place);
   band.addEventListener("scroll",place);
 
   function pulse(p){
@@ -569,7 +564,7 @@ export function createLayer(mount,actions={}){
   }
   function reset(){
     close();forms.clear();view=null;queued.length=0;announced=-1;set(voice,"");
-    for(const animation of flight.getAnimations?.({subtree:true})??[])animation.cancel();
+    for(const animation of flight.getAnimations({subtree:true}))animation.cancel();
     flight.replaceChildren();row.replaceChildren();centers.clear();nodes.clear();names.clear();
     mount.hidden=true;ask.hidden=true;
   }

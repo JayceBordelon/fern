@@ -3,11 +3,33 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {fakeDom} from "./fake-dom.mjs";
 
+test("The test DOM drops focus when a form is detached and reinserted",()=>{
+  const {node}=fakeDom(), body=node("crew");
+  const form=document.createElement("form"), field=document.createElement("textarea");
+  form.append(field);body.append(form);
+  field.focus();
+  body.replaceChildren(form);
+  assert.notEqual(document.activeElement,field);
+});
+
+test("The test DOM provides live layer measurements and animation cleanup",()=>{
+  const {node}=fakeDom(), band=node("band"), pulse=document.createElement("span");
+  assert.ok(band.clientWidth>0);
+  assert.equal(band.getBoundingClientRect().width,band.clientWidth);
+  assert.equal(band.scrollLeft,0);
+  assert.equal(band.scrollTop,0);
+  band.append(pulse);
+  const animation=pulse.animate([]);
+  assert.deepEqual(band.getAnimations({subtree:true}),[animation]);
+  animation.cancel();
+  assert.deepEqual(band.getAnimations({subtree:true}),[]);
+});
+
 // Drive the controller with real chat and roster event shapes. Advance frames explicitly
 // so several tool events can arrive before painting and old animations can finish late.
 async function controller(name){
-  const {node,Node}=fakeDom(), mount=node("crew");
-  const events={}, frames=[], animations=[];
+  const {node,Node,animations}=fakeDom(), mount=node("crew");
+  const events={}, frames=[];
   globalThis.window={fernPalette:JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url))),
     __TAURI__:{event:{listen:async(event,fn)=>{events[event]=fn;}},core:{invoke:async()=>{}}}};
   globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
@@ -16,11 +38,6 @@ async function controller(name){
     const seat=this.parentNode?.parentNode;
     const index=seat?.parentNode?.children.indexOf(seat)??0;
     return {left:index*50,width:20,top:400,bottom:470};
-  };
-  Node.prototype.animate=function(keys){
-    const animation={keys,cancel(){}};
-    animations.push(animation);
-    return animation;
   };
   const frame=()=>{for(const f of frames.splice(0))f();};
   const fire=(type,detail)=>document.dispatchEvent(new CustomEvent(type,{detail}));
