@@ -766,7 +766,7 @@ pub async fn signed_in() -> Result<(Value, bool)> {
     Ok((
         sign_in(
             SUPABASE_URL,
-            crate::DAEMON_URL,
+            crate::daemon_url(),
             start_daemon(),
             open_browser,
         )
@@ -886,7 +886,7 @@ mod tests {
             challenge,
             URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
         );
-        let authorize = authorize_url(SUPABASE_URL, &challenge, "state", crate::DAEMON_URL)?;
+        let authorize = authorize_url(SUPABASE_URL, &challenge, "state", crate::daemon_url())?;
         assert_eq!(
             authorize
                 .query_pairs()

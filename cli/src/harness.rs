@@ -1,4 +1,4 @@
-use crate::DAEMON_URL;
+use crate::daemon_url;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
@@ -13,7 +13,9 @@ use tempfile::{Builder, TempDir};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
-const OTLP_URL: &str = "http://127.0.0.1:4318";
+fn otlp_url() -> &'static str {
+    &crate::ports().otlp_url
+}
 const MILESTONES_TOOL: &str = "mcp__fern__milestones";
 const ORCHESTRATOR_PROMPT: &str = include_str!("../assets/driver.txt");
 
@@ -698,7 +700,7 @@ async fn send_json_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -
 }
 
 fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
-    let endpoint = serde_json::to_string(&format!("{OTLP_URL}/v1/logs"))?;
+    let endpoint = serde_json::to_string(&format!("{}/v1/logs", otlp_url()))?;
     Ok(vec![
         "-c".to_owned(),
         format!("otel.exporter={{otlp-http={{endpoint={endpoint},protocol=\"binary\"}}}}"),
@@ -755,7 +757,7 @@ fn claude_mcp(run: &str, agent: Option<&str>) -> Value {
         "mcpServers": {
             "fern": {
                 "type": "http",
-                "url": format!("{DAEMON_URL}/mcp"),
+                "url": format!("{}/mcp", daemon_url()),
                 "headers": Value::Object(headers)
             }
         }
@@ -858,7 +860,7 @@ fn set_harness_env(command: &mut Command, harness: &str, run: &str, agent: Optio
                 .env("OTEL_METRICS_EXPORTER", "none")
                 .env("OTEL_TRACES_EXPORTER", "none")
                 .env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
-                .env("OTEL_EXPORTER_OTLP_ENDPOINT", OTLP_URL)
+                .env("OTEL_EXPORTER_OTLP_ENDPOINT", otlp_url())
                 .env("OTEL_LOGS_EXPORT_INTERVAL", "2000");
         }
         "agy" => {
@@ -868,7 +870,7 @@ fn set_harness_env(command: &mut Command, harness: &str, run: &str, agent: Optio
                 .env("ANTIGRAVITY_OTEL_LOGS_EXPORTER", "otlp")
                 .env("ANTIGRAVITY_OTEL_TRACES_EXPORTER", "none")
                 .env("ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
-                .env("ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT", OTLP_URL);
+                .env("ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT", otlp_url());
         }
         _ => {}
     }
@@ -1150,7 +1152,7 @@ mod tests {
         );
         assert_eq!(
             env_value(&command, "OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
-            Some(OTLP_URL)
+            Some(otlp_url())
         );
         for (name, _) in CONTENT_OFF {
             assert_eq!(env_value(&command, name).as_deref(), Some("0"));
@@ -1842,7 +1844,7 @@ done
         assert_eq!(config["otel"]["log_user_prompt"], false);
         assert_eq!(
             config["otel"]["exporter"]["otlp-http"],
-            json!({"endpoint": format!("{OTLP_URL}/v1/logs"), "protocol": "binary"})
+            json!({"endpoint": format!("{}/v1/logs",otlp_url()), "protocol": "binary"})
         );
         assert_eq!(
             config["developer_instructions"],

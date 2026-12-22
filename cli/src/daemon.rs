@@ -602,8 +602,8 @@ async fn windows() -> (HashMap<String, i64>, Option<String>) {
 }
 pub async fn run() -> Result<()> {
     // Bind before opening SQLite. The listeners form the single-instance lock.
-    let logs = TcpListener::bind(("127.0.0.1", 4318)).await?;
-    let http = TcpListener::bind(("127.0.0.1", 4319)).await?;
+    let logs = TcpListener::bind(("127.0.0.1", crate::ports().logs)).await?;
+    let http = TcpListener::bind(("127.0.0.1", crate::ports().http)).await?;
     let home = crate::state_dir();
     let local = crate::local::listen(&home)?;
     let (catalog, note) = windows().await;

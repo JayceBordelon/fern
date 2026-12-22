@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use fern::{
-    DAEMON_URL, VERSION, account, client, commands, daemon, ensure_daemon, harness, transport,
+    VERSION, account, client, commands, daemon, daemon_url, ensure_daemon, harness, transport,
 };
 use serde_json::json;
 use std::{
@@ -118,7 +118,7 @@ fn launch_desktop(mode: Desktop<'_>) -> Result<()> {
 }
 async fn pull() {
     let _ = client()
-        .post(format!("{DAEMON_URL}/sync/pull"))
+        .post(format!("{}/sync/pull", daemon_url()))
         .timeout(Duration::from_secs(5))
         .send()
         .await;
@@ -275,6 +275,7 @@ async fn start(args: &Args) -> Result<i32> {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
 }
 async fn run() -> Result<i32> {
+    fern::configure_ports()?;
     let args = Args::parse(env::args().skip(1))?;
     let command = args.positional.first().map(String::as_str);
     if args.has("help") || command == Some("help") {

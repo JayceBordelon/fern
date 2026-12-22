@@ -1,5 +1,5 @@
 //! Clients for the two loopback listeners. No redirects or proxies for local requests.
-use crate::{DAEMON_URL, VERSION, client, state_dir};
+use crate::{VERSION, client, daemon_url, state_dir};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
@@ -87,7 +87,7 @@ async fn retire(base: &str, v: &str) -> bool {
 }
 pub async fn ensure_daemon() -> Result<Value> {
     let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
-    let health = ensure_at(DAEMON_URL, ms, launch).await?;
+    let health = ensure_at(daemon_url(), ms, launch).await?;
     ensure!(
         health["protocol"] == crate::local::PROTOCOL && crate::local::ready().await,
         "Fern daemon version or home mismatch. Finish active work, then restart with the matching CLI and FERN_HOME."
@@ -130,7 +130,7 @@ async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Resul
     })?
 }
 pub async fn stop() -> Result<()> {
-    let Some(health) = get(DAEMON_URL, "health")
+    let Some(health) = get(daemon_url(), "health")
         .await
         .ok()
         .filter(|h| h["fern"].is_string())
@@ -138,7 +138,7 @@ pub async fn stop() -> Result<()> {
         println!("  Nothing running.");
         return Ok(());
     };
-    let state = get(DAEMON_URL, "status").await.unwrap_or_default();
+    let state = get(daemon_url(), "status").await.unwrap_or_default();
     let working = state["workers"]
         .as_array()
         .into_iter()
@@ -146,14 +146,14 @@ pub async fn stop() -> Result<()> {
         .filter(|w| w["status"] == "working" || w["pid"].is_number())
         .count();
     let response = client()
-        .post(format!("{DAEMON_URL}/stop"))
+        .post(format!("{}/stop", daemon_url()))
         .header("x-fern-stop", "1")
         .timeout(Duration::from_secs(3))
         .send()
         .await?;
     ensure!(response.status() == 204, "the daemon refused to stop");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while get(DAEMON_URL, "health").await.is_ok() {
+    while get(daemon_url(), "health").await.is_ok() {
         if Instant::now() > deadline {
             bail!("the daemon is still running")
         }
@@ -180,7 +180,7 @@ pub async fn hook(run: &str) -> Result<()> {
         }
     } else {
         client()
-            .post(format!("{DAEMON_URL}/hook"))
+            .post(format!("{}/hook", daemon_url()))
             .header("x-fern-run", run)
             .header("content-type", "application/json")
             .body(body)
@@ -207,7 +207,7 @@ pub async fn statusline() -> Result<()> {
     }
     if !rows.is_empty() {
         let _ = client()
-            .post(format!("{DAEMON_URL}/usage"))
+            .post(format!("{}/usage", daemon_url()))
             .header("x-fern-claude", "1")
             .timeout(Duration::from_secs(2))
             .json(&json!({"version":1,"rows":rows}))
@@ -284,7 +284,7 @@ pub async fn relay(
     relay_io(
         tokio::io::stdin(),
         channel,
-        |line| send_rpc(DAEMON_URL, run, agent, worker_cwd.as_deref(), line),
+        |line| send_rpc(daemon_url(), run, agent, worker_cwd.as_deref(), line),
         |reply| println!("{reply}"),
     )
     .await

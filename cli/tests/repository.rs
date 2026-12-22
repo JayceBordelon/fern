@@ -113,7 +113,7 @@ fn daemon_only_binds_ipv4_loopback() {
         .next()
         .unwrap();
     assert_eq!(production.matches("TcpListener::bind(").count(), 2);
-    for port in [4318, 4319] {
+    for port in ["crate::ports().logs", "crate::ports().http"] {
         assert!(production.contains(&format!("TcpListener::bind((\"127.0.0.1\", {port}))")));
     }
 }

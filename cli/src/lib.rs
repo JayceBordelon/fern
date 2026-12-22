@@ -1,6 +1,56 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DAEMON_URL: &str = "http://127.0.0.1:4319";
+
+struct Ports {
+    http: u16,
+    logs: u16,
+    daemon_url: String,
+    otlp_url: String,
+}
+
+static PORTS: OnceLock<Ports> = OnceLock::new();
+
+fn ports() -> &'static Ports {
+    PORTS.get_or_init(|| Ports::new(4319, 4318))
+}
+
+impl Ports {
+    fn new(http: u16, logs: u16) -> Self {
+        Self {
+            http,
+            logs,
+            daemon_url: format!("http://127.0.0.1:{http}"),
+            otlp_url: format!("http://127.0.0.1:{logs}"),
+        }
+    }
+}
+
+/// Override only the port numbers. A local client must never send data off loopback.
+pub fn configure_ports() -> anyhow::Result<()> {
+    let port = |name: &str, default| -> anyhow::Result<u16> {
+        match std::env::var(name) {
+            Ok(value) => value
+                .parse::<std::num::NonZeroU16>()
+                .map(u16::from)
+                .map_err(|_| anyhow::anyhow!("Invalid port in {name}.")),
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let http = port("FERN_HTTP_PORT", 4319)?;
+    let logs = port("FERN_OTLP_PORT", 4318)?;
+    anyhow::ensure!(http != logs, "Fern's HTTP and OTLP ports must differ.");
+    anyhow::ensure!(
+        PORTS.set(Ports::new(http, logs)).is_ok(),
+        "Fern ports already configured."
+    );
+    Ok(())
+}
+
+pub fn daemon_url() -> &'static str {
+    &ports().daemon_url
+}
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

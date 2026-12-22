@@ -306,10 +306,10 @@ pub async fn status() -> Result<()> {
     let (pref, session, health, daemon, usage, sync) = tokio::join!(
         crate::account::load_pref(true),
         crate::account::load_session(),
-        fetch_json(format!("{}/health", crate::DAEMON_URL)),
-        fetch_json(format!("{}/status", crate::DAEMON_URL)),
+        fetch_json(format!("{}/health", crate::daemon_url())),
+        fetch_json(format!("{}/status", crate::daemon_url())),
         fetch_usage(),
-        fetch_json(format!("{}/sync", crate::DAEMON_URL)),
+        fetch_json(format!("{}/sync", crate::daemon_url())),
     );
     let pref = pref.map_err(|error| error.to_string());
     let session = session.map_err(|error| error.to_string());
@@ -358,14 +358,14 @@ async fn fetch_json(url: String) -> Option<Value> {
 
 async fn fetch_usage() -> Option<Value> {
     let refreshed = crate::client()
-        .post(format!("{}/usage/refresh", crate::DAEMON_URL))
+        .post(format!("{}/usage/refresh", crate::daemon_url()))
         .header("x-fern-refresh", "1")
         .timeout(Duration::from_secs(4))
         .send()
         .await;
     match refreshed {
         Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
-            fetch_json(format!("{}/usage", crate::DAEMON_URL)).await
+            fetch_json(format!("{}/usage", crate::daemon_url())).await
         }
         Ok(response) => response.error_for_status().ok()?.json().await.ok(),
         Err(_) => None,
@@ -692,7 +692,7 @@ fn format_ago(ms: i64, now: i64) -> String {
 pub async fn failures() -> Result<()> {
     crate::ensure_daemon().await?;
     let response = crate::client()
-        .get(format!("{}/failures", crate::DAEMON_URL))
+        .get(format!("{}/failures", crate::daemon_url()))
         .timeout(Duration::from_secs(2))
         .send()
         .await
