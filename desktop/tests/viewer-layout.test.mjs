@@ -274,15 +274,20 @@ function longContent() {
   data.set("long.diff.ts", {kind:"diff", text:"@@ -1,4 +1,5 @@ function " + words + "\n const kept = 1\n-\tconst before = \"" + words +
     "\"\n+\tconst after = \"" + words + "\"\n+const hash = \"" + solid + "\"\n end()\n\\ No newline at end of file\n"})
   groups.push({author:"lead", files:{"long.diff.ts":"M"}})
+  data.set("long.md", {kind:"markdown", text:"Some text with `" + solid + "`.\n\n```ts\n" + code.join("\n") + "\n```\n"})
+  data.set("tables.md", {kind:"markdown", text:"| Option | Description |\n| --- | --- |\n| `requirement` | " + words + " |\n| path | src/" + solid + ".rs |\n\n" +
+    "|" + " Heading |".repeat(12) + "\n|" + " --- |".repeat(12) + "\n|" + " content |".repeat(12) + "\n"})
+  data.set("long.html", {kind:"html", text:"<h1>Report</h1><pre>" + code.join("\n") + "</pre>" +
+    "<style>@layer page { .keep { white-space:pre; overflow:auto } }</style><pre class=\"keep\">" + words + "</pre>"})
   return {code, words}
 }
 
-test("Files and diffs wrap at every pane width in both themes", options, async t => {
+test("Files, diffs, Markdown and HTML wrap at every pane width in both themes", options, async t => {
   const {run, shot} = await page(t)
   await run(longContent)
   const widths = [300, 360, 800]
   for (const [name, request] of Object.entries({
-    file:{path:"long.ts", line:2}, diff:{path:"long.diff.ts", view:"diff"}
+    file:{path:"long.ts", line:2}, diff:{path:"long.diff.ts", view:"diff"}, markdown:{path:"long.md"}, tables:{path:"tables.md"}, html:{path:"long.html"}
   })) {
     await run(async request => { await fixture.viewer.open(request) }, request)
     for (const width of widths) {
@@ -329,19 +334,34 @@ test("Files and diffs wrap at every pane width in both themes", options, async t
             }
           }
         }
+        if (name === "markdown") check($("pre").scrollWidth === $("pre").clientWidth, "code block scrolls")
+        if (name === "tables") {
+          const [text, wide] = all(".table-scroll")
+          check(text.scrollWidth === text.clientWidth, "a table of text scrolls")
+          check(wide.scrollWidth > wide.clientWidth, "twelve columns were squeezed")
+        }
       }, name)
     }
   }
   await run(async () => {
     const {viewer, $, check, pane, data} = fixture
     $("#viewer").style.width = "300px"
-    for (const [path, selector] of [["long.ts", ".source-body"]]) {
+    for (const [path, selector] of [["long.ts", ".source-body"], ["long.md", ".codeblock code"]]) {
       await viewer.open({path, view:path === "long.ts" ? "file" : undefined})
       getSelection().selectAllChildren($(selector))
       // The browser leaves out blank rows. Every other line stays one line.
       const lines = text => text.split("\n").filter(Boolean).join("\n")
       check(lines(getSelection().toString()) === lines(data.get("long.ts").text), "copying " + path + " changed its lines")
     }
+    await viewer.open({path:"long.html"})
+    // The real frame is opaque, so read the same document in one that is not.
+    const copy = document.createElement("iframe")
+    copy.srcdoc = $(".viewer-frame").srcdoc
+    copy.style.width = "300px"
+    await new Promise(resolve => { copy.onload = resolve; pane.append(copy) })
+    const [first, keep] = copy.contentDocument.querySelectorAll("pre")
+    check(first.scrollWidth === first.clientWidth, "HTML pre scrolls")
+    check(keep.scrollWidth > keep.clientWidth, "the page lost its own white-space")
   })
 })
 

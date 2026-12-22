@@ -26,7 +26,9 @@ function frame(text, title) {
   iframe.setAttribute("sandbox", "")
   iframe.title = title
   iframe.tabIndex = -1
-  iframe.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + template.innerHTML
+  // The first layer yields to every rule of the page itself.
+  const wrap = "<style>@layer{pre{white-space:pre-wrap;overflow-wrap:break-word}}</style>"
+  iframe.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + wrap + template.innerHTML
   return iframe
 }
 
@@ -197,6 +199,20 @@ function source(pane, item, text, status, save) {
   return {place, show, covers}
 }
 
+// Table cells break between words. Let a long path or hash break anywhere, so
+// that it never makes a table scroll on its own.
+function breakLongWords(article) {
+  for (const cell of article.querySelectorAll("th, td")) {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), texts = []
+    while (walker.nextNode()) texts.push(walker.currentNode)
+    for (const text of texts) {
+      const parts = text.data.split(/(\S{21,})/)
+      if (parts.length === 1) continue
+      text.replaceWith(...parts.map((part, i) => i % 2 ? element("span", "long-word", part) : part))
+    }
+  }
+}
+
 function picture(pane, item, result, status, save) {
   const {top, left} = item
   const image = element("img", "viewer-image")
@@ -349,6 +365,7 @@ export function createDocument(pane, footer, {save, open, browser}) {
         if (link) open({...link, agent:item.agent})
       })
       renderMarkdown(article, result.text)
+      breakLongWords(article)
       pane.append(article)
       view = drawn(pane, [article])
       show(item.place)
