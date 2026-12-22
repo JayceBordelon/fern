@@ -90,10 +90,15 @@ fn fingerprint(root: &Path, paths: &[PathBuf]) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-pub(super) fn project(source: &Path, dest: &Path) -> Result<bool> {
+pub(super) struct Project {
+    staging: tempfile::TempDir,
+    stamp: [u8; 32],
+}
+
+pub(super) fn project(source: &Path, dest: &Path) -> Result<Option<Project>> {
     let run = dest.parent().unwrap();
     let Some(paths) = entries(source, run.parent())? else {
-        return Ok(false);
+        return Ok(None);
     };
     let staging = tempfile::tempdir_in(run)?;
     let mut remaining = MAX_BYTES;
@@ -113,22 +118,28 @@ pub(super) fn project(source: &Path, dest: &Path) -> Result<bool> {
         let mut out = fs::File::create_new(to)?;
         let copied = io::copy(&mut file.take(remaining + 1), &mut out)?;
         if copied > remaining {
-            return Ok(false);
+            return Ok(None);
         }
         remaining -= copied;
         out.set_permissions(meta.permissions())?;
     }
     let stamp = fingerprint(staging.path(), &paths)?;
-    let baseline = dest.with_extension("copy");
-    let mut file = fs::File::create_new(&baseline)?;
-    if let Err(error) = file
-        .write_all(&stamp)
-        .and_then(|_| fs::rename(staging.path(), dest))
-    {
-        fs::remove_file(baseline)?;
-        return Err(error.into());
+    Ok(Some(Project { staging, stamp }))
+}
+
+impl Project {
+    pub(super) fn install(&self, dest: &Path) -> Result<()> {
+        let baseline = dest.with_extension("copy");
+        let mut file = fs::File::create_new(&baseline)?;
+        if let Err(error) = file
+            .write_all(&self.stamp)
+            .and_then(|_| fs::rename(self.staging.path(), dest))
+        {
+            fs::remove_file(baseline)?;
+            return Err(error.into());
+        }
+        Ok(())
     }
-    Ok(true)
 }
 
 pub(super) fn remove_unchanged(path: &Path) -> Result<()> {

@@ -104,6 +104,55 @@ async fn wait(app: &App) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn failed_workspace_start() -> Result<()> {
+    use crate::failures::git;
+    if !isolated_here("failed_workspace_start") {
+        return Ok(());
+    }
+    let app = fixture().await;
+    git(".", &["init", "-b", "main"]).await?;
+    git(
+        ".",
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ],
+    )
+    .await?;
+    // If checkout happens, take the validated executable away before spawn.
+    let hook = ".git/hooks/post-checkout";
+    fs::write(
+        hook,
+        "#!/bin/sh\necho yes > \"$HOME/checkout\"\n/bin/rm \"$HOME/claude\"\n",
+    )?;
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o700))?;
+    let mut request = json!({"task":"implement","title":"Fix","prompt":"edit",
+        "model":"claude-sonnet-5-6"});
+    let error = invoke(&app, Some("r"), None, "worker_start", &request)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("needs Claude Code"), "{error}");
+    assert!(!fs::exists("checkout")?);
+
+    request["model"] = "claude-sonnet-5-5".into();
+    let error = invoke(&app, Some("r"), None, "worker_start", &request)
+        .await
+        .unwrap_err();
+    assert!(fs::exists("checkout")?, "{error}");
+    let run = crate::workspace::root()?.join("runs/r");
+    assert!(!run.join("w1").exists() && !run.join("w2").exists());
+    assert_eq!(git(".", &["worktree", "list"]).await?.lines().count(), 1);
+    assert!(git(".", &["branch", "--list", "fern/*"]).await?.is_empty());
+    app.store.close().await
+}
+
+#[tokio::test]
 async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
     if !isolated_here("retries_keep_explicit_effort_and_climb_after_failure_or_report") {
         return;
