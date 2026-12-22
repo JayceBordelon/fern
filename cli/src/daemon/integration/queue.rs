@@ -1539,3 +1539,35 @@ isolated_test!(
         assert_eq!(reply.unwrap()["state"], "failed");
     }
 );
+
+isolated_test!(every_run_hears_what_a_restart_blocked, async {
+    let app = open("lost2.db").await;
+    let leads = (connect(&app, "r"), connect(&app, "s"));
+    for run in ["r", "s"] {
+        let mut second = task("second");
+        second["after"] = json!(["#0"]);
+        queue(&app, run, vec![task("hold-for-go lost"), second]).await;
+        session(&app, run, "w1").await;
+    }
+    app.shutdown_workers().await;
+    drop(leads);
+    app.store.close().await.unwrap();
+    // The records of both agents are gone, and they had done work.
+    let db = rusqlite::Connection::open("lost2.db").unwrap();
+    db.execute("DELETE FROM worker_sessions", []).unwrap();
+    db.execute(
+        "UPDATE tasks SET extra = json_set(extra,'$.output',json('true')) WHERE task_id = 't1'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let app = open("lost2.db").await;
+    for run in ["r", "s"] {
+        until(&app, run, "t1", "state", "failed").await;
+        let told = notes(&app, run).await;
+        assert!(
+            told.contains("t2") && told.contains("t1 failed"),
+            "{run}: {told}"
+        );
+    }
+});
