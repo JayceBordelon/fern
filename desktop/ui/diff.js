@@ -103,7 +103,8 @@ export function renderDiff(path, hunks, latest) {
       row.dataset.line = String(after ?? before)
       row.title = (removed ? "Open original line " : "Open line ") + row.dataset.line
       row.setAttribute("role", "button")
-      row.setAttribute("aria-label", row.title + " " + visibleText(entry.text))
+      const change = removed ? "Removed" : sign === "+" ? "Added" : "Unchanged"
+      row.setAttribute("aria-label", change + ". " + row.title + " " + visibleText(entry.text))
       row.tabIndex = first ? 0 : -1
       first = false
       block.append(row)

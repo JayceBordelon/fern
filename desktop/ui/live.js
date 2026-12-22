@@ -61,10 +61,12 @@ export function tally(workers){
 }
 
 export function label(w,name=w.name){
-  const parts=[name,modelName(w.model),states[w.state]];
+  const state=states[w.state], status=statusLine(w)
+  const parts=[name,modelName(w.model)]
+  if(status.toLowerCase().split(/\b/,1)[0]!==state)parts.push(state)
   if(w.progress)parts.push(w.progress.join(" of "));
   if(w.full)parts.push("full access");
-  parts.push(statusLine(w));
+  parts.push(status)
   return parts.filter(Boolean).join(", ");
 }
 
@@ -159,7 +161,7 @@ export function createLayer(mount,actions={}){
       item.append(messages)
     }
     messages.setAttribute("aria-haspopup","dialog")
-    messages.onclick=()=>open===id?close(true):show(id,{focus:false})
+    messages.onclick=event=>open===id?close(true):show(id,{focus:event?.detail===0})
     item.dataset.id=id;
     n={item,hit,messages,face,badge,who,meta,state,chip,say,full}
     nodes.set(id,n);
@@ -245,7 +247,10 @@ export function createLayer(mount,actions={}){
       set(more.face,"+"+folded);
       fill(more,{name:"More",meta:"",state:tally(hidden),chip:"",say:"",fam:"other",
         title:"+"+folded+" more, "+tally(hidden)+". Open the orchestrator to see them all."});
-      more.hit.onclick=()=>{show("lead",{focus:false});opener=more.hit;};
+      more.hit.onclick=event=>{
+        show("lead",{focus:event?.detail===0})
+        opener=more.hit
+      }
       items.push(more.item);
     }
     for(const w of shown){

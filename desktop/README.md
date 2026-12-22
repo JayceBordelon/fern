@@ -24,7 +24,7 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 | Show local commands | `/` |
 | Inspect a tool | Expand it to see reported details such as the command, target, duration and exit code |
 | Expand or collapse all tools and plans | Ctrl+O |
-| Switch between Agents and Code | Ctrl+backtick, or C outside text fields |
+| Switch between Agents and Code | Ctrl+Backtick |
 | Interrupt a reply | Escape |
 
 Escape stops the current reply and leaves the editor open. A new message can go out immediately while earlier queued messages stay paused.

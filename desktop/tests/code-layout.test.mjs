@@ -154,6 +154,18 @@ async function inspect() {
   ring("#agents-view")
   ring("#code-view")
   ring('[data-id="w2"] .crew-messages')
+  const messages=$('[data-id="w2"] .crew-messages')
+  messages.focus()
+  messages.click()
+  check(document.activeElement===$(".crew-card"),"Keyboard activation left focus outside the card")
+  let stopped=false
+  const stop=()=>{stopped=true}
+  document.addEventListener("keydown",stop)
+  const escape=new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})
+  document.activeElement.dispatchEvent(escape)
+  document.removeEventListener("keydown",stop)
+  check(escape.defaultPrevented && !stopped && $(".crew-card").hidden,"Escape also stopped the chat")
+  check(document.activeElement===messages,"Escape lost the opener")
   click('[data-id="w2"] .crew-messages')
   visible(".crew-card")
   check($('[data-id="w2"] .crew-messages').ariaExpanded==="true","Messages not expanded")
@@ -222,7 +234,26 @@ async function timeline() {
   click('[data-file="w4/assets/worker.png"]')
   await wait('.source-scroll .code-notice')
   check($(".source-scroll .code-notice").textContent==="Binary file.","Binary notice")
-  document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"c",bubbles:true}))
+  const toggle=flags=>document.body.dispatchEvent(new KeyboardEvent("keydown",{
+    key:"`",ctrlKey:true,bubbles:true,...flags
+  }))
+  toggle({key:"c",ctrlKey:false})
+  check(!$("#code").hidden,"Plain c switched views")
+  for(const flags of [{repeat:true},{isComposing:true},{shiftKey:true}]){
+    toggle(flags)
+    check(!$("#code").hidden,"Repeated or modified shortcut switched views")
+  }
+  const dialog=document.createElement("dialog")
+  document.body.append(dialog)
+  dialog.showModal()
+  toggle()
+  check(!$("#code").hidden,"Dialog let the shortcut through")
+  dialog.remove()
+  $("#terminal").hidden=false
+  toggle()
+  check(!$("#code").hidden,"Terminal let the shortcut through")
+  $("#terminal").hidden=true
+  toggle()
   visible("#transcript")
   check(!$('.crew-node[data-id="w3"]'),"Worker finished in Code but stayed on stage")
   click(".crew-lead .crew-hit")

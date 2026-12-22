@@ -826,3 +826,11 @@ test("Escalating a peer question clears its peer status and preserves a complete
   assert.equal(worker.reply.text,"Done")
   assert.equal(worker.question.seq,6)
 })
+
+test("A worker's accessible name announces its state once",async()=>{
+  const {label}=await import("../ui/live.js")
+  const worker={name:"Coder",state:"working"}
+  assert.equal(label(worker),"Coder, Working")
+  assert.equal(label({...worker,say:"Checking tests"}),"Coder, working, Checking tests")
+  assert.equal(label({...worker,state:"waiting",reason:"Waiting for tests"}),"Coder, Waiting for tests")
+})
