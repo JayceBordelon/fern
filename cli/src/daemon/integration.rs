@@ -106,6 +106,7 @@ fn isolated(test: &str) -> String {
     fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
     if test.ends_with("queued_turns")
+        || test.ends_with("codex_reconnect")
         || test.ends_with("resume_disk_guard")
         || test.contains("restart_")
     {

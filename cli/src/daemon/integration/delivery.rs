@@ -25,6 +25,17 @@ case "$0" in
     [ "$arg" = - ] || exit 3
     record=$(/bin/cat)
     echo '{"type":"thread.started","thread_id":"thread"}'
+    case "$record" in
+      *reconnect*)
+        echo 'Reconnecting... 1/5 (Selected model is at capacity...)' >&2
+        case "$record" in
+          *reconnect-failed*) echo '{"type":"turn.failed","error":{"message":"turn failed"}}'; exit 0 ;;
+          *reconnect-exit*) exit 7 ;;
+          *reconnect-missing*) exit 0 ;;
+        esac
+        while [ ! -f release ]; do /bin/sleep 0.02; done
+        echo '{"type":"error","message":"Reconnecting... 1/5 (Selected model is at capacity...)"}' ;;
+    esac
     ;;
   *)
     IFS= read -r record || exit 2
@@ -40,7 +51,9 @@ case "$*" in
     reply=initial ;;
 esac
 case "$0" in
-  *codex) echo '{"type":"item.completed","item":{"type":"agent_message","text":"'"$reply"'"}}' ;;
+  *codex)
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"'"$reply"'"}}'
+    echo '{"type":"turn.completed"}' ;;
   *) echo '{"event":"result","result":{"status":"SUCCESS","response":"'"$reply"'"}}' ;;
 esac
 "#;
@@ -197,6 +210,41 @@ async fn claude_delivery() {
     assert_eq!(failed[0]["status"], "failed");
     assert_eq!(failed[0]["text"], "permission denied");
     assert_eq!(app.workers.mailbox_count(), 0);
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_reconnect() {
+    if !isolated_here("codex_reconnect") {
+        return;
+    }
+    let app = fixture().await;
+    let mut viewer = Viewer::open(&app, Some("r")).await;
+    let model = "gpt-6.3-astra";
+    let id = start(&app, model, "reconnect").await;
+    let rows = viewer
+        .until(|r| r["speech"]["text"] == "Codex is reconnecting.")
+        .await;
+    assert_eq!(rows.last().unwrap()["speech"]["agent_id"], id);
+    fs::write("release", "").unwrap();
+    let done = wait(&app).await;
+    assert_eq!(done[0]["status"], "idle");
+    assert_eq!(done[0]["text"], "initial");
+    let status = tool(&app, "worker_status", json!({"worker":id})).await;
+    assert!(status["error"].is_null());
+    for (prompt, error) in [
+        ("reconnect-failed", "turn failed"),
+        ("reconnect-exit", "exit status: 7"),
+        ("reconnect-missing", "without completing"),
+    ] {
+        let id = start(&app, model, prompt).await;
+        assert_eq!(wait(&app).await[0]["status"], "failed");
+        let status = tool(&app, "worker_status", json!({"worker":id})).await;
+        assert!(
+            status["error"].as_str().unwrap().contains(error),
+            "{status}"
+        );
+    }
     app.store.close().await.unwrap();
 }
 

@@ -34,6 +34,8 @@ mod lifecycle;
 mod specialists;
 use specialists::Specialist;
 
+const RECONNECT: &str = "Reconnecting...";
+
 static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:quota (?:has been |is )?(?:reached|exceeded|exhausted|depleted)|(?:usage|rate) limit (?:reached|exceeded)|hit your usage limit|out of quota|quota_exceeded|insufficient_quota)\b").unwrap()
 });
@@ -127,7 +129,7 @@ struct Output {
     session: Option<String>,
     reply: Option<String>,
     error: Option<String>,
-    /// The harness sent the record that closes its input.
+    /// The harness sent its final turn event.
     ended: bool,
 }
 
@@ -917,15 +919,30 @@ impl Daemon {
         let mut stderr = child.stderr.take().unwrap();
         let stdout = child.stdout.take().unwrap();
 
+        // A retry is live progress. Never publish diagnostic text from the harness.
+        let reconnecting = || async {
+            let _ = self
+                .signal(run, id, "say", &json!({"text":"Codex is reconnecting."}))
+                .await;
+        };
         let read = async {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
-                let (session, note, ended, ack) = self.workers.with(run, id, |w| {
+                let (session, note, ended, ack, retry) = self.workers.with(run, id, |w| {
                     let previous = w.delivered_seq;
                     let (session, note) = w.read_line(harness, &line);
                     let ack = w.delivered_seq.filter(|seq| Some(*seq) != previous);
-                    (session, note, w.output.ended, ack)
+                    let retry = harness == "codex"
+                        && !w.output.ended
+                        && w.output
+                            .error
+                            .take_if(|err| err.starts_with(RECONNECT))
+                            .is_some();
+                    (session, note, w.output.ended, ack, retry)
                 })?;
+                if retry {
+                    reconnecting().await;
+                }
                 if session.is_some() || ack.is_some() {
                     // Do not let a session update overtake a send that captured
                     // the worker before init and is still writing its inbox row.
@@ -971,7 +988,13 @@ impl Daemon {
                 if n == 0 {
                     break;
                 }
+                // The marker can span two pipe reads.
+                let start = tail.len().saturating_sub(RECONNECT.len() - 1);
                 tail.extend_from_slice(&buf[..n]);
+                if harness == "codex" && String::from_utf8_lossy(&tail[start..]).contains(RECONNECT)
+                {
+                    reconnecting().await;
+                }
                 tail.drain(..tail.len().saturating_sub(8192));
             }
             Ok::<_, anyhow::Error>(String::from_utf8_lossy(&tail).into_owned())
@@ -1028,7 +1051,12 @@ impl Daemon {
             return Ok(());
         }
         let (exit, (), stderr) = result?;
-        if let Some(line) = stderr.lines().find(|s| QUOTA.is_match(s))
+        let diagnostic = |line: &&str| harness != "codex" || !line.contains(RECONNECT);
+        if !(harness == "codex" && exit.success() && ended && error.is_none())
+            && let Some(line) = stderr
+                .lines()
+                .filter(diagnostic)
+                .find(|s| QUOTA.is_match(s))
             && !error.as_deref().is_some_and(|e| QUOTA.is_match(e))
         {
             bail!("{}", line.trim())
@@ -1044,11 +1072,15 @@ impl Daemon {
                 stderr
                     .trim()
                     .lines()
-                    .next_back()
+                    .rfind(diagnostic)
                     .map(str::to_owned)
                     .unwrap_or_else(|| exit.to_string())
             )
         }
+        ensure!(
+            harness != "codex" || ended,
+            "Codex exited without completing the turn."
+        );
         ensure!(harness != "agy" || reply, "agy returned no result");
         ensure!(
             !self
@@ -1139,9 +1171,17 @@ impl Output {
             ("codex", "item.completed", _) if m["item"]["type"] == "agent_message" => {
                 self.reply = m["item"]["text"].as_str().map(str::to_owned)
             }
+            ("codex", "turn.completed", _) => {
+                // A successful final event supersedes any diagnostics during retries.
+                self.ended = true;
+                self.error = None;
+                return None;
+            }
             ("codex", "turn.failed", _) => {
+                self.ended = true;
                 self.error = err(&m["error"]).or(Some("turn failed".into()))
             }
+            ("codex", "error", _) if self.ended => {}
             ("codex", "error", _) | ("agy", _, "error") => {
                 self.error = err(&m["error"])
                     .or_else(|| err(&m["message"]))
