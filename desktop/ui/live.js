@@ -418,6 +418,7 @@ export function createLayer(mount,actions={}){
         return;
       }
       const span=el("span","","crew-span");
+      span.dataset.from=p.from;span.dataset.to=p.to;span.dataset.kind=kind;
       span.dataset.family=hueOf(from==="lead"?to:from);
       span.style.marginTop=y0+"px";
       span.style.left=Math.min(x0,x1)+"px";span.style.width=Math.abs(x1-x0)+"px";

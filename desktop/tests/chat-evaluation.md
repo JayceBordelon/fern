@@ -20,7 +20,9 @@ for harness in claude codex agy; do
 done
 ```
 
-The webview sends two turns, waits for a question to reach the lead, and submits the answer from the worker card. The test checks two worktrees, the peer copy and completed replies, effort labels, state changes, pulses, the daemon PID and Claude process reuse. Each harness directory retains the stream, webview receipts, DOM, screenshots and `report.json`. Keep it private and use a fresh directory for a rerun.
+The webview sends two turns. Iris asks Pine a question, gets an answer and asks the Orchestrator a separate question. The test replies from the worker card. With motion enabled, it pauses a real peer pulse for light and dark screenshots. It checks both worktrees, delivery of both copies without extra pulses, completed replies in Finished, effort labels, state changes, the daemon PID and Claude process reuse.
+
+Each harness directory retains the stream, webview receipts, DOM, screenshots and `report.json`. Keep it private and use a fresh directory for a rerun.
 
 ## December 21 release checks
 

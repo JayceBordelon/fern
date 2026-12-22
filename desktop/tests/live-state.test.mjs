@@ -207,6 +207,8 @@ test("Reduced motion lights both peers once and detach clears every highlight",a
   frame();
   assert.deepEqual(mount.all("is-lit").map(n=>n.dataset.id),["w1","w2"]);
   assert.equal(mount.all("crew-span").length,1);
+  const {from,to,kind}=mount.find("crew-span").dataset;
+  assert.deepEqual([from,to,kind],["w1","w2","note"]);
   assert.equal(animations.length,0);
   fire("fern-follow","");
   assert.equal(timers.size,0);

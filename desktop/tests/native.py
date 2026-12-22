@@ -108,7 +108,7 @@ def observe():
             event = json.loads(line[7:])
             kind, data = event["type"], event.get("data")
             if kind == "dom":
-                if data["name"] in ("question", "final"):
+                if data["name"] in ("question", "final", "peer-light", "peer-dark"):
                     (home / (data["name"]+".html")).write_text(data["html"])
                 continue
             print(json.dumps(event, ensure_ascii=False), file=out)
@@ -121,7 +121,7 @@ def observe():
             if kind == "turn":
                 report["turns"][str(data)] = children()
                 report["connected"] = check_engine()
-            if kind in ("turn", "state", "pulse", "card"):
+            if kind in ("turn", "state", "pulse", "card", "peer-frame"):
                 print(kind, data, flush=True)
             save()
 
@@ -147,12 +147,21 @@ def verify():
         mail = {r["msg"]["seq"]: r["msg"] for r in map(json.loads, rows) if "msg" in r}
     copy = next(m for m in mail.values() if "copy_of" in m and "IRIS_MAIL" in m["text"])
     peer = mail[copy["copy_of"]]
+    assert peer["kind"] == "question"
     assert (peer["from"], peer["to"]) == (copy["from"], copy["recipient"])
+    reply = next(m for m in mail.values() if m.get("re") == peer["seq"] and m["kind"] == "answer")
+    assert (reply["to"], reply["from"]) == (peer["from"], peer["to"])
+    reply_copy = next(m for m in mail.values() if m.get("copy_of") == reply["seq"])
+    for original, note in [(peer, copy), (reply, reply_copy)]:
+        assert note["to"] == "lead" and note["kind"] == "note" and note["recipient"] == original["to"]
+    for theme in ("light", "dark"):
+        assert (home / f"peer-{theme}.png").stat().st_size and (home / f"peer-{theme}.html").is_file()
     answer = next(m for m in mail.values() if m.get("by") == "user")
     question = mail[answer["re"]]
     assert question["kind"] == "question" and question["from"] == answer["to"]
     assert answer["text"] == "LILAC-718"
-    report["messages"] = dict(peer=peer["seq"], copy=copy["seq"], question=question["seq"],
+    report["messages"] = dict(peer=peer["seq"], copy=copy["seq"], reply=reply["seq"],
+                              reply_copy=reply_copy["seq"], question=question["seq"],
                               answer=answer["seq"], done={m["from"]: m["seq"] for m in mail.values()
                                                          if m["kind"] == "done" and m["status"] == "idle"})
     assert set(report["messages"]["done"]) == set(report["files"])
