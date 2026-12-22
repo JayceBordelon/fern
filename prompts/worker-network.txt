@@ -1,0 +1,3 @@
+
+
+Bash has no general internet access. Only HTTP and HTTPS destinations listed by URL at launch can be preapproved. Use WebFetch or WebSearch for other sites.

@@ -423,14 +423,14 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     };
     let push = desktop || params["_meta"]["fern/push"] == true;
     let instructions = || {
-        let common = include_str!("../assets/driver.txt")
+        let common = include_str!("../../prompts/driver.txt")
             .split_once("\n\n")
             .unwrap()
             .0;
         let delivery = if push {
-            "Questions and results arrive automatically."
+            include_str!("../../prompts/driver-push.txt")
         } else {
-            "Use worker_wait to receive questions and results."
+            include_str!("../../prompts/driver-wait.txt")
         };
         format!("{common} {delivery}")
     };
@@ -464,7 +464,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         }
         Some("tools/list") => {
             let mut catalog: Value =
-                serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+                serde_json::from_str(include_str!("../../prompts/tools.json")).unwrap();
             for tool in catalog.as_array_mut().unwrap() {
                 if tool["name"] == "worker_start" {
                     tool["description"] = format!(
@@ -542,7 +542,7 @@ async fn call(
     args: &Value,
 ) -> Result<Value> {
     if name == "roles_list" {
-        let roles: Value = serde_json::from_str(include_str!("../roles.default.json"))?;
+        let roles: Value = serde_json::from_str(include_str!("../../defaults/roles.default.json"))?;
         let roles: Vec<_> = roles["roles"]
             .as_array()
             .unwrap()
@@ -617,7 +617,9 @@ async fn call(
             let log = app.log.lock().await;
             return Ok(log.task_list(run, app.workers.tasks(run)));
         }
-        return Ok(serde_json::from_str(include_str!("../routing-guide.json"))?);
+        return Ok(serde_json::from_str(include_str!(
+            "../../prompts/routing-guide.json"
+        ))?);
     }
     app.worker_call(run, name, args).await
 }

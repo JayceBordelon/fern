@@ -87,8 +87,9 @@ fn source_and_release_are_self_contained() {
 #[test]
 fn guide_models_are_available_and_not_injected_into_the_prompt() {
     let catalog: Value = serde_json::from_str(include_str!("../models.json")).unwrap();
-    let guide: Value = serde_json::from_str(include_str!("../routing-guide.json")).unwrap();
-    let prompt = include_str!("../assets/driver.txt");
+    let guide: Value =
+        serde_json::from_str(include_str!("../../prompts/routing-guide.json")).unwrap();
+    let prompt = include_str!("../../prompts/driver.txt");
     assert!(prompt.contains("Optionally consult routing_guide"));
     let picks = guide["rows"]
         .as_array()

@@ -1,0 +1,36 @@
+{
+  "name": "handoff",
+  "description": "Ask the user to let another signed-in client make one tool call you cannot make because its MCP server is missing here. Fern shows them the exact call. This grants nothing. The other client has to report the tool itself, and only that call can run, once. End your turn afterwards. The user decides whether to send you the outcome in a later message. Never repeat a declined request or send it another way.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "server": {
+        "type": "string",
+        "description": "The server's name in the other client"
+      },
+      "operation": {
+        "type": "string",
+        "description": "The tool's exact name, without a server prefix"
+      },
+      "resource": {
+        "type": "string",
+        "description": "The one thing it acts on, exactly as an argument gives it. Use the server's name when there are no arguments"
+      },
+      "recipient": {
+        "type": "string",
+        "description": "The one person or place that receives something, exactly as an argument gives it. Leave it out if nobody does"
+      },
+      "arguments": {
+        "type": "object",
+        "description": "The tool's complete arguments. The user sees all of them. Never include a credential"
+      }
+    },
+    "required": [
+      "server",
+      "operation",
+      "resource",
+      "arguments"
+    ]
+  }
+}
