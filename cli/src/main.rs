@@ -426,7 +426,12 @@ async fn run() -> Result<i32> {
     let args = Args::parse(env::args().skip(1))?;
     let command = args.positional.first().map(String::as_str);
     if args.has("help") || command == Some("help") {
-        println!("{HELP}");
+        let help = if command == Some("models") {
+            models::USAGE
+        } else {
+            HELP
+        };
+        println!("{help}");
         return Ok(0);
     }
     if args.has("version") {
@@ -525,8 +530,10 @@ async fn run() -> Result<i32> {
             _ => bail!("fern daemon [stop]"),
         },
         Some("models") => match &args.positional[1..] {
-            [s] if s == "check" => models::check().await?,
-            _ => bail!("fern models check"),
+            [s] if s == "check" && args.flags.is_empty() && args.rest.is_empty() => {
+                models::check().await?
+            }
+            _ => bail!(models::USAGE),
         },
         Some("garden") => {
             let replay = args.get("replay").map(str::to_owned);

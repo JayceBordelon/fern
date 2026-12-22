@@ -38,6 +38,17 @@ fn standalone_commands() {
     let help = cli(&["help"], true);
     assert!(help.contains("fern garden") && help.contains("--no-orchestrator"));
     assert!(!help.contains("--full"));
+    let usage = cli(&["models", "check", "--help"], true);
+    assert!(usage.starts_with("Usage: fern models check\n"));
+    assert!(usage.contains("catalog") && usage.contains("partial results"));
+    assert_eq!(cli(&["models", "-h"], true), usage);
+    for args in [
+        &["models"][..],
+        &["models", "list"],
+        &["models", "check", "extra"],
+    ] {
+        assert_eq!(cli(args, false), format!("fern: {usage}"));
+    }
     for args in [
         &["--full", "--help"][..],
         &["garden", "--full"],

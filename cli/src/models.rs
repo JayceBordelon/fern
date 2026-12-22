@@ -14,6 +14,10 @@ use tokio::time::{Instant, timeout_at};
 
 const CATALOG_JSON: &str = include_str!("../models.json");
 const TIMEOUT: Duration = Duration::from_secs(6);
+pub const USAGE: &str = "Usage: fern models check
+
+List model ids missing from the catalog and the harness pages that mention them.
+If a page cannot be read, print partial results and exit with an error.";
 
 // Match whole tokens, including the optional host. Gemini names can omit the version.
 static MODEL_ID: LazyLock<Regex> = LazyLock::new(|| {
