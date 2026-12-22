@@ -95,7 +95,11 @@
 
 .crew-id { display:none; }
 #crew[data-density=short] :is(.crew-say,.crew-state,.crew-meta) { display:none; }
-#crew[data-density=dots] .crew-band { padding-bottom:5px; }
+/* Let crowded rows scroll while the question and composer stay in reach. */
+#dock:has(#crew[data-density=dots]:not([hidden])),#crew[data-density=dots] {
+  display:flex; flex-direction:column; flex-shrink:1; min-height:0;
+}
+#crew[data-density=dots] .crew-band { padding-bottom:5px; max-height:40vh; overflow:auto; }
 #crew[data-density=dots] .crew-row { display:grid; grid-template-columns:minmax(76px,1fr) repeat(calc(var(--columns) - 1),minmax(0,1fr)); gap:12px 4px; padding:0 5px; }
 #crew[data-density=dots] .crew-rail { display:none; }
 #crew[data-density=dots] .crew-joined::before,
@@ -111,7 +115,7 @@
 #crew[data-density=dots] .crew-line { flex-direction:column; align-items:center; gap:2px; font-size:11px; }
 #crew[data-density=dots] .crew-chip { padding:0 2px; font-size:10px; }
 .crew-caption { display:none; margin:3px 0 0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--secondary); }
-#crew[data-density=dots] .crew-caption { display:block; }
+#crew[data-density=dots] .crew-caption { display:block; flex:none; }
 
 /* Traffic along the stem: out in the lead's green, back in the sender's color. */
 .crew-flight { position:absolute; inset:0; pointer-events:none; }
