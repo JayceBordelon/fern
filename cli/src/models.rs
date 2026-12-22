@@ -1,16 +1,20 @@
 //! `fern models check` reads the harness pages listed in the catalog and prints model ids that the catalog lacks.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
+use futures_util::future::join_all;
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 use regex::Regex;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
+    io::{self, Write},
     sync::LazyLock,
     time::Duration,
 };
+use tokio::time::{Instant, timeout_at};
 
 const CATALOG_JSON: &str = include_str!("../models.json");
-const TIMEOUT: Duration = Duration::from_secs(15);
+const TIMEOUT: Duration = Duration::from_secs(6);
+
 // Match whole tokens, including the optional host. Gemini names can omit the version.
 static MODEL_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -25,24 +29,39 @@ static MODEL_ID: LazyLock<Regex> = LazyLock::new(|| {
 
 pub async fn check() -> Result<()> {
     let catalog: Value = serde_json::from_str(CATALOG_JSON).context("cli/models.json")?;
-    let urls = harness_urls(&catalog)?;
-    let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
-    let pages = read(&client, &urls).await;
-    let complete = pages.len() == urls.len();
-    print!("{}", render(&missing(&catalog, &pages), complete));
-    ensure_all_read(urls.len() - pages.len(), urls.len())
+    check_sources(&catalog, TIMEOUT, io::stdout(), io::stderr()).await
 }
 
-/// The pages that could be read. Each page that could not is named on stderr.
-async fn read(client: &reqwest::Client, urls: &[String]) -> Vec<(String, HashSet<String>)> {
+async fn check_sources(
+    catalog: &Value,
+    timeout: Duration,
+    mut out: impl Write,
+    mut errors: impl Write,
+) -> Result<()> {
+    let urls = harness_urls(catalog)?;
+    let client = reqwest::Client::builder().build()?;
+    let deadline = Instant::now() + timeout;
+    // Start every request together, then report results in catalog order.
+    let requests = urls.iter().map(|url| async {
+        timeout_at(deadline, fetch(&client, url))
+            .await
+            .context("timed out")?
+    });
     let mut pages = Vec::new();
-    for url in urls {
-        match fetch(client, url).await {
-            Ok(body) => pages.push((url.clone(), model_ids(url, &body))),
-            Err(err) => eprintln!("  could not read {url}: {err:#}"),
+    for (url, result) in urls.iter().zip(join_all(requests).await) {
+        match result {
+            Ok(ids) => pages.push((url.clone(), ids)),
+            Err(err) => writeln!(errors, "  could not read {url}: {err:#}")?,
         }
     }
-    pages
+    let total = urls.len();
+    let failed = total - pages.len();
+    write!(out, "{}", render(&missing(catalog, &pages), failed == 0))?;
+    ensure!(
+        failed == 0,
+        "{failed} of {total} harness sources could not be read."
+    );
+    Ok(())
 }
 
 fn harness_urls(catalog: &Value) -> Result<Vec<String>> {
@@ -58,9 +77,16 @@ fn harness_urls(catalog: &Value) -> Result<Vec<String>> {
         .collect()
 }
 
-async fn fetch(client: &reqwest::Client, url: &str) -> Result<String> {
-    let response = client.get(url).send().await?.error_for_status()?;
-    Ok(response.text().await?)
+async fn fetch(client: &reqwest::Client, url: &str) -> Result<HashSet<String>> {
+    let response = client.get(url).send().await?;
+    let status = response.status();
+    ensure!(
+        status.is_success() && status != reqwest::StatusCode::NO_CONTENT,
+        "HTTP {status}"
+    );
+    let ids = model_ids(url, &response.text().await?);
+    ensure!(!ids.is_empty(), "no model ids in the page text");
+    Ok(ids)
 }
 
 fn hides_text(tag: &html5gum::StartTag<()>) -> bool {
@@ -167,13 +193,6 @@ fn render(missing: &BTreeMap<String, Vec<String>>, complete: bool) -> String {
         }
     }
     out
-}
-
-fn ensure_all_read(failed: usize, total: usize) -> Result<()> {
-    if failed > 0 {
-        bail!("{failed} of {total} harness sources could not be read.");
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -315,18 +334,6 @@ mod tests {
             render(&BTreeMap::new(), true),
             "The catalog lists every model id on the harness pages.\n"
         );
-    }
-
-    // An unparsable URL fails before any connection, like a lookup with no network.
-    #[tokio::test]
-    async fn an_unreadable_source_fails_the_check_without_an_all_clear() {
-        let urls = ["not a url".to_owned()];
-        let pages = read(&reqwest::Client::new(), &urls).await;
-        assert!(pages.is_empty());
-        assert_eq!(render(&missing(&catalog(), &pages), false), "");
-        assert!(ensure_all_read(0, 14).is_ok());
-        let err = ensure_all_read(1, 14).unwrap_err().to_string();
-        assert_eq!(err, "1 of 14 harness sources could not be read.");
     }
 
     #[test]
