@@ -148,6 +148,39 @@ test("Disconnect suspends working indicators until the roster is live again",asy
   assert.equal(mount.all("crew-node")[1].dataset.state,"working");
 });
 
+test("Dismissing a failure survives its late reply and does not mute the next attempt",async t=>{
+  const {events,run,frame,mount,fire}=await controller("failure");
+  t.after(()=>fire("fern-follow",""));
+  const row=(seq,kind)=>events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",seq,kind,ok:false}}});
+  const fail=seq=>events["live-msg"]({payload:{run,replay:false,
+    msg:{seq,from:"w1",to:"lead",kind:"done",text:"Failed test "+seq,status:"failed"}}});
+  const stage=()=>mount.all("crew-node").map(n=>n.dataset.id);
+  row(1,"agent_start");row(2,"agent_end");frame();
+  const dismiss=mount.find("crew-dismiss");
+  assert.ok(dismiss);
+  assert.match(dismiss.getAttribute("aria-label"),/Dismiss failure for w1/);
+  dismiss.focus();dismiss.onclick();
+  assert.deepEqual(stage(),["lead"]);
+  assert.equal(document.activeElement,mount.find("crew-hit"));
+  fail(3);frame();
+  assert.deepEqual(stage(),["lead"]);
+  mount.find("crew-hit").onclick();
+  mount.find("crew-finished").find("crew-row-link").onclick();
+  assert.match(mount.find("crew-quote").textContent,/Failed test 3/);
+  mount.find("crew-close").onclick();
+  row(4,"agent_start");frame();
+  assert.deepEqual(stage(),["lead","w1"]);
+  assert.equal(mount.find("crew-dismiss"),undefined);
+  fail(5);frame();
+  const again=mount.find("crew-dismiss");
+  assert.ok(again);
+  again.focus();
+  row(6,"agent_start");frame();
+  assert.equal(mount.find("crew-dismiss"),undefined);
+  assert.equal(document.activeElement,mount.all("crew-hit")[1]);
+  assert.equal(mount.all("crew-node")[1].dataset.state,"working");
+});
+
 test("A roster replay does not raise a new alert for an old failure",async()=>{
   const {events,run,connection,frame,mount}=await controller("replay");
   connection("connecting");

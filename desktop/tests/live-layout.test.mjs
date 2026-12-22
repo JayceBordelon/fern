@@ -196,6 +196,30 @@ function checkLayout(Crew,createLayer,wide,tall){
   for(let i=1;i<=20;i++)crowd.row({agent:{...agent(i),access:"full"}});
   layer.render(crowd.view());
   for(let i=1;i<=20;i++)check(inBand('[data-id="w'+i+'"] .crew-full'),"Crowd hides full access for w"+i);
+  crowd.message({seq:50,from:"w20",to:"lead",kind:"done",status:"failed",text:"Missing fixture"});
+  layer.render(crowd.view());
+  const dismiss=get('[data-id="w20"] .crew-dismiss');
+  check(inBand('[data-id="w20"] .crew-dismiss'),"Failure dismissal offscreen");
+  if(dismiss){
+    const box=dismiss.getBoundingClientRect();
+    check(box.width>=24&&box.height>=24&&box.top>=get('[data-id="w20"] .crew-hit').getBoundingClientRect().bottom,
+      "Dismiss overlaps the compact worker button");
+    dismiss.focus();dismiss.click();
+    check(!get('[data-id="w20"]')&&document.activeElement===get(".crew-lead .crew-hit"),"Failed worker did not dismiss cleanly");
+    layer.show("lead");
+    check(get(".crew-finished")?.innerText.includes("w20"),"Dismiss lost the failure");
+    layer.close();
+  }
+  layer.reset();
+  const small=new Crew("test");
+  for(let i=1;i<=(wide===580?3:5);i++)small.row({event:{...agent(i),kind:"agent_start",seq:i}});
+  small.row({agent:{...agent(2),specialist:"reviewer"}});
+  small.message({seq:6,from:"w2",to:"lead",kind:"done",status:"failed",text:"Check failed"});
+  layer.render(small.view());
+  const name=get('[data-id="w2"] .crew-name span').getBoundingClientRect();
+  const button=get(".crew-dismiss").getBoundingClientRect();
+  check(button.left>=name.right&&button.left-name.right<=12&&button.top<=name.top&&button.bottom>=name.bottom,
+    "Dismiss is separated from the worker name");
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 

@@ -84,6 +84,14 @@
 [data-state=waiting] .crew-state { color:var(--cream); }
 [data-state=failed] .crew-state { color:var(--warning); }
 .crew-lead .crew-line .crew-say,.crew-ghost .crew-state { display:none; }
+#crew:not([data-density=dots]) .crew-node[data-state=failed] { display:grid; grid-template-columns:minmax(0,max-content) 24px; gap:4px; }
+#chat #crew button.crew-dismiss {
+  display:grid; place-items:center; align-self:start; width:24px; min-height:24px; padding:0; margin:32px 0 0;
+  border-radius:50%; font-size:16px; color:var(--warning); background:color-mix(in srgb,var(--warning) 10%,transparent);
+}
+#chat #crew button.crew-dismiss:hover { background:color-mix(in srgb,var(--warning) 20%,transparent); }
+#chat #crew[data-density=dots] button.crew-dismiss { margin:2px auto 0; }
+#chat #crew button.crew-dismiss:focus-visible { outline:2px solid var(--detail); outline-offset:1px; }
 
 .crew-id { display:none; }
 #crew[data-density=short] :is(.crew-say,.crew-state,.crew-meta) { display:none; }
@@ -183,7 +191,7 @@
 .crew-roster { gap:2px; }
 .crew-finished { max-height:134px; overflow:auto; padding:3px; margin:-3px; }
 #chat #crew button.crew-row-link { display:flex; width:100%; min-height:30px; gap:8px; padding:4px 6px; margin:0; border-radius:8px; color:var(--title); text-align:left; }
-.crew-row-link small { margin-left:auto; color:var(--secondary); }
+.crew-row-link small { margin:0 0 0 auto; color:var(--secondary); }
 
 /* The turn a worker started credits it beside the model name. */
 #chat #messages .crew-cause {

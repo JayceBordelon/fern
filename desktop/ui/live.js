@@ -160,10 +160,35 @@ export function createLayer(mount,actions={}){
     n.hit.setAttribute("aria-expanded",String(open===n.item.dataset.id));
   }
 
+  const dismissed=new WeakSet();
   function onStage(w){
-    return w.state==="starting"||w.state==="working"||w.question||w.state==="failed"&&!w.end.replay;
+    return w.state==="starting"||w.state==="working"||w.question||
+      w.state==="failed"&&!w.end.replay&&!dismissed.has(w.end);
   }
   const archived=w=>finals.has(w.state)&&!onStage(w);
+
+  function failureControl(n,w){
+    if(w.state!=="failed"){
+      if(!n.dismiss)return;
+      if(document.activeElement===n.dismiss)n.hit.focus({preventScroll:true});
+      n.dismiss.remove();n.dismiss=null;
+      return;
+    }
+    if(!n.dismiss){
+      n.dismiss=el("button","×","crew-dismiss");
+      n.dismiss.type="button";
+      n.item.append(n.dismiss);
+    }
+    const end=w.end;
+    n.dismiss.title="Dismiss failure for "+nameOf(w,true);
+    n.dismiss.setAttribute("aria-label",n.dismiss.title);
+    n.dismiss.onclick=()=>{
+      if(w.end!==end)return;
+      dismissed.add(end);
+      if(open===w.id)close();
+      render(view);
+    };
+  }
 
   function render(next){
     view=next;
@@ -206,6 +231,7 @@ export function createLayer(mount,actions={}){
       n.face.dataset.mono=monogram(w.name==="Worker"?w.id.replace(/^w/,""):w.name);
       fill(n,{name:nameOf(w),meta:modelName(w.model),state:states[w.state],
         chip:w.progress?w.progress.join("/"):"",say:statusLine(w),full:w.full,fam:family(w.model),title:label(w,nameOf(w,true))});
+      failureControl(n,w);
       items.push(n.item);
     }
     for(const s of starting){
