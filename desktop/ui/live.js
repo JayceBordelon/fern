@@ -32,7 +32,7 @@ export function monogram(name){
 
 // How much each worker can show, from the room it gets on one line.
 export function density(width,count){
-  const each=(width-130)/Math.max(1,count);
+  const each=(width-16*count)/(count+1)
   return each>=148?"full":each>=86?"short":"dots";
 }
 
@@ -224,8 +224,8 @@ export function createLayer(mount,actions={}){
     const finishedCount=workers.filter(archived).length;
     names.clear();
     for(const w of stage)names.set(w.name,(names.get(w.name)||0)+1);
-    // Reserve 76px for Orchestrator, then 36px and a 4px gap per worker.
-    const width=band.clientWidth, columns=1+Math.max(1,Math.floor((width-10-76)/(36+4)));
+    // Allow for the row padding, a 36px Orchestrator seat and a 4px gap per worker.
+    const width=band.clientWidth, columns=1+Math.max(1,Math.floor((width-50-36)/(36+4)))
     const peers=new Set();
     for(const p of exchanges){peers.add(p.from);peers.add(p.to);}
     const {shown,folded,hidden}=visible(stage,columns-1-starting.length,
@@ -705,13 +705,8 @@ export function createLayer(mount,actions={}){
     const left=Math.max(0,Math.min(width-size,x-34));
     card.style.left=left+"px";
     card.style.setProperty("--point",Math.max(14,Math.min(size-14,x-left))+"px");
-    const box=mount.getBoundingClientRect();
-    const gap=10, height=card.offsetHeight, above=box.top-gap-height, below=box.bottom+gap;
-    const limit=globalThis.innerHeight-height-gap;
-    const side=above>=gap?"above":below<=limit?"below":"over";
-    const top=side==="above"?above:side==="below"?below:Math.max(gap,Math.min(limit,box.top-height/2));
-    card.dataset.side=side;
-    card.style.top=top-box.top+"px";
+    // Keep the stage, question and composer clear. Scroll inside the card instead.
+    card.style.setProperty("--room",Math.max(0,mount.getBoundingClientRect().top-22)+"px")
   }
 
   function show(id,{reply=false,focus=true}={}){
@@ -723,7 +718,7 @@ export function createLayer(mount,actions={}){
     const first=forms.get(view.questions?.find(q=>q.id===id)?.question.seq);
     if(reply&&first){
       first.field.focus({preventScroll:true});
-      first.part.scrollIntoView({block:"nearest"});
+      first.field.scrollIntoView({block:"nearest"})
     }
     else if(focus)card.focus({preventScroll:true});
   }
