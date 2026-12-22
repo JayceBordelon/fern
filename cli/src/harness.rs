@@ -871,16 +871,45 @@ fn set_content_off(command: &mut Command) {
 // Claude already allows reads (except protected files) and writes to cwd and its
 // own TMPDIR. A Cargo target under cwd needs no additional write grant. In
 // particular, never turn an inherited CARGO_TARGET_DIR into a writable root.
-fn claude_worker_settings() -> Value {
+fn claude_worker_settings(prompt: &str) -> Value {
+    // Headless Claude cannot approve new shell destinations interactively.
+    // Allow the HTTP endpoints in this task. Keep URL paths, userinfo and
+    // queries off argv. WebFetch and WebSearch remain available for research.
+    static URL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)\bhttps?://[^\s<>"'`]+"#).unwrap());
+    let domains: std::collections::BTreeSet<_> = URL
+        .find_iter(prompt)
+        .filter_map(|m| {
+            let url = url::Url::parse(m.as_str().trim_end_matches([',', '.', ')', ']'])).ok()?;
+            let host = url.domain()?;
+            if host.len() > 253
+                || !host.contains('.')
+                || host.ends_with(".localhost")
+                || host.ends_with(".local")
+                || host.split('.').any(|label| {
+                    label.is_empty()
+                        || label.len() > 63
+                        || label.starts_with('-')
+                        || label.ends_with('-')
+                        || !label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return None;
+            }
+            Some(format!("{host}:{}", url.port_or_known_default()?))
+        })
+        // Keep settings under 36 KiB even for a prompt full of links.
+        .take(128)
+        .collect();
     json!({
         "sandbox": {
             "enabled": true,
             "failIfUnavailable": true,
             "autoAllowBashIfSandboxed": true,
             "allowUnsandboxedCommands": false,
-            // Claude Code 2.1.354 has a separate macOS domain rule list.
-            // The runtime rejects a bare "*" in allowedDomains.
-            "network": {"allow": ["*"], "allowLocalBinding": true}
+            "network": {"allowedDomains": domains, "allowLocalBinding": true}
         }
     })
 }
@@ -979,7 +1008,7 @@ fn worker_at(
                     "--setting-sources",
                     "project,local",
                     "--settings",
-                    &claude_worker_settings().to_string(),
+                    &claude_worker_settings(prompt).to_string(),
                     "--strict-mcp-config",
                     "--allowedTools",
                     concat!(
@@ -1574,7 +1603,7 @@ mod tests {
                         settings,
                         json!({"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true,
                             "allowUnsandboxedCommands": false, "failIfUnavailable": true,
-                            "network": {"allow": ["*"], "allowLocalBinding": true}}})
+                            "network": {"allowedDomains": [], "allowLocalBinding": true}}})
                     );
                     assert_eq!(after("--permission-prompts"), Some("none"));
                     assert_eq!(after("--setting-sources"), Some("project,local"));
@@ -1586,6 +1615,34 @@ mod tests {
     fn sandboxed_worker(harness: &str, resume: Option<&str>) -> Prepared {
         let exe = Path::new("/stub").join(harness);
         worker_at(&exe, harness, "r1", "w1", "m", "low", "task", resume, false).unwrap()
+    }
+
+    #[test]
+    fn claude_sandbox_preapproves_only_web_endpoints_from_the_task() {
+        let prompt = "Fetch [doc](https://Docs.Example.org/file?key=secret) then https://docs.example.org.
+            Also http://example.org:8080/ and https://*.example.org/ and http://127.0.0.1/ and http://dev.local/";
+        for resume in [None, Some("saved")] {
+            let worker = worker_at(
+                Path::new("/stub/claude"),
+                "claude",
+                "r",
+                "w1",
+                "m",
+                "low",
+                prompt,
+                resume,
+                false,
+            )
+            .unwrap();
+            let args = strings(&worker.cmd);
+            let settings = args.windows(2).find(|p| p[0] == "--settings").unwrap();
+            let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+            assert_eq!(
+                settings["sandbox"]["network"]["allowedDomains"],
+                json!(["docs.example.org:443", "example.org:8080"])
+            );
+            assert!(!args.iter().any(|a| a.contains("secret")));
+        }
     }
 
     #[test]

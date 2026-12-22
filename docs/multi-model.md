@@ -63,4 +63,6 @@ Run `fern failures` to see recent counts by worker model and by driver model. Re
 
 Assign each worker a clean Git worktree with `cwd`. A running worker can use `commit` with a message to stage all changes in that worktree and commit with the configured Git identity. The tool returns the commit ID.
 
-Workers can use the network with workspace access. Authorize `full_access` per task to bypass the harness sandbox and permission checks.
+Workers can use the network with workspace access. For shell commands in Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available. Keep build outputs inside the workspace.
+
+Authorize `full_access` per task to bypass the harness sandbox and permission checks.
