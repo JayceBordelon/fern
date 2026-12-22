@@ -73,6 +73,36 @@ CREATE TABLE worker_inbox (
 CREATE INDEX worker_pending ON worker_inbox(run_id, agent_id, seq);
 ";
 
+// An empty inbox does not end a session. Tie its private checkpoint to the
+// latest start event so retention and workspace erasure also remove it.
+pub(super) const WORKER_SESSIONS: &str = "
+CREATE TABLE worker_sessions (
+    seq INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
+    run_id TEXT NOT NULL, agent_id TEXT NOT NULL, resume TEXT NOT NULL,
+    PRIMARY KEY(run_id, agent_id)
+);
+CREATE INDEX worker_start ON worker_sessions(seq);
+";
+
+pub(super) fn save_session(
+    tx: &Transaction<'_>,
+    seq: i64,
+    event: &Value,
+    info: &Value,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO worker_sessions (seq,run_id,agent_id,resume) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(run_id,agent_id) DO UPDATE SET seq=excluded.seq,resume=excluded.resume",
+        params![
+            seq,
+            event["run_id"].as_str(),
+            event["agent_id"].as_str(),
+            info
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn track(
     tx: &Transaction<'_>,
     msg: &Value,
@@ -91,6 +121,12 @@ pub(super) fn track(
     // Terminal failures and explicit stops report undelivered messages to
     // the lead. They must never cause a silent retry after a restart.
     if msg["kind"] == "done" {
+        if msg["status"] != "idle" {
+            tx.execute(
+                "DELETE FROM worker_sessions WHERE run_id = ?1 AND agent_id = ?2",
+                params![run, msg["from"].as_str()],
+            )?;
+        }
         tx.execute(
             "DELETE FROM worker_inbox WHERE run_id = ?1 AND agent_id = ?2",
             params![run, msg["from"].as_str()],
@@ -204,11 +240,23 @@ impl Store {
 
     pub(crate) async fn pending_runs(&self) -> Result<Vec<String>> {
         self.call(|db| {
-            let mut stmt = db
-                .conn
-                .prepare("SELECT DISTINCT run_id FROM worker_inbox")?;
+            let mut stmt = db.conn.prepare(
+                "SELECT run_id FROM worker_inbox UNION SELECT run_id FROM worker_sessions",
+            )?;
             Ok(stmt
                 .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    pub(crate) async fn worker_sessions(&self, run: String) -> Result<Vec<Value>> {
+        self.call(move |db| {
+            let mut stmt = db
+                .conn
+                .prepare("SELECT resume FROM worker_sessions WHERE run_id = ?1")?;
+            Ok(stmt
+                .query_map([run], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
         })
         .await
@@ -253,6 +301,13 @@ impl Store {
     ) -> Result<()> {
         self.call(move |db| {
             let tx = db.conn.transaction()?;
+            tx.execute(
+                "UPDATE worker_sessions SET resume = json_set(resume,
+                   '$.session', coalesce(?3,json_extract(resume,'$.session')),
+                   '$.delivered_seq', coalesce(?4,json_extract(resume,'$.delivered_seq')))
+                 WHERE run_id = ?1 AND agent_id = ?2",
+                params![run, id, session, through],
+            )?;
             if let Some(seq) = through {
                 tx.execute(
                     "UPDATE events SET delivered_ms = ?4 WHERE seq IN (

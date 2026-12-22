@@ -39,17 +39,19 @@ fn info(pid: i32) -> Option<(i32, u64)> {
 
 /// A worker shell can create another process group, so check parents all the way to init.
 pub(crate) fn check_lead(pid: i32, workers: &[i32]) -> Result<()> {
-    let (mut parent, _) = info(pid).context("Could not identify the lead relay process.")?;
+    let (mut parent, _) =
+        info(pid).context("Could not identify the Orchestrator relay process.")?;
     // SAFETY: getpgid reads the group of the socket peer.
     let group = unsafe { libc::getpgid(pid) };
-    ensure!(group > 0, "The lead relay process exited.");
-    let denied = "A worker or its shell cannot register as a lead. Use the worker's Fern tools.";
+    ensure!(group > 0, "The Orchestrator relay process exited.");
+    let denied =
+        "A worker or its shell cannot register as the Orchestrator. Use the worker's Fern tools.";
     ensure!(!workers.contains(&group) && !workers.contains(&pid), denied);
     if !workers.is_empty() {
         while parent > 1 {
             ensure!(!workers.contains(&parent), denied);
             parent = info(parent)
-                .context("Could not verify the lead relay's parent process.")?
+                .context("Could not verify the Orchestrator relay's parent process.")?
                 .0;
         }
     }

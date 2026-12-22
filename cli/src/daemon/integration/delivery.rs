@@ -563,6 +563,89 @@ async fn restart_peer_question_uses_echo_and_resumes_the_asker() {
 }
 
 #[tokio::test]
+async fn restart_restores_claude_question_and_idle_session_without_replaying_work() {
+    if !isolated_here("restart_restores_claude_question_and_idle_session_without_replaying_work") {
+        return;
+    }
+    let app = reopen().await;
+    let model = "claude-sonnet-5-5";
+    let mut bus = app.publish.subscribe();
+    let idle = start(&app, model, "edit").await;
+    assert_eq!(wait(&app).await[0]["status"], "idle");
+    let stopped = start(&app, model, "linger").await;
+    tool(&app, "worker_stop", json!({"worker":stopped})).await;
+    assert_eq!(wait(&app).await[0]["status"], "stopped");
+    start(&app, model, "reject").await;
+    assert_eq!(wait(&app).await[0]["status"], "failed");
+    let id = start(&app, model, "interactive").await;
+    timeout(Duration::from_secs(5), async {
+        while tool(&app, "worker_status", json!({"worker":id})).await["session"].is_null() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let question = invoke(
+        &app,
+        Some("r"),
+        Some(&id),
+        "tell_lead",
+        &json!({"kind":"question","text":"Proceed?"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(wait(&app).await[0]["seq"], question["seq"]);
+    while let Ok(row) = bus.try_recv() {
+        assert!(row.get("resume").is_none());
+    }
+    app.shutdown_workers().await;
+    app.store.close().await.unwrap();
+
+    let app = reopen().await;
+    assert_eq!(app.workers.list().len(), 2);
+    assert_eq!(
+        tool(&app, "worker_status", json!({"worker":idle})).await["status"],
+        "idle"
+    );
+    let status = tool(&app, "worker_status", json!({"worker":id})).await;
+    assert_eq!(status["question"], question["seq"]);
+    assert_eq!(status["status"], "waiting");
+    let sent = tool(
+        &app,
+        "worker_send",
+        json!({"worker":id,"message":"yes","re":question["seq"]}),
+    )
+    .await;
+    assert_eq!(sent["delivery"], "resumed");
+    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    app.store.close().await.unwrap();
+
+    let app = reopen().await;
+    assert!(
+        app.store
+            .worker_pending("r".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let status = tool(&app, "worker_status", json!({"worker":id})).await;
+    assert_eq!(status["status"], "idle");
+    assert!(status["question"].is_null());
+    assert_eq!(status["delivered_seq"], sent["seq"]);
+    assert_eq!(
+        tool(
+            &app,
+            "worker_send",
+            json!({"worker":idle,"message":"again"})
+        )
+        .await["delivery"],
+        "resumed"
+    );
+    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn restart_keeps_idle_mail_asleep_until_woken() {
     if !isolated_here("restart_keeps_idle_mail_asleep_until_woken") {
         return;
@@ -756,7 +839,13 @@ async fn restart_replays_only_unaccepted_messages_once_per_recipient() {
     }
     app.store.close().await.unwrap();
     let app = reopen().await;
-    assert!(app.workers.list().is_empty());
+    let restored = app.workers.list();
+    assert_eq!(restored.len(), 2);
+    assert!(
+        restored
+            .iter()
+            .all(|w| w["status"] == "idle" && w["pid"].is_null())
+    );
     assert!(
         app.store
             .worker_pending("r".into())

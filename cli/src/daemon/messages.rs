@@ -33,7 +33,7 @@ impl Daemon {
             .record(|_| {
                 ensure!(
                     self.workers.running(run, who),
-                    "Only a running worker can contact the lead."
+                    "Only a running worker can contact the Orchestrator."
                 );
                 Ok(vec![message(run, who, "lead", kind, text)])
             })

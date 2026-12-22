@@ -139,6 +139,9 @@ impl Worker {
         let count = inbox.initial.take().unwrap_or(1);
         for item in inbox.pending.drain(..count.min(inbox.pending.len())) {
             self.delivered_seq = Some(item.seq);
+            if self.question.is_some_and(|seq| seq < item.seq) {
+                self.question = None;
+            }
         }
     }
 }
@@ -180,21 +183,16 @@ impl Daemon {
         let _guard = self.workers.changes.lock().await;
         ensure!(
             self.workers.running(run, id),
-            "Only a running worker can contact the lead."
+            "Only a running worker can contact the Orchestrator."
         );
         let mut row = message(run, id, "lead", "question", text);
-        let queued = self.workers.with(run, id, |w| w.harness() != "claude")?;
-        if queued {
-            row["resume"] = json!([self.workers.with(run, id, |w| w.resume_info())?]);
-        }
+        row["resume"] = json!([self.workers.with(run, id, |w| w.resume_info())?]);
         let seq = self
             .record(|_| Ok(vec![row]))
             .await?
             .context("Missing question sequence")?;
-        if !queued {
-            return Ok(json!({"seq":seq}));
-        }
-        self.wait_for_answer(run, id, seq, "the lead").await
+        self.wait_for_answer(run, id, seq, "the Orchestrator", json!({"seq":seq}))
+            .await
     }
 
     async fn wait_for_answer(
@@ -203,8 +201,15 @@ impl Daemon {
         id: &str,
         seq: i64,
         recipient: &str,
+        receipt: Value,
     ) -> Result<Value> {
-        self.workers.with(run, id, |w| w.question = Some(seq))?;
+        let streaming = self.workers.with(run, id, |w| {
+            w.question = Some(seq);
+            w.harness() == "claude"
+        })?;
+        if streaming {
+            return Ok(receipt);
+        }
         self.signal(
             run,
             id,
@@ -247,9 +252,7 @@ impl Daemon {
         }
         self.store.check_peer(row["msg"].clone()).await?;
         let mut recipients = vec![self.workers.with(run, to, |w| w.resume_info())?];
-        let queued =
-            kind == "question" && self.workers.with(run, id, |w| w.harness() != "claude")?;
-        if queued {
+        if kind == "question" {
             recipients.push(self.workers.with(run, id, |w| w.resume_info())?);
         }
         row["resume"] = recipients.into();
@@ -276,7 +279,7 @@ impl Daemon {
                 self.store
                     .reject_delivery(run.into(), to.into(), seq)
                     .await?;
-                if queued {
+                if kind == "question" {
                     self.store
                         .reject_delivery(run.into(), id.into(), seq)
                         .await?;
@@ -284,10 +287,11 @@ impl Daemon {
                 return Err(e);
             }
         };
-        if queued {
-            return self.wait_for_answer(run, id, seq, to).await;
+        let receipt = json!({"seq":seq,"delivery":delivery});
+        if kind == "question" {
+            return self.wait_for_answer(run, id, seq, to, receipt).await;
         }
-        Ok(json!({"seq":seq,"delivery":delivery}))
+        Ok(receipt)
     }
 
     pub(crate) async fn escalate_questions(&self, now: i64) -> Result<()> {
@@ -652,6 +656,7 @@ mod tests {
         let connection = app.connect_lead("owned", false, pid)?;
         let old_token = connection.secret.clone();
         let error = local::lead("owned", None).await.err().unwrap();
+        assert!(error.to_string().contains("Orchestrator"), "{error}");
         assert!(error.to_string().contains("already connected"), "{error}");
         let mut child = tokio::process::Command::new("/bin/sleep")
             .arg("30")
@@ -681,6 +686,7 @@ mod tests {
         app.workers.with("owned", "w1", |w| w.pid = Some(pid))?;
         for run in ["owned", "new"] {
             let reason = app.connect_lead(run, false, peer).err().unwrap();
+            assert!(reason.to_string().contains("Orchestrator"), "{reason}");
             assert!(
                 reason.to_string().contains("worker or its shell"),
                 "{reason}"

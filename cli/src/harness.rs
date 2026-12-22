@@ -13,8 +13,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
 mod versions;
-pub(crate) use versions::need;
 pub use versions::{DesktopHarness, desktop as desktop_harness, search_dirs};
+pub(crate) use versions::{command, need};
 
 fn otlp_url() -> &'static str {
     &crate::ports().otlp_url
@@ -76,7 +76,7 @@ pub async fn desktop_codex(
     let chosen = versions::desktop("codex", "", codex, path, cwd).await?;
     let codex = chosen.exe.as_path();
     let path = chosen.path.as_os_str();
-    let mut command = codex_app_server(codex, cwd);
+    let mut command = codex_app_server(codex, cwd)?;
     let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
     command
         .env("PATH", path)
@@ -301,7 +301,7 @@ async fn prepare_driver(
         (None, None)
     };
 
-    let mut command = Command::new(exe);
+    let mut command = command(exe)?;
     match harness {
         "claude" => {
             let self_exe = env::current_exe().context("fern: could not locate its executable")?;
@@ -590,8 +590,8 @@ fn codex_home_from_env() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
 }
 
-fn codex_app_server(exe: &Path, cwd: &Path) -> Command {
-    let mut command = Command::new(exe);
+fn codex_app_server(exe: &Path, cwd: &Path) -> Result<Command> {
+    let mut command = command(exe)?;
     command
         .arg("app-server")
         .current_dir(cwd)
@@ -599,7 +599,7 @@ fn codex_app_server(exe: &Path, cwd: &Path) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    command
+    Ok(command)
 }
 
 async fn codex_instructions(
@@ -608,7 +608,7 @@ async fn codex_instructions(
     overrides: &[String],
     path: Option<&OsStr>,
 ) -> Result<(Option<String>, Option<String>)> {
-    let mut command = codex_app_server(exe, cwd);
+    let mut command = codex_app_server(exe, cwd)?;
     if let Some(path) = path {
         command.env("PATH", path);
     }
@@ -986,7 +986,7 @@ fn worker_at(
     resume: Option<&str>,
     full: bool,
 ) -> Result<Prepared> {
-    let mut command = Command::new(exe);
+    let mut command = command(exe)?;
     let workspace = match harness {
         "agy" => Some(agy_workspace(run, Some(id), false)?.0),
         _ => None,
@@ -1025,7 +1025,7 @@ fn worker_at(
                     "--allowedTools",
                     concat!(
                         "Edit,Write,NotebookEdit,mcp__fern__*,WebSearch,WebFetch,",
-                        "Bash(cargo *),Bash(CARGO_TARGET_DIR=* cargo *),Bash(curl *)"
+                        "Bash(cargo *),Bash(curl *)"
                     ),
                 ]);
             }
@@ -1769,7 +1769,6 @@ mod tests {
                     "WebSearch",
                     "WebFetch",
                     "Bash(cargo *)",
-                    "Bash(CARGO_TARGET_DIR=* cargo *)",
                     "Bash(curl *)",
                 ]
             );

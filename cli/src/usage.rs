@@ -3,7 +3,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -312,8 +312,8 @@ async fn perform_refresh(
     }
 
     tokio::join!(
-        refresh_codex(&state, &cancelled, logins.codex.as_ref()),
-        refresh_agy(&state, &cancelled, logins.agy.as_ref()),
+        refresh_codex(&state, &cancelled, logins.codex.as_deref()),
+        refresh_agy(&state, &cancelled, logins.agy.as_deref()),
     );
     let mut guard = lock(&state);
     if !guard.stopped && !cancelled.is_cancelled() {
@@ -387,7 +387,7 @@ struct LoginStatus {
 async fn login_status(
     name: &str,
     cancelled: &CancellationToken,
-    executable: &PathBuf,
+    executable: &Path,
 ) -> Option<LoginStatus> {
     let args: &[&str] = match name {
         "claude" => &["auth", "status", "--json"],
@@ -423,7 +423,7 @@ async fn login_status(
 async fn refresh_codex(
     state: &Arc<Mutex<State>>,
     cancelled: &CancellationToken,
-    executable: Option<&PathBuf>,
+    executable: Option<&Path>,
 ) {
     let Some(executable) = executable.filter(|_| !cancelled.is_cancelled()) else {
         return;
@@ -457,7 +457,7 @@ async fn refresh_codex(
 async fn refresh_agy(
     state: &Arc<Mutex<State>>,
     cancelled: &CancellationToken,
-    executable: Option<&PathBuf>,
+    executable: Option<&Path>,
 ) {
     let Some(executable) = executable.filter(|_| !cancelled.is_cancelled()) else {
         return;
@@ -494,7 +494,7 @@ async fn refresh_agy(
 }
 
 async fn run_capture(
-    executable: &PathBuf,
+    executable: &Path,
     args: &[&str],
     cancelled: &CancellationToken,
     sanitize: bool,
@@ -502,7 +502,7 @@ async fn run_capture(
     if cancelled.is_cancelled() {
         return None;
     }
-    let mut command = Command::new(executable);
+    let mut command = crate::harness::command(executable).ok()?;
     command
         .args(args)
         .stdin(Stdio::null())
@@ -518,11 +518,11 @@ async fn run_capture(
     }
 }
 
-async fn codex_read(executable: &PathBuf, cancelled: &CancellationToken) -> Result<Vec<Value>> {
+async fn codex_read(executable: &Path, cancelled: &CancellationToken) -> Result<Vec<Value>> {
     if cancelled.is_cancelled() {
         bail!("Codex app-server read cancelled");
     }
-    let mut command = Command::new(executable);
+    let mut command = crate::harness::command(executable)?;
     command
         .arg("app-server")
         .stdin(Stdio::piped())

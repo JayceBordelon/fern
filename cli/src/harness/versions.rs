@@ -73,6 +73,14 @@ fn launch_path(exe: &Path, path: &OsStr) -> Result<OsString> {
     })
 }
 
+/// Use the same runtime for a selected harness and its version probe.
+pub(crate) fn command(exe: &Path) -> Result<Command> {
+    let mut cmd = Command::new(exe);
+    let path = env::var_os("PATH").unwrap_or_default();
+    cmd.env("PATH", launch_path(exe, &path)?);
+    Ok(cmd)
+}
+
 // Refresh a cached result after an upgrade or a symlink change. Never cache
 // failed probes. The lock is released before waiting for the child.
 type Stamp = (u64, u64, i64, i64);
@@ -185,7 +193,9 @@ pub async fn desktop(
         vec![exe.to_owned()]
     } else {
         let root = cwd.canonicalize()?;
-        let home = env::home_dir().is_some_and(|home| home.starts_with(&root));
+        let home = env::home_dir()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|home| home.starts_with(&root));
         let allowed = |p: &Path| {
             p.is_absolute()
                 && p.canonicalize()

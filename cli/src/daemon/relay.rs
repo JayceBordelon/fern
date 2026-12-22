@@ -47,10 +47,22 @@ impl Drop for Connection {
 impl Daemon {
     // Desktop takes its own snapshot before opening a chat. A terminal lead
     // needs its starting commit even when Desktop attaches much later.
-    pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) -> Result<()> {
-        let root = std::path::Path::new(cwd).canonicalize()?;
-        self.watch_files(run, "lead", &root)?;
-        if !desktop {
+    pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) {
+        let path = std::path::Path::new(cwd);
+        if let Err(error) = self.watch_files(run, "lead", path) {
+            eprintln!("fern: cannot watch Orchestrator files for {run}: {error}");
+            let notice = messages::message(
+                run,
+                "fern",
+                "lead",
+                "note",
+                "File watching is unavailable for the Orchestrator. The file record may be incomplete.",
+            );
+            if let Err(error) = self.record(|_| Ok(vec![notice])).await {
+                eprintln!("fern: cannot record file watch notice: {error}");
+            }
+        }
+        if !desktop && let Ok(root) = path.canonicalize() {
             let head = crate::failures::git(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]);
             let base = tokio::time::timeout(Duration::from_secs(1), head)
                 .await
@@ -60,7 +72,6 @@ impl Daemon {
                 lead.checkout = Some(json!({"path":root,"base":base}));
             }
         }
-        Ok(())
     }
 
     // Absolute paths and base commits travel only over the private local socket.
@@ -86,7 +97,7 @@ impl Daemon {
         let mut streams = self.relays.streams.lock().unwrap();
         ensure!(
             leads.get(run).is_none_or(|lead| lead.desktop) && streams.insert(run.into()),
-            "The lead already has an inbox consumer."
+            "The Orchestrator already has an inbox consumer."
         );
         Ok(Subscription(self.clone(), run.into()))
     }
@@ -123,13 +134,13 @@ impl Daemon {
         self.workers.check_lead(pid)?;
         ensure!(
             !leads.contains_key(run),
-            "A lead relay is already connected."
+            "An Orchestrator relay is already connected."
         );
         if !desktop {
             let streams = self.relays.streams.lock().unwrap();
             ensure!(
                 !streams.contains(run),
-                "A stream already delivers this lead's inbox."
+                "A stream already delivers this Orchestrator's inbox."
             );
         }
         crate::workspace::run_dir(run)?;
@@ -167,14 +178,14 @@ impl Daemon {
             let lead = leads
                 .get(run)
                 .filter(|lead| lead.secret == secret)
-                .context("This lead relay is no longer registered for this run.")?;
+                .context("This Orchestrator relay is no longer registered for this run.")?;
             if lead.desktop {
                 headers.insert("x-fern-desktop", "1".parse().unwrap());
             }
             Ok(Some(
                 lead.connection
                     .upgrade()
-                    .context("The lead relay disconnected.")?,
+                    .context("The Orchestrator relay disconnected.")?,
             ))
         }
     }
@@ -217,7 +228,7 @@ impl Daemon {
             let lead = leads
                 .get_mut(run)
                 .filter(|lead| lead.secret == secret && !lead.desktop)
-                .context("Only terminal leads can wait.")?;
+                .context("Only terminal Orchestrators can wait.")?;
             ensure!(lead.wait.is_none(), "A wait is already in progress.");
             lead.wait = Some((id.clone(), cancel.clone()));
         }

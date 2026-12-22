@@ -378,7 +378,7 @@ pub async fn relay(
 ) -> Result<()> {
     ensure!(
         !channel || (agent.is_none() && worker_cwd.is_none()),
-        "Only a terminal lead can enable --claude-channel."
+        "Only a terminal Orchestrator can enable --claude-channel."
     );
     let root = resolve_worker_cwd(worker_cwd)?;
     let credentials = if agent.is_some() {
@@ -386,7 +386,7 @@ pub async fn relay(
     } else {
         ensure!(
             env::var_os("FERN_WORKER_TOKEN").is_none(),
-            "Workers cannot register as lead."
+            "Workers cannot register as the Orchestrator."
         );
         let lead = crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
         Credentials::Lead(tokio::sync::Mutex::new(lead))
@@ -485,7 +485,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                 let id = msg.get("id").cloned();
                 if waiting {
                     if initialized || waiting_id.is_some() {
-                        emit(json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"This lead already has an inbox consumer."}}))?;
+                        emit(json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"This Orchestrator already has an inbox consumer."}}))?;
                         continue
                     }
                     waiting_id = id.clone();

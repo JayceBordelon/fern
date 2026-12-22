@@ -57,16 +57,20 @@ async fn desktop(root: &Path, model: &str, exe: Option<&Path>) -> anyhow::Result
 async fn newest_harness_and_model_minimum() {
     if env::var_os("FERN_VERSION_FIXTURE").is_none() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        // Exercise the same path alias as /var and /private/var on macOS.
+        let home = dir.path().join("actual");
+        fs::create_dir(&home).unwrap();
+        let root = dir.path().join("alias");
+        std::os::unix::fs::symlink(home, &root).unwrap();
         let path = env::join_paths(["a", "b", "c"].map(|d| root.join(d))).unwrap();
         let status = Command::new(env::current_exe().unwrap())
             .env_clear()
             .env("PATH", path)
-            .env("HOME", root)
-            .env("FERN_HOME", root)
-            .env("TMPDIR", root)
-            .env("FERN_VERSION_FIXTURE", root)
-            .current_dir(root)
+            .env("HOME", &root)
+            .env("FERN_HOME", &root)
+            .env("TMPDIR", &root)
+            .env("FERN_VERSION_FIXTURE", &root)
+            .current_dir(&root)
             .arg("--exact")
             .arg("newest_harness_and_model_minimum")
             .status()
@@ -107,12 +111,27 @@ async fn newest_harness_and_model_minimum() {
         "claude",
         "2.1.354 (Claude Code)",
     );
+    // A graphical launch can discover an npm executable without its Node on PATH.
+    std::os::unix::fs::symlink("/bin/sh", latest.with_file_name("node")).unwrap();
+    fs::write(
+        &latest,
+        "#!/usr/bin/env node\necho '2.1.354 (Claude Code)'\n",
+    )
+    .unwrap();
     let model = "claude-opus-5-6";
     assert_eq!(worker("claude", model).await.unwrap(), latest);
     let driver = harness::driver("claude", "r", "new", model, &[], false)
         .await
         .unwrap();
-    assert_eq!(driver.cmd.as_std().get_program(), latest);
+    let worker_cmd = harness::worker("claude", "r", "w1", model, "low", "task", None, true)
+        .await
+        .unwrap();
+    for mut cmd in [driver.cmd, worker_cmd.cmd] {
+        assert_eq!(cmd.as_std().get_program(), latest);
+        let output = cmd.output().await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"2.1.354 (Claude Code)\n");
+    }
     assert_eq!(desktop(&root, model, None).await.unwrap(), latest);
     assert_eq!(
         desktop(&root, "claude-opus-5-5", Some(&old)).await.unwrap(),

@@ -226,7 +226,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         let run = run
             .as_deref()
             .filter(|id| crate::workspace::valid_run(id))
-            .ok_or_else(|| bad("Specify a valid run for the lead inbox."))?;
+            .ok_or_else(|| bad("Specify a valid run for the Orchestrator inbox."))?;
         Some(
             app.subscribe_lead(run)
                 .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?,
@@ -235,6 +235,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         None
     };
     let plans = to.is_none() && params.contains_key("usage");
+    let files = to.is_none() && (run.is_some() || params.get("files").is_some_and(|v| v == "1"));
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
     let log = app.log.lock().await;
@@ -270,7 +271,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         }
         let mut seq=after;
         while seq<last && !app.stop.is_cancelled(){
-            match app.store.replay_page(seq,last,run.clone()).await {
+            match app.store.stream_page(seq,last,run.clone(),files).await {
                 Ok(page) if page.is_empty()=>break,
                 Ok(page) => for row in page {
                     seq = row["seq"].as_i64().unwrap_or(last);
@@ -696,10 +697,12 @@ pub(crate) fn routes(app: App) -> Router {
 }
 
 async fn windows() -> (HashMap<String, i64>, Option<String>) {
-    let Ok(exe) = crate::harness::need("codex", "").await else {
+    let Ok(mut cmd) = crate::harness::need("codex", "")
+        .await
+        .and_then(|exe| crate::harness::command(&exe))
+    else {
         return (HashMap::new(), None);
     };
-    let mut cmd = tokio::process::Command::new(exe);
     cmd.args(["debug", "models"])
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null());

@@ -85,7 +85,7 @@ impl Args {
         }
         ensure!(
             !parsed.has("claude-channel") || parsed.positional.first().is_some_and(|s| s == "mcp"),
-            "--claude-channel is only for fern mcp. Set FERN_CLAUDE_CHANNEL=1 for a terminal Claude lead."
+            "--claude-channel is only for fern mcp. Set FERN_CLAUDE_CHANNEL=1 for a terminal Claude Orchestrator."
         );
         Ok(parsed)
     }
