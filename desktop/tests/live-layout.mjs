@@ -96,6 +96,30 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(get(".crew-draft textarea")?.value==="Yes, keep","Lead answer lost the draft");
   get(".crew-close").click();
   check(document.activeElement===get('[data-id="w1"] button'),"Focus lost when the question is answered");
+  const long=Array.from({length:60},(_,i)=>"Line "+i+" of the message.").join("\n");
+  crew.message({seq:22,from:"w2",to:"lead",kind:"note",text:"Note\n"+long});
+  crew.message({seq:23,from:"w2",to:"lead",kind:"done",status:"idle",text:"Reply\n"+long});
+  layer.render(crew.view());
+  layer.show("w2");
+  for(const text of mount.querySelectorAll(".crew-quote,.crew-msg p")){
+    const title=text.closest(".crew-part").querySelector("h3").textContent;
+    const range=document.createRange();
+    range.selectNodeContents(text);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    const selected=getSelection().toString();
+    text.scrollTop=400;
+    crew.row({milestone:{run_id:"test",agent_id:"w3",label:"Tests",done:1,total:3}});
+    layer.render(crew.view());
+    check(text.isConnected&&text.scrollTop===400,"Lost scroll in "+title);
+    check(selected&&getSelection().toString()===selected,"Lost selection in "+title);
+  }
+  const old=get(".crew-msg p");
+  crew.message({seq:24,from:"lead",to:"w2",kind:"note",text:"Another message"});
+  layer.render(crew.view());
+  check(get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
+    "Appending history replaced earlier messages");
+  layer.close();
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 

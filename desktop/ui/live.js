@@ -314,14 +314,29 @@ export function createLayer(mount,actions={}){
     part.append(el("h3",title),...body);
     return part;
   }
+  // Keep the text people scroll and select attached while the rest of the card updates.
+  const quotes=new WeakMap(), messages=new WeakMap();
+  const history=el("ol","","crew-history");
+  const historyPart=section("Messages",history);
+  const emptyHistory=section("Messages",el("p","No messages yet.","crew-empty"));
+  function quotePart(entry,title){
+    if(!quotes.has(entry))quotes.set(entry,section(title,el("p",entry.text||"(no reply)","crew-quote")));
+    return quotes.get(entry);
+  }
   function message(entry,w){
-    const item=el("li","","crew-msg");
-    item.dataset.dir=entry.dir;
+    if(!messages.has(entry)){
+      const item=el("li","","crew-msg"), head=el("span","","crew-msg-head");
+      const label=el("span"), time=el("time");
+      item.dataset.dir=entry.dir;
+      head.append(label,time);
+      item.append(head,el("p",entry.text||"(no text)"));
+      messages.set(entry,{item,label,time});
+    }
+    const {item,label,time}=messages.get(entry);
     const who=entry.dir==="in"?nameOf(w):entry.by==="you"?"You":"Lead";
     const kind=entry.kind==="done"&&entry.status&&entry.status!=="idle"?entry.status[0].toUpperCase()+entry.status.slice(1):kinds[entry.kind]||entry.kind;
-    const head=el("span",who+" · "+kind+(entry.answered?" · answered":"")+(entry.failed?" · not delivered":""),"crew-msg-head");
-    head.append(el("time",ago(entry.at)));
-    item.append(head,el("p",entry.text||"(no text)"));
+    set(label,who+" · "+kind+(entry.answered?" · answered":"")+(entry.failed?" · not delivered":""));
+    set(time,ago(entry.at));
     return item;
   }
   function questionSection(worker,{seq,text}){
@@ -417,11 +432,10 @@ export function createLayer(mount,actions={}){
       form.update(w);
       parts.push(form.part);
     }
-    if(w.reply)parts.push(section(w.reply.status==="failed"?"Failed":w.reply.status==="stopped"?"Stopped":"Final reply",el("p",w.reply.text||"(no reply)","crew-quote")));
-    if(w.note&&w.note.seq!==w.reply?.seq)parts.push(section("Latest note",el("p",w.note.text,"crew-quote")));
-    const history=el("ol","","crew-history");
-    history.append(...w.history.map(entry=>message(entry,w)));
-    parts.push(section("Messages",w.history.length?history:el("p","No messages yet.","crew-empty")));
+    if(w.reply)parts.push(quotePart(w.reply,w.reply.status==="failed"?"Failed":w.reply.status==="stopped"?"Stopped":"Final reply"));
+    if(w.note&&w.note.seq!==w.reply?.seq)parts.push(quotePart(w.note,"Latest note"));
+    syncChildren(history,w.history.map(entry=>message(entry,w)));
+    parts.push(w.history.length?historyPart:emptyHistory);
     return parts;
   }
 
@@ -521,6 +535,7 @@ export function createLayer(mount,actions={}){
     const inside=card.contains(document.activeElement);
     if(opener===replyButton&&view?.questions?.[0]?.id!==open)opener=nodes.get(open)?.hit;
     open=null;dropEmptyForms();card.hidden=true;body.replaceChildren();
+    history.replaceChildren();
     links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the lead now");
     for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
     if((restore||inside)&&opener?.isConnected)opener.focus?.({preventScroll:true});
