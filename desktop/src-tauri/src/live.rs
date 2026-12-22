@@ -249,10 +249,15 @@ fn reply_request(worker: &str, message: &str, re: i64) -> Result<Value, &'static
 }
 
 /// A refused call comes back as text. Show only a short, plain reason.
-fn outcome(answer: &Value) -> Result<(), String> {
+fn outcome(answer: &Value) -> Result<i64, String> {
     let refused = answer["result"]["isError"] == true || !answer["error"].is_null();
     if !refused && answer["result"].is_object() {
-        return Ok(());
+        return answer["result"]["content"][0]["text"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|report| report["seq"].as_i64())
+            .filter(|seq| *seq > 0)
+            .ok_or_else(|| "Fern did not confirm the reply.".to_owned());
     }
     let reason = answer
         .pointer("/result/content/0/text")
@@ -327,7 +332,7 @@ impl Live {
         worker: &str,
         message: &str,
         re: i64,
-    ) -> Result<(), String> {
+    ) -> Result<i64, String> {
         let shown = self.current.lock().await.as_ref().map(|(r, _)| r.clone());
         if shown.as_deref() != Some(run) {
             return Err("This run is no longer shown.".into());
@@ -686,8 +691,11 @@ mod tests {
             );
         }
         assert!(reply_request("w2", &"x".repeat(MAX_TEXT + 1), 1).is_err());
-        let ok = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}]}});
-        assert_eq!(outcome(&ok), Ok(()));
+        let mut ok =
+            json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}]}});
+        assert!(outcome(&ok).is_err());
+        ok["result"]["content"][0]["text"] = r#"{"worker":"w2","seq":10}"#.into();
+        assert_eq!(outcome(&ok), Ok(10));
         let refused = json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,
             "content":[{"type":"text","text":"w2 is\u{7} done.\n\nStart a new worker."}]}});
         assert_eq!(

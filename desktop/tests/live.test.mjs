@@ -9,7 +9,12 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   const events={}, calls=[], delivered=[], store=new Map();
   let accepting=true;
   globalThis.window={fernPalette:JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url))),
-    __TAURI__:{event:{listen:async(name,f)=>{events[name]=f;}},core:{invoke:async(name,args)=>{calls.push([name,args]);}}}};
+    __TAURI__:{event:{listen:async(name,f)=>{events[name]=f;}},core:{invoke:async(name,args)=>{calls.push([name,args]);
+      if(name==="live_reply"){
+        // The daemon can publish the answer before the RPC returns.
+        events["live-msg"]({payload:{run:args.run,msg:msg(11,"lead","answer",args.message,{to:args.worker,re:args.re})}});
+        return 11;
+      }}}}};
   globalThis.localStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)};
   globalThis.requestAnimationFrame=f=>setTimeout(f,0);
   node("model").value="claude-opus-5-5";
@@ -74,12 +79,14 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   coder(A);
   message({run:A,replay:true,msg:msg(9,"w2","question","Keep the signature?")});
   await tick();
-  // The person answers the open question from the layer.
+  // The person answers a new, held question from the layer.
+  message({run:A,replay:false,msg:msg(10,"w2","question","Which branch?")});
+  await tick();
   node("crew").find("crew-ask").children.at(-1).onclick();
   const form=node("crew").find("crew-reply");
   form.children[0].value="Keep it.";
   await form.onsubmit({preventDefault(){}});
-  assert.deepEqual(calls.at(-1),["live_reply",{run:A,worker:"w2",message:"Keep it.",re:9}]);
+  assert.deepEqual(calls.at(-1),["live_reply",{run:A,worker:"w2",message:"Keep it.",re:10}]);
   await tick();
   assert.equal(node("crew").find("crew-ask").hidden,true);
   message({run:A,replay:true,msg:msg(12,"w2","done","Kept it.",{status:"idle"})});
@@ -94,7 +101,8 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   fire("fern-chat",{type:"done",status:"completed",key:2});
   await tick();
   assert.equal(delivered.length,2);
-  assert.match(delivered[1].text,/w2 · Coder · Astra 6\.3 · done \(idle\) · #12\nKept it\.\n\nThe user answered question #9 from w2 · Coder · Astra 6\.3 directly in Fern: Keep it\.$/);
+  assert.doesNotMatch(delivered[1].text,/Which branch|Answer with worker_send/);
+  assert.match(delivered[1].text,/w2 · Coder · Astra 6\.3 · done \(idle\) · #12\nKept it\.\n\nThe user answered question #10 from w2 · Coder · Astra 6\.3 directly in Fern: Keep it\.$/);
   assert.equal(JSON.parse(store.get("fern.lead.v1"))[0].seq,9);
 
   // The turn this started names the worker beside the model, and opens it.
@@ -110,6 +118,10 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   assert.equal(credit.dataset.family,"gpt");
   credit.onclick();
   assert.equal(node("crew").find("crew-card").hidden,false);
+
+  const history=node("crew").find("crew-history");
+  assert.equal(history.textContent.split("Keep it.").length,2);
+  assert.ok(history.all("crew-msg-head").some(head=>head.text==="You · Answer"));
 
   // A closed chat is no lead.
   fire("fern-chat",{type:"closed",key:2});

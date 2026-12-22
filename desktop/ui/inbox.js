@@ -31,6 +31,7 @@ export function format(batch,describe=id=>id){
 export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.now(),
   setTimer=(f,ms)=>setTimeout(f,ms),clearTimer=id=>clearTimeout(id)}){
   let run=null, mark=null, gaps=new Set(), held=[], flight=null, timer=null;
+  const answered=new Set();
   let since=0, lastNote=null, flush=false, replaying=false;
   const due=()=>lastNote!==null&&lastNote+HOLD_MS>since?lastNote+HOLD_MS:since+HOLD_MS;
 
@@ -68,7 +69,7 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
   function finish(id,result){
     if(flight?.id!==id)return;
     const {batch}=flight;flight=null;
-    if(result==="retry")held.unshift(...batch);
+    if(result==="retry")held.unshift(...batch.filter(m=>!answered.has(m.seq)));
     if(result==="sent"||result==="steered"){
       if(batch.some(m=>!m.local&&m.kind==="note"))lastNote=now();
       for(const m of batch){
@@ -77,6 +78,7 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
         gaps.delete(m.seq);
       }
       for(const m of held)if(!m.local&&m.seq<=mark)gaps.add(m.seq);
+      for(const seq of answered)if(seq<=mark)answered.delete(seq);
       if(mark!==null)store(run,mark,{gaps:[...gaps],lastNote});
     }
     schedule();
@@ -90,6 +92,7 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
   return {
     reset(next,saved=null){
       clearTimer(timer);timer=null;
+      answered.clear();
       run=next||null;mark=saved?.seq??null;gaps=new Set(saved?.gaps);
       lastNote=saved?.lastNote??null;held=[];flight=null;flush=false;replaying=false;
     },
@@ -97,10 +100,18 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
     add(m,replay=false){
       if(!run||m?.to!=="lead"||!Number.isSafeInteger(m.seq))return false;
       if(replay)replaying=true;
+      if(answered.has(m.seq))return false;
       if(mark!==null&&m.seq<=mark&&!gaps.has(m.seq))return false;
       if(held.some(h=>h.seq===m.seq)||flight?.batch.some(h=>h.seq===m.seq))return false;
       hold(m);
       return true;
+    },
+    answered(seq){
+      if(!run||!Number.isSafeInteger(seq))return;
+      if(mark===null||seq>mark)answered.add(seq);
+      gaps.delete(seq);
+      held=held.filter(m=>m.seq!==seq);
+      schedule();
     },
     note(text){
       if(run)hold({local:true,text,seq:-1,kind:"note",to:"lead"});

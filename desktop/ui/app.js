@@ -100,10 +100,14 @@ function credit(batch) {
 async function reply(worker, text, re) {
   if (!bridge) throw new Error("Fern is not connected.");
   const run = followed;
-  await bridge.core.invoke("live_reply", {run, worker, message: text, re});
+  const seq = await bridge.core.invoke("live_reply", {run, worker, message: text, re});
   if (run !== followed) return;
-  for (const p of crew.replied(worker, re, text)) layer.pulse(p);
-  if (own === run) {
+  // Publication can beat the RPC response. Both paths share the daemon's sequence.
+  for (const p of crew.message({seq, from: "lead", to: worker, kind: "answer", text, re})) layer.pulse(p);
+  const entry = crew.workers.get(worker)?.history.find(row => row.seq === seq);
+  if (entry) entry.by = "you";
+  if (inbox.run === run) {
+    inbox.answered(re);
     const said = text.length > 600 ? text.slice(0, 600) + "…" : text;
     inbox.note("The user answered question #" + re + " from " + crew.describe(worker) + " directly in Fern: " + said);
   }
@@ -186,6 +190,7 @@ async function start() {
   });
   await bridge.event.listen("live-msg", ({payload}) => {
     if (payload.run !== followed) return;
+    if (payload.msg.from === "lead" && payload.msg.kind === "answer") inbox.answered(payload.msg.re);
     for (const p of crew.message(payload.msg, {replay: payload.replay})) layer.pulse(p);
     redraw();
   });
