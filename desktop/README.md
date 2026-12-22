@@ -4,7 +4,7 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 
 **Version 1.0.0.** This is the first Desktop release after the CLI previews. Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
 
-**Database compatibility.** The new daemon upgrades the ledger to v10. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
+**Database compatibility.** The new daemon upgrades the ledger to v11. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
 
 ## Start a chat
 
@@ -62,7 +62,7 @@ Antigravity can deny actions that need interactive review. Select an Antigravity
 
 **Permissions** shows the scopes the client can actually offer. Review each operation before approving. A provider or operating system may still require another decision. Closing a session does not undo an operation already performed.
 
-**Local activity** keeps up to 30 days of searchable workspace metadata. Export or delete it here. The ledger excludes message text and images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
+**Local activity** keeps up to 30 days of searchable workspace metadata. Export or delete it here. The local ledger also stores the full text of messages between agents so Fern can replay them. Exports and sync omit that text. The ledger excludes images. A crash before a metadata write commits can leave an incomplete turn. Inspect provider history before retrying an uncertain send.
 
 **Personalization** keeps notes on this computer, scoped to this workspace or all workspaces in your Fern home. Save a preference such as “Use pnpm for package installs.” Type “Install a package” in chat. Expand **Fern recalled** to see its source, scope, matching words and estimated cost. Check only what you want this provider to receive. Nothing is selected by default. A receipt under the message lets you rate the note.
 
