@@ -11,7 +11,7 @@ The driver assigns one writer per shared change and checks progress before reass
 
 Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
-Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later.
+Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later. Fern checks versions in parallel and allows 15 seconds for a newly installed client to start. If a check times out, Fern names the copy whose version is unknown and stops the comparison. Try again after the client finishes starting.
 
 ## Fern tools
 
