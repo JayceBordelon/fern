@@ -1658,7 +1658,7 @@ impl Worker {
         self.output.produced |= match harness {
             "claude" => m["type"] == "assistant",
             "codex" => text(&m["type"]).starts_with("item."),
-            _ => !matches!(text(&m["event"]), "" | "init" | "result" | "error"),
+            _ => m["event"] == "step_update",
         };
         let session = self.output.read(harness, &m);
         if harness == "claude"
@@ -1750,6 +1750,18 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_step_counts_as_work_from_agy() {
+        let mut w = Worker {
+            route: json!({"harness":"agy"}),
+            ..Default::default()
+        };
+        w.read_line("agy", r#"{"event":"something_else"}"#);
+        assert!(!w.output.produced);
+        w.read_line("agy", r#"{"event":"step_update"}"#);
+        assert!(w.output.produced);
+    }
 
     #[tokio::test]
     async fn local_worktrees_are_scoped_to_the_run() -> Result<()> {

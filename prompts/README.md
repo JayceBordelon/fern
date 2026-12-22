@@ -8,6 +8,7 @@ These files hold the static text and catalogs that Fern sends to agents. The `fe
 | `worker.txt` | Each worker, appended to its first prompt. `FERN_AGENT_ID` and `FERN_ANSWER` are replaced for each worker. | `cli/src/harness.rs`, `cli/src/daemon/signals.rs` |
 | `driver-desktop.txt` | Appended to `driver.txt` and to the MCP instructions for Fern Desktop drivers only. | `cli/src/harness.rs`, `cli/src/daemon.rs` |
 | `child-results.txt` | An agent that ended its turn to wait for child tasks, when Fern resumes it. `FERN_RESULTS` lists each child with its state and result. | `cli/src/tasks.rs` |
+| `reply-done.txt` | The line Fern adds above a child task's result when it reaches a parent that is still working. | `cli/src/workers/mailbox.rs` |
 | `resume-interrupted.txt` | An agent that was working when the daemon stopped, when Fern resumes it. | `cli/src/workers/recovery.rs` |
 | `tools.json` | The MCP tool list that Orchestrators and workers see, with each tool's description and input schema. | `cli/src/harness.rs`, `cli/src/daemon.rs`, `cli/src/workers.rs` |
 | `routing-guide.json` | The Orchestrator, when it calls `routing_guide`. The guide is advice and does not change routing. | `cli/src/daemon.rs` |
