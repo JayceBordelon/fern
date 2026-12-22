@@ -57,7 +57,17 @@ fn configure() -> Result<(), String> {
         if !std::path::Path::new(&home).is_absolute() {
             return Err("Set FERN_HOME to an absolute folder path.".into());
         }
-        std::fs::create_dir_all(fern::state_dir())
+        // sockaddr_un needs a trailing NUL. Count the encoded bytes, including the socket name.
+        let limit = std::mem::size_of::<libc::sockaddr_un>()
+            - std::mem::offset_of!(libc::sockaddr_un, sun_path)
+            - 1;
+        let state = fern::state_dir();
+        if state.join("ipc/desktop.sock").as_os_str().len() > limit {
+            return Err(format!(
+                "Choose a shorter FERN_HOME. The full path to ipc/desktop.sock must fit in {limit} bytes."
+            ));
+        }
+        std::fs::create_dir_all(state)
             .map_err(|e| format!("Could not open the FERN_HOME folder. {e}"))?;
     }
     Ok(())
@@ -160,12 +170,14 @@ fn isolated_startup() {
         return;
     }
     let home = std::env::temp_dir();
+    let long = home.join("é".repeat(64));
     let exe = std::env::current_exe().unwrap();
     for (dir, http, otlp, error) in [
         (home.as_path(), "58123", "58124", ""),
         (&home, "0", "58124", "FERN_HTTP_PORT"),
         (&home, "58123", "bad", "FERN_OTLP_PORT"),
         (&home, "58123", "58123", "must differ"),
+        (&long, "58123", "58124", "bytes"),
         (&exe, "58123", "58124", "FERN_HOME"),
         (std::path::Path::new(""), "58123", "58124", "FERN_HOME"),
     ] {

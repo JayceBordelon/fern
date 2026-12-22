@@ -42,14 +42,11 @@ impl Tools {
         }
         dirs.push("/opt/homebrew/bin".into());
         dirs.push("/usr/local/bin".into());
-        Self::find_in(dirs, env::current_exe().ok().as_deref(), &excluded)
+        let app = env::current_exe().map_err(|_| "Cannot locate Fern Desktop.")?;
+        Self::find_in(dirs, &app, &excluded)
     }
 
-    fn find_in(
-        dirs: Vec<PathBuf>,
-        app: Option<&Path>,
-        excluded: &[PathBuf],
-    ) -> Result<Self, String> {
+    fn find_in(dirs: Vec<PathBuf>, app: &Path, excluded: &[PathBuf]) -> Result<Self, String> {
         let allowed = |path: &Path| {
             let outside = |p: &Path| !excluded.iter().any(|root| p.starts_with(root));
             path.is_absolute() && outside(path) && path.canonicalize().is_ok_and(|p| outside(&p))
@@ -61,23 +58,21 @@ impl Tools {
             }
         }
 
-        let executable = |p: &PathBuf| {
-            allowed(p)
-                && p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        };
         // Trust only the actual bundle's regular sibling, even if the launcher
         // started in a parent of the installation. Never add this dir to PATH.
         let fern = app
-            .filter(|p| p.is_absolute())
-            .and_then(|p| p.canonicalize().ok())
-            .map(|p| p.with_file_name("fern"))
-            .filter(|p| {
-                p.symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
-            .or_else(|| bins.iter().map(|dir| dir.join("fern")).find(executable))
-            .ok_or("Could not find fern. Install the Fern CLI.")?;
+            .canonicalize()
+            .map_err(|_| "Cannot locate Fern Desktop.")?
+            .with_file_name("fern");
+        if !fern
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        {
+            return Err(format!(
+                "Cannot run the bundled Fern engine at {}. Reinstall Fern Desktop.",
+                fern.display()
+            ));
+        }
 
         // Only explicit overrides go here. The engine chooses installed clients.
         Ok(Self {
@@ -150,7 +145,7 @@ mod tests {
                 symlink(fixtures::OLD, system.join(name)).unwrap();
                 symlink(fixtures::CURRENT, nvm.join(name)).unwrap();
             }
-            let tools = Tools::find_in(vec![system, nvm.clone()], Some(&app), &[]).unwrap();
+            let tools = Tools::find_in(vec![system, nvm.clone()], &app, &[]).unwrap();
             assert_eq!(tools.fern, home.join("app/fern").canonicalize().unwrap());
             let workspace = home.join("project");
             fs::create_dir(&workspace).unwrap();
@@ -174,7 +169,7 @@ mod tests {
             executable(&sibling);
             executable(&bin.join("codex"));
             let blocked = [root.canonicalize().unwrap()];
-            let find = || Tools::find_in(vec![bin.clone()], Some(&app), &blocked);
+            let find = || Tools::find_in(vec![bin.clone()], &app, &blocked);
             let tools = find().unwrap();
             assert_eq!(tools.fern, sibling.canonicalize().unwrap());
             assert!(tools.path.is_empty());
@@ -211,7 +206,9 @@ mod tests {
                 cargo.clone(),
             ];
             let excluded = [blocked.canonicalize().unwrap()];
-            let tools = Tools::find_in(dirs, None, &excluded).unwrap();
+            let app = cargo.join("fern-desktop");
+            executable(&app);
+            let tools = Tools::find_in(dirs, &app, &excluded).unwrap();
             let client =
                 tauri::async_runtime::block_on(tools.harness("codex", "", &blocked)).unwrap();
             assert_eq!(client.exe, local.join("codex"));
@@ -224,18 +221,15 @@ mod tests {
     }
 
     #[test]
-    fn missing_tools_are_named_and_path_wins_over_system() {
+    fn missing_bundled_engine_names_its_path_even_with_fern_on_path() {
         fixture("path", |home| {
             let system = home.join("system");
-            let find = || Tools::find_in(vec![home.to_owned(), system.clone()], None, &[]);
-            assert!(find().err().unwrap().contains("fern"));
-            executable(&home.join("codex"));
-            assert!(find().err().unwrap().contains("fern"));
-            executable(&system.join("codex"));
+            let app = home.join("app/fern-desktop");
+            executable(&app);
             executable(&system.join("fern"));
-            let tools = find().unwrap();
-            assert_eq!(env::split_paths(&tools.path).next().as_deref(), Some(home));
-            assert_eq!(tools.fern, system.join("fern"));
+            let error = Tools::find_in(vec![system], &app, &[]).err().unwrap();
+            let expected = app.canonicalize().unwrap().with_file_name("fern");
+            assert!(error.contains(expected.to_str().unwrap()), "{error}");
         });
     }
 }
