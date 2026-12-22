@@ -518,6 +518,18 @@ test("Crowded rows keep active workers, open questions, full access and distinct
   assert.match(mount.find("crew-more").find("crew-hit").title,/1 failed/);
 });
 
+test("Folding reserves the count and keeps warnings, questions and the focused worker",async()=>{
+  const {visible}=await import("../ui/live.js");
+  const many=Array.from({length:14},(_,n)=>({id:"w"+(n+1),state:"working"}));
+  many[0].full=true;
+  many[1].state="waiting";
+  many[2].question={seq:10};
+  many[13].state="done";
+  const {shown,hidden}=visible(many,11,w=>w.id==="w4");
+  assert.deepEqual(ids(shown),["w1","w2","w3","w4","w8","w9","w10","w11","w12","w13"]);
+  assert.deepEqual(ids(hidden),["w14","w5","w6","w7"]);
+});
+
 test("A start shows a new seat until the worker joins",async()=>{
   const mount=dom();
   const {createLayer}=await import("../ui/live.js");

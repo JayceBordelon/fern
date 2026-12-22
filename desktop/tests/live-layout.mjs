@@ -120,6 +120,39 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
     "Appending history replaced earlier messages");
   layer.close();
+  layer.reset();
+  const crowd=new Crew("test");
+  const agent=i=>({run_id:"test",agent_id:"w"+i});
+  function inBand(selector){
+    const node=get(selector), box=get(".crew-band").getBoundingClientRect();
+    const rect=node?.getBoundingClientRect();
+    return node?.checkVisibility()&&rect.width>0&&rect.left>=box.left&&rect.right<=box.right&&
+      rect.top>=0&&rect.bottom<=tall;
+  }
+  for(let i=1;i<=20;i++){
+    const full=[12,14,20].includes(i);
+    crowd.row({agent:{...agent(i),access:full?"full":null}});
+    crowd.row({event:{...agent(i),kind:"agent_start",seq:i}});
+    if([11,13,19].includes(i))crowd.row({worker_state:{...agent(i),state:"waiting",reason:"Building"}});
+    if(!full)continue;
+    crowd.row({milestone:{...agent(i),done:3,total:11,label:"Test"}});
+    layer.render(crowd.view());
+    const band=get(".crew-band"), count=mount.querySelectorAll(".crew-node:not(.crew-lead,.crew-more)").length;
+    check(band.scrollWidth<=band.clientWidth,"Band overflows at "+i);
+    check(inBand('[data-id="w'+i+'"] .crew-full'),"Offscreen access warning at "+i);
+    check(inBand('[data-id="w'+i+'"] .crew-chip'),"Missing progress at "+i);
+    check(inBand('[data-id="w'+(i-1)+'"] .crew-badge'),"Offscreen waiting badge at "+i);
+    if(wide===580||i===20){
+      const more=get(".crew-more button");
+      check(count<i&&more?.innerText.includes("+"+(i-count))&&inBand(".crew-more"),"Missing folded count at "+i);
+      more?.click();
+      check(mount.querySelectorAll(".crew-row-link").length===i,"Incomplete roster at "+i);
+      layer.close();
+    }
+  }
+  for(let i=1;i<=20;i++)crowd.row({agent:{...agent(i),access:"full"}});
+  layer.render(crowd.view());
+  for(let i=1;i<=20;i++)check(inBand('[data-id="w'+i+'"] .crew-full'),"Crowd hides full access for w"+i);
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 

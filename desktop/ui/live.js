@@ -36,14 +36,17 @@ export function density(width,count){
   return each>=148?"full":each>=86?"short":"dots";
 }
 
-// Only fold finished workers without questions or access warnings.
-export function visible(workers,max=MAX_SHOWN){
-  const shown=[], hidden=[];
-  for(const w of workers){
-    if(hidden.length<workers.length-max&&finals.has(w.state)&&!w.question&&!w.full)hidden.push(w);
-    else shown.push(w);
+// Fold finished workers first. Reserve a seat for the count when the row fills up.
+export function visible(workers,capacity=Infinity,keep=()=>false){
+  const candidates=workers.filter(w=>!w.full&&!w.question&&w.state!=="waiting"&&!keep(w));
+  const overflow=workers.length>capacity?workers.length-capacity+1:0;
+  const limit=Math.max(overflow,workers.length-MAX_SHOWN,0);
+  const folded=new Set(candidates.filter(w=>finals.has(w.state)).slice(0,limit));
+  for(const w of candidates){
+    if(folded.size>=overflow)break;
+    folded.add(w);
   }
-  return {shown,folded:hidden.length,hidden};
+  return {shown:workers.filter(w=>!folded.has(w)),folded:folded.size,hidden:[...folded]};
 }
 
 export function statusLine(w){
@@ -137,7 +140,7 @@ export function createLayer(mount,actions={}){
     const say=el("span","","crew-say"), full=el("span","! full","crew-full");
     hit.type="button";hit.setAttribute("aria-haspopup","dialog");hit.setAttribute("aria-expanded","false");
     if(lead)face.append(leafMark());
-    face.append(badge);
+    if(id!=="more")face.append(badge);
     name.append(who,meta);
     status.append(full,state,chip,say);
     const compact=el("span",lead?"Lead":id==="more"?"More":id.startsWith("new:")?"New":id,"crew-id");
@@ -172,7 +175,10 @@ export function createLayer(mount,actions={}){
     set(connection,connection.hidden?"":next.connection==="disconnected"?"Workers disconnected":"Connecting to workers…");
     names.clear();
     for(const w of workers)names.set(w.name,(names.get(w.name)||0)+1);
-    const {shown,folded,hidden}=visible(workers);
+    // Compact columns need 37px, a 4px gap and 5px padding at each end.
+    const width=band.clientWidth, columns=Math.max(1,Math.floor((width-10+4)/(37+4)));
+    const {shown,folded,hidden}=visible(workers,columns-1-starting.length,
+      w=>w.id===open||nodes.get(w.id)?.hit===document.activeElement);
     const items=[];
     const head=node("lead",true);
     const leadState=lead.state==="working"?"working":"idle";
@@ -184,10 +190,10 @@ export function createLayer(mount,actions={}){
     if(folded){
       const more=node("more");
       more.item.className="crew-node crew-more";
-      more.face.dataset.mono="+"+folded;
-      fill(more,{name:"Earlier",meta:"",state:tally(hidden),chip:"",say:"",fam:"other",
-        title:tally(hidden)+". Open the lead to see them all."});
-      more.hit.onclick=()=>show("lead",{focus:false});
+      set(more.face,"+"+folded);
+      fill(more,{name:"More",meta:"",state:tally(hidden),chip:"",say:"",fam:"other",
+        title:"+"+folded+" more, "+tally(hidden)+". Open the lead to see them all."});
+      more.hit.onclick=()=>{show("lead",{focus:false});opener=more.hit;};
       items.push(more.item);
     }
     for(const w of shown){
@@ -209,7 +215,9 @@ export function createLayer(mount,actions={}){
     const keep=new Set(items);
     for(const [id,n] of nodes)if(!keep.has(n.item))nodes.delete(id);
     syncChildren(row,items);
-    mount.dataset.density=density(band.clientWidth,shown.length+starting.length+(folded?1:0));
+    mount.dataset.density=density(width,items.length-1);
+    row.style.setProperty("--columns",Math.min(columns,items.length));
+    items.forEach((item,i)=>item.classList.toggle("crew-joined",i%columns!==0));
     const full=workers.filter(w=>w.full).length;
     access.hidden=!full;
     set(access,full?"! full × "+full+" · ":"");
@@ -246,7 +254,7 @@ export function createLayer(mount,actions={}){
     for(const [id,n] of nodes){
       if(!n.item.isConnected)continue;
       const r=n.face.getBoundingClientRect();
-      centers.set(id,r.left+r.width/2-box.left+band.scrollLeft);
+      centers.set(id,r.left+r.width/2-box.left);
     }
     const xs=[...centers.values()];
     const first=centers.get("lead")??0, last=Math.max(first,...xs);
@@ -268,9 +276,17 @@ export function createLayer(mount,actions={}){
     setTimeout(()=>n.item.classList.remove(cls),cls==="is-lit"?1400:700);
   }
 
+  function seat(id){
+    return !nodes.has(id)&&view.workers.some(w=>w.id===id)?"more":id;
+  }
+
   function travel(from,to,{kind,status}){
     const x0=centers.get(from), x1=centers.get(to);
     if(x0==null||x1==null||mount.hidden)return;
+    if(nodes.get(from).item.offsetTop!==nodes.get(to).item.offsetTop){
+      arrive(from,"is-lit");arrive(to,"is-lit");
+      return;
+    }
     if(reduced()){
       // A still highlight of the path and both ends replaces the moving pulse.
       const span=el("span","","crew-span");
@@ -302,7 +318,7 @@ export function createLayer(mount,actions={}){
     if(Date.now()-p.at>2500)return;
     if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
     if(p.kind==="start"&&p.to!=="new"&&!p.arrive){arrive(p.to,reduced()?"is-lit":"is-hit");return;}
-    travel(p.from,p.to==="new"?"new:"+p.call:p.to,p);
+    travel(seat(p.from),p.to==="new"?"new:"+p.call:seat(p.to),p);
   }
 
   // --- The card that opens beside a worker or the lead.
@@ -474,7 +490,7 @@ export function createLayer(mount,actions={}){
       const {item,go,face,name,detail}=links.get(w.id);
       face.dataset.mono=monogram(w.name);
       go.dataset.family=family(w.model);go.dataset.state=w.state;
-      set(name,nameOf(w));
+      set(name,nameOf(w,true));
       set(detail,[modelName(w.model),states[w.state],w.progress?.join("/")].filter(Boolean).join(" · "));
       return item;
     }));
@@ -499,7 +515,7 @@ export function createLayer(mount,actions={}){
 
   function place(){
     if(!open)return;
-    const x=(centers.get(open)??0)-band.scrollLeft;
+    const x=centers.get(seat(open))??0;
     const width=mount.clientWidth, size=Math.min(400,width);
     const left=Math.max(0,Math.min(width-size,x-34));
     card.style.left=left+"px";
@@ -515,7 +531,7 @@ export function createLayer(mount,actions={}){
 
   function show(id,{reply=false,focus=true}={}){
     if(open!==id){dropEmptyForms();body.scrollTop=0;}
-    opener=reply?replyButton:nodes.get(id)?.hit||document.activeElement;
+    opener=reply?replyButton:nodes.get(seat(id))?.hit||document.activeElement;
     open=id;card.hidden=false;
     for(const [key,n] of nodes)n.hit.setAttribute("aria-expanded",String(key===id));
     fillCard();
@@ -552,7 +568,6 @@ export function createLayer(mount,actions={}){
   const size=new ResizeObserver(place);
   size.observe(card);size.observe(mount.parentNode);
   globalThis.addEventListener("resize",place);
-  band.addEventListener("scroll",place);
 
   function pulse(p){
     // A fast start can return its worker ID before the placeholder gets a frame.

@@ -5,7 +5,7 @@ export function fakeDom(){
   class Node{
     constructor(tag){
       Object.assign(this,{localName:tag,children:[],parentNode:null,dataset:{},attributes:{},hidden:false,
-        text:"",value:"",classes:new Set(),clientWidth:730,offsetHeight:70,scrollLeft:0,scrollTop:0,active:new Set()});
+        text:"",value:"",classes:new Set(),clientWidth:730,offsetHeight:70,offsetTop:0,scrollLeft:0,scrollTop:0,active:new Set()});
       this.style={setProperty:(k,v)=>{this.style[k]=v;}};
     }
     get className(){return [...this.classes].join(" ");}
