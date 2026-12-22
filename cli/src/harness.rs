@@ -617,16 +617,17 @@ async fn codex_instructions(
             exe.display()
         )
     })?;
-    let response =
-        tokio::time::timeout(Duration::from_secs(5), read_codex_config(&mut child, cwd)).await;
+    let response = tokio::time::timeout(PROBE_TIMEOUT, read_codex_config(&mut child, cwd)).await;
     let _ = child.kill().await;
     let _ = child.wait().await;
-    match response {
-        Ok(Ok(config)) => Ok(config),
-        _ => Err(anyhow!(
+    response
+        .with_context(|| format!(
+            "fern: timed out after {} seconds reading Codex developer instructions from {}. Try again when Codex is ready.",
+            PROBE_TIMEOUT.as_secs(), exe.display()
+        ))?
+        .map_err(|_| anyhow!(
             "fern: could not read Codex developer instructions. Use --no-orchestrator to launch without the Fern prompt."
-        )),
-    }
+        ))
 }
 
 async fn read_codex_config(
@@ -1917,6 +1918,30 @@ mod tests {
             "/tests/fixtures/codex-config.sh"
         );
         std::os::unix::fs::symlink(script, exe).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_codex_startup_preserves_instructions_and_reports_a_stalled_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("codex");
+        codex_stub(&exe.with_extension("server"));
+        let mut gate = gated_client(&exe, r#"exec "$0.server" "$@""#);
+        let read = || codex_instructions(&exe, dir.path(), &[], None);
+        let error = read().await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        let reason = error.to_string();
+        assert!(reason.contains("timed out") && reason.contains("developer instructions"));
+        assert!(reason.contains(exe.to_str().unwrap()));
+
+        let config = read();
+        tokio::pin!(config);
+        assert!(futures_util::poll!(&mut config).is_pending());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        writeln!(gate, "ready").unwrap();
+        let (instructions, source) = config.await.unwrap();
+        assert_eq!(instructions.as_deref(), Some("user"));
+        assert_eq!(source.as_deref(), Some("user"));
     }
 
     #[tokio::test]

@@ -491,9 +491,14 @@ async fn run_driver(
         orchestrate,
     )
     .await
-    .map_err(
-        |_| "Could not configure Codex. Check the local Codex installation and project settings.",
-    )?;
+    .map_err(|error| {
+        if error.is::<time::error::Elapsed>() {
+            error.to_string()
+        } else {
+            "Could not configure Codex. Check the local Codex installation and project settings."
+                .into()
+        }
+    })?;
     let mut child = command
         .stderr(Stdio::piped())
         .process_group(0)
