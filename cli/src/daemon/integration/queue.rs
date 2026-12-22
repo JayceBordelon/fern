@@ -999,3 +999,105 @@ isolated_test!(a_requeued_launch_leaves_no_resume_record, async {
     drop(connection);
     app.shutdown_workers().await;
 });
+
+isolated_test!(the_daemon_wide_limit_holds_across_runs, async {
+    limits(json!({"running_total":1}));
+    let app = open(":memory:").await;
+    let (_a, _b) = (connect(&app, "a"), connect(&app, "b"));
+    queue(&app, "a", vec![task("hold-for-go a")]).await;
+    let second = queue(&app, "b", vec![task("hold-for-go b")]).await;
+    assert_eq!(second[0]["state"], "queued");
+    assert_eq!(second[0]["reason"], "Waiting for a free agent");
+    go("w1");
+    until(&app, "b", "t1", "state", "done").await;
+});
+
+isolated_test!(retries_stop_at_the_attempt_limit, async {
+    limits(json!({"attempts":2}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("reject")]).await;
+    until(&app, "r", "t1", "state", "failed").await;
+    let again = json!({"task":"t1"});
+    lead(&app, "r", "task_retry", again.clone()).await.unwrap();
+    let failed = until(&app, "r", "t1", "state", "failed").await;
+    assert_eq!(failed["attempt"], 2);
+    let error = lead(&app, "r", "task_retry", again).await.unwrap_err();
+    assert!(error.to_string().contains('2'), "{error}");
+    assert_eq!(row(&app, "r", "t1").await["state"], "failed");
+});
+
+isolated_test!(two_runs_share_nothing_through_a_restart, async {
+    use crate::failures::git;
+    repo().await;
+    let app = open("apart.db").await;
+    let leads = (connect(&app, "a"), connect(&app, "b"));
+    let mut paths = Vec::new();
+    for run in ["a", "b"] {
+        let tasks = vec![writer("hold-for-go own"), read_only("linger peer")];
+        let rows = queue(&app, run, tasks).await;
+        assert_eq!(
+            (&rows[0]["task"], &rows[0]["worker"]),
+            (&json!("t1"), &json!("w1"))
+        );
+        assert_eq!(rows[0]["workspace"]["branch"], format!("fern/{run}/w1"));
+        paths.push(rows[0]["workspace"]["path"].as_str().unwrap().to_owned());
+        session(&app, run, "w1").await;
+    }
+    assert_ne!(paths[0], paths[1]);
+
+    // Status, files and commits stay with their run.
+    for (run, path) in ["a", "b"].into_iter().zip(&paths) {
+        let status = lead(&app, run, "worker_status", json!({"worker":"w1"}))
+            .await
+            .unwrap();
+        assert_eq!(status["workspace"]["path"], path.as_str());
+    }
+    fs::write(format!("{}/only-a", paths[0]), "a").unwrap();
+    let message = json!({"message":"only a"});
+    worker(&app, "a", "w1", "commit", message).await.unwrap();
+    let subject = async |branch: &str| git(".", &["log", "-1", "--format=%s", branch]).await;
+    assert_eq!(subject("fern/a/w1").await.unwrap().trim(), "only a");
+    assert_eq!(subject("fern/b/w1").await.unwrap().trim(), "fixture");
+    assert!(!Path::new(&paths[1]).join("only-a").exists());
+
+    // A peer message and a broadcast reach their own run only.
+    let note = json!({"to":"w2","kind":"note","text":"for a"});
+    worker(&app, "a", "w1", "tell_worker", note).await.unwrap();
+    let all = json!({"worker":"*","message":"all of a"});
+    let sent = lead(&app, "a", "worker_send", all).await.unwrap();
+    assert_eq!(sent["workers"].as_array().unwrap().len(), 2, "{sent}");
+    assert!(notes(&app, "a").await.contains("for a"));
+    assert!(!notes(&app, "b").await.contains("for a"));
+    assert!(
+        app.store
+            .worker_pending("b".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut viewer = Viewer::open(&app, Some("a")).await;
+    let rows = viewer.until(|r| r["msg"]["seq"] == sent["seq"]).await;
+    for row in &rows {
+        let text = row.to_string();
+        assert!(
+            !text.contains(r#""run_id":"b""#) && !text.contains(r#""run":"b""#),
+            "{text}"
+        );
+    }
+    drop(viewer);
+    drop(leads);
+    app.shutdown_workers().await;
+    app.store.close().await.unwrap();
+
+    let app = open("apart.db").await;
+    for (run, path) in ["a", "b"].into_iter().zip(&paths) {
+        let resumed = Path::new(path).join("w1.resumed");
+        soon("both runs to resume", || resumed.exists()).await;
+        until(&app, run, "t1", "state", "done").await;
+        lead(&app, run, "worker_stop", json!({"worker":"w2"}))
+            .await
+            .ok();
+    }
+});
