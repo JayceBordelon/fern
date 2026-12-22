@@ -384,7 +384,6 @@ async fn reopen() -> App {
         None,
     );
     app.initialize_workers().await.unwrap();
-    app.recover_workers("r").await.unwrap();
     app
 }
 
@@ -671,7 +670,7 @@ async fn restart_replays_only_unaccepted_messages_once_per_recipient() {
     fs::write("delay-init", "").unwrap();
     let app = reopen().await;
     until(|| fs::exists("w1.starts").unwrap() && fs::exists("w2.starts").unwrap()).await;
-    app.recover_workers("r").await.unwrap();
+    assert!(!app.lead_connected("r"));
     assert_eq!(app.store.worker_pending("r".into()).await.unwrap().len(), 3);
     assert_eq!(
         tool(&app, "worker_status", json!({"worker":a})).await["pending"],

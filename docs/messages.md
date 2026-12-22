@@ -11,7 +11,7 @@ Claude workers can receive a message during a turn. Delivery remains pending unt
 
 When a Codex or Antigravity worker asks a question, it ends the turn. The worker stays in the waiting state until an answer resumes the session. Fern confirms queued delivery when the harness reports that the resume started.
 
-After a daemon restart, Fern restores waiting questions and retries pending messages when the lead reconnects to the same run. A broadcast tracks each recipient separately. The local inbox holds the session ID and workspace information needed for recovery. If the session is missing or the workspace changed, the lead receives a failure with the undelivered messages.
+At startup Fern restores waiting questions and retries pending messages across runs, even before a lead reconnects. A broadcast tracks each recipient separately. The local inbox holds the session ID and workspace information needed for recovery. If the session is missing or the workspace changed, the lead receives a failure with the undelivered messages.
 
 A worker can use `tell_worker` to send another worker in the same run a note, question or answer. An answer must set `re` to the sequence of a question addressed to that worker. Each worker can send ten messages per rolling minute, with a limit of 200 per run. The lead receives a note for each message. After two minutes without an answer, Fern sends the lead a question. Reply with `worker_send` using the sequence of that new question.
 
