@@ -380,7 +380,7 @@ for line in sys.stdin:
         value = read(request["message"]["content"])
         def replay(row):
             assert row["type"] == "user" and row["message"]["role"] == "user"
-            send(row)
+            send(dict(row, isReplay=True, parent_tool_use_id=None))
         def finish(text):
             send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":text}]}})
             send({"type":"result","session_id":thread,"subtype":"success","result":text,"is_error":False})
@@ -444,6 +444,8 @@ for line in sys.stdin:
             send(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="t")])))
             send(dict(type="user",agent_id="a",message=dict(content="more")))
             if value == "late-steer":
+                send(dict(type="user",message=dict(content="This session is being continued after compaction.")))
+                send(dict(type="user",message=dict(content="<local-command-stdout>done</local-command-stdout>")))
                 send(dict(type="result",session_id=thread,subtype="success",result="First answer",
                           usage=dict(input_tokens=4,output_tokens=2)))
                 replay(extra)
@@ -464,6 +466,9 @@ for line in sys.stdin:
                 Path("interrupted").touch()
                 break
             send({"type":"control_response","response":{"request_id":stop["request_id"],"subtype":"success"}})
+            if value == "queued-interrupt":
+                send(dict(type="user",parent_tool_use_id=None,message=dict(role="user",content=[
+                    dict(type="text",text="[Request interrupted by user]")])))
             if value == "late-interrupt":
                 send(dict(type="assistant", message=dict(content=[dict(type="text",text="Already done")])))
                 send(dict(type="result", session_id=thread, subtype="success", result="Already done",
@@ -473,6 +478,7 @@ for line in sys.stdin:
             if value == "queued-interrupt":
                 replay(extra)
                 send({"type":"system","subtype":"init","session_id":thread})
+                time.sleep(11)
                 finish("Queued answer")
             replacement = json.loads(sys.stdin.readline())
             assert replacement["type"] == "user" and read(replacement["message"]["content"]) == "instead"

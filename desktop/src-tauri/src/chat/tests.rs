@@ -1303,7 +1303,12 @@ async fn interrupt_drains_a_queued_claude_steer_before_sending_the_replacement()
     assert_eq!(end["continuing"], true);
     assert_eq!(client.event("sent").await["steer"], "s");
     client.event("session").await;
-    assert_eq!(client.event("item").await["item"]["text"], "Queued answer");
+    // This new turn outlasts the previous interrupt's ten-second deadline.
+    let reply = time::timeout(Duration::from_secs(16), client.events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply["item"]["text"], "Queued answer", "{reply}");
     assert_eq!(client.event("done").await["status"], "completed");
     client.send("instead").await;
     assert!(client.event("sent").await["steer"].is_null());

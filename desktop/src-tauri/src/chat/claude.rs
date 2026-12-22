@@ -91,13 +91,14 @@ impl Decoder {
             "user" => {
                 let content = &row["message"]["content"];
                 // --replay-user-messages echoes stdin in order. Never forward the content.
-                if content.is_string()
-                    || content.as_array().is_some_and(|parts| {
-                        !parts.is_empty()
-                            && parts
-                                .iter()
-                                .all(|p| matches!(p["type"].as_str(), Some("text" | "image")))
-                    })
+                if row["isReplay"] == true
+                    && (content.is_string()
+                        || content.as_array().is_some_and(|parts| {
+                            !parts.is_empty()
+                                && parts
+                                    .iter()
+                                    .all(|p| matches!(p["type"].as_str(), Some("text" | "image")))
+                        }))
                 {
                     out.push(json!({"type":"echo"}));
                 }
@@ -908,10 +909,17 @@ mod tests {
             json!([text("PRIVATE")]),
             json!([{"type":"image"}]),
         ] {
-            let row = json!({"type":"user","message":{"content":content}});
+            let mut row = json!({"type":"user","message":{"content":content}});
+            assert!(d.push(&row).is_empty());
+            row["isReplay"] = false.into();
+            assert!(d.push(&row).is_empty());
+            row["isReplay"] = true.into();
+            row["parent_tool_use_id"] = "child".into();
+            assert!(d.push(&row).is_empty());
+            row["parent_tool_use_id"] = Value::Null;
             assert_eq!(d.push(&row), [json!({"type":"echo"})]);
         }
-        let row = json!({"type":"user","uuid":"u","message":{"content":"PRIVATE"}});
+        let row = json!({"type":"user","isReplay":true,"uuid":"u","message":{"content":"PRIVATE"}});
         assert_eq!(d.push(&row), [json!({"type":"echo"})]);
         assert!(d.push(&row).is_empty());
         assert!(d.push(&json!({"type":"user","message":{"content":[{"type":"tool_result","content":"PRIVATE"}]}})).is_empty());

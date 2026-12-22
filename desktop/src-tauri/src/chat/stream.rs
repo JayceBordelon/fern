@@ -544,7 +544,7 @@ pub(super) async fn drive(
                             Some("done") if steer.is_some()=>{
                                 // The final answer had started. The outstanding echo belongs to
                                 // a new turn on this pipe, with its own output IDs and usage.
-                                if interrupt.is_some() && event["status"]!="completed" {
+                                if interrupt.take().is_some() && event["status"]!="completed" {
                                     event=json!({"type":"done","status":"interrupted"});
                                 }
                                 event["continuing"]=true.into();
@@ -553,7 +553,7 @@ pub(super) async fn drive(
                                 pending.clear();
                                 turn=Uuid::new_v4().simple().to_string();
                                 awaiting=true;
-                                if interrupt.is_none(){deadline=time::Instant::now()+Duration::from_secs(90);}
+                                deadline=time::Instant::now()+Duration::from_secs(90);
                                 claude=claude::Decoder::default();
                                 progress=progress::Progress::default();
                                 continue;
