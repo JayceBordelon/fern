@@ -180,6 +180,63 @@ function checkLayout(Crew,createLayer,wide,tall){
     check(!leaving.isConnected,"Stopped worker stayed on stage");
   }
   layer.reset();
+  const peers=new Crew("test");
+  const startPeer=(id,seq)=>peers.row({event:{run_id:"test",agent_id:id,kind:"agent_start",seq}});
+  const send=m=>{for(const p of peers.message(m))layer.pulse(p);};
+  const seat=id=>get('.crew-node[data-id="'+id+'"]');
+  function checkFlight(kind,from,to,dir){
+    const dots=mount.querySelectorAll(".crew-pulse");
+    const dot=dots[0];
+    check(dots.length===1&&dot.dataset.kind===kind&&dot.dataset.dir===dir,"Wrong "+kind+" pulse or duplicate copy");
+    if(!dot||!from||!to)return;
+    const flight=dot.getAnimations()[0];
+    flight.pause();
+    flight.effect.updateTiming({fill:"both"});
+    for(const [at,node] of [[0,from],[1,to]]){
+      for(const a of node.getAnimations())if(a.animationName==="crew-enter")a.finish();
+      flight.currentTime=at*flight.effect.getTiming().duration;
+      const rect=dot.getBoundingClientRect(), face=node.querySelector(".crew-avatar").getBoundingClientRect();
+      check(Math.abs(rect.left+rect.width/2-face.left-face.width/2)<1&&
+        Math.abs(rect.top+rect.height/2-face.top-face.height/2)<1,kind+" missed the avatar at "+at);
+      if(node.classList.contains("crew-row-link")){
+        dot.style.pointerEvents="auto";
+        check(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)===dot,
+          "Stage clipped the flight to Finished");
+      }
+    }
+    flight.onfinish();
+  }
+  startPeer("w1",1);startPeer("w2",2);
+  send({seq:3,from:"w2",to:"w1",kind:"question",text:"Ready?"});
+  send({seq:4,from:"w2",to:"lead",kind:"note",copy_of:3,recipient:"w1",text:"[question to w1, #3] Ready?"});
+  peers.row({worker_state:{run_id:"test",agent_id:"w2",state:"waiting",reason:"Waiting for w1's answer"}});
+  layer.render(peers.view());
+  check(get(".crew-ask").hidden&&seat("w2")?.dataset.state==="waiting","Peer question lost its worker or needs Reply");
+  check(["w1","w2"].every(id=>seat(id)?.classList.contains("is-lit"))&&!seat("lead").classList.contains("is-lit"),
+    "Peer exchange should light both workers only");
+  checkFlight("question",seat("w2"),seat("w1"),"in");
+  send({seq:5,from:"w1",to:"w2",kind:"answer",text:"Yes",re:3});
+  layer.render(peers.view());
+  checkFlight("answer",seat("w1"),seat("w2"),"out");
+  peers.message({seq:6,from:"w2",to:"lead",kind:"done",status:"idle",text:"OK"},{replay:true});
+  layer.render(peers.view());
+  layer.show("lead");
+  send({seq:7,from:"w1",to:"w2",kind:"note",text:"Thanks"});
+  layer.render(peers.view());
+  const entry=get(".crew-finished .crew-row-link");
+  check(!seat("w2")&&entry?.classList.contains("is-lit"),"Finished worker should light in the list only");
+  checkFlight("note",seat("w1"),entry,"in");
+  layer.close();
+  send({seq:8,from:"w1",to:"w2",kind:"note",text:"Resume"});
+  startPeer("w2",9);
+  layer.render(peers.view());
+  check(seat("w2")?.dataset.state==="working","Resumed worker missing");
+  checkFlight("note",seat("w1"),seat("w2"),"out");
+  send({seq:10,from:"w2",to:"lead",kind:"question",escalated_from:3,text:"No answer"});
+  layer.render(peers.view());
+  check(!get(".crew-ask").hidden,"Escalation missing Reply");
+  checkFlight("question",seat("w2"),seat("lead"),"in");
+  layer.reset();
   const crowd=new Crew("test");
   const agent=i=>({run_id:"test",agent_id:"w"+i});
   function inBand(selector){
@@ -209,6 +266,11 @@ function checkLayout(Crew,createLayer,wide,tall){
       layer.close();
     }
   }
+  check(!seat("w1")&&!seat("w2"),"Expected both peers to be folded");
+  for(const p of crowd.message({seq:41,from:"w1",to:"w2",kind:"note",text:"Ready"}))layer.pulse(p);
+  layer.render(crowd.view());
+  check(seat("w1")&&seat("w2"),"Peer exchange hidden by More");
+  checkFlight("note",seat("w1"),seat("w2"),"out");
   for(let i=1;i<=20;i++)crowd.row({agent:{...agent(i),access:"full"}});
   layer.render(crowd.view());
   for(let i=1;i<=20;i++)check(inBand('[data-id="w'+i+'"] .crew-full'),"Crowd hides full access for w"+i);
@@ -229,27 +291,21 @@ function checkLayout(Crew,createLayer,wide,tall){
     check(!get('[data-id="w20"]')&&document.activeElement===get(".crew-lead .crew-hit"),"Failed worker did not dismiss cleanly");
     layer.show("lead");
     check(get(".crew-finished")?.innerText.includes("w20"),"Dismiss lost the failure");
+    const link=get(".crew-finished .crew-row-link");
+    link.scrollIntoView({block:"nearest"});
+    for(const p of crowd.message({seq:51,from:"w2",to:"w20",kind:"note",text:"Ready"}))layer.pulse(p);
+    layer.render(crowd.view());
+    check(link.classList.contains("is-lit"),"Crowded stage missed the visible Finished entry");
+    checkFlight("note",seat("w2"),link,"in");
     layer.close();
   }
   const last=get('[data-id="w19"]');
-  for(const p of crowd.message({seq:51,from:"w19",to:"lead",kind:"done",status:"idle",text:"Ready"}))layer.pulse(p);
+  for(const p of crowd.message({seq:52,from:"w19",to:"lead",kind:"done",status:"idle",text:"Ready"}))layer.pulse(p);
   layer.render(crowd.view());
   const wrapped=get('.crew-pulse[data-kind="done"]');
   check(wrapped&&last.offsetTop>get(".crew-lead").offsetTop,"Missing return from the second row");
-  if(wrapped){
-    const flight=wrapped.getAnimations()[0];
-    flight.pause();
-    flight.effect.updateTiming({fill:"both"});
-    for(const [at,seat] of [[0,last],[1,get(".crew-lead")]]){
-      for(const a of seat.getAnimations())if(a.animationName==="crew-enter")a.finish();
-      flight.currentTime=at*flight.effect.getTiming().duration;
-      const dot=wrapped.getBoundingClientRect(), face=seat.querySelector(".crew-avatar").getBoundingClientRect();
-      check(Math.abs(dot.left+dot.width/2-face.left-face.width/2)<1&&
-        Math.abs(dot.top+dot.height/2-face.top-face.height/2)<1,"Return missed the avatar at "+at);
-    }
-    flight.onfinish();
-    check(last.getAnimations().some(a=>a.effect.getKeyframes().at(-1).opacity==="0"),"Missing exit on the second row");
-  }
+  checkFlight("done",last,get(".crew-lead"),"in");
+  check(last.getAnimations().some(a=>a.effect.getKeyframes().at(-1).opacity==="0"),"Missing exit on the second row");
   layer.reset();
   const small=new Crew("test");
   for(let i=1;i<=(wide===580?3:5);i++)small.row({event:{...agent(i),kind:"agent_start",seq:i}});

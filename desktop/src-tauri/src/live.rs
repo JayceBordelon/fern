@@ -1,5 +1,5 @@
 //! Follow one run on the local daemon for the chat's live layer: who works on what and
-//! in which state, and the protocol v1 messages addressed to the lead.
+//! in which state, and the protocol v1 messages between them.
 use futures_util::TryStreamExt;
 use reqwest::{Client, StatusCode, redirect};
 use serde_json::{Value, json};
@@ -93,6 +93,19 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
                "ts_ms":m.get("ts_ms").and_then(Value::as_i64)});
         if to == "*" && let Some(recipients @ Value::Array(_)) = m.get("recipients") {
             msg["recipients"] = recipients.clone();
+        }
+        if to == "lead" {
+            let original = |key: &str| m.get(key)?.as_i64().filter(|n| (0..seq).contains(n));
+            if kind == "note"
+                && let Some(copy) = original("copy_of")
+                && let Some(id) = field("recipient").filter(|id| party(id) && id.starts_with('w'))
+            {
+                msg["copy_of"] = copy.into();
+                msg["recipient"] = id.into();
+            }
+            if kind == "question" && let Some(q) = original("escalated_from") {
+                msg["escalated_from"] = q.into();
+            }
         }
         if from == "lead" && kind == "answer" && m.get("by").is_some_and(|by| by == "user") {
             msg["by"] = "user".into();
@@ -459,6 +472,28 @@ mod tests {
             .unwrap()
             .to_owned();
         assert_eq!(text.len(), 131072);
+    }
+
+    #[test]
+    fn peer_copy_and_escalation_keep_their_original_sequence() {
+        let lines = body(&[
+            r#"{"snapshot":"begin"}"#,
+            r#"{"msg":{"v":1,"seq":8,"run":"r","from":"w2","to":"w1","kind":"question","text":"Ready?"}}"#,
+            r#"{"msg":{"v":1,"seq":9,"run":"r","from":"w2","to":"lead","kind":"note","text":"[question to w1, #8] Ready?","copy_of":8,"recipient":"w1"}}"#,
+            r#"{"snapshot":"end"}"#,
+            r#"{"msg":{"v":1,"seq":10,"run":"r","from":"w2","to":"lead","kind":"question","text":"No answer","escalated_from":8}}"#,
+        ]);
+        let messages = RefCell::new(Vec::new());
+        block_on(roster("r", future::ready(Ok(lines)), |name, data| {
+            if name == "live-msg" {
+                messages.borrow_mut().push(data["msg"].clone());
+            }
+        }));
+        let messages = messages.into_inner();
+        assert_eq!(messages[0]["to"], "w1");
+        assert_eq!(messages[1]["copy_of"], 8);
+        assert_eq!(messages[1]["recipient"], "w1");
+        assert_eq!(messages[2]["escalated_from"], 8);
     }
 
     #[test]

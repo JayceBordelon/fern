@@ -87,14 +87,16 @@ Advanced also offers accounts, preferences, plan usage and shutdown. **Stop Fern
 
 ## Workers
 
-When the chat starts workers, the lead and each worker appear on one line above the message box. A worker shows its role, model, state, reported progress and latest status. Its color follows its model family. A message to a worker travels out from the lead, and a worker’s note, question or result travels back. Reduced motion highlights the path instead.
+The Orchestrator and active workers appear above the message box. A worker shows its role, model, state, reported progress and latest status. Its color follows its model family. Open the Orchestrator’s card to find past replies under **Finished**.
+
+A pulse travels from sender to recipient. When two workers exchange a question, answer or note, both avatars light up. The Orchestrator receives a copy without a second pulse. After two minutes without an answer, a question travels to the Orchestrator and you can reply. Reduced motion uses static highlights.
 
 Select a worker to see its changes in **Code**. The message button beside it opens its task, open question, final reply and messages. Escape closes the worker’s details. A question stays above the message box in either view. **Reply** answers that worker directly. See [Worker messages and activity](../docs/messages.md) for delivery and replay details.
 
-This chat’s lead receives workers’ messages after your own follow-ups. A question or a result goes to the lead at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the lead is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
+This chat’s Orchestrator receives workers’ messages after your own follow-ups. A question addressed to the Orchestrator or a result goes through at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the Orchestrator is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
 
 - Use `fern desktop --no-orchestrator` to omit the delegation prompt.
-- Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent, and its lead receives its own messages.
+- Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent, and its Orchestrator receives its own messages.
 - In a Fern-launched Antigravity conversation, ask for Fern’s `task_list` to see worker titles, progress, states and estimates. This requires the updated daemon. Fern uses `--no-server` and does not publish tasks to Google’s conversation store.
 
 ### Code

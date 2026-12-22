@@ -51,7 +51,8 @@
   border-right-color:color-mix(in srgb,var(--mark) 40%,transparent);
 }
 [data-state=waiting] > .crew-hit .crew-avatar::after { border:2px solid var(--cream); }
-.crew-node.is-lit > .crew-hit .crew-avatar::after { border:2px solid var(--mark); }
+.crew-node.is-lit > .crew-hit .crew-avatar::after,
+.crew-row-link.is-lit .crew-avatar::after { border:2px solid var(--mark); }
 [data-state=failed] > .crew-hit .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--warning); }
 :is([data-state=done],[data-state=stopped]) > .crew-hit .crew-avatar { background:color-mix(in srgb,var(--mark) 8%,var(--dusk)); box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--mark) 28%,transparent); }
 .crew-ghost .crew-avatar { background:none; box-shadow:none; border:1.5px dashed color-mix(in srgb,var(--frond) 75%,transparent); color:var(--frond); }
@@ -119,6 +120,9 @@
 
 /* Traffic along the stem: out in the lead's green, back in the sender's color. */
 .crew-flight { position:absolute; inset:0; pointer-events:none; }
+.crew-pulse.crew-to-list { position:fixed; z-index:21; }
+.crew-destinations { display:flex; flex-wrap:wrap; }
+#chat #crew .crew-destinations button.crew-row-link { width:auto; margin-top:6px; }
 .crew-pulse {
   position:absolute; top:calc(var(--axis) - 3px); width:6px; height:6px; margin-left:-3px; border-radius:50%;
   background:var(--mark); box-shadow:0 0 0 3px color-mix(in srgb,var(--mark) 22%,transparent),0 0 14px 2px color-mix(in srgb,var(--mark) 50%,transparent);

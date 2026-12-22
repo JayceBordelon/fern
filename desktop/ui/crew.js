@@ -58,7 +58,7 @@ function resetSignals(w){
 
 function beginAttempt(w){
   resetSignals(w);
-  w.questions.clear();
+  w.questions.clear();w.peerQuestion=null;
   w.state="working";w.reply=null;w.end=null;
 }
 
@@ -66,7 +66,7 @@ function beginAttempt(w){
 function finishAttempt(w,state,seq,replay){
   if(!w.end||w.reply)w.end={seq,replay};
   w.state=state;w.reason="";
-  w.questions.clear();
+  w.questions.clear();w.peerQuestion=null;
 }
 
 export class Crew {
@@ -87,7 +87,7 @@ export class Crew {
     if(!w){
       const number=/^w(\d{1,9})$/.exec(id);
       w={id,name:"Worker",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
-        step:"",progress:null,cost:null,unpriced:false,questions:new Map(),note:null,reply:null,end:null,
+        step:"",progress:null,cost:null,unpriced:false,questions:new Map(),peerQuestion:null,note:null,reply:null,end:null,
         get question(){return this.questions.values().next().value??null;},
         history:[],seq:-1,changed:0,order:number?Number(number[1]):1e9+this.joined++};
       this.workers.set(id,w);
@@ -170,7 +170,7 @@ export class Crew {
   remember(w,entry){
     if(entry.seq!=null&&w.history.some(row=>row.seq===entry.seq))return false;
     // The same send can show up as the lead's call and again as the daemon's message.
-    const twin=entry.seq!=null&&!entry.by&&entry.to!=="*"&&
+    const twin=entry.seq!=null&&!entry.by&&!entry.peer&&entry.to!=="*"&&
       w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
     if(twin){twin.seq=entry.seq;return false;}
     w.history.push(entry);
@@ -182,7 +182,8 @@ export class Crew {
   answered(w,re,at){
     const asked=w.history.find(row=>row.seq===re&&row.kind==="question");
     if(asked)asked.answered=true;
-    if(!w.questions.delete(re))return;
+    if(w.peerQuestion===re)w.peerQuestion=null;
+    else if(!w.questions.delete(re))return;
     w.changed=Math.max(w.changed,at);
     if(!w.question&&w.state==="waiting")w.state="working";
   }
@@ -191,15 +192,28 @@ export class Crew {
   message(msg,{replay=false,now=Date.now()}={}){
     if(!msg||!Number.isSafeInteger(msg.seq)||!kinds.has(msg.kind))return [];
     if(msg.from!=="lead"&&!/^w\d{1,9}$/.test(msg.from)||msg.kind==="done"&&!Object.hasOwn(ended,msg.status))return [];
-    if(msg.from!=="lead"&&msg.to!=="lead")return [];
-    // Both streams carry incoming messages in sequence. Only the roster carries
-    // outgoing messages, which may still be catching up with the mailbox.
-    const cursor=msg.from==="lead"?"sent":"received";
+    // The inbox still delivers peer copies to the Orchestrator. Only the original travels.
+    if(msg.to==="lead"&&msg.copy_of!=null)return [];
+    const peer=msg.from!=="lead"&&msg.to!=="lead";
+    if(peer&&(!/^w\d{1,9}$/.test(msg.to)||msg.from===msg.to||msg.kind==="done"))return [];
+    const cursor=msg.to==="lead"?"received":"sent";
     if(msg.seq<=this[cursor])return [];
     this[cursor]=msg.seq;
     const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now;
     const text=msg.kind==="question"?safeText(msg.text):clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
+    if(peer){
+      const from=this.worker(msg.from), to=this.worker(msg.to);
+      this.remember(from,{...entry,dir:"in",peer:to.id});
+      this.remember(to,{...entry,dir:"out",peer:from.id});
+      // A peer question can put the sender into waiting without opening Reply.
+      if(msg.kind==="question")from.peerQuestion=msg.seq;
+      if(msg.kind==="answer"&&msg.re!=null){
+        this.answered(to,msg.re,at);
+        this.answered(from,msg.re,at);
+      }
+      return replay?[]:[{from:from.id,to:to.id,kind:msg.kind}];
+    }
     if(msg.from==="lead"){
       if(msg.kind==="answer"&&msg.by==="user")entry.by="you";
       const targets=msg.to==="*"?msg.recipients:[msg.to];
@@ -223,10 +237,12 @@ export class Crew {
       if(msg.kind==="question"||msg.kind==="done")w.changed=Math.max(w.changed,at);
       // The mailbox can pass the roster. A message newer than a final result belongs
       // to the next attempt even if its agent_start is still in the other stream.
-      if(msg.kind!=="done"&&finals.has(w.state))beginAttempt(w);
+      if(msg.kind!=="done"&&msg.escalated_from==null&&finals.has(w.state))beginAttempt(w);
       if(msg.kind==="question"){
+        if(msg.escalated_from===w.peerQuestion)w.peerQuestion=null;
         w.questions.set(msg.seq,{seq:msg.seq,text,at});
-        w.state="waiting";w.reason="";
+        if(!w.end)w.state="waiting";
+        w.reason="";
       }else if(msg.kind==="done"){
         finishAttempt(w,ended[msg.status],msg.seq,replay);
         w.reply={seq:msg.seq,text,status:msg.status||"idle",at};
@@ -290,7 +306,7 @@ export class Crew {
     }
     if(w&&before!==call.status&&call.sent){
       if(call.status==="completed"&&call.re!=null)this.answered(w,call.re,now);
-      const sent=w.history.findLast(row=>row.dir==="out"&&same(row.text,call.text));
+      const sent=w.history.findLast(row=>row.dir==="out"&&!row.peer&&same(row.text,call.text));
       if(sent&&failed)sent.failed=true;
     }
     return pulses;
