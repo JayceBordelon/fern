@@ -260,6 +260,9 @@ async fn loopback() {
         let base=format!("http://{}",http.local_addr().unwrap());
         let app=Daemon::new(Store::open(":memory:".as_ref()).await.unwrap(),HashMap::new(),None);
         let server=tokio::spawn(serve(app.clone(),logs,http));
+        for query in ["to=lead", "to=lead&run=", "to=lead&run=bad%2Frun"] {
+            assert_eq!(client().get(format!("{base}/stream?{query}")).send().await.unwrap().status(),400);
+        }
         let desktop=app.connect_lead("r1",true,std::process::id() as i32).unwrap();
         let before = app.publish.receiver_count();
         let mut live=client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap();
@@ -272,6 +275,12 @@ async fn loopback() {
         assert_eq!(row["msg"]["text"],"live");
         assert_eq!(row["msg"]["run"],"r1");
         assert_eq!(app.publish.receiver_count(),before+1);
+        let mut other=client().get(format!("{base}/stream?run=r2&to=lead")).send().await.unwrap();
+        assert_eq!(other.status(),200);
+        assert!(other.chunk().await.unwrap().is_some());
+        drop(app.connect_lead("r3",false,std::process::id() as i32).unwrap());
+        assert!(app.connect_lead("r2",false,std::process::id() as i32).is_err());
+        drop(other);
         assert_eq!(client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap().status(),409);
         drop(desktop);
         assert!(app.connect_lead("r1",false,std::process::id() as i32).is_err());

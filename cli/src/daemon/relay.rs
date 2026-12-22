@@ -6,10 +6,10 @@ use std::sync::Mutex as Directory;
 #[derive(Default)]
 pub(super) struct Relays {
     leads: Directory<HashMap<String, Lead>>,
-    streams: Directory<HashSet<Option<String>>>,
+    streams: Directory<HashSet<String>>,
 }
 
-pub(super) struct Subscription(App, Option<String>);
+pub(super) struct Subscription(App, String);
 
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -47,20 +47,14 @@ impl Drop for Connection {
 impl Daemon {
     // Reserve delivery for the lifetime of the stream body, including replay.
     // Unfiltered telemetry subscribers do not consume any lead's inbox.
-    pub(super) fn subscribe_lead(self: &App, run: Option<String>) -> Result<Subscription> {
+    pub(super) fn subscribe_lead(self: &App, run: &str) -> Result<Subscription> {
         let leads = self.relays.leads.lock().unwrap();
         let mut streams = self.relays.streams.lock().unwrap();
         ensure!(
-            !leads
-                .iter()
-                .any(|(id, lead)| !lead.desktop && run.as_ref().is_none_or(|r| r == id))
-                && !streams
-                    .iter()
-                    .any(|id| run.is_none() || id.is_none() || *id == run),
+            leads.get(run).is_none_or(|lead| lead.desktop) && streams.insert(run.into()),
             "The lead already has an inbox consumer."
         );
-        streams.insert(run.clone());
-        Ok(Subscription(self.clone(), run))
+        Ok(Subscription(self.clone(), run.into()))
     }
 
     pub(crate) fn lead_session(&self, run: &str) -> Option<String> {
@@ -104,7 +98,7 @@ impl Daemon {
         if !desktop {
             let streams = self.relays.streams.lock().unwrap();
             ensure!(
-                !streams.contains(&None) && !streams.contains(&Some(run.into())),
+                !streams.contains(run),
                 "A stream already delivers this lead's inbox."
             );
         }

@@ -222,10 +222,18 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .transpose()
         .map_err(bad)?
         .unwrap_or(0);
-    let subscription = (to.as_deref() == Some("lead"))
-        .then(|| app.subscribe_lead(run.clone()))
-        .transpose()
-        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+    let subscription = if to.as_deref() == Some("lead") {
+        let run = run
+            .as_deref()
+            .filter(|id| crate::workspace::valid_run(id))
+            .ok_or_else(|| bad("Specify a valid run for the lead inbox."))?;
+        Some(
+            app.subscribe_lead(run)
+                .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?,
+        )
+    } else {
+        None
+    };
     let plans = to.is_none() && params.contains_key("usage");
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
