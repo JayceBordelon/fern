@@ -56,3 +56,71 @@ pub(crate) fn lead_session(pid: i32, workers: &[i32]) -> Result<String> {
     }
     Ok(format!("{pid}-{start}"))
 }
+
+#[cfg(target_os = "macos")]
+fn children(parent: i32) -> Vec<i32> {
+    let mut pids = vec![0; 16];
+    loop {
+        let size = std::mem::size_of_val(pids.as_slice()) as i32;
+        // SAFETY: the buffer is writable for size bytes. The return value counts PIDs.
+        let count = unsafe { libc::proc_listchildpids(parent, pids.as_mut_ptr().cast(), size) };
+        if count < pids.len() as i32 {
+            pids.truncate(count.max(0) as usize);
+            return pids;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn children(parent: i32) -> Vec<i32> {
+    // A harness can start a tool on any thread.
+    std::fs::read_dir(format!("/proc/{parent}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|thread| std::fs::read_to_string(thread.path().join("children")).ok())
+        .flat_map(|line| {
+            line.split_whitespace()
+                .filter_map(|s| s.parse().ok())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct Descendants(Vec<(i32, u64)>);
+
+impl Descendants {
+    // Snapshot before terminating the harness. Reparenting loses these edges.
+    pub(crate) fn of(root: i32) -> Self {
+        let mut tree = Self::default();
+        let mut stack = vec![root];
+        let mut seen = std::collections::HashSet::from([root]);
+        while let Some(parent) = stack.pop() {
+            for pid in children(parent) {
+                if pid > 1
+                    && seen.insert(pid)
+                    && let Some((actual, start)) = info(pid)
+                    && actual == parent
+                {
+                    stack.push(pid);
+                    tree.0.push((pid, start));
+                }
+            }
+        }
+        tree
+    }
+
+    pub(crate) fn signal(&self, signal: i32) -> bool {
+        let mut live = false;
+        for &(pid, start) in self.0.iter().rev() {
+            if info(pid).is_some_and(|(_, current)| current == start) {
+                // SAFETY: only positive descendants whose original start time
+                // still matches are targeted, even after the grace period.
+                live |= unsafe { libc::kill(pid, signal) == 0 };
+            }
+        }
+        live
+    }
+}

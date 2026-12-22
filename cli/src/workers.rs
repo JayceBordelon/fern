@@ -2,7 +2,9 @@
 //! The directory is locked only for short in-memory changes, never while waiting for I/O.
 use crate::{
     daemon::{Daemon, messages::message},
-    failures, harness, local, now_ms, router, workspace,
+    failures, harness, local, now_ms,
+    process::Descendants,
+    router, workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
@@ -824,6 +826,7 @@ impl Daemon {
             .record(|i| Ok(i.worker_start(agent, source(&harness), now_ms())))
             .await
         {
+            Descendants::of(pid).signal(libc::SIGKILL);
             signal_group(pid, libc::SIGKILL);
             let _ = child.wait().await;
             let mut all = self.workers.all.lock().unwrap();
@@ -1124,11 +1127,15 @@ impl Daemon {
             exited.notify_one();
             Ok::<_, anyhow::Error>(status)
         };
+        let mut descendants = Descendants::default();
         let close_group = async {
             tokio::select! {
                 _ = exited.notified() => {}
                 // Antigravity can linger after its final response.
-                _ = async { closed.cancelled().await; sleep(Duration::from_secs(2)).await }, if harness == "agy" => {}
+                _ = async { closed.cancelled().await; sleep(Duration::from_secs(2)).await }, if harness == "agy" => {
+                    descendants = Descendants::of(pid);
+                    descendants.signal(libc::SIGTERM);
+                }
             }
             if signal_group(pid, libc::SIGTERM) {
                 sleep(Duration::from_millis(1500)).await;
@@ -1144,15 +1151,21 @@ impl Daemon {
             _ = silent, if harness == "claude" => Some(Err(anyhow::anyhow!("Claude produced no output for 10 minutes after stdin closed. Background work is incomplete."))),
             _ = close_group => Some(Err(anyhow::anyhow!("worker exited but its output pipes remained open"))),
         };
-        // A harness can leave a grandchild alive after closing its output descriptors.
-        if signal_group(pid, libc::SIGTERM) {
+        // A tool can start a new group. Snapshot before SIGTERM or it can
+        // be reparented before the harness has even been reaped.
+        if child.id().is_some() {
+            descendants = Descendants::of(pid);
+        }
+        let tools = descendants.signal(libc::SIGTERM);
+        if signal_group(pid, libc::SIGTERM) || tools {
             let _ = timeout(Duration::from_millis(1500), async {
                 let _ = child.wait().await;
-                while signal_group(pid, 0) {
+                while signal_group(pid, 0) || descendants.signal(0) {
                     sleep(Duration::from_millis(25)).await
                 }
             })
             .await;
+            descendants.signal(libc::SIGKILL);
             signal_group(pid, libc::SIGKILL);
         }
         let _ = child.wait().await;

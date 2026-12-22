@@ -730,6 +730,24 @@ async fn low_disk() {
     app.store.close().await.unwrap();
 }
 
+// The fixture harness invokes this test as a tool. Its child leaves the
+// worker group, ignores TERM and stays alive even after its parent exits.
+#[test]
+fn tool_in_a_private_group() {
+    use std::os::unix::process::CommandExt;
+    if env::var_os("FIXTURE_BIN").is_none() {
+        return;
+    }
+    std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap '' TERM; echo $$ > detached.pid; exec /bin/sleep 20",
+        ])
+        .process_group(0)
+        .status()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn stop_kills_descendants() {
     if !isolated_here("stop_kills_descendants") {
@@ -761,12 +779,20 @@ async fn stop_kills_descendants() {
     })
     .await
     .unwrap();
+    until(|| fs::read_to_string("detached.pid").is_ok_and(|v| !v.is_empty())).await;
+    let detached = fs::read_to_string("detached.pid")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: read the group of our fixture child.
+    assert_eq!(unsafe { libc::getpgid(detached) }, detached);
     drop(response);
     assert_eq!(app.publish.receiver_count(), before);
     assert_eq!(app.workers.mailbox_count(), 1);
     tool(&app, "worker_stop", json!({"worker":id})).await;
     assert_eq!(app.workers.mailbox_count(), 0);
-    for process in [pid, child] {
+    for process in [pid, child, detached] {
         // SAFETY: signal zero only checks existence of our fixture processes.
         timeout(Duration::from_secs(3), async {
             while unsafe { libc::kill(process, 0) } == 0 {

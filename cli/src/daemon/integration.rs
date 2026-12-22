@@ -56,6 +56,7 @@ case "$resumed:$task" in
   *descendant*)
     /bin/sleep 60 &
     echo $! > "$FERN_AGENT.child"
+    "$FIXTURE_BIN" --exact daemon::integration::delivery::tool_in_a_private_group &
     wait ;;
   *orphan*) /bin/sleep 6 & echo '{"type":"result","result":"child exited"}' ;;
   *linger*) exec /bin/sleep 30 ;;
@@ -139,6 +140,7 @@ fn isolated(test: &str) -> String {
         .env("FERN_HOME", home.path())
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
+        .env("FIXTURE_BIN", env::current_exe().unwrap())
         .env("FERN_ISOLATED", "1");
     if test.ends_with("low_disk") {
         command.env("FERN_MIN_FREE_GB", "999999");
