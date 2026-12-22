@@ -896,7 +896,7 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn open_creates_v11_schema_in_wal_mode() -> Result<()> {
+    async fn open_creates_current_schema_in_wal_mode() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         let store = Store::open(&path).await?;

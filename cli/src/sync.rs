@@ -226,6 +226,11 @@ impl Syncer {
         .await
     }
 
+    #[cfg(test)]
+    pub(crate) async fn pause_snapshots(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.snapshot_lock.lock().await
+    }
+
     pub async fn note_failure(&self, failure: Value, id: &str) {
         self.sharing_snapshot().await;
         self.state

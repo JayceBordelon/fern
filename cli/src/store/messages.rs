@@ -202,6 +202,18 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn pending_runs(&self) -> Result<Vec<String>> {
+        self.call(|db| {
+            let mut stmt = db
+                .conn
+                .prepare("SELECT DISTINCT run_id FROM worker_inbox")?;
+            Ok(stmt
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     pub(crate) async fn worker_pending(&self, run: String) -> Result<Vec<(Value, Value)>> {
         self.call(move |db| {
             let mut stmt = db.conn.prepare(

@@ -46,9 +46,13 @@ Workers can call `say({"text":"I found the resize bug."})` independently of mile
 
 The driver can call `routing_guide` to load [model recommendations](../cli/routing-guide.json). They draw on external benchmarks, where models attempt a set of tasks and are scored against stated criteria. Fern does not grade each worker’s answer or use these scores for automatic routing. The driver should set `model` only when you name a model.
 
-Use `effort` to request an exact supported level. A named model that lacks the level returns the supported choices. The start result and `task_list` show the resolved effort, its source, access and workspace.
+Omit `effort` in `worker_start` to use the selected model’s [catalog default](../cli/models.json). Claude Opus 5.6 and Sonnet 5.6 both start at `medium`. Task size defaults to `medium` and affects the quota requirement and cost estimate. Fern compares costs at each candidate’s resolved effort.
 
-Set the task type and size in `worker_start`. Size defaults to medium. Fern picks the highest supported effort up to the task's target, then compares estimated token costs.
+A retry is a new `worker_start` in the same run with the same task type and the latest matching worker’s original or current title. Fern ignores extra whitespace and preserves case. You can revise the prompt or change models. A follow-up with `worker_send` continues the existing worker at the same effort.
+
+If the previous attempt failed or you used `report_failure` for an incomplete or incorrect result, Fern raises effort one level from that attempt, from `medium` to `high`, then `xhigh`, then `max`. The selected model’s highest supported level is the ceiling. A successful attempt without a failure report resets the next start to the model default.
+
+An explicit `effort` takes precedence. Fern keeps it across failed retries until you choose a different level. A named model that cannot honor it returns the supported choices. The start result and `task_list` show `effort` and `effort_source` (`explicit`, `default` or `climbed`), access and workspace. A retry at the ceiling still reports `climbed`.
 
 Fern starts with the cheapest eligible model. On later starts of the same task type, it skips models with recent worker failures and steps up by cost. If all eligible models have failed, Fern returns an error. Set `FERN_FAILURE_WINDOW_DAYS` before starting the daemon to change the default 14-day window.
 
@@ -72,4 +76,8 @@ Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<r
 
 A running worker can use `commit` to stage its changes and return the commit ID for the lead to integrate.
 
-Workers run with full access by default. Set `full_access: false` for sandboxed file access with internet. For shell commands in sandboxed Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available.
+Workers run with full access by default. Set `full_access: false` to sandbox file access. Sandboxed Codex and Antigravity workers can use the network.
+
+**Sandboxed Claude has no general shell network access.** WebFetch and WebSearch remain available. For Bash commands such as `curl`, Fern preapproves up to 128 HTTP or HTTPS host and port pairs from URLs in the current launch text. Include every required URL, including redirect destinations, in the task or resume message. Repeat them on each resume. A mid-turn message cannot change a running sandbox.
+
+The [Claude Code sandbox settings](https://code.claude.com/docs/en/settings-reference#sandbox-network-alloweddomains) support individual domains and subdomains. A bare wildcard does not grant general outbound access. The start result’s `access.internet` includes web tools.

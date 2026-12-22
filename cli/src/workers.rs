@@ -2,7 +2,9 @@
 //! The directory is locked only for short in-memory changes, never while waiting for I/O.
 use crate::{
     daemon::{Daemon, messages::message},
-    failures, harness, local, now_ms, router, workspace,
+    failures, harness, local, now_ms,
+    process::Descendants,
+    router, workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
@@ -144,6 +146,7 @@ struct Worker {
     history: Vec<String>,
     delivered_seq: Option<i64>,
     question: Option<i64>,
+    lead_session: Option<String>,
     token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
@@ -257,7 +260,12 @@ impl Worker {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
     }
     fn prompt(&self, prompt: &str) -> String {
-        format!("{prompt}
+        let network = if !self.full && self.harness() == "claude" {
+            "\n\nBash has no general internet access. Only HTTP and HTTPS destinations listed by URL at launch can be preapproved. Use WebFetch or WebSearch for other sites."
+        } else {
+            ""
+        };
+        format!("{prompt}{network}
 
 Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
     }
@@ -294,12 +302,18 @@ impl Workers {
             .with_context(|| format!("No worker \"{id}\" in this run."))?;
         Ok(f(w))
     }
-    pub(crate) fn owns_group(&self, group: i32) -> bool {
-        self.all
-            .lock()
-            .unwrap()
-            .values()
-            .any(|w| w.pid == Some(group))
+    pub(crate) fn check_lead(&self, run: &str, pid: i32) -> Result<String> {
+        let workers = self.all.lock().unwrap();
+        let pids: Vec<_> = workers.values().filter_map(|w| w.pid).collect();
+        let session = crate::process::lead_session(pid, &pids)?;
+        ensure!(
+            workers
+                .values()
+                .filter(|w| w.run == run)
+                .all(|w| w.lead_session.as_deref() == Some(&session)),
+            "This run has workers from another lead session. Start a new run."
+        );
+        Ok(session)
     }
     pub(crate) fn authenticated(&self, run: &str, id: &str, secret: &str) -> bool {
         self.with(run, id, |w| {
@@ -604,6 +618,7 @@ impl Daemon {
         let w = Worker {
             id: id.clone(),
             run: run.into(),
+            lead_session: self.lead_session(run),
             start_title: title.clone(),
             title,
             task: task.into(),
@@ -822,6 +837,7 @@ impl Daemon {
             .record(|i| Ok(i.worker_start(agent, source(&harness), now_ms())))
             .await
         {
+            Descendants::of(pid).signal(libc::SIGKILL);
             signal_group(pid, libc::SIGKILL);
             let _ = child.wait().await;
             let mut all = self.workers.all.lock().unwrap();
@@ -1036,9 +1052,11 @@ impl Daemon {
                 .signal(run, id, "say", &json!({"text":"Codex is reconnecting."}))
                 .await;
         };
+        let activity = Notify::new();
         let read = async {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
+                activity.notify_one();
                 let (session, note, ended, ack, retry) = self.workers.with(run, id, |w| {
                     let previous = w.delivered_seq;
                     let (session, note) = w.read_line(harness, &line);
@@ -1082,14 +1100,14 @@ impl Daemon {
             closed.cancel();
             Ok::<_, anyhow::Error>(())
         };
-        let finish_input = async {
+        // Claude may start a fresh turn when background work finishes,
+        // even after stdin closes. Only sustained silence can end this wait.
+        let silent = async {
             closed.cancelled().await;
-            sleep(Duration::from_secs(if harness == "claude" {
-                30
-            } else {
-                2
-            }))
-            .await;
+            while timeout(Duration::from_secs(600), activity.notified())
+                .await
+                .is_ok()
+            {}
         };
         let drain = async {
             let mut tail = Vec::new();
@@ -1099,6 +1117,7 @@ impl Daemon {
                 if n == 0 {
                     break;
                 }
+                activity.notify_one();
                 // The marker can span two pipe reads.
                 let start = tail.len().saturating_sub(RECONNECT.len() - 1);
                 tail.extend_from_slice(&buf[..n]);
@@ -1119,11 +1138,15 @@ impl Daemon {
             exited.notify_one();
             Ok::<_, anyhow::Error>(status)
         };
+        let mut descendants = Descendants::default();
         let close_group = async {
             tokio::select! {
                 _ = exited.notified() => {}
-                // Answered and out of input, yet still running.
-                _ = finish_input, if harness != "codex" => {}
+                // Antigravity can linger after its final response.
+                _ = async { closed.cancelled().await; sleep(Duration::from_secs(2)).await }, if harness == "agy" => {
+                    descendants = Descendants::of(pid);
+                    descendants.signal(libc::SIGTERM);
+                }
             }
             if signal_group(pid, libc::SIGTERM) {
                 sleep(Duration::from_millis(1500)).await;
@@ -1136,17 +1159,24 @@ impl Daemon {
             _ = cancel.cancelled() => None,
             _ = self.stop.cancelled() => None,
             res = async {tokio::try_join!(wait,read,drain)} => Some(res),
+            _ = silent, if harness == "claude" => Some(Err(anyhow::anyhow!("Claude produced no output for 10 minutes after stdin closed. Background work is incomplete."))),
             _ = close_group => Some(Err(anyhow::anyhow!("worker exited but its output pipes remained open"))),
         };
-        // A harness can leave a grandchild alive after closing its output descriptors.
-        if signal_group(pid, libc::SIGTERM) {
+        // A tool can start a new group. Snapshot before SIGTERM or it can
+        // be reparented before the harness has even been reaped.
+        if child.id().is_some() {
+            descendants = Descendants::of(pid);
+        }
+        let tools = descendants.signal(libc::SIGTERM);
+        if signal_group(pid, libc::SIGTERM) || tools {
             let _ = timeout(Duration::from_millis(1500), async {
                 let _ = child.wait().await;
-                while signal_group(pid, 0) {
+                while signal_group(pid, 0) || descendants.signal(0) {
                     sleep(Duration::from_millis(25)).await
                 }
             })
             .await;
+            descendants.signal(libc::SIGKILL);
             signal_group(pid, libc::SIGKILL);
         }
         let _ = child.wait().await;
@@ -1158,10 +1188,10 @@ impl Daemon {
                 w.output.ended,
             )
         })?;
+        let (exit, (), stderr) = result?;
         if harness == "claude" && ended && error.is_none() {
             return Ok(());
         }
-        let (exit, (), stderr) = result?;
         let diagnostic = |line: &&str| harness != "codex" || !line.contains(RECONNECT);
         if !(harness == "codex" && exit.success() && ended && error.is_none())
             && let Some(line) = stderr
@@ -1236,7 +1266,11 @@ impl Worker {
             }
             return (None, None);
         };
-        if harness == "claude" && m["type"] == "user" {
+        if harness == "claude"
+            && m["type"] == "user"
+            && m["isReplay"] == true
+            && m["parent_tool_use_id"].is_null()
+        {
             let content = &m["message"]["content"];
             if content.is_string()
                 || content.as_array().is_some_and(|parts| {
@@ -1255,8 +1289,12 @@ impl Worker {
                 self.received();
             }
         }
+        // Once sealed, later messages belong to a resume. A background
+        // result still supersedes the earlier reply from this process.
+        let sealed = self.output.ended;
         let session = self.output.read(harness, &m);
         if harness == "claude"
+            && !sealed
             && m["type"] == "result"
             && !self.inbox.as_mut().unwrap().seal_if_answered()
         {
@@ -1354,6 +1392,8 @@ mod tests {
         );
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
+        // The workers belong to this process's lead session, so it may attach as their lead.
+        let session = crate::process::lead_session(std::process::id() as i32, &[])?;
         for (run, id, cwd) in [
             ("r", "w1", "/project"),
             ("r", "w2", "/runs/r/w2"),
@@ -1367,6 +1407,7 @@ mod tests {
                 branch: Some(format!("fern/{run}/{id}")),
                 base: Some("original".into()),
                 prompt: "private".into(),
+                lead_session: Some(session.clone()),
                 ..Default::default()
             };
             app.workers.all.lock().unwrap().insert(id.into(), worker);
@@ -1375,7 +1416,7 @@ mod tests {
             local::request("worktrees", json!({"run":"r"})).await?,
             json!({"w2":{"path":"/runs/r/w2","branch":"fern/r/w2","base":"original"}})
         );
-        let (_lead, _) = local::lead("r", None).await?;
+        let _lead = local::lead("r", None).await?;
         let attached = local::request("worktrees", json!({"run":"r"})).await?;
         assert_eq!(
             attached["lead"]["path"],
@@ -1529,6 +1570,102 @@ mod tests {
             route: json!({"harness":harness,"model":model,"effort":"high"}),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn slow_failure_capture_leaves_worker_changes_unlocked() -> Result<()> {
+        let app = Daemon::new(
+            crate::store::Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let worker = started("claude", "claude-haiku-5-5", true);
+        let child = tokio::process::Command::new("/usr/bin/false")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let launch = Launch {
+            child,
+            input: String::new(),
+            token: "test".into(),
+            workspace: None,
+        };
+        let pause = app.sync.pause_snapshots().await;
+        app.activate(worker, launch, "worker.started", &[]).await?;
+        timeout(Duration::from_secs(3), async {
+            while !app
+                .workers
+                .with("r", "w1", |w| w.status == "failed")
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        // Let the final event finish saving. The failure snapshot is still blocked.
+        drop(
+            timeout(Duration::from_secs(1), app.workers.changes.lock())
+                .await
+                .context("automatic capture held the lock")?,
+        );
+        let done = app.workers.with("r", "w1", |w| w.done.clone())?;
+        assert!(!done.is_cancelled());
+        drop(pause);
+        timeout(Duration::from_secs(3), done.cancelled()).await?;
+
+        let pause = app.sync.pause_snapshots().await;
+        let args = json!({"worker":"w1","kind":"incomplete","blame":"worker","explanation":"missing file"});
+        let report = app.worker_call("r", "report_failure", &args);
+        tokio::pin!(report);
+        assert!(futures_util::poll!(&mut report).is_pending());
+        assert!(
+            app.workers.changes.try_lock().is_ok(),
+            "report_failure held the lock"
+        );
+        drop(pause);
+        assert_eq!(report.await?["recorded"], true);
+        app.store.close().await
+    }
+
+    #[test]
+    fn only_sandboxed_claude_warns_about_restricted_shell_network() {
+        for (harness, full, restricted) in [
+            ("claude", false, true),
+            ("claude", true, false),
+            ("codex", false, false),
+            ("agy", false, false),
+        ] {
+            let prompt = started(harness, "test", full).prompt("task");
+            assert_eq!(
+                prompt.contains("Bash has no general internet access"),
+                restricted
+            );
+        }
+    }
+
+    #[test]
+    fn only_top_level_claude_replays_confirm_delivery() {
+        let mut w = started("claude", "claude-haiku-5-5", true);
+        let batch = [Delivery {
+            seq: 42,
+            text: "next".into(),
+        }];
+        let (inbox, _input) = Mailbox::open("claude", "next".into(), &batch);
+        w.inbox = Some(inbox);
+        for event in [
+            json!({"type":"user","message":{"role":"user","content":"subagent task"}}),
+            json!({"type":"user","parent_tool_use_id":"toolu_1","message":{"content":"nested"}}),
+            json!({"type":"user","isReplay":true,"parent_tool_use_id":"toolu_1","message":{"content":"nested"}}),
+            json!({"type":"user","isReplay":true,"message":{"content":[{"type":"tool_result","content":"ok"}]}}),
+        ] {
+            w.read_line("claude", &event.to_string());
+            assert_eq!(w.delivered_seq, None, "{event}");
+        }
+        w.read_line("claude", r#"{"type":"user","isReplay":true,"parent_tool_use_id":null,"message":{"content":"next"}}"#);
+        assert_eq!(w.delivered_seq, Some(42));
     }
 
     #[test]

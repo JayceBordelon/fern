@@ -117,6 +117,7 @@ pub mod failures;
 pub mod handoff;
 pub mod harness;
 pub mod ingest;
+mod process;
 pub mod router;
 pub mod store;
 pub mod sync;

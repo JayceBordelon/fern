@@ -639,6 +639,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registration_checks_parents_and_the_original_lead_session() -> Result<()> {
+        use crate::{local, store::Store};
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let listener = local::listen(&crate::state_dir())?;
+        let server = tokio::spawn(local::serve(listener, app.clone()));
+        let pid = std::process::id() as i32;
+        let connection = app.connect_lead("owned", false, pid)?;
+        let owner = app.lead_session("owned");
+        let error = local::lead("owned", None).await.err().unwrap();
+        assert!(error.to_string().contains("already connected"), "{error}");
+        drop(connection);
+
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .env_remove("FERN_WORKER_TOKEN")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()?;
+        let peer = child.id().unwrap() as i32;
+        app.workers.all.lock().unwrap().insert(
+            "w1".into(),
+            Worker {
+                run: "owned".into(),
+                lead_session: owner,
+                pid: Some(pid),
+                ..Default::default()
+            },
+        );
+        let reason = app.connect_lead("new", false, peer).err().unwrap();
+        assert!(
+            reason.to_string().contains("worker or its shell"),
+            "{reason}"
+        );
+        app.workers.with("owned", "w1", |w| w.pid = None)?;
+        let reason = app.connect_lead("owned", false, peer).err().unwrap();
+        assert!(
+            reason.to_string().contains("another lead session"),
+            "{reason}"
+        );
+        drop(app.connect_lead("owned", false, pid)?);
+        drop(app.connect_lead("new", false, peer)?);
+        child.kill().await?;
+        server.abort();
+        app.store.close().await
+    }
+
+    #[tokio::test]
     async fn disconnect_clears_leftovers_once_the_last_worker_finishes() -> Result<()> {
         use crate::{local, store::Store};
         let app = Daemon::new(
@@ -649,8 +700,9 @@ mod tests {
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
         for disconnect_first in [false, true] {
-            let (relay, _) = local::lead("r", None).await?;
+            let relay = local::lead("r", None).await?;
             let leftover = Worker {
+                lead_session: app.lead_session("r"),
                 id: "w1".into(),
                 run: "r".into(),
                 status: "idle",
