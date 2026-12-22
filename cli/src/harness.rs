@@ -125,6 +125,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     let root = cwd.to_str().context("the workspace must be UTF-8")?;
     cmd.current_dir(cwd);
     let config = stdio_mcp(
+        harness,
         fern.to_str().context("Invalid CLI path")?,
         &desktop_mcp_args(run, root),
     );
@@ -722,6 +723,9 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_OTLP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
         "-c".to_owned(),
         "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
+        // Keep Fern in the initial tool list without disabling search for other servers.
+        "-c".to_owned(),
+        r#"mcp_servers.fern.omit_tools_from=["deferred"]"#.to_owned(),
     ])
 }
 
@@ -744,8 +748,18 @@ fn desktop_mcp_args(run: &str, cwd: &str) -> Vec<String> {
     args
 }
 
-fn stdio_mcp(command: &str, args: &[String]) -> Value {
-    json!({ "mcpServers": { "fern": { "command": command, "args": args } } })
+fn stdio_mcp(harness: &str, command: &str, args: &[String]) -> Value {
+    let mut server = json!({ "command": command, "args": args });
+    if harness == "claude" {
+        server["alwaysLoad"] = true.into();
+    } else if harness == "agy" {
+        // Antigravity loads individual schemas. The relay still decides which tools to offer.
+        let tools: Vec<Value> = serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+        for tool in tools {
+            server["tools"][tool["name"].as_str().unwrap()] = json!({"eager":true});
+        }
+    }
+    json!({ "mcpServers": { "fern": server } })
 }
 
 fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
@@ -753,7 +767,7 @@ fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
     if channel {
         args.push("--claude-channel".into());
     }
-    stdio_mcp(&exe.to_string_lossy(), &args)
+    stdio_mcp("claude", &exe.to_string_lossy(), &args)
 }
 
 fn claude_settings(run: &str, exe: &Path) -> Value {
@@ -786,7 +800,7 @@ fn shell_quote(word: &str) -> String {
 }
 
 fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
-    let config = stdio_mcp(&fern_command()?, &mcp_args(run, agent));
+    let config = stdio_mcp("agy", &fern_command()?, &mcp_args(run, agent));
     agy_workspace_at(&config, agent.is_none() && orchestrate)
 }
 
@@ -1018,7 +1032,7 @@ fn worker_at(
             }
             command
                 .arg("--mcp-config")
-                .arg(stdio_mcp(&fern_command()?, &mcp_args(run, Some(id))).to_string());
+                .arg(stdio_mcp(harness, &fern_command()?, &mcp_args(run, Some(id))).to_string());
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
@@ -1263,11 +1277,13 @@ mod tests {
     fn claude_channel_is_an_explicit_terminal_lead_option() {
         let exe = Path::new("/bin/fern");
         let default = claude_lead_mcp("r1", exe, false);
+        assert_eq!(default["mcpServers"]["fern"]["alwaysLoad"], true);
         assert_eq!(
             default["mcpServers"]["fern"]["args"],
             json!(["mcp", "--run", "r1"])
         );
         let enabled = claude_lead_mcp("r1", exe, true);
+        assert_eq!(enabled["mcpServers"]["fern"]["alwaysLoad"], true);
         assert_eq!(
             enabled["mcpServers"]["fern"]["args"],
             json!(["mcp", "--run", "r1", "--claude-channel"])
@@ -1421,6 +1437,27 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn workers_load_fern_tools_on_start_and_resume() {
+        for (resume, full) in [(None, false), (Some("saved"), true)] {
+            let worker = |harness: &str| {
+                let exe = Path::new("/stub").join(harness);
+                worker_at(&exe, harness, "r", "w1", "m", "low", "task", resume, full).unwrap()
+            };
+            let claude = worker("claude");
+            let args = strings(&claude.cmd);
+            let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+            let config: Value = serde_json::from_str(&args[at + 1]).unwrap();
+            assert_eq!(config["mcpServers"]["fern"]["alwaysLoad"], true);
+            assert!(env_value(&claude.cmd, "ENABLE_TOOL_SEARCH").is_none());
+
+            let codex = strings(&worker("codex").cmd);
+            assert!(codex.windows(2).any(|pair| {
+                pair == ["-c", r#"mcp_servers.fern.omit_tools_from=["deferred"]"#]
+            }));
+        }
     }
 
     #[test]
@@ -1769,6 +1806,8 @@ mod tests {
             let worker = sandboxed_worker("agy", resume);
             let args = strings(&worker.cmd);
             let flag = |name| &args.windows(2).find(|a| a[0] == name).unwrap()[1];
+            let path = Path::new(flag("--add-dir")).join(".agents/mcp_config.json");
+            let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             let settings: Value = serde_json::from_str(flag("--settings")).unwrap();
             assert_eq!(settings["allowNonWorkspaceAccess"], false);
             let grants = settings["permissions"]["allow"].as_array().unwrap();
@@ -1782,6 +1821,7 @@ mod tests {
                 "say",
             ] {
                 assert!(grants.contains(&json!(format!("mcp(fern/{name})"))));
+                assert_eq!(config["mcpServers"]["fern"]["tools"][name]["eager"], true);
             }
             for rule in grants {
                 let rule = rule.as_str().unwrap();
@@ -1976,10 +2016,19 @@ mod tests {
                 serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
             };
             assert_eq!(prepared.cmd.as_std().get_current_dir(), Some(cwd));
-            assert_eq!(
-                config["mcpServers"]["fern"],
-                json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]})
-            );
+            let mut expected =
+                json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]});
+            if harness == "claude" {
+                expected["alwaysLoad"] = true.into();
+                assert!(env_value(&prepared.cmd, "ENABLE_TOOL_SEARCH").is_none());
+            } else {
+                let tools = &config["mcpServers"]["fern"]["tools"];
+                for name in ["worker_start", "worker_send", "worker_stop", "task_list"] {
+                    assert_eq!(tools[name]["eager"], true);
+                }
+                expected["tools"] = tools.clone();
+            }
+            assert_eq!(config, json!({"mcpServers":{"fern":expected}}));
         }
     }
 
@@ -2075,6 +2124,7 @@ mod tests {
             json!(["mcp", "--run", "r7", "--worker-cwd", cwd])
         );
         assert_eq!(server["default_tools_approval_mode"], "approve");
+        assert_eq!(server["omit_tools_from"], json!(["deferred"]));
         for key in ["FERN_HOME", "FERN_HTTP_PORT", "FERN_OTLP_PORT"] {
             assert!(server["env_vars"].as_array().unwrap().contains(&json!(key)));
         }
