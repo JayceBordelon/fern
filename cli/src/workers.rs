@@ -1159,7 +1159,17 @@ impl Output {
             ("agy", _, "result") => {
                 session = result["conversation_id"].as_str();
                 if result["status"] == "SUCCESS" {
-                    self.reply = result["response"].as_str().map(str::to_owned)
+                    let reply = result["response"].as_str();
+                    if reply.is_none_or(|text| text.trim().is_empty())
+                        && result["denied_actions"]
+                            .as_array()
+                            .is_some_and(|a| !a.is_empty())
+                    {
+                        self.error =
+                            Some("Antigravity denied a tool request and returned no reply.".into());
+                    } else {
+                        self.reply = reply.map(str::to_owned);
+                    }
                 } else {
                     // Nobody can answer a worker's prompt, so a turn that waits for one is over.
                     let waiting = "Antigravity needs an approval to continue. Its own settings decide what a worker can do without full_access.";
@@ -1217,7 +1227,17 @@ mod tests {
             (json!({"event":"step_update"}), false, None),
             (json!({"event":"error","error":"down"}), true, Some("down")),
             (
-                result(json!({"status":"SUCCESS","response":"ok"})),
+                result(json!({"status":"SUCCESS","response":"ok","denied_actions":[{}]})),
+                true,
+                None,
+            ),
+            (
+                result(json!({"status":"SUCCESS","response":"","denied_actions":[{}]})),
+                true,
+                Some("Antigravity denied a tool request"),
+            ),
+            (
+                result(json!({"status":"SUCCESS","response":"","denied_actions":[]})),
                 true,
                 None,
             ),

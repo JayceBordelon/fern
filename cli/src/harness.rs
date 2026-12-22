@@ -893,7 +893,16 @@ fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf
             .filter(|p| p.is_absolute() && p.parent().is_some() && Some(p.as_path()) != home)
             .or_else(|| home.map(|h| h.join(default)))
     };
-    let mut allow = vec!["read_url(*)".to_owned(), "download_url(*)".to_owned()];
+    // Headless sessions cannot approve MCP calls interactively. Limit this
+    // grant to worker communication, including on a resumed conversation.
+    let mut allow = vec![
+        "read_url(*)".to_owned(),
+        "download_url(*)".to_owned(),
+        "mcp(fern/milestones)".to_owned(),
+        "mcp(fern/tell_lead)".to_owned(),
+        "mcp(fern/worker_state)".to_owned(),
+        "mcp(fern/say)".to_owned(),
+    ];
     let cargo = root("CARGO_HOME", ".cargo");
     let paths = ["bin", "registry", "git"].map(|name| cargo.as_ref().map(|dir| dir.join(name)));
     for path in paths
@@ -1636,10 +1645,14 @@ mod tests {
             let grants = settings["permissions"]["allow"].as_array().unwrap();
             assert!(grants.contains(&json!("read_url(*)")));
             assert!(grants.contains(&json!("download_url(*)")));
+            for name in ["milestones", "tell_lead", "worker_state", "say"] {
+                assert!(grants.contains(&json!(format!("mcp(fern/{name})"))));
+            }
             for rule in grants {
                 let rule = rule.as_str().unwrap();
                 assert!(
                     matches!(rule, "read_url(*)" | "download_url(*)")
+                        || (rule.starts_with("mcp(fern/") && !rule.contains('*'))
                         || (rule.starts_with("read_file(/") && !rule.contains('*')),
                     "{rule}"
                 );
@@ -1665,6 +1678,10 @@ mod tests {
             json!([
                 "read_url(*)",
                 "download_url(*)",
+                "mcp(fern/milestones)",
+                "mcp(fern/tell_lead)",
+                "mcp(fern/worker_state)",
+                "mcp(fern/say)",
                 "read_file(/tools/cargo/bin)",
                 "read_file(/tools/cargo/registry)",
                 "read_file(/tools/cargo/git)",
