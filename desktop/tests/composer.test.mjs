@@ -492,3 +492,14 @@ test("Disconnect releases an unconfirmed worker steer for the same lead to take 
   emit("sent",{turn:"two"});await tick();
   assert.equal(mark(),1);
 });
+
+test("A busy chat without steering leaves the relay in the mailbox",async t=>{
+  const {mail,emit,nodes,actions}=await setup(t,"agy",false,true)
+  mail(1)
+  await tick()
+  assert.equal(nodes.outbox.hidden,true)
+  assert.deepEqual(actions,[])
+  emit("done",{status:"completed"})
+  await tick()
+  assert.match(actions[0].text,/Question 1/)
+})

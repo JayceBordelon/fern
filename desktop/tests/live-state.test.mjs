@@ -28,6 +28,8 @@ test("The test DOM provides live layer measurements and animation cleanup",()=>{
 // Drive the controller with real chat and roster event shapes. Advance frames explicitly
 // so several tool events can arrive before painting and old animations can finish late.
 async function controller(name,live=true){
+  const storage=new Map()
+  globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}
   const {node,Node,animations}=fakeDom(), mount=node("crew");
   const events={}, frames=[];
   globalThis.window={fernPalette:JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url))),
@@ -581,4 +583,32 @@ test("Failures from the gap stay marked when the roster reconnects in either ord
   connection("live")
   frame()
   assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead","w2"])
+})
+
+test("A relay only lights the Orchestrator after the chat confirms a turn",async t=>{
+  const {run,chat,events,fire,connection,mount,frame}=await controller("relay")
+  t.after(()=>fire("fern-follow",""))
+  t.mock.timers.enable({apis:["setTimeout"]})
+  const state=()=>{
+    t.mock.timers.tick(1)
+    frame()
+    return mount.find("crew-lead").dataset.state
+  }
+  let attempts=0
+  document.addEventListener("fern-deliver",({detail})=>{detail.id=++attempts})
+  chat("ready",{run})
+  connection("live")
+  events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",seq:1,kind:"agent_start"}}})
+  events["live-mail"]({payload:{run,status:"live"}})
+  events["live-mail"]({payload:{run,msg:{seq:2,from:"w1",to:"lead",kind:"done",text:"Ready"}}})
+  assert.equal(state(),"idle")
+  assert.equal(attempts,1)
+  fire("fern-delivery",{id:1,result:"retry"})
+  assert.equal(state(),"idle")
+  assert.equal(attempts,2)
+  fire("fern-delivery",{id:2,result:"sent"})
+  chat("sent",{turn:"one"})
+  assert.equal(state(),"working")
+  chat("error")
+  assert.equal(state(),"idle")
 })

@@ -78,14 +78,16 @@ function deliver(text, batch) {
   const detail = {run: own, text, label: "For the orchestrator: " + summary(batch), id: null};
   document.dispatchEvent(new CustomEvent("fern-deliver", {detail}));
   if (!detail.id) return false;
-  leadState = "working";
-  layer.pulse({from: "lead", to: "lead", kind: "wake"});
   redraw();
   return detail.id;
 }
 document.addEventListener("fern-available", later);
 document.addEventListener("fern-delivery", ({detail: {id, result}}) => {
   const batch = inbox.finish(id, result);
+  if (batch && (result === "sent" || result === "steered")) {
+    layer.pulse({from: "lead", to: "lead", kind: "wake"})
+    redraw()
+  }
   const token = generation;
   if (batch && result === "sent") queueMicrotask(() => {
     if (token === generation && own === followed) credit(batch);
