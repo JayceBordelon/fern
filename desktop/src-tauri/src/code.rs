@@ -1,0 +1,146 @@
+//! Only registered checkouts reach Git. The webview supplies a run, an author
+//! and a changed path, never a working directory or a revision.
+mod git;
+#[cfg(test)]
+mod tests;
+
+use futures_util::{StreamExt, stream};
+use git::Checkout;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+use tauri::State;
+use tokio::{sync::Mutex, time::timeout};
+
+type Result<T> = std::result::Result<T, &'static str>;
+type Tree = Result<Arc<Checkout>>;
+const TIMEOUT: &str = "Git took too long.";
+const CLOSED: &str = "This run is no longer open.";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Diff,
+    File,
+    Base,
+}
+
+#[derive(Default)]
+pub struct Code {
+    leads: Mutex<VecDeque<(String, Tree)>>,
+}
+
+impl Code {
+    // A new prompt or a resumed chat must never advance the starting point.
+    pub async fn start(&self, run: &str, path: &Path) {
+        let mut leads = self.leads.lock().await;
+        if let Some(i) = leads.iter().position(|(id, _)| id == run) {
+            let entry = leads.remove(i).unwrap();
+            leads.push_front(entry);
+            return;
+        }
+        let start = timeout(Duration::from_secs(2), Checkout::start(path))
+            .await
+            .unwrap_or(Err(TIMEOUT))
+            .map(Arc::new);
+        leads.push_front((run.into(), start));
+        leads.truncate(32);
+    }
+
+    async fn trees(&self, run: &str, author: Option<&str>) -> Result<BTreeMap<String, Tree>> {
+        let lead = self
+            .leads
+            .lock()
+            .await
+            .front()
+            .filter(|(id, _)| id == run)
+            .cloned();
+        if lead.is_none()
+            && crate::live::attachment(std::env::args_os(), None).as_deref() != Some(run)
+        {
+            return Err(CLOSED);
+        }
+        let mut trees = BTreeMap::new();
+        if let Some((_, tree)) = lead
+            && author.is_none_or(|id| id == "lead")
+        {
+            trees.insert("lead".into(), tree);
+            if author.is_some() {
+                return Ok(trees);
+            }
+        }
+        let reply = fern::local::request("worktrees", json!({"run":run}))
+            .await
+            .map_err(|_| "Cannot reach Fern.")?;
+        for (id, value) in reply.as_object().ok_or(CLOSED)? {
+            if author.is_some_and(|wanted| id != wanted) {
+                continue;
+            }
+            let path = value["path"].as_str().ok_or(CLOSED)?;
+            let base = value["base"].as_str().unwrap_or_default();
+            trees.insert(id.clone(), Checkout::new(path.into(), base).map(Arc::new));
+        }
+        Ok(trees)
+    }
+}
+
+async fn list((author, tree): (String, Tree)) -> Value {
+    let files = match tree {
+        Ok(tree) => tree.changes(".").await,
+        Err(reason) => Err(reason),
+    };
+    match files {
+        Ok(files) => json!({"author":author, "files":files}),
+        Err(reason) => json!({"author":author,"notice":reason}),
+    }
+}
+
+#[tauri::command]
+pub async fn code_files(
+    code: State<'_, Code>,
+    run: String,
+    author: Option<String>,
+) -> Result<Vec<Value>> {
+    timeout(Duration::from_secs(6), async {
+        let trees = code.trees(&run, author.as_deref()).await?;
+        let mut groups =
+            stream::iter(trees.into_iter().map(list).collect::<Vec<_>>()).buffer_unordered(4);
+        let mut result = Vec::new();
+        let mut count = 0;
+        while let Some(group) = groups.next().await {
+            count += group["files"].as_object().map_or(0, |files| files.len());
+            if count > 4000 {
+                return Err("Too many changed files to list.");
+            }
+            result.push(group);
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| TIMEOUT)?
+}
+
+#[tauri::command]
+pub async fn code_preview(
+    code: State<'_, Code>,
+    run: String,
+    author: String,
+    path: String,
+    side: Side,
+) -> Result<String> {
+    timeout(Duration::from_secs(4), async {
+        let tree = code
+            .trees(&run, Some(&author))
+            .await?
+            .remove(&author)
+            .ok_or(CLOSED)??;
+        tree.preview(&path, side).await
+    })
+    .await
+    .map_err(|_| TIMEOUT)?
+}
