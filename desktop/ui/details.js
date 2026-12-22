@@ -139,7 +139,7 @@ export function createDetails({cache,focus,changes,trace,hasWorktree}) {
     worktree(row)
     $("changes").onclick = () => {
       close(true)
-      changes(agent)
+      changes(agent,title)
     }
     place()
     card.scrollTop = offset

@@ -9,7 +9,8 @@ import {initImages} from "./images.js";
 import {createFollowups,composing} from "./followups.js";
 import {Timeline} from "./timeline.js";
 import {promptKeys} from "./commands.js";
-import {defaultFor,claudeDefault,fileRequest} from "./routes.js"
+import {defaultFor,claudeDefault} from "./routes.js"
+import {viewerLink} from "./markdown.js"
 import {chatButtons,setupConsole,efforts,setOptions,sync,follow} from "./console.js"
 
 const $=id=>document.getElementById(id);
@@ -191,11 +192,15 @@ function view(request){
   document.dispatchEvent(new CustomEvent("fern-view",{detail}))
 }
 document.addEventListener("fern-link",({detail:{href}})=>{
+  if(!/^https:\/\//i.test(href)){
+    const file=viewerLink(href)
+    if(file)view(file)
+    return
+  }
   const session=key;
   const open=()=>invoke("open_reference",{key:session,href}).catch(reason=>{
     if(session===key)error(reason);
   });
-  if(!/^https:\/\//i.test(href))return href.endsWith("/")?open():view(fileRequest(href))
   const dialog=$("reference");
   dialog.querySelector("p").textContent=new URL(href).href;
   dialog.returnValue="";
@@ -289,13 +294,9 @@ function receive(m){
     ["item","delta","approval","questions","handoff","included","plan","view_request"].includes(m.type) ||
     m.type==="steered"&&m.ok))submission.used=true;
   switch(m.type){
-    case "view_request":{
-      if(!m.replay){
-        const {agent,path,view:mode,line,end_line,endLine}=m.request||m
-        view({agent,path,view:mode,line,endLine:endLine??end_line})
-      }
+    case "view_request":
+      if(!m.replay && m.request)view(m.request)
       return
-    }
     case "daemon_wait":
       receipt("Waiting for workers to finish before updating the Fern engine.");
       break;

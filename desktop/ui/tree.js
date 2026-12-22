@@ -385,6 +385,9 @@ export function createTree({reply,changes,hasWorktree}) {
     })
   })
   for (const target of [tree,scroll,$("dock")]) observer.observe(target)
-  const describe = id => data?.agents.get(id)
-  return {render,reset,describe,close:details.close,show:id => details.show(describe(id)?.key)}
+  function describe(id) {
+    const row = data?.agents.get(id)
+    if (row) return {title:row.title,family:row.family}
+  }
+  return {render,reset,describe,close:details.close,show:id => details.show(data?.agents.get(id)?.key)}
 }

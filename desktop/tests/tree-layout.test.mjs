@@ -217,6 +217,10 @@ test("Only a referred question adds chat context, preserved until cleared, relay
   await evaluate('chat("item",{item:{role:"assistant",id:"a",text:"Coder w1 asks, use miles?"}}),chat("done",{status:"completed"}),frame()')
   assert.equal(await evaluate('$("question").hidden'),true)
   await evaluate('mail({seq:q,from:"w1",to:"lead",kind:"question",text:"Use miles?",referred:true}),frame()')
+  assert.equal(await evaluate('$("question").hidden'),false)
+  await evaluate('mail({seq:q,from:"w1",to:"lead",kind:"question",text:"Use miles?"}),frame()')
+  assert.equal(await evaluate('$("question").hidden'),true)
+  await evaluate('mail({seq:q,from:"w1",to:"lead",kind:"question",text:"Use miles?",referred:true}),frame()')
   await evaluate('$("message").value="Yes, exactly.",$("message").oninput(),$("question").querySelector("button").click()')
   assert.equal(await evaluate('$("message").value'),"Yes, exactly.")
   await evaluate('$("composer").requestSubmit(),frame()')
@@ -234,17 +238,63 @@ test("Only a referred question adds chat context, preserved until cleared, relay
   assert.deepEqual(await evaluate("errors"),[])
 })
 
+test("Chat sends decoded Markdown paths, folders and line ranges to the viewer",options,async t => {
+  const {evaluate} = await desktop(t,1024,700)
+  await evaluate("begin()")
+  const links = ["src/a.ts:3-8","file:///project/a%20b.ts:4:12","src/a%20b.ts#L3-L8","docs/"]
+  const text = links.map(href => "[Open]("+href+")").join(" ")
+  await evaluate('chat("item",{item:{id:"links",role:"assistant",text:'+JSON.stringify(text)+'}}),frame()')
+  await evaluate('document.querySelectorAll("#messages .fern-link").forEach(button=>button.click())')
+  await evaluate('document.dispatchEvent(new CustomEvent("fern-link",{detail:{href:"src/bad%ZZ.ts"}}))')
+  assert.deepEqual(await evaluate("requests.map(({key,run,...file})=>file)"),[
+    {path:"src/a.ts",line:3,endLine:8},
+    {path:"/project/a b.ts",line:4},
+    {path:"src/a b.ts",line:3,endLine:8},
+    {path:"docs/"}
+  ])
+  assert.equal(await evaluate('calls.some(c=>c.name==="open_reference")'),false)
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
 test("Chat routes workspace links and live requests to the viewer without replay",options,async t => {
   const {evaluate} = await desktop(t,1024,700)
   await evaluate("begin()")
   await evaluate('document.dispatchEvent(new CustomEvent("fern-link",{detail:{href:"src/main.rs#L3-L6"}}))')
-  await evaluate('chat("view_request",{request:{path:"out.html",view:"render",line:2,end_line:5}})')
+  await evaluate('chat("view_request",{request:{path:"out.html",view:"render",line:2,endLine:5}})')
   await evaluate('chat("view_request",{replay:true,request:{path:"old.md"}})')
   assert.deepEqual(await evaluate("requests.map(({path,line,endLine})=>[path,line,endLine])"),
     [["src/main.rs",3,6],["out.html",2,5]])
   assert.ok(await evaluate("requests.every(request=>request.run===run && request.key)"))
   await evaluate('document.dispatchEvent(new CustomEvent("fern-link",{detail:{href:"https://example.com"}}))')
   assert.ok(await evaluate('$("reference").open'))
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
+test("Opening a diff during reduced-motion updates leaves the other rows flat",options,async t => {
+  const {evaluate} = await desktop(t,1440,900,true)
+  await evaluate("begin()")
+  await evaluate(`(async()=>{
+    for (const n of [1,3,2]) {
+      task(n,{state:"in_progress",claimed_by:"w"+n,parent_task_id:n===3 ? "t1" : null})
+      agent(n)
+    }
+    mail({from:"w3",to:"w1",kind:"note",text:"Checked"})
+    await frame()
+    chat("view_request",{request:{agent:"w1",view:"diff"}})
+    await frame()
+  })()`)
+  assert.equal(await evaluate('$("viewer").hidden'),false)
+  const rows = await evaluate(`Array.from(document.querySelectorAll("#tree [data-id^=w]"),row=>({
+    id:row.dataset.id,
+    background:getComputedStyle(row).backgroundColor,
+    cue:getComputedStyle(row.querySelector(".state")).textDecorationLine
+  }))`)
+  assert.deepEqual(rows.map(row=>row.id),["w1","w3","w2"])
+  for (const row of rows) {
+    if (row.id !== "w1") assert.equal(row.background,"rgba(0, 0, 0, 0)")
+    assert.equal(row.cue,"underline")
+  }
+  assert.equal(await evaluate('document.getAnimations().length'),0)
   assert.deepEqual(await evaluate("errors"),[])
 })
 
@@ -277,5 +327,6 @@ test("The four exchanges show arrowheads, retain a chosen path and offer only co
   await evaluate('document.querySelector("[data-key=t3]").click(),$("changes").click()')
   assert.equal(await evaluate('requests.at(-1).agent'),"w3")
   assert.equal(await evaluate('requests.at(-1).view'),"diff")
+  assert.equal(await evaluate('requests.at(-1).title'),"Task 3")
   assert.deepEqual(await evaluate("errors"),[])
 })

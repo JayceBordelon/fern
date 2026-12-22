@@ -46,8 +46,8 @@ const tree = createTree({
     const groups = await invoke("code_files",{run:followed,author})
     return groups?.some(group => group.author === author && group.files)
   },
-  changes(agent) {
-    const detail = {agent,run:followed,key:chatKey,view:"diff"}
+  changes(agent,title) {
+    const detail = {agent,title,run:followed,key:chatKey,view:"diff"}
     document.dispatchEvent(new CustomEvent("fern-view",{detail}))
   }
 })

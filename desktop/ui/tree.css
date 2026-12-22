@@ -134,7 +134,7 @@
 .node.arriving .row2 { animation:fadein .16s ease-out }
 .node.growing .copy { animation:grow .18s ease-out backwards; animation-delay:var(--delay) }
 .node.growing .face { animation:bloom .18s ease-out backwards; animation-delay:var(--delay) }
-.node.flash { background:color-mix(in srgb,var(--frond) 11%,transparent) }
+.node.flash .state { text-decoration:underline 2px var(--frond) }
 .node.leaving { animation:leave .24s ease-in forwards }
 @keyframes grow { from { opacity:0; transform:translateX(-5px) } }
 @keyframes bloom { from { transform:scale(.7); opacity:.25 } }

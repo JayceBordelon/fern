@@ -5,7 +5,8 @@ import {Crew} from "../ui/crew.js"
 import {outline,branches,route} from "../ui/outline.js"
 import {branchPreferences,columns} from "../ui/layout.js"
 import {createTree} from "../ui/tree.js"
-import {defaultFor,fileRequest} from "../ui/routes.js"
+import {defaultFor} from "../ui/routes.js"
+import {viewerLink} from "../ui/markdown.js"
 import {fakeDom} from "./fake-dom.mjs"
 
 const run = "r7"
@@ -174,9 +175,9 @@ test("New and legacy fallback defaults use Opus once, retaining efforts and expl
   assert.equal(defaultFor(routes,{model:"agy:claude-opus-5-5",effort:"high"}).model,"agy:claude-opus-5-5")
 })
 
-test("Workspace references keep file spelling, line ranges and line with column",() => {
-  assert.deepEqual(fileRequest("src/main.rs#L4-L8"),{path:"src/main.rs",line:4,endLine:8})
-  assert.deepEqual(fileRequest("file:///src/main.rs:22:1"),{path:"file:///src/main.rs",line:22})
+test("Workspace references use the viewer's decoded paths and source coordinates",() => {
+  assert.deepEqual(viewerLink("src/main.rs#L4-L8"),{path:"src/main.rs",line:4,endLine:8})
+  assert.deepEqual(viewerLink("file:///src/main.rs:22:1"),{path:"/src/main.rs",line:22})
 })
 
 test("A referral updates the original question in place and cannot reopen it after an answer",() => {

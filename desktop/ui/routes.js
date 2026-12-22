@@ -25,11 +25,3 @@ export function defaultFor(models,saved) {
   const effort = target.efforts.includes(saved?.effort) ? saved.effort : target.defaultEffort
   return {model:target.id,effort,revised:true}
 }
-
-export function fileRequest(href) {
-  const suffix = /(?:#L(\d+)(?:-L?(\d+))?|:(\d+)(?::\d+)?)$/i.exec(href)
-  if (!suffix) return {path:href}
-  const request = {path:href.slice(0,suffix.index),line:Number(suffix[1] || suffix[3])}
-  if (suffix[2]) request.endLine = Number(suffix[2])
-  return request
-}

@@ -1,11 +1,9 @@
-import {existsSync,readFileSync} from "node:fs"
+import {readFileSync} from "node:fs"
 import {browser,findChromium} from "./chromium.mjs"
 import {modelName} from "../ui/crew.js"
 
 const read = path => readFileSync(new URL(path,import.meta.url),"utf8")
 const root = new URL("../ui/",import.meta.url)
-const viewer = new URL("viewer.js",root)
-const pane = existsSync(viewer) ? viewer : new URL("pane.mjs",import.meta.url)
 const models = JSON.parse(read("../../cli/models.json")).routes.filter(m => m.available !== false)
   .map(model => ({...model,name:modelName(model.id)}))
 
@@ -76,7 +74,6 @@ function bridge() {
 export const chrome = findChromium()
 export async function desktop(t,width,height,reduce = true,saved) {
   const html = read("../ui/index.html").replace("<head>",'<head><base href="'+root+'">'+
-    '<script type="importmap">'+JSON.stringify({imports:{"./viewer.js":pane.href}})+'</script>'+
     '<script>window.models='+JSON.stringify(models)+'\nwindow.fernPalette='+read("../../cli/assets/palette.json")+
     '\nlocalStorage.clear()\n'+(saved ? 'localStorage.setItem("fern.defaultRoute.v1",'+JSON.stringify(JSON.stringify(saved))+')\n' : "")+
     'void ('+bridge.toString()+')()</script>')
