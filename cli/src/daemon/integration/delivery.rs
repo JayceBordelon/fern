@@ -384,7 +384,6 @@ async fn reopen() -> App {
         None,
     );
     app.initialize_workers().await.unwrap();
-    app.recover_workers("r").await.unwrap();
     app
 }
 
@@ -671,7 +670,7 @@ async fn restart_replays_only_unaccepted_messages_once_per_recipient() {
     fs::write("delay-init", "").unwrap();
     let app = reopen().await;
     until(|| fs::exists("w1.starts").unwrap() && fs::exists("w2.starts").unwrap()).await;
-    app.recover_workers("r").await.unwrap();
+    assert!(!app.lead_connected("r"));
     assert_eq!(app.store.worker_pending("r".into()).await.unwrap().len(), 3);
     assert_eq!(
         tool(&app, "worker_status", json!({"worker":a})).await["pending"],
@@ -731,6 +730,24 @@ async fn low_disk() {
     app.store.close().await.unwrap();
 }
 
+// The fixture harness invokes this test as a tool. Its child leaves the
+// worker group, ignores TERM and stays alive even after its parent exits.
+#[test]
+fn tool_in_a_private_group() {
+    use std::os::unix::process::CommandExt;
+    if env::var_os("FIXTURE_BIN").is_none() {
+        return;
+    }
+    std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap '' TERM; echo $$ > detached.pid; exec /bin/sleep 20",
+        ])
+        .process_group(0)
+        .status()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn stop_kills_descendants() {
     if !isolated_here("stop_kills_descendants") {
@@ -762,12 +779,20 @@ async fn stop_kills_descendants() {
     })
     .await
     .unwrap();
+    until(|| fs::read_to_string("detached.pid").is_ok_and(|v| !v.is_empty())).await;
+    let detached = fs::read_to_string("detached.pid")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: read the group of our fixture child.
+    assert_eq!(unsafe { libc::getpgid(detached) }, detached);
     drop(response);
     assert_eq!(app.publish.receiver_count(), before);
     assert_eq!(app.workers.mailbox_count(), 1);
     tool(&app, "worker_stop", json!({"worker":id})).await;
     assert_eq!(app.workers.mailbox_count(), 0);
-    for process in [pid, child] {
+    for process in [pid, child, detached] {
         // SAFETY: signal zero only checks existence of our fixture processes.
         timeout(Duration::from_secs(3), async {
             while unsafe { libc::kill(process, 0) } == 0 {
@@ -823,6 +848,46 @@ async fn soak_200_workers() {
     let completed = wait(&app).await;
     assert_eq!(completed.len(), 200);
     assert_eq!(counts(), before);
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn claude_background_result_after_stdin_closes() {
+    if !isolated_here("claude_background_result_after_stdin_closes") {
+        return;
+    }
+    let app = fixture().await;
+    for stalled in [false, true] {
+        let id = start(&app, "claude-haiku-5-5", "background").await;
+        until(|| fs::exists(format!("{id}.closed")).unwrap()).await;
+        let status = || tool(&app, "worker_status", json!({"worker":id}));
+        assert_eq!(status().await["reply"], "STARTED");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(if stalled { 601 } else { 35 })).await;
+        tokio::task::yield_now().await;
+        tokio::time::resume();
+        if stalled {
+            assert_eq!(wait(&app).await[0]["status"], "failed");
+            assert!(
+                status().await["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("incomplete")
+            );
+        } else {
+            assert_eq!(status().await["status"], "working");
+            fs::write("release", "").unwrap();
+            let done = wait(&app).await;
+            assert_eq!(done.len(), 1);
+            assert_eq!(done[0]["text"], "FINISHED");
+            assert_eq!(done[0]["status"], "idle");
+            assert_eq!(
+                fs::read_to_string("background.txt").unwrap().trim(),
+                "finished"
+            );
+            fs::remove_file("release").unwrap();
+        }
+    }
     app.store.close().await.unwrap();
 }
 

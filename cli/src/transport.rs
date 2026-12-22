@@ -270,21 +270,21 @@ pub async fn statusline() -> Result<()> {
     Ok(())
 }
 
+enum Credentials {
+    Fixed(String),
+    Lead(tokio::sync::Mutex<crate::local::Registration>),
+}
+
 async fn send_rpc(
     url: &str,
     run: &str,
     agent: Option<&str>,
     worker_cwd: &str,
-    secret: &str,
+    credentials: &Credentials,
     mut msg: Value,
 ) -> Option<Value> {
-    let mut request = client()
-        .post(format!("{url}/mcp"))
-        .header("x-fern-run", run)
-        .header("x-fern-token", secret);
-    if let Some(w) = agent {
-        request = request.header("x-fern-agent", w)
-    } else if msg["method"] == "tools/call"
+    if agent.is_none()
+        && msg["method"] == "tools/call"
         && msg["params"]["name"] == "worker_start"
         && let Some(args) = msg.pointer_mut("/params/arguments")
         && args.is_object()
@@ -296,16 +296,72 @@ async fn send_rpc(
             None => worker_cwd.into(),
         };
     }
-    let response = request.json(&msg).send().await;
-    let id = msg.get("id")?;
-    if let Ok(response) = response.and_then(reqwest::Response::error_for_status)
-        && let Ok(answer) = response.json::<Value>().await
-    {
-        return Some(answer);
+    let id = msg.get("id");
+    let send = async |secret: &str| {
+        let mut request = client()
+            .post(format!("{url}/mcp"))
+            .header("x-fern-run", run)
+            .header("x-fern-token", secret);
+        if let Some(w) = agent {
+            request = request.header("x-fern-agent", w);
+        }
+        request
+            .json(&msg)
+            .send()
+            .await
+            .context("Could not reach the Fern daemon.")
+    };
+    let exchange = async {
+        let (token, instance) = match credentials {
+            Credentials::Fixed(token) => (token.clone(), None),
+            Credentials::Lead(state) => {
+                let lead = state.lock().await;
+                (lead.token.clone(), Some(lead.instance.clone()))
+            }
+        };
+        let mut response = send(&token).await?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            let denied = response.json::<Value>().await.unwrap_or_default();
+            // A rejected call never reached dispatch. Do not replay an ambiguous
+            // network failure or a refusal from the original daemon.
+            let renewed = match credentials {
+                Credentials::Lead(state)
+                    if denied["instance"].is_string()
+                        && denied["instance"].as_str() != instance.as_deref() =>
+                {
+                    let mut lead = state.lock().await;
+                    if lead.token == token {
+                        *lead = crate::local::lead(run, lead.desktop.then_some(worker_cwd)).await?;
+                    }
+                    lead.token.clone()
+                }
+                _ => bail!(
+                    "{}",
+                    denied["reason"]
+                        .as_str()
+                        .unwrap_or("The daemon refused this relay.")
+                ),
+            };
+            response = send(&renewed).await?;
+        }
+        ensure!(
+            response.status().is_success(),
+            "The Fern daemon returned {}.",
+            response.status()
+        );
+        if id.is_none() {
+            return Ok::<_, anyhow::Error>(Value::Null);
+        }
+        response
+            .json::<Value>()
+            .await
+            .context("Invalid reply from the Fern daemon.")
     }
-    Some(
-        json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the Fern daemon is not running"}}),
-    )
+    .await;
+    let id = id?;
+    Some(exchange.unwrap_or_else(
+        |e| json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":e.to_string()}}),
+    ))
 }
 fn resolve_worker_cwd(path: Option<&str>) -> Result<String> {
     Ok(std::path::absolute(path.unwrap_or("."))?
@@ -325,24 +381,20 @@ pub async fn relay(
         "Only a terminal lead can enable --claude-channel."
     );
     let root = resolve_worker_cwd(worker_cwd)?;
-    let (_connection, secret) = if agent.is_some() {
-        (
-            None,
-            env::var("FERN_WORKER_TOKEN").context("Missing worker identity.")?,
-        )
+    let credentials = if agent.is_some() {
+        Credentials::Fixed(env::var("FERN_WORKER_TOKEN").context("Missing worker identity.")?)
     } else {
         ensure!(
             env::var_os("FERN_WORKER_TOKEN").is_none(),
             "Workers cannot register as lead."
         );
-        let (connection, token) =
-            crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
-        (Some(connection), token)
+        let lead = crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
+        Credentials::Lead(tokio::sync::Mutex::new(lead))
     };
     relay_io(
         tokio::io::stdin(),
         channel,
-        |msg| send_rpc(daemon_url(), run, agent, &root, &secret, msg),
+        |msg| send_rpc(daemon_url(), run, agent, &root, &credentials, msg),
         |reply| {
             use std::io::Write;
             let mut output = std::io::stdout().lock();
@@ -370,6 +422,9 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
     use tokio_util::sync::CancellationToken;
     let mut lines = crate::wire::lines(input);
     let mut requests = FuturesUnordered::new();
+    let mut acknowledgements = FuturesUnordered::new();
+    let mut acknowledged = CancellationToken::new();
+    acknowledged.cancel();
     let mut active = std::collections::HashMap::<Value, CancellationToken>::new();
     let mut waiting_id = None;
     let mut capable = false;
@@ -387,8 +442,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                     yield (notification, rows)
                 },
                 Ok(_) => {},
-                // A retired daemon has revoked the relay credential.
-                Err(_) if response["error"].is_object() => break,
+                // An upgrade can interrupt a poll before the next daemon is ready.
                 Err(_) => sleep(Duration::from_secs(1)).await,
             }
         }
@@ -401,7 +455,7 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                 // EOF drops every forwarded request, including an outstanding long poll.
                 let Some(line) = line? else {return Ok(())};
                 if line.trim().is_empty() {continue}
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
                     emit(json!({"id":null,"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}))?;
                     continue;
                 };
@@ -418,6 +472,14 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                     Some("fern/ack") => continue,
                     _ => {}
                 }
+                // Describe the delivery mode only when negotiated. This metadata
+                // changes instructions and tool visibility, never authorization.
+                if matches!(msg["method"].as_str(), Some("initialize" | "tools/list"))
+                    && (msg["params"].is_null() || msg["params"].is_object())
+                    && (msg["params"]["_meta"].is_null() || msg["params"]["_meta"].is_object())
+                {
+                    msg["params"]["_meta"]["fern/push"] = (if msg["method"] == "initialize" { capable } else { initialized }).into();
+                }
                 let waiting = msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait";
                 let cancel = CancellationToken::new();
                 let id = msg.get("id").cloned();
@@ -431,11 +493,17 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                 if let Some(id) = &id {
                     active.insert(id.clone(), cancel.clone());
                 }
+                let ready = acknowledged.clone();
                 requests.push(async move {
                     let reply = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => None,
-                        reply = send(msg) => reply,
+                        reply = async {
+                            if waiting {
+                                ready.cancelled().await;
+                            }
+                            send(msg).await
+                        } => reply,
                     };
                     (id, waiting, reply)
                 });
@@ -452,7 +520,8 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
                 let rows = if waiting {batch(&reply).unwrap_or_default()} else {Vec::new()};
                 (reply, rows)
             },
-            row=notifications.next(),if initialized && waiting_id.is_none()=>match row {
+            Some(())=acknowledgements.next(),if !acknowledgements.is_empty()=>continue,
+            row=notifications.next(),if initialized && waiting_id.is_none() && acknowledged.is_cancelled()=>match row {
                 Some(row) => row,
                 None => { initialized = false; continue; }
             },
@@ -460,49 +529,134 @@ async fn relay_io<F: Future<Output = Option<Value>>>(
         if channel && reply["result"]["protocolVersion"].is_string() {
             reply["result"]["capabilities"]["experimental"]["claude/channel"] = json!({});
         }
-        if initialized && let Some(tools) = reply["result"]["tools"].as_array_mut() {
-            tools.retain(|tool| tool["name"] != "worker_wait");
-        }
         emit(reply)?;
         if let Some(last) = rows.last() {
             // Failed output or a cancelled request never reaches this point.
             let ack = json!({"jsonrpc":"2.0","id":"ack","method":"fern/ack","params":{"through":last["seq"]}});
-            let answer = tokio::time::timeout(Duration::from_secs(5), send(ack)).await?;
-            ensure!(
-                answer.is_some_and(|m| m["result"].is_object()),
-                "Could not acknowledge worker messages."
-            );
+            // Retrying this cursor is idempotent. Pause only inbox reads,
+            // leaving the rest of the lead's tools and EOF responsive.
+            acknowledged = CancellationToken::new();
+            let ready = acknowledged.clone();
+            acknowledgements.push(async move {
+                loop {
+                    let reply =
+                        tokio::time::timeout(Duration::from_secs(5), send(ack.clone())).await;
+                    if matches!(reply, Ok(Some(ref m)) if m["result"].is_object()) {
+                        ready.cancel();
+                        break;
+                    }
+                    sleep(Duration::from_secs(1)).await;
+                }
+            });
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn slow_and_failed_acks_pause_only_the_inbox() {
+        use tokio::io::AsyncWriteExt;
+        let (input, mut client) = tokio::io::duplex(512);
+        let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let relay = tokio::spawn(async move {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            relay_io(
+                input,
+                false,
+                |msg| {
+                    let count = &count;
+                    let attempt = &attempt;
+                    async move {
+                        match msg["method"].as_str().unwrap() {
+                            "tools/call" if msg["id"] == 1 => Some(
+                                json!({"id":1,"result":{"content":[{"text":"[{\"seq\":7}]"}]}}),
+                            ),
+                            "tools/call" => {
+                                assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+                                Some(json!({"id":3,"result":{"content":[{"text":"[]"}]}}))
+                            }
+                            "fern/ack" => {
+                                assert_eq!(msg["params"]["through"], 7);
+                                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                                attempt.send(n).unwrap();
+                                match n {
+                                    1 => std::future::pending().await,
+                                    2 => Some(json!({"error":{}})),
+                                    _ => Some(json!({"result":{}})),
+                                }
+                            }
+                            "ping" => Some(json!({"id":2,"result":{}})),
+                            _ => unreachable!(),
+                        }
+                    }
+                },
+                |row| {
+                    tx.send(row).unwrap();
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap()
+        });
+        let wait = |id| {
+            format!(
+                "{}\n",
+                json!({"id":id,"method":"tools/call","params":{"name":"worker_wait"}})
+            )
+        };
+        client.write_all(wait(1).as_bytes()).await.unwrap();
+        assert_eq!(output.recv().await.unwrap()["id"], 1);
+        assert_eq!(attempts.recv().await, Some(1));
+        client.write_all(wait(3).as_bytes()).await.unwrap();
+        client
+            .write_all(b"{\"id\":2,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        assert_eq!(output.recv().await.unwrap()["id"], 2);
+        assert!(attempts.try_recv().is_err());
+        assert_eq!(attempts.recv().await, Some(2));
+        assert_eq!(attempts.recv().await, Some(3));
+        assert_eq!(output.recv().await.unwrap()["id"], 3);
+        drop(client);
+        relay.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn channel_requires_opt_in_and_initialization_and_ends_on_eof() {
         use tokio::io::AsyncWriteExt;
         for (enabled, declared) in [(false, true), (true, false), (true, true)] {
             let (input, mut client) = tokio::io::duplex(512);
             let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
             let relay = tokio::spawn(async move {
-                relay_io(input, enabled, |msg| async move {
+                let polls = std::sync::atomic::AtomicUsize::new(0);
+                relay_io(input, enabled, |msg| {
+                    let polls = &polls;
+                    async move {
                     match msg["method"].as_str().unwrap() {
-                        "initialize" => Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}})),
+                        "initialize" => {
+                            assert_eq!(msg["params"]["_meta"]["fern/push"], enabled && declared);
+                            Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}))
+                        },
                         "notifications/initialized" => None,
                         "fern/ack" => {
                             assert_eq!(msg["params"]["through"],2);
                             Some(json!({"result":{}}))
                         }
                         "tools/call" => {
-                            tokio::task::yield_now().await;
                             assert!(enabled && declared);
                             assert_eq!(msg["params"]["name"],"worker_wait");
+                            if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                                return Some(json!({"error":{"message":"daemon restarting"}}));
+                            }
+                            tokio::task::yield_now().await;
                             let batch = json!([{"kind":"note","seq":1},{"kind":"question","seq":2}]);
                             Some(json!({"result":{"content":[{"type":"text","text":batch.to_string()}]}}))
                         }
                         _ => unreachable!(),
                     }
-                }, |reply| {tx.send(reply).unwrap(); Ok(())}).await.unwrap()
+                }}, |reply| {tx.send(reply).unwrap(); Ok(())}).await.unwrap()
             });
             client
                 .write_all(if declared {
@@ -519,13 +673,16 @@ mod tests {
                 init["result"]["capabilities"]["experimental"]["claude/channel"].is_object(),
                 enabled
             );
-            assert!(output.try_recv().is_err());
+            // Keep stdin open and let the notification future run. Immediate
+            // EOF wins the biased select and would mask an unauthorized poll.
+            let quiet = Duration::from_secs(2);
+            assert!(tokio::time::timeout(quiet, output.recv()).await.is_err());
             client
                 .write_all(b"{\"method\":\"notifications/initialized\"}\n")
                 .await
                 .unwrap();
             if enabled && declared {
-                let row = tokio::time::timeout(Duration::from_secs(1), output.recv())
+                let row = tokio::time::timeout(quiet, output.recv())
                     .await
                     .unwrap()
                     .unwrap();
@@ -535,6 +692,8 @@ mod tests {
                     serde_json::from_str(row["params"]["content"].as_str().unwrap()).unwrap();
                 assert_eq!(batch.len(), 2);
                 assert_eq!(batch[1]["kind"], "question");
+            } else {
+                assert!(tokio::time::timeout(quiet, output.recv()).await.is_err());
             }
             drop(client);
             tokio::time::timeout(Duration::from_secs(1), relay)
@@ -580,7 +739,8 @@ mod tests {
                 json!({"id":id,"method":"tools/call","params":{"name":"worker_wait","arguments":{"timeout_s":600}}})
             )
         };
-        let send = |msg| send_rpc(&url, "r", None, ".", &lead.secret, msg);
+        let auth = Credentials::Fixed(lead.secret.clone());
+        let send = |msg| send_rpc(&url, "r", None, ".", &auth, msg);
         let (input, mut client) = tokio::io::duplex(512);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let exchange = relay_io(input, false, send, |row| {
@@ -634,6 +794,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restarted_daemon_renews_one_lead_for_concurrent_calls() -> Result<()> {
+        use crate::{daemon, local, store::Store};
+        let cwd = tempfile::tempdir()?;
+        let path = cwd.path().to_str().unwrap();
+        let first = daemon::Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            Default::default(),
+            None,
+        );
+        let old = tokio::spawn(local::serve(local::listen(&state_dir())?, first.clone()));
+        let auth = Credentials::Lead(tokio::sync::Mutex::new(local::lead("r", Some(path)).await?));
+        first.stop.cancel();
+        old.abort();
+        first.store.close().await?;
+
+        let app = daemon::Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            Default::default(),
+            None,
+        );
+        let ipc = tokio::spawn(local::serve(local::listen(&state_dir())?, app.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(axum::serve(listener, daemon::routes(app.clone())).into_future());
+        let call = |id| {
+            send_rpc(
+                &url,
+                "r",
+                None,
+                path,
+                &auth,
+                json!({"id":id,"method":"ping"}),
+            )
+        };
+        let (a, b) = tokio::join!(call(1), call(2));
+        assert_eq!(a.unwrap()["result"], json!({}));
+        assert_eq!(b.unwrap()["result"], json!({}));
+        let Credentials::Lead(state) = &auth else {
+            unreachable!()
+        };
+        {
+            let mut lead = state.lock().await;
+            assert_eq!(lead.instance, app.instance);
+            assert!(lead.desktop);
+            lead.token = "revoked".into();
+        }
+        let refused = call(3).await.unwrap();
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no longer registered"),
+            "{refused}"
+        );
+        server.abort();
+        ipc.abort();
+        app.stop.cancel();
+        app.store.close().await
+    }
+
+    #[tokio::test]
     async fn relay_attaches_scope_and_handles_notifications() {
         use axum::{Json, Router, http::HeaderMap, routing::post};
         let app = Router::new().route(
@@ -649,15 +870,29 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         assert_eq!(
-            send_rpc(&url, "r1", Some("w2"), ".", "worker", json!({"id":"a"}))
-                .await
-                .unwrap()["id"],
+            send_rpc(
+                &url,
+                "r1",
+                Some("w2"),
+                ".",
+                &Credentials::Fixed("worker".into()),
+                json!({"id":"a"})
+            )
+            .await
+            .unwrap()["id"],
             "a"
         );
         assert!(
-            send_rpc(&url, "r1", Some("w2"), ".", "worker", json!({}))
-                .await
-                .is_none()
+            send_rpc(
+                &url,
+                "r1",
+                Some("w2"),
+                ".",
+                &Credentials::Fixed("worker".into()),
+                json!({})
+            )
+            .await
+            .is_none()
         );
         server.abort();
     }
@@ -669,7 +904,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, "key", msg.clone());
+        let auth = Credentials::Fixed("key".into());
+        let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, &auth, msg.clone());
         let mut start = json!({
             "id":7, "jsonrpc":"2.0", "method":"tools/call",
             "params":{"name":"worker_start","arguments":{

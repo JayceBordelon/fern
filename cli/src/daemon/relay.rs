@@ -6,10 +6,10 @@ use std::sync::Mutex as Directory;
 #[derive(Default)]
 pub(super) struct Relays {
     leads: Directory<HashMap<String, Lead>>,
-    streams: Directory<HashSet<Option<String>>>,
+    streams: Directory<HashSet<String>>,
 }
 
-pub(super) struct Subscription(App, Option<String>);
+pub(super) struct Subscription(App, String);
 
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -18,6 +18,8 @@ impl Drop for Subscription {
 }
 
 struct Lead {
+    session: String,
+    connection: std::sync::Weak<Connection>,
     secret: String,
     desktop: bool,
     checkout: Option<Value>,
@@ -80,20 +82,23 @@ impl Daemon {
 
     // Reserve delivery for the lifetime of the stream body, including replay.
     // Unfiltered telemetry subscribers do not consume any lead's inbox.
-    pub(super) fn subscribe_lead(self: &App, run: Option<String>) -> Result<Subscription> {
+    pub(super) fn subscribe_lead(self: &App, run: &str) -> Result<Subscription> {
         let leads = self.relays.leads.lock().unwrap();
         let mut streams = self.relays.streams.lock().unwrap();
         ensure!(
-            !leads
-                .iter()
-                .any(|(id, lead)| !lead.desktop && run.as_ref().is_none_or(|r| r == id))
-                && !streams
-                    .iter()
-                    .any(|id| run.is_none() || id.is_none() || *id == run),
+            leads.get(run).is_none_or(|lead| lead.desktop) && streams.insert(run.into()),
             "The lead already has an inbox consumer."
         );
-        streams.insert(run.clone());
-        Ok(Subscription(self.clone(), run))
+        Ok(Subscription(self.clone(), run.into()))
+    }
+
+    pub(crate) fn lead_session(&self, run: &str) -> Option<String> {
+        self.relays
+            .leads
+            .lock()
+            .unwrap()
+            .get(run)
+            .map(|l| l.session.clone())
     }
 
     pub(crate) fn lead_connected(&self, run: &str) -> bool {
@@ -117,15 +122,10 @@ impl Daemon {
         run: &str,
         desktop: bool,
         pid: i32,
-    ) -> Result<Connection> {
+    ) -> Result<Arc<Connection>> {
         ensure!(crate::workspace::valid_run(run), "Invalid run.");
-        // SAFETY: getpgid reads the group of the kernel-identified IPC peer.
-        let group = unsafe { libc::getpgid(pid) };
-        ensure!(
-            group > 0 && !self.workers.owns_group(group),
-            "Worker cannot register as lead."
-        );
         let mut leads = self.relays.leads.lock().unwrap();
+        let session = self.workers.check_lead(run, pid)?;
         ensure!(
             !leads.contains_key(run),
             "A lead relay is already connected."
@@ -133,47 +133,55 @@ impl Daemon {
         if !desktop {
             let streams = self.relays.streams.lock().unwrap();
             ensure!(
-                !streams.contains(&None) && !streams.contains(&Some(run.into())),
+                !streams.contains(run),
                 "A stream already delivers this lead's inbox."
             );
         }
         let secret = uuid::Uuid::new_v4().to_string();
+        let connection = Arc::new(Connection {
+            app: self.clone(),
+            run: run.into(),
+            secret: secret.clone(),
+        });
         leads.insert(
             run.into(),
             Lead {
-                secret: secret.clone(),
+                session,
+                connection: Arc::downgrade(&connection),
+                secret,
                 desktop,
                 checkout: None,
                 wait: None,
             },
         );
-        Ok(Connection {
-            app: self.clone(),
-            run: run.into(),
-            secret,
-        })
+        Ok(connection)
     }
 
-    pub(super) fn authorize(&self, headers: &mut HeaderMap) -> Result<()> {
+    pub(super) fn authorize(&self, headers: &mut HeaderMap) -> Result<Option<Arc<Connection>>> {
         headers.remove("x-fern-desktop");
         let run = header(headers, "x-fern-run").context("Missing run")?;
         let secret = header(headers, "x-fern-token").context("Missing relay token")?;
         if let Some(id) = header(headers, "x-fern-agent") {
             ensure!(
                 self.workers.authenticated(run, id, secret),
-                "Invalid worker."
+                "This worker's credentials are no longer valid."
             );
+            Ok(None)
         } else {
             let leads = self.relays.leads.lock().unwrap();
             let lead = leads
                 .get(run)
                 .filter(|lead| lead.secret == secret)
-                .context("Invalid lead.")?;
+                .context("This lead relay is no longer registered for this run.")?;
             if lead.desktop {
                 headers.insert("x-fern-desktop", "1".parse().unwrap());
             }
+            Ok(Some(
+                lead.connection
+                    .upgrade()
+                    .context("The lead relay disconnected.")?,
+            ))
         }
-        Ok(())
     }
 
     pub(super) fn cancel_wait(&self, run: &str, id: &Value) {

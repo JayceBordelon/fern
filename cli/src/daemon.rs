@@ -56,6 +56,7 @@ struct Log {
     turns: BTreeMap<(String, String), Turn>,
 }
 pub(crate) struct Daemon {
+    pub(crate) instance: String,
     log: Mutex<Log>,
     decoding: Arc<Mutex<()>>,
     pub(crate) store: Store,
@@ -74,6 +75,7 @@ pub(crate) struct Daemon {
 impl Daemon {
     pub(crate) fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
         Arc::new(Self {
+            instance: uuid::Uuid::new_v4().to_string(),
             decoding: Arc::default(),
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
@@ -220,10 +222,18 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .transpose()
         .map_err(bad)?
         .unwrap_or(0);
-    let subscription = (to.as_deref() == Some("lead"))
-        .then(|| app.subscribe_lead(run.clone()))
-        .transpose()
-        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+    let subscription = if to.as_deref() == Some("lead") {
+        let run = run
+            .as_deref()
+            .filter(|id| crate::workspace::valid_run(id))
+            .ok_or_else(|| bad("Specify a valid run for the lead inbox."))?;
+        Some(
+            app.subscribe_lead(run)
+                .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?,
+        )
+    } else {
+        None
+    };
     let plans = to.is_none() && params.contains_key("usage");
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
@@ -356,17 +366,29 @@ async fn require_native(request: axum::extract::Request, next: axum::middleware:
     next.run(request).await
 }
 async fn rpc(State(app): State<App>, mut headers: HeaderMap, Json(msg): Json<Value>) -> Response {
-    if app.authorize(&mut headers).is_err() {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+    let registration = match app.authorize(&mut headers) {
+        Ok(lead) => lead,
+        Err(e) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"instance":app.instance, "reason":e.to_string()})),
+            )
+                .into_response();
+        }
+    };
     // A long poll owns its subscription only while the client is connected.
     if msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait" {
+        drop(registration);
         return dispatch(app, headers, msg).await;
     }
     // A disconnected client must not strand a child between spawn and monitor registration.
-    tokio::spawn(dispatch(app, headers, msg))
-        .await
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    tokio::spawn(async move {
+        // Keep the run reserved until any worker started by this call is registered.
+        let _registration = registration;
+        dispatch(app, headers, msg).await
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     struct Running<'a>(&'a AtomicUsize);
@@ -398,15 +420,24 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         }
         return StatusCode::ACCEPTED.into_response();
     };
+    let push = desktop || params["_meta"]["fern/push"] == true;
+    let instructions = || {
+        let common = include_str!("../assets/driver.txt")
+            .split_once("\n\n")
+            .unwrap()
+            .0;
+        let delivery = if push {
+            "Questions and results arrive automatically."
+        } else {
+            "Use worker_wait to receive questions and results."
+        };
+        format!("{common} {delivery}")
+    };
     let result = match msg["method"].as_str() {
         Some("initialize") => {
             let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}});
             if agent.is_none() {
-                init["instructions"] = include_str!("../assets/driver.txt")
-                    .split_once("\n\n")
-                    .unwrap()
-                    .0
-                    .into();
+                init["instructions"] = instructions().into();
             }
             init
         }
@@ -426,8 +457,18 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             json!({})
         }
         Some("tools/list") => {
-            let catalog: Value =
+            let mut catalog: Value =
                 serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+            for tool in catalog.as_array_mut().unwrap() {
+                if tool["name"] == "worker_start" {
+                    tool["description"] = format!(
+                        "{} {}",
+                        instructions(),
+                        tool["description"].as_str().unwrap()
+                    )
+                    .into();
+                }
+            }
             let mut tools: Vec<_> = catalog
                 .as_array()
                 .unwrap()
@@ -437,7 +478,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     Some("commit" | "say" | "worker_state" | "tell_lead" | "tell_worker") => {
                         agent.is_some() && run.is_some()
                     }
-                    Some("worker_wait") => agent.is_none() && run.is_some() && !desktop,
+                    Some("worker_wait") => agent.is_none() && run.is_some() && !push,
                     Some("routing_guide" | "report_failure" | "task_list") => {
                         agent.is_none() && run.is_some()
                     }

@@ -11,7 +11,8 @@ echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 resumed=
 for last; do [ "$last" = --resume ] && resumed=1; done
 IFS= read -r record || exit 2
-printf '%s\n' "$record"
+replay() { printf '{"isReplay":true,%s\n' "${1#?}"; }
+replay "$record"
 task=${record%%"Do the work yourself"*}
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
@@ -19,7 +20,8 @@ case "$resumed:$task" in
   *interactive*)
     IFS= read -r first || exit 3
     IFS= read -r second || exit 4
-    printf '%s\n' "$first" "$second"
+    replay "$first"
+    replay "$second"
     printf '%s\n' "$record" "$first" "$second" > "$FERN_AGENT.input"
     echo '{"type":"result","result":"received"}'
     if IFS= read -r after; then exit 5; fi
@@ -27,15 +29,26 @@ case "$resumed:$task" in
   *crossing*)
     IFS= read -r next || exit 3
     echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ignored"}]}}'
+    echo '{"type":"user","message":{"role":"user","content":"Check the project"},"parent_tool_use_id":"toolu_subagent"}'
+    echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Subagent prompt"}]}}'
+    echo '{"type":"user","isReplay":true,"parent_tool_use_id":"toolu_subagent","message":{"content":"nested replay"}}'
     echo '{"type":"result","result":"first turn"}'
     while [ ! -f echo-now ]; do /bin/sleep 0.02; done
-    printf '%s\n' "$next"
+    replay "$next"
     echo '{"type":"system","subtype":"init","session_id":"test-session"}'
     echo '{"type":"result","result":"second turn"}'
     if IFS= read -r after; then exit 5; fi
     /bin/sleep 2.2
     echo closed > "$FERN_AGENT.closed"
     exit 7 ;;
+  *background*)
+    (while [ ! -f release ]; do /bin/sleep 0.02; done; echo finished > background.txt) &
+    task_pid=$!
+    echo '{"type":"result","result":"STARTED"}'
+    if IFS= read -r after; then exit 5; fi
+    echo closed > "$FERN_AGENT.closed"
+    wait "$task_pid"
+    echo '{"type":"result","result":"FINISHED"}' ;;
   *undelivered*)
     IFS= read -r next || exit 3
     echo '{"type":"result","result":"permission denied","is_error":true}'
@@ -43,6 +56,7 @@ case "$resumed:$task" in
   *descendant*)
     /bin/sleep 60 &
     echo $! > "$FERN_AGENT.child"
+    "$FIXTURE_BIN" --exact daemon::integration::delivery::tool_in_a_private_group &
     wait ;;
   *orphan*) /bin/sleep 6 & echo '{"type":"result","result":"child exited"}' ;;
   *linger*) exec /bin/sleep 30 ;;
@@ -126,6 +140,7 @@ fn isolated(test: &str) -> String {
         .env("FERN_HOME", home.path())
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
+        .env("FIXTURE_BIN", env::current_exe().unwrap())
         .env("FERN_ISOLATED", "1");
     if test.ends_with("low_disk") {
         command.env("FERN_MIN_FREE_GB", "999999");
@@ -247,6 +262,9 @@ async fn loopback() {
         let base=format!("http://{}",http.local_addr().unwrap());
         let app=Daemon::new(Store::open(":memory:".as_ref()).await.unwrap(),HashMap::new(),None);
         let server=tokio::spawn(serve(app.clone(),logs,http));
+        for query in ["to=lead", "to=lead&run=", "to=lead&run=bad%2Frun"] {
+            assert_eq!(client().get(format!("{base}/stream?{query}")).send().await.unwrap().status(),400);
+        }
         let desktop=app.connect_lead("r1",true,std::process::id() as i32).unwrap();
         let before = app.publish.receiver_count();
         let mut live=client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap();
@@ -259,6 +277,12 @@ async fn loopback() {
         assert_eq!(row["msg"]["text"],"live");
         assert_eq!(row["msg"]["run"],"r1");
         assert_eq!(app.publish.receiver_count(),before+1);
+        let mut other=client().get(format!("{base}/stream?run=r2&to=lead")).send().await.unwrap();
+        assert_eq!(other.status(),200);
+        assert!(other.chunk().await.unwrap().is_some());
+        drop(app.connect_lead("r3",false,std::process::id() as i32).unwrap());
+        assert!(app.connect_lead("r2",false,std::process::id() as i32).is_err());
+        drop(other);
         assert_eq!(client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap().status(),409);
         drop(desktop);
         assert!(app.connect_lead("r1",false,std::process::id() as i32).is_err());
@@ -274,10 +298,8 @@ async fn loopback() {
             .json(&json!({"id":7,"method":"initialize"})).send().await.unwrap().json().await.unwrap();
         let instructions=initialized["result"]["instructions"].as_str().unwrap();
         assert!(instructions.len()<=512);
-        let tools:Value=serde_json::from_str(include_str!("../../assets/tools.json")).unwrap();
-        let start=tools.as_array().unwrap().iter().find(|t|t["name"]=="worker_start").unwrap();
-        assert!(start["description"].as_str().unwrap().starts_with(instructions));
-        assert!(instructions.contains("worker_wait only") && instructions.contains("worker_status only"));
+        assert!(instructions.contains("Use worker_wait") && instructions.contains("worker_status only"));
+        assert!(!instructions.contains("automatically"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
         let request=|prompt:&str|json!({"task":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         let w=rpc_at(&base,token,"worker_start",request("edit")).await;
@@ -475,6 +497,30 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                 ]
             );
         } else {
+            let init: Value = request(run, key, agent)
+                .json(&json!({"id":32,"method":"initialize"}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let instructions = init["result"]["instructions"].as_str().unwrap();
+            assert!(instructions.len() <= 512);
+            assert_eq!(instructions.contains("automatically"), run == "desktop");
+            assert_eq!(instructions.contains("worker_wait"), run != "desktop");
+            let start = list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "worker_start")
+                .unwrap();
+            assert!(
+                start["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(instructions)
+            );
             let mut expected = vec![
                 "milestones",
                 "report_failure",

@@ -1,11 +1,11 @@
-//! Reattach only after the lead reconnects. Persist the information needed
+//! Restore inboxes once at startup, before accepting requests. Persist the information needed
 //! to resume a session, never a prompt, access token or child environment.
 use super::*;
 use std::collections::BTreeMap;
 
 impl Worker {
     pub(super) fn resume_info(&self) -> Value {
-        json!({"id":self.id,"title":self.title,"start_title":self.start_title,"task":self.task,"role":self.role,
+        json!({"id":self.id,"lead_session":self.lead_session,"title":self.title,"start_title":self.start_title,"task":self.task,"role":self.role,
             "size":self.size,
             "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "attempt":self.attempt,"route":self.route,"session":self.output.session,
@@ -16,6 +16,7 @@ impl Worker {
         let owned = |key: &str| info[key].as_str().map(str::to_owned);
         let mut w = Self {
             run: run.to_owned(),
+            lead_session: owned("lead_session"),
             id: owned("id").context("Missing worker id")?,
             title: owned("title").unwrap_or_default(),
             start_title: owned("start_title").unwrap_or_default(),
@@ -45,19 +46,25 @@ impl Worker {
 }
 
 impl Daemon {
-    pub(crate) async fn initialize_workers(&self) -> Result<()> {
+    pub(crate) async fn initialize_workers(self: &Arc<Self>) -> Result<()> {
         self.workers
             .next
             .store(self.store.worker_cursor().await?, Ordering::Relaxed);
+        // The listeners are bound but no calls can race registration yet.
+        // One broken inbox must not prevent other leads from connecting.
+        for run in self.store.pending_runs().await? {
+            if let Err(error) = self.recover_workers(&run).await {
+                eprintln!("fern: could not recover worker inboxes for {run}: {error}");
+            }
+        }
         Ok(())
     }
 
-    pub(crate) async fn recover_workers(self: &Arc<Self>, run: &str) -> Result<()> {
-        let _guard = self.workers.changes.lock().await;
+    async fn recover_workers(self: &Arc<Self>, run: &str) -> Result<()> {
         let mut batches = BTreeMap::new();
         for (info, msg) in self.store.worker_pending(run.into()).await? {
             let id = text(&info["id"]);
-            // A reconnect to the same daemon must not dispatch a second copy.
+            // Never replace an already registered process.
             if self.workers.with(run, id, |_| ()).is_ok() {
                 continue;
             }
@@ -68,7 +75,21 @@ impl Daemon {
             messages.push(msg);
         }
         for (id, (info, messages)) in batches {
-            let mut worker = Worker::restore(run, &info)?;
+            let mut worker = match Worker::restore(run, &info) {
+                Ok(worker) => worker,
+                Err(error) => {
+                    let mut row = message(
+                        run,
+                        &id,
+                        "lead",
+                        "done",
+                        &format!("Could not restore worker after restart. {error}"),
+                    );
+                    row["msg"]["status"] = "failed".into();
+                    self.record(|_| Ok(vec![row])).await?;
+                    continue;
+                }
+            };
             let mut pending = Vec::new();
             for msg in messages {
                 let seq = msg["seq"].as_i64().unwrap();
@@ -109,5 +130,41 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn startup_reports_broken_inboxes_without_a_lead_or_the_changes_lock() -> Result<()> {
+        let app = Daemon::new(
+            crate::store::Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        for (run, id) in [("one", "w1"), ("two", "w2")] {
+            let mut row = message(run, "lead", id, "note", "queued work");
+            row["resume"] = json!([{"id":id}]);
+            app.record(|_| Ok(vec![row])).await?;
+        }
+        let guard = app.workers.changes.lock().await;
+        timeout(Duration::from_secs(2), app.initialize_workers()).await??;
+        drop(guard);
+        for run in ["one", "two"] {
+            assert!(!app.lead_connected(run));
+            let rows = app.store.pending_messages(run.into(), now_ms()).await?.0;
+            assert_eq!(rows[0]["status"], "failed", "{rows:?}");
+            assert!(
+                rows[0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Missing worker directory")
+            );
+            drop(app.connect_lead(run, false, std::process::id() as i32)?);
+        }
+        assert!(app.store.pending_runs().await?.is_empty());
+        app.store.close().await
     }
 }

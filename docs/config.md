@@ -16,6 +16,10 @@ The config directory holds `preferences.json` and the private `session.json`. Th
 
 Set `XDG_CONFIG_HOME` to use its `fern` subdirectory for config. On Linux, `XDG_STATE_HOME` works the same way for state. Set `FERN_HOME` to put both in one directory on a local disk.
 
+## Desktop executable
+
+Set `FERN_DESKTOP_BIN` to the path of the Desktop executable to choose which build `fern desktop` launches. On macOS point it at the executable inside the app bundle. With no override, Fern looks for an executable named `fern-desktop` beside the CLI and then on `PATH`.
+
 ## Workspace
 
 Fern creates `~/Fern/workspace` on first use. Choose a different root with `fern config set workspace <path>`. The `FERN_WORKSPACE` environment variable takes precedence. Use `fern config get workspace` to see the active root.
