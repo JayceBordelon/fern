@@ -279,7 +279,7 @@ async fn loopback() {
         assert!(start["description"].as_str().unwrap().starts_with(instructions));
         assert!(instructions.contains("worker_wait only") && instructions.contains("worker_status only"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
-        let request=|prompt:&str|json!({"task":"implement","workspace":"shared","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
+        let request=|prompt:&str|json!({"task":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         let w=rpc_at(&base,token,"worker_start",request("edit")).await;
         assert_eq!(w["worker"],"w1");
         let first=status_at(&base,token,"w1").await;
@@ -288,7 +288,12 @@ async fn loopback() {
         assert_eq!(call(&app,Some("r1"),Some("w1"),"milestones",&milestone).await.unwrap(),"w1: 1/2");
         assert_eq!(status_at(&base,token,"w1").await["title"],"Read tests");
         assert_eq!(first["reply"],"first","{first}");
-        assert_eq!(first["access"],"full");
+        assert_eq!(w["effort"],"low");
+        assert_eq!(w["effort_source"],"explicit");
+        assert_eq!(first["access"],json!({"full":true,"internet":true}));
+        assert_eq!(w,json!({"worker":"w1","title":"edit","status":"working","task":"implement","role":"implementer",
+            "harness":"claude","model":"claude-sonnet-5-5","effort":"low","effort_source":"explicit",
+            "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null}}));
         assert_eq!(first["session"],"test-session");
         let workspace=crate::local::workspace_id(&env::current_dir().unwrap()).unwrap();
         let history=app.store.ledger(json!({"op":"search","workspace_id":workspace,
@@ -303,6 +308,8 @@ async fn loopback() {
         assert!(!history.to_string().contains("test-session"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[{
             "worker":"w1","title":"Read tests","model":"claude-sonnet-5-5","status":"idle",
+            "harness":"claude","task":"implement","role":"implementer","effort":"low","effort_source":"explicit",
+            "access":w["access"],"workspace":w["workspace"],
             "progress":{"done":1,"total":2},"stage":"Checking","estimated_usd":null
         }]}));
         assert!(call(&app,Some("other"),None,"worker_status",&json!({"worker":"w1"})).await.is_err());
@@ -681,6 +688,8 @@ async fn signals() {
         let waiting = invoke(&app, Some("r1"), None, "task_list", &json!({})).await.unwrap();
         assert_eq!(waiting, json!({"tasks":[{
             "worker":"w1","title":"linger","model":"claude-sonnet-5-5","status":"waiting",
+            "harness":"claude","task":"implement","role":"implementer","effort":"high","effort_source":"default",
+            "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null},
             "progress":null,"stage":null,"estimated_usd":null
         }]}));
         let working = invoke(&app, Some("r2"), None, "task_list", &Value::Null).await.unwrap();

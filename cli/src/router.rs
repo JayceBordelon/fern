@@ -305,7 +305,27 @@ pub fn route(
     model: Option<&str>,
     now: i64,
 ) -> Result<Value> {
-    route_within(window_days()?, task, size, available, failures, model, now)
+    worker_route(task, size, available, failures, model, None, now)
+}
+
+pub(crate) fn worker_route(
+    task: &str,
+    size: &str,
+    available: &Value,
+    failures: &[Value],
+    model: Option<&str>,
+    effort: Option<&str>,
+    now: i64,
+) -> Result<Value> {
+    route_within(
+        window_days()?,
+        task,
+        size,
+        available,
+        failures,
+        (model, effort),
+        now,
+    )
 }
 
 /// One action a worker has to take through a client's own connection.
@@ -472,7 +492,7 @@ fn route_within(
     size: &str,
     available: &Value,
     failures: &[Value],
-    model: Option<&str>,
+    (model, explicit): (Option<&str>, Option<&str>),
     now: i64,
 ) -> Result<Value> {
     let (_, efforts) = TASKS
@@ -483,7 +503,17 @@ fn route_within(
         .iter()
         .position(|name| *name == size)
         .ok_or_else(|| anyhow!("Choose a size from {}.", SIZES.join(", ")))?;
-    let target = output_budget(efforts[size_index])?;
+    if let (Some(entry), Some(level)) = (model.and_then(catalog_entry), explicit)
+        && !entry.efforts.iter().any(|e| e == level)
+    {
+        bail!(
+            "{} does not support effort {level}. Supported efforts are {}. Try {} or omit effort.",
+            entry.id,
+            entry.efforts.join(", "),
+            entry.efforts.last().context("No supported efforts")?
+        );
+    }
+    let target = output_budget(explicit.unwrap_or(efforts[size_index]))?;
     let multiplier = if task == "long_horizon" || task == "implement_hard" {
         2.0
     } else {
@@ -570,7 +600,9 @@ fn route_within(
             continue;
         }
         let Some(&(level, budget)) = LEVELS.iter().rev().find(|(name, budget)| {
-            *budget <= target && entry.efforts.iter().any(|effort| effort.as_str() == *name)
+            *budget <= target
+                && explicit.is_none_or(|e| e == *name)
+                && entry.efforts.iter().any(|effort| effort.as_str() == *name)
         }) else {
             continue;
         };
@@ -636,6 +668,7 @@ fn route_within(
         "harness": pick.entry.harness,
         "model": model_name,
         "effort": pick.effort,
+        "effort_source": if explicit.is_some() {"explicit"} else {"default"},
         "reason": reason.join(", "),
     }))
 }
@@ -676,6 +709,34 @@ mod tests {
         ])
     }
 
+    #[test]
+    fn requested_effort_is_exact_or_explains_supported_levels() {
+        for (name, _) in LEVELS {
+            let pick = worker_route("quick", "small", &all(), &[], None, Some(name), NOW).unwrap();
+            assert_eq!(pick["effort"], name);
+            assert_eq!(pick["effort_source"], "explicit");
+        }
+        let err = worker_route(
+            "quick",
+            "small",
+            &all(),
+            &[],
+            Some("gemini-4-carbon"),
+            Some("max"),
+            NOW,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("low, medium, high") && err.contains("Try high"),
+            "{err}"
+        );
+        assert_eq!(
+            route_now("quick", "small", &all(), &[], None).unwrap()["effort_source"],
+            "default"
+        );
+    }
+
     fn failure(model: &str, task: &str, at: i64) -> Value {
         json!({"model": model, "task": task, "at": at, "blame": "worker"})
     }
@@ -698,7 +759,7 @@ mod tests {
             size,
             available,
             failures,
-            model,
+            (model, None),
             NOW,
         )
     }
@@ -769,7 +830,16 @@ mod tests {
         let window = DEFAULT_WINDOW_DAYS;
         assert_eq!(
             text(
-                &route_within(window, "quick", "small", &all(), &failures, None, expiry).unwrap(),
+                &route_within(
+                    window,
+                    "quick",
+                    "small",
+                    &all(),
+                    &failures,
+                    (None, None),
+                    expiry
+                )
+                .unwrap(),
                 "model"
             ),
             "gpt-6-luna"
@@ -782,7 +852,7 @@ mod tests {
                     "small",
                     &all(),
                     &failures,
-                    None,
+                    (None, None),
                     expiry + 1
                 )
                 .unwrap(),
@@ -1133,7 +1203,7 @@ mod tests {
                     "small",
                     &plans,
                     &exhausted,
-                    Some("claude-opus-5-5"),
+                    (Some("claude-opus-5-5"), None),
                     NOW
                 )
                 .unwrap(),
@@ -1149,7 +1219,7 @@ mod tests {
                     "small",
                     &plans,
                     &exhausted,
-                    Some(model),
+                    (Some(model), None),
                     reset
                 )
                 .unwrap(),
@@ -1173,7 +1243,7 @@ mod tests {
             "small",
             &until_reset,
             &unreported,
-            None,
+            (None, None),
             reset,
         )
         .unwrap();
@@ -1189,7 +1259,7 @@ mod tests {
             "small",
             &next,
             &unreported,
-            None,
+            (None, None),
             reset + 1,
         )
         .unwrap();

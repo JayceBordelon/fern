@@ -191,19 +191,26 @@ impl Worker {
     fn location(&self) -> Value {
         json!({"path":self.cwd,"branch":self.branch,"base":self.base})
     }
+    fn resolved(&self) -> Value {
+        json!({
+            "worker":self.id,"title":self.title,"status":self.state(),"task":self.task,"role":self.role,
+            "harness":self.harness(),"model":self.model(),"effort":self.route["effort"],
+            "effort_source":self.route["effort_source"],"access":{"full":self.full,"internet":true},
+            "workspace":self.location()
+        })
+    }
     fn status(&self) -> Value {
-        let mut v = self.route.clone();
+        let mut status = self.resolved();
         let fields = json!({
-            "worker":self.id,"title":self.title,"status":self.state(),"question":self.question,"role":self.role,
-            "access":if self.full{"full"}else{"workspace"}, "workspace":self.location(),
+            "question":self.question,"reason":self.route["reason"],
             "session":self.output.session,"reply":self.output.reply,"error":self.output.error,
             "history":self.history,"delivered_seq":self.delivered_seq,
             "pending":self.inbox.iter().flat_map(Mailbox::pending).collect::<Vec<_>>()
         });
-        if let (Value::Object(route), Value::Object(fields)) = (&mut v, fields) {
-            route.extend(fields);
+        if let (Value::Object(map), Value::Object(fields)) = (&mut status, fields) {
+            map.extend(fields);
         }
-        v
+        status
     }
     fn failure(&self, at: i64) -> Value {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
@@ -275,6 +282,12 @@ impl Workers {
             .values()
             .filter(|w| w.inbox.is_some())
             .count()
+    }
+    pub(crate) fn tasks(&self, run: &str) -> Vec<Value> {
+        let all = self.all.lock().unwrap();
+        let mut rows: Vec<_> = all.values().filter(|w| w.run == run).collect();
+        rows.sort_by_key(|w| w.id[1..].parse::<u64>().unwrap_or(0));
+        rows.into_iter().map(Worker::resolved).collect()
     }
     pub(crate) fn list(&self) -> Vec<Value> {
         let all = self.all.lock().unwrap();
@@ -466,12 +479,15 @@ impl Daemon {
         {
             past.push(p.failure(now_ms()))
         }
-        let route = router::route(
+        let route = router::worker_route(
             task,
             size,
             &available,
             &past,
             args["model"].as_str(),
+            args.get("effort")
+                .map(|v| v.as_str().context("Choose a named effort."))
+                .transpose()?,
             now_ms(),
         )?;
         let (kind, attempt) = match &previous {
@@ -534,7 +550,7 @@ impl Daemon {
             cwd,
             workspace,
             attempt,
-            route: route.clone(),
+            route,
             available,
             user,
             base,
@@ -558,11 +574,8 @@ impl Daemon {
             done: CancellationToken::new(),
         };
         let _guard = self.workers.changes.lock().await;
-        let mut result = route;
-        result["workspace"] = w.location();
+        let result = w.resolved();
         self.spawn_worker(w, &request, kind, &[]).await?;
-        result["worker"] = id.into();
-        result["status"] = "working".into();
         Ok(result)
     }
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {

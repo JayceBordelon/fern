@@ -43,6 +43,8 @@ Workers can call `say({"text":"I found the resize bug."})` independently of mile
 
 The driver can call `routing_guide` to load [model recommendations](../cli/routing-guide.json). They draw on external benchmarks, where models attempt a set of tasks and are scored against stated criteria. Fern does not grade each worker’s answer or use these scores for automatic routing. The driver should set `model` only when you name a model.
 
+Use `effort` to request an exact supported level. A named model that lacks the level returns the supported choices. The start result and `task_list` show the resolved effort, its source, access and workspace.
+
 Set the task type and size in `worker_start`. Size defaults to medium. Fern picks the highest supported effort up to the task's target, then compares estimated token costs.
 
 Fern starts with the cheapest eligible model. On later starts of the same task type, it skips models with recent worker failures and steps up by cost. If all eligible models have failed, Fern returns an error. Set `FERN_FAILURE_WINDOW_DAYS` before starting the daemon to change the default 14-day window.

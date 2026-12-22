@@ -39,8 +39,8 @@ impl Log {
 
     pub(super) fn task_list(&self, run: &str, workers: Vec<Value>) -> Value {
         let mut tasks = Vec::new();
-        for worker in workers.into_iter().filter(|w| w["run"] == run) {
-            let (Some(id), Some(status)) = (worker["id"].as_str(), worker["status"].as_str())
+        for mut worker in workers {
+            let (Some(id), Some(status)) = (worker["worker"].as_str(), worker["status"].as_str())
             else {
                 continue;
             };
@@ -49,21 +49,16 @@ impl Log {
                 continue;
             };
             let state = self.turns.get(&key).and_then(Turn::state);
-            let status = if status == "working"
-                && state.is_some_and(|s| s["worker_state"]["state"] == "waiting")
+            if status == "working" && state.is_some_and(|s| s["worker_state"]["state"] == "waiting")
             {
-                "waiting"
-            } else {
-                status
-            };
+                worker["status"] = "waiting".into();
+            }
             let step = self.milestones.get(&key).map(|m| &m["milestone"]);
-            let progress = step.map(|m| json!({"done":m["done"],"total":m["total"]}));
-            tasks.push(json!({
-                "worker":id, "title":task.title, "model":worker["model"],
-                "status":status,
-                "progress":progress, "stage":step.map(|m| &m["label"]),
-                "estimated_usd":task.estimated_usd
-            }));
+            worker["title"] = json!(task.title);
+            worker["progress"] = json!(step.map(|m| json!({"done":m["done"],"total":m["total"]})));
+            worker["stage"] = json!(step.map(|m| &m["label"]));
+            worker["estimated_usd"] = json!(task.estimated_usd);
+            tasks.push(worker);
         }
         json!({"tasks":tasks})
     }

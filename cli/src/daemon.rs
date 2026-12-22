@@ -561,7 +561,7 @@ async fn call(
         );
         if name == "task_list" {
             let log = app.log.lock().await;
-            return Ok(log.task_list(run, app.workers.list()));
+            return Ok(log.task_list(run, app.workers.tasks(run)));
         }
         return Ok(serde_json::from_str(include_str!("../routing-guide.json"))?);
     }

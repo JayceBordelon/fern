@@ -43,7 +43,7 @@
   },
   {
     "name": "worker_start",
-    "description": "worker_start returns at once. Questions and the final reply arrive automatically. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. Fern returns the worker id, route and reason. Workers have full access by default.",
+    "description": "worker_start returns at once. Questions and results arrive automatically. Answer with worker_send and set re to the question sequence. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. The result gives the worker ID, title, status, task, role, harness, model, effort and source, access and workspace. Workers have full access by default.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -72,6 +72,11 @@
             "large"
           ],
           "description": "Expected scope of work, medium by default"
+        },
+        "effort": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "xhigh", "max"],
+          "description": "Use this exact supported level. Omit it for the default."
         },
         "role": {
           "type": "string",
@@ -130,7 +135,7 @@
   },
   {
     "name": "task_list",
-    "description": "List this run's Fern tasks by worker ID, title and model. Each task shows its status (working, waiting, idle, failed or stopped), milestone progress and current step. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
+    "description": "List workers with their task, role, resolved model, effort, access and workspace. Each task shows its status (working, waiting, idle, failed or stopped), milestone progress and current step. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
     "inputSchema": {
       "type": "object",
       "properties": {},
