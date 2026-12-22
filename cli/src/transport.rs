@@ -618,14 +618,17 @@ mod tests {
         relay.await.unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn channel_requires_opt_in_and_initialization_and_ends_on_eof() {
         use tokio::io::AsyncWriteExt;
         for (enabled, declared) in [(false, true), (true, false), (true, true)] {
             let (input, mut client) = tokio::io::duplex(512);
             let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
             let relay = tokio::spawn(async move {
-                relay_io(input, enabled, |msg| async move {
+                let polls = std::sync::atomic::AtomicUsize::new(0);
+                relay_io(input, enabled, |msg| {
+                    let polls = &polls;
+                    async move {
                     match msg["method"].as_str().unwrap() {
                         "initialize" => Some(json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}})),
                         "notifications/initialized" => None,
@@ -634,15 +637,18 @@ mod tests {
                             Some(json!({"result":{}}))
                         }
                         "tools/call" => {
-                            tokio::task::yield_now().await;
                             assert!(enabled && declared);
                             assert_eq!(msg["params"]["name"],"worker_wait");
+                            if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                                return Some(json!({"error":{"message":"daemon restarting"}}));
+                            }
+                            tokio::task::yield_now().await;
                             let batch = json!([{"kind":"note","seq":1},{"kind":"question","seq":2}]);
                             Some(json!({"result":{"content":[{"type":"text","text":batch.to_string()}]}}))
                         }
                         _ => unreachable!(),
                     }
-                }, |reply| {tx.send(reply).unwrap(); Ok(())}).await.unwrap()
+                }}, |reply| {tx.send(reply).unwrap(); Ok(())}).await.unwrap()
             });
             client
                 .write_all(if declared {
@@ -659,13 +665,16 @@ mod tests {
                 init["result"]["capabilities"]["experimental"]["claude/channel"].is_object(),
                 enabled
             );
-            assert!(output.try_recv().is_err());
+            // Keep stdin open and let the notification future run. Immediate
+            // EOF wins the biased select and would mask an unauthorized poll.
+            let quiet = Duration::from_secs(2);
+            assert!(tokio::time::timeout(quiet, output.recv()).await.is_err());
             client
                 .write_all(b"{\"method\":\"notifications/initialized\"}\n")
                 .await
                 .unwrap();
             if enabled && declared {
-                let row = tokio::time::timeout(Duration::from_secs(1), output.recv())
+                let row = tokio::time::timeout(quiet, output.recv())
                     .await
                     .unwrap()
                     .unwrap();
@@ -675,6 +684,8 @@ mod tests {
                     serde_json::from_str(row["params"]["content"].as_str().unwrap()).unwrap();
                 assert_eq!(batch.len(), 2);
                 assert_eq!(batch[1]["kind"], "question");
+            } else {
+                assert!(tokio::time::timeout(quiet, output.recv()).await.is_err());
             }
             drop(client);
             tokio::time::timeout(Duration::from_secs(1), relay)
