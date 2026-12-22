@@ -196,3 +196,13 @@
   .crew-node.is-hit .crew-avatar { animation:crew-bloom .6s ease-out; }
   .crew-node,.crew-ask:not([hidden]),.crew-card:not([hidden]) { animation:crew-enter .2s ease-out; }
 }
+
+/* Worker faces lead to their code. The adjacent message opens the conversation. */
+#chat #crew .crew-messages {
+  position:absolute; top:2px; left:36px; width:23px; min-height:22px; padding:2px;
+  background:var(--background); color:var(--secondary); border-radius:6px;
+}
+#chat #crew .crew-messages svg { width:15px; height:15px; }
+#chat #crew .crew-messages:is(:hover,[aria-expanded=true]) { color:var(--title); background:var(--line); }
+#crew:not([data-pointer]) button.crew-messages:focus-visible { outline:2px solid var(--detail); outline-offset:1px; }
+#chat #crew[data-density=dots] .crew-messages { position:static; margin:2px auto 0; background:transparent; }

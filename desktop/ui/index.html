@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="./markdown.css">
   <link rel="stylesheet" href="./picker.css">
   <link rel="stylesheet" href="./live.css">
+  <link rel="stylesheet" href="./code.css">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./followups.css">
   <link rel="stylesheet" href="./approvals.css">
@@ -33,6 +34,10 @@
         <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M5.7 8h.6m-.6 3h.6"/></svg>
       </button>
       <span id="subject">New chat</span>
+      <div id="run-views" role="group" aria-label="Run view" hidden>
+        <button id="agents-view" aria-pressed="true" title="Agents (Ctrl+`)">Agents</button>
+        <button id="code-view" aria-pressed="false" title="Code (Ctrl+`)">Code</button>
+      </div>
       <button id="end-client" hidden>Back to chat</button>
       <button id="settings" class="icon" aria-label="Settings" title="Settings" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h5m5 0h8M3 17h8m5 0h5"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="13.5" cy="17" r="2.5"/></svg>
@@ -55,6 +60,7 @@
         <span id="escape"><kbd>esc</kbd> stop</span>
       </div>
     </div>
+    <section id="code" aria-label="Run changes" hidden></section>
     <div id="dock">
       <div id="welcome">
         <svg class="fern-mark" viewBox="0 0 60 52" aria-hidden="true">

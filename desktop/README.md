@@ -24,6 +24,7 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 | Show local commands | `/` |
 | Inspect a tool | Expand it to see reported details such as the command, target, duration and exit code |
 | Expand or collapse all tools and plans | Ctrl+O |
+| Switch between Agents and Code | Ctrl+backtick, or C outside text fields |
 | Interrupt a reply | Escape |
 
 Escape stops the current reply and leaves the editor open. A new message can go out immediately while earlier queued messages stay paused.
@@ -88,13 +89,21 @@ Advanced also offers accounts, preferences, plan usage and shutdown. **Stop Fern
 
 When the chat starts workers, the lead and each worker appear on one line above the message box. A worker shows its role, model, state, reported progress and latest status. Its color follows its model family. A message to a worker travels out from the lead, and a worker’s note, question or result travels back. Reduced motion highlights the path instead.
 
-Select a worker for its task, open question, final reply and messages. Escape closes it. When a worker asks a question, the question waits above the message box. **Reply** answers that worker directly.
+Select a worker to see its changes in **Code**. The message button beside it opens its task, open question, final reply and messages. Escape closes the worker’s details. A question stays above the message box in either view. **Reply** answers that worker directly.
 
 This chat’s lead receives workers’ messages after your own follow-ups. A question or a result goes to the lead at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the lead is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
 
 - Use `fern desktop --no-orchestrator` to omit the delegation prompt.
 - Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent, and its lead receives its own messages.
 - In a Fern-launched Antigravity conversation, ask for Fern’s `task_list` to see worker titles, progress, states and estimates. This requires the updated daemon. Fern uses `--no-server` and does not publish tasks to Google’s conversation store.
+
+### Code
+
+Choose **Code** to browse changed files by author. **All files** clears a worker filter. Select a line in the diff to read the full file there. Removed lines open the original. **← Diff** returns to the changes. Expanding an edit in chat shows the same current diff for that file.
+
+Fern compares each worker’s Git checkout with its starting commit, including committed changes and untracked files. Shared edits appear under **lead**. Desktop keeps the lead’s starting commit and up to 2 MiB of pre-existing edits in memory for the last 32 chats. Reopening after quitting Desktop starts a new comparison for the lead. When attaching to a terminal run, Fern uses the commit at lead registration.
+
+Previews are read only. Binary files, links, private files and files or patches above 512 KiB or 8,000 lines show a notice.
 
 ### Worker estimates
 

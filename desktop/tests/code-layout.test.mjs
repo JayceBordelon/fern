@@ -1,0 +1,230 @@
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {test} from "node:test"
+import {browser, findChromium} from "./chromium.mjs"
+
+async function setup(theme) {
+  const $ = selector => document.querySelector(selector)
+  const handlers = {}, run = "r" + "a".repeat(32)
+  const files = [
+    {author:"lead",files:{"README.md":"M","package.json":"M"}},
+    {author:"w2",files:{"src/retry.ts":"M","src/timers.ts":"A","tests/retry.test.ts":"?"}},
+    {author:"w3",files:{"src/client.ts":"M","src/legacy.ts":"D"}},
+    {author:"w4",files:{"assets/worker.png":"?"}}
+  ]
+  const patch = [
+    "@@ -8,8 +8,12 @@",
+    " export function delay(attempt: number) {",
+    "-  return 1000 * attempt",
+    "+  const base = 250",
+    "+  const limit = 8000",
+    "+  return Math.min(base * 2 ** attempt, limit)",
+    " }",
+    " ",
+    " export function retryable(status: number) {",
+    "-  return status >= 500",
+    "+  if (status === 429) return true",
+    "+  // Retry transient server errors.",
+    "+  return status >= 500 && status < 600",
+    " }",
+    " ",
+    "@@ -31,4 +35,7 @@ async function request(url: string, attempt = 0) {",
+    "   const response = await fetch(url)",
+    "-  if (!response.ok) throw new Error(\"Request failed\")",
+    "+  if (attempt < 3 && retryable(response.status)) {",
+    "+    await sleep(delay(attempt))",
+    "+    return request(url, attempt + 1)",
+    "+  }",
+    "   return response.json()",
+    " }"
+  ].join("\n")
+  const source = [
+    'import { sleep } from "./timers"', "", "export const maxRetries = 3", "",
+    "// Wait longer after each failed attempt.", "// Keep the delay below eight seconds.", "",
+    ...patch.split("\n").slice(1,15).filter(line=>line[0]!=="-").map(line=>line.slice(1)),
+    "export function retryAfter(header: string) {", "  const n = Number(header)",
+    "  if (Number.isFinite(n)) {", "    return Math.max(0, n * 1000)", "  }",
+    "  return Math.max(0, Date.parse(header) - Date.now())", "}", "",
+    "function isTimeout(error: Error) {", '  return error.name === "TimeoutError"', "}", "",
+    "export async function request(",
+    "  url: string, attempt = 0", ") {",
+    ...patch.split("\n").slice(16).filter(line=>line[0]!=="-").map(line=>line.slice(1)),
+    "", "export function loadRoutes() {", '  return request("/api/routes")', "}", "",
+    "export function loadProfile() {", '  return request("/api/profile")', "}"
+  ]
+  let latest = patch
+  window.__TAURI__ = {
+    event:{listen:async(name,fn)=>{handlers[name]=fn}},
+    core:{invoke:async (command, args) => {
+      if (command === "follow") return
+      if (command === "code_files") return files.filter(r=>!args.author||args.author===r.author)
+      if (command !== "code_preview") throw Error(command)
+      if (args.path.endsWith(".png")) throw "Binary file."
+      if (args.side === "base") return "old\n".repeat(50)
+      if (args.side === "file") return source.join("\n")
+      return latest
+    }}
+  }
+  document.documentElement.dataset.appearance = theme
+  $("#welcome").hidden = true
+  $("#subject").textContent = "Retry failed requests"
+  $("#model").append(new Option("Opus","claude-opus-5-6"))
+  const {Timeline} = await import("./timeline.js")
+  await import("./app.js")
+  document.dispatchEvent(new CustomEvent("fern-scope",{detail:{attach:run}}))
+  await new Promise(resolve=>setTimeout(resolve,0))
+  const emit = (name,payload) => handlers[name]({payload})
+  const row = payload=>emit("live-row",payload)
+  const change = seq=>row({file:{run_id:run,agent_id:"w2",kind:"change",path:"src/retry.ts",seq}})
+  for (const [agent_id,model,specialist] of [
+    ["w2","gpt-6.3-astra","implementer"],["w3","claude-sonnet-5-5","reviewer"],["w4","gemini-4-neon","tester"]
+  ]) {
+    const agent = {run_id:run,agent_id,model,specialist}
+    row({agent})
+    row({event:{...agent,kind:"agent_start"}})
+    row({event:{...agent,kind:"agent_end"}})
+  }
+  change(1)
+  emit("live-connection",{run,status:"live"})
+  const timeline = new Timeline({})
+  timeline.put({role:"user",text:"Retry requests after a rate limit or a server error.",id:"q"})
+  timeline.state("turn")
+  timeline.begin("Retry","Opus 5.6","High")
+  timeline.put({role:"activity",text:"Edit",target:"src/retry.ts",status:"completed",id:1})
+  timeline.finish("completed")
+  timeline.state("")
+  const check = (ok, message)=>{if(!ok) throw new Error(message)}
+  const visible = selector=>{
+    const node = $(selector)
+    const box = node?.getBoundingClientRect()
+    check(box && box.width>0 && box.height>0 && box.left>=0 && box.right<=innerWidth &&
+      box.top>=0 && box.bottom<=innerHeight,selector+" outside viewport")
+  }
+  const wait = async selector=>{
+    const end = performance.now()+3000
+    while (!$(selector) && performance.now()<end) await new Promise(requestAnimationFrame)
+    check($(selector),"Missing "+selector)
+  }
+  const click = selector=>$(selector).click()
+  window.fixture = {check, visible, wait, click, $, ask:()=>{
+    emit("live-msg",{run,replay:false,msg:{seq:21,kind:"question",from:"w2",to:"lead",text:"Retry after 429?"}})
+  }, change:()=>{
+    latest = patch.replace("250","300")
+    source[8] = "  const base = 300"
+    change(2)
+  }}
+}
+
+async function inspect() {
+  const {check, visible, wait, click, $} = fixture
+  await wait('[data-id="w2"] .crew-hit')
+  click('[data-id="w2"] .crew-messages')
+  visible(".crew-card")
+  click(".crew-close")
+  click('[data-id="w2"] .crew-hit')
+  await wait("#code .source-hunk")
+  check(document.querySelectorAll(".file-group").length===1,"Worker filter")
+  check($(".file-author").textContent.startsWith("w2"),"Wrong worker")
+  check($(".files-head").scrollWidth===$(".files-head").clientWidth,"Filter overflow")
+  visible(".all-files")
+  click(".all-files")
+  await wait('[data-file="lead/README.md"]')
+  for(const selector of ["#code","#run-views",".code-sidebar",".source-scroll","#composer",".source-head"]) visible(selector)
+  check($(".source-scroll").clientHeight>190,"Diff is too short")
+  check($("#code").scrollWidth===$("#code").clientWidth,"Code overflows")
+  check($(".code-files").scrollWidth===$(".code-files").clientWidth,"List overflows")
+  check($(".source-body .tok-keyword"),"Syntax missing")
+  const gutter = sign=>getComputedStyle($('[data-sign="'+sign+'"] .line-numbers')).backgroundColor
+  check(gutter("+")!==gutter("-"),"Gutters match")
+  const item = $('[aria-current="true"]')
+  item.focus()
+  check(parseFloat(getComputedStyle(item).outlineOffset)<=0,"File ring")
+  item.blur()
+  check(!$(".fresh"),"Replay marked as new")
+}
+
+async function interact() {
+  const {check, visible, wait, click, $} = fixture
+  $('#code [data-sign="-"]').focus()
+  fixture.change()
+  await wait("#code .fresh")
+  check($("#code .fresh").textContent.includes("300"),"Wrong hunk")
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches)
+    check(!$(".fresh").getAnimations({subtree:true}).length,"Reduced motion")
+  check(!$("#code").getAnimations({subtree:true}).some(a=>a.effect.getTiming().iterations===Infinity),"Idle motion")
+  const removed = $('#code [data-sign="-"]')
+  check(document.activeElement===removed,"Lost focused line after save")
+  check(getComputedStyle(removed).outlineStyle==="none","Wide line focus")
+  check(getComputedStyle(removed.querySelector(".line-numbers")).outlineStyle==="solid","Missing gutter focus")
+  removed.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))
+  await wait("#code .at-line")
+  check($(".source-stats").textContent==="Original · 9","Original line")
+  click(".source-back")
+  await wait("#code .source-hunk")
+  check(document.activeElement===$('#code [data-sign="-"]'),"Lost line on return")
+  click('#code [data-line="37"][data-side="file"]')
+  await wait("#code .at-line")
+  visible("#code .at-line .new-number")
+  visible("#code .at-line .source-text")
+  const box = $(".source-scroll").getBoundingClientRect(), line = $(".at-line").getBoundingClientRect()
+  check(line.top>=box.top && line.bottom<=box.bottom,"Source line outside scroll region")
+  check($("#code .at-line .new-number").textContent==="37","Source line")
+  check($("#code .at-line .tok-keyword"),"Source highlighting")
+  check($("#code .at-line").textContent.includes("await sleep"),"Source contents")
+}
+
+async function timeline() {
+  const {check, visible, wait, click, $} = fixture
+  click(".source-back")
+  await wait("#code .source-hunk")
+  click('[data-file="w4/assets/worker.png"]')
+  await wait('.source-scroll .code-notice')
+  check($(".source-scroll .code-notice").textContent==="Binary file.","Binary notice")
+  document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"c",bubbles:true}))
+  visible("#transcript")
+  click(".tools > summary")
+  await wait(".edit-diff .source-hunk")
+  check($(".edit-diff .tok-keyword"),"Timeline highlighting")
+  check(!$("#messages").textContent.includes("NaN"),"Invalid elapsed time")
+  $(".edit-diff").scrollIntoView({block:"center"})
+  visible(".edit-diff .source-scroll")
+}
+
+async function question() {
+  const {visible,wait,click,check,$} = fixture
+  const message = $("#message")
+  message.focus()
+  message.dispatchEvent(new KeyboardEvent("keydown",{key:"c",bubbles:true}))
+  check($("#code").hidden,"Typing switched the view")
+  message.dispatchEvent(new KeyboardEvent("keydown",{key:"`",ctrlKey:true,bubbles:true}))
+  check(!$("#code").hidden && document.activeElement===message,"Shortcut lost composer focus")
+  fixture.ask()
+  await wait(".crew-ask:not([hidden])")
+  visible(".crew-ask button")
+  click(".crew-ask button")
+  visible(".crew-reply textarea")
+  check(document.activeElement===$(".crew-reply textarea"),"Reply focus")
+}
+
+const chrome = findChromium(), ui = new URL("../ui/",import.meta.url)
+const skip = chrome ? false : "No Chromium found. Set CHROME_BIN to run layout tests."
+for (const [width,height] of [[580,480],[1160,800]]) for (const theme of ["dark","light"]) {
+  test("Code view at "+width+" by "+height+" in "+theme,{skip,timeout:20000},async t=>{
+    const page = readFileSync(new URL("index.html",ui),"utf8")
+      .replace("<head>",'<head><base href="'+ui.href+'">')
+      .replace(/<script[^>]*><\/script>/g,"")
+      .replace("</body>",`<script>window.fernPalette=${readFileSync(new URL("../../cli/assets/palette.json",ui),"utf8")}</script>
+        <script type="module">window.ready = (${setup})("${theme}")</script></body>`)
+    const {evaluate, shot} = await browser(t,chrome,page,width,height,theme==="light")
+    const size = width+"x"+height+"-"+theme
+    await evaluate("window.ready")
+    assert.deepEqual(await evaluate("[innerWidth,innerHeight]"),[width,height])
+    await evaluate("("+inspect+")()")
+    await shot("code-"+size)
+    await evaluate("("+interact+")()")
+    if(width===580) await shot("source-"+size)
+    await evaluate("("+timeline+")()")
+    if(width===1160) await shot("edit-"+size)
+    await evaluate("("+question+")()")
+  })
+}

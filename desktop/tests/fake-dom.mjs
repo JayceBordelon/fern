@@ -16,6 +16,7 @@ export function fakeDom(){
         contains:n=>c.has(n),toggle:(n,on=!c.has(n))=>{on?c.add(n):c.delete(n);return on;}};
     }
     insertBefore(node,next){
+      if(typeof node==="string")node=Object.assign(new Node("#text"),{text:node})
       node.remove();node.parentNode=this;
       const at=next?this.children.indexOf(next):-1;
       if(at<0)this.children.push(node);else this.children.splice(at,0,node);

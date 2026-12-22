@@ -138,7 +138,7 @@ export function createLayer(mount,actions={}){
     const text=el("span","","crew-text"), name=el("span","","crew-name"), who=el("span"), meta=el("span","","crew-meta");
     const status=el("span","","crew-line"), state=el("span","","crew-state"), chip=el("span","","crew-chip");
     const say=el("span","","crew-say"), full=el("span","! full","crew-full");
-    hit.type="button";hit.setAttribute("aria-haspopup","dialog");hit.setAttribute("aria-expanded","false");
+    hit.type="button"
     if(lead)face.append(leafMark());
     if(id!=="more")face.append(badge);
     name.append(who,meta);
@@ -146,9 +146,26 @@ export function createLayer(mount,actions={}){
     const compact=el("span",lead?"Lead":id==="more"?"More":id.startsWith("new:")?"New":id,"crew-id");
     text.append(name,compact,status);
     hit.append(face,text);item.append(hit);
-    hit.onclick=()=>open===id?close(true):show(id,{focus:false});
+    let messages=hit
+    if(actions.code && /^w\d+$/.test(id)){
+      hit.onclick=()=>actions.code(id)
+      messages=el("button","","crew-messages")
+      messages.type="button"
+      messages.title="Messages from "+id
+      messages.setAttribute("aria-label",messages.title)
+      const icon=document.createElementNS("http://www.w3.org/2000/svg","svg")
+      icon.setAttribute("viewBox","0 0 24 24")
+      icon.setAttribute("aria-hidden","true")
+      const path=document.createElementNS(icon.namespaceURI,"path")
+      path.setAttribute("d","M4 4h16q1 0 1 2v10q0 2-2 2H9l-5 3v-3q-1 0-1-2V6q0-2 1-2ZM8 9h8m-8 4h5")
+      icon.append(path)
+      messages.append(icon)
+      item.append(messages)
+    }
+    messages.setAttribute("aria-haspopup","dialog")
+    messages.onclick=()=>open===id?close(true):show(id,{focus:false})
     item.dataset.id=id;
-    n={item,hit,face,badge,who,meta,state,chip,say,full};
+    n={item,hit,messages,face,badge,who,meta,state,chip,say,full}
     nodes.set(id,n);
     return n;
   }
@@ -161,9 +178,9 @@ export function createLayer(mount,actions={}){
     set(n.say,say);
     n.full.hidden=!full;
     n.item.dataset.family=fam;
-    n.hit.title=title;
-    n.hit.setAttribute("aria-label",title);
-    n.hit.setAttribute("aria-expanded",String(open===n.item.dataset.id));
+    n.hit.title=n.messages===n.hit?title:"Show code for "+title
+    n.hit.setAttribute("aria-label",n.hit.title)
+    n.messages.setAttribute("aria-expanded",String(open===n.item.dataset.id))
   }
 
   function render(next){
@@ -178,7 +195,7 @@ export function createLayer(mount,actions={}){
     // Compact columns need 37px, a 4px gap and 5px padding at each end.
     const width=band.clientWidth, columns=Math.max(1,Math.floor((width-10+4)/(37+4)));
     const {shown,folded,hidden}=visible(workers,columns-1-starting.length,
-      w=>w.id===open||nodes.get(w.id)?.hit===document.activeElement);
+      w=>w.id===open||nodes.get(w.id)?.item.contains(document.activeElement))
     const items=[];
     const head=node("lead",true);
     const leadState=lead.state==="working"?"working":"idle";
@@ -319,6 +336,7 @@ export function createLayer(mount,actions={}){
   }
 
   function play(p){
+    if(!band.clientWidth)return
     // A hidden window catches up on state, not on traffic that is already over.
     if(Date.now()-p.at>2500)return;
     if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
@@ -536,9 +554,9 @@ export function createLayer(mount,actions={}){
 
   function show(id,{reply=false,focus=true}={}){
     if(open!==id){dropEmptyForms();body.scrollTop=0;}
-    opener=reply?replyButton:nodes.get(seat(id))?.hit||document.activeElement;
+    opener=reply?replyButton:nodes.get(seat(id))?.messages||document.activeElement
     open=id;card.hidden=false;
-    for(const [key,n] of nodes)n.hit.setAttribute("aria-expanded",String(key===id));
+    for(const [key,n] of nodes)n.messages.setAttribute("aria-expanded",String(key===id))
     fillCard();
     const first=forms.get(view.questions?.find(q=>q.id===id)?.question.seq);
     if(reply&&first){
@@ -555,7 +573,7 @@ export function createLayer(mount,actions={}){
     open=null;dropEmptyForms();card.hidden=true;body.replaceChildren();
     history.replaceChildren();
     links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the lead now");
-    for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
+    for(const n of nodes.values())n.messages.setAttribute("aria-expanded","false")
     if((restore||inside)&&opener?.isConnected)opener.focus({preventScroll:true});
   }
 
