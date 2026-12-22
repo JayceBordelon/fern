@@ -212,7 +212,8 @@ mod tests {
             let client =
                 tauri::async_runtime::block_on(tools.harness("codex", "", &blocked)).unwrap();
             assert_eq!(client.exe, local.join("codex"));
-            assert_eq!(tools.fern, cargo.join("fern"));
+            // The engine path is canonical, and macOS temp dirs sit behind the /var symlink.
+            assert_eq!(tools.fern, cargo.join("fern").canonicalize().unwrap());
             assert_eq!(
                 env::split_paths(&tools.path).collect::<Vec<_>>(),
                 [bin, local, cargo]
