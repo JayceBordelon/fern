@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 mod disk;
 mod mailbox;
+mod recovery;
 use mailbox::{Delivery, Input, Mailbox};
 #[cfg(test)]
 mod lifecycle;
@@ -762,7 +763,10 @@ impl Daemon {
             let waiting = snapshot.question.is_some()
                 && pending.is_empty()
                 && snapshot.output.session.is_some();
-            if status == "idle" && waiting {
+            let suspend = app.stop.is_cancelled()
+                && !cancel.is_cancelled()
+                && (waiting || !pending.is_empty());
+            if (status == "idle" && waiting) || suspend {
                 let _ = app.workers.with(&run, &id, |w| w.status = "waiting");
                 if let Some(reply) = &snapshot.output.reply
                     && !reply.is_empty()
@@ -882,10 +886,24 @@ impl Daemon {
         let read = async {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
-                let (session, note, ended) = self.workers.with(run, id, |w| {
+                let (session, note, ended, ack) = self.workers.with(run, id, |w| {
+                    let previous = w.delivered_seq;
                     let (session, note) = w.read_line(harness, &line);
-                    (session, note, w.output.ended)
+                    let ack = w.delivered_seq.filter(|seq| Some(*seq) != previous);
+                    (session, note, w.output.ended, ack)
                 })?;
+                if session.is_some() || ack.is_some() {
+                    // Do not let a session update overtake a send that captured
+                    // the worker before init and is still writing its inbox row.
+                    let _guard = if session.is_some() {
+                        Some(self.workers.changes.lock().await)
+                    } else {
+                        None
+                    };
+                    self.store
+                        .worker_receipt(run.into(), id.into(), session.clone(), ack, now_ms())
+                        .await?;
+                }
                 if ended {
                     closed.cancel();
                 }

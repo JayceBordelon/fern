@@ -14,6 +14,11 @@ case "$1" in
     echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":20}}}}'
     exit ;;
 esac
+case "$*" in
+  *"resume "*"thread"*|*"--conversation thread"*)
+    echo started >> "$FERN_AGENT.starts"
+    while [ -f delay-init ]; do /bin/sleep 0.02; done ;;
+esac
 case "$0" in
   *codex)
     for arg; do :; done
@@ -243,6 +248,183 @@ async fn queued_turns() {
     app.store.close().await.unwrap();
 }
 
+async fn reopen() -> App {
+    let app = Daemon::new(
+        Store::open("inbox.db".as_ref()).await.unwrap(),
+        HashMap::new(),
+        None,
+    );
+    app.initialize_workers().await.unwrap();
+    app.recover_workers("r").await.unwrap();
+    app
+}
+
+async fn until(condition: impl Fn() -> bool) {
+    timeout(Duration::from_secs(5), async {
+        while !condition() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn restart_waiting_for_a_queued_answer() {
+    if !isolated_here("restart_waiting_for_a_queued_answer") {
+        return;
+    }
+    let app = reopen().await;
+    let a = start(&app, "gpt-6.3-astra", "codex task").await;
+    let b = start(&app, "gemini-4-neon", "agy task").await;
+    for id in [&a, &b] {
+        let reply = invoke(
+            &app,
+            Some("r"),
+            Some(id),
+            "tell_lead",
+            &json!({"kind":"question","text":"Which file?"}),
+        )
+        .await
+        .unwrap();
+        assert!(reply.as_str().unwrap().contains("End your turn now"));
+        assert_eq!(
+            tool(&app, "worker_status", json!({"worker":id})).await["status"],
+            "waiting"
+        );
+    }
+    let questions = wait(&app).await;
+    assert_eq!(questions.len(), 2);
+    fs::write("release", "").unwrap();
+    until(|| app.workers.list().iter().all(|w| w["pid"].is_null())).await;
+    app.shutdown_workers().await;
+    let tasks = tool(&app, "task_list", json!({})).await;
+    assert!(
+        tasks["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["status"] == "waiting")
+    );
+    let (rows, _) = app
+        .store
+        .pending_messages("r".into(), now_ms() + 60_000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|m| m["kind"] == "note" && m["text"] == "initial")
+    );
+    app.store.close().await.unwrap();
+
+    let app = reopen().await;
+    assert_eq!(
+        tool(&app, "worker_status", json!({"worker":a})).await["question"],
+        questions[0]["seq"]
+    );
+    assert!(!fs::exists("w1.starts").unwrap());
+    let sent = tool(
+        &app,
+        "worker_send",
+        json!({"worker":"*","message":"reply","re":questions[0]["seq"]}),
+    )
+    .await;
+    assert_eq!(sent["workers"].as_array().unwrap().len(), 2);
+    let mut messages = wait(&app).await;
+    while messages.len() < 4 {
+        messages.extend(wait(&app).await);
+    }
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["kind"] == "done" && m["text"] == "resumed")
+            .count(),
+        2
+    );
+    assert!(
+        app.store
+            .worker_pending("r".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_replays_only_unaccepted_messages_once_per_recipient() {
+    if !isolated_here("restart_replays_only_unaccepted_messages_once_per_recipient") {
+        return;
+    }
+    let app = reopen().await;
+    let a = start(&app, "gpt-6.3-astra", "codex task").await;
+    let b = start(&app, "gemini-4-neon", "agy task").await;
+    until(|| app.workers.list().len() == 2).await;
+    timeout(Duration::from_secs(5), async {
+        for id in [&a, &b] {
+            while tool(&app, "worker_status", json!({"worker":id})).await["session"].is_null() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let sent = tool(
+        &app,
+        "worker_send",
+        json!({"worker":"*","message":"broadcast"}),
+    )
+    .await;
+    let next = tool(&app, "worker_send", json!({"worker":a,"message":"private"})).await;
+    assert_eq!(app.store.worker_pending("r".into()).await.unwrap().len(), 3);
+    app.shutdown_workers().await;
+    app.store.close().await.unwrap();
+
+    fs::write("delay-init", "").unwrap();
+    let app = reopen().await;
+    until(|| fs::exists("w1.starts").unwrap() && fs::exists("w2.starts").unwrap()).await;
+    app.recover_workers("r").await.unwrap();
+    assert_eq!(app.store.worker_pending("r".into()).await.unwrap().len(), 3);
+    assert_eq!(
+        tool(&app, "worker_status", json!({"worker":a})).await["pending"],
+        json!([sent["seq"], next["seq"]])
+    );
+    fs::remove_file("delay-init").unwrap();
+    let mut messages = wait(&app).await;
+    if messages.len() == 1 {
+        messages.extend(wait(&app).await);
+    }
+    assert_eq!(messages.len(), 2);
+    assert!(messages.iter().all(|m| m["status"] == "idle"));
+    assert!(
+        fs::read_to_string("w1.resume")
+            .unwrap()
+            .starts_with("broadcast\n\nprivate")
+    );
+    for (id, seq) in [(&a, &next["seq"]), (&b, &sent["seq"])] {
+        assert_eq!(
+            fs::read_to_string(format!("{id}.starts")).unwrap(),
+            "started\n"
+        );
+        assert_eq!(
+            tool(&app, "worker_status", json!({"worker":id})).await["delivered_seq"],
+            *seq
+        );
+    }
+    app.store.close().await.unwrap();
+    let app = reopen().await;
+    assert!(app.workers.list().is_empty());
+    assert!(
+        app.store
+            .worker_pending("r".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    app.store.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn low_disk() {
     if !isolated_here("low_disk") {
@@ -373,6 +555,8 @@ async fn claude_echo_across_result_and_slow_exit() {
             if w["history"] == json!(["first turn"]) {
                 assert!(w["delivered_seq"].is_null());
                 assert_eq!(w["pending"], json!([sent["seq"]]));
+                let saved = app.store.worker_pending("r".into()).await.unwrap();
+                assert_eq!(saved[0].1["seq"], sent["seq"]);
                 break;
             }
             sleep(Duration::from_millis(10)).await;
@@ -392,6 +576,13 @@ async fn claude_echo_across_result_and_slow_exit() {
     assert_eq!(w["history"], json!(["first turn", "second turn"]));
     assert_eq!(w["delivered_seq"], sent["seq"]);
     assert_eq!(w["pending"], json!([]));
+    assert!(
+        app.store
+            .worker_pending("r".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(app.sync.failures().await.is_empty());
     app.store.close().await.unwrap();
 }

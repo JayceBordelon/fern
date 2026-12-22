@@ -113,6 +113,11 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Conn
             request["desktop"] == true,
             pid,
         )?;
+        // Once a child has spawned, finish registering its monitor even if
+        // this connection times out before the handshake is complete.
+        let owner = app.clone();
+        let run = request["run"].as_str().unwrap().to_owned();
+        tokio::spawn(async move { owner.recover_workers(&run).await }).await??;
         write(io, &json!({"token":lead.secret}), MAX_REPLY).await?;
         return Ok(Some(lead));
     }

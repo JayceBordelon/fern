@@ -324,4 +324,29 @@ mod tests {
         assert!(message_text(&json!("é".repeat(8193))).is_err());
         assert!(message_text(&json!("bad\0message")).is_err());
     }
+
+    #[tokio::test]
+    async fn workspace_deletion_includes_broadcasts_without_a_driver_record() -> Result<()> {
+        let app = fixture().await;
+        let workspace = format!("ws-{}", "2".repeat(64));
+        app.store.ledger(json!({"op":"append","profile_id":"local","workspace_id":workspace,
+            "run_id":"run","agent_id":"w1","event_id":"start","source":"worker","kind":"worker.started"})).await?;
+        let seq = app
+            .record(|_| {
+                let mut row = message("run", "lead", "*", "note", "broadcast");
+                row["recipients"] = json!([{"id":"w1","session":"private"}]);
+                Ok(vec![row])
+            })
+            .await?
+            .unwrap();
+        assert_eq!(app.store.worker_pending("run".into()).await?.len(), 1);
+        let deleted = app
+            .store
+            .ledger(json!({"op":"delete","profile_id":"local","workspace_id":workspace}))
+            .await?;
+        assert_eq!(deleted["deleted"], 2);
+        assert!(app.store.worker_pending("run".into()).await?.is_empty());
+        assert!(app.store.replay_page(0, seq, None).await?.is_empty());
+        app.store.close().await
+    }
 }

@@ -15,7 +15,7 @@ mod messages;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -24,6 +24,7 @@ PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA secure_delete = ON;
+PRAGMA foreign_keys = ON;
 ";
 
 /// The v9 tables. `crate::ledger` adds the v10 columns to them for new and old databases alike.
@@ -313,8 +314,13 @@ impl Db {
                 upsert_run(&tx, run)?;
             } else if let Some(agent) = msg.get("agent") {
                 upsert_agent(&tx, agent)?;
-            } else if let Some(message) = msg.get_mut("msg") {
-                message["seq"] = messages::insert(&tx, message)?.into();
+            } else if msg.get("msg").is_some() {
+                // Resume data stays on the store thread and never goes on the wire.
+                let recipients = msg.as_object_mut().unwrap().remove("recipients");
+                let message = &mut msg["msg"];
+                let seq = messages::insert(&tx, message)?;
+                messages::track(&tx, message, seq, recipients)?;
+                message["seq"] = seq.into();
             } else if let Some(event) = msg.get_mut("event") {
                 let Some(seq) = insert_event(&tx, event)? else {
                     continue;
@@ -524,13 +530,16 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9 | 10 => {}
+        9..=11 => {}
         _ => upgrade(&tx)?,
     }
     if from < 10 {
         tx.execute_batch(crate::ledger::SCHEMA)?;
     }
-    tx.execute_batch(messages::SCHEMA)?;
+    if from < 11 {
+        tx.execute_batch(messages::SCHEMA)?;
+    }
+    tx.execute_batch(messages::WORKER_INBOX)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -1345,16 +1354,16 @@ PRAGMA user_version = 7;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 12;")?;
+            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 13;")?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 12"), "{error}");
+        assert!(error.to_string().contains("schema version 13"), "{error}");
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 12);
+        assert_eq!(schema_version(&path)?, 13);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
     }
@@ -1411,6 +1420,11 @@ PRAGMA user_version = 9;
             V7.to_owned(),
             format!("{V7}{V9}"),
             format!("{V7}{V9}{}PRAGMA user_version = 10;", crate::ledger::SCHEMA),
+            format!(
+                "{V7}{V9}{}{}PRAGMA user_version = 11;",
+                crate::ledger::SCHEMA,
+                messages::SCHEMA
+            ),
         ] {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("fern.db");

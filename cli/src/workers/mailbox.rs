@@ -145,8 +145,11 @@ impl Daemon {
             self.workers.running(run, id),
             "Only a running worker can contact the lead."
         );
-        let row = message(run, id, "lead", "question", text);
+        let mut row = message(run, id, "lead", "question", text);
         let queued = self.workers.with(run, id, |w| w.harness() != "claude")?;
+        if queued {
+            row["recipients"] = json!([self.workers.with(run, id, |w| w.resume_info())?]);
+        }
         let seq = self
             .record(|_| Ok(vec![row]))
             .await?
@@ -238,6 +241,11 @@ impl Daemon {
         let kind = if re.is_some() { "answer" } else { "note" };
         let mut row = message(run, "lead", target, kind, text);
         row["msg"]["re"] = re.into();
+        row["recipients"] = ready
+            .iter()
+            .map(|id| self.workers.with(run, id, |w| w.resume_info()))
+            .collect::<Result<Vec<_>>>()?
+            .into();
         let seq = self
             .record(|_| Ok(vec![row]))
             .await?
@@ -257,6 +265,10 @@ impl Daemon {
                 Ok(delivery) => reports
                     .push(json!({"worker":id, "status":"working", "delivery":delivery, "seq":seq})),
                 Err(e) => {
+                    // The lead gets an explicit rejection. Do not retry it on reconnect.
+                    self.store
+                        .reject_delivery(run.into(), id.clone(), seq)
+                        .await?;
                     if target != "*" {
                         return Err(e);
                     }

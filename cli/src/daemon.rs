@@ -124,6 +124,10 @@ impl Daemon {
         }
         Ok(message_seq)
     }
+    pub(crate) async fn restore_task(&self, agent: Value) {
+        let mut log = self.log.lock().await;
+        log.observe_task(&json!({"agent":agent}));
+    }
     pub(crate) async fn driver(&self, run: &str) -> Value {
         self.log.lock().await.ingest.driver_of(run)
     }
@@ -665,6 +669,7 @@ pub async fn run() -> Result<()> {
     let (catalog, note) = windows().await;
     let store = Store::open(&crate::state_dir().join("fern.db")).await?;
     let app = Daemon::new(store, catalog, note);
+    app.initialize_workers().await?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
     let result = async {
