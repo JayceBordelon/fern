@@ -35,7 +35,7 @@ use tokio_util::codec::{FramedRead, LinesCodec};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, String>;
-const GONE: &str = "Codex disconnected. Reopen the chat to continue.";
+const GONE: &str = "Chat disconnected. Reopen the chat to continue.";
 const LIMIT: usize = 128 * 1024;
 const SERVER_PAGES: usize = 32;
 const SERVER_ROWS: usize = 512;

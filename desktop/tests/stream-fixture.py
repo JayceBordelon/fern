@@ -372,8 +372,12 @@ for line in sys.stdin:
                 review = None
             event("turn/completed",turn={"id":str(turn),"status":"interrupted"})
     elif driver == "claude":
+        assert "--replay-user-messages" in sys.argv
         assert request["message"]["role"] == "user"
         value = read(request["message"]["content"])
+        def replay(row):
+            assert row["type"] == "user" and row["message"]["role"] == "user"
+            send(row)
         def finish(text):
             send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":text}]}})
             send({"type":"result","session_id":thread,"subtype":"success","result":text,"is_error":False})
@@ -384,26 +388,62 @@ for line in sys.stdin:
             reply = json.loads(sys.stdin.readline())["response"]
             assert reply["request_id"] == rid
             return reply["response"]["behavior"]
+        replay(request)
+        if value == "closed-input":
+            os.close(0)
+            send({"type":"system","subtype":"init","session_id":thread})
+            time.sleep(60)
+            break
         send({"type":"system","subtype":"init","session_id":thread})
         if value == "crash":
             send(dict(type="result",subtype="error",is_error=True,session_id=thread,
                       usage=dict(input_tokens=0,output_tokens=0)))
             crash()
-        if value in ("steer", "interrupt-closed"):
+        if value == "api-failure":
+            send(dict(type="assistant", error="invalid_request", isApiErrorMessage=True,
+                      message=dict(content=[dict(type="text", text="Model retired. API_KEY=PRIVATE")])))
+            send(dict(type="result", subtype="error", is_error=True, session_id=thread,
+                      usage=dict(input_tokens=0, output_tokens=0)))
+            break
+        if value in ("steer", "late-steer", "queued-interrupt"):
+            if value == "late-steer":
+                send(dict(type="assistant",message=dict(id="m",content=[dict(type="text",text="First answer")])))
+            extra = json.loads(sys.stdin.readline())
+            assert read(extra["message"]["content"]) == "more"
+            # Neither a tool result nor an agent's user row is a receipt.
+            send(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="t")])))
+            send(dict(type="user",agent_id="a",message=dict(content="more")))
+            if value == "late-steer":
+                send(dict(type="result",session_id=thread,subtype="success",result="First answer",
+                          usage=dict(input_tokens=4,output_tokens=2)))
+                replay(extra)
+                send({"type":"system","subtype":"init","session_id":thread})
+                finish("Second answer")
+                assert sys.stdin.readline() == ""
+                break
             if value == "steer":
-                extra = json.loads(sys.stdin.readline())
-                assert extra["type"] == "user" and extra["message"]["role"] == "user"
-                assert read(extra["message"]["content"]) == "more"
+                replay(extra)
                 send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Steered"}]}})
+        if value in ("steer", "interrupt-closed", "late-interrupt", "queued-interrupt"):
             stop = json.loads(sys.stdin.readline())
             assert stop["type"] == "control_request" and stop["request"]["subtype"] == "interrupt"
             if value == "interrupt-closed":
                 Path("interrupted").touch()
                 break
             send({"type":"control_response","response":{"request_id":stop["request_id"],"subtype":"success"}})
-            send(dict(type="result",session_id=thread,subtype="error",is_error=True))
+            if value == "late-interrupt":
+                send(dict(type="assistant", message=dict(content=[dict(type="text",text="Already done")])))
+                send(dict(type="result", session_id=thread, subtype="success", result="Already done",
+                          usage=dict(input_tokens=11, output_tokens=2)))
+            else:
+                send(dict(type="result",session_id=thread,subtype="error",is_error=True))
+            if value == "queued-interrupt":
+                replay(extra)
+                send({"type":"system","subtype":"init","session_id":thread})
+                finish("Queued answer")
             replacement = json.loads(sys.stdin.readline())
             assert replacement["type"] == "user" and read(replacement["message"]["content"]) == "instead"
+            replay(replacement)
             finish("Replaced in place")
             break
         if value == "instead":

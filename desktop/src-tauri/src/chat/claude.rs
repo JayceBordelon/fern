@@ -15,6 +15,7 @@ pub(super) struct Decoder {
     texts: Vec<Text>,
     tools: BTreeMap<String, Tool>,
     after_tool: usize,
+    failure: Option<String>,
     done: bool,
 }
 
@@ -63,19 +64,31 @@ impl Decoder {
         let event = &row["event"];
         let failed = row["is_error"] == true || !row["error"].is_null() && row["error"] != false;
         match kind {
-            "error" => self.fail(&row["error"]["type"], &mut out),
-            "system" if row["subtype"] == "error" => self.fail(&row["error"], &mut out),
+            // Error rows can precede the result with the final usage. Keep reading.
+            "error" => self.failed(&row["error"], &row["message"]),
+            "system" if row["subtype"] == "error" => self.failed(&row["error"], &row["message"]),
             "stream_event" if event["type"] == "error" => {
-                self.fail(&event["error"]["type"], &mut out)
+                self.failed(&event["error"], &Value::Null)
             }
             "stream_event" => self.stream(event, &mut out),
             "assistant" if failed || row["isApiErrorMessage"] == true => {
-                self.fail(&row["error"], &mut out)
+                self.failed(&row["error"], &row["message"]["content"][0]["text"])
             }
             "assistant" => self.assistant(row, &mut out),
             "user" => {
-                let content = row["message"]["content"].as_array();
-                let results = content.into_iter().flatten();
+                let content = &row["message"]["content"];
+                // --replay-user-messages echoes stdin in order. Never forward the content.
+                if content.is_string()
+                    || content.as_array().is_some_and(|parts| {
+                        !parts.is_empty()
+                            && parts
+                                .iter()
+                                .all(|p| matches!(p["type"].as_str(), Some("text" | "image")))
+                    })
+                {
+                    out.push(json!({"type":"echo"}));
+                }
+                let results = content.as_array().into_iter().flatten();
                 let results: Vec<_> = results.filter(|b| b["type"] == "tool_result").collect();
                 // The structured result names no call, so only trust it beside a single one.
                 let detail = (results.len() == 1).then_some(&row["tool_use_result"]);
@@ -84,14 +97,26 @@ impl Decoder {
                 }
             }
             "result" => {
-                if failed
+                let failed = failed
                     || row["subtype"].as_str().is_some_and(|s| s != "success")
                     || row["api_error_status"].as_u64().is_some_and(|s| s >= 400)
                     || row["errors"]
                         .as_array()
-                        .is_some_and(|errors| !errors.is_empty())
-                {
-                    self.fail(&row["subtype"], &mut out);
+                        .is_some_and(|errors| !errors.is_empty());
+                if failed {
+                    let detail = row["errors"]
+                        .as_array()
+                        .and_then(|errors| errors.first())
+                        .unwrap_or(&row["result"]);
+                    let cause = if row["error"].is_null() {
+                        &row["subtype"]
+                    } else {
+                        &row["error"]
+                    };
+                    self.failed(cause, detail);
+                }
+                if let Some(message) = self.failure.take() {
+                    self.finish(Some(&message), &mut out);
                     return out;
                 }
                 if let Some(text) = row["result"].as_str().filter(|s| !s.trim().is_empty()) {
@@ -105,16 +130,31 @@ impl Decoder {
         out
     }
 
-    fn fail(&mut self, reason: &Value, out: &mut Vec<Value>) {
-        // Diagnostics can contain request bodies, commands and credentials.
-        let message = match reason.as_str().unwrap_or_default() {
+    pub(super) fn finished(&self) -> bool {
+        self.done
+    }
+
+    pub(super) fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    fn failed(&mut self, reason: &Value, detail: &Value) {
+        // Only show the error message. Diagnostics can contain request bodies and credentials.
+        let kind = reason["type"].as_str().or_else(|| reason.as_str());
+        let message = match kind.unwrap_or_default() {
             "authentication_failed" | "authentication_error" => "Claude authentication failed.",
             "rate_limit" | "rate_limit_error" => "Claude reached its rate limit.",
             "error_max_turns" => "Claude reached the turn limit.",
             "error_max_budget_usd" => "Claude reached the budget limit.",
             _ => "Claude could not complete the turn.",
         };
-        self.finish(Some(message), out);
+        let detail = [&reason["message"], &detail["message"], detail]
+            .into_iter()
+            .find_map(|v| activity::line(v, 640))
+            .or_else(|| activity::line(reason, 640).filter(|s| s.contains(' ')));
+        if detail.is_some() || self.failure.is_none() {
+            self.failure = Some(detail.unwrap_or_else(|| message.to_owned()));
+        }
     }
 
     fn finish(&mut self, message: Option<&str>, out: &mut Vec<Value>) {
@@ -840,7 +880,7 @@ mod tests {
                 json!([{"type":"redacted_thinking","data":"PRIVATE"},{"type":"thinking","text":"PRIVATE"}]),
             ),
             json!({"type":"assistant","parent_tool_use_id":"agent","message":{"content":[text("PRIVATE")]}}),
-            json!({"type":"user","message":{"content":[text("PRIVATE")]}}),
+            json!({"type":"user","agent_id":"agent","message":{"content":[text("PRIVATE")]}}),
         ] {
             assert!(d.push(&row).is_empty());
         }
@@ -848,21 +888,50 @@ mod tests {
     }
 
     #[test]
-    fn errors_are_terminal_without_echoing_diagnostics() {
+    fn only_top_level_input_echoes_confirm_a_message() {
+        let mut d = Decoder::default();
+        for content in [
+            json!("PRIVATE"),
+            json!([text("PRIVATE")]),
+            json!([{"type":"image"}]),
+        ] {
+            let row = json!({"type":"user","message":{"content":content}});
+            assert_eq!(d.push(&row), [json!({"type":"echo"})]);
+        }
+        let row = json!({"type":"user","uuid":"u","message":{"content":"PRIVATE"}});
+        assert_eq!(d.push(&row), [json!({"type":"echo"})]);
+        assert!(d.push(&row).is_empty());
+        assert!(d.push(&json!({"type":"user","message":{"content":[{"type":"tool_result","content":"PRIVATE"}]}})).is_empty());
+    }
+
+    #[test]
+    fn api_errors_keep_the_reason_and_redact_credentials_before_display() {
         for row in [
-            json!({"type":"error","error":{"message":"PRIVATE"}}),
-            stream(json!({"type":"error","error":{"type":"rate_limit_error","message":"PRIVATE"}})),
-            json!({"type":"assistant","error":"authentication_failed","message":{"content":[text("PRIVATE")]}}),
-            json!({"type":"result","subtype":"success","is_error":true,"result":"PRIVATE"}),
-            json!({"type":"result","api_error_status":401,"result":"PRIVATE"}),
-            json!({"type":"result","subtype":"error_max_turns","is_error":false,"errors":["PRIVATE"]}),
+            json!({"type":"error","error":{"message":"Invalid model API_KEY=PRIVATE","body":"PRIVATE"}}),
+            json!({"type":"error","error":"Invalid model API_KEY=PRIVATE"}),
+            stream(
+                json!({"type":"error","error":{"type":"rate_limit_error","message":"Invalid model API_KEY=PRIVATE"}}),
+            ),
+            json!({"type":"assistant","error":"authentication_failed","message":{"content":[text("Invalid model API_KEY=PRIVATE")]}}),
+            json!({"type":"result","subtype":"success","is_error":true,"result":"Invalid model API_KEY=PRIVATE"}),
+            json!({"type":"result","api_error_status":401,"result":"Invalid model API_KEY=PRIVATE"}),
+            json!({"type":"result","subtype":"error_max_turns","is_error":false,"errors":["Invalid model API_KEY=PRIVATE"]}),
         ] {
             let mut d = Decoder::default();
-            let events = d.push(&row);
+            let mut events = d.push(&row);
+            if row["type"] != "result" {
+                assert!(events.is_empty());
+                events = d.push(&json!({"type":"result","is_error":true}));
+            }
             assert_eq!(events.len(), 1);
             assert_eq!(events[0]["type"], "done");
             assert_eq!(events[0]["status"], "failed");
-            assert!(events[0]["message"].is_string());
+            assert!(
+                events[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Invalid model")
+            );
             assert!(!events[0].to_string().contains("PRIVATE"));
             assert!(d.push(&result("late")).is_empty());
         }

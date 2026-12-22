@@ -223,39 +223,6 @@ async fn send_control(input: &mut (impl AsyncWrite + Unpin), reply: Value) -> Re
         .map_err(|_| "The approval channel closed.".into())
 }
 
-// An interrupt acknowledgement can precede the old turn's final result. Consume that
-// result before handing the pipe to a fresh decoder, or it would end the new turn.
-async fn interrupt(
-    input: &mut (impl AsyncWrite + Unpin),
-    lines: &mut FramedRead<impl AsyncRead + Unpin, LinesCodec>,
-) -> bool {
-    let id = Uuid::new_v4().to_string();
-    let request =
-        json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}});
-    time::timeout(Duration::from_secs(1), async {
-        if write(input, request).await.is_err() {
-            return false;
-        }
-        while let Ok(Some(line)) = lines.try_next().await {
-            let Ok(row) = serde_json::from_str::<Value>(&line) else {
-                break;
-            };
-            if row["type"] == "result"
-                && row["parent_tool_use_id"].is_null()
-                && row["agent_id"].is_null()
-            {
-                return true;
-            }
-            if row["response"]["request_id"] == id && row["response"]["subtype"] == "error" {
-                break;
-            }
-        }
-        false
-    })
-    .await
-    .unwrap_or(false)
-}
-
 pub(super) async fn drive(
     tools: &Tools,
     opts: &Open,
@@ -332,6 +299,9 @@ pub(super) async fn drive(
             orchestrate: !env::args_os().any(|s| s == "--no-orchestrator"),
         })
         .map_err(|_| "Could not configure the chat harness.")?;
+        if driver == "claude" {
+            prepared.cmd.arg("--replay-user-messages");
+        }
         let (mut child, mut group, mut stderr, mut input, mut lines) =
             if let Some((prior, level, stream)) = previous
                 && prior == model
@@ -372,56 +342,29 @@ pub(super) async fn drive(
             }
             Ok(Delivery::Sent) => {}
         }
-        let turn = Uuid::new_v4().simple().to_string();
-        emit(json!({"type":"sent","turn":turn}));
+        let mut turn = Uuid::new_v4().simple().to_string();
+        // The queue hands over one steer at a time. The first echo opens a turn.
+        let mut awaiting = driver == "claude";
+        let mut steer: Option<String> = None;
+        let mut unconfirmed = None;
+        if !awaiting {
+            emit(json!({"type":"sent","turn":turn}));
+        }
         let mut progress = progress::Progress::default();
         let mut claude = claude::Decoder::default();
         let mut agy = agy::Decoder::default();
         let mut pending = HashMap::<u64, Value>::new();
         let mut started = false;
-        let mut reuse = false;
+        let mut interrupt = None;
+        let mut deadline = timeout;
         let mut done = 'response: loop {
             tokio::select! {
-                _=time::sleep_until(timeout),if !started=>return Err(START_TIMEOUT.into()),
-                action=rx.recv()=>match action {
-                    None=>return Ok(()),
-                    Some(action @ (Action::Stop|Action::Interrupt))=>{
-                        reuse=driver=="claude" && matches!(action,Action::Interrupt)
-                            && interrupt(&mut input,&mut lines).await;
-                        if !reuse {group.stop(&mut child).await;}
-                        break json!({"type":"done","status":"interrupted"});
-                    }
-                    Some(Action::Steer{text,images,turn:expected,id})=>{
-                        let live=driver=="claude" && expected==turn && pending.is_empty()
-                            && permissions::identifier(&id) && text.len()<=LIMIT
-                            && (!text.trim().is_empty() || !images.is_empty());
-                        if live && let Ok(content)=images::claude(&text,&images) {
-                            write(&mut input,user_message(driver,content)).await?;
-                            emit(steered(&id,&turn,true));
-                        }else{
-                            emit(steered(&id,&expected,false));
-                        }
-                    }
-                    Some(Action::Decide{request,allow,choice,..})=>{
-                        if pending.get(&request).is_some_and(|row|row["request"]["tool_name"]!=questions::TOOL)
-                            && let Some(row)=pending.remove(&request){
-                            // These prompts only offer a single use.
-                            let allow=allow && choice.is_none_or(|c|c=="once");
-                            send_control(&mut input,control(&row,allow)).await?;
-                        }
-                    }
-                    Some(Action::Respond{request,answers})=>{
-                        if pending.get(&request).is_some_and(|row|row["request"]["tool_name"]==questions::TOOL)
-                            && let Some(row)=pending.remove(&request){
-                            send_control(&mut input,questions::respond(row,answers)).await?;
-                        }
-                    }
-                    Some(action)=>refuse(action,emit),
-                },
+                // Finish rows already on the pipe before accepting a late stop or interrupt.
+                biased;
                 next=lines.try_next()=>{
                     let raw=match next {
                         Ok(Some(raw))=>raw,
-                        Ok(None)=>break json!({"type":"done","status":"failed","message":"The harness closed without returning a result."}),
+                        Ok(None)=>break unconfirmed.unwrap_or_else(||json!({"type":"done","status":"failed","message":claude.failure().unwrap_or("The harness closed without returning a result.")})),
                         Err(_)=>break json!({"type":"done","status":"failed","message":"Invalid or oversized response."}),
                     };
                     if raw.trim().is_empty(){continue;}
@@ -429,6 +372,11 @@ pub(super) async fn drive(
                         break json!({"type":"done","status":"failed","message":"The harness returned malformed JSON."});
                     };
                     started=true;
+                    if interrupt.as_ref().is_some_and(|id|row["response"]["request_id"]==*id)
+                        && row["response"]["subtype"]=="error" {
+                        group.stop(&mut child).await;
+                        break json!({"type":"done","status":"interrupted"});
+                    }
                     if driver=="claude" && row["type"]=="control_cancel_request" {
                         withdraw(&row,&mut pending,emit);
                         continue;
@@ -481,6 +429,39 @@ pub(super) async fn drive(
                                 }
                                 session=Some(id);
                             }
+                            Some("echo")=>{
+                                if awaiting {
+                                    awaiting=false;
+                                    unconfirmed=None;
+                                    emit(json!({"type":"sent","turn":turn,"steer":steer.take()}));
+                                }else if let Some(id)=steer.take(){
+                                    emit(steered(&id,&turn,true));
+                                }
+                                continue;
+                            }
+                            Some("done") if awaiting=>{
+                                // An error can precede any consumption. Keep it for EOF.
+                                if event["status"]=="failed" {unconfirmed=Some(event);}
+                                claude=claude::Decoder::default();
+                                continue;
+                            }
+                            Some("done") if steer.is_some()=>{
+                                // The final answer had started. The outstanding echo belongs to
+                                // a new turn on this pipe, with its own output IDs and usage.
+                                if interrupt.is_some() && event["status"]!="completed" {
+                                    event=json!({"type":"done","status":"interrupted"});
+                                }
+                                event["continuing"]=true.into();
+                                stderr.settle(&mut event);
+                                emit(event);
+                                pending.clear();
+                                turn=Uuid::new_v4().simple().to_string();
+                                awaiting=true;
+                                if interrupt.is_none(){deadline=time::Instant::now()+Duration::from_secs(90);}
+                                claude=claude::Decoder::default();
+                                progress=progress::Progress::default();
+                                continue;
+                            }
                             Some("done")=>break 'response event,
                             Some("delta"|"item")=>{
                                 let field=if event["type"]=="item"{&mut event["item"]}else{&mut event};
@@ -491,10 +472,67 @@ pub(super) async fn drive(
                         }
                         emit(event);
                     }
-                }
+                },
+                _=time::sleep_until(deadline),if !started || awaiting || interrupt.is_some()=>{
+                    if interrupt.is_none(){
+                        if let Some(event)=unconfirmed {break event;}
+                        return Err(START_TIMEOUT.into());
+                    }
+                    group.stop(&mut child).await;
+                    break json!({"type":"done","status":"interrupted"});
+                },
+                action=rx.recv()=>match action {
+                    None=>return Ok(()),
+                    Some(Action::Steer{text,images,turn:expected,id})=>{
+                        let live=driver=="claude" && !awaiting && steer.is_none() && interrupt.is_none()
+                            && expected==turn && pending.is_empty() && permissions::identifier(&id)
+                            && text.len()<=LIMIT && (!text.trim().is_empty() || !images.is_empty());
+                        if live && let Ok(content)=images::claude(&text,&images) {
+                            write(&mut input,user_message(driver,content)).await
+                                .map_err(|_|"Claude could not receive the follow-up.")?;
+                            steer=Some(id);
+                        }else{
+                            emit(steered(&id,&expected,false));
+                        }
+                    }
+                    Some(Action::Interrupt) if driver=="claude" && interrupt.is_none()=>{
+                        // The control response alone does not end a turn. Drain through
+                        // the result following the last echo before reusing this pipe.
+                        let id=Uuid::new_v4().to_string();
+                        let request=json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}});
+                        deadline=time::Instant::now()+Duration::from_secs(1);
+                        if !matches!(time::timeout_at(deadline,write(&mut input,request)).await,Ok(Ok(()))){
+                            group.stop(&mut child).await;
+                            break json!({"type":"done","status":"interrupted"});
+                        }
+                        interrupt=Some(id);
+                    }
+                    Some(Action::Stop|Action::Interrupt)=>{
+                        group.stop(&mut child).await;
+                        break json!({"type":"done","status":"interrupted"});
+                    }
+                    Some(Action::Decide{request,allow,choice,..})=>{
+                        if pending.get(&request).is_some_and(|row|row["request"]["tool_name"]!=questions::TOOL)
+                            && let Some(row)=pending.remove(&request){
+                            // These prompts only offer a single use.
+                            let allow=allow && choice.is_none_or(|c|c=="once");
+                            send_control(&mut input,control(&row,allow)).await?;
+                        }
+                    }
+                    Some(Action::Respond{request,answers})=>{
+                        if pending.get(&request).is_some_and(|row|row["request"]["tool_name"]==questions::TOOL)
+                            && let Some(row)=pending.remove(&request){
+                            send_control(&mut input,questions::respond(row,answers)).await?;
+                        }
+                    }
+                    Some(Action::Send{..})=>{}
+                },
             }
         };
-        if reuse {
+        if interrupt.is_some() && done["status"] != "completed" {
+            done = json!({"type":"done","status":"interrupted"});
+        }
+        if interrupt.is_some() && claude.finished() {
             stderr.settle(&mut done);
             interrupted = Some((model, effort, (child, group, stderr, input, lines)));
             emit(done);
