@@ -105,10 +105,7 @@ async function reply(worker, text, re) {
   const run = followed;
   const seq = await bridge.core.invoke("live_reply", {run, worker, message: text, re});
   if (run !== followed) return;
-  // Publication can beat the RPC response. Both paths share the daemon's sequence.
-  for (const p of crew.message({seq, from: "lead", to: worker, kind: "answer", text, re})) layer.pulse(p);
-  const entry = crew.workers.get(worker)?.history.find(row => row.seq === seq);
-  if (entry) entry.by = "you";
+  for (const p of crew.replied(worker, re, text, seq)) layer.pulse(p);
   if (inbox.run === run) {
     inbox.answered(re);
     const said = text.length > 600 ? text.slice(0, 600) + "…" : text;

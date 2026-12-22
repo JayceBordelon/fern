@@ -65,6 +65,24 @@ test("Streaming text leaves Reply alone and live updates keep the focused contro
   assert.ok(link.isConnected);
 });
 
+test("A direct reply cannot skip a broadcast still in the roster stream",async t=>{
+  const {mount,events,run,frame,fire}=await controller("broadcast");
+  t.after(()=>fire("fern-follow",""));
+  const message=msg=>events["live-msg"]({payload:{run,replay:false,msg}});
+  message({seq:1,from:"w1",to:"lead",kind:"question",text:"Ready?"});frame();
+  mount.find("crew-ask").children.at(-1).onclick();
+  const form=mount.find("crew-reply");
+  form.children[0].value="Yes";
+  window.__TAURI__.core.invoke=async()=>3;
+  await form.onsubmit({preventDefault(){}});
+  message({seq:2,from:"lead",to:"*",recipients:["w1"],kind:"note",text:"Update"});
+  message({seq:3,from:"lead",to:"w1",kind:"answer",text:"Yes",re:1});frame();
+  const history=mount.find("crew-history");
+  assert.match(history.textContent,/Update/);
+  assert.equal(history.textContent.split("Yes").length,2);
+  assert.ok(history.all("crew-msg-head").some(head=>head.text==="You · Answer"));
+});
+
 test("Starts completing before paint still travel to the assigned worker",async()=>{
   const {start,frame,mount,animations}=await controller("fast");
   start("a");start("a","completed","w1");frame();

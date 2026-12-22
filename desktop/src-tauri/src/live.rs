@@ -87,8 +87,12 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
         && from != to
         && (kind == "done" || !text.trim().is_empty());
     valid.then(|| {
-        json!({"seq":seq,"from":from,"to":to,"kind":kind,"text":text,"re":re,"status":status,
-               "ts_ms":m.get("ts_ms").and_then(Value::as_i64)})
+        let mut msg = json!({"seq":seq,"from":from,"to":to,"kind":kind,"text":text,"re":re,"status":status,
+               "ts_ms":m.get("ts_ms").and_then(Value::as_i64)});
+        if to == "*" && let Some(recipients @ Value::Array(_)) = m.get("recipients") {
+            msg["recipients"] = recipients.clone();
+        }
+        msg
     })
 }
 
@@ -447,6 +451,7 @@ mod tests {
             ]
         );
         assert_eq!(msgs[2]["re"], 9);
+        assert_eq!(msgs[3]["recipients"], json!(["w1", "w2", "w3"]));
         assert_eq!(msgs[4]["status"], "failed");
         assert_eq!(msgs[5]["status"], "idle");
         assert!(
@@ -458,7 +463,10 @@ mod tests {
         // A bell and a direction override never reach the webview.
         assert_eq!(msgs[7]["text"], "Empty state drafted   in two sizes.");
         for m in &msgs {
-            let mut keys: Vec<_> = m.as_object().unwrap().keys().collect();
+            let mut keys: Vec<_> = m.as_object().unwrap().keys().map(String::as_str).collect();
+            if m["to"] == "*" {
+                keys.retain(|key| *key != "recipients");
+            }
             keys.sort();
             assert_eq!(
                 keys,
@@ -479,6 +487,34 @@ mod tests {
             .unwrap()
             .to_owned();
         assert_eq!(text.len(), 131072);
+    }
+
+    #[test]
+    fn broadcast_recipients_survive_snapshot_and_live_delivery() {
+        let broadcast = |seq: i64, recipients: Value| {
+            json!({"msg":{"v":1,"seq":seq,"run":"r","from":"lead","to":"*",
+                "kind":"note","text":"Update","recipients":recipients}})
+            .to_string()
+        };
+        let lines = body(&[
+            r#"{"snapshot":"begin"}"#,
+            &broadcast(1, json!(["w3", "w1"])),
+            r#"{"snapshot":"end"}"#,
+            &broadcast(2, json!(["w2"])),
+            &broadcast(3, json!([])),
+        ]);
+        let messages = RefCell::new(Vec::new());
+        block_on(roster("r", future::ready(Ok(lines)), |name, data| {
+            if name == "live-msg" {
+                messages
+                    .borrow_mut()
+                    .push(json!([data["replay"], data["msg"]["recipients"]]));
+            }
+        }));
+        assert_eq!(
+            Value::Array(messages.into_inner()),
+            json!([[true, ["w3", "w1"]], [false, ["w2"]], [false, []]])
+        );
     }
 
     #[test]
