@@ -1843,26 +1843,14 @@ mod tests {
         assert!(!root.exists());
     }
 
-    const CODEX_SERVER: &str = r##"if [ "$1" != "app-server" ]; then exit 2; fi
-value=user
-source=user
-if [ "${PWD##*/}" = project ]; then source=project; value=project; fi
-for arg in "$@"; do
-  case "$arg" in
-    developer_instructions=first) value=first ;;
-    developer_instructions=last) value=last ;;
-  esac
-done
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
-    *'"method":"config/read"'*) printf '{"id":2,"result":{"config":{"developer_instructions":"%s"},"origins":{"developer_instructions":{"name":{"type":"%s"}}}}}\n' "$value" "$source" ;;
-  esac
-done
-"##;
-
     fn codex_stub(exe: &Path) {
-        executable(exe, &format!("#!/bin/sh\n{CODEX_SERVER}"));
+        // Reuse the executable so cold script launches do not consume the
+        // config/read deadline when other tests are spawning processes.
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/codex-config.sh"
+        );
+        std::os::unix::fs::symlink(script, exe).unwrap();
     }
 
     #[tokio::test]
@@ -1954,16 +1942,20 @@ done
         let codex = dir.path().join("codex stub");
         let fern = dir.path().join("fern \"cli\"");
         let cwd = dir.path().join("project");
-        // Keep the env/PATH lookup, with only one new executable script to
-        // load. Three nested scripts can exhaust the probe deadline on macOS.
-        std::os::unix::fs::symlink("/bin/sh", dir.path().join("node")).unwrap();
-        executable(&codex, &format!("#!/usr/bin/env node\n{CODEX_SERVER}"));
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("sh")).unwrap();
+        codex_stub(&codex);
+        let probe_path = codex.with_extension("path");
+        fs::write(&probe_path, "").unwrap();
         executable(&fern, "#!/bin/sh\nexit 1\n");
         fs::create_dir(&cwd).unwrap();
 
         let mut command = desktop_codex(Some(&codex), &fern, &cwd, "r7", path, true)
             .await
             .unwrap();
+        assert_eq!(
+            fs::read_to_string(probe_path).unwrap(),
+            path.to_str().unwrap()
+        );
         assert_eq!(command.as_std().get_program(), codex.as_os_str());
         assert_eq!(command.as_std().get_current_dir(), Some(cwd.as_path()));
         assert_eq!(env_value(&command, "PATH").as_deref(), path.to_str());
@@ -2043,13 +2035,12 @@ done
         let cwd = dir.path();
         let path = cwd.as_os_str();
         let codex = cwd.join("codex");
-        codex_stub(&codex);
+        executable(&codex, "#!/bin/sh\nexit 1\n");
         let error = desktop_codex(Some(&codex), Path::new("fern"), cwd, "r7", path, true)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("absolute"));
 
-        executable(&codex, "#!/bin/sh\nexit 1\n");
         let fern = cwd.join("fern");
         let error = desktop_codex(Some(&codex), &fern, cwd, "r7", path, true)
             .await

@@ -110,6 +110,14 @@ impl Tools {
     }
 }
 
+// Keep separate executable identities for version selection. Linking the
+// fixtures avoids launching a fresh copy under every probe deadline on macOS.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    pub const OLD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/old-client.sh");
+    pub const CURRENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/stream-fixture.py");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,16 +145,10 @@ mod tests {
             let system = home.join("system");
             executable(&system.join("fern"));
             let nvm = home.join(".nvm/versions/node/v20.19.3/bin");
+            fs::create_dir_all(&nvm).unwrap();
             for name in ["codex", "claude", "agy"] {
-                for (bin, version) in [(&system, "2.1.353"), (&nvm, "2.1.354")] {
-                    let exe = bin.join(name);
-                    executable(&exe);
-                    fs::write(
-                        exe,
-                        format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho {version}\n"),
-                    )
-                    .unwrap();
-                }
+                symlink(fixtures::OLD, system.join(name)).unwrap();
+                symlink(fixtures::CURRENT, nvm.join(name)).unwrap();
             }
             let tools = Tools::find_in(vec![system, nvm.clone()], Some(&app), &[]).unwrap();
             assert_eq!(tools.fern, home.join("app/fern").canonicalize().unwrap());

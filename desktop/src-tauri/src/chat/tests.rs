@@ -1,5 +1,6 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt};
+use crate::paths::fixtures;
+use std::{fs, os::unix::fs::symlink};
 
 struct Fixture(PathBuf);
 impl Drop for Fixture {
@@ -20,8 +21,7 @@ impl Client {
         let dir = Fixture(env::temp_dir().join(format!("fern-chat-{}", Uuid::new_v4())));
         fs::create_dir(&dir.0).unwrap();
         let exe = dir.0.join(driver);
-        fs::write(&exe, include_bytes!("../../../tests/stream-fixture.py")).unwrap();
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(fixtures::CURRENT, &exe).unwrap();
         let tools = Tools {
             codex: Some(exe.clone()),
             claude: Some(exe.clone()),
@@ -433,20 +433,18 @@ async fn codex_file_approvals_follow_only_the_live_turn_and_item() {
 async fn an_old_explicit_claude_reports_the_requirement_before_launch() {
     let mut client = Client::start("claude").await;
     let exe = client.dir.0.join("claude");
-    fs::write(
-        &exe,
-        "#!/bin/sh\n[ \"$1\" = --version ] || touch launched\necho 2.1.353\n",
-    )
-    .unwrap();
+    fs::remove_file(&exe).unwrap();
+    symlink(fixtures::OLD, &exe).unwrap();
     client.model = "claude-opus-5-6".into();
     client.send("start").await;
     let error = client.event("error").await;
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("needs Claude Code 2.1.354 or later"));
-    assert!(message.contains("2.1.353"));
+    assert!(message.contains("2.1.353"), "{message}");
     assert!(!client.dir.0.join("launched").exists());
 
-    fs::write(exe, include_bytes!("../../../tests/stream-fixture.py")).unwrap();
+    fs::remove_file(&exe).unwrap();
+    symlink(fixtures::CURRENT, &exe).unwrap();
     client.send("leave").await;
     client.event("sent").await;
     client.event("session").await;
