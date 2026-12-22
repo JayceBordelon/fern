@@ -101,7 +101,7 @@ This chat’s lead receives workers’ messages after your own follow-ups. A que
 
 Choose **Code** to browse changed files by author. **All files** clears a worker filter. Select a line in the diff to read the full file there. Removed lines open the original. **← Diff** returns to the changes. Expanding an edit in chat shows the same current diff for that file.
 
-Fern compares each worker’s Git checkout with its starting commit, including committed changes and untracked files. Shared edits appear under **lead**. Desktop keeps the lead’s starting commit and up to 2 MiB of pre-existing edits in memory for the last 32 chats. Reopening after quitting Desktop starts a new comparison for the lead. When attaching to a terminal run, Fern uses the commit at lead registration.
+Fern compares each worker’s Git checkout with its starting commit, including committed changes and untracked files. Shared edits appear under **Orchestrator**. Desktop keeps the Orchestrator’s starting commit and up to 2 MiB of pre-existing edits in memory for the last 32 chats. Reopening after quitting Desktop starts a new comparison for the Orchestrator. When attaching to a terminal run, Fern uses the commit from when the Orchestrator registered.
 
 Previews are read only. Binary files, links, private files and files or patches above 512 KiB or 8,000 lines show a notice.
 

@@ -129,6 +129,8 @@ async function inspect() {
   visible(".all-files")
   click(".all-files")
   await wait('[data-file="lead/README.md"]')
+  check($(".file-author").firstChild.textContent==="Orchestrator","Orchestrator label")
+  check($(".author-model").scrollWidth===$(".author-model").clientWidth,"Clipped model")
   for(const selector of ["#code","#run-views",".code-sidebar",".source-scroll","#composer",".source-head"]) visible(selector)
   check($(".source-scroll").clientHeight>190,"Diff is too short")
   check($("#code").scrollWidth===$("#code").clientWidth,"Code overflows")

@@ -26,7 +26,7 @@
 .code-files,.source-scroll { overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
 .file-group + .file-group { margin-top:19px; }
 .file-author {
-  display:flex; align-items:baseline; gap:9px; margin:0 0 5px; padding:0 6px;
+  display:flex; flex-wrap:wrap; align-items:baseline; gap:0 9px; margin:0 0 5px; padding:0 6px;
   color:var(--detail); font:600 13px/21px var(--mono);
 }
 .author-model { color:var(--secondary); font:400 11.5px/17px -apple-system,BlinkMacSystemFont,sans-serif; }
