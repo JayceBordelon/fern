@@ -114,7 +114,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
 
   function remember() {
     if (current() && history.state.open && !busy) {
-      Object.assign(current(), {top:pane.scrollTop, left:pane.scrollLeft, listTop:list.scrollTop})
+      Object.assign(current(), reader.position(), {listTop:list.scrollTop})
     }
   }
 
@@ -253,7 +253,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
       item.listTop = list.scrollTop
     }
     item.mode = mode
-    item.top = item.left = item.hunk = undefined
+    item.place = item.top = item.left = item.hunk = undefined
     item.zoom = false
     history.save()
     return load()
@@ -357,7 +357,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     const inside = mount.contains(active)
     const mode = choices.contains(active)
     const selected = list.contains(active)
-    if (live) Object.assign(item, {top:pane.scrollTop, left:pane.scrollLeft, listTop:list.scrollTop})
+    if (live) Object.assign(item, reader.position(), {listTop:list.scrollTop})
     if (result.path) item.path = result.path
     if (result.agent) item.agent = result.agent
     toolbar(item, result)

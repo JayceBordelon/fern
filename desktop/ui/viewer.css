@@ -66,6 +66,9 @@
   width:max-content; min-width:100%; font:400 13px/var(--row-height,22px) var(--mono);
   font-variant-ligatures:none; tab-size:4; white-space:pre; user-select:text
 }
+/* The viewer wraps to its pane. The inline timeline scrolls sideways. */
+#viewer .source-body { width:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+#viewer .source-text { flex:1; min-width:0 }
 .hunk-head,.line-note { padding:2px 14px; font-size:12px }
 .hunk-head { background:color-mix(in srgb,var(--detail) 6%,transparent); margin-bottom:5px }
 .source-hunk + .source-hunk { margin-top:14px }
