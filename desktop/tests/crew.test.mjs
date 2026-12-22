@@ -248,6 +248,32 @@ test("A question and the person's answer make a round trip",()=>{
   assert.deepEqual(crew.replied("w9",1,"Nobody"),[]);
 });
 
+test("The live region announces every new question once even from the same worker",async()=>{
+  const crew=new Crew(run), mount=dom();
+  const {createLayer}=await import("../ui/live.js");
+  const layer=createLayer(mount), voice=mount.find("crew-voice");
+  const ask=(seq,id,text)=>crew.message(msg(seq,id,"lead","question",text));
+  ask(1,"w1","First?");
+  layer.render(crew.view());
+  assert.match(voice.textContent,/First/);
+  ask(2,"w1","Second?");
+  layer.render(crew.view());
+  assert.match(voice.textContent,/Second/);
+  const second=voice.textContent;
+  ask(3,"w1","Second?");
+  layer.render(crew.view());
+  assert.notEqual(voice.textContent,second);
+  ask(4,"w1","Fourth?");
+  ask(5,"w2","Fifth?");
+  layer.render(crew.view());
+  const batch=voice.textContent;
+  assert.match(batch,/Fourth.*Fifth/);
+  crew.message(msg(6,"lead","w1","answer","Yes",{re:1}));
+  layer.render(crew.view());
+  assert.equal(voice.textContent,batch);
+  assert.match(mount.find("crew-ask").textContent,/Second/);
+});
+
 test("Every open question has its own draft and reply until answered by sequence",async()=>{
   const crew=new Crew(run), mount=dom();
   const {createLayer}=await import("../ui/live.js");
@@ -424,11 +450,15 @@ test("The layer shows the lead, ten workers, their states and the open question"
   const w1=nodes[1];
   assert.equal(w1.find("crew-name").textContent,"Researcher · Haiku 5.5");
   assert.equal(w1.find("crew-chip").textContent,"1/3");
-  assert.match(w1.find("crew-hit").attributes["aria-label"],/^Researcher, Haiku 5\.5, done, 1 of 3, Two helpers are unused/);
+  assert.match(w1.find("crew-hit").attributes["aria-label"],/^w1 · Researcher, Haiku 5\.5, done, 1 of 3, Two helpers are unused/);
   assert.equal(nodes[2].find("crew-full").hidden,false);
   assert.equal(nodes[1].find("crew-full").hidden,true);
   // Ten workers share a compact row of avatars, IDs and access marks.
   assert.equal(mount.dataset.density,"dots");
+  for(const worker of nodes.slice(1)){
+    const id=worker.find("crew-id").textContent;
+    assert.ok(worker.find("crew-hit").getAttribute("aria-label").includes(id),"Missing compact ID "+id);
+  }
   assert.equal(density(730,3),"full");
   assert.equal(density(564,4),"short");
   // The question waits beside the composer with its Reply control.

@@ -106,6 +106,7 @@ export function createLayer(mount,actions={}){
   connection.setAttribute("role","status");
   rail.setAttribute("aria-hidden","true");flight.setAttribute("aria-hidden","true");
   voice.setAttribute("aria-live","polite");
+  voice.setAttribute("aria-atomic","true");
   card.setAttribute("role","dialog");card.tabIndex=-1;card.hidden=true;ask.hidden=true;
   const askFace=avatar("crew-avatar crew-mini"), asker=el("strong"), quote=el("q"), moreQuestions=el("small");
   const replyButton=el("button","Reply","positive");
@@ -119,11 +120,11 @@ export function createLayer(mount,actions={}){
   mount.append(connection,band,caption,ask,card,voice);
 
   const nodes=new Map(), queued=[], centers=new Map(), forms=new Map(), names=new Map();
-  let view=null, open=null, opener=null, announced=null;
+  let view=null, open=null, opener=null, announced=-1;
 
-  function nameOf(w){
+  function nameOf(w,showId=false){
     if(w.name==="Worker")return w.id;
-    return names.get(w.name)>1?w.id+" · "+w.name:w.name;
+    return showId||names.get(w.name)>1?w.id+" · "+w.name:w.name;
   }
 
   function node(id,lead=false){
@@ -194,7 +195,7 @@ export function createLayer(mount,actions={}){
       n.item.dataset.state=w.state;
       n.face.dataset.mono=monogram(w.name==="Worker"?w.id.replace(/^w/,""):w.name);
       fill(n,{name:nameOf(w),meta:modelName(w.model),state:states[w.state],
-        chip:w.progress?w.progress.join("/"):"",say:statusLine(w),full:w.full,fam:family(w.model),title:label(w,nameOf(w))});
+        chip:w.progress?w.progress.join("/"):"",say:statusLine(w),full:w.full,fam:family(w.model),title:label(w,nameOf(w,true))});
       items.push(n.item);
     }
     for(const s of starting){
@@ -222,7 +223,7 @@ export function createLayer(mount,actions={}){
   function renderAsk(questions){
     const first=questions[0];
     ask.hidden=!first;
-    if(!first){announced=null;set(voice,"");return;}
+    if(!first){set(voice,"");return;}
     ask.dataset.family=family(first.model);
     askFace.dataset.mono=monogram(first.name);
     set(asker,nameOf(first)+" asks");
@@ -231,9 +232,10 @@ export function createLayer(mount,actions={}){
     set(moreQuestions,moreQuestions.hidden?"":"+"+(questions.length-1)+" more");
     replyButton.onclick=()=>show(first.id,{reply:true});
     ask.title=first.question.text;
-    if(announced!==first.question.seq){
-      announced=first.question.seq;
-      set(voice,nameOf(first)+" asks: "+line(first.question.text,200));
+    const fresh=questions.filter(q=>q.question.seq>announced);
+    if(fresh.length){
+      announced=fresh.at(-1).question.seq;
+      set(voice,fresh.map(q=>nameOf(q)+" asks #"+q.question.seq+": "+line(q.question.text,200)).join(" "));
     }
   }
 
@@ -551,7 +553,7 @@ export function createLayer(mount,actions={}){
     queued.push({...p,at:Date.now()});
   }
   function reset(){
-    close();forms.clear();view=null;queued.length=0;announced=null;set(voice,"");
+    close();forms.clear();view=null;queued.length=0;announced=-1;set(voice,"");
     for(const animation of flight.getAnimations?.({subtree:true})??[])animation.cancel();
     flight.replaceChildren();row.replaceChildren();centers.clear();nodes.clear();names.clear();
     mount.hidden=true;ask.hidden=true;
