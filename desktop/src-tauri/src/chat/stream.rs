@@ -271,22 +271,10 @@ pub(super) async fn drive(
     emit: &(impl Fn(Value) + Sync),
 ) -> Result<()> {
     let driver = opts.driver.as_str();
-    let client = if driver == "claude" {
-        Some(tools.newest_claude().await?)
-    } else {
-        None
-    };
-    let (exe, path) = match &client {
-        Some(client) => (&client.exe, &client.path),
-        None if driver == "agy" => (
-            tools
-                .agy
-                .as_ref()
-                .ok_or("Install Antigravity CLI to use this harness.")?,
-            &tools.path,
-        ),
-        _ => return Err("Unknown harness.".into()),
-    };
+    if !matches!(driver, "claude" | "agy") {
+        return Err("Unknown harness.".into());
+    }
+    let orchestrate = !env::args_os().any(|s| s == "--no-orchestrator");
     let mut session = opts.thread.map(|id| id.to_string());
     let mut idle: Option<ClaudeLead> = None;
     let mut resume = None;
@@ -352,12 +340,6 @@ pub(super) async fn drive(
             );
             continue;
         }
-        if let Some(client) = &client
-            && let Err(message) = client.check(&model)
-        {
-            emit(json!({"type":"error","message":message}));
-            continue;
-        }
         let content = if driver == "claude" {
             images::claude(&text, &images)
         } else {
@@ -379,8 +361,9 @@ pub(super) async fn drive(
         {
             (lead.child, lead.group, lead.stderr, lead.input, lead.lines)
         } else {
-            prepared = desktop_stream(StreamTurn {
-                exe,
+            prepared = match desktop_stream(StreamTurn {
+                exe: tools.exe(driver),
+                path: &tools.path,
                 fern: &tools.fern,
                 cwd: &opts.workspace,
                 harness: driver,
@@ -388,12 +371,18 @@ pub(super) async fn drive(
                 model: &model,
                 effort: &effort,
                 resume: session.as_deref(),
-                orchestrate: !env::args_os().any(|s| s == "--no-orchestrator"),
+                orchestrate,
             })
-            .map_err(|_| "Could not configure the chat harness.")?;
+            .await
+            {
+                Ok(prepared) => prepared,
+                Err(reason) => {
+                    emit(json!({"type":"error","message":reason.to_string()}));
+                    continue;
+                }
+            };
             let mut child = prepared
                 .cmd
-                .env("PATH", path)
                 .stderr(Stdio::piped())
                 .process_group(0)
                 .spawn()

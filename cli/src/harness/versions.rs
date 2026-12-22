@@ -2,6 +2,7 @@
 //! preserves search order on ties and never runs a provider's login flow.
 use super::*;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::sync::{LazyLock, Mutex};
 
@@ -34,12 +35,7 @@ fn minimum(harness: &str, model: &str) -> Option<Version> {
         .then_some(Version(2, 1, 354))
 }
 
-pub(super) fn candidates(
-    harness: &str,
-    path: &OsStr,
-    preferred: Option<&Path>,
-    home: Option<PathBuf>,
-) -> Vec<PathBuf> {
+pub fn search_dirs(path: &OsStr, home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = env::split_paths(path).collect::<Vec<_>>();
     if let Some(home) = home {
         dirs.push(home.join(".local/bin"));
@@ -56,13 +52,25 @@ pub(super) fn candidates(
             dirs.extend(bins);
         }
     }
+    dirs
+}
+
+pub(super) fn candidates(harness: &str, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
-    preferred
-        .iter()
-        .map(|p| p.to_path_buf())
-        .chain(dirs.into_iter().map(|d| d.join(harness)))
+    dirs.into_iter()
+        .map(|d| d.join(harness))
         .filter(|p| is_executable(p) && seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())))
         .collect()
+}
+
+// Keep the npm link's directory first so /usr/bin/env finds its matching node.
+fn launch_path(exe: &Path, path: &OsStr) -> Result<OsString> {
+    Ok(match exe.parent().filter(|dir| dir.is_absolute()) {
+        Some(bin) => env::join_paths(
+            std::iter::once(bin.to_owned()).chain(env::split_paths(path).filter(|p| p != bin)),
+        )?,
+        None => path.to_owned(),
+    })
 }
 
 // Refresh a cached result after an upgrade or a symlink change. Never cache
@@ -81,7 +89,7 @@ async fn probe(exe: &Path, path: &OsStr) -> Option<Version> {
     let mut command = Command::new(exe);
     clean_env(&mut command);
     command
-        .env("PATH", path)
+        .env("PATH", launch_path(exe, path).ok()?)
         .arg("--version")
         .kill_on_drop(true)
         .stdin(Stdio::null());
@@ -130,56 +138,58 @@ async fn select(
             .map(|v| v.to_string())
             .unwrap_or_else(|| "an unknown version".to_string());
         bail!(
-            "fern: {model} requires Claude Code {min} or later. Found {found} at {}. Update Claude Code and try again.",
+            "fern: {model} needs Claude Code {min} or later. Found {found} at {}. Update Claude Code and try again.",
             chosen.display()
         );
     }
     Ok(chosen.to_owned())
 }
 
-pub(super) async fn resolve(
+pub(crate) async fn need(harness: &str, model: &str) -> Result<PathBuf> {
+    validate_harness(harness)?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let choices = candidates(harness, search_dirs(&path, home.as_deref()));
+    select(harness, model, &path, choices).await
+}
+
+pub struct DesktopHarness {
+    pub exe: PathBuf,
+    pub path: OsString,
+}
+
+/// An explicit client is the only candidate. Otherwise use Desktop's filtered
+/// search path and never probe an executable supplied by the opened project.
+pub async fn desktop(
     harness: &str,
     model: &str,
+    exe: Option<&Path>,
     path: &OsStr,
-    preferred: Option<&Path>,
-) -> Result<PathBuf> {
+    cwd: &Path,
+) -> Result<DesktopHarness> {
     validate_harness(harness)?;
-    let choices = candidates(
-        harness,
-        path,
-        preferred,
-        env::var_os("HOME").map(PathBuf::from),
-    );
-    select(harness, model, path, choices).await
-}
-
-pub(crate) async fn need(harness: &str, model: &str) -> Result<PathBuf> {
-    resolve(
-        harness,
-        model,
-        &env::var_os("PATH").unwrap_or_default(),
-        None,
-    )
-    .await
-}
-
-// Desktop's stream preparer is synchronous and can run inside a Tokio
-// runtime. Keep its public interface and bound probes on a separate thread.
-pub(super) fn desktop(harness: &str, model: &str, exe: &Path) -> Result<PathBuf> {
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?
-                    .block_on(resolve(
-                        harness,
-                        model,
-                        &env::var_os("PATH").unwrap_or_default(),
-                        Some(exe),
-                    ))
-            })
-            .join()
-            .map_err(|_| anyhow!("fern: could not inspect the {harness} installation"))?
+    let choices = if let Some(exe) = exe {
+        if !is_executable(exe) {
+            bail!("fern: the configured {harness} executable is unavailable.");
+        }
+        vec![exe.to_owned()]
+    } else {
+        let root = cwd.canonicalize()?;
+        let home = env::home_dir().is_some_and(|home| home.starts_with(&root));
+        let allowed = |p: &Path| {
+            p.is_absolute()
+                && p.canonicalize()
+                    .is_ok_and(|real| home || !real.starts_with(&root))
+        };
+        let dirs = env::split_paths(path).filter(|p| allowed(p)).collect();
+        candidates(harness, dirs)
+            .into_iter()
+            .filter(|p| allowed(p))
+            .collect()
+    };
+    let exe = select(harness, model, path, choices).await?;
+    Ok(DesktopHarness {
+        path: launch_path(&exe, path)?,
+        exe,
     })
 }

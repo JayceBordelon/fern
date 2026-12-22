@@ -143,12 +143,7 @@ pub async fn discover_connections(workspace: PathBuf, harness: String) -> Result
     if harness == "codex" {
         return crate::chat::inventory::discover(&tools, &root).await;
     }
-    let path = if harness == "claude" && !tools.claude.is_empty() {
-        tools.newest_claude().await?.path
-    } else {
-        tools.path
-    };
-    fern::connections::discover_in(&path, &harness, &root)
+    fern::connections::discover_in(&tools.path, &harness, &root, tools.exe(&harness))
         .await
         .map_err(|_| "Client inventory unavailable.".into())
 }

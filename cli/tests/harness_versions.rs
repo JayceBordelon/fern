@@ -25,6 +25,34 @@ async fn worker(name: &str, model: &str) -> anyhow::Result<PathBuf> {
     Ok(prepared.cmd.as_std().get_program().into())
 }
 
+async fn desktop(root: &Path, model: &str, exe: Option<&Path>) -> anyhow::Result<PathBuf> {
+    let dirs = harness::search_dirs(&env::var_os("PATH").unwrap(), Some(root));
+    let path = env::join_paths(dirs)?;
+    let prepared = harness::desktop_stream(harness::StreamTurn {
+        exe,
+        path: &path,
+        fern: &root.join("fern"),
+        cwd: root,
+        harness: "claude",
+        run: "r",
+        model,
+        effort: "medium",
+        resume: None,
+        orchestrate: false,
+    })
+    .await?;
+    let cmd = prepared.cmd.as_std();
+    let selected = PathBuf::from(cmd.get_program());
+    let path = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(env::split_paths(path).next().as_deref(), selected.parent());
+    Ok(selected)
+}
+
 #[tokio::test]
 async fn newest_harness_and_model_minimum() {
     if env::var_os("FERN_VERSION_FIXTURE").is_none() {
@@ -55,6 +83,13 @@ async fn newest_harness_and_model_minimum() {
         let latest = stub(&root.join("b"), name, "codex-cli 0.10.1");
         stub(&root.join("c"), name, "0.10.1");
         assert_eq!(worker(name, model).await.unwrap(), latest);
+        let path = env::var_os("PATH").unwrap();
+        for (exe, expected) in [(Some(first.as_path()), &first), (None, &latest)] {
+            let chosen = harness::desktop_harness(name, model, exe, &path, &root)
+                .await
+                .unwrap();
+            assert_eq!(&chosen.exe, expected);
+        }
         stub(&root.join("a"), name, "1.0.0");
         assert_eq!(worker(name, model).await.unwrap(), first);
     }
@@ -78,19 +113,27 @@ async fn newest_harness_and_model_minimum() {
         .await
         .unwrap();
     assert_eq!(driver.cmd.as_std().get_program(), latest);
-    let desktop = harness::desktop_stream(harness::StreamTurn {
-        exe: &old,
-        fern: &root.join("fern"),
-        cwd: &root,
-        harness: "claude",
-        run: "r",
-        model,
-        effort: "medium",
-        resume: None,
-        orchestrate: false,
-    })
-    .unwrap();
-    assert_eq!(desktop.cmd.as_std().get_program(), latest);
+    assert_eq!(desktop(&root, model, None).await.unwrap(), latest);
+    assert_eq!(
+        desktop(&root, "claude-opus-5-5", Some(&old)).await.unwrap(),
+        old
+    );
+    for id in [model, "claude-sonnet-5-6"] {
+        let err = desktop(&root, id, Some(&old))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("needs Claude Code 2.1.354 or later") && err.contains("2.1.353"),
+            "{err}"
+        );
+    }
+    let custom = stub(&root, "my client", "2.1.355");
+    stub(&root.join("b"), "claude", "2.1.999");
+    assert_eq!(desktop(&root, model, Some(&custom)).await.unwrap(), custom);
+    fs::remove_file(&custom).unwrap();
+    assert!(desktop(&root, model, Some(&custom)).await.is_err());
+    fs::remove_file(root.join("b/claude")).unwrap();
     fs::remove_file(latest).unwrap();
     stub(&root.join("a"), "claude", "unknown");
     assert!(

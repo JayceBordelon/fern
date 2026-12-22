@@ -309,24 +309,25 @@ pub async fn chat_handoff(
     client: Option<String>,
 ) -> Result<()> {
     use fern::handoff::{Place, run};
-    // Check the installed client before taking the session and handoff locks.
+    // Keep version probes outside the session and handoff locks.
     let target = if action == "approve" && !crate::history::FIXTURE {
-        let tools = Tools::find()?;
-        match client.as_deref() {
-            Some("claude") => {
-                let chosen = tools.newest_claude().await?;
-                chosen.check(CLAUDE_HANDOFF.0)?;
-                Some((chosen.exe, chosen.path, CLAUDE_HANDOFF))
-            }
-            Some("codex") => Some((
-                tools
-                    .codex
-                    .ok_or("Install Codex and connect the server first.")?,
-                tools.path,
-                CODEX_HANDOFF,
-            )),
+        let client = client.as_deref().ok_or("Choose a client.")?;
+        let route = match client {
+            "claude" => CLAUDE_HANDOFF,
+            "codex" => CODEX_HANDOFF,
             _ => return Err("Choose a client.".into()),
-        }
+        };
+        let cwd = chat
+            .0
+            .lock()
+            .await
+            .as_ref()
+            .filter(|s| s.key == key)
+            .ok_or(GONE)?
+            .workspace
+            .clone();
+        let chosen = Tools::find()?.harness(client, route.0, &cwd).await?;
+        Some((chosen, route))
     } else {
         None
     };
@@ -345,7 +346,7 @@ pub async fn chat_handoff(
         "stop" => desk.stop(request),
         "approve" if !crate::history::FIXTURE => {
             let client = client.as_deref().ok_or("Choose a client.")?;
-            let (exe, path, (model, effort)) = target.ok_or("Choose a client.")?;
+            let (chosen, (model, effort)) = target.ok_or("Choose a client.")?;
             let cwd = session.workspace.clone();
             if fern::local::workspace_id(&cwd).ok().as_ref() != Some(&session.scope) {
                 return Err("Workspace changed. Reopen this chat.".into());
@@ -356,8 +357,8 @@ pub async fn chat_handoff(
                 run(
                     grant,
                     Place {
-                        exe: &exe,
-                        path: &path,
+                        exe: &chosen.exe,
+                        path: &chosen.path,
                         cwd: &cwd,
                         model,
                         effort,
@@ -475,10 +476,7 @@ async fn run_driver(
     }
     let orchestrate = !env::args_os().any(|a| a == "--no-orchestrator");
     let mut command = fern::harness::desktop_codex(
-        tools
-            .codex
-            .as_deref()
-            .ok_or("Install Codex to start an Astra chat.")?,
+        tools.codex.as_deref(),
         &tools.fern,
         &options.workspace,
         run,

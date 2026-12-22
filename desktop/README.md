@@ -88,7 +88,7 @@ Advanced also offers accounts, preferences, plan usage and shutdown. **Stop Fern
 
 When the chat starts workers, the lead and each worker appear on one line above the message box. A worker shows its role, model, state, reported progress and latest status. Its color follows its model family. A message to a worker travels out from the lead, and a worker’s note, question or result travels back. Reduced motion highlights the path instead.
 
-Select a worker for its task, open question, final reply and messages. Escape closes it. When a worker asks a question, the question waits above the message box. **Reply** answers that worker directly.
+Select a worker for its task, open question, final reply and messages. Escape closes it. When a worker asks a question, the question waits above the message box. **Reply** answers that worker directly. See [Worker messages and activity](../docs/messages.md) for delivery and replay details.
 
 This chat’s lead receives workers’ messages after your own follow-ups. A question or a result goes to the lead at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the lead is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
 

@@ -85,10 +85,11 @@ pub async fn console_open(
     let run = format!("r{}", Uuid::new_v4().simple());
     let args = options.arguments(&run)?;
     let follow = args[0] == "session";
-    let path = if follow && options.driver == "claude" {
-        let claude = tools.newest_claude().await?;
-        claude.check(&options.model)?;
-        claude.path
+    let path = if follow {
+        tools
+            .harness(&options.driver, &options.model, &options.workspace)
+            .await?
+            .path
     } else {
         tools.path
     };

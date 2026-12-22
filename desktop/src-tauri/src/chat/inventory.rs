@@ -3,14 +3,14 @@ use super::*;
 use std::path::Path;
 
 pub(crate) async fn discover(tools: &Tools, root: &Path) -> Result<Value> {
-    let Some(exe) = tools.codex.as_ref() else {
+    let Ok(chosen) = tools.harness("codex", "", root).await else {
         return Ok(json!({"harness":"codex","state":"missing","servers":[]}));
     };
-    let mut command = Command::new(exe);
+    let mut command = Command::new(chosen.exe);
     fern::harness::clean_env(&mut command);
     let mut child = command
         .arg("app-server")
-        .env("PATH", &tools.path)
+        .env("PATH", chosen.path)
         .current_dir(root)
         .process_group(0)
         .kill_on_drop(true)
