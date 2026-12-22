@@ -10,8 +10,8 @@
 :is(#crew,#messages) [data-family=other] { --hue:var(--snowdrop); }
 :is(#crew,#messages) [data-family] { --mark:var(--hue); --tint:color-mix(in srgb,var(--hue) 70%,var(--title)); --disc:color-mix(in srgb,var(--hue) 16%,var(--dusk)); }
 
-#crew { --face:26px; --axis:19px; position:relative; margin:0 0 10px; font-size:12px; line-height:16px; color:var(--detail); }
-.crew-band { position:relative; padding:6px 0 2px; }
+#crew { --face:26px; --axis:23px; position:relative; margin:0 0 10px; font-size:12px; line-height:16px; color:var(--detail); }
+.crew-band { position:relative; padding:10px 0 2px; }
 .crew-connection { color:var(--cream); margin-bottom:4px; }
 .crew-rail { position:absolute; top:calc(var(--axis) - .5px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none; }
 .crew-row { position:relative; display:flex; align-items:flex-start; gap:16px; margin:0; padding:0; list-style:none; }
@@ -19,15 +19,21 @@
 .crew-lead { flex:0 0 auto; max-width:150px; }
 
 #crew button.crew-hit {
-  display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:5px;
+  display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:10px;
   width:100%; min-height:0; padding:0 4px 2px 0; border:0; border-radius:10px;
   text-align:left; color:inherit; background:none; font:inherit;
 }
 #crew button.crew-hit:hover,#crew button.crew-hit:active:enabled { color:inherit; background:none; }
-#crew button.crew-hit:focus-visible { outline:2px solid var(--sprout); outline-offset:3px; }
+/* Leave two pixels between the face, its state ring and keyboard focus. */
+#crew :is(.crew-hit,.crew-row-link):focus-visible { outline:none; }
+#crew :is(.crew-hit,.crew-row-link):focus-visible .crew-avatar,
+#crew .crew-ask button:focus-visible { outline:2px solid var(--detail); outline-offset:2px; }
+#crew .crew-hit:focus-visible .crew-avatar { outline-offset:6px; }
+#crew[data-pointer] :focus-visible .crew-avatar,
+#crew[data-pointer] button:focus-visible { outline:none; }
 
 .crew-avatar {
-  position:relative; display:grid; place-items:center; flex:none;
+  position:relative; z-index:1; display:grid; place-items:center; flex:none;
   width:var(--face); height:var(--face); border-radius:50%;
   background:var(--disc); box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--mark) 60%,transparent);
   color:var(--tint); font:700 11.5px/1 -apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif;
@@ -38,17 +44,18 @@
 #chat .crew-avatar svg .leaf { fill:currentColor; stroke:none; }
 .crew-avatar::after { content:""; position:absolute; inset:-4px; border-radius:50%; pointer-events:none; }
 [data-state=working] > .crew-hit .crew-avatar::after {
-  border:1.5px solid transparent; border-top-color:var(--mark);
+  border:2px solid transparent; border-top-color:var(--mark);
   border-right-color:color-mix(in srgb,var(--mark) 40%,transparent);
 }
-[data-state=waiting] > .crew-hit .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--cream),0 0 0 3px color-mix(in srgb,var(--cream) 20%,transparent); }
+[data-state=waiting] > .crew-hit .crew-avatar::after { border:2px solid var(--cream); }
+.crew-node.is-lit > .crew-hit .crew-avatar::after { border:2px solid var(--mark); }
 [data-state=failed] > .crew-hit .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--warning); }
 :is([data-state=done],[data-state=stopped]) > .crew-hit .crew-avatar { background:color-mix(in srgb,var(--mark) 8%,var(--dusk)); box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--mark) 28%,transparent); }
 .crew-ghost .crew-avatar { background:none; box-shadow:none; border:1.5px dashed color-mix(in srgb,var(--frond) 75%,transparent); color:var(--frond); }
 .crew-ghost .crew-avatar::before { content:"+"; }
-#crew .crew-hit:hover .crew-avatar,#crew .crew-hit[aria-expanded=true] .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 4px color-mix(in srgb,var(--mark) 18%,transparent); }
+#crew .crew-hit:is(:hover,[aria-expanded=true]) .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--mark); }
 
-.crew-badge { position:absolute; right:-4px; bottom:-4px; display:none; width:12px; height:12px; border-radius:50%; font:800 8.5px/12px -apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif; text-align:center; color:var(--background); box-shadow:0 0 0 2px var(--background); }
+.crew-badge { position:absolute; z-index:1; right:-4px; bottom:-4px; display:none; width:12px; height:12px; border-radius:50%; font:800 8.5px/12px -apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif; text-align:center; color:var(--background); box-shadow:0 0 0 2px var(--background); }
 [data-state=waiting] .crew-badge { display:block; background:var(--cream); }
 [data-state=waiting] .crew-badge::before { content:"?"; }
 [data-state=failed] .crew-badge { display:block; background:var(--warning); }
@@ -101,11 +108,10 @@
 .crew-pulse[data-dir=out]::after { right:100%; background:linear-gradient(to right,transparent,color-mix(in srgb,var(--mark) 65%,transparent)); }
 .crew-pulse[data-dir=in]::after { left:100%; background:linear-gradient(to left,transparent,color-mix(in srgb,var(--mark) 65%,transparent)); }
 .crew-span { position:absolute; top:calc(var(--axis) - 1px); height:2px; border-radius:2px; background:color-mix(in srgb,var(--mark) 75%,transparent); }
-.crew-node.is-lit .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 4px color-mix(in srgb,var(--mark) 38%,transparent); }
 
 /* A question waits here, in reach of the composer. */
 .crew-ask {
-  display:flex; align-items:center; gap:9px; margin:6px 0 0; padding:6px 6px 6px 9px; border-radius:13px;
+  display:flex; align-items:center; gap:9px; margin:6px 0 0; padding:8px 8px 8px 9px; border-radius:17px;
   background:color-mix(in srgb,var(--cream) 8%,var(--dusk)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cream) 32%,transparent);
 }
 .crew-ask strong { flex:none; max-width:40%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--cream); font-weight:640; }
@@ -178,8 +184,7 @@
 
 @keyframes crew-turn { to { transform:rotate(1turn); } }
 @keyframes crew-bloom {
-  from { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 0 color-mix(in srgb,var(--mark) 55%,transparent); }
-  to { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 11px transparent; }
+  from { box-shadow:inset 0 0 0 1.5px var(--mark),inset 0 0 8px var(--mark); }
 }
 @keyframes crew-enter { from { opacity:0; transform:translateY(4px); } }
 @media (prefers-reduced-motion:no-preference) {
