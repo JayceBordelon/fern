@@ -267,7 +267,7 @@ impl Worker {
         };
         format!("{prompt}{network}
 
-Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
+Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the default build output and the supplied temporary directory.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
     }
     /// The agent record Fern stores for this worker. Each start and resume sends it again.
     fn agent(&self) -> Value {

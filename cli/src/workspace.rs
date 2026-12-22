@@ -100,7 +100,6 @@ pub(crate) fn run_dir(run: &str) -> Result<PathBuf> {
 pub(crate) fn prepare_caches(path: &Path) -> Result<()> {
     ensure!(managed(path), "Run directory is not managed by Fern.");
     directory(&path.join("tmp"))?;
-    directory(&path.join("target"))?;
     Ok(())
 }
 
@@ -118,7 +117,8 @@ fn managed(path: &Path) -> bool {
 
 pub(crate) fn environment(command: &mut Command, dir: &Path) {
     command
-        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
         .env("TMPDIR", dir.join("tmp"))
         .env("CLAUDE_CODE_TMPDIR", dir.join("tmp"));
 }
@@ -284,9 +284,7 @@ pub(crate) async fn prune(
                 .strip_prefix('w')
                 .is_some_and(|n| n.parse::<u64>().is_ok());
             if !child.file_type().await?.is_dir()
-                || !(worker
-                    || matches!(name.as_str(), "tmp" | "target")
-                    || name.starts_with(".tmp-"))
+                || !(worker || name == "tmp" || name.starts_with(".tmp-"))
             {
                 retain = true;
                 continue;
