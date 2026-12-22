@@ -1496,3 +1496,46 @@ isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
         (&json!("queued"), &json!(true))
     );
 });
+
+isolated_test!(
+    a_fifo_swapped_in_for_a_queued_directory_never_blocks,
+    async {
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let _outside = restricted(&app).await;
+        let mut held = child_in_sub("c");
+        held["tasks"][0]["hold"] = true.into();
+        worker(&app, "r", "w1", "task_queue", held).await.unwrap();
+        fs::remove_dir("sub").unwrap();
+        let made = std::process::Command::new("/usr/bin/mkfifo")
+            .arg("sub")
+            .status();
+        assert!(made.unwrap().success());
+        // A blocked open would hold the runtime thread, where no timeout can fire. This lets it go
+        // and tells whether anything was stuck: opening to write succeeds only if somebody reads.
+        let (released, waiting) = std::sync::mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The open may be tried again, so keep letting it go until the call returns.
+            let mut stuck = false;
+            let mut patience = Duration::from_secs(8);
+            while waiting.recv_timeout(patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                let writer = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open("sub");
+                stuck |= writer.is_ok();
+                if !stuck {
+                    break;
+                }
+                patience = Duration::from_millis(20);
+            }
+            stuck
+        });
+        let reply = lead(&app, "r", "task_release", json!({"task":"t2"})).await;
+        released.send(()).ok();
+        assert!(!watchdog.join().unwrap(), "stuck opening the fifo");
+        assert_eq!(reply.unwrap()["state"], "failed");
+    }
+);
