@@ -59,7 +59,14 @@ function resetSignals(w){
 function beginAttempt(w){
   resetSignals(w);
   w.questions.clear();
-  w.state="working";w.reply=null;
+  w.state="working";w.reply=null;w.end=null;
+}
+
+// The roster end and its final reply describe the same attempt, even on separate frames.
+function finishAttempt(w,state,seq,replay){
+  if(!w.end||w.reply)w.end={seq,replay};
+  w.state=state;w.reason="";
+  w.questions.clear();
 }
 
 export class Crew {
@@ -80,7 +87,7 @@ export class Crew {
     if(!w){
       const number=/^w(\d{1,9})$/.exec(id);
       w={id,name:"Worker",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
-        step:"",progress:null,cost:null,unpriced:false,questions:new Map(),note:null,reply:null,
+        step:"",progress:null,cost:null,unpriced:false,questions:new Map(),note:null,reply:null,end:null,
         get question(){return this.questions.values().next().value??null;},
         history:[],seq:-1,changed:0,order:number?Number(number[1]):1e9+this.joined++};
       this.workers.set(id,w);
@@ -89,7 +96,7 @@ export class Crew {
   }
 
   // One roster row from the daemon: agent, event, milestone, worker_state or speech.
-  row(row,now=Date.now()){
+  row(row,{now=Date.now(),replay=false}={}){
     const [kind,item]=Object.entries(row||{})[0]||[];
     if(!item||item.run_id!==this.run)return null;
     const id=line(item.agent_id,64);
@@ -132,8 +139,7 @@ export class Crew {
         return {id,started:true};
       }
       if(item.kind==="agent_end"){
-        if(!finals.has(w.state))w.state=item.ok===false||item.ok===0?"failed":"done";
-        w.questions.clear();w.reason="";
+        if(!finals.has(w.state))finishAttempt(w,item.ok===false||item.ok===0?"failed":"done",seq,replay);
         return {id};
       }
       return null;
@@ -220,9 +226,8 @@ export class Crew {
         w.questions.set(msg.seq,{seq:msg.seq,text,at});
         w.state="waiting";w.reason="";
       }else if(msg.kind==="done"){
-        w.state=ended[msg.status]||"done";
+        finishAttempt(w,ended[msg.status],msg.seq,replay);
         w.reply={seq:msg.seq,text,status:msg.status||"idle",at};
-        w.questions.clear();w.reason="";
       }else{
         w.note={seq:msg.seq,text,at};
         w.state??="working";
@@ -313,7 +318,11 @@ export class Crew {
 
   view(connection="live"){
     const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order)
-      .map(w=>connection!=="live"&&w.state==="working"?{...w,state:"offline"}:w);
+      .map(w=>{
+        if(connection==="live"||w.state!=="working")return w;
+        // A local worker_start can return before the roster subscription opens.
+        return {...w,state:connection==="connecting"&&w.seq<0?"starting":"offline"};
+      });
     const questions=workers.flatMap(({id,name,model,questions})=>
       Array.from(questions.values(),question=>({id,name,model,question}))).sort((a,b)=>a.question.seq-b.question.seq);
     const counts={working:0,waiting:0,done:0,failed:0,stopped:0};

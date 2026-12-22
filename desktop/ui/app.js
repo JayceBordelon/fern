@@ -186,7 +186,7 @@ async function start() {
     redraw();
   });
   await bridge.event.listen("live-row", ({payload}) => {
-    const change = crew.row(payload);
+    const change = crew.row(payload, {replay: connection !== "live"});
     if (!change) return;
     // A lead in this chat shows its own starts. Another lead's starts arrive here first.
     if (change.started && connection === "live" && own !== followed) {

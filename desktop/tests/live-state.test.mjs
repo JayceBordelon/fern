@@ -141,16 +141,28 @@ test("Disconnect suspends working indicators until the roster is live again",asy
   assert.equal(worker.dataset.state,"working");
   connection("disconnected");frame();
   assert.match(mount.textContent,/disconnected/i);
-  assert.doesNotMatch(worker.find("crew-hit").getAttribute("aria-label"),/working/i);
-  assert.notEqual(worker.dataset.state,"working");
+  assert.equal(mount.all("crew-node").length,1);
   connection("connecting");frame();
-  assert.notEqual(worker.dataset.state,"working");
+  assert.equal(mount.all("crew-node").length,1);
   connection("live");frame();
-  assert.equal(worker.dataset.state,"working");
+  assert.equal(mount.all("crew-node")[1].dataset.state,"working");
+});
+
+test("A roster replay does not raise a new alert for an old failure",async()=>{
+  const {events,run,connection,frame,mount}=await controller("replay");
+  connection("connecting");
+  const row=event=>events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",...event}}});
+  row({kind:"agent_start",seq:1});frame();
+  assert.equal(mount.all("crew-node").length,1);
+  row({kind:"agent_end",seq:2,ok:false});
+  connection("live");frame();
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead"]);
+  mount.find("crew-hit").onclick();
+  assert.match(mount.find("crew-finished").textContent,/w1.*failed/);
 });
 
 test("A disconnected lead holds mail without timers and detaching cancels pending work",async t=>{
-  const {chat,run,events,fire,frame,start}=await controller("timers");
+  const {chat,run,events,fire,frame,start,mount}=await controller("timers");
   const timers=new Map();
   t.mock.method(globalThis,"setTimeout",(fn,ms)=>{timers.set(fn,ms);return fn;});
   t.mock.method(globalThis,"clearTimeout",id=>timers.delete(id));
@@ -167,6 +179,7 @@ test("A disconnected lead holds mail without timers and detaching cancels pendin
   assert.ok([...timers.values()].includes(1000));
   start("a");frame();
   start("a","completed","w1");frame();
+  assert.equal(mount.all("crew-node")[1].dataset.state,"starting");
   assert.ok([...timers.values()].includes(700));
   fire("fern-follow","");
   assert.equal(timers.size,0);

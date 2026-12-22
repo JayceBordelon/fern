@@ -136,9 +136,14 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(document.activeElement===get('[data-id="w1"] button'),"Focus lost when the question is answered");
   const long=Array.from({length:60},(_,i)=>"Line "+i+" of the message.").join("\n");
   crew.message({seq:22,from:"w2",to:"lead",kind:"note",text:"Note\n"+long});
-  crew.message({seq:23,from:"w2",to:"lead",kind:"done",status:"idle",text:"Reply\n"+long});
+  crew.message({seq:23,from:"w2",to:"lead",kind:"done",status:"idle",text:"Reply\n"+long},{replay:true});
   layer.render(crew.view());
-  layer.show("w2");
+  check(!get('[data-id="w2"]'),"Finished worker still on stage");
+  layer.show("lead");
+  const finished=get(".crew-finished .crew-row-link");
+  check(finished?.innerText.includes("w2"),"Missing Finished list");
+  finished?.click();
+  check(layer.open==="w2"&&get(".crew-quote")?.textContent.endsWith(long),"Missing archived reply");
   for(const text of mount.querySelectorAll(".crew-quote,.crew-msg p")){
     const title=text.closest(".crew-part").querySelector("h3").textContent;
     const range=document.createRange();
@@ -155,7 +160,7 @@ function checkLayout(Crew,createLayer,wide,tall){
   const old=get(".crew-msg p");
   crew.message({seq:24,from:"lead",to:"w2",kind:"note",text:"Another message"});
   layer.render(crew.view());
-  check(get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
+  check(old&&get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
     "Appending history replaced earlier messages");
   layer.close();
   layer.reset();
@@ -170,8 +175,8 @@ function checkLayout(Crew,createLayer,wide,tall){
   for(let i=1;i<=20;i++){
     const full=[12,14,20].includes(i);
     crowd.row({agent:{...agent(i),access:full?"full":null}});
-    crowd.row({event:{...agent(i),kind:"agent_start",seq:i}});
-    if([11,13,19].includes(i))crowd.row({worker_state:{...agent(i),state:"waiting",reason:"Building"}});
+    crowd.row({event:{...agent(i),kind:"agent_start",seq:i*2}});
+    if([11,13,19].includes(i))crowd.message({seq:i*2+1,from:"w"+i,to:"lead",kind:"question",text:"Build?"});
     if(!full)continue;
     crowd.row({milestone:{...agent(i),done:3,total:11,label:"Test"}});
     layer.render(crowd.view());

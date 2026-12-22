@@ -2,8 +2,7 @@
 // travel along the stem as pulses, out from the lead and back from each worker.
 import {family,modelName,line} from "./crew.js";
 
-const MAX_SHOWN=10;
-const states={working:"working",waiting:"waiting",done:"done",failed:"failed",stopped:"stopped",offline:"offline"};
+const states={starting:"starting",working:"working",waiting:"waiting",done:"done",failed:"failed",stopped:"stopped",offline:"offline"};
 const kinds={note:"Note",question:"Question",answer:"Answer",done:"Done",start:"Started"};
 const finals=new Set(["done","failed","stopped"]);
 const leaf=["M11.5 21v-8","M11.5 17Q2 17 2 8Q11.5 8 11.5 17Z","M11.5 13Q11.5 2.5 22 2.5Q22 13 11.5 13Z"];
@@ -36,20 +35,15 @@ export function density(width,count){
   return each>=148?"full":each>=86?"short":"dots";
 }
 
-// Fold finished workers first. Reserve a seat for the count when the row fills up.
+// Fold only working seats. Reserve a seat for the count when the row fills up.
 export function visible(workers,capacity=Infinity,keep=()=>false){
-  const candidates=workers.filter(w=>!w.full&&!w.question&&w.state!=="waiting"&&!keep(w));
   const overflow=workers.length>capacity?workers.length-capacity+1:0;
-  const limit=Math.max(overflow,workers.length-MAX_SHOWN,0);
-  const folded=new Set(candidates.filter(w=>finals.has(w.state)).slice(0,limit));
-  for(const w of candidates){
-    if(folded.size>=overflow)break;
-    folded.add(w);
-  }
+  const folded=new Set(workers.filter(w=>w.state==="working"&&!w.full&&!w.question&&!keep(w)).slice(0,overflow));
   return {shown:workers.filter(w=>!folded.has(w)),folded:folded.size,hidden:[...folded]};
 }
 
 export function statusLine(w){
+  if(w.state==="starting")return w.title||"Starting";
   if(w.state==="offline")return "Status unavailable";
   if(w.state==="waiting")return w.question?"Asks: "+line(w.question.text,200):w.reason||"Waiting";
   if(w.state==="done")return line(w.reply?.text||w.say||w.title,200)||"Finished";
@@ -166,6 +160,11 @@ export function createLayer(mount,actions={}){
     n.hit.setAttribute("aria-expanded",String(open===n.item.dataset.id));
   }
 
+  function onStage(w){
+    return w.state==="starting"||w.state==="working"||w.question||w.state==="failed"&&!w.end.replay;
+  }
+  const archived=w=>finals.has(w.state)&&!onStage(w);
+
   function render(next){
     view=next;
     const {workers,starting=[],questions=[],lead={}}=next;
@@ -173,19 +172,23 @@ export function createLayer(mount,actions={}){
     if(mount.hidden){reset();return;}
     connection.hidden=!next.connection||next.connection==="live";
     set(connection,connection.hidden?"":next.connection==="disconnected"?"Workers disconnected":"Connecting to workers…");
+    const stage=workers.filter(onStage);
+    const finishedCount=workers.filter(archived).length;
     names.clear();
-    for(const w of workers)names.set(w.name,(names.get(w.name)||0)+1);
+    for(const w of stage)names.set(w.name,(names.get(w.name)||0)+1);
     // Reserve 76px for Orchestrator, then 36px and a 4px gap per worker.
     const width=band.clientWidth, columns=1+Math.max(1,Math.floor((width-10-76)/(36+4)));
-    const {shown,folded,hidden}=visible(workers,columns-1-starting.length,
+    const {shown,folded,hidden}=visible(stage,columns-1-starting.length,
       w=>w.id===open||nodes.get(w.id)?.hit===document.activeElement);
     const items=[];
     const head=node("lead",true);
     const leadState=lead.state==="working"?"working":"idle";
     head.item.dataset.state=leadState;
     head.badge.dataset.held=lead.held?String(lead.held):"";
-    fill(head,{name:"Orchestrator",meta:lead.model||"",state:lead.held?lead.held+" held":leadState,chip:"",say:"",
-      fam:"lead",title:["Orchestrator",lead.model,leadState,
+    const results=finishedCount?finishedCount+" finished":"";
+    const status=lead.held?lead.held+" held":leadState;
+    fill(head,{name:"Orchestrator",meta:lead.model||"",state:!stage.length&&!starting.length&&results?status+" · "+results:status,chip:"",say:"",
+      fam:"lead",title:["Orchestrator",lead.model,leadState,results,
         lead.held?lead.held+(lead.held===1?" message":" messages")+" held for the orchestrator":""].filter(Boolean).join(", ")});
     items.push(head.item);
     if(folded){
@@ -215,14 +218,16 @@ export function createLayer(mount,actions={}){
     }
     const keep=new Set(items);
     for(const [id,n] of nodes)if(!keep.has(n.item))nodes.delete(id);
+    const focused=row.contains(document.activeElement);
     syncChildren(row,items);
+    if(focused&&!row.contains(document.activeElement))head.hit.focus({preventScroll:true});
     mount.dataset.density=density(width,items.length-1);
     row.style.setProperty("--columns",Math.min(columns,items.length));
     items.forEach((item,i)=>item.classList.toggle("crew-joined",i%columns!==0));
-    const full=workers.filter(w=>w.full).length;
+    const full=stage.filter(w=>w.full).length;
     access.hidden=!full;
     set(access,full?"! full × "+full+" · ":"");
-    set(summary,tally(workers));
+    set(summary,tally(stage));
     renderAsk(questions);
     layout();
     if(open)fillCard();
@@ -283,7 +288,10 @@ export function createLayer(mount,actions={}){
   }
 
   function seat(id){
-    return !nodes.has(id)&&view.workers.some(w=>w.id===id)?"more":id;
+    if(nodes.has(id))return id;
+    const worker=view.workers.find(w=>w.id===id);
+    if(!worker)return id;
+    return onStage(worker)?"more":"lead";
   }
 
   function travel(from,to,{kind,status}){
@@ -461,6 +469,7 @@ export function createLayer(mount,actions={}){
 
   const roster=el("ol","","crew-roster"), links=new Map();
   const rosterPart=section("Workers",roster);
+  const finished=el("ol","","crew-roster crew-finished"), finishedPart=section("Finished",finished);
   const heldList=el("ol","","crew-history"), now=el("button","Send to the orchestrator now");
   now.type="button";
   now.onclick=()=>{if(!actions.flush?.())now.textContent="The orchestrator is busy. Sending when it can.";};
@@ -485,23 +494,29 @@ export function createLayer(mount,actions={}){
       parts.push(heldPart);
     }else if(lead.own)parts.push(el("p","Questions and results reach the orchestrator at once. Notes follow within 30 seconds.","crew-now"));
     else parts.push(el("p","This run’s orchestrator works outside this chat. This chat shows worker messages without forwarding them.","crew-now"));
-    syncChildren(roster,workers.map(w=>{
-      if(!links.has(w.id)){
-        const item=el("li"), go=el("button","","crew-row-link");
-        const face=avatar("crew-avatar crew-mini"), name=el("span"), detail=el("small");
-        go.type="button";go.onclick=()=>show(w.id,{focus:true});
-        go.append(face,name,detail);item.append(go);
-        links.set(w.id,{item,go,face,name,detail});
-      }
-      const {item,go,face,name,detail}=links.get(w.id);
-      face.dataset.mono=monogram(w.name);
-      go.dataset.family=family(w.model);go.dataset.state=w.state;
-      set(name,nameOf(w,true));
-      set(detail,[modelName(w.model),states[w.state],w.progress?.join("/")].filter(Boolean).join(" · "));
-      return item;
-    }));
-    parts.push(rosterPart);
+    const past=workers.filter(archived).sort((a,b)=>b.end.seq-a.end.seq);
+    const current=workers.filter(w=>!archived(w));
+    syncChildren(roster,current.map(workerLink));
+    syncChildren(finished,past.map(workerLink));
+    if(current.length)parts.push(rosterPart);
+    if(past.length)parts.push(finishedPart);
     return parts;
+  }
+
+  function workerLink(w){
+    if(!links.has(w.id)){
+      const item=el("li"), go=el("button","","crew-row-link");
+      const face=avatar("crew-avatar crew-mini"), name=el("span"), detail=el("small");
+      go.type="button";go.onclick=()=>show(w.id,{focus:true});
+      go.append(face,name,detail);item.append(go);
+      links.set(w.id,{item,go,face,name,detail});
+    }
+    const {item,go,face,name,detail}=links.get(w.id);
+    face.dataset.mono=monogram(w.name);
+    go.dataset.family=family(w.model);go.dataset.state=w.state;
+    set(name,nameOf(w,true));
+    set(detail,[w.full&&"! full",modelName(w.model),states[w.state],w.progress?.join("/")].filter(Boolean).join(" · "));
+    return item;
   }
 
   function fillCard(){
@@ -552,10 +567,10 @@ export function createLayer(mount,actions={}){
   function close(restore=false){
     if(!open)return;
     const inside=card.contains(document.activeElement);
-    if(opener===replyButton&&view?.questions?.[0]?.id!==open)opener=nodes.get(open)?.hit;
+    if(!opener?.isConnected||opener===replyButton&&view?.questions?.[0]?.id!==open)opener=nodes.get(seat(open))?.hit;
     open=null;dropEmptyForms();card.hidden=true;body.replaceChildren();
     history.replaceChildren();
-    links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the orchestrator now");
+    links.clear();roster.replaceChildren();finished.replaceChildren();heldList.replaceChildren();set(now,"Send to the orchestrator now");
     for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
     if((restore||inside)&&opener?.isConnected)opener.focus({preventScroll:true});
   }
