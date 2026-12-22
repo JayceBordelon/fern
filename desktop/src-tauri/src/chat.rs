@@ -415,7 +415,7 @@ fn failure_code(reason: &str) -> (&'static str, &'static str) {
 
 async fn daemon_ready() -> bool {
     let response = fern::client()
-        .get(format!("{}/health", fern::DAEMON_URL))
+        .get(format!("{}/health", fern::daemon_url()))
         .timeout(Duration::from_millis(750))
         .send()
         .await;

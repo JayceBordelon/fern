@@ -53,7 +53,7 @@ swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
 swap(src / "main.rs", "            console::console_open,", "")
 # Stand-ins must never talk to the installed daemon or inspect configured MCP servers.
 swap(src / "history.rs", "const FIXTURE: bool = false;", "const FIXTURE: bool = true;")
-swap(src / "live.rs", "const DAEMON: &str = fern::DAEMON_URL;", 'const DAEMON: &str = "http://127.0.0.1:1";')
+swap(src / "live.rs", "    fern::daemon_url()\n}", '    "http://127.0.0.1:1"\n}')
 quote = lambda path: json.dumps(str(path), ensure_ascii=False)
 swap(src / "diagnostics.rs", "fern::state_dir()", f"std::path::PathBuf::from({quote(home)})", expected=2)
 swap(src / "chat.rs", '"workspace":workspace', '"workspace":'+quote(home))

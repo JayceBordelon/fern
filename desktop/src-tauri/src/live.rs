@@ -10,7 +10,9 @@ use tokio_util::{
     io::StreamReader,
 };
 
-const DAEMON: &str = fern::DAEMON_URL;
+fn daemon() -> &'static str {
+    fern::daemon_url()
+}
 const TIMEOUT: Duration = Duration::from_secs(5);
 // The CLI bounds the whole JSON record, including the message, at 8 MiB.
 pub(crate) const MAX_ROW: usize = 8 * 1024 * 1024;
@@ -280,7 +282,7 @@ impl Live {
         let followed = run.clone();
         self.replace(Some(followed), async move {
             let people = async {
-                let url = format!("{DAEMON}/stream?run={run}&after=0&snapshot=1");
+                let url = format!("{}/stream?run={run}&after=0&snapshot=1", daemon());
                 loop {
                     roster(&run, http.get(&url).send(), &emit).await;
                     time::sleep(Duration::from_secs(2)).await;
@@ -289,7 +291,10 @@ impl Live {
             let mail = async {
                 let mut after = 0;
                 loop {
-                    let url = format!("{DAEMON}/stream?run={run}&to=lead&after={after}&snapshot=1");
+                    let url = format!(
+                        "{}/stream?run={run}&to=lead&after={after}&snapshot=1",
+                        daemon()
+                    );
                     after = mailbox(&run, after, http.get(&url).send(), &emit).await;
                     time::sleep(Duration::from_secs(2)).await;
                 }
@@ -319,7 +324,7 @@ impl Live {
         let body = reply_request(worker, message, re)?;
         let response = self
             .http
-            .post(format!("{DAEMON}/mcp"))
+            .post(format!("{}/mcp", daemon()))
             .header("x-fern-run", run)
             .json(&body)
             .timeout(TIMEOUT)
