@@ -1,6 +1,6 @@
 ---
 title: Configuration
-description: Manage your default driver, local paths and worker roles.
+description: Manage your default harness and model, local paths and worker roles.
 ---
 
 Run `fern pref` to set, change or clear your default harness and model. Without a terminal, run `fern pref <harness> <model>`, `fern pref --clear` or `fern pref --share-failures on|off`. Fern saves the default and your [sharing setting](account.md#share-failures) in `preferences.json`.
@@ -38,4 +38,4 @@ The daemon rereads this local setting before each launch. A daemon started with 
 
 ## Worker roles
 
-Ask your driver to call `roles_list` to see the built-in roles. Fern adds the role's instructions to the worker's brief. To override the role chosen for the task type, pass `role` to [`worker_start`](multi-model.md#fern-tools).
+Ask the Orchestrator to call `roles_list` to see the built-in roles. Fern adds the role's instructions to the worker's brief. To override the role chosen for the task type, pass `role` to [`worker_start`](multi-model.md#fern-tools).

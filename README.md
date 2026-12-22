@@ -6,7 +6,7 @@ Fern brings Codex, Claude Code and Antigravity into one workspace on macOS and L
 
 ![Fern checking a Python helper, with an expanded file read and three live workers](assets/png/desktop-demo.png)
 
-In this simulated run, Astra checks how a slug helper handles repeated spaces. Expand **Read file** to see the path and duration. Ask the lead for a task list to see each worker’s model, progress and estimated cost.
+In this simulated run, Astra checks how a slug helper handles repeated spaces. Expand **Read file** to see the path and duration. Ask the Orchestrator for a task list to see each worker’s model, progress and estimated cost.
 
 [Build Fern Desktop and start a chat](desktop/README.md#local-builds).
 
