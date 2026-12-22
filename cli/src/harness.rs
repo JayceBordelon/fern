@@ -1738,14 +1738,10 @@ mod tests {
         assert!(!root.exists());
     }
 
-    fn codex_stub(exe: &Path) {
-        executable(
-            exe,
-            r##"#!/bin/sh
-if [ "$1" != "app-server" ]; then exit 2; fi
+    const CODEX_SERVER: &str = r##"if [ "$1" != "app-server" ]; then exit 2; fi
 value=user
 source=user
-if [ "$(pwd | /usr/bin/awk -F/ '{print $NF}')" = project ]; then source=project; value=project; fi
+if [ "${PWD##*/}" = project ]; then source=project; value=project; fi
 for arg in "$@"; do
   case "$arg" in
     developer_instructions=first) value=first ;;
@@ -1758,8 +1754,10 @@ while IFS= read -r line; do
     *'"method":"config/read"'*) printf '{"id":2,"result":{"config":{"developer_instructions":"%s"},"origins":{"developer_instructions":{"name":{"type":"%s"}}}}}\n' "$value" "$source" ;;
   esac
 done
-"##,
-        );
+"##;
+
+    fn codex_stub(exe: &Path) {
+        executable(exe, &format!("#!/bin/sh\n{CODEX_SERVER}"));
     }
 
     #[test]
@@ -1803,12 +1801,10 @@ done
         let codex = dir.path().join("codex stub");
         let fern = dir.path().join("fern \"cli\"");
         let cwd = dir.path().join("project");
-        executable(&codex, "#!/usr/bin/env node\n");
-        executable(
-            &dir.path().join("node"),
-            "#!/bin/sh\nshift\nexec codex-server \"$@\"\n",
-        );
-        codex_stub(&dir.path().join("codex-server"));
+        // Keep the env/PATH lookup, with only one new executable script to
+        // load. Three nested scripts can exhaust the probe deadline on macOS.
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("node")).unwrap();
+        executable(&codex, &format!("#!/usr/bin/env node\n{CODEX_SERVER}"));
         executable(&fern, "#!/bin/sh\nexit 1\n");
         fs::create_dir(&cwd).unwrap();
 
