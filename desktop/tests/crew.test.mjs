@@ -356,7 +356,16 @@ test("A lead answer parks the draft without sending another answer or focusing C
   mount.find("crew-ask").children.at(-1).onclick();
   const field=mount.find("crew-reply").children[0];
   field.value="Yes, keep";field.oninput();
+  const form=mount.find("crew-reply")
+  let submits=0
+  form.requestSubmit=()=>submits++
+  const enter=repeat=>field.onkeydown({key:"Enter",repeat,preventDefault(){}})
+  enter(false)
+  enter(true)
+  assert.equal(submits,1)
   crew.message(msg(2,"lead","w1","answer","Keep it.",{re:1}));
+  await form.onsubmit({preventDefault(){}})
+  assert.deepEqual(replies,[],"A stale form sent a second answer before the next frame")
   render();
   assert.ok(document.activeElement===mount.find("crew-card"));
   const draft=mount.find("crew-draft");
@@ -368,12 +377,21 @@ test("A lead answer parks the draft without sending another answer or focusing C
   assert.equal(mount.find("crew-draft").children[0].value,"Yes, keep");
   await draft.onsubmit({preventDefault(){}});
   assert.equal(draft.children[0].value,"Yes, keep","A busy lead leaves the draft intact");
-  document.addEventListener("fern-deliver",({detail})=>{notes.push(detail);detail.id=7;});
-  await draft.onsubmit({preventDefault(){}});
+  const {promise,resolve}=Promise.withResolvers()
+  document.addEventListener("fern-note",({detail})=>{
+    notes.push(detail)
+    detail.delivery=promise
+  })
+  const sending=draft.onsubmit({preventDefault(){}})
+  await draft.onsubmit({preventDefault(){}})
+  assert.equal(notes.length,1)
+  assert.equal(field.value,"Yes, keep")
+  assert.ok(field.readOnly)
   assert.deepEqual(replies,[]);
   assert.equal(notes[0].run,run);
-  assert.equal(notes[0].label,"Note for the orchestrator");
   assert.match(notes[0].text,/w1.*#1[^]*Yes, keep/);
+  resolve("sent")
+  await sending
   assert.equal(mount.find("crew-draft"),undefined);
 });
 

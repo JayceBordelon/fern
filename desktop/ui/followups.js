@@ -113,6 +113,7 @@ export function createFollowups({mount,send,steer,changed=()=>{},settled=()=>{}}
     if(!owner.items.length)owner.paused="";
     if(flight===item)flight=null;
     if(item.origin==="worker")settled(item.id,result);
+    item.onDelivery?.(result)
   }
   function disconnect(){
     // The inbox retains these until confirmed. Never park another copy in this queue.
@@ -333,9 +334,10 @@ export function createFollowups({mount,send,steer,changed=()=>{},settled=()=>{}}
   return {bind,state,pause,disconnect,delivered,failed,completed,
     get paused(){return !!chat.paused;},
     enqueue:(text,origin)=>add(text,origin)?.id??null,
-    submit(text,images,origin,label){
+    submit(text,images,origin,label,onDelivery){
       const item=add(text,origin,images,label);
       if(!item)return null;
+      item.onDelivery=onDelivery
       if(chat.items.length===1 && !chat.paused && steerable())void steerTurn(item);
       return item.id;
     }

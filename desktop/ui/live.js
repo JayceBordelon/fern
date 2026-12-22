@@ -544,10 +544,12 @@ export function createLayer(mount,actions={}){
       try{
         if(!form.closed)await actions.reply(worker,value,seq);
         else if(view.lead?.own){
-          const detail={run:view.run,label:"Note for the orchestrator",id:null,
-            text:"The user left a note about "+worker+"’s question #"+seq+":\n"+value};
-          document.dispatchEvent(new CustomEvent("fern-deliver",{detail}));
-          if(!detail.id)throw new Error("The orchestrator is busy. Try again when the chat is ready.");
+          const detail={run:view.run,text:"About "+worker+"’s question #"+seq+"\n"+value}
+          document.dispatchEvent(new CustomEvent("fern-note",{detail}))
+          if(!detail.delivery)throw new Error("Try again when the chat is ready.")
+          field.readOnly=discard.disabled=true
+          form.update(view.workers.find(w=>w.id===worker))
+          if(await detail.delivery==="removed")return
         }else{
           await navigator.clipboard.writeText(value);
           set(note,"Note copied.");
@@ -558,7 +560,12 @@ export function createLayer(mount,actions={}){
       }catch(reason){
         problem.textContent=String(reason?.message||reason||"Could not send the reply.");
         problem.hidden=false;
-      }finally{delete node.dataset.busy;sync();}
+      }finally{
+        delete node.dataset.busy
+        field.readOnly=discard.disabled=false
+        sync()
+        if(form.closed&&forms.get(seq)===form)fillCard()
+      }
     };
     node.append(field,send,note,problem,discard);
     form.update=w=>{
@@ -575,6 +582,7 @@ export function createLayer(mount,actions={}){
       discard.hidden=false;
       const answered=w.history.some(entry=>entry.seq===seq&&entry.answered);
       set(note,answered?"Already answered. Your draft is still here.":"Question closed. Your draft is still here.");
+      if(field.readOnly)set(note,"Waiting for confirmation. Check your follow-ups.")
       set(send,view.lead?.own?"Send note to orchestrator":"Copy note");
     };
     return form;

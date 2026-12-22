@@ -596,6 +596,12 @@ async function start(){
     const body='<fern source="workers">\n'+detail.text+'\n</fern>';
     detail.id=queue.submit(body,[],"worker",detail.label);
   });
+  document.addEventListener("fern-note",({detail})=>{
+    if(detail.run!==run||!ready)return
+    detail.delivery=new Promise((resolve,reject)=>{
+      if(!queue.submit(detail.text,[],"user","",resolve))reject(Error("The chat is unavailable."))
+    })
+  })
   try{
     const saved=JSON.parse(localStorage.getItem(routeKey));
     if(models.some(m=>m.id===saved?.model&&m.efforts.includes(saved.effort)))defaultRoute=saved;
