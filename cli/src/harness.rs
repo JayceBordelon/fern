@@ -1012,7 +1012,7 @@ fn worker_at(
                     "--allowedTools",
                     concat!(
                         "Edit,Write,NotebookEdit,mcp__fern__*,WebSearch,WebFetch,",
-                        "Bash(cargo *),Bash(CARGO_TARGET_DIR=* cargo *),Bash(curl *)"
+                        "Bash(cargo *),Bash(curl *)"
                     ),
                 ]);
             }
@@ -1733,7 +1733,6 @@ mod tests {
                     "WebSearch",
                     "WebFetch",
                     "Bash(cargo *)",
-                    "Bash(CARGO_TARGET_DIR=* cargo *)",
                     "Bash(curl *)",
                 ]
             );
