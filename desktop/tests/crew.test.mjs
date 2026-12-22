@@ -431,7 +431,7 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   assert.match(sent[2][0],/w1 · Coder · done \(idle\) · #14\nAll clear\./);
   assert.deepEqual(marks.at(-1),[run,14]);
   // The person's direct answer rides with the next wake.
-  inbox.note("The user answered question #9 directly.");
+  inbox.note("The user answered question #9 directly.",14_001)
   inbox.add(msg(15,"w2","lead","done","Kept it.",{status:"idle"}));
   inbox.poke();
   assert.match(sent[3][0],/#15\nKept it\.\n\nThe user answered question #9 directly\.$/);
@@ -461,6 +461,40 @@ test("Restart replays unconfirmed messages, once per run and sequence",()=>{
   inbox.reset(null);
   assert.equal(inbox.add(question),false);
 });
+
+test("An answer closes a saved gap, survives a retry and belongs to only its own chat",()=>{
+  const sent=[]
+  let saved
+  const inbox=createInbox({...clock(),deliver:(text,batch)=>sent.push(batch.map(m=>m.seq)),
+    store:(run,seq,state)=>saved={seq,...state}})
+  const ask=msg(3,"w1","lead","question","Ready?")
+  inbox.reset(run,{seq:4,gaps:[3]})
+  assert.ok(inbox.add(ask))
+  inbox.poke()
+  inbox.answered(3)
+  inbox.finish(1,"retry")
+  assert.deepEqual(inbox.held(),[])
+  assert.deepEqual(saved.gaps,[])
+  assert.deepEqual(saved.answered,[3])
+  inbox.answered(7)
+  inbox.reset(run,saved)
+  assert.equal(inbox.add({...ask,seq:7}),false)
+  inbox.reset("another")
+  assert.ok(inbox.add({...ask,seq:7,run:"another"}))
+})
+
+test("Replayed mail waits for the snapshot even on a timer or manual flush",()=>{
+  const time=clock(), sent=[]
+  const inbox=createInbox({...time,deliver:text=>sent.push(text)})
+  inbox.reset(run)
+  inbox.add(msg(1,"w1","lead","question","Ready?"),true)
+  time.advance(HOLD_MS)
+  assert.equal(inbox.flush(),false)
+  assert.equal(sent.length,0)
+  inbox.settle()
+  assert.ok(inbox.poke())
+  assert.equal(sent.length,1)
+})
 
 test("An urgent wake bypasses recent notes without skipping them on replay",()=>{
   const time=clock(),sent=[];

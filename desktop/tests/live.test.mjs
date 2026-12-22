@@ -61,7 +61,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   assert.doesNotMatch(delivered[0].text,/Old news/);
   assert.equal(store.has("fern.lead.v1"),false);
   confirm(0,"steered");
-  assert.deepEqual(JSON.parse(store.get("fern.lead.v1")),[{run:A,seq:9,gaps:[],lastNote:null}]);
+  assert.deepEqual(JSON.parse(store.get("fern.lead.v1")),[{run:A,seq:9,gaps:[],lastNote:null,answered:[],reported:[]}])
   assert.equal(node("crew").hidden,false);
   assert.match(node("crew").find("crew-ask").textContent,/^Coder asks/);
 

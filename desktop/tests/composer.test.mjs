@@ -77,7 +77,13 @@ async function setup(t,driver="codex",mac=true,live=false){
     const event={key:"Enter",...flags,preventDefault(){this.prevented=true;}};
     field.onkeydown(event);await settle();return event.prevented;
   };
-  const ready=(items=[])=>emit("ready",{run,thread:"thread",items});
+  const ready=(items=[])=>{
+    emit("ready",{run,thread:"thread",items})
+    if(live){
+      events["live-connection"]({payload:{run,status:"live"}})
+      events["live-mail"]({payload:{run,status:"live"}})
+    }
+  }
   await key("start");ready();emit("sent",{turn:"one"});await settle();
   assert.equal(actions.shift().text,"start");
   const mail=(seq,replay=false)=>{

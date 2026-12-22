@@ -26,9 +26,13 @@ export function format(batch,describe=id=>id){
 export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.now(),
   setTimer=(f,ms)=>setTimeout(f,ms),clearTimer=id=>clearTimeout(id)}){
   let run=null, mark=null, gaps=new Set(), held=[], flight=null, timer=null;
-  const answered=new Set();
+  const answered=new Set(), reported=new Set()
   let since=0, lastNote=null, flush=false, replaying=false, paused=false;
   const due=()=>lastNote!==null&&lastNote+HOLD_MS>since?lastNote+HOLD_MS:since+HOLD_MS;
+  // Direct replies replay from the roster. Keep receipts here, never reply text.
+  function save(){
+    store(run,mark,{gaps:[...gaps],lastNote,answered:[...answered],reported:[...reported]})
+  }
 
   function schedule(){
     clearTimer(timer);timer=null;
@@ -68,13 +72,15 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
     if(result==="sent"||result==="steered"){
       if(batch.some(m=>!m.local&&m.kind==="note"))lastNote=now();
       for(const m of batch){
-        if(m.local)continue;
+        if(m.local){
+          reported.add(m.seq)
+          continue
+        }
         mark=Math.max(mark??-1,m.seq);
         gaps.delete(m.seq);
       }
       for(const m of held)if(!m.local&&m.seq<=mark)gaps.add(m.seq);
-      for(const seq of answered)if(seq<=mark)answered.delete(seq);
-      if(mark!==null)store(run,mark,{gaps:[...gaps],lastNote});
+      save()
     }
     schedule();
     return batch;
@@ -88,6 +94,9 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
     reset(next,saved=null){
       clearTimer(timer);timer=null;
       answered.clear();
+      reported.clear()
+      for(const seq of saved?.answered??[])answered.add(seq)
+      for(const seq of saved?.reported??[])reported.add(seq)
       run=next||null;mark=saved?.seq??null;gaps=new Set(saved?.gaps);
       lastNote=saved?.lastNote??null;held=[];flight=null;flush=false;replaying=false;paused=false;
     },
@@ -104,14 +113,16 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
       return true;
     },
     answered(seq){
-      if(!run||!Number.isSafeInteger(seq))return;
-      if(mark===null||seq>mark)answered.add(seq);
+      if(!run||!Number.isSafeInteger(seq)||answered.has(seq))return
+      answered.add(seq)
       gaps.delete(seq);
       held=held.filter(m=>m.seq!==seq);
+      save()
       schedule();
     },
-    note(text){
-      if(run)hold({local:true,text,seq:-1,kind:"note",to:"lead"});
+    note(text,seq){
+      if(!run||reported.has(seq)||held.some(m=>m.seq===seq)||flight?.batch.some(m=>m.seq===seq))return
+      hold({local:true,text,seq,kind:"note",to:"lead"})
     },
     poke,finish,
     flush(){flush=held.length>0;return poke();},

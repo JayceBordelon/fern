@@ -41,6 +41,8 @@ The progress line shows elapsed time, active tools and reported phases. **Thinki
 
 **Recent chats** stores up to 32 entries locally in the webview. New entries store a generic title, workspace path, session and run IDs, client, model and effort. The first message supplies a temporary in-memory title. The provider keeps the transcript.
 
+Each chat keeps its own delivery position and answered question IDs even after it leaves Recent chats. When you reopen a chat, Fern checks both message streams before forwarding anything. It rebuilds pending direct reply notices from the local ledger without storing a second copy of your reply.
+
 | Client | In chat | Reopening a chat |
 |---|---|---|
 | Codex | Questions, command and file edit approvals, turn-scoped permissions and MCP forms | Close the other client first. Fern can replay the saved thread. |
