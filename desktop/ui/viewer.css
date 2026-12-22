@@ -1,4 +1,137 @@
 #viewer {
-  min-width: 0;
-  min-height: 0;
+  --mono:"Geist Mono",Menlo,"DejaVu Sans Mono",monospace;
+  --ui:-apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif;
+  display:flex; flex-direction:column; min-width:0; min-height:0; position:relative;
+  container:viewer / inline-size; color:var(--text); background:var(--background);
+  border-left:1px solid color-mix(in srgb,var(--track) 62%,var(--background));
+}
+#viewer[hidden],#viewer [hidden] { display:none }
+#viewer:focus { outline:0 }
+#viewer :focus-visible { outline:2px solid var(--sprout); outline-offset:-2px }
+#viewer button:enabled:hover { color:var(--sprout); background:color-mix(in srgb,var(--detail) 8%,transparent) }
+#viewer button:enabled:active { background:var(--grove); color:var(--mint) }
+#viewer button:disabled { color:var(--dim); cursor:default; background:transparent }
+.viewer-bar {
+  height:56px; flex:none; gap:2px; padding:0 10px; border-bottom:1px solid var(--line);
+  color:var(--detail); background:color-mix(in srgb,var(--dusk) 55%,var(--background));
+}
+.viewer-icon { flex:none; width:31px; height:32px; padding:0; border-radius:8px }
+.viewer-icon svg {
+  width:18px; height:18px; fill:none; stroke:currentColor;
+  stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round
+}
+.viewer-name,.viewer-path,.viewer-task,.source-path {
+  min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis
+}
+.viewer-bar .viewer-name { flex:1; margin-inline:6px; color:var(--title); font-size:13.5px; font-weight:610 }
+.viewer-modes,.viewer-info {
+  display:flex; align-items:center; flex:none; gap:8px; padding:9px 14px;
+  color:var(--secondary); font:400 12px/1.5 var(--mono); border-bottom:1px solid var(--line)
+}
+.viewer-path { padding-block:3px }
+.viewer-path:focus-visible { white-space:normal; overflow-wrap:anywhere; max-height:5em; overflow:auto }
+.viewer-choices { display:flex; gap:2px; flex:none; margin-left:auto }
+.viewer-mode { border-radius:99px; min-height:26px; padding:3px 11px; font:500 13px/18px var(--ui) }
+.viewer-mode[aria-pressed=true] { color:var(--title); background:color-mix(in srgb,var(--detail) 13%,transparent) }
+
+.viewer-files {
+  flex:none; max-height:30%; overflow:auto; overscroll-behavior:contain;
+  padding:8px 10px 10px; border-bottom:1px solid var(--line); font:400 13px/19px var(--mono)
+}
+.viewer-author { display:flex; gap:4px; align-items:center; padding:3px 7px 8px; color:var(--detail); font:500 12px var(--ui) }
+.viewer-author strong { font-family:var(--mono); color:var(--tint,var(--chicory)) }
+[data-appearance=light] .viewer-author strong { color:var(--sprout) }
+.viewer-total { flex:none; margin-left:auto; font-weight:450; color:var(--secondary) }
+.viewer-file { width:100%; min-height:30px; padding:4px 7px; gap:12px; border-radius:5px; justify-content:start }
+.viewer-file[aria-pressed=true] { color:var(--title); background:color-mix(in srgb,var(--detail) 12%,transparent) }
+.viewer-file b { color:var(--crozier); font-size:12px }
+.viewer-file[data-kind=A] b,.viewer-counts .plus,.source-stats .plus { color:var(--frond) }
+.viewer-file[data-kind=D] b,.viewer-counts .minus,.source-stats .minus { color:var(--warning) }
+.viewer-counts { display:flex; margin-left:auto; gap:1ch; font-size:12px }
+.viewer-document {
+  --row-height:22px;
+  flex:1; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain;
+  position:relative; padding-block:10px; overflow-anchor:none
+}
+#viewer .viewer-document:focus-visible { outline:1px solid var(--track); outline-offset:-1px }
+.viewer-info {
+  justify-content:space-between; border-top:1px solid var(--line); border-bottom:0;
+  min-height:37px; padding-block:4px; overflow-wrap:anywhere
+}
+.viewer-info button { min-height:27px; color:var(--mint); padding:4px 10px; font:500 12px var(--ui) }
+.code-notice { text-align:center; margin:32px 12px; color:var(--secondary); overflow-wrap:anywhere; font:400 13px/1.5 var(--ui) }
+
+/* The inline timeline and viewer use the same unified diff. */
+.source-body {
+  width:max-content; min-width:100%; font:400 13px/var(--row-height,22px) var(--mono);
+  font-variant-ligatures:none; tab-size:4; white-space:pre; user-select:text
+}
+.hunk-head,.line-note { padding:2px 14px; font-size:12px }
+.hunk-head { background:color-mix(in srgb,var(--detail) 6%,transparent); margin-bottom:5px }
+.source-hunk + .source-hunk { margin-top:14px }
+.source-hunk.fresh .hunk-head { background:color-mix(in srgb,var(--crozier) 18%,transparent); color:var(--cream) }
+.source-line { display:flex; min-height:var(--row-height,22px) }
+.line-numbers {
+  display:flex; flex:none; gap:1ch; padding:0 1ch; user-select:none; -webkit-user-select:none;
+  color:var(--secondary); font-size:12px; background:var(--background); position:sticky; left:0
+}
+.line-numbers :is(.old-number,.new-number) { width:max(2.4ch,var(--digits)); text-align:right }
+.line-sign { width:1ch; font-weight:600 }
+.source-text { padding:0 14px 0 10px }
+.source-line[data-sign="+"] { --change:var(--frond) }
+.source-line[data-sign="-"] { --change:var(--warning) }
+.source-line:is([data-sign="+"],[data-sign="-"]) { background:color-mix(in srgb,var(--change) 9%,transparent) }
+.source-line:is([data-sign="+"],[data-sign="-"]) .line-numbers {
+  color:var(--change); background:color-mix(in srgb,var(--change) 16%,var(--background))
+}
+.source-line[role=button],.line-numbers[role=button] { cursor:pointer }
+.source-line[role=button]:hover .line-numbers,.line-numbers[role=button]:hover { color:var(--title); background:var(--line) }
+.source-line.at-line { background:color-mix(in srgb,var(--crozier) 15%,transparent); color:var(--title) }
+.source-line.at-line .line-numbers {
+  color:var(--cream); background:color-mix(in srgb,var(--crozier) 22%,var(--background)); box-shadow:inset 2px 0 var(--crozier)
+}
+
+.edit-diff { margin:9px 0 14px 25px; min-height:36px }
+.source-reader { display:flex; flex-direction:column; min-height:0; min-width:0 }
+.source-head {
+  display:flex; align-items:center; gap:10px; min-height:26px; margin-bottom:4px; padding:0 6px;
+  color:var(--secondary); font:500 12px/18px var(--mono)
+}
+.source-path { color:var(--title); font-size:13px }
+.source-stats { display:flex; gap:10px; margin-left:auto; flex:none }
+#chat :is(.source-back,.source-open) { flex:none; min-height:24px; padding:2px 5px; color:var(--mint); font:inherit }
+.source-scroll { overflow:auto; position:relative; min-height:0; max-height:min(38vh,340px); overscroll-behavior:contain }
+.source-scroll .source-body { font-size:12px }
+.source-scroll:focus-visible,.source-line:focus-visible .line-numbers { outline:1px solid var(--detail); outline-offset:-1px }
+
+.viewer-markdown { margin:10px 22px 24px; font:400 17px/1.58 Georgia,"DejaVu Serif",serif; color:var(--title); overflow-wrap:anywhere }
+.viewer-markdown .fern-link {
+  display:inline; color:var(--mint); font:inherit; text-decoration:underline 1px var(--green);
+  text-underline-offset:.17em; text-align:inherit; overflow-wrap:anywhere
+}
+.viewer-document.html { padding:0 }
+.viewer-frame { display:block; width:100%; height:100%; border:0; color-scheme:light; background:var(--snowdrop) }
+.viewer-document.art { display:flex; padding:18px; background:color-mix(in srgb,var(--line) 27%,var(--background)) }
+.viewer-image {
+  flex:none; display:block; margin:auto; width:auto; height:auto; max-width:100%; max-height:100%;
+  object-fit:contain; cursor:zoom-in; border-radius:3px; box-shadow:0 6px 18px var(--background)
+}
+.viewer-image.actual { max-width:none; max-height:none; cursor:zoom-out }
+
+@container viewer (max-width:440px) {
+  .viewer-bar { padding-inline:7px }
+  .viewer-icon { width:28px }
+  .viewer-modes { padding-inline:11px; font-size:11.5px }
+  .viewer-mode { padding-inline:9px; font-size:12.5px }
+  .viewer-document { --row-height:20px }
+  .source-body { font-size:12px }
+  .line-numbers { font-size:11px; padding-inline:.65ch; gap:.5ch }
+  .source-text { padding-inline:6px 10px }
+  .hunk-head { margin-bottom:0 }
+  .viewer-document:has(.at-line) { padding-block:0 }
+  .viewer-document.art { padding:12px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  #viewer button { transition:color .12s,background-color .12s }
+  .hunk-head { transition:background-color .32s,color .32s }
 }

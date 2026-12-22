@@ -6,6 +6,35 @@ function element(tag, text) {
   return node;
 }
 
+// Keep link labels and viewer coordinates in agreement. Rust verifies the
+// resolved path, including relative links from a rendered Markdown file.
+function fileReference(href) {
+  const decoded = decodeURIComponent(href)
+  const path = /^file:\/\/\//i.test(href) ? decoded.slice(7) : decoded
+  if (path.startsWith("//") || path !== path.trim() || /[\x00-\x1f\x7f\\]/.test(path)) return
+  const match = /^([^:?#]+)(?:(#L|:)([1-9]\d*)(?:-L?([1-9]\d*)|:([1-9]\d*))?)?$/.exec(path)
+  if (!match) return
+  const [, name, separator, line, end, column] = match
+  if (separator === ":" && !/[./]/.test(name)) return
+  if (line && !Number.isSafeInteger(+line) || end && (!Number.isSafeInteger(+end) || +end < +line)) return
+  return {name, line, end, column}
+}
+
+export function viewerLink(href, from = "") {
+  try {
+    const file = fileReference(href)
+    if (!file) return
+    const {name, line, end} = file
+    const folder = name.startsWith("/") ? "" : from.slice(0, from.lastIndexOf("/") + 1)
+    const request = {path: folder + name}
+    if (line) request.line = +line
+    if (end) request.endLine = +end
+    return request
+  } catch {
+    return
+  }
+}
+
 function link(href, label) {
   const enclosed = href.startsWith("<") && href.endsWith(">");
   if (enclosed) href = href.slice(1, -1);
@@ -19,13 +48,9 @@ function link(href, label) {
       const url = new URL(href);
       if (url.username || url.password) return;
     } else {
-      // A colon is only a line suffix on a path, never an arbitrary scheme.
-      const path = /^file:\/\/\//i.test(href) ? decoded.slice(7) : decoded;
-      const file = /^([^:?#]+)(?:(#L|:)([1-9]\d*)(?:-L?([1-9]\d*)|:([1-9]\d*))?)?$/.exec(path);
-      if (!file || path.startsWith("//") || path !== path.trim()) return;
-      const [, name, separator, line, end, column] = file;
-      if (separator === ":" && !/[./]/.test(name)) return;
-      if (end && Number(end) < Number(line)) return;
+      const file = fileReference(href)
+      if (!file) return
+      const {name, line, end, column} = file
       const location = line ? ":" + line + (end ? "-" + end : column ? ":" + column : "") : "";
       title = name + location;
       label = label?.replace(/^`(.+)`$/, "$1");
@@ -41,7 +66,10 @@ function link(href, label) {
   button.title = title;
   if (external && label) inline(button, label, undefined, false);
   else button.textContent = label || href;
-  button.onclick = () => document.dispatchEvent(new CustomEvent("fern-link", { detail: { href } }));
+  button.onclick = () => {
+    const target = !external && button.closest?.(".viewer-markdown") || document
+    target.dispatchEvent(new CustomEvent("fern-link", {detail: {href}}))
+  }
   return button;
 }
 
