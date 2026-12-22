@@ -170,6 +170,7 @@ pub(super) fn settle_referrals(tx: &Transaction<'_>, msg: &Value) -> Result<Vec<
     let asker = if msg["kind"] == "done" {
         msg["from"].as_str()
     } else if msg["from"] == "lead" || !msg["re"].is_null() {
+        // A broadcast answers nobody, and no asker is named "*".
         msg["to"].as_str()
     } else {
         None
@@ -179,8 +180,9 @@ pub(super) fn settle_referrals(tx: &Transaction<'_>, msg: &Value) -> Result<Vec<
     };
     flag(
         tx,
-        "run_id = ?1 AND (agent_id = ?2 OR ?2 = '*') AND json_extract(message,'$.referred')",
-        params![msg["run"].as_str(), asker],
+        "run_id = ?1 AND agent_id = ?2 AND (?3 IS NULL OR seq = ?3)
+         AND json_extract(message,'$.referred')",
+        params![msg["run"].as_str(), asker, msg["re"].as_i64()],
         false,
     )
 }

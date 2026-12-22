@@ -669,3 +669,44 @@ isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
     assert_eq!(child["claimed_by"], "w2");
     assert_ne!(child["state"], "failed", "{child}");
 });
+
+isolated_test!(only_an_answer_to_the_asker_clears_a_referral, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go ask")]).await;
+    let mut asked = Vec::new();
+    for text in ["Which?", "Where?"] {
+        let question = json!({"kind":"question","text":text});
+        let seq = worker(&app, "r", "w1", "tell_parent", question)
+            .await
+            .unwrap()["seq"]
+            .clone();
+        lead(&app, "r", "refer_to_user", json!({"agent":"w1","seq":seq}))
+            .await
+            .unwrap();
+        asked.push(seq);
+    }
+    let referred = async || {
+        let (_, _, last) = app.store.replay_start(Some("r".into())).await.unwrap();
+        let events = app
+            .store
+            .replay_page(0, last, Some("r".into()))
+            .await
+            .unwrap();
+        asked
+            .iter()
+            .map(|seq| {
+                events
+                    .iter()
+                    .any(|e| e["seq"] == *seq && e["referred"] == true)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(referred().await, [true, true], "before");
+    let broadcast = json!({"worker":"*","message":"unrelated"});
+    lead(&app, "r", "worker_send", broadcast).await.unwrap();
+    assert_eq!(referred().await, [true, true]);
+    let answer = json!({"worker":"w1","message":"That one.","re":asked[0]});
+    lead(&app, "r", "worker_send", answer).await.unwrap();
+    assert_eq!(referred().await, [false, true]);
+});
