@@ -2,6 +2,40 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.0.2] - 2026-12-22
+
+Fern Desktop bundles its own engine. If you also use the standalone CLI, update both to 1.0.2.
+
+**Before upgrading**, finish active work, quit Desktop and stop the old engine. Back up `fern.db` and any `fern.db-wal` and `fern.db-shm` files beside it. Fern upgrades the local ledger from v17 to v18 for the task queue and nested delegation. To roll back, restore the previous app and its matching backup together.
+
+### Agent tree sidebar and layout
+
+- The sidebar grows from the Orchestrator as a tree, replacing the horizontal crew band and the separate Code switch. A queued task keeps its row and avatar through pickup, progress, failure, retry and completion.
+- Rows show official Claude, OpenAI and Gemini logos alongside role, model, short id, wait reason and message paths. Tree folds work with **Arrow keys**, **Home**, **End**, **Enter** and **Space**, with reduced-motion support.
+- Non-Fern agents such as Claude subagents get short stable labels (`s1`, `s2` and so on) in the order they join. Fern workers keep `w1`, `w2` and so on.
+- The tree and agent cards are read-only. Only questions explicitly referred to the user offer a reply in chat. Recent chats now has its own clock button.
+- Press **Cmd+B** on Mac or **Ctrl+B** on Linux to toggle the sidebar, **Cmd+\\** or **Ctrl+\\** to toggle the viewer (add **Shift** to expand or collapse it), and **Cmd+J** or **Ctrl+J** to focus the reply box. **Escape** closes the active overlay, viewer, reply bar or sidebar drawer.
+- Opus 5.6 is the new default for the Desktop Orchestrator. Legacy saved defaults migrate once (including old Astra entries without a source marker) while keeping supported effort settings.
+
+### Viewer
+
+- A read-only right-hand viewer opens files, unified diffs, Markdown, images and sandboxed HTML without sending viewer contents to models or saved history.
+- The viewer remembers up to 20 navigation entries per chat, including selection, scroll position and expanded state, and validates the active run, chat key and workspace before reading or revealing files.
+- Live `show` requests open from Codex, Claude Code and Antigravity.
+
+### Task queue and nested delegation
+
+- The Orchestrator queues tasks with `task_queue` and the daemon dispatches each ready task. Agents with large tasks can queue child tasks, wait for results and resume with a bundled summary capped at 16 KiB.
+- Task and agent ids now start at `t1` and `w1` per run, continuing after the highest number in existing runs. Retries climb effort levels, cancellations cascade, and queues, open questions and working sessions survive daemon restarts.
+- `task_queue` replaces `worker_start` and `tell_parent` replaces `tell_lead`. New tools include `task_release`, `task_retry`, `task_cancel`, `task_claim`, `task_done`, `queue_extend` and `refer_to_user`. Run `fern tasks --run <run>` to inspect task rows from a terminal.
+- The ledger upgrade to v18 adds the `tasks` and `run_counters` tables along with `parent_id` and `task_id` columns on `agents`.
+
+### Connections, prompts and fixes
+
+- Antigravity connection checks now tell a bad `~/.gemini/config/mcp_config.json` settings file apart from a missing workspace and other check failures.
+- Static agent prompts live in `prompts/`, shipped defaults including `roles.default.json` live in `defaults/`, and Orchestrator-facing handoff strings load from `prompts/`.
+- Consolidated GitHub Actions into a single CI workflow with `scripts/ci` as its entry point.
+
 ## [1.0.1] - 2026-12-21
 
 Fern Desktop bundles its own engine. If you also use the standalone CLI, update both to 1.0.1.
