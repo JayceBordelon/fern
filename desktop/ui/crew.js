@@ -316,10 +316,16 @@ export class Crew {
     return [id,w?.name!=="Worker"&&w?.name,modelName(w?.model)].filter(Boolean).join(" · ");
   }
 
-  view(connection="live"){
+  view(connection="live",liveThrough=this.received){
     const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order)
       .map(w=>{
-        if(connection==="live"||w.state!=="working")return w;
+        if(connection==="live")return w;
+        // Later replay rows can close these questions. Keep earlier drafts available.
+        if(w.question&&w.seq>liveThrough){
+          const questions=new Map([...w.questions].filter(([seq])=>seq<=liveThrough));
+          return {...w,questions,question:questions.values().next().value??null};
+        }
+        if(w.state!=="working")return w;
         // A local worker_start can return before the roster subscription opens.
         return {...w,state:connection==="connecting"&&w.seq<0?"starting":"offline"};
       });

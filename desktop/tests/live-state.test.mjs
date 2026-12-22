@@ -247,6 +247,34 @@ test("Dismissing a failure survives its late reply and does not mute the next at
   assert.equal(mount.all("crew-node")[1].dataset.state,"working");
 });
 
+test("A slow replay announces only questions still open when the snapshot ends",async()=>{
+  const {events,run,connection,frame,mount}=await controller("questions");
+  const ask=(seq,from,text)=>events["live-msg"]({payload:{run,replay:true,
+    msg:{seq,from,to:"lead",kind:"question",text}}});
+  connection("connecting");
+  ask(1,"w1","Already answered?");frame();
+  assert.ok(mount.find("crew-ask").hidden);
+  assert.equal(mount.find("crew-voice").textContent,"");
+  events["live-msg"]({payload:{run,replay:true,
+    msg:{seq:2,from:"w1",to:"lead",kind:"done",status:"idle",text:"Done"}}});
+  ask(3,"w2","Still open?");frame();
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead"]);
+  connection("live");frame();
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead","w2"]);
+  assert.match(mount.find("crew-voice").textContent,/Still open/);
+  mount.find("crew-ask").children.at(-1).onclick();
+  const field=mount.find("crew-reply").children[0];
+  field.value="Draft";
+  connection("connecting");
+  ask(4,"w2","Another question?");frame();
+  assert.equal(document.activeElement,field);
+  assert.equal(mount.all("crew-reply").length,1);
+  connection("live");frame();
+  assert.equal(mount.all("crew-reply").length,2);
+  assert.equal(document.activeElement,field);
+  assert.equal(field.value,"Draft");
+});
+
 test("A roster replay does not raise a new alert for an old failure",async()=>{
   const {events,run,connection,frame,mount}=await controller("replay");
   connection("connecting");

@@ -29,7 +29,7 @@ function saveMark(run, seq, {gaps, lastNote}) {
   } catch { /* Delivery still works until Fern closes. */ }
 }
 
-let crew = new Crew(), followed = "", connection = "connecting", generation = 0;
+let crew = new Crew(), followed = "", connection = "connecting", generation = 0, liveThrough = -1;
 let own = null, leadState = "idle", frame = 0, poking = 0;
 
 const layer = createLayer($("crew"), {reply, flush: () => inbox.flush()});
@@ -38,7 +38,8 @@ const inbox = createInbox({deliver, describe: id => crew.describe(id), store: sa
 function paint() {
   frame = 0;
   const waiting = inbox.held();
-  layer.render({...crew.view(connection), lead: {state: leadState, model: modelName($("model")?.value),
+  if (connection === "live") liveThrough = crew.received;
+  layer.render({...crew.view(connection, liveThrough), lead: {state: leadState, model: modelName($("model")?.value),
     own: !!own && own === followed, held: waiting.length, waiting}});
 }
 function redraw() {
@@ -119,6 +120,7 @@ async function follow(run) {
   clearTimeout(poking);
   followed = run;
   crew = new Crew(run);
+  liveThrough = -1;
   connection = "connecting";
   layer.reset();
   inbox.reset(run && run === own ? run : null, run ? loadMark(run) : null);

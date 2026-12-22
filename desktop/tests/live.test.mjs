@@ -80,6 +80,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   await tick();
   coder(A);
   message({run:A,replay:true,msg:msg(9,"w2","question","Keep the signature?")});
+  events["live-connection"]({payload:{run:A,status:"live"}});
   await tick();
   // The person answers a new, held question from the layer.
   message({run:A,replay:false,msg:msg(10,"w2","question","Which branch?")});
