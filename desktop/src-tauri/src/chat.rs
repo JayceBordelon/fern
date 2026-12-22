@@ -67,7 +67,11 @@ pub fn chat_info() -> Value {
         .filter(|p| p.is_absolute() && p.is_dir());
     let attach = crate::live::attachment(args.iter().cloned(), None);
     json!({"models":models(),"workspace":workspace,"attach":attach,"problem":Tools::find().err(),
-           "solo":args.iter().any(|a|a=="--no-orchestrator")})
+    "solo":args.iter().any(|a|a=="--no-orchestrator"),
+    "handoff":{
+        "declined":include_str!("../../../prompts/handoff-report-declined.txt"),
+        "reply":include_str!("../../../prompts/handoff-report-reply.txt")
+    }})
 }
 
 #[tauri::command]
