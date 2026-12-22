@@ -606,6 +606,10 @@ fn display_item(item: &Value) -> Option<Value> {
     Some(activity::codex(item, row))
 }
 
+fn worker_relay(text: &str) -> bool {
+    text.starts_with("<fern source=\"workers\">\n") && text.ends_with("\n</fern>")
+}
+
 fn transcript(thread: &Value) -> Vec<Value> {
     thread["turns"]
         .as_array()
@@ -619,6 +623,10 @@ fn transcript(thread: &Value) -> Vec<Value> {
                 .filter_map(move |raw| {
                     let mut item = display_item(raw)?;
                     if item["role"] == "user" {
+                        // Filter only on resume. Live user rows still confirm steer receipts.
+                        if worker_relay(item["text"].as_str()?) {
+                            return None;
+                        }
                         item["turn"] = turn["id"].clone();
                     }
                     Some(item)

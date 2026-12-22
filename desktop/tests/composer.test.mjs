@@ -149,6 +149,7 @@ test("Worker relays steer Claude and Codex and stay out of user bubbles",async t
     assert.ok(detail.id);
     assert.equal(actions[0].type,"steer");
     assert.deepEqual(actions[0].images,[]);
+    assert.equal(actions[0].text,'<fern source="workers">\nworker note\n</fern>');
     if(driver==="claude"){
       emit("done",{status:"completed",continuing:true});
       emit("sent",{turn:"two",steer:detail.id});

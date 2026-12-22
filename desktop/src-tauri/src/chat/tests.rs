@@ -1415,3 +1415,16 @@ async fn claude_preapproves_only_the_fern_server_for_worker_messages() {
     assert_eq!(client.event("item").await["item"]["text"], "Sent");
     assert_eq!(client.event("done").await["status"], "completed");
 }
+
+#[test]
+fn worker_envelopes_never_enter_resumed_prompts() {
+    let user = |id: &str, text: &str| json!({"id":id,"type":"userMessage","content":[{"type":"text","text":text}]});
+    let items = transcript(&json!({"turns":[{"id":"t","items":[
+        user("a", "<fern source=\"workers\">\nQuestion #1\n</fern>"),
+        user("b", "Explain <fern source=\"workers\">"),
+        {"id":"c","type":"agentMessage","text":"The answer"}
+    ]}]}));
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "b");
+    assert_eq!(items[1]["role"], "assistant");
+}

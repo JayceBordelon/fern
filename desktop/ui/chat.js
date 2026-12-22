@@ -576,7 +576,9 @@ async function start(){
   document.addEventListener("fern-deliver",({detail})=>{
     if(detail.run!==run||!ready||queued||reviewing||pending!==null||prompts.size||handoffs.size||steering)return;
     if(phase&&!canSteer())return;
-    detail.id=queue.submit(detail.text,[],"worker",detail.label);
+    // Codex persists relays as user input. Keep them identifiable when resuming a chat.
+    const body='<fern source="workers">\n'+detail.text+'\n</fern>';
+    detail.id=queue.submit(body,[],"worker",detail.label);
   });
   try{
     const saved=JSON.parse(localStorage.getItem(routeKey));
