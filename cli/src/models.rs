@@ -198,6 +198,8 @@ fn render(missing: &BTreeMap<String, Vec<String>>, complete: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Router, http::StatusCode, response::Redirect, routing::get};
+    use std::process::ExitCode;
 
     const ANTHROPIC: &str = "https://code.claude.com/docs/en/model-config";
     const OPENAI: &str = "https://developers.openai.com/codex/models/";
@@ -334,6 +336,103 @@ mod tests {
             render(&BTreeMap::new(), true),
             "The catalog lists every model id on the harness pages.\n"
         );
+    }
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    async fn run(base: &str, paths: &[&str], timeout: Duration) -> (ExitCode, String, String) {
+        let mut catalog = catalog();
+        let urls: Vec<_> = paths.iter().map(|path| format!("{base}/{path}")).collect();
+        catalog["sources"]["harnesses"] = urls.into();
+        let (mut out, mut errors) = (Vec::new(), Vec::new());
+        let result = check_sources(&catalog, timeout, &mut out, &mut errors).await;
+        let code = crate::exit_code(result.map(|_| 0));
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(errors).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn redirects_keep_the_source_url_and_success_exit_code() {
+        let app = Router::new()
+            .route("/redirect", get(|| async { Redirect::temporary("/page") }))
+            .route(
+                "/page",
+                get(|| async { include_str!("../tests/fixtures/models/openai.html") }),
+            )
+            .route("/known", get(|| async { "gemini-helium" }));
+        let base = serve(app).await;
+        let (code, out, errors) = run(&base, &["redirect", "page"], TIMEOUT).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            out,
+            format!("gpt-6.4-fixture\n  {base}/redirect\n  {base}/page\n")
+        );
+        assert!(errors.is_empty());
+        let (code, out, _) = run(&base, &["known"], TIMEOUT).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(out, render(&BTreeMap::new(), true));
+    }
+
+    #[tokio::test]
+    async fn unreadable_pages_fail_without_hiding_partial_results_or_giving_an_all_clear() {
+        let app = Router::new()
+            .route("/found", get(|| async { (StatusCode::FOUND, "gpt-7") }))
+            .route("/none", get(|| async { StatusCode::NO_CONTENT }))
+            .route("/empty", get(|| async { "" }))
+            .route(
+                "/shell",
+                get(|| async { "<div id='app'></div><script>load('gpt-8')</script>" }),
+            )
+            .route(
+                "/error",
+                get(|| async { (StatusCode::BAD_GATEWAY, "gpt-9") }),
+            )
+            .route("/good", get(|| async { "gpt-6.4-fixture" }));
+        let base = serve(app).await;
+        let bad = ["found", "none", "empty", "shell", "error", "missing"];
+        let (code, out, errors) = run(&base, &bad, TIMEOUT).await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(out.is_empty());
+        for path in bad {
+            assert!(errors.contains(&format!("could not read {base}/{path}:")));
+        }
+        for status in ["302", "204", "502", "404"] {
+            assert!(errors.contains(&format!("HTTP {status}")));
+        }
+        let (code, out, _) = run(&base, &["shell", "good"], TIMEOUT).await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(out, format!("gpt-6.4-fixture\n  {base}/good\n"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_share_one_deadline() {
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let app = Router::new()
+            .route("/stall", get(std::future::pending::<()>))
+            .route(
+                "/pair/{id}",
+                get(move || async move {
+                    barrier.wait().await;
+                    "gemini-xenon"
+                }),
+            );
+        let base = serve(app).await;
+        let paths = ["stall", "pair/1", "pair/2"];
+        let (code, out, errors) = run(&base, &paths, Duration::from_millis(500)).await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(
+            out,
+            format!("gemini-xenon\n  {base}/pair/1\n  {base}/pair/2\n")
+        );
+        assert!(errors.contains(&format!("{base}/stall: timed out")));
     }
 
     #[test]

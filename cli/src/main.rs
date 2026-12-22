@@ -570,7 +570,11 @@ async fn run() -> Result<i32> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
-    match run().await {
+    exit_code(run().await)
+}
+
+fn exit_code(result: Result<i32>) -> std::process::ExitCode {
+    match result {
         Ok(code) => std::process::ExitCode::from(code as u8),
         Err(err) => {
             let message = format!("{err:#}");
