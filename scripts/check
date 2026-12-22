@@ -1,12 +1,32 @@
 #!/bin/sh
 # Test with a private home. Loopback tests bind their own ephemeral ports.
+# CI runs one part at a time: ./scripts/check lint or ./scripts/check test [cargo test options].
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export FERN_HOME="$tmp/home"
 mkdir "$FERN_HOME"
-cargo fmt --all --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
-./scripts/package
+lint() {
+  cargo fmt --all --check
+  cargo clippy --locked --all-targets --all-features -- -D warnings
+}
+tests() {
+  cargo test --locked --all-features "$@"
+}
+case "${1:-all}" in
+  lint) lint ;;
+  test)
+    shift
+    tests "$@"
+    ;;
+  all)
+    lint
+    tests
+    ./scripts/package
+    ;;
+  *)
+    echo 'usage: ./scripts/check [lint|test [options]]' >&2
+    exit 2
+    ;;
+esac

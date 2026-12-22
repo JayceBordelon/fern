@@ -19,6 +19,7 @@ Rules and non-obvious details for coding agents working on Fern.
 ## Build and test rules
 
 - Follow the setup and checks in [CONTRIBUTING.md](CONTRIBUTING.md).
+- CI runs `scripts/ci <part>` in the image from `ci/Dockerfile`. Run every Linux part locally with `docker run --rm --init -v "$PWD:/src:ro" -v fern-ci-cache:/cache "$(./scripts/ci image)" /src/scripts/ci copy all`. macOS cannot run in Docker.
 - Cargo builds the CLI in `cli/`. Keep the SQLite writer on its dedicated thread. Each release tarball holds only `bin/fern`.
 - Every Fern DB or Supabase write stays async.
 - Never run any command in `server/` that touches a real Supabase project unless asked. Leave the root `deno.lock` uncommitted after local Deno tests.
@@ -39,7 +40,8 @@ Rules and non-obvious details for coding agents working on Fern.
 
 ## Releases
 
-- Bump the release version in its only home, `cli/Cargo.toml`, add a `CHANGELOG.md` section and squash-merge one release PR to `main`. `.github/workflows/release.yml` tags `v<version>`, publishes the four tarballs and updates `JayceBordelon/homebrew-fern`. Never push a tag by hand.
+- Bump the release version in its only home, `cli/Cargo.toml`, add a `CHANGELOG.md` section and squash-merge one release PR to `main`. `.github/workflows/ci.yml` tags `v<version>`, publishes the four CLI tarballs and the Linux desktop archive and updates `JayceBordelon/homebrew-fern`. Never push a tag by hand.
+- A push to `main` that releases a new version runs every test before publishing. Other pushes to `main` lint, compile and build only, so merge a pull request whose `ci-ok` check passed on an up to date base.
 - Check formula edits in a scratch tap (inside the `homebrew/brew` container on macOS with an older Xcode), never the real tap.
 - Only maintainers deploy `server/` after merge. Agents must never run `supabase db push`, `functions deploy` or `config push`. See the [deploy instructions](server/README.md#deploy).
 
