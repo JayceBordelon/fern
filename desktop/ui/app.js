@@ -30,7 +30,7 @@ function saveMark(run, seq, {gaps, lastNote}) {
   } catch { /* Delivery still works until Fern closes. */ }
 }
 
-let crew = new Crew(), followed = "", connection = "connecting", generation = 0;
+let crew = new Crew(), followed = "", connection = "connecting", generation = 0, liveThrough = -1;
 let own = null, leadState = "idle", frame = 0, poking = 0;
 
 const layer = createLayer($("crew"), {reply, flush: () => inbox.flush(), code: id => code.worker(id)})
@@ -41,7 +41,8 @@ const inbox = createInbox({deliver, describe: id => crew.describe(id), store: sa
 function paint() {
   frame = 0;
   const waiting = inbox.held();
-  layer.render({...crew.view(connection), lead: {state: leadState, model: modelName($("model")?.value),
+  if (connection === "live") liveThrough = crew.received;
+  layer.render({...crew.view(connection, liveThrough), lead: {state: leadState, model: modelName($("model")?.value),
     own: !!own && own === followed, held: waiting.length, waiting}});
 }
 function redraw() {
@@ -67,7 +68,7 @@ function summary(batch) {
 
 function deliver(text, batch) {
   if (!own || own !== followed) return null;
-  const detail = {run: own, text, label: "For the lead: " + summary(batch), id: null};
+  const detail = {run: own, text, label: "For the orchestrator: " + summary(batch), id: null};
   document.dispatchEvent(new CustomEvent("fern-deliver", {detail}));
   if (!detail.id) return false;
   leadState = "working";
@@ -122,6 +123,7 @@ async function follow(run) {
   clearTimeout(poking);
   followed = run;
   crew = new Crew(run);
+  liveThrough = -1;
   connection = "connecting";
   layer.reset();
   code.reset(run)
@@ -192,7 +194,7 @@ async function start() {
   });
   await bridge.event.listen("live-row", ({payload}) => {
     if (payload.file) return code.file(payload.file, connection === "live")
-    const change = crew.row(payload);
+    const change = crew.row(payload, {replay: connection !== "live"});
     if (!change) return;
     // A lead in this chat shows its own starts. Another lead's starts arrive here first.
     if (change.started && connection === "live" && own !== followed) {

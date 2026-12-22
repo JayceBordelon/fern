@@ -17,6 +17,9 @@
 .crew-row { position:relative; display:flex; align-items:flex-start; gap:16px; margin:0; padding:0; list-style:none; }
 .crew-node { position:relative; flex:0 1 172px; min-width:0; }
 .crew-lead { flex:0 0 auto; max-width:150px; }
+.crew-lead:only-child { max-width:100%; }
+#crew .crew-lead:only-child button.crew-hit { display:flex; align-items:center; gap:12px; }
+#crew .crew-lead:only-child .crew-text { display:flex; align-items:baseline; gap:10px; }
 
 #crew button.crew-hit {
   display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:10px;
@@ -81,13 +84,30 @@
 [data-state=waiting] .crew-state { color:var(--cream); }
 [data-state=failed] .crew-state { color:var(--warning); }
 .crew-lead .crew-line .crew-say,.crew-ghost .crew-state { display:none; }
+#crew:not([data-density=dots]) .crew-node[data-state=failed] { display:grid; grid-template-columns:minmax(0,max-content) 24px; gap:4px; }
+#chat #crew button.crew-dismiss {
+  display:grid; place-items:center; align-self:start; width:24px; min-height:24px; padding:0; margin:32px 0 0;
+  border-radius:50%; font-size:16px; color:var(--warning); background:color-mix(in srgb,var(--warning) 10%,transparent);
+}
+#chat #crew button.crew-dismiss:hover { background:color-mix(in srgb,var(--warning) 20%,transparent); }
+#chat #crew[data-density=dots] button.crew-dismiss { margin:2px auto 0; }
+#chat #crew button.crew-dismiss:focus-visible { outline:2px solid var(--detail); outline-offset:1px; }
 
 .crew-id { display:none; }
 #crew[data-density=short] :is(.crew-say,.crew-state,.crew-meta) { display:none; }
-#crew[data-density=dots] .crew-band { padding-bottom:5px; }
-#crew[data-density=dots] .crew-row { display:grid; grid-template-columns:repeat(var(--columns),minmax(0,1fr)); gap:12px 4px; padding:0 5px; }
+/* Let crowded rows scroll while the question and composer stay in reach. */
+#dock:has(#crew[data-density=dots]:not([hidden])),#crew[data-density=dots] {
+  display:flex; flex-direction:column; flex-shrink:1; min-height:0;
+}
+#crew[data-density=dots] .crew-band { padding-bottom:5px; max-height:40vh; overflow:auto; }
+#crew[data-density=dots] .crew-row { display:grid; grid-template-columns:minmax(76px,1fr) repeat(calc(var(--columns) - 1),minmax(0,1fr)); gap:12px 4px; padding:0 5px; }
 #crew[data-density=dots] .crew-rail { display:none; }
-#crew[data-density=dots] .crew-joined::before { content:""; position:absolute; right:50%; top:calc(var(--face) / 2 - .5px); width:calc(100% + 4px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none; }
+#crew[data-density=dots] .crew-joined::before,
+#crew[data-density=dots] .crew-node:has(+ .crew-joined)::after {
+  content:""; position:absolute; right:50%; top:calc(var(--face) / 2 - .5px);
+  width:calc(50% + 4px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none;
+}
+#crew[data-density=dots] .crew-node:has(+ .crew-joined)::after { right:0; width:50%; }
 #crew[data-density=dots] button.crew-hit { justify-items:center; padding-right:0; }
 #crew[data-density=dots] .crew-text { justify-items:center; }
 #crew[data-density=dots] .crew-id { display:block; font-size:11px; color:var(--title); }
@@ -95,7 +115,7 @@
 #crew[data-density=dots] .crew-line { flex-direction:column; align-items:center; gap:2px; font-size:11px; }
 #crew[data-density=dots] .crew-chip { padding:0 2px; font-size:10px; }
 .crew-caption { display:none; margin:3px 0 0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--secondary); }
-#crew[data-density=dots] .crew-caption { display:block; }
+#crew[data-density=dots] .crew-caption { display:block; flex:none; }
 
 /* Traffic along the stem: out in the lead's green, back in the sender's color. */
 .crew-flight { position:absolute; inset:0; pointer-events:none; }
@@ -173,8 +193,9 @@
 .crew-msg-head time { margin-left:auto; flex:none; }
 .crew-msg p { margin:2px 0 0; max-height:7.6em; overflow:auto; white-space:pre-wrap; color:var(--detail); }
 .crew-roster { gap:2px; }
+.crew-finished { max-height:134px; overflow:auto; padding:3px; margin:-3px; }
 #chat #crew button.crew-row-link { display:flex; width:100%; min-height:30px; gap:8px; padding:4px 6px; margin:0; border-radius:8px; color:var(--title); text-align:left; }
-.crew-row-link small { margin-left:auto; color:var(--secondary); }
+.crew-row-link small { margin:0 0 0 auto; color:var(--secondary); }
 
 /* The turn a worker started credits it beside the model name. */
 #chat #messages .crew-cause {

@@ -12,8 +12,24 @@ function checkLayout(Crew,createLayer,wide,tall){
   const errors=[];
   function check(ok,reason){if(!ok)errors.push(reason);}
   check(innerWidth===wide&&innerHeight===tall,"Unexpected viewport "+innerWidth+" by "+innerHeight);
-  const mount=document.querySelector("#crew"), layer=createLayer(mount), crew=new Crew("test");
+  let codeWorker
+  const mount=document.querySelector("#crew"), layer=createLayer(mount,{code:id=>{codeWorker=id}}), crew=new Crew("test")
   const get=selector=>mount.querySelector(selector);
+  function checkMessages(){
+    for(const node of mount.querySelectorAll('.crew-node[data-id^="w"]')){
+      const button=node.querySelector(".crew-messages")
+      button.scrollIntoView({block:"nearest"})
+      const box=button.getBoundingClientRect()
+      const cell=node.getBoundingClientRect(), face=node.querySelector(".crew-avatar").getBoundingClientRect()
+      const dismiss=node.querySelector(".crew-dismiss")?.getBoundingClientRect()
+      check(button.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)),
+        "Cannot reach messages for "+node.dataset.id)
+      check(box.width>0 && box.left>=cell.left && box.right<=cell.right && box.top>=cell.top && box.bottom<=cell.bottom,
+        "Messages outside "+node.dataset.id)
+      check((box.left>=face.right || box.top>=face.bottom) && (!dismiss || box.bottom<=dismiss.top),
+        "Messages overlap a control for "+node.dataset.id)
+    }
+  }
   function checkFocus(button){
     button.focus();
     const label=button.closest(".crew-node")?.dataset.id||"roster worker";
@@ -35,6 +51,7 @@ function checkLayout(Crew,createLayer,wide,tall){
     crew.row({event:{...agent,kind:"agent_start",seq:i}});
   };
   start(1);
+  check(mount.getAttribute("aria-label")==="Orchestrator and workers","Wrong live region name");
   const question="Which file? ".repeat(1000)+"\nFinal line";
   crew.message({seq:20,from:"w1",to:"lead",kind:"question",text:question});
   layer.render(crew.view());
@@ -68,28 +85,44 @@ function checkLayout(Crew,createLayer,wide,tall){
   layer.close();
   const worker=get('[data-id="w2"] button');
   checkFocus(worker);
-  // A mouse can toggle the card while the same worker keeps keyboard focus.
-  for(let click=0;click<2;click++){
-    worker.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"mouse"}));
-    worker.click();
+  worker.click()
+  check(codeWorker==="w2"&&!layer.open,"Worker did not open Code")
+  checkMessages()
+  // A mouse can toggle a card while its button keeps keyboard focus.
+  for(const control of [get(".crew-lead .crew-hit"),get('[data-id="w2"] .crew-messages')]){
+    control.focus()
+    for(const expanded of ["true","false"]){
+      control.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"mouse"}))
+      control.click()
+      check(control.ariaExpanded===expanded,"Card button lost its expanded state")
+    }
+    const ring=control.querySelector(".crew-avatar")||control
+    check(document.activeElement===control&&getComputedStyle(ring).outlineStyle==="none",
+      "Mouse dismissal left a keyboard ring")
   }
-  check(document.activeElement===worker&&getComputedStyle(worker.querySelector(".crew-avatar")).outlineStyle==="none",
-    "Mouse dismissal left a keyboard ring");
   worker.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Tab"}));
   checkFocus(worker);
   layer.show("lead");
+  check(get(".crew-card").getAttribute("aria-label")==="Orchestrator","Wrong orchestrator card name");
   checkFocus(get(".crew-row-link"));
   layer.close();
-  for(let i=3;i<=11;i++){
+  const capacity=wide===580?11:16
+  for(let i=3;i<=capacity;i++){
     start(i);
     if(i<10)continue;
     layer.render(crew.view());
     const first=get('[data-id="w1"]');
+    const label=get(".crew-lead .crew-id"), next=first.querySelector(".crew-id");
+    check(label.innerText==="Orchestrator"&&label.scrollWidth<=label.clientWidth&&
+      label.getBoundingClientRect().right<next.getBoundingClientRect().left,"Orchestrator name clipped at "+i);
     for(const button of mount.querySelectorAll(".crew-hit"))checkFocus(button);
     check(first?.innerText.includes("! full"),"Missing full access at "+i);
     check(first?.innerText.includes("w1")&&get('[data-id="w2"]').innerText.includes("w2"),"Missing worker IDs at "+i);
     check(mount.querySelectorAll(".crew-node:not(.crew-lead,.crew-more)").length===i,"Missing active workers at "+i);
     check(get(".crew-row").scrollWidth<=mount.clientWidth,"Overflow at "+i);
+    check(first.offsetTop===get(".crew-lead").offsetTop && get('[data-id="w'+i+'"]').offsetTop===first.offsetTop,
+      "Wrapped too soon at "+i)
+    checkMessages()
     check(!get(".crew-more button")?.title.includes("finished"),"Active worker described as finished");
   }
   crew.row({agent:{run_id:"test",agent_id:"w1",specialist:"W".repeat(48)}});
@@ -107,9 +140,14 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(document.activeElement===get('[data-id="w1"] button'),"Focus lost when the question is answered");
   const long=Array.from({length:60},(_,i)=>"Line "+i+" of the message.").join("\n");
   crew.message({seq:22,from:"w2",to:"lead",kind:"note",text:"Note\n"+long});
-  crew.message({seq:23,from:"w2",to:"lead",kind:"done",status:"idle",text:"Reply\n"+long});
+  crew.message({seq:23,from:"w2",to:"lead",kind:"done",status:"idle",text:"Reply\n"+long},{replay:true});
   layer.render(crew.view());
-  layer.show("w2");
+  check(!get('[data-id="w2"]'),"Finished worker still on stage");
+  layer.show("lead");
+  const finished=get(".crew-finished .crew-row-link");
+  check(finished?.innerText.includes("w2"),"Missing Finished list");
+  finished?.click();
+  check(layer.open==="w2"&&get(".crew-quote")?.textContent.endsWith(long),"Missing archived reply");
   for(const text of mount.querySelectorAll(".crew-quote,.crew-msg p")){
     const title=text.closest(".crew-part").querySelector("h3").textContent;
     const range=document.createRange();
@@ -126,9 +164,21 @@ function checkLayout(Crew,createLayer,wide,tall){
   const old=get(".crew-msg p");
   crew.message({seq:24,from:"lead",to:"w2",kind:"note",text:"Another message"});
   layer.render(crew.view());
-  check(get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
+  check(old&&get(".crew-msg p")===old&&get(".crew-history").lastElementChild.innerText.includes("Another message"),
     "Appending history replaced earlier messages");
   layer.close();
+  const leaving=get('[data-id="w3"]');
+  for(const p of crew.message({seq:25,from:"w3",to:"lead",kind:"done",status:"stopped",text:"Stopped"}))layer.pulse(p);
+  layer.render(crew.view());
+  const pulse=get('.crew-pulse[data-kind="done"]');
+  check(leaving.isConnected&&pulse?.dataset.dir==="in","Stopped worker vanished before the return pulse");
+  if(pulse){
+    pulse.getAnimations()[0].onfinish();
+    const exit=leaving.getAnimations().find(animation=>animation.effect.getKeyframes().at(-1).opacity==="0");
+    check(get(".crew-lead").classList.contains("is-hit")&&exit,"Exit missing after arrival");
+    exit?.onfinish();
+    check(!leaving.isConnected,"Stopped worker stayed on stage");
+  }
   layer.reset();
   const crowd=new Crew("test");
   const agent=i=>({run_id:"test",agent_id:"w"+i});
@@ -141,8 +191,8 @@ function checkLayout(Crew,createLayer,wide,tall){
   for(let i=1;i<=20;i++){
     const full=[12,14,20].includes(i);
     crowd.row({agent:{...agent(i),access:full?"full":null}});
-    crowd.row({event:{...agent(i),kind:"agent_start",seq:i}});
-    if([11,13,19].includes(i))crowd.row({worker_state:{...agent(i),state:"waiting",reason:"Building"}});
+    crowd.row({event:{...agent(i),kind:"agent_start",seq:i*2}});
+    if([11,13,19].includes(i))crowd.message({seq:i*2+1,from:"w"+i,to:"lead",kind:"question",text:"Build?"});
     if(!full)continue;
     crowd.row({milestone:{...agent(i),done:3,total:11,label:"Test"}});
     layer.render(crowd.view());
@@ -162,6 +212,55 @@ function checkLayout(Crew,createLayer,wide,tall){
   for(let i=1;i<=20;i++)crowd.row({agent:{...agent(i),access:"full"}});
   layer.render(crowd.view());
   for(let i=1;i<=20;i++)check(inBand('[data-id="w'+i+'"] .crew-full'),"Crowd hides full access for w"+i);
+  crowd.message({seq:50,from:"w20",to:"lead",kind:"done",status:"failed",text:"Missing fixture"});
+  layer.render(crowd.view());
+  const dismiss=get('[data-id="w20"] .crew-dismiss');
+  checkMessages()
+  check(document.querySelector("#composer").getBoundingClientRect().bottom<=tall,"Crowd pushed composer offscreen")
+  check(get(".crew-ask button").getBoundingClientRect().bottom<=tall,"Crowd pushed Reply offscreen")
+  check(inBand('[data-id="w20"] .crew-dismiss'),"Failure dismissal offscreen");
+  if(dismiss){
+    dismiss.scrollIntoView({block:"nearest"})
+    const box=dismiss.getBoundingClientRect();
+    check(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===dismiss,"Cannot reach dismissal")
+    check(box.width>=24&&box.height>=24&&box.top>=get('[data-id="w20"] .crew-hit').getBoundingClientRect().bottom,
+      "Dismiss overlaps the compact worker button");
+    dismiss.focus();dismiss.click();
+    check(!get('[data-id="w20"]')&&document.activeElement===get(".crew-lead .crew-hit"),"Failed worker did not dismiss cleanly");
+    layer.show("lead");
+    check(get(".crew-finished")?.innerText.includes("w20"),"Dismiss lost the failure");
+    layer.close();
+  }
+  const last=get('[data-id="w19"]');
+  for(const p of crowd.message({seq:51,from:"w19",to:"lead",kind:"done",status:"idle",text:"Ready"}))layer.pulse(p);
+  layer.render(crowd.view());
+  const wrapped=get('.crew-pulse[data-kind="done"]');
+  check(wrapped&&last.offsetTop>get(".crew-lead").offsetTop,"Missing return from the second row");
+  if(wrapped){
+    const flight=wrapped.getAnimations()[0];
+    flight.pause();
+    flight.effect.updateTiming({fill:"both"});
+    for(const [at,seat] of [[0,last],[1,get(".crew-lead")]]){
+      for(const a of seat.getAnimations())if(a.animationName==="crew-enter")a.finish();
+      flight.currentTime=at*flight.effect.getTiming().duration;
+      const dot=wrapped.getBoundingClientRect(), face=seat.querySelector(".crew-avatar").getBoundingClientRect();
+      check(Math.abs(dot.left+dot.width/2-face.left-face.width/2)<1&&
+        Math.abs(dot.top+dot.height/2-face.top-face.height/2)<1,"Return missed the avatar at "+at);
+    }
+    flight.onfinish();
+    check(last.getAnimations().some(a=>a.effect.getKeyframes().at(-1).opacity==="0"),"Missing exit on the second row");
+  }
+  layer.reset();
+  const small=new Crew("test");
+  for(let i=1;i<=(wide===580?3:5);i++)small.row({event:{...agent(i),kind:"agent_start",seq:i}});
+  small.row({agent:{...agent(2),specialist:"reviewer"}});
+  small.message({seq:6,from:"w2",to:"lead",kind:"done",status:"failed",text:"Check failed"});
+  layer.render(small.view());
+  checkMessages()
+  const name=get('[data-id="w2"] .crew-name span').getBoundingClientRect();
+  const button=get(".crew-dismiss").getBoundingClientRect();
+  check(button.left>=name.right&&button.left-name.right<=12&&button.top<=name.top&&button.bottom>=name.bottom,
+    "Dismiss is separated from the worker name");
   parent.document.body.textContent=errors.join(", ")||"Layout passed";
 }
 

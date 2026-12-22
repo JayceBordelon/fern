@@ -56,6 +56,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   await tick();
   assert.equal(delivered.length,1);
   assert.equal(delivered[0].run,A);
+  assert.equal(delivered[0].label,"For the orchestrator: Coder’s question");
   assert.match(delivered[0].text,/^Fern relayed a message from a worker in this run\.\n\nw2 · Coder · Astra 6\.3 · question · #9\nKeep the signature\?\n/);
   assert.doesNotMatch(delivered[0].text,/Old news/);
   assert.equal(store.has("fern.lead.v1"),false);
@@ -79,6 +80,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   await tick();
   coder(A);
   message({run:A,replay:true,msg:msg(9,"w2","question","Keep the signature?")});
+  events["live-connection"]({payload:{run:A,status:"live"}});
   await tick();
   // The person answers a new, held question from the layer.
   message({run:A,replay:false,msg:msg(10,"w2","question","Which branch?")});

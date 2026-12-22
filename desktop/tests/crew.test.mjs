@@ -17,7 +17,7 @@ function feed(crew,lines=fixture.stream){
     try{row=JSON.parse(raw);}catch{continue;}
     if(row.snapshot==="end"){live=true;continue;}
     if(Object.keys(row).length!==1||row.snapshot)continue;
-    if(!row.msg){crew.row(row);continue;}
+    if(!row.msg){crew.row(row,{replay:!live});continue;}
     if(row.msg.v===1&&row.msg.run===run)pulses.push(...crew.message(row.msg,{replay:!live}));
   }
   return pulses;
@@ -325,7 +325,7 @@ test("A lead answer parks the draft without sending another answer or focusing C
   assert.ok(document.activeElement===mount.find("crew-card"));
   const draft=mount.find("crew-draft");
   assert.match(draft.textContent,/already answered/i);
-  assert.match(draft.textContent,/note to lead/i);
+  assert.match(draft.textContent,/note to orchestrator/i);
   assert.equal(draft.children[0].value,"Yes, keep");
   assert.deepEqual(replies,[]);
   layer.close();layer.show("w1");
@@ -336,6 +336,7 @@ test("A lead answer parks the draft without sending another answer or focusing C
   await draft.onsubmit({preventDefault(){}});
   assert.deepEqual(replies,[]);
   assert.equal(notes[0].run,run);
+  assert.equal(notes[0].label,"Note for the orchestrator");
   assert.match(notes[0].text,/w1.*#1[^]*Yes, keep/);
   assert.equal(mount.find("crew-draft"),undefined);
 });
@@ -519,9 +520,75 @@ test("Worker cards show the reported effort source even when two routes use the 
   }
 });
 
-test("The layer shows the lead, ten workers, their states and the open question",async()=>{
+test("Only protocol addresses use lead in the live layer",async()=>{
+  const mount=dom(), crew=new Crew(run);
+  const {createLayer}=await import("../ui/live.js");
+  const layer=createLayer(mount,{flush:()=>false});
+  const request=msg(1,"w1","lead","question","Which file?");
+  crew.message(request);
+  crew.message(msg(2,"lead","w1","note","Checking"));
+  layer.render({...crew.view(),lead:{own:true,held:1,waiting:[request]}});
+  const head=mount.find("crew-lead"), card=mount.find("crew-card");
+  assert.equal(head.find("crew-name").textContent,"Orchestrator");
+  assert.equal(head.find("crew-id").textContent,"Orchestrator");
+  assert.match(head.find("crew-hit").getAttribute("aria-label"),/^Orchestrator,.*held for the orchestrator/);
+  layer.show("lead");
+  assert.equal(card.getAttribute("aria-label"),"Orchestrator");
+  assert.match(card.textContent,/Held for the orchestrator/);
+  const send=card.find("crew-part").children.at(-1);
+  assert.equal(send.textContent,"Send to the orchestrator now");
+  send.onclick();
+  assert.match(send.textContent,/orchestrator is busy/);
+  layer.show("w1");
+  assert.match(card.find("crew-history").textContent,/Orchestrator · Note/);
+  assert.doesNotMatch(mount.textContent,/\blead\b/i);
+});
+
+test("Replay keeps finished replies in the orchestrator card and only active workers on stage",async()=>{
+  const {createLayer}=await import("../ui/live.js");
+  const mount=dom(), crew=new Crew(run), layer=createLayer(mount);
+  const render=()=>layer.render(crew.view());
+  const stage=()=>mount.all("crew-node").map(n=>n.dataset.id);
+  const agent={run_id:run,agent_id:"w1",specialist:"researcher",access:"full"};
+  crew.row({agent});render();
+  assert.ok(mount.hidden);
+  crew.row({event:{...agent,kind:"agent_start",seq:1}});render();
+  assert.deepEqual(stage(),["lead","w1"]);
+  crew.row({worker_state:{...agent,state:"waiting",reason:"Build"}});render();
+  assert.deepEqual(stage(),["lead"]);
+  crew.message(msg(2,"w1","lead","question","Ready?"),{replay:true});render();
+  assert.deepEqual(stage(),["lead","w1"]);
+  const hit=mount.all("crew-hit")[1];hit.focus();
+  crew.message(msg(3,"w1","lead","done","Completed review",{status:"idle"}),{replay:true});
+  crew.message(msg(4,"w2","lead","done","Stopped early",{status:"stopped"}),{replay:true});
+  crew.message(msg(5,"w3","lead","done","Build failed",{status:"failed"}),{replay:true});
+  render();
+  assert.deepEqual(stage(),["lead"]);
+  assert.equal(document.activeElement,mount.find("crew-hit"));
+  assert.equal(mount.find("crew-pulse"),undefined);
+  assert.equal(mount.find("crew-span"),undefined);
+  assert.doesNotMatch(mount.find("crew-caption").textContent,/full|waiting|done|stopped|failed/);
+  layer.show("lead");
+  assert.match(mount.find("crew-card").textContent,/Finished/);
+  const links=mount.find("crew-finished").all("crew-row-link");
+  assert.deepEqual(links.map(n=>n.dataset.state),["failed","stopped","done"]);
+  links[2].onclick();
+  assert.equal(layer.open,"w1");
+  assert.equal(mount.find("crew-quote").textContent,"Completed review");
+  assert.match(mount.find("crew-history").textContent,/Ready.*Completed review/);
+  layer.close(true);
+  assert.equal(document.activeElement,mount.find("crew-hit"));
+  crew.row({event:{...agent,kind:"agent_start",seq:6}});render();
+  assert.deepEqual(stage(),["lead","w1"]);
+  layer.show("lead");
+  assert.equal(mount.find("crew-finished").all("crew-row-link").length,2);
+  layer.show("w1");
+  assert.match(mount.find("crew-history").textContent,/Completed review/);
+});
+
+test("The layer shows the orchestrator, active workers, a failure and the open question",async()=>{
   const mount=dom();
-  const {createLayer,density,visible,statusLine,monogram}=await import("../ui/live.js");
+  const {createLayer,density,statusLine,monogram}=await import("../ui/live.js");
   const replies=[];
   const layer=createLayer(mount,{reply:async(...args)=>{replies.push(args);}});
   const crew=new Crew(run);
@@ -529,16 +596,17 @@ test("The layer shows the lead, ten workers, their states and the open question"
   layer.render({...crew.view(),lead:{state:"working",model:"Opus 5.5",held:0,waiting:[]}});
   assert.equal(mount.hidden,false);
   const nodes=mount.find("crew-row").children;
-  assert.deepEqual(nodes.map(n=>n.dataset.id),["lead","w1","w2","w3","w4","w5","w6","w7","w8","w9","w10"]);
-  assert.deepEqual(nodes.map(n=>n.dataset.state),["working","done","working","failed","working","waiting","working","working","working","working","working"]);
-  assert.deepEqual(nodes.map(n=>n.dataset.family),["lead","haiku","gpt","sonnet","opus","gemini","fable","sonnet","haiku","opus","gpt"]);
-  const w1=nodes[1];
-  assert.equal(w1.find("crew-name").textContent,"Researcher · Haiku 5.5");
-  assert.equal(w1.find("crew-chip").textContent,"1/3");
-  assert.match(w1.find("crew-hit").attributes["aria-label"],/^w1 · Researcher, Haiku 5\.5, done, 1 of 3, Two helpers are unused/);
-  assert.equal(nodes[2].find("crew-full").hidden,false);
-  assert.equal(nodes[1].find("crew-full").hidden,true);
-  // Ten workers share a compact row of avatars, IDs and access marks.
+  assert.deepEqual(nodes.map(n=>n.dataset.id),["lead","w2","w3","w4","w5","w6","w7","w8","w9","w10"]);
+  assert.deepEqual(nodes.map(n=>n.dataset.state),["working","working","failed","working","waiting","working","working","working","working","working"]);
+  assert.deepEqual(nodes.map(n=>n.dataset.family),["lead","gpt","sonnet","opus","gemini","fable","sonnet","haiku","opus","gpt"]);
+  assert.equal(nodes[1].find("crew-full").hidden,false);
+  assert.equal(nodes[2].find("crew-full").hidden,true);
+  layer.show("lead");
+  const finished=mount.find("crew-finished").find("crew-row-link");
+  assert.match(finished.textContent,/w1 · Researcher.*Haiku 5\.5.*done.*1\/3/);
+  finished.onclick();
+  assert.match(mount.find("crew-quote").textContent,/Two helpers are unused/);
+  layer.close();
   assert.equal(mount.dataset.density,"dots");
   for(const worker of nodes.slice(1)){
     const id=worker.find("crew-id").textContent;
@@ -567,11 +635,6 @@ test("The layer shows the lead, ten workers, their states and the open question"
   assert.equal(statusLine({state:"working",say:"",step:"",title:"Fix the helper"}),"Fix the helper");
   assert.equal(statusLine({state:"waiting",question:{text:"Which one?"}}),"Asks: Which one?");
   assert.equal(monogram("Écrivain"),"É");
-  // More than ten fold the oldest finished workers into one count, in launch order.
-  const many=Array.from({length:14},(_,n)=>({id:"w"+(n+1),state:n<5?"done":"working"}));
-  const {shown,folded}=visible(many);
-  assert.equal(folded,4);
-  assert.deepEqual(ids(shown),["w5","w6","w7","w8","w9","w10","w11","w12","w13","w14"]);
   // No workers, no layer.
   layer.render({workers:[],starting:[],questions:[],lead:{}});
   assert.equal(mount.hidden,true);
@@ -599,8 +662,9 @@ test("Crowded rows keep active workers, open questions, full access and distinct
   crew.message(msg(13,"w2","lead","done","Finished",{status:"idle"}));
   crew.message(msg(14,"w3","lead","done","Failure",{status:"failed"}));
   layer.render(crew.view());
-  assert.ok(mount.all("crew-node").some(node=>node.dataset.id==="w2"));
-  assert.match(mount.find("crew-more").find("crew-hit").title,/1 failed/);
+  assert.ok(!mount.all("crew-node").some(node=>node.dataset.id==="w2"));
+  assert.ok(mount.all("crew-node").some(node=>node.dataset.id==="w3"));
+  assert.equal(mount.find("crew-more"),undefined);
 });
 
 test("Folding reserves the count and keeps warnings, questions and the focused worker",async()=>{
@@ -609,10 +673,10 @@ test("Folding reserves the count and keeps warnings, questions and the focused w
   many[0].full=true;
   many[1].state="waiting";
   many[2].question={seq:10};
-  many[13].state="done";
+  many[13].state="failed";
   const {shown,hidden}=visible(many,11,w=>w.id==="w4");
-  assert.deepEqual(ids(shown),["w1","w2","w3","w4","w8","w9","w10","w11","w12","w13"]);
-  assert.deepEqual(ids(hidden),["w14","w5","w6","w7"]);
+  assert.deepEqual(ids(shown),["w1","w2","w3","w4","w9","w10","w11","w12","w13","w14"]);
+  assert.deepEqual(ids(hidden),["w5","w6","w7","w8"]);
 });
 
 test("A start shows a new seat until the worker joins",async()=>{
