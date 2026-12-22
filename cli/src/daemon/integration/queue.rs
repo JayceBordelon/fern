@@ -1571,3 +1571,36 @@ isolated_test!(every_run_hears_what_a_restart_blocked, async {
         );
     }
 });
+
+isolated_test!(a_message_to_a_stuck_agent_keeps_its_restart_prompt, async {
+    let app = open("owed.db").await;
+    let connection = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go one")]).await;
+    session(&app, "r", "w1").await;
+    app.shutdown_workers().await;
+    drop(connection);
+    app.store.close().await.unwrap();
+    limits(json!({}));
+    let config = crate::config_dir().join("config.json");
+    fs::write(&config, r#"{"min_free_gb":999999}"#).unwrap();
+
+    let app = open("owed.db").await;
+    let _lead = connect(&app, "r");
+    let mut told = String::new();
+    for _ in 0..300 {
+        told = notes(&app, "r").await;
+        if told.contains("cannot resume yet") {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(told.contains("cannot resume yet"), "{told}");
+    fs::write(&config, "{}").unwrap();
+    let message = json!({"worker":"w1","message":"also this"});
+    lead(&app, "r", "worker_send", message).await.unwrap();
+    soon("the agent to resume", || fs::exists("w1.resumed").unwrap()).await;
+    until(&app, "r", "t1", "state", "done").await;
+    let resumed = fs::read_to_string("w1.resumed").unwrap();
+    assert!(resumed.contains("Fern restarted"), "{resumed}");
+    assert!(resumed.contains("also this"), "{resumed}");
+});
