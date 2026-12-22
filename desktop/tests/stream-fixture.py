@@ -452,7 +452,7 @@ for line in sys.stdin:
             break
         if value == "questions":
             first = dict(question="Which branch?", header="Branch", multiSelect=False,
-                         options=[dict(label="Main",description="Stable",preview="PRIVATE"),dict(label="Next")])
+                         options=[dict(label="Main",description="Stable",preview="git switch main"),dict(label="Next")])
             second = dict(question="What to run?", multiSelect=True, options=[dict(label="Tests"),dict(label="Lint")])
             def question(rid, rows):
                 data = dict(questions=rows,metadata=dict(source="PRIVATE"))
@@ -465,6 +465,11 @@ for line in sys.stdin:
             response = json.loads(sys.stdin.readline())["response"]
             assert response["request_id"] == "answer" and response["subtype"] == "success"
             data["answers"] = {"Which branch?":"release","What to run?":"Tests, Lint"}
+            assert response["response"] == dict(behavior="allow",updatedInput=data)
+            data = question("partial", [first, second])
+            response = json.loads(sys.stdin.readline())["response"]
+            data["answers"] = {"What to run?":"Lint"}
+            assert response["request_id"] == "partial"
             assert response["response"] == dict(behavior="allow",updatedInput=data)
             question("skip", [first])
             assert answer("skip") == "deny"

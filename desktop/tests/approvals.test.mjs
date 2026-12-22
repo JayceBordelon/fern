@@ -264,7 +264,7 @@ test("Questions and forms send only filled fields and survive a queued request",
 });
 
 const questions={key:7,type:"questions",claude:true,request:8,questions:[
-  {id:"0",question:"Which branch?",multiSelect:false,options:[{label:"Main",description:"Stable"},{label:"Next"}]},
+  {id:"0",header:"Branch",question:"Which branch?",multiSelect:false,options:[{label:"Main",description:"Stable",preview:"<main>"},{label:"Next"}]},
   {id:"1",question:"What to run?",multiSelect:true,options:[{label:"Tests"},{label:"Lint"}]}
 ]};
 
@@ -273,7 +273,7 @@ test("Claude questions appear in the thread, accept one or several options and a
   prompts.add(questions);
   assert.ok(mount.hidden);assert.equal(prompts.size,1);
   const [form]=thread.children;
-  assert.match(thread.textContent,/Which branch\?.*MainStable.*Next.*Other.*What to run\?/);
+  assert.match(thread.textContent,/BranchWhich branch\?.*MainStable<main>.*Next.*Other.*What to run\?/);
   const inputs=form.all(n=>n.tag==="input");
   assert.deepEqual(inputs.map(n=>n.type),["radio","radio","radio","text","checkbox","checkbox","checkbox","text"]);
   const submit=()=>form.onsubmit({preventDefault(){}});
@@ -301,9 +301,18 @@ test("Claude Other and Skip are explicit, withdrawn forms cannot send or overwri
   prompts.remove(8);stale({preventDefault(){}});await tick();
   assert.equal(sent.length,1);assert.match(form.textContent,/Closed/);
   ui.reply=async()=>{};prompts.add(questions);
-  thread.all(n=>n.tag==="button"&&n.textContent==="Skip")[0].onclick();await tick();
+  thread.all(n=>n.tag==="button"&&n.textContent==="Skip unanswered")[0].onclick();await tick();
   assert.deepEqual(sent[1][1],{type:"respond",request:8,answers:{}});
   assert.match(thread.textContent,/Skipped/);assert.equal(prompts.size,0);
   prompts.add(questions);prompts.clear();assert.equal(prompts.size,0);
   assert.equal(thread.all(n=>n.tag==="input").length,0);
+});
+
+test("Skipping unanswered Claude questions keeps the answers already chosen",async()=>{
+  const {thread,prompts,sent}=setup();
+  prompts.add(questions);
+  thread.all(n=>n.type==="checkbox")[1].checked=true;
+  thread.all(n=>n.tag==="button"&&n.textContent==="Skip unanswered")[0].onclick();await tick();
+  assert.deepEqual(sent[0][1],{type:"respond",request:8,answers:{1:"Lint"}});
+  assert.match(thread.textContent,/Which branch\?Skipped.*What to run\?Lint/);
 });

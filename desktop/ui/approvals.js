@@ -39,16 +39,20 @@ function field(form,q,question){
 
 function questionField(form,q){
   const group=el("fieldset"), other=el("input");
-  group.append(el("legend",q.question),el("small",q.multiSelect?"Choose one or more":"Choose one"));
-  const choice=(value,description)=>{
+  const legend=el("legend");
+  if(q.header)legend.append(el("small",q.header));
+  legend.append(q.question);
+  group.append(legend,el("small",q.multiSelect?"Choose one or more":"Choose one"));
+  const choice=(value,description,preview)=>{
     const label=el("label"), input=el("input"), body=el("span",value);
     input.type=q.multiSelect?"checkbox":"radio";
     input.name="answer-"+q.id;input.value=value;
     if(description)body.append(el("small",description));
+    if(preview)body.append(el("pre",preview));
     label.append(input,body);group.append(label);
     return input;
   };
-  const options=q.options.map(item=>choice(item.label,item.description));
+  const options=q.options.map(item=>choice(item.label,item.description,item.preview));
   const custom=choice("Other");
   other.type="text";other.autocomplete="off";other.maxLength=4096;
   other.setAttribute("aria-label","Other answer for "+q.question);
@@ -56,13 +60,13 @@ function questionField(form,q){
   other.oninput=()=>{custom.checked=!!other.value.trim();};
   custom.onchange=()=>{if(custom.checked)other.focus();};
   group.append(other);form.append(group);
-  return ()=>{
+  return optional=>{
     const answers=options.filter(node=>node.checked).map(node=>node.value);
     if(custom.checked){
-      if(!other.value.trim()){other.focus();return;}
-      answers.push(other.value.trim());
+      if(other.value.trim())answers.push(other.value.trim());
+      else if(!optional){other.focus();return;}
     }
-    if(!answers.length){(options[0]||other).focus();return;}
+    if(!answers.length&&!optional){(options[0]||other).focus();return;}
     return answers.join(", ");
   };
 }
@@ -76,7 +80,7 @@ export function createApprovals({mount,thread,grants,send,changed,error,now=()=>
     const {request,questions}=entry;
     const form=el("form","","claude-questions"), actions=el("div","","actions");
     const fields=questions.map(q=>questionField(form,q));
-    const skip=el("button","Skip"), reply=el("button","Reply","positive"), note=el("small");
+    const skip=el("button",fields.length>1?"Skip unanswered":"Skip"), reply=el("button","Reply","positive"), note=el("small");
     note.setAttribute("role","alert");skip.type="button";reply.type="submit";
     skip.onclick=()=>void submit(true);
     form.onsubmit=event=>{event.preventDefault();void submit(false);};
@@ -90,8 +94,9 @@ export function createApprovals({mount,thread,grants,send,changed,error,now=()=>
     async function submit(skipped){
       if(form.inert||inline.get(request)!==close)return;
       const answers={};
-      if(!skipped)for(const [i,field] of fields.entries()){
-        const value=field();
+      if(!skipped||fields.length>1)for(const [i,field] of fields.entries()){
+        const value=field(skipped);
+        if(!value&&skipped)continue;
         if(!value){note.textContent="Answer each question or skip.";return;}
         answers[questions[i].id]=value;
       }

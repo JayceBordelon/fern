@@ -993,6 +993,11 @@ async fn claude_questions_bind_answers_to_the_original_request_and_question_text
     assert_eq!(view["questions"][0]["multiSelect"], false);
     assert_eq!(view["questions"][1]["multiSelect"], true);
     assert_eq!(view["questions"][0]["options"][0]["description"], "Stable");
+    assert_eq!(view["questions"][0]["header"], "Branch");
+    assert_eq!(
+        view["questions"][0]["options"][0]["preview"],
+        "git switch main"
+    );
     let request = view["request"].as_u64().unwrap();
     // A generic approval or a stale answer cannot grant this request.
     client
@@ -1018,6 +1023,15 @@ async fn claude_questions_bind_answers_to_the_original_request_and_question_text
             .await
             .unwrap();
     }
+    let partial = client.event("questions").await;
+    client
+        .tx
+        .send(Action::Respond {
+            request: partial["request"].as_u64().unwrap(),
+            answers: HashMap::from([("1".into(), "Lint".into())]),
+        })
+        .await
+        .unwrap();
     let skip = client.event("questions").await;
     client
         .tx
