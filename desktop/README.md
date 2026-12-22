@@ -30,7 +30,7 @@ Escape stops the current reply and leaves the editor open. A new message can go 
 
 Stopped or failed turns keep partial replies. **Restore prompt** puts the request back in the editor without sending it. Fern retries once when a failed turn reports zero input and output tokens and there is no sign the request was used. A second failure shows the client’s error and returns the prompt to the editor once any newer draft has been sent.
 
-Fern resizes large images locally to fit the 5 MiB encoded limit and a 1,568-pixel long edge. Resizing an animated image sends a still frame.
+Fern resizes large images locally to fit the 5 MiB encoded limit and a 1,568-pixel long edge. Resize images over 8,000 pixels on a side or 24 megapixels before attaching them. Fern converts HEIC to JPEG when the system supports it. Resizing an animated image sends a still frame.
 
 Select a source link to reveal the file in your workspace. Fern asks before opening a web link. Replies support nested lists, tables, checklists, JSON, diffs and display equations. **Copy** below a reply keeps the original Markdown.
 

@@ -1,8 +1,9 @@
-const types=["image/png","image/jpeg","image/gif","image/webp"];
+const types=["image/png","image/jpeg","image/gif","image/webp","image/heic","image/heif"];
 const maxImages=5;
 // Match the native cap on the encoded body. Leave small originals intact.
 const maxBase64=5*1024*1024, maxSide=1568;
-const unsupported="is not a PNG, JPEG, GIF or WebP image";
+const unsupported="is not a PNG, JPEG, GIF, WebP or HEIC image";
+const heicProblem="could not be opened as HEIC here. Export it as JPEG or PNG and try again";
 
 const el=(tag,props)=>Object.assign(document.createElement(tag),props);
 const hasFiles=event=>!!event.dataTransfer?.types.includes("Files");
@@ -14,6 +15,56 @@ export function imageType(bytes){
   if(head.startsWith("\xff\xd8\xff"))return "image/jpeg";
   if(/^GIF8[79]a/.test(head))return "image/gif";
   if(/^RIFF[^]{4}WEBP/.test(head))return "image/webp";
+  if(/^.{4}ftyp(heic|heix|mif1)$/s.test(head))return "image/heic";
+}
+
+// Read the encoded size before handing a potentially huge bitmap to WebKit.
+function dimensions(bytes,type){
+  const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const tag=i=>String.fromCharCode(...bytes.subarray(i,i+4));
+  const u16=(i,little=false)=>data.getUint16(i,little);
+  const u32=(i,little=false)=>data.getUint32(i,little);
+  if(type==="image/png"&&tag(12)==="IHDR")return [u32(16),u32(20)];
+  if(type==="image/gif")return [u16(6,true),u16(8,true)];
+  if(type==="image/webp"){
+    switch(tag(12)){
+      case "VP8 ":return [u16(26,true)&0x3fff,u16(28,true)&0x3fff];
+      case "VP8L":return [1+(u32(21,true)&0x3fff),1+((u32(21,true)>>>14)&0x3fff)];
+      case "VP8X":return [1+(u32(24,true)&0xffffff),1+(u32(26,true)>>>8)];
+    }
+  }
+  if(type==="image/jpeg"){
+    // Skip metadata segments up to the first start-of-frame marker.
+    let i=2;
+    while(bytes[i]===0xff){
+      while(bytes[i]===0xff)i++;
+      const marker=bytes[i++], size=u16(i);
+      if(size<2||marker===0xda||marker===0xd9)break;
+      if(marker>=0xc0&&marker<=0xcf&&![0xc4,0xc8,0xcc].includes(marker))return [u16(i+5),u16(i+3)];
+      i+=size;
+    }
+  }
+  if(type==="image/heic"){
+    // HEIF stores image and tile sizes in the item property container.
+    let start=0,end=bytes.length,width=0,height=0;
+    for(const box of ["meta","iprp","ipco","ispe"]){
+      let i=start;
+      for(;i+8<=end;){
+        const size=u32(i);
+        if(size<8||i+size>end)return;
+        if(tag(i+4)===box){
+          if(box!=="ispe"){
+            start=i+(box==="meta"?12:8);end=i+size;break;
+          }
+          if(size<20)return;
+          width=Math.max(width,u32(i+12));height=Math.max(height,u32(i+16));
+        }
+        i+=size;
+      }
+      if(box!=="ispe"&&i+8>end)return;
+    }
+    return [width,height];
+  }
 }
 
 function preview(file,url){
@@ -21,10 +72,10 @@ function preview(file,url){
 }
 
 function resize(file,source,type){
-  const width=source.naturalWidth||source.width, height=source.naturalHeight||source.height;
+  const {width,height}=source;
   const canvas=el("canvas",{}), context=canvas.getContext("2d");
   // Preserve transparency and fine text. Redraw from the original on each smaller pass.
-  const format=type==="image/jpeg"?"image/jpeg":"image/png";
+  const format=type==="image/jpeg"||type==="image/heic"?"image/jpeg":"image/png";
   try{
     let scale=Math.min(1,maxSide/Math.max(width,height));
     for(let i=0;i<5;i++,scale*=.75){
@@ -44,12 +95,20 @@ function resize(file,source,type){
 async function open(file){
   // An oversized original need never become a base64 string.
   const large=4*Math.ceil(file.size/3)>maxBase64;
-  const bitmap=large&&typeof createImageBitmap==="function";
-  const bytes=new Uint8Array(await (bitmap?file.slice(0,12):file).arrayBuffer());
+  const bytes=new Uint8Array(await (large?file.slice(0,1024*1024):file).arrayBuffer());
   const type=imageType(bytes);
-  if(!type)return {problem:unsupported};
-  if(bitmap){
-    const source=await createImageBitmap(file);
+  const heic=type==="image/heic"||["image/heic","image/heif"].includes(file.type);
+  if(!type)return {problem:heic?heicProblem:unsupported};
+  let size;
+  try{size=dimensions(bytes,type);}catch{ /* Truncated header. */ }
+  const [width,height]=size||[];
+  if(!width||!height)return {problem:heic?heicProblem:"has unreadable image dimensions"};
+  if(Math.max(width,height)>8000||width*height>24000000)
+    return {problem:"exceeds 8,000 pixels on a side or 24 megapixels. Resize it before attaching"};
+  if(large||type==="image/heic"||Math.max(width,height)>maxSide){
+    let source;
+    try{source=await createImageBitmap(file,{imageOrientation:"from-image"});}
+    catch{return {problem:heic?heicProblem:"could not be opened"};}
     try{return resize(file,source,type);}
     finally{source.close();}
   }
@@ -58,7 +117,6 @@ async function open(file){
   const url="data:"+type+";base64,"+btoa(binary);
   const image=el("img",{alt:file.name,title:file.name,draggable:false});
   await new Promise((resolve,reject)=>Object.assign(image,{onload:resolve,onerror:reject,src:url}));
-  if(large||Math.max(image.naturalWidth,image.naturalHeight)>maxSide)return resize(file,image,type);
   await image.decode();
   return {image,url};
 }
