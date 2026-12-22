@@ -391,6 +391,13 @@ for line in sys.stdin:
             reply = json.loads(sys.stdin.readline())["response"]
             assert reply["request_id"] == rid
             return reply["response"]["behavior"]
+        def notification():
+            send(dict(type="system",subtype="task_notification",session_id=thread,status="completed"))
+            send(dict(type="system",subtype="init",session_id=thread))
+        if value == "behind":
+            # The new user input is already on stdin when the background turn starts.
+            notification()
+            finish("Background answer")
         replay(request)
         if value == "closed-input":
             os.close(0)
@@ -398,6 +405,27 @@ for line in sys.stdin:
             time.sleep(60)
             break
         send({"type":"system","subtype":"init","session_id":thread})
+        if value == "behind":
+            finish("User answer")
+            continue
+        if value == "notify":
+            finish("Scheduled")
+            notification()
+            name = "mcp__fern__roles_list"
+            send(dict(type="control_request",request_id="roles",request=dict(
+                subtype="can_use_tool",tool_name=name,input={})))
+            assert answer("roles") == "allow"
+            send(dict(type="assistant",message=dict(id="task",content=[
+                dict(type="tool_use",id="roles",name=name,input={})])))
+            send(dict(type="user",message=dict(content=[
+                dict(type="tool_result",tool_use_id="roles",content="[]")])))
+            ask("check", command=TEST)
+            assert answer("check") == "deny"
+            extra = json.loads(sys.stdin.readline())
+            assert read(extra["message"]["content"]) == "more"
+            replay(extra)
+            finish("Background answer")
+            continue
         if value == "background":
             tool = hold()
             finish(f"{os.getpid()} {tool.pid}")

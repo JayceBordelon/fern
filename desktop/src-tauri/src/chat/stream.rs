@@ -66,9 +66,13 @@ fn user_message(driver: &str, content: Value) -> Value {
 }
 
 // A steer outside its live turn goes back to the queue.
-fn refuse(action: Action, emit: &impl Fn(Value)) {
-    if let Action::Steer { id, turn, .. } = action {
-        emit(steered(&id, &turn, false));
+fn refuse(action: &Action, emit: &impl Fn(Value)) {
+    match action {
+        Action::Steer { id, turn, .. } => emit(steered(id, turn, false)),
+        Action::Send { .. } => emit(
+            json!({"type":"notice","message":"Message not sent. Wait for this turn to finish."}),
+        ),
+        _ => {}
     }
 }
 
@@ -100,7 +104,7 @@ pub(super) async fn send_initial(
                 None => return Ok(Delivery::Closed),
                 Some(Action::Interrupt) if claude => interrupt = true,
                 Some(Action::Stop | Action::Interrupt) => return Ok(Delivery::Stopped),
-                Some(action) => refuse(action, emit),
+                Some(action) => refuse(&action, emit),
             },
             result = &mut send => {
                 result?;
@@ -251,6 +255,17 @@ async fn request_interrupt(input: &mut ChildStdin) -> Result<String> {
     Ok(id)
 }
 
+fn background_row(row: &Value, idle: bool) -> bool {
+    row["parent_tool_use_id"].is_null()
+        && row["agent_id"].is_null()
+        && (row["type"] == "system"
+            && (row["subtype"] == "task_notification" || idle && row["subtype"] == "init")
+            || matches!(
+                row["type"].as_str(),
+                Some("stream_event" | "assistant" | "control_request")
+            ))
+}
+
 // The child and its pipes live across turns. Each turn still has its own decoder,
 // prompts, usage and output IDs.
 struct ClaudeLead {
@@ -281,76 +296,86 @@ pub(super) async fn drive(
     let mut token = 0u64;
     emit(json!({"type":"ready","thread":session,"run":run,"items":[]}));
     'chat: loop {
+        let mut first = None;
         let action = if let Some(action) = resume.take() {
             Some(action)
         } else if let Some(lead) = idle.as_mut() {
             tokio::select! {
                 biased;
+                line = lead.lines.try_next() => {
+                    let Ok(Some(raw)) = line else {
+                        idle = None;
+                        continue;
+                    };
+                    let Ok(row) = serde_json::from_str::<Value>(&raw) else {continue};
+                    if !background_row(&row, true) {
+                        continue;
+                    }
+                    // Reuse the same decoder and permission path as a user turn.
+                    first = Some(raw);
+                    None
+                }
                 _ = lead.child.wait() => {
                     idle = None;
                     continue;
                 }
                 action = rx.recv() => action,
-                // Keep background traffic moving without carrying it into another turn.
-                line = lead.lines.try_next() => {
-                    if let Ok(Some(line)) = line {
-                        if let Ok(row) = serde_json::from_str::<Value>(&line)
-                            && row["type"] == "control_request"
-                            && send_control(&mut lead.input,control(&row,false)).await.is_err() {
-                            idle = None;
-                        }
-                    } else {
-                        idle = None;
-                    }
-                    continue;
-                }
             }
         } else {
             rx.recv().await
         };
-        let Some(action) = action else { return Ok(()) };
-        let (text, images, model, effort) = match action {
-            Action::Send {
+        let (model, effort, message) = match action.as_ref() {
+            Some(Action::Send {
                 text,
                 images,
                 model,
                 effort,
-            } => (text, images, model, effort),
-            Action::Stop => {
+            }) => {
+                if text.trim().is_empty() && images.is_empty()
+                    || !input_fits(text, images)
+                    || !models().iter().any(|m| {
+                        m["harness"] == driver
+                            && m["id"] == *model
+                            && m["efforts"]
+                                .as_array()
+                                .is_some_and(|xs| xs.iter().any(|x| *x == *effort))
+                    })
+                {
+                    emit(
+                        json!({"type":"error","message":"Check the selected model, effort and message size."}),
+                    );
+                    continue;
+                }
+                let content = if driver == "claude" {
+                    images::claude(text, images)
+                } else {
+                    images::agy(text, images)
+                };
+                match content {
+                    Ok(value) => (
+                        model.clone(),
+                        effort.clone(),
+                        Some(user_message(driver, value)),
+                    ),
+                    Err(reason) => {
+                        emit(json!({"type":"error","message":reason}));
+                        continue;
+                    }
+                }
+            }
+            Some(Action::Stop) => {
                 idle = None;
                 continue;
             }
-            other => {
+            Some(other) => {
                 refuse(other, emit);
                 continue;
             }
-        };
-        if text.trim().is_empty() && images.is_empty()
-            || !input_fits(&text, &images)
-            || !models().iter().any(|m| {
-                m["harness"] == driver
-                    && m["id"] == model
-                    && m["efforts"]
-                        .as_array()
-                        .is_some_and(|xs| xs.iter().any(|x| *x == effort))
-            })
-        {
-            emit(
-                json!({"type":"error","message":"Check the selected model, effort and message size."}),
-            );
-            continue;
-        }
-        let content = if driver == "claude" {
-            images::claude(&text, &images)
-        } else {
-            images::agy(&text, &images)
-        };
-        let content = match content {
-            Ok(content) => content,
-            Err(reason) => {
-                emit(json!({"type":"error","message":reason}));
-                continue;
+            None if first.is_some() => {
+                let lead = idle.as_ref().unwrap();
+                (lead.model.clone(), lead.effort.clone(), None)
             }
+            None => return Ok(()),
         };
         let previous = idle
             .take()
@@ -395,37 +420,39 @@ pub(super) async fn drive(
             (child, group, stderr, input, lines)
         };
         let timeout = time::Instant::now() + Duration::from_secs(90);
-        let message = user_message(driver, content);
-        let mut interrupt = match send_initial(&mut input, message, &mut rx, timeout, emit).await {
-            Err(reason) if reused && reason == GONE => {
-                // The idle lead exited between the liveness check and the first write.
-                resume = Some(Action::Send {
-                    text,
-                    images,
-                    model,
-                    effort,
-                });
-                continue;
+        let mut awaiting = message.is_some();
+        let mut interrupt = None;
+        if let Some(message) = message {
+            match send_initial(&mut input, message, &mut rx, timeout, emit).await {
+                Err(reason) if reused && reason == GONE => {
+                    // The idle lead exited between the liveness check and the first write.
+                    resume = action;
+                    continue;
+                }
+                Err(reason) => {
+                    drop(input);
+                    group.finish(&mut child).await;
+                    let message = stderr.explain(&mut child, reason).await;
+                    emit(json!({"type":"error","retryable":true,"message":message}));
+                    continue;
+                }
+                Ok(Delivery::Closed) => return Ok(()),
+                Ok(Delivery::Stopped) => {
+                    group.stop(&mut child).await;
+                    emit(json!({"type":"done","status":"interrupted"}));
+                    continue;
+                }
+                Ok(Delivery::Sent { interrupt: true }) => {
+                    interrupt = Some(request_interrupt(&mut input).await?)
+                }
+                Ok(Delivery::Sent { interrupt: false }) => {}
             }
-            Err(reason) => {
-                drop(input);
-                group.finish(&mut child).await;
-                let message = stderr.explain(&mut child, reason).await;
-                emit(json!({"type":"error","retryable":true,"message":message}));
-                continue;
-            }
-            Ok(Delivery::Closed) => return Ok(()),
-            Ok(Delivery::Stopped) => {
-                group.stop(&mut child).await;
-                emit(json!({"type":"done","status":"interrupted"}));
-                continue;
-            }
-            Ok(Delivery::Sent { interrupt: true }) => Some(request_interrupt(&mut input).await?),
-            Ok(Delivery::Sent { interrupt: false }) => None,
-        };
+        }
         let mut turn = Uuid::new_v4().simple().to_string();
-        // Claude echoes input. Antigravity acknowledges a new turn with its session.
-        let mut awaiting = true;
+        let mut background = first.is_some();
+        if background {
+            emit(json!({"type":"background","turn":turn}));
+        }
         let mut steer: Option<String> = None;
         let mut unconfirmed = None;
         let mut progress = progress::Progress::default();
@@ -448,13 +475,13 @@ pub(super) async fn drive(
             tokio::select! {
                 // Finish rows already on the pipe before accepting a late stop or interrupt.
                 biased;
-                next=lines.try_next()=>{
+                next=async { if let Some(raw)=first.take(){Ok(Some(raw))}else{lines.try_next().await} }=>{
                     let raw=match next {
                         Ok(Some(raw))=>raw,
-                        Ok(None) if reused && !started && interrupt.is_none() => {
+                        Ok(None) if reused && awaiting && !started && interrupt.is_none() => {
                             // The old process closed its pipe without echoing this input.
                             // Retry once on a new process with the exact session ID.
-                            resume=Some(Action::Send{text,images,model,effort});
+                            resume=action;
                             continue 'chat;
                         }
                         Ok(None)=>break unconfirmed.unwrap_or_else(||json!({"type":"done","status":"failed","message":claude.failure().unwrap_or("The harness closed without returning a result.")})),
@@ -465,6 +492,12 @@ pub(super) async fn drive(
                         break json!({"type":"done","status":"failed","message":"The harness returned malformed JSON."});
                     };
                     started=true;
+                    // A task can finish between writing stdin and Claude consuming it.
+                    // Keep its output in its own turn until the real replay arrives.
+                    if reused && awaiting && !background && background_row(&row,false) {
+                        background=true;
+                        emit(json!({"type":"background","turn":turn}));
+                    }
                     if interrupt.as_ref().is_some_and(|id|row["response"]["request_id"]==*id)
                         && row["response"]["subtype"]=="error" {
                         interrupt=None;
@@ -535,13 +568,13 @@ pub(super) async fn drive(
                                 }
                                 continue;
                             }
-                            Some("done") if awaiting && driver=="claude"=>{
+                            Some("done") if awaiting && !background && driver=="claude"=>{
                                 // An error can precede any consumption. Keep it for EOF.
                                 if event["status"]=="failed" {unconfirmed=Some(event);}
                                 claude=claude::Decoder::default();
                                 continue;
                             }
-                            Some("done") if steer.is_some()=>{
+                            Some("done") if steer.is_some() || background && awaiting=>{
                                 // The final answer had started. The outstanding echo belongs to
                                 // a new turn on this pipe, with its own output IDs and usage.
                                 if interrupt.take().is_some() && event["status"]!="completed" {
@@ -553,6 +586,7 @@ pub(super) async fn drive(
                                 pending.clear();
                                 turn=Uuid::new_v4().simple().to_string();
                                 awaiting=true;
+                                background=false;
                                 deadline=time::Instant::now()+Duration::from_secs(90);
                                 claude=claude::Decoder::default();
                                 progress=progress::Progress::default();
@@ -569,7 +603,7 @@ pub(super) async fn drive(
                         emit(event);
                     }
                 },
-                _=time::sleep_until(deadline),if !started || awaiting || interrupt.is_some()=>{
+                _=time::sleep_until(deadline),if !started || awaiting && !background || interrupt.is_some()=>{
                     if interrupt.is_none(){
                         if let Some(event)=unconfirmed {break event;}
                         return Err(START_TIMEOUT.into());
@@ -616,12 +650,19 @@ pub(super) async fn drive(
                             send_control(&mut input,questions::respond(row,answers)).await?;
                         }
                     }
-                    Some(Action::Send{..})=>{}
+                    // A Send can cross the background turn's opening event on its way from the UI.
+                    Some(send @ Action::Send{..}) if background && !awaiting && steer.is_none() && resume.is_none()=>{
+                        resume=Some(send);
+                    }
+                    Some(send @ Action::Send{..})=>refuse(&send,emit)
                 },
             }
         };
         if interrupt.is_some() && done["status"] != "completed" {
             done = json!({"type":"done","status":"interrupted"});
+        }
+        if resume.is_some() {
+            done["continuing"] = true.into();
         }
         // A failed result can be followed immediately by a process error. Give it
         // a chance to exit so the failure still reports the exit code and stderr.

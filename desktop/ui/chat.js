@@ -275,7 +275,9 @@ async function send(retry=false){
 function receive(m){
   if(m.key!==key)return;
   const retry=canRetry(m);
-  document.dispatchEvent(new CustomEvent("fern-chat",{detail:retry?{...m,retrying:true}:m}));
+  // The live layer tracks a working Orchestrator even when no message was sent.
+  const detail=m.type==="background"?{...m,type:"sent",background:true}:retry?{...m,retrying:true}:m;
+  document.dispatchEvent(new CustomEvent("fern-chat",{detail}));
   if(submission&&m.type==="usage")submission.empty=m.input===0&&m.output===0;
   // Never replay visible work or tool calls.
   if(submission && (m.type==="usage"&&(m.input>0||m.output>0) ||
@@ -333,11 +335,18 @@ function receive(m){
         if(receiptId===m.id)receipt("Applied to current turn input",m.id);
       }
       break;
-    case "sent":
+    case "background":
+      phase="turn";activeTurn=m.turn;busyState();
+      // A draft already on stdin still needs its own echo.
+      if(pending===null)queue.delivered(m.turn);
+      timeline.begin("",current()?.name||driverName(),effortName()+" · after background work");
+      break;
+    case "sent":{
+      const included=activeTurn===m.turn;
       if(m.steer&&steering?.id===m.steer){
         // Claude consumed this follow-up after its previous result. It opens a new turn.
         pending=steering.text;source=steering.origin;fromQueue=true;
-        steering.resolve(m.turn);steering=null;
+        steering.resolve(m.turn);steering=null;phase="turn";
       }
       activeTurn=m.turn;
       if(submission){
@@ -359,7 +368,7 @@ function receive(m){
         }).then(result=>{
           if(result.recorded>0&&owner===key)receipt("Saved a correction locally. Review it in Personalization.");
         }).catch(()=>{});
-        timeline.begin(worker?"":display,current()?.name||driverName(),effortName());
+        if(!included)timeline.begin(worker?"":display,current()?.name||driverName(),effortName());
         if(pending&&!worker)keys.remember(pending);
         if(!fromQueue&&message.value===pending){message.value="";autosize();}
         if(!fromQueue&&inFlightImages.length)attachments.clear();
@@ -367,6 +376,7 @@ function receive(m){
         inFlightImages=[];pending=null;remember();restoreFailed();
       }
       break;
+    }
     case "progress":case "usage":case "plan":timeline.update(m);return;
     case "item":timeline.put(m.item);return;
     case "delta":timeline.put({id:m.id,text:m.text,role:"assistant"},true);return;
@@ -410,7 +420,8 @@ function receive(m){
     case "done":
       if(m.continuing){
         activeTurn="";hidePrompts();
-        finish(m.status,m.message);
+        if(pending!==null)timeline.finish(m.status,m.message);
+        else finish(m.status,m.message);
         // Keep the queue and any interrupt pending until the outstanding echo and result.
         break;
       }
