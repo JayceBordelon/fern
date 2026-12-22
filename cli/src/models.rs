@@ -1,4 +1,4 @@
-//! `fern models check` reads the harness pages listed in the catalog and prints model ids that the catalog lacks.
+//! Compare the official harness pages with Fern's routes and known model ids.
 use anyhow::{Context, Result, ensure};
 use futures_util::future::join_all;
 use html5gum::{DefaultEmitter, Token, Tokenizer};
@@ -16,7 +16,7 @@ const CATALOG_JSON: &str = include_str!("../models.json");
 const TIMEOUT: Duration = Duration::from_secs(6);
 pub const USAGE: &str = "Usage: fern models check
 
-List model ids missing from the catalog and the harness pages that mention them.
+List new model ids and their harness pages. Stay silent when the catalog covers them all.
 If a page cannot be read, print partial results and exit with an error.";
 
 // Match whole tokens, including the optional host. Gemini names can omit the version.
@@ -60,7 +60,7 @@ async fn check_sources(
     }
     let total = urls.len();
     let failed = total - pages.len();
-    write!(out, "{}", render(&missing(catalog, &pages), failed == 0))?;
+    write!(out, "{}", render(&missing(catalog, &pages)))?;
     ensure!(
         failed == 0,
         "{failed} of {total} harness sources could not be read."
@@ -71,7 +71,8 @@ async fn check_sources(
 fn harness_urls(catalog: &Value) -> Result<Vec<String>> {
     catalog["sources"]["harnesses"]
         .as_array()
-        .context("cli/models.json needs sources.harnesses")?
+        .filter(|urls| !urls.is_empty())
+        .context("cli/models.json needs at least one URL in sources.harnesses")?
         .iter()
         .map(|url| {
             url.as_str()
@@ -129,17 +130,25 @@ fn visible_text(html: &str) -> String {
 }
 
 fn model_ids(url: &str, html: &str) -> HashSet<String> {
-    // Antigravity documents its hosted Claude models without Fern's route prefix.
-    let hosted = url.starts_with("https://antigravity.google/")
-        || url.starts_with("https://github.com/google-antigravity/");
+    // Antigravity's CLI table spells hosted ids as claude-opus-5-5-<level>.
+    let hosted = url.starts_with("https://antigravity.google/");
+    let text = if hosted {
+        visible_text(&html.replace("-<level>", ""))
+    } else {
+        visible_text(html)
+    };
     let mut ids = HashSet::new();
-    for word in visible_text(html)
-        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '-' | '_' | '/' | ':'))
+    for word in
+        text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '-' | '_' | '/' | ':'))
     {
         let id = word.trim_end_matches(['.', ':']);
         // Antigravity also accepts the effort as a suffix on the model id.
         let id = match id.rsplit_once('-') {
-            Some((model, "low" | "medium" | "high" | "xhigh" | "max")) => model,
+            Some((model, "low" | "medium" | "high" | "xhigh" | "max"))
+                if hosted || model.starts_with("agy:") =>
+            {
+                model
+            }
             _ => id,
         };
         if !MODEL_ID.is_match(id) {
@@ -163,16 +172,17 @@ fn model_ids(url: &str, html: &str) -> HashSet<String> {
 
 /// Model ids on each page that the catalog does not list, with the URLs they came from.
 fn missing(catalog: &Value, pages: &[(String, HashSet<String>)]) -> BTreeMap<String, Vec<String>> {
-    let known: HashSet<&str> = catalog["routes"]
+    let routes: HashSet<&str> = catalog["routes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|route| route["id"].as_str())
         .collect();
+    let known = &catalog["sources"]["known"];
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (url, ids) in pages {
         for id in ids {
-            if known.contains(id.as_str()) {
+            if routes.contains(id.as_str()) || known.get(id).is_some() {
                 continue;
             }
             let urls = found.entry(id.to_owned()).or_default();
@@ -184,11 +194,7 @@ fn missing(catalog: &Value, pages: &[(String, HashSet<String>)]) -> BTreeMap<Str
     found
 }
 
-/// The all-clear line needs every page, so an unread page never looks like a complete catalog.
-fn render(missing: &BTreeMap<String, Vec<String>>, complete: bool) -> String {
-    if missing.is_empty() && complete {
-        return "The catalog lists every model id on the harness pages.\n".to_owned();
-    }
+fn render(missing: &BTreeMap<String, Vec<String>>) -> String {
     let mut out = String::new();
     for (id, urls) in missing {
         out += &format!("{id}\n");
@@ -205,9 +211,9 @@ mod tests {
     use axum::{Router, http::StatusCode, response::Redirect, routing::get};
     use std::process::ExitCode;
 
-    const ANTHROPIC: &str = "https://code.claude.com/docs/en/model-config";
+    const ANTHROPIC: &str = "https://code.claude.com/docs/en/model-config.md";
     const OPENAI: &str = "https://developers.openai.com/codex/models/";
-    const ANTIGRAVITY: &str = "https://antigravity.google/docs/models/";
+    const ANTIGRAVITY: &str = "https://antigravity.google/docs/business/models.md";
 
     fn catalog() -> Value {
         serde_json::from_str(CATALOG_JSON).unwrap()
@@ -329,16 +335,49 @@ mod tests {
     }
 
     #[test]
+    fn additions_to_a_known_model_table_are_reported_by_exact_route() {
+        let mut table = include_str!("../tests/fixtures/models/antigravity.md").to_owned();
+        let check = |text: &str| render(&missing(&catalog(), &[page(ANTIGRAVITY, text)]));
+        assert_eq!(check(&table), "");
+        table.push_str("| New Flash | `gemini-3.9-flash` |\n");
+        table.push_str("| New Opus | `claude-opus-5-6-<level>` |\n");
+        assert_eq!(
+            check(&table),
+            format!("agy:claude-opus-5-6\n  {ANTIGRAVITY}\ngemini-3.9-flash\n  {ANTIGRAVITY}\n")
+        );
+    }
+
+    #[test]
+    fn known_ids_have_reasons_and_never_hide_new_variants() {
+        let catalog = catalog();
+        for (id, reason) in catalog["sources"]["known"].as_object().unwrap() {
+            assert!(MODEL_ID.is_match(id), "{id}");
+            assert!(!reason.as_str().unwrap().trim().is_empty(), "{id}");
+            assert!(
+                !catalog["routes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *id),
+                "{id}"
+            );
+        }
+        let pages = [
+            page(ANTHROPIC, "claude-fable-5 claude-fable-5-3"),
+            page(OPENAI, "gpt-5.4 gpt-5.4-max"),
+        ];
+        let found = missing(&catalog, &pages);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found["claude-fable-5-3"], [ANTHROPIC]);
+        assert_eq!(found["gpt-5.4-max"], [OPENAI]);
+    }
+
+    #[test]
     fn render_names_each_id_and_its_pages() {
         let found = missing(&catalog(), &fixture_pages());
         assert_eq!(
-            render(&found, true),
+            render(&found),
             format!("claude-fixture-9-0\n  {ANTHROPIC}\ngpt-6.4-fixture\n  {OPENAI}\n")
-        );
-        assert_eq!(render(&found, false), render(&found, true));
-        assert_eq!(
-            render(&BTreeMap::new(), true),
-            "The catalog lists every model id on the harness pages.\n"
         );
     }
 
@@ -371,7 +410,7 @@ mod tests {
                 "/page",
                 get(|| async { include_str!("../tests/fixtures/models/openai.html") }),
             )
-            .route("/known", get(|| async { "gemini-helium" }));
+            .route("/known", get(|| async { "gemini-helium gpt-5.4" }));
         let base = serve(app).await;
         let (code, out, errors) = run(&base, &["redirect", "page"], TIMEOUT).await;
         assert_eq!(code, ExitCode::SUCCESS);
@@ -380,13 +419,13 @@ mod tests {
             format!("gpt-6.4-fixture\n  {base}/redirect\n  {base}/page\n")
         );
         assert!(errors.is_empty());
-        let (code, out, _) = run(&base, &["known"], TIMEOUT).await;
+        let (code, out, errors) = run(&base, &["known"], TIMEOUT).await;
         assert_eq!(code, ExitCode::SUCCESS);
-        assert_eq!(out, render(&BTreeMap::new(), true));
+        assert!(out.is_empty() && errors.is_empty());
     }
 
     #[tokio::test]
-    async fn unreadable_pages_fail_without_hiding_partial_results_or_giving_an_all_clear() {
+    async fn unreadable_pages_fail_without_hiding_partial_results() {
         let app = Router::new()
             .route("/found", get(|| async { (StatusCode::FOUND, "gpt-7") }))
             .route("/none", get(|| async { StatusCode::NO_CONTENT }))
@@ -442,8 +481,11 @@ mod tests {
     #[test]
     fn harness_sources_come_from_the_catalog() {
         let urls = harness_urls(&catalog()).unwrap();
-        assert!(urls.iter().any(|url| url == OPENAI));
+        for source in [ANTHROPIC, OPENAI, ANTIGRAVITY] {
+            assert!(urls.iter().any(|url| url == source));
+        }
         assert!(urls.iter().all(|url| url.starts_with("https://")));
         assert!(harness_urls(&serde_json::json!({})).is_err());
+        assert!(harness_urls(&serde_json::json!({"sources":{"harnesses":[]}})).is_err());
     }
 }
