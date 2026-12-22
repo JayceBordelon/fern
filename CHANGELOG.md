@@ -20,7 +20,7 @@ Fern Desktop bundles its own engine. If you also use the standalone CLI, update 
 - **Agents** replaces the Garden. See each worker’s role, model, access and progress above the chat box. Pulses show who’s talking to whom. Reduced motion uses highlights instead.
 - Open a worker’s messages to read the exchange. Find past replies under **Finished** in the Orchestrator’s card.
 - Select a worker to see its changes in **Code**, including new files and commits since it started. Select a line to read the source. Deleted lines open the original file.
-- Press **C** outside a text field to switch views. Expand an edit in chat for the same diff, or run `fern files --run <run>` in a terminal to list changes by author.
+- Press **Ctrl+Backtick** to switch between Agents and Code. Expand an edit in chat for the same diff, or run `fern files --run <run>` in a terminal to list changes by author.
 
 ### Workspaces and full access
 
