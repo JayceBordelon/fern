@@ -1451,3 +1451,48 @@ isolated_test!(a_task_lost_in_a_restart_explains_its_dependents, async {
     let told = notes(&app, "r").await;
     assert!(told.contains("t2") && told.contains("t1 failed"), "{told}");
 });
+
+isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
+    repo().await;
+    stub(&STUB.replace(
+        "resumed=\n",
+        "pwd -P >> \"$FERN_HOME/$FERN_AGENT.pwd\"\nresumed=\n",
+    ));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![read_only("hold-for-go parent")]).await;
+    session(&app, "r", "w1").await;
+    let mut child = writer("hold-for-go child");
+    child["full_access"] = false.into();
+    let mut after = read_only("hold-for-go after");
+    after["after"] = json!(["#0"]);
+    worker(
+        &app,
+        "r",
+        "w1",
+        "task_queue",
+        json!({"tasks":[child, after]}),
+    )
+    .await
+    .unwrap();
+    session(&app, "r", "w2").await;
+    let own = crate::workspace::run_dir("r").unwrap().join("w2");
+    let status = lead(&app, "r", "worker_status", json!({"worker":"w2"}))
+        .await
+        .unwrap();
+    assert_eq!(status["access"]["full"], false);
+    assert_eq!(status["workspace"]["path"], own.to_str().unwrap());
+    let started = Path::new(&env::var("FERN_HOME").unwrap()).join("w2.pwd");
+    assert_eq!(
+        fs::read_to_string(started).unwrap().trim(),
+        own.to_str().unwrap()
+    );
+    fs::write(own.join("w2.go"), "").unwrap();
+    until(&app, "r", "t2", "state", "done").await;
+    sleep(Duration::from_millis(300)).await;
+    let waiting = row(&app, "r", "t3").await;
+    assert_eq!(
+        (&waiting["state"], &waiting["held"]),
+        (&json!("queued"), &json!(true))
+    );
+});
