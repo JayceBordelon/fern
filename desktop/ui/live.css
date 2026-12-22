@@ -12,6 +12,7 @@
 
 #crew { --face:26px; --axis:19px; position:relative; margin:0 0 10px; font-size:12px; line-height:16px; color:var(--detail); }
 .crew-band { position:relative; padding:6px 0 2px; }
+.crew-connection { color:var(--cream); margin-bottom:4px; }
 .crew-rail { position:absolute; top:calc(var(--axis) - .5px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none; }
 .crew-row { position:relative; display:flex; align-items:flex-start; gap:16px; margin:0; padding:0; list-style:none; }
 .crew-node { position:relative; flex:0 1 172px; min-width:0; }

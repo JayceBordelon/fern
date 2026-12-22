@@ -247,14 +247,13 @@ export class Crew {
         return pulses;
       }
       this.starting.delete(item.id);
-      if(call.status==="completed"&&!call.landed&&/^w\d{1,9}$/.test(call.worker)){
-        call.landed=true;
+      if(call.status==="completed"&&/^w\d{1,9}$/.test(call.worker)){
         const w=this.worker(call.worker);
         if(!w.title&&call.text)w.title=line(call.text,200);
         if(typeof item.model==="string"&&!w.model)w.model=line(item.model,64);
         w.state??="working";
         this.remember(w,{seq:null,at:now,dir:"out",kind:"start",text:call.text});
-        pulses.push({from:"lead",to:w.id,kind:"start",arrive:!call.sent});
+        pulses.push({from:"lead",to:w.id,kind:"start",call:item.id,arrive:!call.sent});
       }
       return pulses;
     }
@@ -275,6 +274,12 @@ export class Crew {
     return pulses;
   }
 
+  finishTurn(){
+    this.starting.clear();
+    this.calls.clear();
+    this.finished.clear();
+  }
+
   // The person answered a question from the layer.
   replied(id,re,text,now=Date.now()){
     const w=this.workers.get(id);
@@ -289,12 +294,13 @@ export class Crew {
     return [id,w?.name!=="Worker"&&w?.name,modelName(w?.model)].filter(Boolean).join(" · ");
   }
 
-  view(){
-    const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order);
+  view(connection="live"){
+    const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order)
+      .map(w=>connection!=="live"&&w.state==="working"?{...w,state:"offline"}:w);
     const questions=workers.flatMap(({id,name,model,questions})=>
       Array.from(questions.values(),question=>({id,name,model,question}))).sort((a,b)=>a.question.seq-b.question.seq);
     const counts={working:0,waiting:0,done:0,failed:0,stopped:0};
-    for(const w of workers)counts[w.state]++;
-    return {run:this.run,workers,starting:[...this.starting.values()],questions,counts};
+    for(const w of workers)counts[w.state]=(counts[w.state]||0)+1;
+    return {run:this.run,connection,workers,starting:[...this.starting.values()],questions,counts};
   }
 }

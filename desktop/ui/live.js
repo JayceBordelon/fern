@@ -3,7 +3,7 @@
 import {family,modelName,line} from "./crew.js";
 
 const MAX_SHOWN=10;
-const states={working:"working",waiting:"waiting",done:"done",failed:"failed",stopped:"stopped"};
+const states={working:"working",waiting:"waiting",done:"done",failed:"failed",stopped:"stopped",offline:"offline"};
 const kinds={note:"Note",question:"Question",answer:"Answer",done:"Done",start:"Started"};
 const finals=new Set(["done","failed","stopped"]);
 const leaf=["M11.5 21v-8","M11.5 17Q2 17 2 8Q11.5 8 11.5 17Z","M11.5 13Q11.5 2.5 22 2.5Q22 13 11.5 13Z"];
@@ -36,6 +36,7 @@ export function visible(workers,max=MAX_SHOWN){
 }
 
 export function statusLine(w){
+  if(w.state==="offline")return "Status unavailable";
   if(w.state==="waiting")return w.question?"Asks: "+line(w.question.text,200):w.reason||"Waiting";
   if(w.state==="done")return line(w.reply?.text||w.say||w.title,200)||"Finished";
   if(w.state==="failed")return line(w.reply?.text||w.title,200)||"Failed";
@@ -45,10 +46,9 @@ export function statusLine(w){
 
 // With only avatars on the line, one sentence counts who is in which state.
 export function tally(workers){
-  const words={working:"working",waiting:"waiting",done:"done",failed:"failed",stopped:"stopped"};
   const counts=new Map();
   for(const w of workers)counts.set(w.state,(counts.get(w.state)||0)+1);
-  return Object.keys(words).filter(state=>counts.has(state)).map(state=>counts.get(state)+" "+words[state]).join(" · ");
+  return Object.keys(states).filter(state=>counts.has(state)).map(state=>counts.get(state)+" "+states[state]).join(" · ");
 }
 
 export function label(w){
@@ -89,14 +89,16 @@ export function createLayer(mount,actions={}){
   const flight=el("div","","crew-flight"), caption=el("p","","crew-caption");
   const ask=el("div","","crew-ask"), card=el("div","","crew-card");
   const voice=el("span","","crew-voice");
+  const connection=el("p","","crew-connection");
+  connection.setAttribute("role","status");
   rail.setAttribute("aria-hidden","true");flight.setAttribute("aria-hidden","true");
   voice.setAttribute("aria-live","polite");
   card.setAttribute("role","dialog");card.tabIndex=-1;card.hidden=true;ask.hidden=true;
   band.append(rail,row,flight);
-  mount.append(band,caption,ask,card,voice);
+  mount.append(connection,band,caption,ask,card,voice);
 
   const nodes=new Map(), queued=[], centers=new Map(), forms=new Map();
-  let view=null, open=null, opener=null, announced=new Set();
+  let view=null, open=null, opener=null, announced=null;
 
   function node(id,lead=false){
     let n=nodes.get(id);
@@ -137,7 +139,9 @@ export function createLayer(mount,actions={}){
     view=next;
     const {workers,starting=[],questions=[],lead={}}=next;
     mount.hidden=!workers.length&&!starting.length;
-    if(mount.hidden){close();return;}
+    if(mount.hidden){reset();return;}
+    connection.hidden=!next.connection||next.connection==="live";
+    set(connection,connection.hidden?"":next.connection==="disconnected"?"Workers disconnected":"Connecting to workers…");
     const {shown,folded}=visible(workers);
     const items=[];
     const head=node("lead",true);
@@ -186,7 +190,7 @@ export function createLayer(mount,actions={}){
   function renderAsk(questions){
     const first=questions[0];
     ask.hidden=!first;
-    if(!first)return;
+    if(!first){announced=null;set(voice,"");return;}
     ask.dataset.family=family(first.model);
     const mark=avatar("crew-avatar crew-mini");
     mark.dataset.mono=monogram(first.name);
@@ -200,8 +204,8 @@ export function createLayer(mount,actions={}){
     parts.push(reply);
     ask.replaceChildren(...parts);
     ask.title=first.question.text;
-    if(!announced.has(first.question.seq)){
-      announced.add(first.question.seq);
+    if(announced!==first.question.seq){
+      announced=first.question.seq;
       set(voice,(first.name==="Worker"?first.id:first.name)+" asks: "+line(first.question.text,200));
     }
   }
@@ -222,17 +226,13 @@ export function createLayer(mount,actions={}){
     rail.style.width=Math.max(0,last-first)+"px";
   }
 
-  function centerOf(id){
-    if(id==="new")return [...centers.entries()].filter(([key])=>key.startsWith("new:")).at(-1)?.[1];
-    return centers.get(id);
-  }
   function hueOf(id){
-    if(id==="lead"||id==="new")return "lead";
+    if(id==="lead")return "lead";
     return nodes.get(id)?.item.dataset.family||"other";
   }
 
   function arrive(id,cls){
-    const n=id==="new"?[...nodes.entries()].filter(([key])=>key.startsWith("new:")).at(-1)?.[1]:nodes.get(id);
+    const n=nodes.get(id);
     if(!n)return;
     n.item.classList.remove(cls);
     void n.item.offsetWidth;
@@ -241,7 +241,7 @@ export function createLayer(mount,actions={}){
   }
 
   function travel(from,to,{kind,status}){
-    const x0=centerOf(from), x1=centerOf(to);
+    const x0=centers.get(from), x1=centers.get(to);
     if(x0==null||x1==null||mount.hidden)return;
     if(reduced()){
       // A still highlight of the path and both ends replaces the moving pulse.
@@ -266,7 +266,7 @@ export function createLayer(mount,actions={}){
       {transform:`translateX(${(x1-x0)*.92}px) scale(1)`,opacity:1,offset:.92},
       {transform:`translateX(${x1-x0}px) scale(.6)`,opacity:0}
     ],{duration:Math.min(1500,460+Math.abs(x1-x0)*1.3),easing:"cubic-bezier(.45,0,.25,1)"});
-    const land=()=>{dot.remove();arrive(to,"is-hit");};
+    const land=()=>{if(dot.isConnected){dot.remove();arrive(to,"is-hit");}};
     if(run)run.onfinish=land;else land();
   }
 
@@ -275,7 +275,7 @@ export function createLayer(mount,actions={}){
     if(Date.now()-p.at>2500)return;
     if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
     if(p.kind==="start"&&p.to!=="new"&&!p.arrive){arrive(p.to,reduced()?"is-lit":"is-hit");return;}
-    travel(p.from,p.to,p);
+    travel(p.from,p.to==="new"?"new:"+p.call:p.to,p);
   }
 
   // --- The card that opens beside a worker or the lead.
@@ -344,7 +344,7 @@ export function createLayer(mount,actions={}){
     if(w.progress)facts.push(el("span",w.progress.join("/")+(w.step?" · "+w.step:""),"crew-chip"));
     if(Number.isFinite(w.cost))facts.push(el("span","Est. $"+w.cost.toFixed(w.cost>=.1?3:4),"crew-cost"));
     if(facts.length){const row=el("p","","crew-facts");row.append(...facts);parts.push(row);}
-    if(w.say&&!finals.has(w.state))parts.push(el("p",w.say,"crew-now"));
+    if(w.say&&!finals.has(w.state)&&w.state!=="offline")parts.push(el("p",w.say,"crew-now"));
     for(const seq of forms.keys())if(!w.questions.has(seq))forms.delete(seq);
     for(const question of w.questions.values())parts.push(questionSection(w,question));
     if(w.reply)parts.push(section(w.reply.status==="failed"?"Failed":w.reply.status==="stopped"?"Stopped":"Final reply",el("p",w.reply.text||"(no reply)","crew-quote")));
@@ -453,13 +453,22 @@ export function createLayer(mount,actions={}){
   },true);
   globalThis.ResizeObserver&&new ResizeObserver(()=>{if(view)render(view);}).observe(mount);
 
+  function pulse(p){
+    // A fast start can return its worker ID before the placeholder gets a frame.
+    if(p.kind==="start"&&p.to!=="new"&&!p.arrive){
+      const seat=queued.find(q=>q.to==="new"&&q.call===p.call);
+      if(seat){seat.to=p.to;seat.arrive=true;return;}
+    }
+    queued.push({...p,at:Date.now()});
+  }
+  function reset(){
+    close();view=null;queued.length=0;announced=null;set(voice,"");
+    for(const animation of flight.getAnimations?.({subtree:true})??[])animation.cancel();
+    flight.replaceChildren();row.replaceChildren();centers.clear();nodes.clear();
+    mount.hidden=true;ask.hidden=true;
+  }
   return {
-    render,
-    // Traffic plays after the next render, so a new seat exists before a pulse heads to it.
-    pulse(p){queued.push({...p,at:Date.now()});},
-    show,close,
-    reset(){close();queued.length=0;announced=new Set();
-      for(const n of nodes.values())n.item.remove();nodes.clear();mount.hidden=true;ask.hidden=true;},
+    render,pulse,show,close,reset,
     get open(){return open;}
   };
 }

@@ -122,7 +122,7 @@ test("The lead's calls travel out once, and the daemon's copy of a send does not
   }
   assert.deepEqual(out[0],[{from:"lead",to:"new",kind:"start",call:"t1/tool-0"}]);
   assert.deepEqual(out[1],[]);
-  assert.deepEqual(out[2],[{from:"lead",to:"w1",kind:"start",arrive:false}]);
+  assert.deepEqual(out[2],[{from:"lead",to:"w1",kind:"start",call:"t1/tool-0",arrive:false}]);
   assert.deepEqual(crew.view().starting,[]);
   assert.deepEqual(out[3],[]);
   assert.deepEqual(out[4],[{from:"lead",to:"w2",kind:"answer"}]);
