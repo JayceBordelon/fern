@@ -36,6 +36,14 @@ case "$resumed:$task" in
     /bin/sleep 2.2
     echo closed > "$FERN_AGENT.closed"
     exit 7 ;;
+  *background*)
+    (while [ ! -f release ]; do /bin/sleep 0.02; done; echo finished > background.txt) &
+    task_pid=$!
+    echo '{"type":"result","result":"STARTED"}'
+    if IFS= read -r after; then exit 5; fi
+    echo closed > "$FERN_AGENT.closed"
+    wait "$task_pid"
+    echo '{"type":"result","result":"FINISHED"}' ;;
   *undelivered*)
     IFS= read -r next || exit 3
     echo '{"type":"result","result":"permission denied","is_error":true}'

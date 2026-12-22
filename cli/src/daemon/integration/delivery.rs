@@ -826,6 +826,46 @@ async fn soak_200_workers() {
 }
 
 #[tokio::test]
+async fn claude_background_result_after_stdin_closes() {
+    if !isolated_here("claude_background_result_after_stdin_closes") {
+        return;
+    }
+    let app = fixture().await;
+    for stalled in [false, true] {
+        let id = start(&app, "claude-haiku-5-5", "background").await;
+        until(|| fs::exists(format!("{id}.closed")).unwrap()).await;
+        let status = || tool(&app, "worker_status", json!({"worker":id}));
+        assert_eq!(status().await["reply"], "STARTED");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(if stalled { 601 } else { 35 })).await;
+        tokio::task::yield_now().await;
+        tokio::time::resume();
+        if stalled {
+            assert_eq!(wait(&app).await[0]["status"], "failed");
+            assert!(
+                status().await["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("incomplete")
+            );
+        } else {
+            assert_eq!(status().await["status"], "working");
+            fs::write("release", "").unwrap();
+            let done = wait(&app).await;
+            assert_eq!(done.len(), 1);
+            assert_eq!(done[0]["text"], "FINISHED");
+            assert_eq!(done[0]["status"], "idle");
+            assert_eq!(
+                fs::read_to_string("background.txt").unwrap().trim(),
+                "finished"
+            );
+            fs::remove_file("release").unwrap();
+        }
+    }
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn claude_echo_across_result_and_slow_exit() {
     if !isolated_here("claude_echo_across_result_and_slow_exit") {
         return;

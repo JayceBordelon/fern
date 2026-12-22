@@ -1033,9 +1033,11 @@ impl Daemon {
                 .signal(run, id, "say", &json!({"text":"Codex is reconnecting."}))
                 .await;
         };
+        let activity = Notify::new();
         let read = async {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
+                activity.notify_one();
                 let (session, note, ended, ack, retry) = self.workers.with(run, id, |w| {
                     let previous = w.delivered_seq;
                     let (session, note) = w.read_line(harness, &line);
@@ -1079,14 +1081,14 @@ impl Daemon {
             closed.cancel();
             Ok::<_, anyhow::Error>(())
         };
-        let finish_input = async {
+        // Claude may start a fresh turn when background work finishes,
+        // even after stdin closes. Only sustained silence can end this wait.
+        let silent = async {
             closed.cancelled().await;
-            sleep(Duration::from_secs(if harness == "claude" {
-                30
-            } else {
-                2
-            }))
-            .await;
+            while timeout(Duration::from_secs(600), activity.notified())
+                .await
+                .is_ok()
+            {}
         };
         let drain = async {
             let mut tail = Vec::new();
@@ -1096,6 +1098,7 @@ impl Daemon {
                 if n == 0 {
                     break;
                 }
+                activity.notify_one();
                 // The marker can span two pipe reads.
                 let start = tail.len().saturating_sub(RECONNECT.len() - 1);
                 tail.extend_from_slice(&buf[..n]);
@@ -1119,8 +1122,8 @@ impl Daemon {
         let close_group = async {
             tokio::select! {
                 _ = exited.notified() => {}
-                // Answered and out of input, yet still running.
-                _ = finish_input, if harness != "codex" => {}
+                // Antigravity can linger after its final response.
+                _ = async { closed.cancelled().await; sleep(Duration::from_secs(2)).await }, if harness == "agy" => {}
             }
             if signal_group(pid, libc::SIGTERM) {
                 sleep(Duration::from_millis(1500)).await;
@@ -1133,6 +1136,7 @@ impl Daemon {
             _ = cancel.cancelled() => None,
             _ = self.stop.cancelled() => None,
             res = async {tokio::try_join!(wait,read,drain)} => Some(res),
+            _ = silent, if harness == "claude" => Some(Err(anyhow::anyhow!("Claude produced no output for 10 minutes after stdin closed. Background work is incomplete."))),
             _ = close_group => Some(Err(anyhow::anyhow!("worker exited but its output pipes remained open"))),
         };
         // A harness can leave a grandchild alive after closing its output descriptors.
@@ -1155,10 +1159,10 @@ impl Daemon {
                 w.output.ended,
             )
         })?;
+        let (exit, (), stderr) = result?;
         if harness == "claude" && ended && error.is_none() {
             return Ok(());
         }
-        let (exit, (), stderr) = result?;
         let diagnostic = |line: &&str| harness != "codex" || !line.contains(RECONNECT);
         if !(harness == "codex" && exit.success() && ended && error.is_none())
             && let Some(line) = stderr
@@ -1252,8 +1256,12 @@ impl Worker {
                 self.received();
             }
         }
+        // Once sealed, later messages belong to a resume. A background
+        // result still supersedes the earlier reply from this process.
+        let sealed = self.output.ended;
         let session = self.output.read(harness, &m);
         if harness == "claude"
+            && !sealed
             && m["type"] == "result"
             && !self.inbox.as_mut().unwrap().seal_if_answered()
         {
