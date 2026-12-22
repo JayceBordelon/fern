@@ -16,7 +16,7 @@ mod messages;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -344,6 +344,9 @@ impl Db {
                 if let Some(fields) = event.as_object_mut() {
                     fields.insert("seq".to_owned(), Value::from(seq));
                 }
+                if let Some(resume) = msg.as_object_mut().unwrap().remove("resume") {
+                    messages::save_session(&tx, seq, &msg["event"], &resume)?;
+                }
             }
             fresh.push(msg);
         }
@@ -550,7 +553,7 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9..=15 => {}
+        9..=16 => {}
         _ => upgrade(&tx)?,
     }
     if from < 10 {
@@ -577,7 +580,10 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
     if from < 15 {
         tx.execute_batch(messages::PEERS)?;
     }
-    tx.execute_batch("ALTER TABLE agents ADD COLUMN effort_source TEXT")?;
+    if from < 16 {
+        tx.execute_batch("ALTER TABLE agents ADD COLUMN effort_source TEXT")?;
+    }
+    tx.execute_batch(messages::WORKER_SESSIONS)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -982,7 +988,8 @@ PRAGMA user_version = 7;
         store.write(vec![agent("r", "w1", Value::Null, 1)]).await?;
         store.close().await?;
         Connection::open(&path)?.execute_batch(
-            "ALTER TABLE agents DROP COLUMN effort_source;
+            "DROP TABLE worker_sessions;
+             ALTER TABLE agents DROP COLUMN effort_source;
              PRAGMA user_version = 15;",
         )?;
         let store = Store::open(&path).await?;

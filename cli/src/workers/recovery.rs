@@ -1,4 +1,4 @@
-//! Restore inboxes once at startup, before accepting requests. Persist the information needed
+//! Restore sessions and inboxes once at startup. Persist the information needed
 //! to resume a session, never a prompt, access token or child environment.
 use super::*;
 use std::collections::BTreeMap;
@@ -34,7 +34,7 @@ impl Worker {
             attempt: owned("attempt"),
             route: info["route"].clone(),
             delivered_seq: info["delivered_seq"].as_i64(),
-            status: "waiting",
+            status: "idle",
             start: now_ms(),
             ..Default::default()
         };
@@ -61,12 +61,11 @@ impl Daemon {
 
     async fn recover_workers(self: &Arc<Self>, run: &str) -> Result<()> {
         let mut batches = BTreeMap::new();
+        for info in self.store.worker_sessions(run.into()).await? {
+            batches.insert(text(&info["id"]).to_owned(), (info, Vec::new()));
+        }
         for (info, msg) in self.store.worker_pending(run.into()).await? {
             let id = text(&info["id"]);
-            // Never replace an already registered process.
-            if self.workers.with(run, id, |_| ()).is_ok() {
-                continue;
-            }
             let (latest, messages) = batches
                 .entry(id.to_owned())
                 .or_insert_with(|| (Value::Null, Vec::new()));
@@ -74,6 +73,10 @@ impl Daemon {
             messages.push(msg);
         }
         for (id, (info, messages)) in batches {
+            // Never replace an already registered process.
+            if self.workers.with(run, &id, |_| ()).is_ok() {
+                continue;
+            }
             let mut worker = match Worker::restore(run, &info) {
                 Ok(worker) => worker,
                 Err(error) => {
@@ -94,6 +97,7 @@ impl Daemon {
                 let seq = msg["seq"].as_i64().unwrap();
                 if msg["kind"] == "question" && msg["from"] == id {
                     worker.question = Some(seq);
+                    worker.status = "waiting";
                 } else {
                     pending.push(Delivery::from_message(&msg));
                 }

@@ -225,7 +225,7 @@ impl Worker {
         started.into_iter().chain(granted).collect()
     }
     fn state(&self) -> &'static str {
-        if self.question.is_some() && self.status == "working" {
+        if self.question.is_some() && self.status == "working" && self.harness() != "claude" {
             "waiting"
         } else {
             self.status
@@ -809,6 +809,7 @@ impl Daemon {
         w.cancel = CancellationToken::new();
         let agent = w.agent();
         let opened = w.open(kind);
+        let resume = w.resume_info();
         let (run, id, harness, cancel, done) = (
             w.run.clone(),
             w.id.clone(),
@@ -818,7 +819,14 @@ impl Daemon {
         );
         let previous = self.workers.all.lock().unwrap().insert(id.clone(), w);
         if let Err(e) = self
-            .record(|i| Ok(i.worker_start(agent, source(&harness), now_ms())))
+            .record(|i| {
+                let mut rows = i.worker_start(agent, source(&harness), now_ms());
+                let start = rows
+                    .iter_mut()
+                    .find(|row| row["event"]["kind"] == "agent_start");
+                start.context("Missing worker start")?["resume"] = resume;
+                Ok(rows)
+            })
             .await
         {
             Descendants::of(pid).signal(libc::SIGKILL);
@@ -916,7 +924,7 @@ impl Daemon {
                 && snapshot.output.session.is_some();
             let suspend = app.stop.is_cancelled()
                 && !cancel.is_cancelled()
-                && (waiting || !pending.is_empty());
+                && (snapshot.output.session.is_some() || !pending.is_empty());
             if (status == "idle" && waiting) || suspend {
                 let _ = app.workers.with(&run, &id, |w| w.status = "waiting");
                 if let Some(reply) = &snapshot.output.reply
