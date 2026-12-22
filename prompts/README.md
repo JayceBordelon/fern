@@ -21,5 +21,7 @@ These files hold the static text and catalogs that Fern sends to agents. The `fe
 | `handoff-brief.txt` | The brief the other signed-in client receives for one approved call. `FERN_SERVER`, `FERN_TOOL` and `FERN_ARGUMENTS` are the approved call. | `cli/src/handoff.rs` |
 | `handoff-acknowledged.txt` | The `next` step returned after a driver asks for a handoff. | `cli/src/handoff.rs` |
 | `handoff-declined.txt` | The reason sent to the other client when the user declines the call. | `cli/src/handoff/session.rs` |
+| `handoff-report-declined.txt` | The outcome sent to the Orchestrator when the user declines a handoff call. `FERN_CALL` is replaced with the server and operation name. | `desktop/src-tauri/src/chat.rs`, `desktop/ui/handoff.js` |
+| `handoff-report-reply.txt` | The introduction before a quoted client reply in a handoff update. `FERN_CLIENT` is replaced with the client name. | `desktop/src-tauri/src/chat.rs`, `desktop/ui/handoff.js` |
 
 Placeholders are plain uppercase words such as `FERN_AGENT_ID`, replaced in code with `str::replace`. Test code also reads these files, so a change that breaks a test assertion needs the test updated in the same commit.

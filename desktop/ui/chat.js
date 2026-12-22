@@ -548,7 +548,7 @@ async function start(){
   });
   const wake=()=>document.dispatchEvent(new CustomEvent("fern-available"));
   handoffs=createHandoffs({
-    mount:$("handoffs"),error,
+    mount:$("handoffs"),error,text:info.handoff,
     answer:({request,client})=>invoke("chat_handoff",{key,request,client,action:client?"approve":"decline"}),
     stop:({request})=>invoke("chat_handoff",{key,request,action:"stop"}),
     deliver:report=>{
