@@ -306,7 +306,8 @@ export class Crew {
   }
 
   view(connection="live",liveThrough=this.received){
-    const workers=[...this.workers.values()].filter(w=>w.state||w.parent).sort((a,b)=>a.order-b.order)
+    // Claude reports usage for its web-fetch helper but never a start or an end.
+    const workers=[...this.workers.values()].filter(w=>w.state||w.task).sort((a,b)=>a.order-b.order)
       .map(w=>{
         if(connection==="live")return w;
         // Later replay rows can close these questions. Keep earlier drafts available.
