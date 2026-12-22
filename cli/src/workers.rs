@@ -264,10 +264,14 @@ impl Worker {
         } else {
             ""
         };
-        let workspace = include_str!("../../prompts/worker-workspace.txt")
-            .replace("FERN_WORKSPACE", &self.cwd)
-            .replace("FERN_BRANCH", self.branch.as_deref().unwrap_or("none"))
-            .replace("FERN_BASE", self.base.as_deref().unwrap_or("none"));
+        let workspace = crate::prompts::fill(
+            include_str!("../../prompts/worker-workspace.txt"),
+            &[
+                ("FERN_WORKSPACE", &self.cwd),
+                ("FERN_BRANCH", self.branch.as_deref().unwrap_or("none")),
+                ("FERN_BASE", self.base.as_deref().unwrap_or("none")),
+            ],
+        );
         format!("{prompt}{network}{workspace}")
     }
     async fn prepare(&self, prompt: &str) -> Result<harness::Prepared> {

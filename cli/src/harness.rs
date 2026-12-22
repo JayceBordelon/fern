@@ -1141,9 +1141,10 @@ fn worker_note(id: &str, harness: &str) -> String {
     } else {
         include_str!("../../prompts/worker-answer-resume.txt")
     };
-    include_str!("../../prompts/worker.txt")
-        .replace("FERN_AGENT_ID", id)
-        .replace("FERN_ANSWER", answer)
+    crate::prompts::fill(
+        include_str!("../../prompts/worker.txt"),
+        &[("FERN_AGENT_ID", id), ("FERN_ANSWER", answer)],
+    )
 }
 
 #[cfg(test)]

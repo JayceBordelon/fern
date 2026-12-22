@@ -24,11 +24,14 @@ impl Delivery {
         } else {
             let kind = text(&msg["kind"]);
             let reply = match kind {
-                "question" => include_str!("../../../prompts/reply-question.txt")
-                    .replace("FERN_FROM", from)
-                    .replace("FERN_SEQ", &seq.to_string()),
-                "answer" => include_str!("../../../prompts/reply-answer.txt")
-                    .replace("FERN_RE", &msg["re"].to_string()),
+                "question" => crate::prompts::fill(
+                    include_str!("../../../prompts/reply-question.txt"),
+                    &[("FERN_FROM", from), ("FERN_SEQ", &seq.to_string())],
+                ),
+                "answer" => crate::prompts::fill(
+                    include_str!("../../../prompts/reply-answer.txt"),
+                    &[("FERN_RE", &msg["re"].to_string())],
+                ),
                 _ => String::new(),
             };
             format!("[{kind} #{seq} from {from}]{reply}\n{body}")
@@ -218,10 +221,14 @@ impl Daemon {
             &json!({"state":"waiting","reason":format!("Waiting for {recipient}'s answer")}),
         )
         .await?;
-        Ok(include_str!("../../../prompts/question-sent.txt")
-            .replace("FERN_SEQ", &seq.to_string())
-            .replace("FERN_RECIPIENT", recipient)
-            .into())
+        Ok(crate::prompts::fill(
+            include_str!("../../../prompts/question-sent.txt"),
+            &[
+                ("FERN_SEQ", &seq.to_string()),
+                ("FERN_RECIPIENT", recipient),
+            ],
+        )
+        .into())
     }
 
     pub(crate) async fn tell_worker(
@@ -308,10 +315,14 @@ impl Daemon {
             Ok(due
                 .iter()
                 .map(|q| {
-                    let body = include_str!("../../../prompts/nudge-no-answer.txt")
-                        .replace("FERN_TO", text(&q["to"]))
-                        .replace("FERN_SEQ", &q["seq"].to_string())
-                        .replace("FERN_TEXT", text(&q["text"]));
+                    let body = crate::prompts::fill(
+                        include_str!("../../../prompts/nudge-no-answer.txt"),
+                        &[
+                            ("FERN_TO", text(&q["to"])),
+                            ("FERN_SEQ", &q["seq"].to_string()),
+                            ("FERN_TEXT", text(&q["text"])),
+                        ],
+                    );
                     let mut row =
                         message(text(&q["run"]), text(&q["from"]), "lead", "question", &body);
                     row["msg"]["escalated_from"] = q["seq"].clone();

@@ -841,3 +841,20 @@ async fn a_new_process_makes_the_call_and_stop_ends_it() {
         "unavailable"
     );
 }
+
+#[test]
+fn a_server_name_that_names_a_placeholder_stays_literal_in_the_brief() {
+    let ask = super::Ask {
+        server: "FERN_TOOL".into(),
+        operation: "read".into(),
+        resource: "a.txt".into(),
+        recipient: None,
+        arguments: serde_json::json!({"path":"FERN_ARGUMENTS"}),
+    };
+    let brief = ask.brief();
+    assert!(brief.contains("Server: FERN_TOOL\nTool: read\n"), "{brief}");
+    assert!(
+        brief.contains("Arguments:\n{\n  \"path\": \"FERN_ARGUMENTS\"\n}\n\n"),
+        "{brief}"
+    );
+}

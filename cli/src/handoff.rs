@@ -147,10 +147,14 @@ impl Ask {
 
     /// All the other client gets to see.
     fn brief(&self) -> String {
-        include_str!("../../prompts/handoff-brief.txt")
-            .replace("FERN_SERVER", &self.server)
-            .replace("FERN_TOOL", &self.operation)
-            .replace("FERN_ARGUMENTS", &self.shown())
+        crate::prompts::fill(
+            include_str!("../../prompts/handoff-brief.txt"),
+            &[
+                ("FERN_SERVER", &self.server),
+                ("FERN_TOOL", &self.operation),
+                ("FERN_ARGUMENTS", &self.shown()),
+            ],
+        )
     }
 
     /// This session has to list the exact tool on a connected server. Otherwise return what that server
