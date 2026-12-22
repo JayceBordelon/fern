@@ -399,6 +399,18 @@ for line in sys.stdin:
             send(dict(type="result",subtype="error",is_error=True,session_id=thread,
                       usage=dict(input_tokens=0,output_tokens=0)))
             crash()
+        if value == "worker-tools":
+            for tool, args in [
+                ("worker_send", dict(worker="w2", message="Keep it.", re=9)),
+                ("worker_start", dict(title="Check", task="Read", prompt="Test")),
+            ]:
+                send(dict(type="control_request", request_id=tool, request=dict(
+                    subtype="can_use_tool", tool_name=f"mcp__fern__{tool}", input=args)))
+                reply = json.loads(sys.stdin.readline())["response"]
+                assert reply["request_id"] == tool
+                assert reply["response"] == dict(behavior="allow", updatedInput=args)
+            finish("Sent")
+            break
         if value == "api-failure":
             send(dict(type="assistant", error="invalid_request", isApiErrorMessage=True,
                       message=dict(content=[dict(type="text", text="Model retired. API_KEY=PRIVATE")])))

@@ -105,6 +105,21 @@ pub(super) async fn send_initial(
     }
 }
 
+// Fern validates its own tool arguments. A handoff only proposes a call and
+// still needs a separate, single-use approval before the other client starts.
+fn fern_request(request: &Value) -> bool {
+    let Some(tool) = request["tool_name"].as_str() else {
+        return false;
+    };
+    if tool == fern::handoff::TOOL {
+        return fern::handoff::acknowledge(&request["input"]).is_ok();
+    }
+    request["input"].is_object()
+        && tool
+            .strip_prefix(activity::FERN)
+            .is_some_and(permissions::identifier)
+}
+
 // Describe one Claude tool call as the matching Codex prompt. The same display filter
 // then shows the whole scope or declines it. Raw arguments never reach the webview.
 fn approval(request: &Value) -> Option<Value> {
@@ -386,9 +401,7 @@ pub(super) async fn drive(
                         let unique=!withdraw(&row,&mut pending,emit) && pending.len()<OPEN_PROMPTS
                             && row["request_id"].as_str().is_some_and(permissions::identifier);
                         let safe=unique && row["request"]["subtype"]=="can_use_tool";
-                        // This Fern request only proposes a call. A separate, single-use
-                        // approval in the desktop is required before any other client starts.
-                        if safe && row["request"]["tool_name"]==fern::handoff::TOOL && fern::handoff::acknowledge(&row["request"]["input"]).is_ok() {
+                        if safe && fern_request(&row["request"]) {
                             send_control(&mut input,control(&row,true)).await?;
                         }else if unique && let Some(view)=questions::view(&row["request"],token+1) {
                             token+=1;
@@ -737,6 +750,20 @@ mod tests {
             // Each prompt gets its own single answer.
             assert!(view["session"].is_null() && view["batch"].is_null());
             assert!(!view.to_string().contains("PRIVATE"), "{view}");
+        }
+    }
+
+    #[test]
+    fn fern_tool_approval_is_scoped_to_its_server_and_valid_proposals() {
+        let request = |tool| json!({"tool_name":tool,"input":{"message":"answer","re":7}});
+        assert!(fern_request(&request("mcp__fern__worker_send")));
+        for tool in [
+            "mcp__fern__",
+            "mcp__fern_extra__worker_send",
+            "mcp__mail__send",
+            fern::handoff::TOOL,
+        ] {
+            assert!(!fern_request(&request(tool)));
         }
     }
 

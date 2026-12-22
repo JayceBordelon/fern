@@ -1405,3 +1405,13 @@ async fn each_driver_can_propose_a_handoff_but_never_grant_one() {
         assert_eq!(seen, 1, "{driver}");
     }
 }
+
+#[tokio::test]
+async fn claude_preapproves_only_the_fern_server_for_worker_messages() {
+    let mut client = Client::start("claude").await;
+    client.send("worker-tools").await;
+    client.event("sent").await;
+    client.event("session").await;
+    assert_eq!(client.event("item").await["item"]["text"], "Sent");
+    assert_eq!(client.event("done").await["status"], "completed");
+}
