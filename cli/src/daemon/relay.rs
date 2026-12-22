@@ -47,10 +47,22 @@ impl Drop for Connection {
 impl Daemon {
     // Desktop takes its own snapshot before opening a chat. A terminal lead
     // needs its starting commit even when Desktop attaches much later.
-    pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) -> Result<()> {
-        let root = std::path::Path::new(cwd).canonicalize()?;
-        self.watch_files(run, "lead", &root)?;
-        if !desktop {
+    pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) {
+        let path = std::path::Path::new(cwd);
+        if let Err(error) = self.watch_files(run, "lead", path) {
+            eprintln!("fern: cannot watch Orchestrator files for {run}: {error}");
+            let notice = messages::message(
+                run,
+                "fern",
+                "lead",
+                "note",
+                "File watching is unavailable for the Orchestrator. The file record may be incomplete.",
+            );
+            if let Err(error) = self.record(|_| Ok(vec![notice])).await {
+                eprintln!("fern: cannot record file watch notice: {error}");
+            }
+        }
+        if !desktop && let Ok(root) = path.canonicalize() {
             let head = crate::failures::git(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]);
             let base = tokio::time::timeout(Duration::from_secs(1), head)
                 .await
@@ -60,7 +72,6 @@ impl Daemon {
                 lead.checkout = Some(json!({"path":root,"base":base}));
             }
         }
-        Ok(())
     }
 
     // Absolute paths and base commits travel only over the private local socket.

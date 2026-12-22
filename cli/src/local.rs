@@ -138,21 +138,16 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
     if area == "lead" {
         let run = request["run"].as_str().unwrap_or_default();
         let desktop = request["desktop"] == true;
-        let registered = async {
-            let lead = app.connect_lead(run, desktop, peer_pid(io)?)?;
-            if let Some(cwd) = request["cwd"].as_str() {
-                app.watch_lead(run, cwd, desktop).await?;
-            }
-            Ok::<_, anyhow::Error>(lead)
-        }
-        .await;
-        let lead = match registered {
+        let lead = match peer_pid(io).and_then(|pid| app.connect_lead(run, desktop, pid)) {
             Ok(lead) => lead,
             Err(error) => {
                 write(io, &json!({"error":error.to_string()}), MAX_REPLY).await?;
                 return Ok(None);
             }
         };
+        if let Some(cwd) = request["cwd"].as_str() {
+            app.watch_lead(run, cwd, desktop).await;
+        }
         write(
             io,
             &json!({"token":lead.secret,"instance":app.instance}),
@@ -307,6 +302,37 @@ mod tests {
         task.abort();
         Ok(())
     }
+    #[tokio::test]
+    async fn watch_failure_reports_a_run_notice_and_keeps_registration() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = path_for(home.path());
+        let store = Store::open(Path::new(":memory:")).await?;
+        let app = fixture(store.clone());
+        let task = tokio::spawn(serve(listen(home.path())?, app.clone()));
+        let mut io = connect(&path).await?;
+        // The watcher rejects the filesystem root before subscribing.
+        let request = json!({"area":"lead","v":PROTOCOL,"run":"r","desktop":true,"cwd":"/"});
+        write(&mut io, &request, MAX_REQUEST).await?;
+        assert!(read(&mut io, MAX_REPLY).await?["token"].is_string());
+        assert!(app.lead_connected("r"));
+        let mut duplicate = connect(&path).await?;
+        write(&mut duplicate, &request, MAX_REQUEST).await?;
+        assert!(read(&mut duplicate, MAX_REPLY).await?["error"].is_string());
+        let (notes, _) = store.pending_messages("r".into(), i64::MAX).await?;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["kind"], "note");
+        assert!(notes[0]["text"].as_str().unwrap().contains("File watching"));
+        assert!(
+            store
+                .pending_messages("other".into(), i64::MAX)
+                .await?
+                .0
+                .is_empty()
+        );
+        task.abort();
+        store.close().await
+    }
+
     #[tokio::test]
     async fn restart_replay_is_private_scoped_and_idempotent() -> Result<()> {
         let home = tempfile::tempdir()?;
