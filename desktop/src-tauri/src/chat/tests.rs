@@ -1435,3 +1435,12 @@ async fn agy_cannot_confirm_delivery_before_it_opens_the_session() {
     client.send("refused").await;
     assert_eq!(client.event("done").await["status"], "failed");
 }
+
+#[test]
+fn a_full_question_fits_without_raising_the_user_draft_limit() {
+    let text = "🌿".repeat(50000);
+    let relay = format!("<fern source=\"workers\">\n{text}\n</fern>");
+    assert!(input_fits(&relay, &[]));
+    assert!(!input_fits(&text, &[]));
+    assert!(!input_fits(&relay, &["picture".into()]));
+}

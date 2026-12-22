@@ -1,15 +1,10 @@
 // Messages from workers to a lead that Fern Desktop hosts. A question or a done wakes the
 // lead at once. Notes wait for the next wake, and on their own go at most once per 30 s.
 export const HOLD_MS=30000;
-const MAX_BYTES=96*1024, MAX_TEXT=6000;
+// A single longer message travels on its own. The daemon already limits each record.
+const MAX_BYTES=96*1024;
 const bytes=text=>new TextEncoder().encode(text).length;
 const urgent=m=>m.kind==="question"||m.kind==="done";
-
-function clip(text){
-  const value=String(text??"").trim();
-  if(value.length<=MAX_TEXT)return value;
-  return value.slice(0,MAX_TEXT).replace(/[\ud800-\udbff]$/,"")+"\n[Shortened by Fern. Call worker_status for the rest.]";
-}
 
 // What the lead reads. It names each sender and says how to answer a question.
 export function format(batch,describe=id=>id){
@@ -20,7 +15,7 @@ export function format(batch,describe=id=>id){
   for(const m of batch){
     if(m.local){parts.push("",m.text);continue;}
     const kind=m.kind==="done"?"done ("+(m.status||"idle")+")":m.kind;
-    parts.push("",describe(m.from)+" · "+kind+" · #"+m.seq,clip(m.text)||"(no text)");
+    parts.push("",describe(m.from)+" · "+kind+" · #"+m.seq,m.text||"(no text)");
     if(m.kind==="question")parts.push("Answer with worker_send {\"worker\":\""+m.from+"\",\"re\":"+m.seq+",\"message\":\"…\"}.");
   }
   return parts.join("\n");

@@ -245,6 +245,19 @@ test("A question wakes the lead even behind a full batch of notes",()=>{
   assert.ok(inbox.held().length);
 });
 
+test("A long question keeps its last line and travels in a batch of its own",()=>{
+  const text="🌿".repeat(50000)+"\nFinal line";
+  const sent=[];
+  const inbox=createInbox({...clock(),deliver:value=>sent.push(value)});
+  inbox.reset(run);
+  inbox.add(msg(1,"w1","lead","note","Later"));
+  inbox.add(msg(2,"w1","lead","question",text));
+  inbox.poke();
+  assert.ok(sent[0].includes(text));
+  assert.doesNotMatch(sent[0],/worker_status|Later/);
+  assert.match(sent[0],/Answer with worker_send/);
+});
+
 test("A large burst goes out in bundles under the size limit",()=>{
   const sent=[];
   const inbox=createInbox({deliver:text=>sent.push(text)});
@@ -253,7 +266,7 @@ test("A large burst goes out in bundles under the size limit",()=>{
   while(inbox.poke())inbox.finish(sent.length,"sent");
   assert.ok(sent.length>1);
   for(const text of sent)assert.ok(new TextEncoder().encode(text).length<=96*1024);
-  assert.equal(sent.join("").split("Shortened by Fern").length-1,40);
+  assert.equal(sent.join("").split("x".repeat(9000)).length-1,40);
   assert.equal(format([msg(3,"w1","lead","note","")]).split("\n").at(-1),"(no text)");
 });
 

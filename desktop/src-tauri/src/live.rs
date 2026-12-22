@@ -12,9 +12,8 @@ use tokio_util::{
 
 const DAEMON: &str = fern::DAEMON_URL;
 const TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_ROW: usize = 8 * 1024 * 1024;
-/// A final reply can be long. The webview never receives more than this per message.
-const MAX_TEXT: usize = 64 * 1024;
+// The CLI bounds the whole JSON record, including the message, at 8 MiB.
+pub(crate) const MAX_ROW: usize = 8 * 1024 * 1024;
 
 fn valid_run(run: &str) -> bool {
     run.len() <= 128
@@ -49,11 +48,8 @@ fn party(id: &str) -> bool {
 
 /// Keep line breaks and tabs. Other controls and direction overrides become spaces.
 fn clean(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(MAX_TEXT));
+    let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if out.len() + c.len_utf8() > MAX_TEXT {
-            break;
-        }
         let hidden = c.is_control() && !matches!(c, '\n' | '\t')
             || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         out.push(if hidden { ' ' } else { c });
@@ -217,14 +213,18 @@ fn reply_request(worker: &str, message: &str, re: i64) -> Result<Value, &'static
     if !party(worker) || matches!(worker, "lead" | "*") {
         return Err("Choose one worker to answer.");
     }
-    if message.trim().is_empty() || message.len() > MAX_TEXT {
-        return Err("Write a reply under 64 KiB.");
+    if message.trim().is_empty() {
+        return Err("Write a reply.");
     }
     if re < 0 {
         return Err("This question is no longer open.");
     }
-    Ok(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"worker_send","arguments":{"worker":worker,"message":message,"re":re}}}))
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"worker_send","arguments":{"worker":worker,"message":message,"re":re}}});
+    if body.to_string().len() > MAX_ROW {
+        return Err("Keep the reply under 8 MiB.");
+    }
+    Ok(body)
 }
 
 /// A refused call comes back as text. Show only a short, plain reason.
@@ -473,12 +473,12 @@ mod tests {
         );
         assert!(parse_msg(&lines[11], "another").is_none());
         let long = json!({"msg":{"v":1,"seq":1,"run":"r","from":"w1","to":"lead","kind":"done",
-            "status":"idle","text":"é".repeat(MAX_TEXT)}});
+            "status":"idle","text":"é".repeat(65536)}});
         let text = parse_msg(&long.to_string(), "r").unwrap()["text"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(text.len() <= MAX_TEXT && text.len() > MAX_TEXT - 2);
+        assert_eq!(text.len(), 131072);
     }
 
     #[test]
@@ -522,6 +522,15 @@ mod tests {
         assert!(!live.get());
         assert_eq!(lines.next(&mark).await, Some(("new".into(), false)));
         assert!(live.get());
+    }
+
+    #[test]
+    fn questions_keep_every_character_up_to_the_stream_limit() {
+        let text = format!("{} end", "🌿".repeat(50000));
+        let row = json!({"msg":{"v":1,"seq":1,"run":"r","from":"w1","to":"lead",
+            "kind":"question","text":text}});
+        let msg = parse_msg(&row.to_string(), "r").unwrap();
+        assert!(msg["text"].as_str().unwrap().ends_with(" end"));
     }
 
     #[test]
@@ -685,7 +694,7 @@ mod tests {
                 "{worker} {message} {re}"
             );
         }
-        assert!(reply_request("w2", &"x".repeat(MAX_TEXT + 1), 1).is_err());
+        assert!(reply_request("w2", &"x".repeat(MAX_ROW), 1).is_err());
         let mut ok =
             json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}]}});
         assert!(outcome(&ok).is_err());

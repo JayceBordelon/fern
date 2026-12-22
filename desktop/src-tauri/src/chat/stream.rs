@@ -276,7 +276,7 @@ pub(super) async fn drive(
         };
         let previous = interrupted.take();
         if text.trim().is_empty() && images.is_empty()
-            || text.len() > LIMIT
+            || !input_fits(&text, &images)
             || !models().iter().any(|m| {
                 m["harness"] == driver
                     && m["id"] == model
@@ -500,7 +500,7 @@ pub(super) async fn drive(
                     Some(Action::Steer{text,images,turn:expected,id})=>{
                         let live=driver=="claude" && !awaiting && steer.is_none() && interrupt.is_none()
                             && expected==turn && pending.is_empty() && permissions::identifier(&id)
-                            && text.len()<=LIMIT && (!text.trim().is_empty() || !images.is_empty());
+                            && input_fits(&text,&images) && (!text.trim().is_empty() || !images.is_empty());
                         if live && let Ok(content)=images::claude(&text,&images) {
                             write(&mut input,user_message(driver,content)).await
                                 .map_err(|_|"Claude could not receive the follow-up.")?;

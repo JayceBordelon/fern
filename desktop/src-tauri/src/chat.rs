@@ -610,6 +610,12 @@ fn worker_relay(text: &str) -> bool {
     text.starts_with("<fern source=\"workers\">\n") && text.ends_with("\n</fern>")
 }
 
+// A relay carries one full daemon record plus its sender and answering instructions.
+fn input_fits(text: &str, images: &[String]) -> bool {
+    text.len() <= LIMIT
+        || (images.is_empty() && text.len() <= crate::live::MAX_ROW + 4096 && worker_relay(text))
+}
+
 fn transcript(thread: &Value) -> Vec<Value> {
     thread["turns"]
         .as_array()
@@ -930,7 +936,7 @@ async fn conversation(
                         if !turn.is_empty() || starting.is_some() || thread.is_empty() {
                             emit(json!({"type":"error","message":"Wait for the current turn to finish."}));continue;
                         }
-                        if text.trim().is_empty() && images.is_empty() || text.len()>LIMIT || !models().iter().any(|m|
+                        if text.trim().is_empty() && images.is_empty() || !input_fits(&text,&images) || !models().iter().any(|m|
                             m["harness"]=="codex" && m["id"]==model && m["efforts"].as_array().is_some_and(|xs|xs.iter().any(|x|*x==effort))) {
                             emit(json!({"type":"error","message":"Check the model and effort, and keep the message under 128 KiB."}));continue;
                         }
@@ -955,7 +961,7 @@ async fn conversation(
                         // An open prompt needs its own answer, and Stop always wins.
                         let live=!turn.is_empty() && expected==turn && !stop && pending.is_empty() && steering.is_none();
                         let input=images::codex(&text,&images).ok().filter(|_|
-                            live && (!text.trim().is_empty() || !images.is_empty()) && text.len()<=LIMIT && permissions::identifier(&id));
+                            live && (!text.trim().is_empty() || !images.is_empty()) && input_fits(&text,&images) && permissions::identifier(&id));
                         let Some(input)=input else {emit(steered(&id,&expected,false));continue;};
                         next+=1;
                         let echo=user_text(input.as_array().unwrap());
