@@ -13,6 +13,37 @@ pub(super) struct Delivery {
     pub text: String,
 }
 
+impl Delivery {
+    // Use the same format for live input, resumed batches and crash recovery.
+    pub(super) fn from_message(msg: &Value) -> Self {
+        let seq = msg["seq"].as_i64().unwrap();
+        let body = text(&msg["text"]);
+        let from = text(&msg["from"]);
+        let text = if from == "lead" {
+            body.to_owned()
+        } else {
+            let kind = text(&msg["kind"]);
+            let reply = match kind {
+                "question" => {
+                    format!(" Respond with tell_worker to {from}, kind answer, re {seq}.")
+                }
+                "answer" => format!(" In reply to #{}.", msg["re"]),
+                _ => String::new(),
+            };
+            format!("[{kind} #{seq} from {from}]{reply}\n{body}")
+        };
+        Self { seq, text }
+    }
+
+    pub(super) fn join(items: &[Self]) -> String {
+        items
+            .iter()
+            .map(|d| d.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Mailbox {
     live: Option<mpsc::Sender<String>>,
@@ -137,6 +168,12 @@ impl Input {
     }
 }
 
+enum Reservation {
+    Live,
+    Hold,
+    Resume(Box<Launch>),
+}
+
 impl Daemon {
     pub(crate) async fn ask_lead(&self, run: &str, id: &str, text: &str) -> Result<Value> {
         // Serialize the question with process exit and an immediate reply.
@@ -157,15 +194,127 @@ impl Daemon {
         if !queued {
             return Ok(json!({"seq":seq}));
         }
+        self.wait_for_answer(run, id, seq, "the lead").await
+    }
+
+    async fn wait_for_answer(
+        &self,
+        run: &str,
+        id: &str,
+        seq: i64,
+        recipient: &str,
+    ) -> Result<Value> {
         self.workers.with(run, id, |w| w.question = Some(seq))?;
         self.signal(
             run,
             id,
             "worker_state",
-            &json!({"state":"waiting","reason":"Waiting for the lead's answer"}),
+            &json!({"state":"waiting","reason":format!("Waiting for {recipient}'s answer")}),
         )
         .await?;
-        Ok(format!("Question #{seq} sent. End your turn now. Fern will resume this session with the lead's answer.").into())
+        Ok(format!("Question #{seq} sent. End your turn now. Fern will resume this session with {recipient}'s answer.").into())
+    }
+
+    pub(crate) async fn tell_worker(
+        self: &Arc<Self>,
+        run: &str,
+        id: &str,
+        args: &Value,
+    ) -> Result<Value> {
+        let to = args["to"]
+            .as_str()
+            .filter(|to| !matches!(*to, "lead" | "*" | "") && *to != id)
+            .context("Choose another worker in this run.")?;
+        let kind = args["kind"]
+            .as_str()
+            .filter(|k| matches!(*k, "note" | "question" | "answer"))
+            .context("Use note, question or answer.")?;
+        let body = message_text(&args["text"])?;
+        let _guard = self.workers.changes.lock().await;
+        ensure!(
+            self.workers.running(run, id),
+            "Only a running worker can use tell_worker."
+        );
+        let mut row = message(run, id, to, kind, body);
+        if kind == "answer" {
+            row["msg"]["re"] = args["re"]
+                .as_i64()
+                .filter(|&n| n > 0)
+                .context("Set re to the question sequence.")?
+                .into();
+        } else {
+            ensure!(args.get("re").is_none(), "Use re only with an answer.");
+        }
+        self.store.check_peer(row["msg"].clone()).await?;
+        let mut recipients = vec![self.workers.with(run, to, |w| w.resume_info())?];
+        let queued =
+            kind == "question" && self.workers.with(run, id, |w| w.harness() != "claude")?;
+        if queued {
+            recipients.push(self.workers.with(run, id, |w| w.resume_info())?);
+        }
+        row["resume"] = recipients.into();
+        let mut slot = self.reserve_delivery(run, to, body, true).await?;
+        let mut msg = row["msg"].clone();
+        let seq = self
+            .record(|_| Ok(vec![row]))
+            .await?
+            .context("Missing message sequence")?;
+        msg["seq"] = seq.into();
+        let item = Delivery::from_message(&msg);
+        if let Reservation::Resume(launch) = &mut slot {
+            // The question number is known only after the transaction. No bytes
+            // have been written to the reserved process yet.
+            launch.input = self.workers.with(run, to, |w| {
+                let mut batch = w.held.clone();
+                batch.push(item.clone());
+                harness::worker_input(w.harness(), to, &w.prompt(&Delivery::join(&batch)))
+            })?;
+        }
+        let delivery = match self.deliver(run, to, slot, item).await {
+            Ok(delivery) => delivery,
+            Err(e) => {
+                self.store
+                    .reject_delivery(run.into(), to.into(), seq)
+                    .await?;
+                if queued {
+                    self.store
+                        .reject_delivery(run.into(), id.into(), seq)
+                        .await?;
+                }
+                return Err(e);
+            }
+        };
+        if queued {
+            return self.wait_for_answer(run, id, seq, to).await;
+        }
+        Ok(json!({"seq":seq,"delivery":delivery}))
+    }
+
+    pub(crate) async fn escalate_questions(&self, now: i64) -> Result<()> {
+        let _guard = self.workers.changes.lock().await;
+        let due = self.store.due_questions(now).await?;
+        if due.is_empty() {
+            return Ok(());
+        }
+        self.record(|_| {
+            Ok(due
+                .iter()
+                .map(|q| {
+                    let body = format!(
+                        "No answer from {} to question #{} after two minutes.\n{}",
+                        text(&q["to"]),
+                        q["seq"],
+                        text(&q["text"])
+                    );
+                    let mut row =
+                        message(text(&q["run"]), text(&q["from"]), "lead", "question", &body);
+                    row["msg"]["escalated_from"] = q["seq"].clone();
+                    row
+                })
+                .collect())
+        })
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn end_waiting(
@@ -200,6 +349,11 @@ impl Daemon {
     pub(super) async fn send_worker(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
         let target = args["worker"].as_str().context("Name a worker or *.")?;
         let text = message_text(&args["message"])?;
+        let wake = args
+            .get("wake")
+            .map(|v| v.as_bool().context("Set wake to true or false."))
+            .transpose()?
+            .unwrap_or(true);
         let re = args
             .get("re")
             .map(|v| {
@@ -231,7 +385,7 @@ impl Daemon {
         let mut ready = Vec::new();
         let mut reports = Vec::new();
         for id in ids {
-            match self.reserve_delivery(run, &id, text).await {
+            match self.reserve_delivery(run, &id, text, wake).await {
                 Ok(launch) => ready.push((id, launch)),
                 Err(e) if target == "*" => {
                     reports.push(json!({"worker":id, "error":e.to_string()}))
@@ -248,7 +402,15 @@ impl Daemon {
         row["msg"]["re"] = re.into();
         row["resume"] = ready
             .iter()
-            .map(|(id, _)| self.workers.with(run, id, |w| w.resume_info()))
+            .map(|(id, slot)| {
+                self.workers.with(run, id, |w| {
+                    let mut info = w.resume_info();
+                    if matches!(slot, Reservation::Hold) {
+                        info["held"] = true.into();
+                    }
+                    info
+                })
+            })
             .collect::<Result<Vec<_>>>()?
             .into();
         let seq = self
@@ -256,6 +418,11 @@ impl Daemon {
             .await?
             .context("Missing message sequence")?;
         for (id, launch) in ready {
+            let status = if matches!(launch, Reservation::Hold) {
+                "idle"
+            } else {
+                "working"
+            };
             match self
                 .deliver(
                     run,
@@ -269,7 +436,7 @@ impl Daemon {
                 .await
             {
                 Ok(delivery) => reports
-                    .push(json!({"worker":id, "status":"working", "delivery":delivery, "seq":seq})),
+                    .push(json!({"worker":id, "status":status, "delivery":delivery, "seq":seq})),
                 Err(e) => {
                     // The lead gets an explicit rejection. Do not retry it on reconnect.
                     self.store
@@ -291,8 +458,14 @@ impl Daemon {
 
     // Reserve a mailbox slot or open the resume process before freezing
     // the recipient list. Input waits until the message is durable.
-    async fn reserve_delivery(&self, run: &str, id: &str, text: &str) -> Result<Option<Launch>> {
-        let resume = self.workers.with(run, id, |w| -> Result<_> {
+    async fn reserve_delivery(
+        self: &Arc<Self>,
+        run: &str,
+        id: &str,
+        text: &str,
+        wake: bool,
+    ) -> Result<Reservation> {
+        let Some(worker) = self.workers.with(run, id, |w| -> Result<_> {
             if let Some(inbox) = &w.inbox {
                 ensure!(!w.cancel.is_cancelled(), "{id} is stopping.");
                 inbox.check()?;
@@ -304,25 +477,50 @@ impl Daemon {
                 "{id} never started a session, so there is nothing to resume."
             );
             Ok(Some(w.clone()))
-        })??;
-        match resume {
-            Some(w) => self.launch(&w, text).await.map(Some),
-            None => Ok(None),
+        })??
+        else {
+            return Ok(Reservation::Live);
+        };
+        if !wake && worker.status == "idle" {
+            ensure!(
+                worker.held.len() < CAPACITY,
+                "Worker inbox is full. Wake the worker first."
+            );
+            return Ok(Reservation::Hold);
         }
+        let prompt = worker
+            .held
+            .iter()
+            .map(|d| d.text.as_str())
+            .chain([text])
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Ok(Reservation::Resume(Box::new(
+            self.launch(&worker, &prompt).await?,
+        )))
     }
 
     async fn deliver(
         self: &Arc<Self>,
         run: &str,
         id: &str,
-        launch: Option<Launch>,
+        launch: Reservation,
         item: Delivery,
     ) -> Result<&'static str> {
-        if let Some(launch) = launch {
-            let w = self.workers.with(run, id, |w| w.clone())?;
-            self.activate(w, launch, "worker.followed_up", &[item])
-                .await?;
-            return Ok("resumed");
+        match launch {
+            Reservation::Resume(launch) => {
+                let mut w = self.workers.with(run, id, |w| w.clone())?;
+                let mut batch = std::mem::take(&mut w.held);
+                batch.push(item);
+                self.activate(w, *launch, "worker.followed_up", &batch)
+                    .await?;
+                return Ok("resumed");
+            }
+            Reservation::Hold => {
+                self.workers.with(run, id, |w| w.held.push(item))?;
+                return Ok("queued");
+            }
+            Reservation::Live => {}
         }
         self.workers.with(run, id, |w| {
             if w.delivered_seq.is_some_and(|seq| seq >= item.seq) {
@@ -369,7 +567,7 @@ mod tests {
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
         for disconnect_first in [false, true] {
-            let (relay, _) = local::lead("r", false).await?;
+            let (relay, _) = local::lead("r", None).await?;
             let leftover = Worker {
                 id: "w1".into(),
                 run: "r".into(),

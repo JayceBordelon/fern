@@ -43,7 +43,7 @@
   },
   {
     "name": "worker_start",
-    "description": "worker_start returns at once. Questions and the final reply arrive automatically. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. Fern returns the worker id, route and reason. Set full_access only when the user asked for it for this task.",
+    "description": "worker_start returns at once. Questions and results arrive automatically. Answer with worker_send and set re to the question sequence. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. The result gives the worker ID, title, status, task, role, harness, model, effort and source, access and workspace. Workers have full access by default.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -73,16 +73,22 @@
           ],
           "description": "Expected scope of work, medium by default"
         },
-        "role": {
+        "effort": {
           "type": "string",
-          "description": "Optional prompt from roles_list"
+          "enum": ["low", "medium", "high", "xhigh", "max"],
+          "description": "Use this exact supported level. Omit it for the default."
         },
-        "specialist": {
+        "role": {
           "type": "string",
           "enum": [
             "researcher",
-            "coder",
+            "explorer",
+            "implementer",
+            "implementer-hard",
             "reviewer",
+            "long-horizon",
+            "quick-lookup",
+            "coder",
             "debugger",
             "tester",
             "profiler",
@@ -90,13 +96,12 @@
             "writer",
             "animator",
             "planner",
-            "explorer",
             "architect",
             "analyst",
             "operator",
             "librarian"
           ],
-          "description": "Optional specialty that adds a focused brief. It never changes the role, model or access."
+          "description": "Choose a brief and avatar from roles_list. Defaults to the task's role."
         },
         "model": {
           "type": "string",
@@ -106,13 +111,19 @@
           "type": "string",
           "description": "The task"
         },
+        "workspace": {
+          "type": "string",
+          "enum": ["own", "shared"],
+          "description": "Writers get their own worktree or directory. Other tasks share the lead directory by default."
+        },
         "full_access": {
           "type": "boolean",
-          "description": "Only when the user asked for full access for this task"
+          "default": true,
+          "description": "Set false for workspace-only file access with internet."
         },
         "cwd": {
           "type": "string",
-          "description": "The workspace, defaulting to the chat or daemon working directory"
+          "description": "The lead directory used as the workspace or worktree base. Relative paths resolve from the lead directory."
         }
       },
       "required": [
@@ -124,7 +135,7 @@
   },
   {
     "name": "task_list",
-    "description": "List this run's Fern tasks by worker ID, title and model. Each task shows its status (working, waiting, idle, failed or stopped), milestone progress and current step. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
+    "description": "List workers with their task, role, resolved model, effort, access and workspace. Each task shows its status (working, waiting, idle, failed or stopped), milestone progress and current step. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -165,6 +176,11 @@
           "description": "Up to 16 KiB of UTF-8",
           "minLength": 1,
           "maxLength": 16384
+        },
+        "wake": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set false to queue for an idle worker without starting a turn."
         },
         "re": {
           "type": "integer",
@@ -283,6 +299,21 @@
       "required": [
         "message"
       ]
+    }
+  },
+  {
+    "name": "tell_worker",
+    "description": "Send another worker in this run a note, question or answer. The lead gets a copy. Unanswered questions go to the lead after two minutes. Use re to answer a question.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": { "type": "string", "description": "Another worker id in this run" },
+        "kind": { "type": "string", "enum": ["note", "question", "answer"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 16384 },
+        "re": { "type": "integer", "minimum": 1, "description": "Required for answers" }
+      },
+      "required": ["to", "kind", "text"]
     }
   },
   {

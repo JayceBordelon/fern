@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
     io::{self, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::Stdio,
     time::Duration,
 };
@@ -942,7 +942,7 @@ pub async fn harness_logins() -> Result<()> {
         if picker.select(&prompt, &["Yes", "No"]).await? != Some(0) {
             continue;
         }
-        let Some(executable) = find_executable(entry.name) else {
+        let Ok(executable) = crate::harness::need(entry.name, "").await else {
             continue;
         };
         let args = LOGIN_ARGS
@@ -1009,7 +1009,7 @@ fn harness_row(entry: &HarnessEntry) -> String {
 }
 
 async fn check_harness(name: &'static str) -> HarnessEntry {
-    let Some(executable) = find_executable(name) else {
+    let Ok(executable) = crate::harness::need(name, "").await else {
         return HarnessEntry {
             name,
             state: HarnessState::Missing,
@@ -1104,14 +1104,6 @@ fn login_command(executable: &Path) -> Command {
         }
     }
     command
-}
-
-fn find_executable(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|directory| directory.join(name))
-        .find(|path| path.is_file())
 }
 
 fn models_for(harness: &str) -> Vec<(&'static str, bool)> {

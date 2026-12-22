@@ -510,7 +510,7 @@ mod tests {
             let lead = headers.contains(&("x-fern-run", "r1"))
                 && !headers.contains(&("x-fern-agent", "w1"));
             assert_eq!(names.iter().any(|n| n == "worker_wait"), lead);
-            for tool in ["say", "worker_state", "tell_lead"] {
+            for tool in ["say", "worker_state", "tell_lead", "tell_worker"] {
                 assert_eq!(names.iter().any(|n| n == tool), shown, "{tool} {headers:?}");
             }
         }

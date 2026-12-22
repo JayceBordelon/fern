@@ -11,15 +11,18 @@ The driver assigns one writer per shared change and checks progress before reass
 
 Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
+Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later.
+
 ## Fern tools
 
 | Tool | Use |
 | --- | --- |
 | `routing_guide` | The driver can read model recommendations by domain. Takes no arguments. |
-| `worker_start` | Give a task type, title and prompt. Fern returns the worker ID immediately. Questions and final replies arrive automatically with push delivery. |
+| `worker_start` | Give a task type, title and prompt. Fern returns the worker ID and resolved settings immediately. Questions and final replies arrive automatically with push delivery. |
 | `worker_status` | Check the latest reply, reply history, pending messages, last delivered sequence or error. |
-| `task_list` | List this run’s workers, progress and estimated costs. |
-| `worker_send` | Send a message to one worker or `*` for working, waiting and resumable idle workers. Pass the question’s sequence in `re` to answer it. |
+| `task_list` | List each worker’s model, effort, access, workspace, progress and estimated cost. |
+| `tell_worker` | Send a note, question or answer to a peer in the same run. The lead gets a copy. |
+| `worker_send` | Send a message to one worker or `*` for working, waiting and resumable idle workers. Pass the question’s sequence in `re` to answer it. Set `wake: false` to leave an idle worker asleep. |
 | `tell_lead` | Workers send notes and questions to the lead. |
 | `worker_wait` | Leads without push delivery wait up to 20 seconds for messages. |
 | `worker_stop` | Stop a running worker and its child processes. |
@@ -27,9 +30,9 @@ Codex receives the combined developer instructions in a `-c` argument. Anyone wh
 | `say` | A running worker can show a one-line status. |
 | `worker_state` | A running worker can report `waiting` with an optional reason, then return to `working`. |
 
-### Specialists and status
+### Roles and status
 
-Set the optional `specialist` on `worker_start` to give the worker a focused brief. Its role, model routing and permissions still apply.
+Use the optional `role` on `worker_start` to select the brief and avatar. The task still determines routing and the default workspace.
 
 - Build with `researcher`, `coder` or `reviewer`.
 - Check quality with `debugger`, `tester` or `profiler`.
@@ -42,6 +45,8 @@ Workers can call `say({"text":"I found the resize bug."})` independently of mile
 ## Model selection
 
 The driver can call `routing_guide` to load [model recommendations](../cli/routing-guide.json). They draw on external benchmarks, where models attempt a set of tasks and are scored against stated criteria. Fern does not grade each worker’s answer or use these scores for automatic routing. The driver should set `model` only when you name a model.
+
+Use `effort` to request an exact supported level. A named model that lacks the level returns the supported choices. The start result and `task_list` show the resolved effort, its source, access and workspace.
 
 Set the task type and size in `worker_start`. Size defaults to medium. Fern picks the highest supported effort up to the task's target, then compares estimated token costs.
 
@@ -61,8 +66,10 @@ Run `fern failures` to see recent counts by worker model and by driver model. Re
 
 ## Workspace access
 
-Assign each worker a clean Git worktree with `cwd`. A running worker can use `commit` with a message to stage all changes in that worktree and commit with the configured Git identity. The tool returns the commit ID.
+The lead directory defaults to the terminal or chat workspace. An explicit `cwd` can point to another checkout. Relative paths resolve from the lead directory.
 
-Workers can use the network with workspace access. For shell commands in Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available. Keep build outputs inside the workspace.
+Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the lead's HEAD. Outside a Git checkout they get an empty directory. Other tasks use the lead's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
 
-Authorize `full_access` per task to bypass the harness sandbox and permission checks.
+A running worker can use `commit` to stage its changes and return the commit ID for the lead to integrate.
+
+Workers run with full access by default. Set `full_access: false` for sandboxed file access with internet. For shell commands in sandboxed Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available.

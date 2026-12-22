@@ -21,7 +21,7 @@ const COMMON_KEYS: [&str; 5] = [
 ];
 const MAIN: &str = "main";
 /// What a later record for a known agent can fill in. A field it omits or sets to null keeps its value.
-const LATER_FIELDS: [&str; 6] = ["model", "effort", "role", "title", "specialist", "access"];
+const LATER_FIELDS: [&str; 5] = ["model", "effort", "role", "title", "access"];
 const DEFAULT_SUBAGENT: &str = "general-purpose";
 const PENDING_TTL_MS: i64 = 30_000;
 const MAX_GZIP_BYTES: usize = 64 * 1024 * 1024;
@@ -1764,14 +1764,14 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_keeps_the_specialist_it_started_with() {
+    fn a_worker_keeps_the_role_it_started_with() {
         let worker = json!({
-            "run_id": "r3", "agent_id": "w1", "role": "implementer", "title": "Edit the parser",
+            "run_id": "r3", "agent_id": "w1",  "title": "Edit the parser",
             "family": "neutral", "model": "gemini-4-carbon", "effort": "high", "access": "full",
-            "specialist": "tester", "first_ms": 59
+            "role": "tester", "first_ms": 59
         });
         let mut ingest = Ingest::new(HashMap::new());
-        // Telemetry can arrive before the record that starts the worker, and it names no specialist.
+        // Telemetry can arrive before the record that starts the worker, and it names no role.
         let heard = ingest
             .logs(
                 &request(agy_resource("r3", Some("w1")), vec![agy_usage("resp-1")]),
@@ -1779,11 +1779,11 @@ mod tests {
                 60,
             )
             .unwrap();
-        assert_eq!(agents(&heard)[0]["specialist"], Value::Null);
+        assert_ne!(agents(&heard)[0]["role"], "tester");
         let started = ingest.worker_start(worker.clone(), "agy", 61);
-        assert_eq!(agents(&started)[0]["specialist"], "tester");
+        assert_eq!(agents(&started)[0]["role"], "tester");
         assert_eq!(agents(&started)[0]["access"], "full");
-        assert_eq!(agents(&started)[0]["role"], "implementer");
+
         assert_eq!(agents(&started)[0]["title"], "Edit the parser");
         // Later telemetry changes nothing.
         let later = ingest
@@ -1806,34 +1806,32 @@ mod tests {
         );
         ingest.agent(
             &mut out,
-            json!({"run_id": "r3", "agent_id": "w1", "specialist": null, "effort": "low"}),
+            json!({"run_id": "r3", "agent_id": "w1", "role": null, "effort": "low"}),
         );
         assert_eq!(agents(&out).len(), 2);
         for record in agents(&out) {
-            assert_eq!(record["specialist"], "tester");
+            assert_eq!(record["role"], "tester");
         }
         ingest.agent(
             &mut out,
-            json!({"run_id": "r3", "agent_id": "w1", "specialist": "planner"}),
+            json!({"run_id": "r3", "agent_id": "w1", "role": "planner"}),
         );
-        assert_eq!(agents(&out)[2]["specialist"], "planner");
+        assert_eq!(agents(&out)[2]["role"], "planner");
         assert_eq!(agents(&out)[2]["model"], "gemini-4-neon");
-        assert_eq!(agents(&out)[2]["role"], "implementer");
     }
 
     #[test]
-    fn a_worker_started_without_a_specialist_has_none() {
+    fn a_worker_keeps_its_role_on_resume() {
         let mut ingest = Ingest::new(HashMap::new());
         let started = ingest.worker_start(
             json!({
                 "run_id": "r1", "agent_id": "w1", "role": "reviewer", "title": "Review diff",
                 "family": "openai", "model": "gpt-6-luna", "effort": "low", "access": null,
-                "specialist": null, "first_ms": 90
+                "first_ms": 90
             }),
             "codex",
             90,
         );
-        assert_eq!(agents(&started)[0]["specialist"], Value::Null);
         assert_eq!(agents(&started)[0]["role"], "reviewer");
         let again = ingest.worker_start(
             json!({

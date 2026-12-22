@@ -44,6 +44,7 @@ fn reply(v: Value) -> Response {
 pub(crate) mod messages;
 mod relay;
 pub(crate) use relay::Connection;
+mod files;
 mod signals;
 mod task_list;
 use signals::Turn;
@@ -65,6 +66,7 @@ pub(crate) struct Daemon {
     pub(crate) sync: Syncer,
     requests: AtomicUsize,
     relays: relay::Relays,
+    files: files::Watches,
     note: Option<String>,
     pub(crate) stop: CancellationToken,
 }
@@ -87,6 +89,7 @@ impl Daemon {
             store,
             requests: AtomicUsize::new(0),
             relays: relay::Relays::default(),
+            files: files::Watches::default(),
             note,
             stop: CancellationToken::new(),
         })
@@ -103,7 +106,9 @@ impl Daemon {
         let mut message_seq = None;
         let written = self.store.write(messages).await?;
         for m in written {
-            if let Some(message) = m.get("msg") {
+            if let Some(message) = m.get("msg")
+                && message.get("copy_of").is_none()
+            {
                 message_seq = message["seq"].as_i64();
             }
             log.observe_task(&m);
@@ -149,6 +154,18 @@ impl Daemon {
         log.milestones.retain(|(id, _), _| !expired.contains(id));
         log.tasks.retain(|(id, _), _| !expired.contains(id));
         log.turns.retain(|(id, _), _| !expired.contains(id));
+        drop(log);
+        let root = crate::workspace::root()?;
+        for retained in crate::workspace::prune(&root, std::time::SystemTime::now(), |run| {
+            self.lead_connected(run)
+                || self.workers.list().iter().any(|w| {
+                    w["run"] == run && matches!(w["status"].as_str(), Some("waiting" | "working"))
+                })
+        })
+        .await?
+        {
+            eprintln!("fern: kept {retained}");
+        }
         Ok(())
     }
     async fn status(&self) -> Value {
@@ -252,7 +269,8 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                             yield Ok(format!("{}\n", json!({"msg":row})));
                         }
                     } else if to.is_none() {
-                        yield Ok(format!("{}\n", json!({"event":row})));
+                        let key = if row.get("path").is_some() {"file"} else {"event"};
+                        yield Ok(format!("{}\n", json!({key:row})));
                     }
                 },
                 Err(e)=>{yield Err(std::io::Error::other(e));return}
@@ -282,7 +300,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                             usage=v.clone();
                         } else {
                             if run.as_ref().is_some_and(|r|msg.as_object().and_then(|o|o.values().next()).is_none_or(|m|m["run_id"]!=*r)){continue}
-                            if msg["event"]["seq"].as_i64().is_some_and(|n|n<=seq){continue}
+                            if msg["event"]["seq"].as_i64().or_else(||msg["file"]["seq"].as_i64()).is_some_and(|n|n<=seq){continue}
                             filter_live_event(&mut msg, run.is_some());
                         }
                         yield Ok(format!("{msg}\n"));
@@ -416,7 +434,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                 .iter()
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
-                    Some("commit" | "say" | "worker_state" | "tell_lead") => {
+                    Some("commit" | "say" | "worker_state" | "tell_lead" | "tell_worker") => {
                         agent.is_some() && run.is_some()
                     }
                     Some("worker_wait") => agent.is_none() && run.is_some() && !desktop,
@@ -523,6 +541,11 @@ async fn call(
         );
         return app.workers.commit(run, who, message).await;
     }
+    if name == "tell_worker" {
+        let who = agent.context("Only a worker can use tell_worker.")?;
+        signals::only(args, &["to", "kind", "text", "re"])?;
+        return app.tell_worker(run, who, args).await;
+    }
     if name == "tell_lead" {
         let who = agent.context("Only a worker can use tell_lead.")?;
         return app.tell_lead(run, who, args).await;
@@ -545,7 +568,7 @@ async fn call(
         );
         if name == "task_list" {
             let log = app.log.lock().await;
-            return Ok(log.task_list(run, app.workers.list()));
+            return Ok(log.task_list(run, app.workers.tasks(run)));
         }
         return Ok(serde_json::from_str(include_str!("../routing-guide.json"))?);
     }
@@ -627,7 +650,10 @@ pub(crate) fn routes(app: App) -> Router {
 }
 
 async fn windows() -> (HashMap<String, i64>, Option<String>) {
-    let mut cmd = tokio::process::Command::new("codex");
+    let Ok(exe) = crate::harness::need("codex", "").await else {
+        return (HashMap::new(), None);
+    };
+    let mut cmd = tokio::process::Command::new(exe);
     cmd.args(["debug", "models"])
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null());
@@ -721,10 +747,12 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
             }
         }
     });
+    let mut questions = tokio::time::interval(Duration::from_secs(1));
     let mut sweep = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
             _=app.stop.cancelled()=>break,
+            _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
             _=sweep.tick()=>if let Err(e)=app.sweep().await{eprintln!("fern: pruning failed: {e}")},
         }
     }

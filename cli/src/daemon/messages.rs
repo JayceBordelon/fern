@@ -115,6 +115,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unanswered_peer_question_wakes_the_lead_once_after_two_minutes() {
+        let app = fixture().await;
+        let mut q = message("r", "w1", "w2", "question", "Which test?");
+        q["msg"]["ts_ms"] = 100.into();
+        let seq = app.record(|_| Ok(vec![q])).await.unwrap().unwrap();
+        app.escalate_questions(120_099).await.unwrap();
+        assert_eq!(app.store.due_questions(120_100).await.unwrap().len(), 1);
+        app.escalate_questions(120_100).await.unwrap();
+        app.escalate_questions(180_100).await.unwrap();
+        let (batch, _) = app
+            .store
+            .pending_messages("r".into(), now_ms())
+            .await
+            .unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0]["copy_of"], seq);
+        assert_eq!(batch[1]["kind"], "question");
+        assert_eq!(batch[1]["escalated_from"], seq);
+        assert_eq!(batch[1]["from"], "w1");
+        assert!(batch[1]["text"].as_str().unwrap().contains("Which test?"));
+        app.store
+            .validate_reply("r".into(), "w1".into(), batch[1]["seq"].as_i64().unwrap())
+            .await
+            .unwrap();
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_limits_exclude_lead_copies_and_use_a_rolling_minute() {
+        let app = fixture().await;
+        let make = |run: &str, id: &str, time: i64| {
+            let mut row = message(run, id, "w2", "note", "progress");
+            row["msg"]["ts_ms"] = time.into();
+            row
+        };
+        let check =
+            |run: &str, id: &str, time| app.store.check_peer(make(run, id, time)["msg"].clone());
+        app.store.write(vec![make("r", "w1", 0); 10]).await.unwrap();
+        assert!(
+            check("r", "w1", 59_999)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("10")
+        );
+        check("r", "w1", 60_000).await.unwrap();
+        check("r", "w3", 0).await.unwrap();
+        app.store
+            .write(
+                (1..20)
+                    .flat_map(|n| vec![make("r", "w1", n * 60_000); 10])
+                    .collect(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            check("r", "w3", 2_000_000)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("200")
+        );
+        check("other", "w1", 0).await.unwrap();
+        app.store.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn filter_and_after_apply_to_replay_and_live_and_drop_releases_each_subscription() {
         let app = fixture().await;
         let mut q = message("r1", "w1", "lead", "question", "which?");

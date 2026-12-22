@@ -37,7 +37,8 @@ impl Drop for Connection {
         {
             cancel.cancel();
         }
-        self.app.workers.clear_finished_mailboxes(&self.run);
+        drop(leads);
+        self.app.cleanup_disconnected_run(&self.run);
     }
 }
 
@@ -65,8 +66,14 @@ impl Daemon {
     }
 
     pub(crate) fn cleanup_disconnected_run(&self, run: &str) {
-        if !self.lead_connected(run) {
-            self.workers.clear_finished_mailboxes(run);
+        if !self.lead_connected(run) && self.workers.clear_finished_mailboxes(run) {
+            self.files.close(run);
+            if crate::workspace::valid_run(run)
+                && let Ok(root) = crate::workspace::root()
+                && let Err(e) = crate::workspace::finish(&root.join("runs").join(run))
+            {
+                eprintln!("fern: could not remove run temporary files: {e}");
+            }
         }
     }
 
@@ -76,7 +83,7 @@ impl Daemon {
         desktop: bool,
         pid: i32,
     ) -> Result<Connection> {
-        ensure!(!run.is_empty() && run.len() <= 256, "Invalid run.");
+        ensure!(crate::workspace::valid_run(run), "Invalid run.");
         // SAFETY: getpgid reads the group of the kernel-identified IPC peer.
         let group = unsafe { libc::getpgid(pid) };
         ensure!(

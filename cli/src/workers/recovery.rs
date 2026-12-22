@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 impl Worker {
     pub(super) fn resume_info(&self) -> Value {
         json!({"id":self.id,"title":self.title,"task":self.task,"role":self.role,
-            "specialist":self.specialist.map(|s|s.name),"size":self.size,
-            "cwd":self.cwd,"workspace":self.workspace,"full":self.full,
+            "size":self.size,
+            "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "attempt":self.attempt,"route":self.route,"session":self.output.session,
             "delivered_seq":self.delivered_seq})
     }
@@ -21,9 +21,14 @@ impl Worker {
             task: owned("task").unwrap_or_default(),
             role: owned("role").unwrap_or_default(),
             size: owned("size").unwrap_or_default(),
-            specialist: specialists::named(info)?,
             cwd: owned("cwd").context("Missing worker directory")?,
             workspace: owned("workspace"),
+            branch: owned("branch"),
+            base: owned("base"),
+            run_dir: match owned("run_dir") {
+                Some(dir) => dir.into(),
+                None => workspace::run_dir(run)?,
+            },
             full: info["full"] == true,
             attempt: owned("attempt"),
             route: info["route"].clone(),
@@ -55,9 +60,10 @@ impl Daemon {
             if self.workers.with(run, id, |_| ()).is_ok() {
                 continue;
             }
-            let (_, messages) = batches
+            let (latest, messages) = batches
                 .entry(id.to_owned())
-                .or_insert_with(|| (info.clone(), Vec::new()));
+                .or_insert_with(|| (Value::Null, Vec::new()));
+            *latest = info;
             messages.push(msg);
         }
         for (id, (info, messages)) in batches {
@@ -65,14 +71,15 @@ impl Daemon {
             let mut pending = Vec::new();
             for msg in messages {
                 let seq = msg["seq"].as_i64().unwrap();
-                if msg["kind"] == "question" {
+                if msg["kind"] == "question" && msg["from"] == id {
                     worker.question = Some(seq);
                 } else {
-                    pending.push(Delivery {
-                        seq,
-                        text: text(&msg["text"]).into(),
-                    });
+                    pending.push(Delivery::from_message(&msg));
                 }
+            }
+            if info["held"] == true {
+                worker.status = "idle";
+                worker.held = std::mem::take(&mut pending);
             }
             self.restore_task(worker.agent()).await;
             self.workers.all.lock().unwrap().insert(id, worker.clone());

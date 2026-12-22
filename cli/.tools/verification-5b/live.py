@@ -248,7 +248,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="", dir=TEMP) as home:
         http, logs = ports()
         base = f"http://127.0.0.1:{http}"
-        env = dict(os.environ, FERN_HOME=home, TMPDIR=home, FERN_HTTP_PORT=str(http),
+        env = dict(os.environ, FERN_HOME=home, FERN_WORKSPACE=str(Path(home) / "workspace"),
+                   TMPDIR=home, FERN_HTTP_PORT=str(http),
                    FERN_OTLP_PORT=str(logs), CARGO_TARGET_DIR=str(TARGET))
         for key in ("FERN_AGENT", "FERN_RUN", "FERN_WORKER_TOKEN"):
             env.pop(key, None)

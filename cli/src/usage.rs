@@ -19,8 +19,24 @@ const ON_DEMAND_MS: i64 = 60_000;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const WINDOWS: [&str; 2] = ["5h", "week"];
-// Finds a provider executable on PATH. Tests inject fixtures instead.
-type Finder = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+#[derive(Clone)]
+enum Finder {
+    Installed,
+    #[cfg(test)]
+    Fixture(PathBuf),
+}
+impl Finder {
+    async fn find(&self, name: &str) -> Option<PathBuf> {
+        match self {
+            Self::Installed => crate::harness::need(name, "").await.ok(),
+            #[cfg(test)]
+            Self::Fixture(dir) => {
+                let path = dir.join(name);
+                path.is_file().then_some(path)
+            }
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Usage {
@@ -88,7 +104,7 @@ impl Default for Inner {
             pending: Mutex::new(None),
             generation: AtomicU64::new(0),
             cancelled: CancellationToken::new(),
-            finder: Arc::new(find_executable),
+            finder: Finder::Installed,
         }
     }
 }
@@ -335,7 +351,7 @@ async fn login_status(
     cancelled: &CancellationToken,
     finder: &Finder,
 ) -> Option<LoginStatus> {
-    let executable = finder(name)?;
+    let executable = finder.find(name).await?;
     let args: &[&str] = match name {
         "claude" => &["auth", "status", "--json"],
         "codex" => &["login", "status"],
@@ -376,7 +392,7 @@ async fn refresh_codex(
     if cancelled.is_cancelled() || !logged_in {
         return;
     }
-    let Some(executable) = finder("codex") else {
+    let Some(executable) = finder.find("codex").await else {
         return;
     };
     let snapshots = codex_read(&executable, cancelled).await;
@@ -414,7 +430,7 @@ async fn refresh_agy(
     if cancelled.is_cancelled() || !logged_in {
         return;
     }
-    let Some(executable) = finder("agy") else {
+    let Some(executable) = finder.find("agy").await else {
         return;
     };
     let result = async {
@@ -826,31 +842,6 @@ fn expire(state: &mut State, now: i64) {
     }
 }
 
-fn find_executable(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(name))
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &std::path::Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 fn sanitize_environment(command: &mut Command) {
     for key in [
         "ANTHROPIC_API_KEY",
@@ -972,10 +963,7 @@ esac
         // A Usage whose providers are only the fixtures, so PATH is never consulted.
         fn usage(&self) -> Usage {
             let dir = self.dir.path().to_owned();
-            let finder: Finder = Arc::new(move |name: &str| {
-                let path = dir.join(name);
-                path.is_file().then_some(path)
-            });
+            let finder = Finder::Fixture(dir);
             Usage {
                 inner: Arc::new(Inner {
                     finder,

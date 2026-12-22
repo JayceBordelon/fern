@@ -31,7 +31,7 @@ Run `fern status` to see your sessions, active workers and plan usage.
 
 ## Guides
 
-- [Worker messages and activity](garden.md)
+- [Worker messages and activity](messages.md)
 - [Workers and routing](multi-model.md)
 - [Configuration](config.md)
 - [Account and data](account.md)

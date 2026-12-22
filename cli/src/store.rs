@@ -11,11 +11,12 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, 
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
+mod files;
 mod messages;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 15;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -40,7 +41,7 @@ CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id);
 ";
 
 const UPSERT_RUN: &str = "INSERT INTO runs (run_id, harness, started_ms) VALUES (?1, ?2, ?3) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness";
-const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), specialist = COALESCE(excluded.specialist, agents.specialist), access = COALESCE(excluded.access, agents.access)";
+const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), access = COALESCE(excluded.access, agents.access)";
 /// Also fills in what the ledger needs, with the model and workspace as they are at this point in the batch.
 /// An agent without a workspace of its own is filed with the driver.
 const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code, estimated_usd, event_id, status, model, scope)
@@ -69,11 +70,12 @@ const EVENT_FIELDS: [&str; 16] = [
 ];
 const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY started_ms";
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
-const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents";
-const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents WHERE run_id = ?1";
-// Only daemon telemetry and agent messages may be replayed over loopback.
-const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL) ORDER BY seq LIMIT 512";
-const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL) ORDER BY seq LIMIT 512";
+const AGENTS: &str =
+    "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms FROM agents";
+const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms FROM agents WHERE run_id = ?1";
+// Only daemon telemetry, relative file changes and agent messages may be replayed over loopback.
+const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
+const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
 
 /// Work sent to the store thread. Each call runs to completion before the next one starts.
 enum Job {
@@ -314,6 +316,8 @@ impl Db {
                 upsert_run(&tx, run)?;
             } else if let Some(agent) = msg.get("agent") {
                 upsert_agent(&tx, agent)?;
+            } else if let Some(file) = msg.get_mut("file") {
+                file["seq"] = files::insert(&tx, file)?.into();
             } else if msg.get("msg").is_some() {
                 // Resume data stays on the store thread and never goes on the wire.
                 let recipients = msg.as_object_mut().unwrap().remove("resume");
@@ -327,7 +331,13 @@ impl Db {
                 }
                 let seq = messages::insert(&tx, message)?;
                 messages::track(&tx, message, seq, recipients)?;
+                let copy = messages::copy_for_lead(&tx, message, seq)?;
                 message["seq"] = seq.into();
+                if let Some(copy) = copy {
+                    fresh.push(msg);
+                    fresh.push(copy);
+                    continue;
+                }
             } else if let Some(event) = msg.get_mut("event") {
                 let Some(seq) = insert_event(&tx, event)? else {
                     continue;
@@ -367,7 +377,11 @@ impl Db {
             Some(run) => query_json(&self.conn, REPLAY_PAGE_OF_RUN, params![run, after, last]),
         }?;
         for row in &mut page {
-            if let Some(Value::String(body)) = row.as_object_mut().unwrap().remove("message") {
+            if let Some(Value::String(path)) = row.as_object_mut().unwrap().remove("file_path") {
+                *row = serde_json::json!({"seq":row["seq"],"run_id":row["run_id"],"agent_id":row["agent_id"],
+                    "kind":row["kind"],"ts_ms":row["ts_ms"],"path":path});
+            } else if let Some(Value::String(body)) = row.as_object_mut().unwrap().remove("message")
+            {
                 *row = messages::decode(row["seq"].as_i64().unwrap(), &body)?;
             }
         }
@@ -537,7 +551,7 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9..=11 => {}
+        9..=14 => {}
         _ => upgrade(&tx)?,
     }
     if from < 10 {
@@ -546,7 +560,22 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
     if from < 11 {
         tx.execute_batch(messages::SCHEMA)?;
     }
-    tx.execute_batch(messages::WORKER_INBOX)?;
+    if from < 12 {
+        tx.execute_batch(messages::WORKER_INBOX)?;
+    }
+    if from < 13 {
+        tx.execute_batch(files::SCHEMA)?;
+    }
+    if from < 14 {
+        tx.execute_batch(
+        "UPDATE agents SET role=specialist WHERE specialist IS NOT NULL;
+        ALTER TABLE agents DROP COLUMN specialist;
+        UPDATE worker_inbox SET resume = json_remove(
+            json_set(resume, '$.role', coalesce(json_extract(resume, '$.specialist'),json_extract(resume, '$.role'))),
+            '$.specialist') WHERE json_type(resume,'$.specialist') IS NOT NULL;",
+    )?;
+    }
+    tx.execute_batch(messages::PEERS)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -643,7 +672,6 @@ fn upsert_agent(tx: &Transaction<'_>, agent: &Value) -> Result<()> {
         field(agent, "effort"),
         field(agent, "access"),
         field(agent, "first_ms"),
-        field(agent, "specialist"),
     ])?;
     Ok(())
 }
@@ -890,7 +918,7 @@ PRAGMA user_version = 7;
         }
         assert_eq!(
             column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("specialist")
+            Some("first_ms")
         );
         let conn = Connection::open(&path)?;
         let mode = conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?;
@@ -1110,16 +1138,8 @@ PRAGMA user_version = 7;
         assert_eq!(
             column_names_of(&path, "agents")?,
             [
-                "run_id",
-                "agent_id",
-                "role",
-                "title",
-                "family",
-                "model",
-                "effort",
-                "access",
-                "first_ms",
-                "specialist"
+                "run_id", "agent_id", "role", "title", "family", "model", "effort", "access",
+                "first_ms"
             ]
         );
         assert!(
@@ -1161,7 +1181,7 @@ PRAGMA user_version = 7;
             vec![json!({"run_id": "r6", "harness": "claude", "started_ms": 500})]
         );
         assert_eq!(agents[0]["title"], "Ship the store");
-        assert_eq!(agents[0]["specialist"], Value::Null);
+        assert!(agents[0].get("specialist").is_none());
         assert_eq!(last, 3);
         let page = store.replay_page(0, last, Some("r6".to_owned())).await?;
         assert_eq!(page[0]["seq"], 3);
@@ -1213,7 +1233,7 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn v7_database_gains_the_specialist_column_and_keeps_every_row() -> Result<()> {
+    async fn v7_database_keeps_every_agent_and_replays_role_updates() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?.execute_batch(V7)?;
@@ -1231,7 +1251,7 @@ PRAGMA user_version = 7;
             json!({
                 "run_id": "r7", "agent_id": "w1", "role": "implementer", "title": "Wire the tool",
                 "family": "openai", "model": "gpt-6.3-astra", "effort": "xhigh", "access": "full",
-                "first_ms": 710, "specialist": null
+                "first_ms": 710
             })
         );
         assert_eq!(last, 4);
@@ -1249,26 +1269,26 @@ PRAGMA user_version = 7;
             .write(vec![agent("r7", "w1", json!("Wire the tool"), 710)])
             .await?;
         let mut named = agent("r7", "w1", Value::Null, 710);
-        named["agent"]["specialist"] = json!("tester");
+        named["agent"]["role"] = json!("tester");
         store.write(vec![named]).await?;
         let (_, agents, _) = store.replay_start(Some("r7".to_owned())).await?;
         let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
-        assert_eq!(worker["specialist"], "tester");
+        assert_eq!(worker["role"], "tester");
         assert_eq!(worker["title"], "Wire the tool");
         let main = agents.iter().find(|a| a["agent_id"] == "main").unwrap();
-        assert_eq!(main["specialist"], Value::Null);
+        assert!(main.get("specialist").is_none());
         store.close().await?;
 
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         assert_eq!(
             column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("specialist")
+            Some("first_ms")
         );
         // Opening the migrated database again changes nothing.
         let store = Store::open(&path).await?;
         let (_, agents, _) = store.replay_start(None).await?;
         let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
-        assert_eq!(worker["specialist"], "tester");
+        assert_eq!(worker["role"], "tester");
         store.close().await
     }
 
@@ -1295,7 +1315,7 @@ PRAGMA user_version = 7;
         );
         let (_, agents, last) = store.replay_start(None).await?;
         assert_eq!(last, 5);
-        assert!(agents.iter().any(|a| a["specialist"] == "analyst"));
+        assert!(agents.iter().any(|a| a["role"] == "analyst"));
         let mut fresh = event("new", NOW, "r7");
         fresh["event"]["agent_id"] = json!("w1");
         store.write(vec![fresh]).await?;
@@ -1308,12 +1328,12 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_specialist_stays_in_snapshots_and_survives_records_that_omit_it() -> Result<()> {
+    async fn a_role_stays_in_snapshots_and_survives_records_that_omit_it() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(&dir.path().join("fern.db")).await?;
-        let named = |run_id: &str, specialist: Value| {
+        let named = |run_id: &str, role: Value| {
             let mut record = agent(run_id, "w1", json!("Edit"), 1);
-            record["agent"]["specialist"] = specialist;
+            record["agent"]["role"] = role;
             record["agent"]["access"] = json!("full");
             record
         };
@@ -1323,36 +1343,32 @@ PRAGMA user_version = 7;
                 run("other", 1),
                 agent("r", "w1", Value::Null, 1),
                 named("r", json!("tester")),
-                agent("other", "w1", json!("Edit"), 1),
+                named("other", Value::Null),
             ])
             .await?;
-        let specialist_of = |agents: &[Value], run_id: &str| {
+        let role_of = |agents: &[Value], run_id: &str| {
             agents
                 .iter()
                 .find(|a| a["run_id"] == run_id)
-                .map(|a| a["specialist"].clone())
+                .map(|a| a["role"].clone())
         };
         let (_, agents, _) = store.replay_start(None).await?;
-        assert_eq!(specialist_of(&agents, "r"), Some(json!("tester")));
-        assert_eq!(specialist_of(&agents, "other"), Some(Value::Null));
+        assert_eq!(role_of(&agents, "r"), Some(json!("tester")));
+        assert_eq!(role_of(&agents, "other"), Some(Value::Null));
         let (_, one, _) = store.replay_start(Some("r".to_owned())).await?;
-        assert_eq!(specialist_of(&one, "r"), Some(json!("tester")));
+        assert_eq!(role_of(&one, "r"), Some(json!("tester")));
 
         // A resumed turn sends the same record. Telemetry sends none, and a null never erases it.
-        for record in [
-            named("r", json!("tester")),
-            agent("r", "w1", Value::Null, 1),
-            named("r", Value::Null),
-        ] {
+        for record in [named("r", json!("tester")), named("r", Value::Null)] {
             store.write(vec![record]).await?;
             let (_, agents, _) = store.replay_start(Some("r".to_owned())).await?;
-            assert_eq!(specialist_of(&agents, "r"), Some(json!("tester")));
+            assert_eq!(role_of(&agents, "r"), Some(json!("tester")));
             assert_eq!(agents[0]["access"], "full");
         }
         store.write(vec![named("r", json!("planner"))]).await?;
         let (_, agents, _) = store.replay_start(None).await?;
-        assert_eq!(specialist_of(&agents, "r"), Some(json!("planner")));
-        assert_eq!(specialist_of(&agents, "other"), Some(Value::Null));
+        assert_eq!(role_of(&agents, "r"), Some(json!("planner")));
+        assert_eq!(role_of(&agents, "other"), Some(Value::Null));
         store.close().await
     }
 
@@ -1360,17 +1376,23 @@ PRAGMA user_version = 7;
     async fn newer_schema_is_refused_without_edits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
+        let future = SCHEMA_VERSION + 1;
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 13;")?;
+            .execute_batch(&format!("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = {future};"))?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 13"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("schema version {future}")),
+            "{error}"
+        );
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 13);
+        assert_eq!(schema_version(&path)?, future);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
     }

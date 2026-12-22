@@ -123,3 +123,4 @@ pub mod sync;
 pub mod usage;
 mod wire;
 mod workers;
+pub mod workspace;

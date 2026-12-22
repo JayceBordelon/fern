@@ -2,7 +2,7 @@
 //! The directory is locked only for short in-memory changes, never while waiting for I/O.
 use crate::{
     daemon::{Daemon, messages::message},
-    failures, harness, local, now_ms, router,
+    failures, harness, local, now_ms, router, workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
@@ -31,8 +31,6 @@ mod recovery;
 use mailbox::{Delivery, Input, Mailbox};
 #[cfg(test)]
 mod lifecycle;
-mod specialists;
-use specialists::Specialist;
 
 const RECONNECT: &str = "Reconnecting...";
 
@@ -90,12 +88,12 @@ struct Worker {
     start_title: String,
     task: String,
     role: String,
-    /// What the driver asked it to be good at. It never changes the role, the access or the route.
-    specialist: Option<&'static Specialist>,
     size: String,
     prompt: String,
     full: bool,
     cwd: String,
+    branch: Option<String>,
+    run_dir: std::path::PathBuf,
     /// The ledger's name for `cwd`. Kept so an attempt ends in the workspace where it began.
     workspace: Option<String>,
     /// Names the latest process, one per start and follow-up. Until a retry starts its own, this is
@@ -121,6 +119,7 @@ struct Worker {
     token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
+    held: Vec<Delivery>,
     cancel: CancellationToken,
     done: CancellationToken,
 }
@@ -190,25 +189,37 @@ impl Worker {
             self.status
         }
     }
+    fn location(&self) -> Value {
+        json!({"path":self.cwd,"branch":self.branch,"base":self.base})
+    }
+    fn resolved(&self) -> Value {
+        json!({
+            "worker":self.id,"title":self.title,"status":self.state(),"task":self.task,"role":self.role,
+            "harness":self.harness(),"model":self.model(),"effort":self.route["effort"],
+            "effort_source":self.route["effort_source"],"access":{"full":self.full,"internet":true},
+            "workspace":self.location()
+        })
+    }
     fn status(&self) -> Value {
-        let mut v = self.route.clone();
+        let mut status = self.resolved();
         let fields = json!({
-            "worker":self.id,"title":self.title,"status":self.state(),"question":self.question,"role":self.role,
-            "access":if self.full{"full"}else{"workspace"},
+            "question":self.question,"reason":self.route["reason"],
             "session":self.output.session,"reply":self.output.reply,"error":self.output.error,
             "history":self.history,"delivered_seq":self.delivered_seq,
-            "pending":self.inbox.iter().flat_map(Mailbox::pending).collect::<Vec<_>>()
+            "pending":self.inbox.iter().flat_map(Mailbox::pending).chain(self.held.iter().map(|d| d.seq)).collect::<Vec<_>>()
         });
-        if let (Value::Object(route), Value::Object(fields)) = (&mut v, fields) {
-            route.extend(fields);
+        if let (Value::Object(map), Value::Object(fields)) = (&mut status, fields) {
+            map.extend(fields);
         }
-        if let Some(s) = self.specialist {
-            v["specialist"] = s.name.into();
-        }
-        v
+        status
     }
     fn failure(&self, at: i64) -> Value {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
+    }
+    fn prompt(&self, prompt: &str) -> String {
+        format!("{prompt}
+
+Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
     }
     /// The agent record Fern stores for this worker. Each start and resume sends it again.
     fn agent(&self) -> Value {
@@ -220,7 +231,7 @@ impl Worker {
             "neutral"
         };
         json!({"run_id":self.run,"agent_id":self.id,"role":self.role,"title":self.title,"family":family,"model":self.model(),
-            "effort":self.route["effort"],"access":self.full.then_some("full"),"specialist":self.specialist.map(|s|s.name),"first_ms":now_ms()})
+            "effort":self.route["effort"],"access":self.full.then_some("full"),"first_ms":now_ms()})
     }
 }
 impl Workers {
@@ -245,7 +256,7 @@ impl Workers {
         })
         .unwrap_or(false)
     }
-    pub(crate) fn clear_finished_mailboxes(&self, run: &str) {
+    pub(crate) fn clear_finished_mailboxes(&self, run: &str) -> bool {
         let mut all = self.all.lock().unwrap();
         if !all
             .values()
@@ -254,7 +265,9 @@ impl Workers {
             for worker in all.values_mut().filter(|w| w.run == run) {
                 worker.inbox = None;
             }
+            return true;
         }
+        false
     }
     pub(crate) fn running(&self, run: &str, id: &str) -> bool {
         self.with(run, id, |w| {
@@ -275,6 +288,12 @@ impl Workers {
             .values()
             .filter(|w| w.inbox.is_some())
             .count()
+    }
+    pub(crate) fn tasks(&self, run: &str) -> Vec<Value> {
+        let all = self.all.lock().unwrap();
+        let mut rows: Vec<_> = all.values().filter(|w| w.run == run).collect();
+        rows.sort_by_key(|w| w.id[1..].parse::<u64>().unwrap_or(0));
+        rows.into_iter().map(Worker::resolved).collect()
     }
     pub(crate) fn list(&self) -> Vec<Value> {
         let all = self.all.lock().unwrap();
@@ -410,7 +429,15 @@ impl Daemon {
             "Give the worker a short plain-language title."
         );
         let task = text(&args["task"]);
-        let role = args["role"].as_str().unwrap_or(role_name(task)?);
+        ensure!(
+            args.get("specialist").is_none(),
+            "Choose a role with role, using roles_list."
+        );
+        let role = args
+            .get("role")
+            .map(|v| v.as_str().context("Choose a role from roles_list."))
+            .transpose()?
+            .unwrap_or(role_name(task)?);
         let roles: Value = serde_json::from_str(include_str!("../roles.default.json"))?;
         let spec = roles["roles"]
             .as_array()
@@ -418,12 +445,17 @@ impl Daemon {
             .iter()
             .find(|r| r["name"] == role)
             .context("Unknown role. Call roles_list to see them.")?;
-        let specialist = specialists::named(args)?;
         let size = args["size"].as_str().unwrap_or("medium");
         let cwd = match args["cwd"].as_str() {
             Some(s) => s.to_string(),
             None => std::env::current_dir()?.to_string_lossy().to_string(),
         };
+        let own = workspace::own(task, args)?;
+        let full = args
+            .get("full_access")
+            .map(|v| v.as_bool().context("full_access must be a boolean."))
+            .transpose()?
+            .unwrap_or(true);
         disk::guard(&cwd).await?;
         let available = self.usage.available().await?;
         let guard = self.workers.changes.lock().await;
@@ -453,12 +485,15 @@ impl Daemon {
         {
             past.push(p.failure(now_ms()))
         }
-        let route = router::route(
+        let route = router::worker_route(
             task,
             size,
             &available,
             &past,
             args["model"].as_str(),
+            args.get("effort")
+                .map(|v| v.as_str().context("Choose a named effort."))
+                .transpose()?,
             now_ms(),
         )?;
         let (kind, attempt) = match &previous {
@@ -489,18 +524,23 @@ impl Daemon {
                     .await
             }
         }
-        let (base, repo) = failures::inspect_git(&cwd).await;
+        let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
+        let run_dir = workspace::run_dir(run)?;
+        disk::guard(run_dir.to_str().context("Invalid run directory")?).await?;
+        let place = workspace::Place::prepare(&cwd, &run_dir, &id, own).await?;
+        let cwd = place.path;
+        let base = place.base;
+        let (_, repo) = failures::inspect_git(&cwd).await;
         let user = self.sync.sharing_user().await;
         let before = if user.is_some() && base.is_none() {
             failures::snapshot_files(&cwd).await?
         } else {
             Value::Null
         };
-        let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
         let workspace = std::path::absolute(&cwd)
             .ok()
             .and_then(|path| local::workspace_id(&path).ok());
-        let request = specialists::brief(text(&spec["preamble"]), specialist, prompt);
+        let request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
         let w = Worker {
             id: id.clone(),
             run: run.into(),
@@ -509,13 +549,14 @@ impl Daemon {
             task: task.into(),
             size: size.into(),
             role: role.into(),
-            specialist,
             prompt: prompt.into(),
-            full: args["full_access"] == true,
+            full,
+            run_dir,
+            branch: place.branch,
             cwd,
             workspace,
             attempt,
-            route: route.clone(),
+            route,
             available,
             user,
             base,
@@ -535,14 +576,13 @@ impl Daemon {
             token: String::new(),
             pid: None,
             inbox: None,
+            held: Vec::new(),
             cancel: CancellationToken::new(),
             done: CancellationToken::new(),
         };
         let _guard = self.workers.changes.lock().await;
+        let result = w.resolved();
         self.spawn_worker(w, &request, kind, &[]).await?;
-        let mut result = route;
-        result["worker"] = id.into();
-        result["status"] = "working".into();
         Ok(result)
     }
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {
@@ -633,23 +673,30 @@ impl Daemon {
         self.activate(w, launch, kind, batch).await
     }
 
-    async fn launch(&self, w: &Worker, prompt: &str) -> Result<Launch> {
+    async fn launch(self: &Arc<Self>, w: &Worker, prompt: &str) -> Result<Launch> {
+        let prompt = w.prompt(prompt);
         let mut prepared = harness::worker(
             w.harness(),
             &w.run,
             &w.id,
             w.model(),
             text(&w.route["effort"]),
-            prompt,
+            &prompt,
             w.output.session.as_deref(),
             w.full,
-        )?;
+        )
+        .await?;
         // Routing, failure capture and earlier broadcasts can take time after
         // preflight. Recheck this particular volume at every spawn boundary.
         disk::guard(&w.cwd).await?;
+        workspace::prepare_caches(&w.run_dir)?;
+        workspace::environment(&mut prepared.cmd, &w.run_dir);
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let input = prepared.input.take().context("Missing worker input")?;
         let token = uuid::Uuid::new_v4().to_string();
+        if std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id) {
+            self.watch_files(&w.run, &w.id, std::path::Path::new(&w.cwd))?;
+        }
         let child = prepared
             .cmd
             .current_dir(&w.cwd)
@@ -897,11 +944,7 @@ impl Daemon {
             w.output.session.is_some(),
             "Cannot deliver queued messages without a session."
         );
-        let prompt = pending
-            .iter()
-            .map(|d| d.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let prompt = Delivery::join(pending);
         self.spawn_worker(w.clone(), &prompt, "worker.followed_up", pending)
             .await
     }
@@ -1379,39 +1422,29 @@ mod tests {
     }
 
     #[test]
-    fn a_specialist_changes_only_its_own_field_of_the_agent_record() {
-        for (harness, model, family, full) in [
-            ("claude", "claude-sonnet-5-5", "anthropic", true),
-            ("codex", "gpt-6.3-astra", "openai", false),
-            ("agy", "gemini-4-neon", "neutral", false),
-        ] {
-            let plain = started(harness, model, full);
-            let before = plain.agent();
-            assert_eq!(before["specialist"], Value::Null);
-            assert_eq!(before["family"], family);
-            assert_eq!(
-                before["access"],
-                if full { json!("full") } else { Value::Null }
-            );
-            for s in &specialists::SPECIALISTS {
-                let tagged = Worker {
-                    specialist: Some(s),
-                    ..plain.clone()
-                };
-                let after = tagged.agent();
-                assert_eq!(after["specialist"], s.name);
-                assert_eq!(tagged.status()["specialist"], s.name);
-                for key in [
-                    "run_id", "agent_id", "role", "title", "family", "model", "effort", "access",
-                ] {
-                    assert_eq!(before[key], after[key], "{} changed {key}", s.name);
-                }
-                assert_eq!(after["role"], "implementer");
-                assert_eq!(after["model"], model);
-                // A resumed turn rebuilds the record from the same worker.
-                let again = tagged.clone().agent();
-                assert_eq!(again["specialist"], after["specialist"]);
-            }
+    fn role_catalog_and_avatar_match_the_start_schema() {
+        let roles: Value = serde_json::from_str(include_str!("../roles.default.json")).unwrap();
+        let tools: Value = serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+        let schema = &tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "worker_start")
+            .unwrap()["inputSchema"]["properties"];
+        assert!(schema.get("specialist").is_none());
+        let names = roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|role| role["name"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(schema["role"]["enum"], json!(names));
+        for name in names {
+            let mut worker = started("codex", "gpt-6-luna", true);
+            worker.role = name.as_str().unwrap().into();
+            assert_eq!(worker.agent()["role"], name);
+            assert_eq!(worker.status()["role"], name);
+            assert!(worker.agent().get("specialist").is_none());
         }
     }
 }

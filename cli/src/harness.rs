@@ -12,6 +12,9 @@ use tempfile::{Builder, TempDir};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
+mod versions;
+pub(crate) use versions::need;
+
 fn otlp_url() -> &'static str {
     &crate::ports().otlp_url
 }
@@ -48,8 +51,7 @@ pub async fn driver(
     args: &[String],
     orchestrate: bool,
 ) -> Result<Prepared> {
-    validate_harness(harness)?;
-    let exe = need(harness)?;
+    let exe = need(harness, model).await?;
     driver_at(&exe, harness, run, session, model, args, orchestrate).await
 }
 
@@ -67,6 +69,8 @@ pub async fn desktop_codex(
     let fern = fern
         .to_str()
         .context("fern: the Fern CLI path must be UTF-8")?;
+    let chosen = versions::resolve("codex", "", path, Some(codex)).await?;
+    let codex = chosen.as_path();
     let mut command = codex_app_server(codex, cwd);
     let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
     command
@@ -77,6 +81,7 @@ pub async fn desktop_codex(
         command.arg("-c").arg(codex_prompt(prior.as_deref())?);
     }
     set_harness_env(&mut command, "codex", run, None);
+    crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(command)
 }
 
@@ -94,6 +99,14 @@ pub struct StreamTurn<'a> {
 }
 
 pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
+    let chosen = versions::desktop(turn.harness, turn.model, turn.exe)?;
+    desktop_stream_at(StreamTurn {
+        exe: &chosen,
+        ..turn
+    })
+}
+
+fn desktop_stream_at(turn: StreamTurn<'_>) -> Result<Prepared> {
     let StreamTurn {
         exe,
         fern,
@@ -160,6 +173,7 @@ pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     .stderr(Stdio::null())
     .kill_on_drop(true);
     set_harness_env(&mut cmd, harness, run, None);
+    crate::workspace::environment(&mut cmd, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd,
         workspace,
@@ -168,7 +182,7 @@ pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
 }
 
 #[expect(clippy::too_many_arguments)]
-pub fn worker(
+pub async fn worker(
     harness: &str,
     run: &str,
     id: &str,
@@ -178,8 +192,7 @@ pub fn worker(
     resume: Option<&str>,
     full: bool,
 ) -> Result<Prepared> {
-    validate_harness(harness)?;
-    let exe = need(harness)?;
+    let exe = need(harness, model).await?;
     worker_at(&exe, harness, run, id, model, effort, prompt, resume, full)
 }
 
@@ -203,22 +216,6 @@ fn validate_harness(harness: &str) -> Result<()> {
         "claude" | "codex" | "agy" => Ok(()),
         _ => Err(anyhow!("fern: unknown harness {harness}")),
     }
-}
-
-fn need(harness: &str) -> Result<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    find_executable_in(harness, &path)
-        .ok_or_else(|| anyhow!("fern: {harness} is not installed (not found on PATH)"))
-}
-
-fn find_executable_in(name: &str, path: &OsStr) -> Option<PathBuf> {
-    for directory in env::split_paths(path) {
-        let candidate = directory.join(name);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -246,8 +243,7 @@ pub async fn interactive_driver(
     args: &[String],
     orchestrate: bool,
 ) -> Result<Prepared> {
-    validate_harness(harness)?;
-    let exe = need(harness)?;
+    let exe = need(harness, model).await?;
     prepare_driver(&exe, harness, run, session, model, args, orchestrate, true).await
 }
 
@@ -356,6 +352,7 @@ async fn prepare_driver(
     }
 
     set_harness_env(&mut command, harness, run, None);
+    crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd: command,
         workspace,
@@ -929,6 +926,7 @@ fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf
         "download_url(*)".to_owned(),
         "mcp(fern/milestones)".to_owned(),
         "mcp(fern/tell_lead)".to_owned(),
+        "mcp(fern/tell_worker)".to_owned(),
         "mcp(fern/worker_state)".to_owned(),
         "mcp(fern/say)".to_owned(),
     ];
@@ -964,22 +962,12 @@ fn worker_at(
     resume: Option<&str>,
     full: bool,
 ) -> Result<Prepared> {
-    let worker_prompt = format!("{prompt}{}", worker_note(id, harness));
     let mut command = Command::new(exe);
     let workspace = match harness {
         "agy" => Some(agy_workspace(run, Some(id), false)?.0),
-        _ if !full => Some(private_tempdir("fern-worker-")?),
         _ => None,
     };
-    // The process monitor keeps this directory alive until the child exits.
-    // Reuse agy's existing --add-dir so it can also write temporary files.
-    if !full && let Some(dir) = &workspace {
-        command.env("TMPDIR", dir.path());
-        if harness == "claude" {
-            command.env("CLAUDE_CODE_TMPDIR", dir.path());
-        }
-    }
-    let input = match harness {
+    match harness {
         "claude" => {
             command.args([
                 "-p",
@@ -1023,7 +1011,6 @@ fn worker_at(
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
-            Some(claude_input(&worker_prompt))
         }
         "codex" => {
             command.arg("exec");
@@ -1071,7 +1058,6 @@ fn worker_at(
                 command.arg(resume);
             }
             command.arg("-");
-            Some(worker_prompt)
         }
         "agy" => {
             command.args(["--no-server", "--add-dir"]);
@@ -1097,8 +1083,6 @@ fn worker_at(
             if let Some(resume) = resume {
                 command.args(["--conversation", resume]);
             }
-            let message = json!({"event": "user", "message": {"content": worker_prompt}});
-            Some(format!("{message}\n"))
         }
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     };
@@ -1106,8 +1090,18 @@ fn worker_at(
     Ok(Prepared {
         cmd: command,
         workspace,
-        input,
+        input: Some(worker_input(harness, id, prompt)),
     })
+}
+
+pub(crate) fn worker_input(harness: &str, id: &str, prompt: &str) -> String {
+    let text = format!("{prompt}{}", worker_note(id, harness));
+    match harness {
+        "claude" => claude_input(&text),
+        "codex" => text,
+        "agy" => format!("{}\n", json!({"event":"user","message":{"content":text}})),
+        _ => unreachable!(),
+    }
 }
 
 pub(crate) fn claude_input(text: &str) -> String {
@@ -1348,7 +1342,11 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(worker("missing", "r", "w", "m", "low", "p", None, false).is_err());
+        assert!(
+            worker("missing", "r", "w", "m", "low", "p", None, false)
+                .await
+                .is_err()
+        );
     }
 
     #[test]
@@ -1702,7 +1700,13 @@ mod tests {
             let grants = settings["permissions"]["allow"].as_array().unwrap();
             assert!(grants.contains(&json!("read_url(*)")));
             assert!(grants.contains(&json!("download_url(*)")));
-            for name in ["milestones", "tell_lead", "worker_state", "say"] {
+            for name in [
+                "milestones",
+                "tell_lead",
+                "tell_worker",
+                "worker_state",
+                "say",
+            ] {
                 assert!(grants.contains(&json!(format!("mcp(fern/{name})"))));
             }
             for rule in grants {
@@ -1715,8 +1719,8 @@ mod tests {
                 );
             }
             assert_eq!(
-                Some(flag("--add-dir").clone()),
-                env_value(&worker.cmd, "TMPDIR")
+                Path::new(flag("--add-dir")),
+                worker.workspace.as_ref().unwrap().path()
             );
         }
     }
@@ -1737,6 +1741,7 @@ mod tests {
                 "download_url(*)",
                 "mcp(fern/milestones)",
                 "mcp(fern/tell_lead)",
+                "mcp(fern/tell_worker)",
                 "mcp(fern/worker_state)",
                 "mcp(fern/say)",
                 "read_file(/tools/cargo/bin)",
@@ -1750,23 +1755,36 @@ mod tests {
     }
 
     #[test]
-    fn worker_temp_directories_are_private_and_removed_after_each_attempt() {
+    fn sandbox_and_full_access_use_the_same_run_caches_across_attempts() {
+        let dir = crate::workspace::run_dir("r1").unwrap();
         for harness in ["claude", "codex", "agy"] {
-            let worker = sandboxed_worker(harness, None);
-            let resumed = sandboxed_worker(harness, Some("saved"));
-            let tmp = env_value(&worker.cmd, "TMPDIR").unwrap();
-            assert_ne!(Some(tmp.clone()), env_value(&resumed.cmd, "TMPDIR"));
-            assert_eq!(
-                env_value(&worker.cmd, "CLAUDE_CODE_TMPDIR").as_deref(),
-                (harness == "claude").then_some(tmp.as_str())
-            );
-            assert_eq!(
-                fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            fs::write(Path::new(&tmp).join("build.log"), "test").unwrap();
-            drop(worker);
-            assert!(!Path::new(&tmp).exists());
+            for full in [true, false] {
+                for resume in [None, Some("s")] {
+                    let mut worker = worker_at(
+                        Path::new(harness),
+                        harness,
+                        "r1",
+                        "w1",
+                        "m",
+                        "low",
+                        "task",
+                        resume,
+                        full,
+                    )
+                    .unwrap();
+                    crate::workspace::environment(&mut worker.cmd, &dir);
+                    for (name, folder) in [
+                        ("TMPDIR", "tmp"),
+                        ("CLAUDE_CODE_TMPDIR", "tmp"),
+                        ("CARGO_TARGET_DIR", "target"),
+                    ] {
+                        assert_eq!(
+                            env_value(&worker.cmd, name).unwrap(),
+                            dir.join(folder).to_str().unwrap()
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1845,7 +1863,7 @@ done
         let fern = Path::new("/opt/Fern Desktop/fern");
         let cwd = Path::new("/work/selected project 文");
         for harness in ["claude", "agy"] {
-            let prepared = desktop_stream(StreamTurn {
+            let prepared = desktop_stream_at(StreamTurn {
                 exe: Path::new("/stub/driver"),
                 fern,
                 cwd,
@@ -2119,7 +2137,10 @@ done
         let stub = dir.path().join("claude");
         executable(&stub, "#!/bin/sh\nexit 0\n");
         let path = env::join_paths([dir.path()]).unwrap();
-        assert_eq!(find_executable_in("claude", &path), Some(stub));
-        assert!(find_executable_in("codex", &path).is_none());
+        assert_eq!(
+            versions::candidates("claude", &path, None, None),
+            vec![stub]
+        );
+        assert!(versions::candidates("codex", &path, None, None).is_empty());
     }
 }

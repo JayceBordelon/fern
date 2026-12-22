@@ -225,7 +225,7 @@ async fn send_rpc(
     url: &str,
     run: &str,
     agent: Option<&str>,
-    worker_cwd: Option<&str>,
+    worker_cwd: &str,
     secret: &str,
     mut msg: Value,
 ) -> Option<Value> {
@@ -235,14 +235,17 @@ async fn send_rpc(
         .header("x-fern-token", secret);
     if let Some(w) = agent {
         request = request.header("x-fern-agent", w)
-    } else if let Some(cwd) = worker_cwd
-        && msg["method"] == "tools/call"
+    } else if msg["method"] == "tools/call"
         && msg["params"]["name"] == "worker_start"
         && let Some(args) = msg.pointer_mut("/params/arguments")
         && args.is_object()
-        && !args["cwd"].is_string()
     {
-        args["cwd"] = cwd.into();
+        // A long-lived daemon may have started in a different repository.
+        // Resolve relative overrides beside the lead as well.
+        args["cwd"] = match args["cwd"].as_str() {
+            Some(path) => json!(std::path::Path::new(worker_cwd).join(path)),
+            None => worker_cwd.into(),
+        };
     }
     let response = request.json(&msg).send().await;
     let id = msg.get("id")?;
@@ -255,8 +258,8 @@ async fn send_rpc(
         json!({"id":id,"jsonrpc":"2.0","error":{"code":-32000,"message":"the Fern daemon is not running"}}),
     )
 }
-fn resolve_worker_cwd(path: &str) -> Result<String> {
-    Ok(std::path::absolute(path)?
+fn resolve_worker_cwd(path: Option<&str>) -> Result<String> {
+    Ok(std::path::absolute(path.unwrap_or("."))?
         .to_str()
         .context("the workspace must be UTF-8")?
         .to_owned())
@@ -272,7 +275,7 @@ pub async fn relay(
         !channel || (agent.is_none() && worker_cwd.is_none()),
         "Only a terminal lead can enable --claude-channel."
     );
-    let worker_cwd = worker_cwd.map(resolve_worker_cwd).transpose()?;
+    let root = resolve_worker_cwd(worker_cwd)?;
     let (_connection, secret) = if agent.is_some() {
         (
             None,
@@ -283,22 +286,14 @@ pub async fn relay(
             env::var_os("FERN_WORKER_TOKEN").is_none(),
             "Workers cannot register as lead."
         );
-        let (connection, token) = crate::local::lead(run, worker_cwd.is_some()).await?;
+        let (connection, token) =
+            crate::local::lead(run, worker_cwd.map(|_| root.as_str())).await?;
         (Some(connection), token)
     };
     relay_io(
         tokio::io::stdin(),
         channel,
-        |msg| {
-            send_rpc(
-                daemon_url(),
-                run,
-                agent,
-                worker_cwd.as_deref(),
-                &secret,
-                msg,
-            )
-        },
+        |msg| send_rpc(daemon_url(), run, agent, &root, &secret, msg),
         |reply| {
             use std::io::Write;
             let mut output = std::io::stdout().lock();
@@ -536,7 +531,7 @@ mod tests {
                 json!({"id":id,"method":"tools/call","params":{"name":"worker_wait","arguments":{"timeout_s":600}}})
             )
         };
-        let send = |msg| send_rpc(&url, "r", None, None, &lead.secret, msg);
+        let send = |msg| send_rpc(&url, "r", None, ".", &lead.secret, msg);
         let (input, mut client) = tokio::io::duplex(512);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let exchange = relay_io(input, false, send, |row| {
@@ -605,13 +600,13 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         assert_eq!(
-            send_rpc(&url, "r1", Some("w2"), None, "worker", json!({"id":"a"}))
+            send_rpc(&url, "r1", Some("w2"), ".", "worker", json!({"id":"a"}))
                 .await
                 .unwrap()["id"],
             "a"
         );
         assert!(
-            send_rpc(&url, "r1", Some("w2"), None, "worker", json!({}))
+            send_rpc(&url, "r1", Some("w2"), ".", "worker", json!({}))
                 .await
                 .is_none()
         );
@@ -619,7 +614,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relay_defaults_only_desktop_worker_starts_to_the_chat_workspace() {
+    async fn terminal_and_desktop_worker_starts_use_the_lead_directory() {
         use axum::{Json, Router, routing::post};
         let app = Router::new().route("/mcp", post(|msg: Json<Value>| async move { msg }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -632,19 +627,21 @@ mod tests {
                 "title":"Edit","prompt":"Fix this","task":"implement"
             }}
         });
-        let local = resolve_worker_cwd(".").unwrap();
+        let local = resolve_worker_cwd(None).unwrap();
         assert_eq!(std::path::Path::new(&local), env::current_dir().unwrap());
-        for cwd in [local.as_str(), "/another chat/文"] {
+        let chat = resolve_worker_cwd(Some("/another chat/文")).unwrap();
+        for cwd in [local.as_str(), chat.as_str()] {
             let mut expected = start.clone();
             expected["params"]["arguments"]["cwd"] = cwd.into();
-            assert_eq!(send(&start, None, Some(cwd)).await.unwrap(), expected);
+            assert_eq!(send(&start, None, cwd).await.unwrap(), expected);
         }
-        let cwd = Some("/chat");
-        assert_eq!(send(&start, None, None).await.unwrap(), start);
+        let cwd = "/chat";
         assert_eq!(send(&start, Some("w2"), cwd).await.unwrap(), start);
         for path in ["/other worktree", "../sibling"] {
             start["params"]["arguments"]["cwd"] = path.into();
-            assert_eq!(send(&start, None, cwd).await.unwrap(), start);
+            let mut expected = start.clone();
+            expected["params"]["arguments"]["cwd"] = json!(std::path::Path::new(cwd).join(path));
+            assert_eq!(send(&start, None, cwd).await.unwrap(), expected);
         }
         start["params"]["arguments"] = json!([]);
         assert_eq!(send(&start, None, cwd).await.unwrap(), start);
