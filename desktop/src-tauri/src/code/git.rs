@@ -1,5 +1,5 @@
 // Git paths are literal, relative to the watched directory, even in a subdirectory.
-use super::{Result, Side};
+use super::{MAX_FILES, Result, Side};
 use rustix::fs::{Mode, OFlags, openat};
 use std::{
     collections::BTreeMap,
@@ -9,7 +9,7 @@ use std::{
     process::Stdio,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -20,7 +20,11 @@ const UNAVAILABLE: &str = "Cannot read this checkout.";
 const INVALID: &str = "Choose a changed file in this checkout.";
 const SPECIAL: &str = "Only regular files can be previewed.";
 
-type Changes = BTreeMap<String, char>;
+#[derive(Default)]
+pub(super) struct Changes {
+    pub files: BTreeMap<String, char>,
+    pub more: usize,
+}
 type Original = Result<Option<Vec<u8>>>;
 
 pub(super) struct Checkout {
@@ -32,15 +36,14 @@ pub(super) struct Checkout {
 
 // The enclosing command has one deadline for all its Git processes. Dropping
 // a read on timeout or at the byte limit also terminates its child.
-async fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+fn command(root: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"GIT_") {
             cmd.env_remove(key);
         }
     }
-    let mut child = cmd
-        .current_dir(root)
+    cmd.current_dir(root)
         .args([
             "--no-pager",
             "--no-optional-locks",
@@ -54,14 +57,20 @@ async fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    cmd
+}
+
+async fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+    let mut child = command(root, args)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
         .spawn()
         .map_err(|_| "Could not start Git.")?;
     let send = async {
@@ -198,7 +207,10 @@ impl Checkout {
             .map_err(|_| "Choose a Git workspace with an initial commit.")?;
         let mut tree = Self::new(path.into(), text(sha)?.trim())?;
         let mut budget = 2 * 1024 * 1024;
-        for name in tree.paths(".").await?.into_keys() {
+        for name in tree.paths(".").await?.files.into_keys() {
+            if name.ends_with('/') {
+                continue;
+            }
             let original = tree.read(&name, LIMIT.min(budget)).await;
             if let Ok(Some(bytes)) = &original {
                 budget -= bytes.len()
@@ -228,57 +240,75 @@ impl Checkout {
             "ls-files",
             "--others",
             "--exclude-standard",
+            "--directory",
+            "--no-empty-directory",
             "-z",
             "--",
             scope,
         ];
-        let (tracked, other) =
-            tokio::try_join!(git(&self.path, &diff, None), git(&self.path, &new, None))?;
-        let mut files = Changes::new();
-        let tracked = std::str::from_utf8(&tracked).map_err(|_| INVALID)?;
-        let mut fields = tracked.split_terminator('\0');
-        while let Some(kind) = fields.next() {
-            let path = fields.next().ok_or(INVALID)?;
-            if safe(path) {
-                files.insert(path.into(), kind.chars().next().ok_or(INVALID)?);
+        // A path listing can exceed the preview byte limit. Count the excess
+        // records without keeping their names in memory.
+        let mut changes = Changes::default();
+        for args in [diff.as_slice(), new.as_slice()] {
+            let mut child = command(&self.path, args)
+                .spawn()
+                .map_err(|_| "Could not start Git.")?;
+            let mut fields = BufReader::new(child.stdout.take().unwrap()).split(0);
+            while let Some(field) = fields.next_segment().await.map_err(|_| UNAVAILABLE)? {
+                let (kind, name) = if args[0] == "diff" {
+                    let kind = *field.first().ok_or(INVALID)? as char;
+                    let name = fields
+                        .next_segment()
+                        .await
+                        .map_err(|_| UNAVAILABLE)?
+                        .ok_or(INVALID)?;
+                    (kind, name)
+                } else {
+                    ('?', field)
+                };
+                let path = String::from_utf8(name).map_err(|_| INVALID)?;
+                if !safe(path.strip_suffix('/').unwrap_or(&path)) {
+                    continue;
+                }
+                // Dirty files are compared separately against the in-memory snapshot.
+                if self.before.get(&path).is_some_and(Result::is_ok) {
+                    continue;
+                }
+                if changes.files.len() < MAX_FILES {
+                    changes.files.insert(path, kind);
+                } else {
+                    changes.more += 1;
+                }
+            }
+            if !child.wait().await.map_err(|_| UNAVAILABLE)?.success() {
+                return Err(UNAVAILABLE);
             }
         }
-        for path in std::str::from_utf8(&other)
-            .map_err(|_| INVALID)?
-            .split_terminator('\0')
-        {
-            if safe(path) {
-                files.insert(path.into(), '?');
-            }
-        }
-        if files.len() > 4000 {
-            return Err("Too many changed files to list.");
-        }
-        Ok(files)
+        Ok(changes)
     }
 
     pub async fn changes(&self, scope: &str) -> Result<Changes> {
-        let mut files = self.paths(scope).await?;
+        let mut changes = self.paths(scope).await?;
         for (path, start) in &self.before {
             if scope != "." && scope != path {
                 continue;
             }
             let Ok(old) = start else { continue };
             let kind = match (old, self.read(path, LIMIT).await) {
-                (old, Ok(ref now)) if old == now => {
-                    files.remove(path);
-                    continue;
-                }
+                (old, Ok(ref now)) if old == now => continue,
                 (None, _) => 'A',
                 (_, Ok(None)) => 'D',
                 _ => 'M',
             };
-            files.insert(path.clone(), kind);
+            changes.files.insert(path.clone(), kind);
         }
-        Ok(files)
+        Ok(changes)
     }
 
     pub async fn preview(&self, name: &str, side: Side) -> Result<String> {
+        if name.ends_with('/') {
+            return Err("Untracked folder. Open it in your workspace to see its files.");
+        }
         let path = Path::new(name)
             .strip_prefix(&self.path)
             .unwrap_or(Path::new(name))
@@ -288,6 +318,7 @@ impl Checkout {
         let kind = *self
             .changes(path)
             .await?
+            .files
             .get(path)
             .ok_or("No changes in this run.")?;
         let current = self.read(path, LIMIT).await?.map(text).transpose()?;

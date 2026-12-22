@@ -439,6 +439,7 @@ async fn an_old_explicit_claude_reports_the_requirement_before_launch() {
     client.send("start").await;
     let error = client.event("error").await;
     let message = error["message"].as_str().unwrap();
+    assert!(!message.starts_with("fern:"), "{message}");
     assert!(message.contains("needs Claude Code 2.1.354 or later"));
     assert!(message.contains("2.1.353"), "{message}");
     assert!(!client.dir.0.join("launched").exists());
@@ -474,6 +475,62 @@ async fn claude_keeps_the_lead_and_its_background_work_until_chat_close() {
     for pid in pids.split_whitespace() {
         gone(pid.parse().unwrap()).await;
     }
+}
+
+#[tokio::test]
+async fn claude_background_turn_accepts_tools_permissions_and_a_follow_up() {
+    let mut client = Client::start("claude").await;
+    client.send("notify").await;
+    let first = client.event("sent").await;
+    let session = client.event("session").await;
+    client.event("item").await;
+    client.event("done").await;
+    let task = client.event("background").await;
+    let turn = task["turn"].as_str().unwrap();
+    assert_ne!(turn, first["turn"]);
+    assert_eq!(client.event("session").await, session);
+    let call = client.event("item").await;
+    assert_eq!(call["item"]["text"], "mcp__fern__roles_list");
+    assert_eq!(client.event("item").await["item"]["status"], "completed");
+    let approval = client.event("approval").await;
+    client
+        .tx
+        .send(Action::Decide {
+            request: approval["request"].as_u64().unwrap(),
+            allow: false,
+            choice: None,
+            answers: HashMap::new(),
+        })
+        .await
+        .unwrap();
+    client.tx.send(steer("more", turn, "s")).await.unwrap();
+    assert_eq!(client.event("steered").await, steered("s", turn, true));
+    assert_eq!(
+        client.event("item").await["item"]["text"],
+        "Background answer"
+    );
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn claude_background_output_before_a_user_echo_has_its_own_turn() {
+    let mut client = Client::start("claude").await;
+    client.send("background").await;
+    for event in ["sent", "session", "item", "done"] {
+        client.event(event).await;
+    }
+    client.send("behind").await;
+    let task = client.event("background").await;
+    client.event("session").await;
+    let output = client.event("item").await;
+    assert_eq!(output["item"]["text"], "Background answer");
+    assert_eq!(client.event("done").await["continuing"], true);
+    assert_ne!(client.event("sent").await["turn"], task["turn"]);
+    client.event("session").await;
+    let answer = client.event("item").await;
+    assert_eq!(answer["item"]["text"], "User answer");
+    assert_ne!(answer["item"]["id"], output["item"]["id"]);
+    assert_eq!(client.event("done").await["status"], "completed");
 }
 
 #[tokio::test]
@@ -1303,7 +1360,12 @@ async fn interrupt_drains_a_queued_claude_steer_before_sending_the_replacement()
     assert_eq!(end["continuing"], true);
     assert_eq!(client.event("sent").await["steer"], "s");
     client.event("session").await;
-    assert_eq!(client.event("item").await["item"]["text"], "Queued answer");
+    // This new turn outlasts the previous interrupt's ten-second deadline.
+    let reply = time::timeout(Duration::from_secs(16), client.events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply["item"]["text"], "Queued answer", "{reply}");
     assert_eq!(client.event("done").await["status"], "completed");
     client.send("instead").await;
     assert!(client.event("sent").await["steer"].is_null());
@@ -1312,6 +1374,21 @@ async fn interrupt_drains_a_queued_claude_steer_before_sending_the_replacement()
         "Replaced in place"
     );
     client.event("session").await;
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn overlapping_send_is_visible_and_does_not_interrupt_a_claude_turn() {
+    let mut client = Client::start("claude").await;
+    client.send("late-interrupt").await;
+    client.event("sent").await;
+    client.event("session").await;
+    client.send("extra").await;
+    let notice = client.event("notice").await;
+    assert!(notice["message"].as_str().unwrap().contains("not sent"));
+    client.tx.send(Action::Interrupt).await.unwrap();
+    client.event("item").await;
+    client.event("usage").await;
     assert_eq!(client.event("done").await["status"], "completed");
 }
 

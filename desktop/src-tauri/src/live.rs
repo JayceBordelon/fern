@@ -114,8 +114,20 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
     })
 }
 
-fn parse_row(line: &str, run: &str) -> Option<Value> {
+fn parse_row(line: &str, run: &str, after: &mut i64) -> Option<Value> {
     let mut row: Value = serde_json::from_str(line).ok()?;
+    let items = row.as_object()?;
+    if items.len() != 1 || items.values().next()?["run_id"] != run {
+        return None;
+    }
+    // Only events, files and messages share the replay sequence. Count events
+    // before filtering so a busy run doesn't keep replaying hidden tool calls.
+    if let Some(seq) = row["event"]["seq"]
+        .as_i64()
+        .or_else(|| row["file"]["seq"].as_i64())
+    {
+        *after = (*after).max(seq);
+    }
     if let Some(event) = row.get_mut("event").and_then(Value::as_object_mut) {
         if !matches!(
             event.get("kind")?.as_str()?,
@@ -131,8 +143,7 @@ fn parse_row(line: &str, run: &str) -> Option<Value> {
             )
         });
     }
-    let items = row.as_object()?;
-    (items.len() == 1 && items.values().next()?["run_id"] == run).then_some(row)
+    Some(row)
 }
 
 /// One open `/stream` response. Lines before the snapshot's end are its replay.
@@ -180,16 +191,17 @@ impl<R: AsyncRead + Unpin> Lines<R> {
 /// The run's roster: agents, their lifecycle, milestones, status lines and states.
 async fn roster(
     run: &str,
+    mut after: i64,
     request: impl Future<Output = reqwest::Result<reqwest::Response>>,
     emit: impl Fn(&str, Value),
-) {
+) -> i64 {
     let connection = |status: &str| emit("live-connection", json!({"run":run,"status":status}));
     connection("connecting");
     if let Some(mut lines) = open(request).await {
         #[cfg(feature = "preview-ledger")]
         let mut prices = crate::prices::Prices::default();
         while let Some((line, replay)) = lines.next(&|| connection("live")).await {
-            if let Some(row) = parse_row(&line, run) {
+            if let Some(row) = parse_row(&line, run, &mut after) {
                 #[cfg(feature = "preview-ledger")]
                 let row = {
                     let mut row = row;
@@ -199,11 +211,13 @@ async fn roster(
                 emit("live-row", row);
             } else if let Some(msg) = parse_msg(&line, run) {
                 // The roster is the layer's single ordered source for lifecycle and traffic.
+                after = after.max(msg["seq"].as_i64().unwrap_or_default());
                 emit("live-msg", json!({"run":run,"replay":replay,"msg":msg}));
             }
         }
     }
     connection("disconnected");
+    after
 }
 
 /// Messages for the lead after `after`. Returns the last sequence number delivered.
@@ -277,9 +291,10 @@ impl Live {
         let followed = run.clone();
         self.replace(Some(followed), async move {
             let people = async {
-                let url = format!("{}/stream?run={run}&after=0&snapshot=1", daemon());
+                let mut after = 0;
                 loop {
-                    roster(&run, http.get(&url).send(), &emit).await;
+                    let url = format!("{}/stream?run={run}&after={after}&snapshot=1", daemon());
+                    after = roster(&run, after, http.get(&url).send(), &emit).await;
                     time::sleep(Duration::from_secs(2)).await;
                 }
             };
@@ -390,7 +405,7 @@ mod tests {
     fn filter_irrelevant_activity_and_counts() {
         let usage = json!({"event":{"agent_id":"w1","run_id":"r","kind":"usage","tok_in":42,"tok_out":1,"estimated_usd":0.5}});
         assert_eq!(
-            parse_row(&usage.to_string(), "r"),
+            parse_row(&usage.to_string(), "r", &mut 0),
             Some(
                 json!({"event":{"agent_id":"w1","run_id":"r","kind":"usage","estimated_usd":0.5}})
             )
@@ -399,7 +414,8 @@ mod tests {
             assert!(
                 parse_row(
                     &json!({"event":{"agent_id":"w1","run_id":"r","kind":kind}}).to_string(),
-                    "r"
+                    "r",
+                    &mut 0
                 )
                 .is_none()
             );
@@ -462,7 +478,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .all(|l| parse_msg(l, &run).is_none() || parse_row(l, &run).is_none())
+                .all(|l| parse_msg(l, &run).is_none() || parse_row(l, &run, &mut 0).is_none())
         );
         assert!(parse_msg(&lines[11], "another").is_none());
         let long = json!({"msg":{"v":1,"seq":1,"run":"r","from":"w1","to":"lead","kind":"done",
@@ -484,7 +500,7 @@ mod tests {
             r#"{"msg":{"v":1,"seq":10,"run":"r","from":"w2","to":"lead","kind":"question","text":"No answer","escalated_from":8}}"#,
         ]);
         let messages = RefCell::new(Vec::new());
-        block_on(roster("r", future::ready(Ok(lines)), |name, data| {
+        block_on(roster("r", 0, future::ready(Ok(lines)), |name, data| {
             if name == "live-msg" {
                 messages.borrow_mut().push(data["msg"].clone());
             }
@@ -511,7 +527,7 @@ mod tests {
             &broadcast(3, json!([])),
         ]);
         let messages = RefCell::new(Vec::new());
-        block_on(roster("r", future::ready(Ok(lines)), |name, data| {
+        block_on(roster("r", 0, future::ready(Ok(lines)), |name, data| {
             if name == "live-msg" {
                 messages
                     .borrow_mut()
@@ -577,10 +593,37 @@ mod tests {
     }
 
     #[test]
+    fn roster_resumes_after_events_files_and_messages_even_if_filtered() {
+        let read = |after, line: &str| {
+            block_on(roster(
+                "r",
+                after,
+                future::ready(Ok(body(&[line]))),
+                |_, _| {},
+            ))
+        };
+        let after = read(
+            0,
+            r#"{"msg":{"v":1,"run":"r","seq":8,"from":"w2","to":"lead","kind":"note","text":"Hi"}}"#,
+        );
+        assert_eq!(after, 8);
+        let after = read(after, r#"{"file":{"run_id":"r","seq":10,"path":"a"}}"#);
+        assert_eq!(after, 10);
+        let after = read(
+            after,
+            r#"{"event":{"run_id":"r","seq":11,"kind":"tool_start","agent_id":"main"}}"#,
+        );
+        assert_eq!(after, 11);
+        assert_eq!(read(after, r#"{"event":{"run_id":"other","seq":50}}"#), 11);
+        assert_eq!(read(after, r#"{"agent":{"run_id":"r","seq":51}}"#), 11);
+    }
+
+    #[test]
     fn snapshot_only_goes_live_after_replay() {
         let events = RefCell::new(Vec::new());
         block_on(roster(
             "r",
+            0,
             future::ready(Ok(body(&[
                 "{\"snapshot\":\"begin\"}",
                 "{\"agent\":{\"run_id\":\"r\"}}",
@@ -610,6 +653,7 @@ mod tests {
         let events = RefCell::new(Vec::new());
         block_on(roster(
             "r1",
+            0,
             future::ready(Ok(response.into())),
             |name, data| {
                 events.borrow_mut().push(json!([name, data]));
@@ -633,6 +677,7 @@ mod tests {
         let events = RefCell::new(Vec::new());
         block_on(roster(
             &run,
+            0,
             future::ready(Ok(body(&lines))),
             |name, data| {
                 let label = match name {

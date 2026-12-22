@@ -207,8 +207,8 @@ pub async fn chat_open(
     };
     let key = options.key;
     let workspace = options.workspace.clone();
+    let code = code.inner().clone();
     let mut session = chat.0.lock().await;
-    code.start(&run, &workspace).await;
     let (tx, rx) = mpsc::channel(16);
     let local_scope =
         fern::local::workspace_id(&workspace).map_err(|_| "Cannot identify workspace.")?;
@@ -223,6 +223,8 @@ pub async fn chat_open(
     let observed = desk.clone();
     let recording = capture.clone();
     let task = tokio::spawn(async move {
+        // Capture the baseline before the first prompt, without holding the session lock.
+        code.start(&run, &options.workspace).await;
         let emit = |mut row: Value| {
             if row["type"] == "handoff_request" {
                 // The raw row never leaves this process.
