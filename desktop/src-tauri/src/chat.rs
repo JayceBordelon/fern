@@ -309,6 +309,27 @@ pub async fn chat_handoff(
     client: Option<String>,
 ) -> Result<()> {
     use fern::handoff::{Place, run};
+    // Check the installed client before taking the session and handoff locks.
+    let target = if action == "approve" && !crate::history::FIXTURE {
+        let tools = Tools::find()?;
+        match client.as_deref() {
+            Some("claude") => {
+                let chosen = tools.newest_claude().await?;
+                chosen.check(CLAUDE_HANDOFF.0)?;
+                Some((chosen.exe, chosen.path, CLAUDE_HANDOFF))
+            }
+            Some("codex") => Some((
+                tools
+                    .codex
+                    .ok_or("Install Codex and connect the server first.")?,
+                tools.path,
+                CODEX_HANDOFF,
+            )),
+            _ => return Err("Choose a client.".into()),
+        }
+    } else {
+        None
+    };
     let guard = chat.0.lock().await;
     let session = guard
         .as_ref()
@@ -323,14 +344,8 @@ pub async fn chat_handoff(
         }
         "stop" => desk.stop(request),
         "approve" if !crate::history::FIXTURE => {
-            let tools = Tools::find()?;
             let client = client.as_deref().ok_or("Choose a client.")?;
-            let (exe, (model, effort)) = match client {
-                "claude" => (tools.claude, CLAUDE_HANDOFF),
-                "codex" => (tools.codex, CODEX_HANDOFF),
-                _ => return Err("This client cannot verify its tools.".into()),
-            };
-            let exe = exe.ok_or("Install this client and connect the server first.")?;
+            let (exe, path, (model, effort)) = target.ok_or("Choose a client.")?;
             let cwd = session.workspace.clone();
             if fern::local::workspace_id(&cwd).ok().as_ref() != Some(&session.scope) {
                 return Err("Workspace changed. Reopen this chat.".into());
@@ -342,7 +357,7 @@ pub async fn chat_handoff(
                     grant,
                     Place {
                         exe: &exe,
-                        path: &tools.path,
+                        path: &path,
                         cwd: &cwd,
                         model,
                         effort,

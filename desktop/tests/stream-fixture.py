@@ -8,6 +8,9 @@ import time
 from pathlib import Path
 
 driver = Path(sys.argv[0]).name
+if driver == "claude" and sys.argv[1:] == ["--version"]:
+    print("2.1.354 (Claude Code)")
+    sys.exit(0)
 thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0000-4000-a000-000000000002",
           "agy": "00000000-0000-4000-a000-000000000003"}[driver]
 turn = 0

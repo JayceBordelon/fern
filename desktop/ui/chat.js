@@ -92,6 +92,8 @@ const driverName=()=>harnesses[driver.value]||"Fern";
 const current=()=>models.find(m=>m.id===model.value);
 const effortName=()=>effort.selectedOptions[0]?.text||"";
 const routeKey="fern.defaultRoute.v1";
+const claudeDefault="claude-opus-5-6";
+const initialEffort=(id,level)=>id===claudeDefault||id==="claude-sonnet-5-6"?"medium":level;
 let defaultRoute=null, needsRoute=false, source="user";
 function useDefault(){
   needsRoute=!defaultRoute;
@@ -461,7 +463,8 @@ function resume(row){
   driver.value=row.driver||"codex";
   workspace=row.workspace;thread=row.thread;run=row.run||null;title=row.title||"Saved chat";
   const match=defaultRoute&&models.find(m=>m.id===defaultRoute.model&&m.harness===driver.value);
-  options(row.model||match?.id||"gpt-6.3-astra",row.effort||(match&&(!row.model||match.id===row.model)?defaultRoute.effort:"xhigh"));
+  const preferred=row.model||match?.id||(driver.value==="claude"?claudeDefault:"gpt-6.3-astra");
+  options(preferred,row.effort||(match?.id===preferred?defaultRoute.effort:initialEffort(preferred,"xhigh")));
   if(!current()){reset();error("This client has no available models.");return;}
   if((row.model?model.value!==row.model:!match)||(row.effort&&row.effort!==effort.value)){
     askRoute(true);return;
@@ -493,7 +496,8 @@ async function start(){
     if((event.metaKey||event.ctrlKey) && event.key==="n" && !phase){event.preventDefault();reset();}
   });
   workspace=info.workspace;
-  models=info.models;
+  // The picker combines all harnesses. Put Opus first for Claude without changing the saved route.
+  models=info.models.sort((a,b)=>Number(b.id===claudeDefault)-Number(a.id===claudeDefault));
   initTheme($("appearance"));
   historyPanel=initHistory(body=>local("ledger",body));
   recall=initRecall({mount:$("recall"),transcript:$("messages"),stats:$("memory-impact"),
@@ -596,7 +600,7 @@ async function start(){
   model.onchange=()=>{
     const changed=driver.value!==current()?.harness;
     driver.value=current()?.harness||"codex";
-    efforts(models,model.value,"effort",changed?"xhigh":effort.value);
+    efforts(models,model.value,"effort",initialEffort(model.value,changed?"xhigh":effort.value));
     if(changed)toolStatus="";
     if(!$("preferences").hasAttribute("data-routing"))saveRoute();
     recall.clear();

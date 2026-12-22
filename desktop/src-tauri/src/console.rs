@@ -85,6 +85,13 @@ pub async fn console_open(
     let run = format!("r{}", Uuid::new_v4().simple());
     let args = options.arguments(&run)?;
     let follow = args[0] == "session";
+    let path = if follow && options.driver == "claude" {
+        let claude = tools.newest_claude().await?;
+        claude.check(&options.model)?;
+        claude.path
+    } else {
+        tools.path
+    };
     let mut command = Command::new(tools.fern);
     command
         .args(args)
@@ -96,7 +103,7 @@ pub async fn console_open(
         .env_remove("TERM_PROGRAM")
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
-        .env("PATH", tools.path);
+        .env("PATH", path);
     let driver = if follow {
         options.driver
     } else {

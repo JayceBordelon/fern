@@ -7,6 +7,7 @@ import {setImmediate as settle} from "node:timers/promises";
 function element(localName){
   return {localName,children:[],dataset:{},value:"",selectedOptions:[],hidden:true,
     classList:{add(){},toggle(){},contains:()=>false},
+    hasAttribute(name){return Object.hasOwn(this,name);},
     setAttribute(name,value){this[name]=value;},removeAttribute(name){delete this[name];},
     replaceChildren(...children){this.children=[];this.append(...children);},
     append(...children){for(const node of children){if(typeof node==="object")node.parent=this;this.children.push(node);}},
@@ -40,7 +41,10 @@ async function setup(t,driver="codex",mac=true,live=false){
     getItem:key=>key==="fern.defaultRoute.v1"?JSON.stringify({model:"m",effort:"high"}):storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)
   }});
   globalThis.window={__TAURI__:{event:{listen:async(name,fn)=>events[name]=fn},core:{invoke:async(name,args)=>{
-    if(name==="chat_info")return {workspace:"/project",models:[{harness:driver,id:"m",name:"Fixture",efforts:["high"]}]};
+    if(name==="chat_info")return {workspace:"/project",models:[
+      {harness:driver,id:"m",name:"Fixture",efforts:["high"]},
+      ...["claude-fable-5-2","claude-opus-5-6","claude-sonnet-5-6"].map(id=>({id,harness:"claude",name:id,efforts:["medium","high","xhigh"]}))
+    ]};
     if(name==="chat_open")opens.push(args.options);
     if(name==="chat_action")actions.push(args.action);
     return {};
@@ -86,6 +90,23 @@ async function setup(t,driver="codex",mac=true,live=false){
   if(live)t.after(()=>events["fern-follow"]({detail:""}));
   return {field,actions,emit,key,opens,ready,nodes,signals,prepared,mail,mark,deliver:detail=>events["fern-deliver"]({detail}),escape:()=>events.keydown({key:"Escape",preventDefault(){}})};
 }
+
+test("Claude 5.6 starts at medium and leaves the saved route alone",async t=>{
+  const {emit,nodes}=await setup(t,"claude");
+  emit("done",{status:"completed"});
+  assert.equal(nodes.model.value,"m");
+  assert.equal(nodes.effort.value,"high");
+  for(const id of ["claude-opus-5-6","claude-sonnet-5-6"]){
+    nodes.model.value=id;nodes.model.onchange();
+    assert.equal(nodes["chat-driver"].value,"claude");
+    assert.equal(nodes.effort.value,"medium");
+    nodes.effort.value="high";nodes.effort.onchange();
+    assert.equal(nodes.effort.value,"high");
+  }
+  nodes.compose.onclick();
+  assert.equal(nodes.model.value,"m");
+  assert.equal(nodes.effort.value,"high");
+});
 
 test("The upgrade status lasts until the chat connects or the person cancels",async t=>{
   for(const cancel of [false,true]){

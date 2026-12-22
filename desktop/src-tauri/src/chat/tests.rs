@@ -24,7 +24,7 @@ impl Client {
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         let tools = Tools {
             codex: Some(exe.clone()),
-            claude: Some(exe.clone()),
+            claude: vec![exe.clone()],
             agy: Some(exe),
             fern: dir.0.join("fern"),
             path: "/usr/bin:/bin".into(),

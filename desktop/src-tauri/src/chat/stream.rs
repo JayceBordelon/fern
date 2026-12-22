@@ -246,15 +246,20 @@ pub(super) async fn drive(
     emit: &(impl Fn(Value) + Sync),
 ) -> Result<()> {
     let driver = opts.driver.as_str();
-    let exe = match driver {
-        "claude" => tools
-            .claude
-            .as_deref()
-            .ok_or("Install Claude Code to use this harness.")?,
-        "agy" => tools
-            .agy
-            .as_deref()
-            .ok_or("Install Antigravity CLI to use this harness.")?,
+    let client = if driver == "claude" {
+        Some(tools.newest_claude().await?)
+    } else {
+        None
+    };
+    let (exe, path) = match &client {
+        Some(client) => (&client.exe, &client.path),
+        None if driver == "agy" => (
+            tools
+                .agy
+                .as_ref()
+                .ok_or("Install Antigravity CLI to use this harness.")?,
+            &tools.path,
+        ),
         _ => return Err("Unknown harness.".into()),
     };
     let mut session = opts.thread.map(|id| id.to_string());
@@ -288,6 +293,12 @@ pub(super) async fn drive(
             emit(
                 json!({"type":"error","message":"Check the selected model, effort and message size."}),
             );
+            continue;
+        }
+        if let Some(client) = &client
+            && let Err(message) = client.check(&model)
+        {
+            emit(json!({"type":"error","message":message}));
             continue;
         }
         let content = if driver == "claude" {
@@ -326,7 +337,7 @@ pub(super) async fn drive(
             } else {
                 let mut child = prepared
                     .cmd
-                    .env("PATH", &tools.path)
+                    .env("PATH", path)
                     .stderr(Stdio::piped())
                     .process_group(0)
                     .spawn()

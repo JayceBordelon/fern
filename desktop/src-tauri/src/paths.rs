@@ -8,7 +8,7 @@ use std::{
 
 pub struct Tools {
     pub codex: Option<PathBuf>,
-    pub claude: Option<PathBuf>,
+    pub claude: Vec<PathBuf>,
     pub agy: Option<PathBuf>,
     pub fern: PathBuf,
     pub path: OsString,
@@ -81,7 +81,11 @@ impl Tools {
         };
         let lookup = |name: &str| bins.iter().map(|dir| dir.join(name)).find(executable);
         let codex = lookup("codex");
-        let claude = lookup("claude");
+        let claude = bins
+            .iter()
+            .map(|dir| dir.join("claude"))
+            .filter(executable)
+            .collect();
         let agy = lookup("agy");
         // Trust only the actual bundle's regular sibling, even if the launcher
         // started in a parent of the installation. Never add this dir to PATH.
@@ -108,6 +112,84 @@ impl Tools {
             fern,
             path,
         })
+    }
+    // Only probe when Claude is requested. PATH decides ties between identical versions.
+    pub async fn newest_claude(&self) -> Result<Claude, String> {
+        use futures_util::future::join_all;
+        if self.claude.is_empty() {
+            return Err("Install Claude Code to use this harness.".into());
+        }
+        let mut best: Option<Claude> = None;
+        for batch in self.claude.chunks(4) {
+            let probes = batch.iter().map(|exe| Claude::probe(exe, &self.path));
+            for candidate in join_all(probes).await.into_iter().flatten() {
+                if best.as_ref().is_none_or(|b| candidate.version > b.version) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        best.ok_or_else(|| {
+            "Could not check the Claude Code version. Check your installation.".into()
+        })
+    }
+}
+
+pub struct Claude {
+    pub exe: PathBuf,
+    pub path: OsString,
+    version: [u64; 3],
+}
+
+impl Claude {
+    async fn probe(exe: &Path, path: &OsStr) -> Option<Self> {
+        use std::{process::Stdio, time::Duration};
+        use tokio::{process::Command, time::timeout};
+        let bin = exe.parent()?;
+        let path = env::join_paths(
+            std::iter::once(bin.to_owned()).chain(env::split_paths(path).filter(|p| p != bin)),
+        )
+        .ok()?;
+        let mut cmd = Command::new(exe);
+        fern::harness::clean_env(&mut cmd);
+        cmd.arg("--version")
+            .env("PATH", &path)
+            .current_dir(bin)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let output = timeout(Duration::from_secs(5), cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let number = std::str::from_utf8(&output.stdout)
+            .ok()?
+            .split_whitespace()
+            .next()?;
+        let version = number
+            .split('.')
+            .map(str::parse)
+            .collect::<Result<Vec<u64>, _>>()
+            .ok()?
+            .try_into()
+            .ok()?;
+        Some(Self {
+            exe: exe.to_owned(),
+            path,
+            version,
+        })
+    }
+
+    pub fn check(&self, model: &str) -> Result<(), String> {
+        if matches!(model, "claude-opus-5-6" | "claude-sonnet-5-6") && self.version < [2, 1, 354] {
+            let [major, minor, patch] = self.version;
+            return Err(format!(
+                "Claude 5.6 needs Claude Code 2.1.354 or newer. Found {major}.{minor}.{patch}. Update Claude Code or choose another model."
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -155,6 +237,40 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"").unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn newest_claude_wins_over_path_and_older_versions_explain_the_limit() {
+        fixture("claude", |home| {
+            let system = home.join("system");
+            executable(&system.join("fern"));
+            let nvm = home.join(".nvm/versions/node/v20.19.3/bin");
+            let install = |bin: &Path, version: &str| {
+                let exe = bin.join("claude");
+                executable(&exe);
+                fs::write(exe, format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho '{version} (Claude Code)'\n")).unwrap();
+            };
+            let choose = || {
+                let tools = Tools::find_in(system.as_os_str(), Some(home), None, &[], &[]).unwrap();
+                tauri::async_runtime::block_on(tools.newest_claude()).unwrap()
+            };
+            install(&system, "2.1.353");
+            let old = choose();
+            for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+                let reason = old.check(id).unwrap_err();
+                assert!(reason.contains("2.1.354") && reason.contains("2.1.353"));
+            }
+            old.check("claude-opus-5-5").unwrap();
+            install(&nvm, "2.1.354");
+            let newest = choose();
+            assert_eq!(newest.exe, nvm.join("claude"));
+            assert_eq!(env::split_paths(&newest.path).next(), Some(nvm.clone()));
+            newest.check("claude-opus-5-6").unwrap();
+            install(&system, "2.1.1000");
+            assert_eq!(choose().exe, system.join("claude"));
+            install(&system, "unreadable");
+            assert_eq!(choose().exe, nvm.join("claude"));
+        });
     }
 
     #[test]

@@ -277,9 +277,11 @@ async function suite(){
   enter();
   await until("first message prompts for routing",()=>$("preferences").hasAttribute("data-routing"));
   await capture("choose-model");
+  check([...$("model").options].find(row=>row.text.includes("Claude Code")).value==="claude-opus-5-6","Opus first for Claude");
   document.querySelector("#model + .picker").click();
   await until("routing picker is usable",()=>visible($("picker-list")));
   [...$("picker-list").children].find(row=>row.textContent.includes("Sonnet")).click();
+  check($("model").value==="claude-sonnet-5-6"&&$("effort").value==="medium","Claude 5.6 default effort");
   $("preferences").close();
   await until("cancel preserves draft",()=>!$("preferences").hasAttribute("data-routing")&&$("message").value==="choose a route"&&idle());
   $("message").value="";
