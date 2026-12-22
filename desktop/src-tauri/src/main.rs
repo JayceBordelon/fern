@@ -48,8 +48,29 @@ async fn render_failed(driver: String) {
 async fn recent_failures() -> serde_json::Value {
     diagnostics::recent().await
 }
+
+fn configure() -> Result<(), String> {
+    fern::configure_ports().map_err(|e| e.to_string())?;
+    if let Some(home) = std::env::var_os("FERN_HOME") {
+        // The engine and its children can have different working directories.
+        if !std::path::Path::new(&home).is_absolute() {
+            return Err("Set FERN_HOME to an absolute folder path.".into());
+        }
+        std::fs::create_dir_all(fern::state_dir())
+            .map_err(|e| format!("Could not open the FERN_HOME folder. {e}"))?;
+    }
+    Ok(())
+}
+
 fn main() {
-    fern::configure_ports().expect("invalid Fern daemon ports");
+    if let Err(message) = configure() {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Fern could not start")
+            .set_description(message)
+            .show();
+        return;
+    }
     let mut context = tauri::generate_context!();
     context.package_info_mut().version = fern::VERSION.parse().expect("release version");
     context.config_mut().version = Some(fern::VERSION.into());
@@ -117,4 +138,45 @@ fn main() {
         #[cfg(target_os = "macos")]
         dock::on_event(app, event);
     });
+}
+
+#[test]
+fn isolated_startup() {
+    // Ports are set once per process. Keep the test runner's environment intact.
+    if let Ok(expected) = std::env::var("TEST_FERN_STARTUP") {
+        let result = configure();
+        if expected.is_empty() {
+            result.unwrap();
+            assert_eq!(fern::daemon_url(), "http://127.0.0.1:58123");
+            assert_eq!(fern::state_dir(), std::env::temp_dir());
+            assert_eq!(fern::config_dir(), fern::state_dir());
+        } else {
+            assert!(result.unwrap_err().contains(&expected));
+        }
+        return;
+    }
+    let home = std::env::temp_dir();
+    let exe = std::env::current_exe().unwrap();
+    for (dir, http, otlp, error) in [
+        (home.as_path(), "58123", "58124", ""),
+        (&home, "0", "58124", "FERN_HTTP_PORT"),
+        (&home, "58123", "bad", "FERN_OTLP_PORT"),
+        (&home, "58123", "58123", "must differ"),
+        (&exe, "58123", "58124", "FERN_HOME"),
+        (std::path::Path::new(""), "58123", "58124", "FERN_HOME"),
+    ] {
+        let child = std::process::Command::new(&exe)
+            .args(["--exact", "isolated_startup"])
+            .env("TEST_FERN_STARTUP", error)
+            .env("FERN_HOME", dir)
+            .env("FERN_HTTP_PORT", http)
+            .env("FERN_OTLP_PORT", otlp)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+    }
 }
