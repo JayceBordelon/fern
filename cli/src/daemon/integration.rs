@@ -470,6 +470,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                     "roles_list",
                     "say",
                     "tell_lead",
+                    "tell_worker",
                     "worker_state"
                 ]
             );

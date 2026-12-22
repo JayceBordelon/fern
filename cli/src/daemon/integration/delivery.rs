@@ -319,6 +319,122 @@ async fn until(condition: impl Fn() -> bool) {
 }
 
 #[tokio::test]
+async fn restart_peer_question_uses_echo_and_resumes_the_asker() {
+    if !isolated_here("restart_peer_question_uses_echo_and_resumes_the_asker") {
+        return;
+    }
+    let app = reopen().await;
+    let a = start(&app, "gpt-6.3-astra", "ask").await;
+    let b = start(&app, "claude-sonnet-5-5", "interactive").await;
+    let q = json!({"to":b,"kind":"question","text":"Which file?"});
+    assert!(
+        invoke(&app, Some("r"), None, "tell_worker", &q)
+            .await
+            .is_err()
+    );
+    for to in ["*", "lead", &a, "w404"] {
+        let bad = json!({"to":to,"kind":"note","text":"no"});
+        assert!(
+            invoke(&app, Some("r"), Some(&a), "tell_worker", &bad)
+                .await
+                .is_err()
+        );
+    }
+    let mut bus = app.publish.subscribe();
+    let reply = invoke(&app, Some("r"), Some(&a), "tell_worker", &q)
+        .await
+        .unwrap();
+    assert!(reply.as_str().unwrap().contains("End your turn now"));
+    let seq = tool(&app, "worker_status", json!({"worker":a})).await["question"]
+        .as_i64()
+        .unwrap();
+    let live = loop {
+        let line = bus.recv().await.unwrap();
+        if line["msg"]["seq"] == seq {
+            break line;
+        }
+    };
+    assert_eq!(live["msg"]["from"], a);
+    assert_eq!(live["msg"]["to"], b);
+    assert!(live["msg"].get("recipients").is_none());
+    assert!(live.get("resume").is_none());
+    let replay = app
+        .store
+        .replay_page(seq - 1, seq + 1, Some("r".into()))
+        .await
+        .unwrap();
+    assert_eq!(replay[0], live["msg"]);
+    assert_eq!(replay[1]["copy_of"], seq);
+    assert_eq!(replay[1]["recipient"], b);
+    assert_eq!(replay[1]["to"], "lead");
+    assert_eq!(replay[1]["kind"], "note");
+    assert!(
+        app.store
+            .pending_messages("r".into(), now_ms())
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    let answer = json!({"to":a,"kind":"answer","re":seq,"text":"main.rs"});
+    assert!(
+        invoke(
+            &app,
+            Some("r"),
+            None,
+            "worker_send",
+            &json!({"worker":a,"message":"invalid","re":seq})
+        )
+        .await
+        .is_err()
+    );
+    fs::write("release", "").unwrap();
+    until(|| {
+        app.workers
+            .list()
+            .iter()
+            .any(|w| w["id"] == a && w["pid"].is_null())
+    })
+    .await;
+    let sent = invoke(&app, Some("r"), Some(&b), "tell_worker", &answer)
+        .await
+        .unwrap();
+    assert_eq!(sent["delivery"], "resumed");
+    assert!(
+        app.store
+            .due_questions(now_ms() + 121_000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    tool(&app, "worker_send", json!({"worker":b,"message":"finish"})).await;
+    until(|| app.workers.list().iter().all(|w| w["pid"].is_null())).await;
+    let records = fs::read_to_string("w2.input").unwrap();
+    assert!(records.contains(&format!("question #{seq} from w1")));
+    assert!(records.contains(&format!("kind answer, re {seq}.")));
+    let answer = fs::read_to_string("w1.resume").unwrap();
+    assert!(answer.contains(&format!("In reply to #{seq}.\nmain.rs")));
+    assert_eq!(
+        tool(&app, "worker_status", json!({"worker":a})).await["delivered_seq"],
+        sent["seq"]
+    );
+    let (batch, _) = app
+        .store
+        .pending_messages("r".into(), now_ms() + 60_000)
+        .await
+        .unwrap();
+    assert!(batch.iter().any(|m| m["copy_of"] == sent["seq"]));
+    assert!(
+        app.store
+            .worker_pending("r".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn restart_keeps_idle_mail_asleep_until_woken() {
     if !isolated_here("restart_keeps_idle_mail_asleep_until_woken") {
         return;

@@ -1,6 +1,59 @@
 //! Agent messages share the ledger cursor and deletion rules. Their text is
 //! local to messaging and never part of telemetry, history export or sync.
 use super::*;
+use serde_json::json;
+
+// A peer message owns its deadline. Deleting the ledger entry also drops
+// it from the rate counters and escalation queue.
+pub(super) const PEERS: &str = "
+CREATE TABLE peer_messages (
+    seq INTEGER PRIMARY KEY REFERENCES events(seq) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    due_ms INTEGER
+);
+CREATE INDEX peers_run ON peer_messages(run_id);
+CREATE INDEX peers_due ON peer_messages(due_ms) WHERE due_ms IS NOT NULL;
+";
+
+pub(super) fn copy_for_lead(tx: &Transaction<'_>, msg: &Value, seq: i64) -> Result<Option<Value>> {
+    if let Some(original) = msg["escalated_from"]
+        .as_i64()
+        .or_else(|| msg["re"].as_i64())
+    {
+        tx.execute(
+            "UPDATE peer_messages SET due_ms = NULL WHERE seq = ?1",
+            [original],
+        )?;
+    }
+    if msg["from"] == "lead" || msg["to"] == "lead" {
+        return Ok(None);
+    }
+    let due = (msg["kind"] == "question").then(|| msg["ts_ms"].as_i64().unwrap() + 120_000);
+    tx.execute(
+        "INSERT INTO peer_messages (seq,run_id,due_ms) VALUES (?1,?2,?3)",
+        params![seq, msg["run"].as_str(), due],
+    )?;
+    let mut note = msg.clone();
+    note["to"] = "lead".into();
+    note["kind"] = "note".into();
+    note["re"] = Value::Null;
+    note["copy_of"] = seq.into();
+    note["recipient"] = msg["to"].clone();
+    let reply = msg["re"]
+        .as_i64()
+        .map(|q| format!(" in reply to #{q}"))
+        .unwrap_or_default();
+    note["text"] = format!(
+        "[{} to {}, #{}{reply}] {}",
+        msg["kind"].as_str().unwrap(),
+        msg["to"].as_str().unwrap(),
+        seq,
+        msg["text"].as_str().unwrap()
+    )
+    .into();
+    note["seq"] = insert(tx, &note)?.into();
+    Ok(Some(json!({"msg":note})))
+}
 
 pub(super) const SCHEMA: &str = "
 ALTER TABLE events ADD COLUMN message TEXT;
@@ -46,13 +99,13 @@ pub(super) fn track(
     Ok(())
 }
 
-fn check_reply(tx: &Connection, run: &str, to: &str, re: i64) -> Result<()> {
+fn check_reply(tx: &Connection, run: &str, from: &str, to: &str, re: i64) -> Result<()> {
     ensure!(
         tx.prepare_cached(
             "SELECT 1 FROM events WHERE seq = ?1 AND run_id = ?2 AND kind = 'question'
-                 AND message IS NOT NULL AND (agent_id = ?3 OR ?3 = '*')"
+                 AND json_extract(message,'$.to') = ?4 AND (agent_id = ?3 OR ?3 = '*')"
         )?
-        .exists(params![re, run, to])?,
+        .exists(params![re, run, to, from])?,
         "Reply to a question from this worker in this run."
     );
     Ok(())
@@ -63,7 +116,7 @@ pub(super) fn insert(tx: &Transaction<'_>, msg: &Value) -> Result<i64> {
     let from = msg["from"].as_str().context("Missing sender")?;
     let to = msg["to"].as_str().context("Missing recipient")?;
     if let Some(re) = msg["re"].as_i64() {
-        check_reply(tx, run, to, re)?;
+        check_reply(tx, run, from, to, re)?;
     }
     // A run without a registered driver still has a worker workspace.
     // Prefer the driver's scope for broadcasts when it exists.
@@ -88,8 +141,52 @@ pub(super) fn decode(seq: i64, body: &str) -> Result<Value> {
 
 impl Store {
     pub(crate) async fn validate_reply(&self, run: String, to: String, seq: i64) -> Result<()> {
-        self.call(move |db| check_reply(&db.conn, &run, &to, seq))
+        self.call(move |db| check_reply(&db.conn, &run, "lead", &to, seq))
             .await
+    }
+
+    // Call under the same worker changes lock as reservation and dispatch,
+    // before starting a process for an idle recipient.
+    pub(crate) async fn check_peer(&self, msg: Value) -> Result<()> {
+        self.call(move |db| {
+            let run = msg["run"].as_str().unwrap();
+            let from = msg["from"].as_str().unwrap();
+            if let Some(re) = msg["re"].as_i64() {
+                check_reply(&db.conn, run, from, msg["to"].as_str().unwrap(), re)?;
+            }
+            let (total, recent): (i64, i64) = db.conn.query_row(
+                "SELECT count(*),count(*) FILTER (WHERE e.agent_id=?2 AND e.ts_ms>?3)
+                 FROM peer_messages p JOIN events e USING(seq) WHERE p.run_id=?1",
+                params![run, from, msg["ts_ms"].as_i64().unwrap() - 60_000],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            ensure!(
+                total < 200,
+                "This run has reached the limit of 200 worker-to-worker messages."
+            );
+            ensure!(
+                recent < 10,
+                "You can send at most 10 worker-to-worker messages per minute. Try again later."
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn due_questions(&self, now: i64) -> Result<Vec<Value>> {
+        self.call(move |db| {
+            let mut stmt = db.conn.prepare(
+                "SELECT p.seq,e.message FROM peer_messages p JOIN events e USING(seq)
+                 WHERE p.due_ms<=?1 ORDER BY p.due_ms,p.seq",
+            )?;
+            let mut rows = stmt.query([now])?;
+            let mut questions = Vec::new();
+            while let Some(row) = rows.next()? {
+                questions.push(decode(row.get(0)?, row.get_ref(1)?.as_str()?)?);
+            }
+            Ok(questions)
+        })
+        .await
     }
 
     pub(crate) async fn worker_cursor(&self) -> Result<u64> {
@@ -148,8 +245,9 @@ impl Store {
                 tx.execute(
                     "UPDATE events SET delivered_ms = ?4 WHERE seq IN (
                      SELECT seq FROM worker_inbox WHERE run_id = ?1 AND agent_id = ?2 AND seq <= ?3)
-                     AND json_extract(message,'$.from') = 'lead'
-                     AND NOT EXISTS (SELECT 1 FROM worker_inbox i WHERE i.seq = events.seq AND i.agent_id <> ?2)",
+                     AND (json_extract(message,'$.to') = ?2 OR
+                       (json_extract(message,'$.to') = '*' AND NOT EXISTS
+                         (SELECT 1 FROM worker_inbox i WHERE i.seq = events.seq AND i.agent_id <> ?2)))",
                     params![run, id, seq, now],
                 )?;
                 tx.execute(

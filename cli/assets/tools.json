@@ -302,6 +302,21 @@
     }
   },
   {
+    "name": "tell_worker",
+    "description": "Send another worker in this run a note, question or answer. The lead gets a copy. Unanswered questions go to the lead after two minutes. Use re to answer a question.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": { "type": "string", "description": "Another worker id in this run" },
+        "kind": { "type": "string", "enum": ["note", "question", "answer"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 16384 },
+        "re": { "type": "integer", "minimum": 1, "description": "Required for answers" }
+      },
+      "required": ["to", "kind", "text"]
+    }
+  },
+  {
     "name": "tell_lead",
     "description": "Send the lead a progress note or a question. When blocked, ask a question and follow your harness instructions for receiving the answer.",
     "inputSchema": {

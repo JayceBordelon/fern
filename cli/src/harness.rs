@@ -932,6 +932,7 @@ fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf
         "download_url(*)".to_owned(),
         "mcp(fern/milestones)".to_owned(),
         "mcp(fern/tell_lead)".to_owned(),
+        "mcp(fern/tell_worker)".to_owned(),
         "mcp(fern/worker_state)".to_owned(),
         "mcp(fern/say)".to_owned(),
     ];
@@ -967,13 +968,12 @@ fn worker_at(
     resume: Option<&str>,
     full: bool,
 ) -> Result<Prepared> {
-    let worker_prompt = format!("{prompt}{}", worker_note(id, harness));
     let mut command = Command::new(exe);
     let workspace = match harness {
         "agy" => Some(agy_workspace(run, Some(id), false)?.0),
         _ => None,
     };
-    let input = match harness {
+    match harness {
         "claude" => {
             command.args([
                 "-p",
@@ -1017,7 +1017,6 @@ fn worker_at(
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
-            Some(claude_input(&worker_prompt))
         }
         "codex" => {
             command.arg("exec");
@@ -1065,7 +1064,6 @@ fn worker_at(
                 command.arg(resume);
             }
             command.arg("-");
-            Some(worker_prompt)
         }
         "agy" => {
             command.args(["--no-server", "--add-dir"]);
@@ -1091,8 +1089,6 @@ fn worker_at(
             if let Some(resume) = resume {
                 command.args(["--conversation", resume]);
             }
-            let message = json!({"event": "user", "message": {"content": worker_prompt}});
-            Some(format!("{message}\n"))
         }
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     };
@@ -1100,8 +1096,18 @@ fn worker_at(
     Ok(Prepared {
         cmd: command,
         workspace,
-        input,
+        input: Some(worker_input(harness, id, prompt)),
     })
+}
+
+pub(crate) fn worker_input(harness: &str, id: &str, prompt: &str) -> String {
+    let text = format!("{prompt}{}", worker_note(id, harness));
+    match harness {
+        "claude" => claude_input(&text),
+        "codex" => text,
+        "agy" => format!("{}\n", json!({"event":"user","message":{"content":text}})),
+        _ => unreachable!(),
+    }
 }
 
 pub(crate) fn claude_input(text: &str) -> String {
@@ -1696,7 +1702,13 @@ mod tests {
             let grants = settings["permissions"]["allow"].as_array().unwrap();
             assert!(grants.contains(&json!("read_url(*)")));
             assert!(grants.contains(&json!("download_url(*)")));
-            for name in ["milestones", "tell_lead", "worker_state", "say"] {
+            for name in [
+                "milestones",
+                "tell_lead",
+                "tell_worker",
+                "worker_state",
+                "say",
+            ] {
                 assert!(grants.contains(&json!(format!("mcp(fern/{name})"))));
             }
             for rule in grants {
@@ -1731,6 +1743,7 @@ mod tests {
                 "download_url(*)",
                 "mcp(fern/milestones)",
                 "mcp(fern/tell_lead)",
+                "mcp(fern/tell_worker)",
                 "mcp(fern/worker_state)",
                 "mcp(fern/say)",
                 "read_file(/tools/cargo/bin)",

@@ -106,7 +106,9 @@ impl Daemon {
         let mut message_seq = None;
         let written = self.store.write(messages).await?;
         for m in written {
-            if let Some(message) = m.get("msg") {
+            if let Some(message) = m.get("msg")
+                && message.get("copy_of").is_none()
+            {
                 message_seq = message["seq"].as_i64();
             }
             log.observe_task(&m);
@@ -432,7 +434,7 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                 .iter()
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
-                    Some("commit" | "say" | "worker_state" | "tell_lead") => {
+                    Some("commit" | "say" | "worker_state" | "tell_lead" | "tell_worker") => {
                         agent.is_some() && run.is_some()
                     }
                     Some("worker_wait") => agent.is_none() && run.is_some() && !desktop,
@@ -538,6 +540,11 @@ async fn call(
             "Supply only a commit message."
         );
         return app.workers.commit(run, who, message).await;
+    }
+    if name == "tell_worker" {
+        let who = agent.context("Only a worker can use tell_worker.")?;
+        signals::only(args, &["to", "kind", "text", "re"])?;
+        return app.tell_worker(run, who, args).await;
     }
     if name == "tell_lead" {
         let who = agent.context("Only a worker can use tell_lead.")?;
@@ -737,10 +744,12 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
             }
         }
     });
+    let mut questions = tokio::time::interval(Duration::from_secs(1));
     let mut sweep = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
             _=app.stop.cancelled()=>break,
+            _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
             _=sweep.tick()=>if let Err(e)=app.sweep().await{eprintln!("fern: pruning failed: {e}")},
         }
     }

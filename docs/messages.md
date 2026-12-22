@@ -13,9 +13,13 @@ When a Codex or Antigravity worker asks a question, it ends the turn. The worker
 
 After a daemon restart, Fern restores waiting questions and retries pending messages when the lead reconnects to the same run. A broadcast tracks each recipient separately. The local inbox holds the session ID and workspace information needed for recovery. If the session is missing or the workspace changed, the lead receives a failure with the undelivered messages.
 
+A worker can use `tell_worker` to send another worker in the same run a note, question or answer. An answer must set `re` to the sequence of a question addressed to that worker. Each worker can send ten messages per rolling minute, with a limit of 200 per run. The lead receives a note for each message. After two minutes without an answer, Fern sends the lead a question. Reply with `worker_send` using the sequence of that new question.
+
 Without push delivery, the lead uses `worker_wait` to collect messages. A question or completion wakes the lead immediately and includes earlier notes in sequence order. Notes on their own arrive in bundles at most once every 30 seconds. A wait returns an empty list after at most 20 seconds. If a connection breaks before acknowledgement, a batch may repeat. Use the sequence numbers to identify repeats.
 
 For a terminal Claude Code lead, set `FERN_CLAUDE_CHANNEL=1` before launching Fern to opt in to channel notifications. The relay starts polling only after the client declares channel support and completes initialization. Desktop receives messages directly over the run’s event stream. Only one consumer can receive a run’s lead inbox at a time.
+
+Direct messages use `from` and `to` for the two participants. Only broadcasts have `recipients`. The lead’s note carries `copy_of` and `recipient` so a client watching the whole run can avoid drawing the same message twice. An escalation carries `escalated_from`.
 
 ## Desktop integration
 

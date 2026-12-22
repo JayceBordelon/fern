@@ -16,7 +16,7 @@ mod messages;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -331,7 +331,13 @@ impl Db {
                 }
                 let seq = messages::insert(&tx, message)?;
                 messages::track(&tx, message, seq, recipients)?;
+                let copy = messages::copy_for_lead(&tx, message, seq)?;
                 message["seq"] = seq.into();
+                if let Some(copy) = copy {
+                    fresh.push(msg);
+                    fresh.push(copy);
+                    continue;
+                }
             } else if let Some(event) = msg.get_mut("event") {
                 let Some(seq) = insert_event(&tx, event)? else {
                     continue;
@@ -545,7 +551,7 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9..=13 => {}
+        9..=14 => {}
         _ => upgrade(&tx)?,
     }
     if from < 10 {
@@ -560,13 +566,16 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
     if from < 13 {
         tx.execute_batch(files::SCHEMA)?;
     }
-    tx.execute_batch(
+    if from < 14 {
+        tx.execute_batch(
         "UPDATE agents SET role=specialist WHERE specialist IS NOT NULL;
         ALTER TABLE agents DROP COLUMN specialist;
         UPDATE worker_inbox SET resume = json_remove(
             json_set(resume, '$.role', coalesce(json_extract(resume, '$.specialist'),json_extract(resume, '$.role'))),
             '$.specialist') WHERE json_type(resume,'$.specialist') IS NOT NULL;",
     )?;
+    }
+    tx.execute_batch(messages::PEERS)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -1367,17 +1376,23 @@ PRAGMA user_version = 7;
     async fn newer_schema_is_refused_without_edits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
+        let future = SCHEMA_VERSION + 1;
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 15;")?;
+            .execute_batch(&format!("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = {future};"))?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 15"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("schema version {future}")),
+            "{error}"
+        );
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 15);
+        assert_eq!(schema_version(&path)?, future);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
     }

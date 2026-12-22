@@ -71,13 +71,10 @@ impl Daemon {
             let mut pending = Vec::new();
             for msg in messages {
                 let seq = msg["seq"].as_i64().unwrap();
-                if msg["kind"] == "question" {
+                if msg["kind"] == "question" && msg["from"] == id {
                     worker.question = Some(seq);
                 } else {
-                    pending.push(Delivery {
-                        seq,
-                        text: text(&msg["text"]).into(),
-                    });
+                    pending.push(Delivery::from_message(&msg));
                 }
             }
             if info["held"] == true {

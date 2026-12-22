@@ -216,6 +216,11 @@ impl Worker {
     fn failure(&self, at: i64) -> Value {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
     }
+    fn prompt(&self, prompt: &str) -> String {
+        format!("{prompt}
+
+Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",self.cwd,self.branch.as_deref().unwrap_or("none"),self.base.as_deref().unwrap_or("none"))
+    }
     /// The agent record Fern stores for this worker. Each start and resume sends it again.
     fn agent(&self) -> Value {
         let family = if self.model().starts_with("claude-") {
@@ -669,9 +674,7 @@ impl Daemon {
     }
 
     async fn launch(self: &Arc<Self>, w: &Worker, prompt: &str) -> Result<Launch> {
-        let prompt = format!("{prompt}
-
-Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",w.cwd,w.branch.as_deref().unwrap_or("none"),w.base.as_deref().unwrap_or("none"));
+        let prompt = w.prompt(prompt);
         let mut prepared = harness::worker(
             w.harness(),
             &w.run,
@@ -940,11 +943,7 @@ Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you creat
             w.output.session.is_some(),
             "Cannot deliver queued messages without a session."
         );
-        let prompt = pending
-            .iter()
-            .map(|d| d.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let prompt = Delivery::join(pending);
         self.spawn_worker(w.clone(), &prompt, "worker.followed_up", pending)
             .await
     }
