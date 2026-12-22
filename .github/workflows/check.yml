@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, macos-15]
+        host: [ubuntu-24.04, macos-15-intel]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 45
     env:
