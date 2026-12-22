@@ -1,19 +1,33 @@
-"""The garden pane through a run, drawn by the Rust viewer, so the demos show its real frames."""
-import json, os, subprocess
-from brand import SEC, TOKENS
-
-# Every token by its name in cli/assets/palette.json, the crew's colors among them.
-TONES = {**{name.lower(): hex_ for name, hex_ in TOKENS.items()}, "secondary": SEC, None: None}
+"""Sample worker activity for the artwork scripts, independent of the CLI build."""
+import json
+from pathlib import Path
+from brand import FROND, SEC, TEXT
 
 
 def pane(columns, rows, at=None):
-    """The garden pane through a run: (tick in ms, [rows of (text, tone) runs]), every frame of the run, or with
-    `at` seconds only the frame at that moment."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    args = [str(columns), str(rows)] + ([] if at is None else [str(at)])
-    out = subprocess.run(["cargo", "run", "--quiet", "--release", "--locked", "--features", "art", "--example", "pane_frames", "--"] + args, check=True, capture_output=True, text=True, cwd=here).stdout
-    data = json.loads(out)
-    return data["tick"], [[[(t, TONES[tone]) for t, tone in row] for row in frame] for frame in data["frames"]]
+    """Replay the public test recording as rows of worker status text."""
+    fixture = Path(__file__).resolve().parents[2] / "cli/tests/fixtures/run.jsonl"
+    records = [json.loads(line) for line in fixture.read_text().splitlines()]
+    agents = {r["agent"]["agent_id"]: r["agent"] for r in records if "agent" in r}
+    events = [r["event"] for r in records if "event" in r]
+    start = events[0]["ts_ms"]
+    tick = 500
+
+    def frame(ms):
+        states = {"main": "working"}
+        for event in events:
+            if event["ts_ms"] > start + ms:
+                break
+            states[event["agent_id"]] = "done" if event["kind"] == "agent_end" else "working"
+        lines = [[("Session", FROND)]]
+        for who, state in states.items():
+            agent = agents[who]
+            label = agent["role"] or "lead"
+            lines += [[], [(f"{label}  {state}"[:columns], TEXT)], [(agent["model"][:columns], SEC)]]
+        return (lines + [[] for _ in range(rows)])[:rows]
+
+    times = range(0, events[-1]["ts_ms"] - start + tick, tick) if at is None else [at * 1000]
+    return tick, [frame(ms) for ms in times]
 
 
 COIL = ["⠈", "⠘", "⠸", "⢸", "⣸", "⣼", "⣾", "⣿", "⣷", "⣧", "⣇", "⡇", "⠇", "⠃"]
