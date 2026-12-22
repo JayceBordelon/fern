@@ -616,3 +616,56 @@ isolated_test!(queueing_tools_stop_at_the_depth_limit, async {
         assert!(!has("queue_extend") && !has("refer_to_user") && !has("worker_stop"));
     }
 });
+
+async fn session(app: &App, run: &str, id: &str) {
+    for _ in 0..500 {
+        let status = lead(app, run, "worker_status", json!({"worker":id}))
+            .await
+            .unwrap();
+        if !status["session"].is_null() {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no session from {id}");
+}
+
+isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
+    let app = open("old.db").await;
+    let connection = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go parent")]).await;
+    session(&app, "r", "w1").await;
+    let child = json!({"tasks":[read_only("hold-for-go child")]});
+    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+    go("w1");
+    until(&app, "r", "t1", "status", "waiting").await;
+    session(&app, "r", "w2").await;
+    app.shutdown_workers().await;
+    drop(connection);
+    app.store.close().await.unwrap();
+
+    let count = || {
+        let db = rusqlite::Connection::open("old.db").unwrap();
+        db.query_row("SELECT count(*) FROM worker_sessions", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let before = count();
+    rusqlite::Connection::open("old.db")
+        .unwrap()
+        .execute("UPDATE events SET ts_ms = ts_ms - 90000000", [])
+        .unwrap();
+    let store = Store::open("old.db".as_ref()).await.unwrap();
+    store.prune(now_ms(), Vec::new()).await.unwrap();
+    store.close().await.unwrap();
+    assert_eq!(count(), before);
+
+    let app = open("old.db").await;
+    let _lead = connect(&app, "r");
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(row(&app, "r", "t1").await["claimed_by"], "w1");
+    let child = row(&app, "r", "t2").await;
+    assert_eq!(child["claimed_by"], "w2");
+    assert_ne!(child["state"], "failed", "{child}");
+});

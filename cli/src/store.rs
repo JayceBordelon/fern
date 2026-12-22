@@ -415,8 +415,15 @@ impl Db {
         let cutoff = now - RETENTION_MS;
         let keep = serde_json::to_string(keep)?;
         let tx = self.conn.transaction()?;
+        // A run with open tasks keeps what resumes its agents and what they still wait on.
         tx.execute(
-            "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden'",
+            "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden' AND NOT (
+               run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
+               AND (seq IN (SELECT seq FROM worker_sessions)
+                 OR seq IN (SELECT seq FROM worker_inbox)
+                 OR seq IN (SELECT seq FROM peer_messages)
+                 OR (message IS NOT NULL AND (kind = 'question'
+                   OR (delivered_ms IS NULL AND json_extract(message,'$.to') = 'lead')))))",
             [cutoff],
         )?;
         crate::ledger::prune(&tx, now)?;
