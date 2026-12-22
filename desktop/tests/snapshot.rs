@@ -1,4 +1,4 @@
-// Compiled into the offline macOS fixture only.
+// Compiled into macOS test bundles only.
 #[tauri::command]
 async fn fixture_snapshot(window: WebviewWindow, name: String) -> Result<(), String> {
     use std::ffi::{CString, c_char, c_void};
