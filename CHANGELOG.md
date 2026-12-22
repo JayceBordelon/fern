@@ -4,14 +4,52 @@ Every release of Fern, newest first. The format follows Keep a Changelog, and ve
 
 ## [1.0.1] - 2026-12-21
 
-Fern Desktop includes the matching engine. You can use the app on its own.
+Fern Desktop bundles its own engine. If you also use the standalone CLI, update both to 1.0.1.
 
-- Follow workers above the chat, read their messages and reply directly to an open question. Workers can also ask each other questions and keep the lead informed.
-- Open **Code** to review changes by worker, compare files with their starting commit and jump from a diff to the source.
-- Writing workers get separate Git worktrees and branches by default. Outside a repository, each gets a separate directory. Workers have full access by default. Use `full_access: false` in `worker_start` to request a sandbox.
-- Fern chooses the newest installed provider client and checks model compatibility. Desktop shows the model’s default effort and how each worker’s effort was chosen. Retrying a failed or incomplete task can raise the effort one level. Explicit choices stay fixed.
-- Fern tracks message delivery across turns and recovers pending messages after a daemon restart. Desktop waits for workers to finish before upgrading the daemon.
-- **Before upgrading**, finish active work, quit Fern and back up the stopped daemon’s database and WAL files. The engine upgrades the ledger from v10 to v16. To roll back, restore the matching backup with the previous app.
+**Before upgrading**, finish active work, quit Desktop and stop the old engine. Back up `fern.db` and any `fern.db-wal` and `fern.db-shm` files beside it. Fern upgrades the local ledger from v10 or v16 to v17 for worker recovery. To roll back, restore the previous app and its matching backup together.
+
+### Talking with the Orchestrator and workers
+
+- Workers send questions and results straight to the Orchestrator. You can reply above the message box in either view. Fern keeps your draft if the Orchestrator answers first.
+- Workers can exchange notes, questions and answers. The Orchestrator gets a copy and a request to help after two minutes without an answer.
+- The Orchestrator can message one worker, broadcast to the team or leave a message without waking an idle worker. Claude can read messages mid-turn. Codex and Antigravity receive them on their next turn.
+- Terminal sessions can collect messages with `worker_wait`. Claude Code users can enable notifications with `FERN_CLAUDE_CHANNEL=1`.
+
+### Live activity and Code
+
+- **Agents** replaces the Garden. See each worker’s role, model, access and progress above the chat box. Pulses show who’s talking to whom. Reduced motion uses highlights instead.
+- Open a worker’s messages to read the exchange. Find past replies under **Finished** in the Orchestrator’s card.
+- Select a worker to see its changes in **Code**, including new files and commits since it started. Select a line to read the source. Deleted lines open the original file.
+- Press **C** outside a text field to switch views. Expand an edit in chat for the same diff, or run `fern files --run <run>` in a terminal to list changes by author.
+
+### Workspaces and full access
+
+- **Workers have full access by default.** Ask the Orchestrator to set `full_access: false` for a sandbox. Sandboxed workers can still use the web. A separate folder alone does not restrict access.
+- Each writer gets a Git worktree, branch and build directory. Read-only tasks share the Orchestrator’s folder. You can request either arrangement.
+- Outside Git, Fern copies the project for each writer. If it’s too large to copy, Fern tells you the worker will share the original folder.
+- Fern checks for 5 GB of free space before starting or resuming work. You can change this limit. Cleanup keeps changed copies, uncommitted edits and unmerged branches.
+
+### Effort and model selection
+
+- Each model has a default effort. Desktop shows the chosen level and why. Fern compares eligible models by cost at that effort, remaining quota and recent failures.
+- Retrying a failed or incomplete task with the same title and task type in the same run raises effort one level, up to the model’s limit. Follow-ups keep the current effort. A level you choose stays fixed across retries.
+
+### Claude Code, Codex and Antigravity
+
+- Opus 5.6 and Sonnet 5.6 default to medium effort and require Claude Code 2.1.354 or later. Opus 5.6 is the new default for Claude chats.
+- Fern picks the newest installed client, including copies installed through nvm. A timeout identifies the client Fern couldn’t verify. Run `fern models check` to find new models in provider documentation.
+- Fern tools are ready on the first turn. Claude stays open between messages and shows question previews, suggested answers and space for your own response.
+
+### Fixes
+
+- **Enter** sends a follow-up. **Cmd+Enter** on Mac or **Ctrl+Enter** on Linux interrupts and sends. **Escape** stops the reply and keeps your draft.
+- Fern can retry once when a request fails before the client uses it. Failed turns preserve partial replies and let you recover your prompt.
+- Large images resize locally. Supported systems convert HEIC images. Wide tables wrap more naturally.
+- Fern confirms delivery when Claude reads a message and waits for background tasks to finish. Codex reconnects show as progress. Failed Antigravity tool calls stay visible.
+- Reopened chats reconnect to existing workers. Engine restarts preserve open questions, idle sessions and pending messages. Desktop waits for workers to finish before upgrading the engine.
+- Stopping a worker also stops its child processes. Fern checks which run a worker belongs to, and handoff approvals show the model that will act.
+- The file list skips common build folders and combines repeated writes. If file watching fails, Fern warns you and the Orchestrator can still connect.
+- Fern reports unknown CLI options before launch. Pass client options after `--`. Independent Fern sessions can use separate local ports.
 
 ## [1.0.0] - 2026-12-21
 
