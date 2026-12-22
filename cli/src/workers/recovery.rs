@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 impl Worker {
     pub(super) fn resume_info(&self) -> Value {
-        json!({"id":self.id,"title":self.title,"task":self.task,"role":self.role,
+        json!({"id":self.id,"title":self.title,"start_title":self.start_title,"task":self.task,"role":self.role,
             "size":self.size,
             "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "attempt":self.attempt,"route":self.route,"session":self.output.session,
@@ -18,6 +18,7 @@ impl Worker {
             run: run.to_owned(),
             id: owned("id").context("Missing worker id")?,
             title: owned("title").unwrap_or_default(),
+            start_title: owned("start_title").unwrap_or_default(),
             task: owned("task").unwrap_or_default(),
             role: owned("role").unwrap_or_default(),
             size: owned("size").unwrap_or_default(),

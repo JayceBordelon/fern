@@ -3,110 +3,158 @@
   "routes": [
     {
       "id": "claude-fable-5-2", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40}
     },
     {
       "id": "claude-opus-5-6", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "claude-opus-5-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "claude-sonnet-5-6", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "claude-sonnet-5-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "claude-haiku-5-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
       "long": {"above": 100000, "input": 0.5, "output": 2.5}
     },
     {
       "id": "claude-fable-5-1", "harness": "claude", "quota": "claude",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 10, "output": 50}
     },
     {
       "id": "claude-opus-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 5, "output": 25}
     },
     {
       "id": "claude-sonnet-5", "harness": "claude", "quota": "claude",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10}
     },
     {
       "id": "gpt-6.3-astra", "harness": "codex", "quota": "codex",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40},
       "long": {"above": 272000, "input": 16, "output": 60}
     },
     {
       "id": "gpt-6.2-astra", "harness": "codex", "quota": "codex",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 8, "output": 40},
       "long": {"above": 272000, "input": 16, "output": 60}
     },
     {
       "id": "gpt-6.2-sol", "harness": "codex", "quota": "codex",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 2, "output": 10},
       "long": {"above": 272000, "input": 4, "output": 15}
     },
     {
       "id": "gpt-6-luna", "harness": "codex", "quota": "codex",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "usdPerMillion": {"input": 0.1, "output": 0.5},
       "long": {"above": 272000, "input": 0.2, "output": 0.75}
     },
     {
       "id": "gemini-4-neon", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh"],
       "usdPerMillion": {"input": 3, "output": 15}
     },
     {
       "id": "gemini-4-carbon", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "gemini-4-hydrogen", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high", "xhigh"],
       "usdPerMillion": {"input": 1.5, "output": 7.5}
     },
     {
       "id": "gemini-helium", "harness": "agy", "quota": "gemini",
+      "defaultEffort": "high",
       "efforts": ["low", "medium", "high", "xhigh"],
       "usdPerMillion": {"input": 1.5, "output": 7.5}
     },
     {
       "id": "gemini-4-argon", "harness": "agy", "quota": "gemini", "available": false,
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "agy:claude-opus-5-5", "harness": "agy", "quota": "3p",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 4, "output": 20}
     },
     {
       "id": "agy:claude-sonnet-5-5", "harness": "agy", "quota": "3p",
+      "defaultEffort": "medium",
       "efforts": ["low", "medium", "high"],
       "usdPerMillion": {"input": 2, "output": 10}
     }
   ],
+  "notes": {
+    "defaultEffort": [
+      {
+        "note": "Follow Claude Code's session defaults. Fable 5.2, Opus and Sonnet 5.5 and 5.6, and Haiku 5.5 start at medium. Fable 5.1, Opus 5 and Sonnet 5 start at high.",
+        "source": "https://code.claude.com/docs/en/model-config"
+      },
+      {
+        "note": "For Codex workers, use medium on GPT-6.3 Astra to balance planning and speed. Start GPT-6 Luna at high as the Codex guide recommends.",
+        "source": "https://learn.chatgpt.com/docs/models"
+      },
+      {
+        "note": "Use OpenAI's medium starting point for GPT-6.2 Astra integrations.",
+        "source": "https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra"
+      },
+      {
+        "note": "Use medium for general GPT-6.2 Sol workflows.",
+        "source": "https://developers.openai.com/api/docs/guides/model-selection"
+      },
+      {
+        "note": "Antigravity starts Helium at high. Use medium for Neon, Carbon, Hydrogen and the disabled Argon route.",
+        "source": "https://antigravity.google/docs/models/"
+      },
+      {
+        "note": "Hosted Claude Opus and Sonnet 5.5 use Antigravity's medium default.",
+        "source": "https://antigravity.google/docs/business/models.md"
+      }
+    ]
+  },
   "sources": {
     "prices": [
       "https://aistudio.google.com/docs/models/gemini-4-argon",

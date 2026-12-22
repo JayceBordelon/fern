@@ -17,21 +17,20 @@ const DEFAULT_WINDOW_DAYS: f64 = 14.0;
 // How long the tools a client reported count as current.
 const INVENTORY_MS: i64 = 5 * 60_000;
 
-// Task names in the order the error message lists them, with the effort for small, medium and large.
-const TASKS: [(&str, [&str; 3]); 7] = [
-    ("explore", ["low", "medium", "high"]),
-    ("research", ["medium", "high", "xhigh"]),
-    ("implement", ["medium", "high", "xhigh"]),
-    ("implement_hard", ["high", "xhigh", "max"]),
-    ("review", ["medium", "high", "xhigh"]),
-    ("long_horizon", ["high", "xhigh", "max"]),
-    ("quick", ["low", "low", "medium"]),
+const TASKS: [&str; 7] = [
+    "explore",
+    "research",
+    "implement",
+    "implement_hard",
+    "review",
+    "long_horizon",
+    "quick",
 ];
 const SIZES: [&str; 3] = ["small", "medium", "large"];
 const HEADROOM: [f64; 3] = [5.0, 15.0, 40.0];
 // Representative input tokens per size, used only to compare prices.
 const INPUT_TOKENS: [f64; 3] = [8_000.0, 64_000.0, 300_000.0];
-// Output budgets from lowest to highest effort. The best effort is the last level that fits the budget.
+// Representative output tokens for pricing, in ascending effort order.
 const LEVELS: [(&str, f64); 5] = [
     ("low", 1_000.0),
     ("medium", 2_000.0),
@@ -54,6 +53,7 @@ struct Entry {
     #[serde(default = "available_by_default")]
     available: bool,
     efforts: Vec<String>,
+    default_effort: String,
     usd_per_million: Price,
     long: Option<LongPrice>,
 }
@@ -75,10 +75,32 @@ fn available_by_default() -> bool {
     true
 }
 
+fn parse_catalog(data: &str) -> Result<Catalog> {
+    let catalog: Catalog = serde_json::from_str(data)?;
+    for entry in &catalog.routes {
+        if !entry.efforts.contains(&entry.default_effort) {
+            bail!(
+                "{} does not support its default effort {}.",
+                entry.id,
+                entry.default_effort
+            );
+        }
+        for level in &entry.efforts {
+            output_budget(level).with_context(|| format!("Invalid effort on {}", entry.id))?;
+        }
+    }
+    Ok(catalog)
+}
+
+/// Validate the compiled routes before checking live model listings.
+pub fn check_catalog() -> Result<()> {
+    catalog().map(|_| ())
+}
+
 fn catalog() -> Result<&'static Catalog> {
     static CATALOG: OnceLock<Result<Catalog, String>> = OnceLock::new();
     CATALOG
-        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|err| err.to_string()))
+        .get_or_init(|| parse_catalog(CATALOG_JSON).map_err(|err| format!("{err:#}")))
         .as_ref()
         .map_err(|err| anyhow!("cli/models.json: {err}"))
 }
@@ -248,14 +270,6 @@ fn output_budget(level: &str) -> Result<f64> {
         .ok_or_else(|| anyhow!("Unknown effort {level}."))
 }
 
-fn task_names() -> String {
-    TASKS
-        .iter()
-        .map(|(name, _)| *name)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// Time a provider limit resets, read from an error message or the freshest usage data for the model's pool.
 pub fn quota_reset(model: &str, available: &Value, message: &str, now: i64) -> Option<i64> {
     static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
@@ -297,6 +311,61 @@ pub fn quota_reset(model: &str, available: &Value, message: &str, now: i64) -> O
         .map(|(_, reset)| reset)
 }
 
+/// A failure affects this attempt's effort independently of the model
+/// failure window, which is shared across tasks of the same type.
+#[derive(Clone, Copy)]
+pub(crate) enum Effort<'a> {
+    Default,
+    Explicit(&'a str),
+    Climb(usize),
+}
+
+impl<'a> Effort<'a> {
+    pub(crate) fn for_attempt(
+        requested: Option<&'a str>,
+        failed: Option<&'a Value>,
+    ) -> Result<Self> {
+        if let Some(level) = requested {
+            return Ok(Self::Explicit(level));
+        }
+        let Some(previous) = failed else {
+            return Ok(Self::Default);
+        };
+        let level = previous["effort"]
+            .as_str()
+            .context("Missing previous effort.")?;
+        if previous["effort_source"] == "explicit" {
+            return Ok(Self::Explicit(level));
+        }
+        let index = LEVELS
+            .iter()
+            .position(|(name, _)| *name == level)
+            .context("Unknown previous effort.")?;
+        Ok(Self::Climb((index + 1).min(LEVELS.len() - 1)))
+    }
+
+    fn resolve(self, entry: &'a Entry) -> Option<&'a str> {
+        let supports = |name: &str| entry.efforts.iter().any(|e| e == name);
+        match self {
+            Self::Default => Some(&entry.default_effort),
+            Self::Explicit(level) => supports(level).then_some(level),
+            Self::Climb(target) => LEVELS[..=target]
+                .iter()
+                .rev()
+                .find(|(name, _)| supports(name))
+                .map(|(name, _)| *name),
+        }
+    }
+
+    fn source(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Explicit(_) => "explicit",
+            Self::Climb(_) => "climbed",
+        }
+    }
+}
+
 pub fn route(
     task: &str,
     size: &str,
@@ -305,7 +374,7 @@ pub fn route(
     model: Option<&str>,
     now: i64,
 ) -> Result<Value> {
-    worker_route(task, size, available, failures, model, None, now)
+    worker_route(task, size, available, failures, model, Effort::Default, now)
 }
 
 pub(crate) fn worker_route(
@@ -314,7 +383,7 @@ pub(crate) fn worker_route(
     available: &Value,
     failures: &[Value],
     model: Option<&str>,
-    effort: Option<&str>,
+    effort: Effort<'_>,
     now: i64,
 ) -> Result<Value> {
     route_within(
@@ -492,28 +561,29 @@ fn route_within(
     size: &str,
     available: &Value,
     failures: &[Value],
-    (model, explicit): (Option<&str>, Option<&str>),
+    (model, effort): (Option<&str>, Effort<'_>),
     now: i64,
 ) -> Result<Value> {
-    let (_, efforts) = TASKS
-        .iter()
-        .find(|(name, _)| *name == task)
-        .ok_or_else(|| anyhow!("Choose a task type from {}.", task_names()))?;
+    if !TASKS.contains(&task) {
+        bail!("Choose a task type from {}.", TASKS.join(", "));
+    }
     let size_index = SIZES
         .iter()
         .position(|name| *name == size)
         .ok_or_else(|| anyhow!("Choose a size from {}.", SIZES.join(", ")))?;
-    if let (Some(entry), Some(level)) = (model.and_then(catalog_entry), explicit)
+    if let (Some(entry), Effort::Explicit(level)) = (model.and_then(catalog_entry), effort)
         && !entry.efforts.iter().any(|e| e == level)
     {
         bail!(
-            "{} does not support effort {level}. Supported efforts are {}. Try {} or omit effort.",
+            "{} does not support effort {level}. Supported efforts are {}. Try {} or choose a model supporting {level}.",
             entry.id,
             entry.efforts.join(", "),
             entry.efforts.last().context("No supported efforts")?
         );
     }
-    let target = output_budget(explicit.unwrap_or(efforts[size_index]))?;
+    if let Effort::Explicit(level) = effort {
+        output_budget(level)?;
+    }
     let multiplier = if task == "long_horizon" || task == "implement_hard" {
         2.0
     } else {
@@ -568,7 +638,7 @@ fn route_within(
 
     struct Candidate<'a> {
         entry: &'a Entry,
-        effort: &'static str,
+        effort: &'a str,
         cost: f64,
         quota: String,
         failed_at: Option<i64>,
@@ -599,13 +669,10 @@ fn route_within(
         if left <= 0.0 || (model.is_none() && left < headroom) {
             continue;
         }
-        let Some(&(level, budget)) = LEVELS.iter().rev().find(|(name, budget)| {
-            *budget <= target
-                && explicit.is_none_or(|e| e == *name)
-                && entry.efforts.iter().any(|effort| effort.as_str() == *name)
-        }) else {
+        let Some(level) = effort.resolve(entry) else {
             continue;
         };
+        let budget = output_budget(level)?;
         candidates.push(Candidate {
             entry,
             effort: level,
@@ -668,7 +735,7 @@ fn route_within(
         "harness": pick.entry.harness,
         "model": model_name,
         "effort": pick.effort,
-        "effort_source": if explicit.is_some() {"explicit"} else {"default"},
+        "effort_source": effort.source(),
         "reason": reason.join(", "),
     }))
 }
@@ -710,9 +777,86 @@ mod tests {
     }
 
     #[test]
+    fn retries_step_from_the_last_effort_and_price_the_new_level() {
+        let mut prior = route_now("quick", "small", &all(), &[], Some("claude-opus-5-6")).unwrap();
+        for (level, cost) in [
+            ("high", "$0.056"),
+            ("xhigh", "$0.096"),
+            ("max", "$0.176"),
+            ("max", "$0.176"),
+        ] {
+            let effort = Effort::for_attempt(None, Some(&prior)).unwrap();
+            prior = worker_route(
+                "quick",
+                "small",
+                &all(),
+                &[],
+                Some("claude-sonnet-5-6"),
+                effort,
+                NOW,
+            )
+            .unwrap();
+            assert_eq!(prior["effort"], level);
+            assert_eq!(prior["effort_source"], "climbed");
+            assert!(text(&prior, "reason").contains(cost), "{prior}");
+        }
+        // Switching models changes the ceiling, even on a lower-capacity route.
+        for (model, cap) in [
+            ("gemini-4-neon", "xhigh"),
+            ("gemini-4-carbon", "high"),
+            ("agy:claude-opus-5-5", "high"),
+        ] {
+            let effort = Effort::for_attempt(None, Some(&prior)).unwrap();
+            let pick =
+                worker_route("quick", "small", &all(), &[], Some(model), effort, NOW).unwrap();
+            assert_eq!(pick["effort"], cap);
+            assert_eq!(pick["effort_source"], "climbed");
+        }
+    }
+
+    #[test]
+    fn a_retry_keeps_explicit_effort_or_requires_a_new_choice() {
+        let prior = json!({"effort":"max","effort_source":"explicit"});
+        let previous = Effort::for_attempt(None, Some(&prior)).unwrap();
+        let error = worker_route(
+            "review",
+            "medium",
+            &all(),
+            &[],
+            Some("gemini-4-carbon"),
+            previous,
+            NOW,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("low, medium, high"));
+        let changed = Effort::for_attempt(Some("low"), Some(&prior)).unwrap();
+        let pick = worker_route(
+            "review",
+            "medium",
+            &all(),
+            &[],
+            Some("gemini-4-carbon"),
+            changed,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(pick["effort"], "low");
+        assert_eq!(pick["effort_source"], "explicit");
+    }
+
+    #[test]
     fn requested_effort_is_exact_or_explains_supported_levels() {
         for (name, _) in LEVELS {
-            let pick = worker_route("quick", "small", &all(), &[], None, Some(name), NOW).unwrap();
+            let pick = worker_route(
+                "quick",
+                "small",
+                &all(),
+                &[],
+                None,
+                Effort::Explicit(name),
+                NOW,
+            )
+            .unwrap();
             assert_eq!(pick["effort"], name);
             assert_eq!(pick["effort_source"], "explicit");
         }
@@ -722,7 +866,7 @@ mod tests {
             &all(),
             &[],
             Some("gemini-4-carbon"),
-            Some("max"),
+            Effort::Explicit("max"),
             NOW,
         )
         .unwrap_err()
@@ -759,7 +903,7 @@ mod tests {
             size,
             available,
             failures,
-            (model, None),
+            (model, Effort::Default),
             NOW,
         )
     }
@@ -777,7 +921,7 @@ mod tests {
         let quick = route_now("quick", "small", &all(), &[], None).unwrap();
         assert_eq!(text(&quick, "harness"), "claude");
         assert_eq!(text(&quick, "model"), HAIKU);
-        assert_eq!(text(&quick, "effort"), "low");
+        assert_eq!(text(&quick, "effort"), "medium");
         let gemini = pools(&[("gemini", json!([]))]);
         assert_eq!(
             text(
@@ -810,7 +954,7 @@ mod tests {
         assert_eq!(text(&pick, "model"), "gpt-6-luna");
         assert_eq!(
             text(&pick, "reason"),
-            "gpt-6-luna, cheapest without a recent failure, ~$0.001, skipped claude-haiku-5-5 (failed quick 2d ago), quota unknown"
+            "gpt-6-luna, cheapest without a recent failure, ~$0.003, skipped claude-haiku-5-5 (failed quick 2d ago), quota unknown"
         );
         let other_task = [failure(HAIKU, "review", NOW - 2 * DAY_MS)];
         assert_eq!(
@@ -836,7 +980,7 @@ mod tests {
                     "small",
                     &all(),
                     &failures,
-                    (None, None),
+                    (None, Effort::Default),
                     expiry
                 )
                 .unwrap(),
@@ -852,7 +996,7 @@ mod tests {
                     "small",
                     &all(),
                     &failures,
-                    (None, None),
+                    (None, Effort::Default),
                     expiry + 1
                 )
                 .unwrap(),
@@ -890,30 +1034,33 @@ mod tests {
     }
 
     #[test]
-    fn effort_grows_with_size_within_the_model_limits() {
-        let codex = pools(&[("codex", json!([]))]);
-        let small = route_now("implement_hard", "small", &codex, &[], None).unwrap();
-        assert_eq!(
-            (text(&small, "model"), text(&small, "effort")),
-            ("gpt-6-luna", "high")
-        );
-        let claude = pools(&[("claude", json!([]))]);
-        let medium = route_now("implement_hard", "medium", &claude, &[], None).unwrap();
-        assert_eq!(
-            (text(&medium, "model"), text(&medium, "effort")),
-            (HAIKU, "xhigh")
-        );
-        let large = route_now("implement_hard", "large", &codex, &[], None).unwrap();
-        assert_eq!(
-            (text(&large, "model"), text(&large, "effort")),
-            ("gpt-6-luna", "max")
-        );
-        let gemini = pools(&[("gemini", json!([]))]);
-        let horizon = route_now("long_horizon", "large", &gemini, &[], None).unwrap();
-        assert_eq!(
-            (text(&horizon, "model"), text(&horizon, "effort")),
-            ("gemini-4-hydrogen", "xhigh")
-        );
+    fn catalog_defaults_are_required_and_must_be_supported() {
+        let mut data: Value = serde_json::from_str(CATALOG_JSON).unwrap();
+        let entry = &mut data["routes"][0];
+        entry.as_object_mut().unwrap().remove("defaultEffort");
+        assert!(parse_catalog(&data.to_string()).is_err());
+        data["routes"][0]["defaultEffort"] = "unknown".into();
+        assert!(parse_catalog(&data.to_string()).is_err());
+        let routes = &catalog().unwrap().routes;
+        assert!(routes.iter().all(|r| r.efforts.contains(&r.default_effort)));
+        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            assert_eq!(catalog_entry(model).unwrap().default_effort, "medium");
+        }
+    }
+
+    #[test]
+    fn price_uses_the_selected_models_effort() {
+        let plans = all();
+        for (id, level, cost) in [
+            (HAIKU, "medium", "$0.002"),
+            ("gpt-6-luna", "high", "$0.003"),
+            ("gemini-helium", "high", "$0.042"),
+        ] {
+            let route = route_now("quick", "small", &plans, &[], Some(id)).unwrap();
+            assert_eq!(route["effort"], level);
+            assert_eq!(route["effort_source"], "default");
+            assert!(text(&route, "reason").contains(cost), "{route}");
+        }
     }
 
     #[test]
@@ -1063,7 +1210,7 @@ mod tests {
                 text(&sol, "model"),
                 text(&sol, "effort")
             ),
-            ("codex", "gpt-6.2-sol", "max")
+            ("codex", "gpt-6.2-sol", "medium")
         );
 
         let gemini = pools(&[("gemini", json!([window(99.0, "5h")]))]);
@@ -1074,7 +1221,7 @@ mod tests {
                 text(&neon, "model"),
                 text(&neon, "effort")
             ),
-            ("agy", "gemini-4-neon", "xhigh")
+            ("agy", "gemini-4-neon", "medium")
         );
         assert!(text(&neon, "reason").contains("User override"));
     }
@@ -1114,7 +1261,7 @@ mod tests {
         let routes = &catalog().unwrap().routes;
         let ids: HashSet<&str> = routes.iter().map(|entry| entry.id.as_str()).collect();
         assert_eq!(ids.len(), 20);
-        for (task, _) in TASKS {
+        for task in TASKS {
             for size in SIZES {
                 let pick = route_now(task, size, &all(), &[], None).unwrap();
                 let entry = routes
@@ -1134,11 +1281,11 @@ mod tests {
             }
         }
         let sol = route_now("implement", "large", &all(), &[], Some("gpt-6.2-sol")).unwrap();
-        assert!(text(&sol, "reason").contains("$1.320"));
+        assert!(text(&sol, "reason").contains("$1.230"));
     }
 
     #[test]
-    fn agy_routes_clamp_to_the_efforts_agy_accepts() {
+    fn every_route_uses_its_catalog_default_across_tasks_and_sizes() {
         let routes = &catalog().unwrap().routes;
         let only_3p = pools(&[("3p", json!([]))]);
         let hard = route_now(
@@ -1155,12 +1302,12 @@ mod tests {
                 text(&hard, "model"),
                 text(&hard, "effort")
             ),
-            ("agy", "claude-opus-5-5", "high")
+            ("agy", "claude-opus-5-5", "medium")
         );
         let horizon = route_now("long_horizon", "large", &only_3p, &[], None).unwrap();
         assert_eq!(
             (text(&horizon, "model"), text(&horizon, "effort")),
-            ("claude-sonnet-5-5", "high")
+            ("claude-sonnet-5-5", "medium")
         );
         assert!(
             routes
@@ -1169,10 +1316,12 @@ mod tests {
                 .all(|entry| entry.efforts.iter().all(|effort| effort != "max"))
         );
         for entry in routes.iter().filter(|entry| entry.available) {
-            for (task, _) in TASKS {
+            for task in TASKS {
                 for size in SIZES {
                     let pick = route_now(task, size, &all(), &[], Some(entry.id.as_str())).unwrap();
                     let effort = text(&pick, "effort");
+                    assert_eq!(effort, entry.default_effort);
+                    assert_eq!(pick["effort_source"], "default");
                     assert!(entry.efforts.iter().any(|listed| listed.as_str() == effort));
                     if entry.quota == "3p" {
                         assert!(["low", "medium", "high"].contains(&effort));
@@ -1217,7 +1366,7 @@ mod tests {
                     "small",
                     &plans,
                     &exhausted,
-                    (Some("claude-opus-5-5"), None),
+                    (Some("claude-opus-5-5"), Effort::Default),
                     NOW
                 )
                 .unwrap(),
@@ -1233,7 +1382,7 @@ mod tests {
                     "small",
                     &plans,
                     &exhausted,
-                    (Some(model), None),
+                    (Some(model), Effort::Default),
                     reset
                 )
                 .unwrap(),
@@ -1257,7 +1406,7 @@ mod tests {
             "small",
             &until_reset,
             &unreported,
-            (None, None),
+            (None, Effort::Default),
             reset,
         )
         .unwrap();
@@ -1273,7 +1422,7 @@ mod tests {
             "small",
             &next,
             &unreported,
-            (None, None),
+            (None, Effort::Default),
             reset + 1,
         )
         .unwrap();

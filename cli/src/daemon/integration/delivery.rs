@@ -104,6 +104,86 @@ async fn wait(app: &App) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
+    if !isolated_here("retries_keep_explicit_effort_and_climb_after_failure_or_report") {
+        return;
+    }
+    let app = fixture().await;
+    let request = |prompt: &str| {
+        json!({"task":"implement","title":"Fix issue","workspace":"shared",
+        "model":"claude-sonnet-5-5","prompt":prompt})
+    };
+    let check = |row: &Value, level: &str, source: &str| {
+        assert_eq!(row["effort"], level, "{row}");
+        assert_eq!(row["effort_source"], source, "{row}");
+    };
+    let first = tool(&app, "worker_start", request("reject")).await;
+    check(&first, "medium", "default");
+    assert_eq!(wait(&app).await[0]["status"], "failed");
+
+    // A worktree setup error must leave the previous failure available.
+    fs::create_dir_all("broken/.git").unwrap();
+    let mut invalid = request("revised");
+    invalid["workspace"] = "own".into();
+    invalid["cwd"] = "broken".into();
+    let error = invoke(&app, Some("r"), None, "worker_start", &invalid)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("initial commit"), "{error}");
+    let mut revised = request("revised");
+    revised["title"] = "  Fix   issue  ".into();
+    let second = tool(&app, "worker_start", revised).await;
+    check(&second, "high", "climbed");
+    assert_eq!(wait(&app).await[0]["status"], "idle");
+    let id = &second["worker"];
+    tool(
+        &app,
+        "worker_send",
+        json!({"worker":id,"message":"check again"}),
+    )
+    .await;
+    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    check(
+        &tool(&app, "worker_status", json!({"worker":id})).await,
+        "high",
+        "climbed",
+    );
+    tool(
+        &app,
+        "report_failure",
+        json!({"worker":id,"kind":"incomplete","blame":"worker","explanation":"missing check"}),
+    )
+    .await;
+    let third = tool(&app, "worker_start", request("complete the check")).await;
+    check(&third, "xhigh", "climbed");
+    assert_eq!(wait(&app).await[0]["status"], "idle");
+    check(
+        tool(&app, "task_list", json!({})).await["tasks"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        "xhigh",
+        "climbed",
+    );
+
+    let fresh = tool(&app, "worker_start", request("new work")).await;
+    check(&fresh, "medium", "default");
+    assert_eq!(wait(&app).await[0]["status"], "idle");
+    let mut low = request("reject at low");
+    low["effort"] = "low".into();
+    check(&tool(&app, "worker_start", low).await, "low", "explicit");
+    assert_eq!(wait(&app).await[0]["status"], "failed");
+    check(
+        &tool(&app, "worker_start", request("try again")).await,
+        "low",
+        "explicit",
+    );
+    assert_eq!(wait(&app).await[0]["status"], "idle");
+    app.store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn claude_delivery() {
     if !isolated_here("claude_delivery") {
         return;
