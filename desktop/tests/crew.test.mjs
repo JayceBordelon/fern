@@ -378,6 +378,21 @@ function dom(){
   return node("crew");
 }
 
+test("Worker cards keep the whole question and its last line live and on replay",async()=>{
+  const {createLayer}=await import("../ui/live.js");
+  const text="  Which file?\n"+"🌿".repeat(50000)+"\nFinal line\n";
+  for(const replay of [false,true]){
+    const mount=dom(),layer=createLayer(mount),crew=new Crew(run);
+    crew.message(msg(1,"w1","lead","question",text),{replay});
+    layer.render(crew.view());
+    mount.find("crew-ask").children.at(-1).onclick();
+    const quote=mount.find("crew-quote").textContent;
+    assert.equal(quote.length,text.length);
+    assert.equal(quote,text);
+    assert.ok(mount.find("crew-history").textContent.includes(text));
+  }
+});
+
 test("The layer shows the lead, ten workers, their states and the open question",async()=>{
   const mount=dom();
   const {createLayer,density,visible,statusLine,monogram}=await import("../ui/live.js");

@@ -9,7 +9,8 @@ const roles={implementer:"Coder","implementer-hard":"Coder",explore:"Explorer",
 
 const unsafe=/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 const cut=(text,max)=>text.length<=max?text:text.slice(0,max).replace(/[\ud800-\udbff]$/,"");
-export const clean=(value,max=MAX_TEXT)=>typeof value==="string"?cut(value.replace(unsafe," ").trim(),max):"";
+const safeText=value=>typeof value==="string"?value.replace(unsafe," "):"";
+export const clean=(value,max=MAX_TEXT)=>cut(safeText(value).trim(),max);
 export const line=(value,max=160)=>cut(clean(value,max*4).replace(/\s+/g," "),max);
 // A call's argument is clipped for display, so compare the start of two texts.
 const same=(a,b)=>line(a,240)===line(b,240);
@@ -179,7 +180,8 @@ export class Crew {
     const cursor=msg.from==="lead"?"sent":"received";
     if(msg.seq<=this[cursor])return [];
     this[cursor]=msg.seq;
-    const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now, text=clean(msg.text);
+    const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now;
+    const text=msg.kind==="question"?safeText(msg.text):clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
     if(msg.from==="lead"){
       const targets=msg.to==="*"?msg.recipients:[msg.to];
