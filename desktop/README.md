@@ -113,7 +113,7 @@ Previews are read only. Binary files, links, private files and files or patches 
 
 Worker costs are list price estimates for recorded input and output. Your bill can differ. Totals exclude the main chat, separate Claude cache charges and plan credits. Missing usage or rates leave the estimate pending. Resumed tasks keep their totals. Each usage event counts once.
 
-The v9 daemon saves each new estimate with its usage event. Previously unpriced rows stay unpriced.
+Ledger v9 and later save each new estimate with its usage event. Older rows stay unpriced.
 
 ## Local builds
 
