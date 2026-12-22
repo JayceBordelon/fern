@@ -342,7 +342,7 @@ const skip=chrome?false:"No Chromium found. Set CHROME_BIN to run the worker lay
 for(const [width,height] of [[580,480],[1160,800]]){
   test("Worker layout at "+width+" by "+height,{skip},t=>{
     const root=mkdtempSync(join(tmpdir(),"fern-live-"));
-    t.after(()=>rmSync(root,{force:true,recursive:true}));
+    t.after(()=>rmSync(root,{force:true,recursive:true,maxRetries:10,retryDelay:100}));
     const ui=new URL("../ui/",import.meta.url);
     const page=readFileSync(new URL("index.html",ui),"utf8")
       .replace("<head>",'<head><base href="'+ui.href+'">')
@@ -360,6 +360,8 @@ for(const [width,height] of [[580,480],[1160,800]]){
     writeFileSync(join(root,"layout.html"),page);
     writeFileSync(file,`<iframe width="${width}" height="${height}" src="layout.html"></iframe>`);
     const html=execFileSync(chrome,[
+      // Hosts with reduce motion turned on, such as macOS CI runners, would hide the pulses this test checks.
+      "--force-prefers-no-reduced-motion",
       "--headless","--disable-background-networking","--disable-sync","--no-first-run","--use-mock-keychain",
       "--allow-file-access-from-files","--user-data-dir="+join(root,"profile"),"--disable-extensions",
       "--dump-dom",pathToFileURL(file).href

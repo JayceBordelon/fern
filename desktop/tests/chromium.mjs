@@ -47,7 +47,8 @@ export async function browser(t, chrome, html, width, height, reduce) {
   t.after(async()=>{
     child.kill()
     await closed
-    rmSync(root,{force:true,recursive:true})
+    // Chrome helpers can still be writing the profile just after the browser exits.
+    rmSync(root,{force:true,recursive:true,maxRetries:10,retryDelay:100})
   })
   let id = 0, sessionId, buffer = ""
   const requests = new Map()
