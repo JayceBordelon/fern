@@ -149,6 +149,18 @@ impl Daemon {
         log.milestones.retain(|(id, _), _| !expired.contains(id));
         log.tasks.retain(|(id, _), _| !expired.contains(id));
         log.turns.retain(|(id, _), _| !expired.contains(id));
+        drop(log);
+        let root = crate::workspace::root()?;
+        for retained in crate::workspace::prune(&root, std::time::SystemTime::now(), |run| {
+            self.lead_connected(run)
+                || self.workers.list().iter().any(|w| {
+                    w["run"] == run && matches!(w["status"].as_str(), Some("waiting" | "working"))
+                })
+        })
+        .await?
+        {
+            eprintln!("fern: kept {retained}");
+        }
         Ok(())
     }
     async fn status(&self) -> Value {

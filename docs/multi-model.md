@@ -61,8 +61,10 @@ Run `fern failures` to see recent counts by worker model and by driver model. Re
 
 ## Workspace access
 
-Assign each worker a clean Git worktree with `cwd`. A running worker can use `commit` with a message to stage all changes in that worktree and commit with the configured Git identity. The tool returns the commit ID.
+Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the lead's HEAD. Outside a Git checkout they get an empty directory. Other tasks use the lead's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
+
+A running worker can use `commit` to stage its changes and return the commit ID for the lead to integrate.
 
 Workers can use the network with workspace access. For shell commands in Claude, include the HTTP or HTTPS URLs in the task or resume message. Fern allows those hosts and ports when it starts Claude. WebFetch and WebSearch are also available. Keep build outputs inside the workspace.
 
-Authorize `full_access` per task to bypass the harness sandbox and permission checks.
+Workers run with full access by default. Set `full_access: false` for sandboxed file access.

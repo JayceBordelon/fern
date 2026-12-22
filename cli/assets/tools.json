@@ -43,7 +43,7 @@
   },
   {
     "name": "worker_start",
-    "description": "worker_start returns at once. Questions and the final reply arrive automatically. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. Fern returns the worker id, route and reason. Set full_access only when the user asked for it for this task.",
+    "description": "worker_start returns at once. Questions and the final reply arrive automatically. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. Fern returns the worker id, route and reason. Workers have full access by default.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -106,9 +106,15 @@
           "type": "string",
           "description": "The task"
         },
+        "workspace": {
+          "type": "string",
+          "enum": ["own", "shared"],
+          "description": "Writers get their own worktree or directory. Other tasks share the lead directory by default."
+        },
         "full_access": {
           "type": "boolean",
-          "description": "Only when the user asked for full access for this task"
+          "default": true,
+          "description": "Set false for workspace-only file access with internet."
         },
         "cwd": {
           "type": "string",

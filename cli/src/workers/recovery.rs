@@ -7,7 +7,7 @@ impl Worker {
     pub(super) fn resume_info(&self) -> Value {
         json!({"id":self.id,"title":self.title,"task":self.task,"role":self.role,
             "specialist":self.specialist.map(|s|s.name),"size":self.size,
-            "cwd":self.cwd,"workspace":self.workspace,"full":self.full,
+            "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "attempt":self.attempt,"route":self.route,"session":self.output.session,
             "delivered_seq":self.delivered_seq})
     }
@@ -24,6 +24,11 @@ impl Worker {
             specialist: specialists::named(info)?,
             cwd: owned("cwd").context("Missing worker directory")?,
             workspace: owned("workspace"),
+            branch: owned("branch"),
+            base: owned("base"),
+            run_dir: owned("run_dir")
+                .map(Into::into)
+                .context("Missing run directory")?,
             full: info["full"] == true,
             attempt: owned("attempt"),
             route: info["route"].clone(),

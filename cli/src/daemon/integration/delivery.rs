@@ -83,7 +83,7 @@ async fn start(app: &App, model: &str, prompt: &str) -> String {
     tool(
         app,
         "worker_start",
-        json!({"title":prompt,"prompt":prompt,"model":model,"task":"implement"}),
+        json!({"title":prompt,"prompt":prompt,"model":model,"task":"implement","workspace":"shared"}),
     )
     .await["worker"]
         .as_str()
@@ -480,8 +480,7 @@ async fn low_disk() {
         return;
     }
     let app = fixture().await;
-    let args =
-        json!({"task":"implement","title":"test","prompt":"test","model":"claude-sonnet-5-5"});
+    let args = json!({"task":"implement","workspace":"shared","title":"test","prompt":"test","model":"claude-sonnet-5-5"});
     let err = invoke(&app, Some("r"), None, "worker_start", &args)
         .await
         .unwrap_err()

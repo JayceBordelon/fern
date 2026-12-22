@@ -171,7 +171,7 @@ async fn crew_list() {
         ("coder", "linger on coding"),
         ("reviewer", "review"),
     ] {
-        let request = json!({"task":"implement","specialist":specialist,
+        let request = json!({"task":"implement","workspace":"shared","specialist":specialist,
             "title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         invoke(&app, Some("crew"), None, "worker_start", &request)
             .await
@@ -279,7 +279,7 @@ async fn loopback() {
         assert!(start["description"].as_str().unwrap().starts_with(instructions));
         assert!(instructions.contains("worker_wait only") && instructions.contains("worker_status only"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
-        let request=|prompt:&str|json!({"task":"implement","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
+        let request=|prompt:&str|json!({"task":"implement","workspace":"shared","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
         let w=rpc_at(&base,token,"worker_start",request("edit")).await;
         assert_eq!(w["worker"],"w1");
         let first=status_at(&base,token,"w1").await;
@@ -288,7 +288,7 @@ async fn loopback() {
         assert_eq!(call(&app,Some("r1"),Some("w1"),"milestones",&milestone).await.unwrap(),"w1: 1/2");
         assert_eq!(status_at(&base,token,"w1").await["title"],"Read tests");
         assert_eq!(first["reply"],"first","{first}");
-        assert_eq!(first["access"],"workspace");
+        assert_eq!(first["access"],"full");
         assert_eq!(first["session"],"test-session");
         let workspace=crate::local::workspace_id(&env::current_dir().unwrap()).unwrap();
         let history=app.store.ledger(json!({"op":"search","workspace_id":workspace,
@@ -614,7 +614,7 @@ async fn signals() {
             async move { invoke(&app, Some(run), Some(who), "worker_state", &args).await }
         };
         // One worker that stays running in each of two runs.
-        let request = json!({"task":"implement","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
+        let request = json!({"task":"implement","workspace":"shared","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
         for (run, id) in [("r1", "w1"), ("r2", "w2")] {
             let started = invoke(&app, Some(run), None, "worker_start", &request).await.unwrap();
             assert_eq!(started["worker"], id);

@@ -1,0 +1,409 @@
+//! Run directories belong to Fern. The lead's checkout and repos/ never do.
+use crate::{config_dir, failures::git};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+use tokio::process::Command;
+
+const MARKER: &str = ".fern-run";
+const RETENTION: Duration = Duration::from_secs(7 * 86400);
+
+fn config() -> Result<serde_json::Map<String, Value>> {
+    match fs::read(config_dir().join("config.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).context("Invalid config.json")?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn set_root(path: &Path) -> Result<PathBuf> {
+    let root = initialize(path)?;
+    let mut options = config()?;
+    options.insert("workspace".into(), json!(root));
+    let dir = config_dir();
+    fs::create_dir_all(&dir)?;
+    let file = tempfile::NamedTempFile::new_in(&dir)?;
+    serde_json::to_writer_pretty(&file, &options)?;
+    file.persist(dir.join("config.json"))?;
+    Ok(root)
+}
+
+fn initialize(path: &Path) -> Result<PathBuf> {
+    ensure!(
+        !path.as_os_str().is_empty(),
+        "Choose a workspace directory."
+    );
+    fs::create_dir_all(path)?;
+    let root = path.canonicalize()?;
+    ensure!(
+        root.parent().is_some(),
+        "Choose a workspace below the filesystem root."
+    );
+    for name in ["runs", "repos"] {
+        directory(&root.join(name))?;
+    }
+    Ok(root)
+}
+
+fn directory(path: &Path) -> Result<bool> {
+    use std::os::unix::fs::DirBuilderExt;
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && path.symlink_metadata()?.is_dir() => {
+            Ok(false)
+        }
+        Err(e) => Err(e).with_context(|| format!("Cannot create directory {}", path.display())),
+    }
+}
+
+pub fn root() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("FERN_WORKSPACE") {
+        return initialize(Path::new(&path));
+    }
+    if let Some(value) = config()?.get("workspace") {
+        return initialize(Path::new(
+            value.as_str().context("Invalid workspace in config.json")?,
+        ));
+    }
+    let home = if cfg!(test) {
+        config_dir()
+    } else {
+        PathBuf::from(env::var_os("HOME").context("HOME is not set")?)
+    };
+    initialize(&home.join("Fern/workspace"))
+}
+
+pub(crate) fn valid_run(run: &str) -> bool {
+    (1..=190).contains(&run.len())
+        && run
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub(crate) fn run_dir(run: &str) -> Result<PathBuf> {
+    ensure!(valid_run(run), "Invalid workspace run id.");
+    let path = root()?.join("runs").join(run);
+    if directory(&path)? {
+        fs::write(path.join(MARKER), run)?;
+    } else {
+        ensure!(managed(&path), "Run directory is not managed by Fern.");
+    }
+    prepare_caches(&path)?;
+    Ok(path)
+}
+
+pub(crate) fn prepare_caches(path: &Path) -> Result<()> {
+    ensure!(managed(path), "Run directory is not managed by Fern.");
+    directory(&path.join("tmp"))?;
+    directory(&path.join("target"))?;
+    Ok(())
+}
+
+fn managed(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && path.file_name().and_then(|v| v.to_str()).is_some_and(|id| {
+            valid_run(id)
+                && path
+                    .join(MARKER)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == id.len() as u64)
+                && fs::read_to_string(path.join(MARKER)).is_ok_and(|v| v == id)
+        })
+}
+
+pub(crate) fn environment(command: &mut Command, dir: &Path) {
+    command
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .env("TMPDIR", dir.join("tmp"))
+        .env("CLAUDE_CODE_TMPDIR", dir.join("tmp"));
+}
+
+pub(crate) fn own(task: &str, args: &Value) -> Result<bool> {
+    match args.get("workspace") {
+        None => Ok(matches!(
+            task,
+            "implement" | "implement_hard" | "long_horizon"
+        )),
+        Some(v) if v == "own" => Ok(true),
+        Some(v) if v == "shared" => Ok(false),
+        _ => bail!("Choose workspace own or shared."),
+    }
+}
+
+pub(crate) struct Place {
+    pub path: String,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+}
+
+impl Place {
+    pub async fn prepare(lead: &str, run_dir: &Path, id: &str, own: bool) -> Result<Self> {
+        let cwd = tokio::fs::canonicalize(lead)
+            .await
+            .context("Cannot open lead directory.")?;
+        let lead = cwd.to_str().context("Workspace must be UTF-8")?;
+        let in_repo = cwd.ancestors().any(|p| p.join(".git").exists());
+        let base = if in_repo {
+            let head = git(lead, &["rev-parse", "--verify", "HEAD^{commit}"]).await;
+            if own {
+                Some(head.context(
+                    "The repository needs an initial commit before starting a worktree.",
+                )?)
+            } else {
+                head.ok()
+            }
+        } else {
+            None
+        };
+        if !own {
+            let branch = if in_repo {
+                git(lead, &["symbolic-ref", "--short", "HEAD"]).await.ok()
+            } else {
+                None
+            };
+            return Ok(Self {
+                path: lead.into(),
+                branch,
+                base,
+            });
+        }
+        let path = run_dir.join(id);
+        let path = path.to_str().context("Workspace must be UTF-8")?;
+        ensure!(
+            !tokio::fs::try_exists(path).await?,
+            "Worker directory already exists."
+        );
+        let branch = if let Some(commit) = &base {
+            let run = run_dir.file_name().unwrap().to_str().unwrap();
+            let name = format!("fern/{run}/{id}");
+            git(lead, &["worktree", "add", "-b", &name, path, commit])
+                .await
+                .context("Could not create the worker worktree.")?;
+            Some(name)
+        } else {
+            tokio::fs::create_dir(path).await?;
+            None
+        };
+        Ok(Self {
+            path: path.into(),
+            branch,
+            base,
+        })
+    }
+}
+
+// Move the old temp directory out of the way before a reconnect can reuse it.
+pub(crate) fn finish(path: &Path) -> Result<()> {
+    if managed(path) {
+        fs::File::open(path.join(MARKER))?.set_modified(SystemTime::now())?;
+        let tmp = path.join("tmp");
+        if tmp.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            let old = path.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+            fs::rename(tmp, &old)?;
+            tokio::task::spawn_blocking(move || fs::remove_dir_all(old));
+        }
+    }
+    Ok(())
+}
+
+async fn remove_tree(path: &Path, branch: &str) -> Result<()> {
+    let cwd = path.to_str().context("Invalid worker path.")?;
+    ensure!(
+        git(cwd, &["symbolic-ref", "--short", "HEAD"]).await? == branch,
+        "branch changed"
+    );
+    ensure!(
+        git(cwd, &["status", "--porcelain", "--untracked-files=normal"])
+            .await?
+            .is_empty(),
+        "uncommitted changes"
+    );
+    let refs = git(
+        cwd,
+        &[
+            "for-each-ref",
+            "--contains=HEAD",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .await?;
+    ensure!(
+        refs.lines().any(|r| r != format!("refs/heads/{branch}")),
+        "unmerged commits"
+    );
+    let common = git(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    git(&common, &["worktree", "remove", cwd]).await?;
+    // Git refuses deletion if the primary branch does not contain this tip.
+    let _ = git(&common, &["branch", "-d", branch]).await;
+    Ok(())
+}
+
+/// Only expire directories with our marker. If a worktree cannot be verified,
+/// leave it registered and report it instead of recursively deleting the run.
+pub(crate) async fn prune(
+    root: &Path,
+    now: SystemTime,
+    active: impl Fn(&str) -> bool,
+) -> Result<Vec<String>> {
+    let mut kept = vec![];
+    let mut runs = tokio::fs::read_dir(root.join("runs")).await?;
+    while let Some(entry) = runs.next_entry().await? {
+        let path = entry.path();
+        if !managed(&path) {
+            continue;
+        }
+        let run = entry.file_name().into_string().unwrap();
+        let age = now
+            .duration_since(path.join(MARKER).metadata()?.modified()?)
+            .unwrap_or_default();
+        if age < RETENTION || active(&run) {
+            continue;
+        }
+        let mut children = tokio::fs::read_dir(&path).await?;
+        let mut retain = false;
+        while let Some(child) = children.next_entry().await? {
+            let name = child.file_name().to_string_lossy().into_owned();
+            if name == MARKER {
+                continue;
+            }
+            let worker = name
+                .strip_prefix('w')
+                .is_some_and(|n| n.parse::<u64>().is_ok());
+            if !child.file_type().await?.is_dir()
+                || !(worker
+                    || matches!(name.as_str(), "tmp" | "target")
+                    || name.starts_with(".tmp-"))
+            {
+                retain = true;
+                continue;
+            }
+            if worker && child.path().join(".git").symlink_metadata().is_ok() {
+                let branch = format!("fern/{run}/{name}");
+                if let Err(e) = remove_tree(&child.path(), &branch).await {
+                    kept.push(format!("{branch} ({e})"));
+                    retain = true;
+                }
+            } else {
+                tokio::fs::remove_dir_all(child.path()).await?;
+            }
+        }
+        if !retain {
+            tokio::fs::remove_file(path.join(MARKER)).await?;
+            tokio::fs::remove_dir(path).await?;
+        }
+    }
+    Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_and_config_preserve_other_settings() -> Result<()> {
+        for task in ["implement", "implement_hard", "long_horizon"] {
+            assert!(own(task, &json!({}))?);
+            assert!(!own(task, &json!({"workspace":"shared"}))?);
+        }
+        for task in ["explore", "review", "quick", "research"] {
+            assert!(!own(task, &json!({}))?);
+            assert!(own(task, &json!({"workspace":"own"}))?);
+        }
+        assert!(own("quick", &json!({"workspace":"other"})).is_err());
+        let dir = tempfile::tempdir()?;
+        fs::write(config_dir().join("config.json"), r#"{"min_free_gb":9}"#)?;
+        let chosen = set_root(dir.path())?;
+        assert_eq!(root()?, chosen);
+        assert_eq!(config()?["min_free_gb"], 9);
+        for id in ["", "..", "/etc", "r/../other"] {
+            assert!(run_dir(id).is_err());
+        }
+        fs::create_dir(chosen.join("runs/manual"))?;
+        assert!(run_dir("manual").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plain_directories_and_run_cleanup_leave_repos_and_other_runs_alone() -> Result<()> {
+        let root = root()?;
+        let run = run_dir("run1")?;
+        let lead = root.join("repos");
+        let shared = Place::prepare(lead.to_str().unwrap(), &run, "w1", false).await?;
+        assert_eq!(Path::new(&shared.path), lead);
+        let own = Place::prepare(&shared.path, &run, "w2", true).await?;
+        assert_eq!(Path::new(&own.path), run.join("w2"));
+        assert!(own.base.is_none() && own.branch.is_none());
+        fs::write(run.join("tmp/cache"), "data")?;
+        finish(&run)?;
+        assert!(!run.join("tmp").exists());
+        let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
+        prune(&root, future, |_| true).await?;
+        prune(&root, SystemTime::now(), |_| false).await?;
+        assert!(run.exists());
+        prune(&root, future, |_| false).await?;
+        assert!(lead.exists() && !run.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn linked_worktrees_start_at_head_and_pruning_protects_unmerged_or_dirty_work()
+    -> Result<()> {
+        let root = root()?;
+        let dir = run_dir("test")?;
+        let lead = root.join("repos");
+        let cwd = lead.to_str().unwrap();
+        git(cwd, &["init", "-b", "main"]).await?;
+        let commit = [
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ];
+        git(cwd, &commit).await?;
+        fs::write(lead.join("private"), "lead only")?;
+        let first = Place::prepare(cwd, &dir, "w1", true).await?;
+        let second = Place::prepare(cwd, &dir, "w2", true).await?;
+        assert_eq!(first.base, second.base);
+        assert_eq!(
+            first.base.as_deref(),
+            Some(git(cwd, &["rev-parse", "HEAD"]).await?.as_str())
+        );
+        assert_eq!(first.branch.as_deref(), Some("fern/test/w1"));
+        assert_ne!(first.branch, second.branch);
+        assert!(!dir.join("w1/private").exists());
+        git(&first.path, &commit).await?;
+        fs::write(dir.join("w2/local"), "pending")?;
+        let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
+        let kept = prune(&root, future, |_| false).await?;
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept.iter().any(|s| s.contains("unmerged commits")));
+        assert!(kept.iter().any(|s| s.contains("uncommitted changes")));
+        fs::remove_file(dir.join("w2/local"))?;
+        git(cwd, &["merge", "--ff-only", "fern/test/w1"]).await?;
+        let kept = prune(&root, future, |_| false).await?;
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(!dir.exists());
+        assert!(lead.join("private").exists());
+        assert!(
+            !git(cwd, &["worktree", "list"])
+                .await?
+                .contains("fern/test/")
+        );
+        Ok(())
+    }
+}

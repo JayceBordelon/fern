@@ -16,6 +16,12 @@ The config directory holds `preferences.json` and the private `session.json`. Th
 
 Set `XDG_CONFIG_HOME` to use its `fern` subdirectory for config. On Linux, `XDG_STATE_HOME` works the same way for state. Set `FERN_HOME` to put both in one directory on a local disk.
 
+## Workspace
+
+Fern creates `~/Fern/workspace` on first use. Choose a different root with `fern config set workspace <path>`. The `FERN_WORKSPACE` environment variable takes precedence. Use `fern config get workspace` to see the active root.
+
+Keep checkouts under `repos/<owner>/<repo>`. Fern never prunes this directory. Each run has `runs/<run>/target` for Cargo and `runs/<run>/tmp` for temporary files. The temporary directory is removed when the lead disconnects and its workers have finished. Fern prunes managed runs after seven days and reports worktrees it kept because of outstanding changes or unmerged commits.
+
 ## Free space for workers
 
 Fern checks the worker’s workspace volume before every start or resume. To change the default of 5 GB for Desktop or the CLI, put a whole number of decimal gigabytes in `config.json` in the config directory.

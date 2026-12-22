@@ -310,6 +310,15 @@ async fn run() -> Result<i32> {
             attach: args.get("attach"),
             solo: args.has("no-orchestrator"),
         })?,
+        Some("config") => match &args.positional[1..] {
+            [set, key, value] if set == "set" && key == "workspace" => {
+                println!("{}", fern::workspace::set_root(Path::new(value))?.display());
+            }
+            [get, key] if get == "get" && key == "workspace" => {
+                println!("{}", fern::workspace::root()?.display());
+            }
+            _ => bail!("Use fern config set workspace <path> or fern config get workspace."),
+        },
         Some("pref") => {
             commands::pref(
                 &args.positional[1..],

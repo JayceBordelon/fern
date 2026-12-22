@@ -77,6 +77,7 @@ pub async fn desktop_codex(
         command.arg("-c").arg(codex_prompt(prior.as_deref())?);
     }
     set_harness_env(&mut command, "codex", run, None);
+    crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(command)
 }
 
@@ -160,6 +161,7 @@ pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     .stderr(Stdio::null())
     .kill_on_drop(true);
     set_harness_env(&mut cmd, harness, run, None);
+    crate::workspace::environment(&mut cmd, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd,
         workspace,
@@ -356,6 +358,7 @@ async fn prepare_driver(
     }
 
     set_harness_env(&mut command, harness, run, None);
+    crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd: command,
         workspace,
@@ -968,17 +971,8 @@ fn worker_at(
     let mut command = Command::new(exe);
     let workspace = match harness {
         "agy" => Some(agy_workspace(run, Some(id), false)?.0),
-        _ if !full => Some(private_tempdir("fern-worker-")?),
         _ => None,
     };
-    // The process monitor keeps this directory alive until the child exits.
-    // Reuse agy's existing --add-dir so it can also write temporary files.
-    if !full && let Some(dir) = &workspace {
-        command.env("TMPDIR", dir.path());
-        if harness == "claude" {
-            command.env("CLAUDE_CODE_TMPDIR", dir.path());
-        }
-    }
     let input = match harness {
         "claude" => {
             command.args([
@@ -1715,8 +1709,8 @@ mod tests {
                 );
             }
             assert_eq!(
-                Some(flag("--add-dir").clone()),
-                env_value(&worker.cmd, "TMPDIR")
+                Path::new(flag("--add-dir")),
+                worker.workspace.as_ref().unwrap().path()
             );
         }
     }
@@ -1750,23 +1744,36 @@ mod tests {
     }
 
     #[test]
-    fn worker_temp_directories_are_private_and_removed_after_each_attempt() {
+    fn sandbox_and_full_access_use_the_same_run_caches_across_attempts() {
+        let dir = crate::workspace::run_dir("r1").unwrap();
         for harness in ["claude", "codex", "agy"] {
-            let worker = sandboxed_worker(harness, None);
-            let resumed = sandboxed_worker(harness, Some("saved"));
-            let tmp = env_value(&worker.cmd, "TMPDIR").unwrap();
-            assert_ne!(Some(tmp.clone()), env_value(&resumed.cmd, "TMPDIR"));
-            assert_eq!(
-                env_value(&worker.cmd, "CLAUDE_CODE_TMPDIR").as_deref(),
-                (harness == "claude").then_some(tmp.as_str())
-            );
-            assert_eq!(
-                fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            fs::write(Path::new(&tmp).join("build.log"), "test").unwrap();
-            drop(worker);
-            assert!(!Path::new(&tmp).exists());
+            for full in [true, false] {
+                for resume in [None, Some("s")] {
+                    let mut worker = worker_at(
+                        Path::new(harness),
+                        harness,
+                        "r1",
+                        "w1",
+                        "m",
+                        "low",
+                        "task",
+                        resume,
+                        full,
+                    )
+                    .unwrap();
+                    crate::workspace::environment(&mut worker.cmd, &dir);
+                    for (name, folder) in [
+                        ("TMPDIR", "tmp"),
+                        ("CLAUDE_CODE_TMPDIR", "tmp"),
+                        ("CARGO_TARGET_DIR", "target"),
+                    ] {
+                        assert_eq!(
+                            env_value(&worker.cmd, name).unwrap(),
+                            dir.join(folder).to_str().unwrap()
+                        );
+                    }
+                }
+            }
         }
     }
 

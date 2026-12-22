@@ -2,7 +2,7 @@
 //! The directory is locked only for short in-memory changes, never while waiting for I/O.
 use crate::{
     daemon::{Daemon, messages::message},
-    failures, harness, local, now_ms, router,
+    failures, harness, local, now_ms, router, workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
@@ -96,6 +96,8 @@ struct Worker {
     prompt: String,
     full: bool,
     cwd: String,
+    branch: Option<String>,
+    run_dir: std::path::PathBuf,
     /// The ledger's name for `cwd`. Kept so an attempt ends in the workspace where it began.
     workspace: Option<String>,
     /// Names the latest process, one per start and follow-up. Until a retry starts its own, this is
@@ -190,11 +192,14 @@ impl Worker {
             self.status
         }
     }
+    fn location(&self) -> Value {
+        json!({"path":self.cwd,"branch":self.branch,"base":self.base})
+    }
     fn status(&self) -> Value {
         let mut v = self.route.clone();
         let fields = json!({
             "worker":self.id,"title":self.title,"status":self.state(),"question":self.question,"role":self.role,
-            "access":if self.full{"full"}else{"workspace"},
+            "access":if self.full{"full"}else{"workspace"}, "workspace":self.location(),
             "session":self.output.session,"reply":self.output.reply,"error":self.output.error,
             "history":self.history,"delivered_seq":self.delivered_seq,
             "pending":self.inbox.iter().flat_map(Mailbox::pending).collect::<Vec<_>>()
@@ -245,7 +250,7 @@ impl Workers {
         })
         .unwrap_or(false)
     }
-    pub(crate) fn clear_finished_mailboxes(&self, run: &str) {
+    pub(crate) fn clear_finished_mailboxes(&self, run: &str) -> bool {
         let mut all = self.all.lock().unwrap();
         if !all
             .values()
@@ -254,7 +259,9 @@ impl Workers {
             for worker in all.values_mut().filter(|w| w.run == run) {
                 worker.inbox = None;
             }
+            return true;
         }
+        false
     }
     pub(crate) fn running(&self, run: &str, id: &str) -> bool {
         self.with(run, id, |w| {
@@ -424,6 +431,12 @@ impl Daemon {
             Some(s) => s.to_string(),
             None => std::env::current_dir()?.to_string_lossy().to_string(),
         };
+        let own = workspace::own(task, args)?;
+        let full = args
+            .get("full_access")
+            .map(|v| v.as_bool().context("full_access must be a boolean."))
+            .transpose()?
+            .unwrap_or(true);
         disk::guard(&cwd).await?;
         let available = self.usage.available().await?;
         let guard = self.workers.changes.lock().await;
@@ -489,14 +502,19 @@ impl Daemon {
                     .await
             }
         }
-        let (base, repo) = failures::inspect_git(&cwd).await;
+        let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
+        let run_dir = workspace::run_dir(run)?;
+        disk::guard(run_dir.to_str().context("Invalid run directory")?).await?;
+        let place = workspace::Place::prepare(&cwd, &run_dir, &id, own).await?;
+        let cwd = place.path;
+        let base = place.base;
+        let (_, repo) = failures::inspect_git(&cwd).await;
         let user = self.sync.sharing_user().await;
         let before = if user.is_some() && base.is_none() {
             failures::snapshot_files(&cwd).await?
         } else {
             Value::Null
         };
-        let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
         let workspace = std::path::absolute(&cwd)
             .ok()
             .and_then(|path| local::workspace_id(&path).ok());
@@ -511,7 +529,9 @@ impl Daemon {
             role: role.into(),
             specialist,
             prompt: prompt.into(),
-            full: args["full_access"] == true,
+            full,
+            run_dir,
+            branch: place.branch,
             cwd,
             workspace,
             attempt,
@@ -539,8 +559,9 @@ impl Daemon {
             done: CancellationToken::new(),
         };
         let _guard = self.workers.changes.lock().await;
-        self.spawn_worker(w, &request, kind, &[]).await?;
         let mut result = route;
+        result["workspace"] = w.location();
+        self.spawn_worker(w, &request, kind, &[]).await?;
         result["worker"] = id.into();
         result["status"] = "working".into();
         Ok(result)
@@ -634,19 +655,24 @@ impl Daemon {
     }
 
     async fn launch(&self, w: &Worker, prompt: &str) -> Result<Launch> {
+        let prompt = format!("{prompt}
+
+Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",w.cwd,w.branch.as_deref().unwrap_or("none"),w.base.as_deref().unwrap_or("none"));
         let mut prepared = harness::worker(
             w.harness(),
             &w.run,
             &w.id,
             w.model(),
             text(&w.route["effort"]),
-            prompt,
+            &prompt,
             w.output.session.as_deref(),
             w.full,
         )?;
         // Routing, failure capture and earlier broadcasts can take time after
         // preflight. Recheck this particular volume at every spawn boundary.
         disk::guard(&w.cwd).await?;
+        workspace::prepare_caches(&w.run_dir)?;
+        workspace::environment(&mut prepared.cmd, &w.run_dir);
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let input = prepared.input.take().context("Missing worker input")?;
         let token = uuid::Uuid::new_v4().to_string();
