@@ -51,9 +51,14 @@ function argument(item,label){
   return typeof row?.[1]==="string"?row[1]:"";
 }
 
+function resetSignals(w){
+  Object.assign(w,{reason:"",say:"",step:"",progress:null});
+}
+
 function beginAttempt(w){
+  resetSignals(w);
   w.questions.clear();
-  Object.assign(w,{state:"working",reply:null,reason:"",say:"",step:"",progress:null});
+  w.state="working";w.reply=null;
 }
 
 export class Crew {
@@ -109,11 +114,15 @@ export class Crew {
         return {id};
       }
       // A queued resume can have an end and start with no final message between them.
-      // Retire only questions older than that boundary when the mailbox ran ahead.
+      // When mail ran ahead, keep newer questions and results but drop the old turn's signals.
       if(seq<w.seq){
-        if(!w.question||w.question.seq>=seq)return null;
+        if(item.kind!=="agent_start"&&item.kind!=="agent_end")return null;
         for(const key of w.questions.keys())if(key<seq)w.questions.delete(key);
-        if(!w.question)w.state="working";
+        if(item.kind==="agent_start"){
+          resetSignals(w);
+          w.changed=Math.max(w.changed,time);
+        }
+        if(!w.question&&w.state==="waiting")w.state="working";
         return {id};
       }
       w.seq=seq;w.changed=time;
@@ -160,10 +169,11 @@ export class Crew {
     if(w.history.length>MAX_HISTORY)w.history.splice(0,w.history.length-MAX_HISTORY);
   }
 
-  answered(w,re){
-    if(!w.questions.delete(re))return;
-    const asked=w.history.find(row=>row.seq===re);
+  answered(w,re,at){
+    const asked=w.history.find(row=>row.seq===re&&row.kind==="question");
     if(asked)asked.answered=true;
+    if(!w.questions.delete(re))return;
+    w.changed=Math.max(w.changed,at);
     if(!w.question&&w.state==="waiting")w.state="working";
   }
 
@@ -189,7 +199,7 @@ export class Crew {
         // A send the lead's own call already showed does not travel twice.
         const shown=msg.to!=="*"&&w.history.some(row=>row.seq==null&&row.dir==="out"&&same(row.text,text));
         this.remember(w,{...entry,dir:"out",to:msg.to});
-        if(msg.re!=null)this.answered(w,msg.re);
+        if(msg.re!=null)this.answered(w,msg.re,at);
         if(!replay&&!shown)pulses.push({from:"lead",to:id,kind:msg.kind});
       }
       return pulses;
@@ -198,12 +208,15 @@ export class Crew {
     this.remember(w,{...entry,dir:"in"});
     if(msg.seq>=w.seq){
       w.seq=msg.seq;
+      // Status signals have no sequence. Compare state changes on the daemon clock.
+      // A note on its own says nothing about whether the worker is still waiting.
+      if(msg.kind==="question"||msg.kind==="done")w.changed=Math.max(w.changed,at);
       // The mailbox can pass the roster. A message newer than a final result belongs
       // to the next attempt even if its agent_start is still in the other stream.
       if(msg.kind!=="done"&&finals.has(w.state))beginAttempt(w);
       if(msg.kind==="question"){
         w.questions.set(msg.seq,{seq:msg.seq,text,at});
-        w.state="waiting";
+        w.state="waiting";w.reason="";
       }else if(msg.kind==="done"){
         w.state=ended[msg.status]||"done";
         w.reply={seq:msg.seq,text,status:msg.status||"idle",at};
@@ -267,7 +280,7 @@ export class Crew {
       pulses.push({from:"lead",to:call.worker,kind});
     }
     if(w&&before!==call.status&&call.sent){
-      if(call.status==="completed"&&call.re!=null)this.answered(w,call.re);
+      if(call.status==="completed"&&call.re!=null)this.answered(w,call.re,now);
       const sent=w.history.findLast(row=>row.dir==="out"&&same(row.text,call.text));
       if(sent&&failed)sent.failed=true;
     }
@@ -285,7 +298,7 @@ export class Crew {
     const w=this.workers.get(id);
     if(!w)return [];
     this.remember(w,{seq:null,at:now,dir:"out",kind:"answer",text:clean(text),re,by:"you"});
-    this.answered(w,re);
+    this.answered(w,re,now);
     return [{from:"lead",to:id,kind:"answer"}];
   }
 

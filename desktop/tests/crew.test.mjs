@@ -100,6 +100,57 @@ test("Roster and mailbox replay agree when a worker resumes and asks again",()=>
   }
 });
 
+test("A delayed waiting signal cannot replace a resumed worker's mailbox state",()=>{
+  const agent={run_id:run,agent_id:"w1"};
+  const start={event:{...agent,kind:"agent_start",seq:1,ts_ms:1001}};
+  const waiting={worker_state:{...agent,state:"waiting",reason:"First build",ts_ms:1002}};
+  const end={event:{...agent,kind:"agent_end",seq:2,ts_ms:1003}};
+  const resume={event:{...start.event,seq:4,ts_ms:1005}};
+  const mail=[msg(3,"w1","lead","done","Finished",{status:"idle",ts_ms:1004}),
+    msg(5,"w1","lead","note","Resumed",{ts_ms:1006})];
+  for(const order of [[start,waiting,end,mail[0],resume,mail[1]],[start,...mail,waiting,end,resume]]){
+    const crew=new Crew(run);
+    for(const row of order)if(row.kind)crew.message(row,{replay:true});else crew.row(row);
+    const w=crew.workers.get("w1");
+    assert.equal(w.state,"working");
+    assert.equal(w.reason,"");
+    crew.row({speech:{...agent,text:"Old attempt",ts_ms:1002}});
+    assert.equal(w.say,"");
+    crew.row({worker_state:{...waiting.worker_state,ts_ms:1007,reason:"Next build"}});
+    assert.equal(w.reason,"Next build");
+  }
+});
+
+test("Notes preserve waiting within an attempt and a queued restart clears it",()=>{
+  const agent={run_id:run,agent_id:"w1"};
+  const event=(seq,kind)=>({event:{...agent,kind,seq,ts_ms:1000+seq}});
+  const waiting={worker_state:{...agent,state:"waiting",reason:"Build",ts_ms:1002}};
+  const note=msg(5,"w1","lead","note","Checking",{ts_ms:1005});
+  for(const restart of [false,true]){
+    const roster=[event(1,"agent_start"),waiting];
+    if(restart)roster.push(event(3,"agent_end"),event(4,"agent_start"));
+    for(let split=0;split<=roster.length;split++){
+      const crew=new Crew(run);
+      for(const row of roster.slice(0,split))crew.row(row);
+      crew.message(note,{replay:true});
+      for(const row of roster.slice(split))crew.row(row);
+      const w=crew.workers.get("w1");
+      assert.equal(w.state,restart?"working":"waiting","Mailbox after row "+split);
+      assert.equal(w.reason,restart?"":"Build");
+    }
+  }
+});
+
+test("A delayed answer marks history even when the mailbox already closed the question",()=>{
+  const crew=new Crew(run);
+  crew.message(msg(1,"w1","lead","question","Ship?"));
+  crew.message(msg(3,"w1","lead","done","Finished",{status:"idle"}));
+  crew.message(msg(2,"lead","w1","answer","Yes",{re:1}));
+  const w=crew.workers.get("w1");
+  assert.equal(w.history[0].answered,true);
+  assert.equal(w.state,"done");
+});
+
 test("An early mailbox replay keeps only the questions from a queued resume",()=>{
   const crew=new Crew(run);
   for(const seq of [2,5])crew.message(msg(seq,"w1","lead","question","Choice?"),{replay:true});
