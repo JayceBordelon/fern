@@ -3,7 +3,7 @@ title: Fern
 description: Install Fern, start a session and find the user guides.
 ---
 
-Fern connects your coding agent to a live terminal garden.
+Fern brings Claude Code, Codex and Antigravity into one workspace in the terminal or on Desktop.
 
 ## Install
 
@@ -27,11 +27,12 @@ Follow the [sign-in prompt](account.md) if it appears.
 
 Choose Claude Code, Codex or Antigravity and a model if you have no saved default. Fern uses your harness login. Choose whether to save your selection, then start or resume a session.
 
-In tmux and in Ghostty on macOS, Fern opens the garden on the right and leaves focus in the chat. In other terminals, run `fern garden` in a separate pane. Fern skips opening a pane if a garden is already open or you pass `--no-garden`.
+Run `fern status` to see your account, runs, workers and plan usage.
 
 ## Guides
 
-- [Garden](garden.md)
+- [How it works](https://fern-agent.com/docs/how-it-works/): an interactive diagram of how Fern's processes talk to each other
+- [Worker messages and activity](messages.md)
 - [Workers and routing](multi-model.md)
 - [Configuration](config.md)
 - [Account and data](account.md)

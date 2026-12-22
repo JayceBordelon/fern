@@ -399,7 +399,7 @@ async fn head(cwd: &str) -> Result<String> {
     Ok(sha)
 }
 
-async fn git(cwd: &str, args: &[&str]) -> Result<String> {
+pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<String> {
     let mut command = Command::new("git");
     command
         .args(args)

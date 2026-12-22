@@ -43,6 +43,7 @@ function setup(){
 }
 
 const ask=(request,more)=>({type:"handoff",request,state:"ask",driver:"claude",clients:["codex"],
+  routes:{codex:"Codex test model · low",claude:"Claude test model · high"},
   server:"mail",operation:"send",resource:"draft 7",recipient:"ana@example.org",repeat:false,
   arguments:'{\n  "id": 12345678901234567890,\n  "body": "<b>Hi</b>"\n}',...more});
 const state=(request,name,more)=>({type:"handoff",request,state:name,client:"codex",...more});
@@ -54,6 +55,8 @@ test("The card shows the whole call, and an answer carries only its number and a
     assert.ok(ui.mount.hidden);
     ui.cards.receive(ask(1));
     const text=ui.mount.textContent;
+    assert.match(text,/Codex test model · low/);
+    assert.doesNotMatch(text,/Claude test model/);
     for(const part of ["Let Codex make this call?","Claude Code says it cannot reach this tool","mail · send","draft 7","ana@example.org",
       // Text from Rust keeps a number that JavaScript would round.
       "12345678901234567890","<b>Hi</b>","You see the reply first and choose whether Claude Code gets it"])assert.ok(text.includes(part),part);
@@ -115,6 +118,7 @@ test("What a session listed words the card and never allows a call",async()=>{
   const ui=setup(), both={driver:"agy",clients:["codex","claude"]};
   const positive=()=>ui.buttons().filter(node=>node.className==="positive").map(node=>node.textContent);
   ui.cards.receive(ask(1,both));
+  assert.match(ui.mount.textContent,/Codex test model · low or Claude test model · high/);
   assert.match(ui.mount.textContent,/Fern first checks that the client lists this tool/);
   assert.deepEqual(ui.labels(),["Decline","Allow Codex once","Allow Claude Code once"]);
   assert.deepEqual(positive(),[]);

@@ -50,7 +50,7 @@ async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
             Json(json!({"updated_at":"2026-01-01T00:00:00Z","document":document}))
         }));
     let host = serve(auth).await;
-    let garden = serve(crate::daemon::test_routes().await).await;
+    let daemon_url = serve(crate::daemon::test_routes().await).await;
     if local {
         save_pref(&preference("local", !consent)).await?
     }
@@ -62,7 +62,7 @@ async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
         assert_eq!(args["provider"], "google");
         *pending.lock().unwrap() = Some(args["code_challenge"].to_string());
         let mut callback = Url::parse(&args["redirect_to"])?;
-        assert!(callback.as_str().starts_with(&garden));
+        assert!(callback.as_str().starts_with(&daemon_url));
         let state = callback
             .query_pairs()
             .find(|(k, _)| k == "state")
@@ -80,7 +80,7 @@ async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
         assert!(html.contains(&state));
         assert!(!html.contains("FERN_CALLBACK_STATE"));
         assert!(load_session().await?.is_none());
-        let endpoint = format!("{garden}/auth/consent");
+        let endpoint = format!("{daemon_url}/auth/consent");
         for body in [
             json!({"state":state}),
             json!({"state":state,"share_failures":"yes"}),
@@ -128,7 +128,7 @@ async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
     };
     let session = tokio::time::timeout(
         Duration::from_secs(3),
-        sign_in(&host, &garden, async { Ok(()) }, open),
+        sign_in(&host, &daemon_url, async { Ok(()) }, open),
     )
     .await??;
     assert_eq!(session["notice_version"], NOTICE_VERSION);

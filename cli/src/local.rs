@@ -1,8 +1,13 @@
 //! Private local IPC. The loopback telemetry API never serves notes or chat history.
-use crate::{VERSION, state_dir, store::Store};
+use crate::{
+    VERSION,
+    daemon::{Connection, Daemon},
+    state_dir,
+};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::{
     fs,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
@@ -85,10 +90,42 @@ async fn write(stream: &mut UnixStream, value: &Value, limit: usize) -> Result<(
     Ok(())
 }
 
-async fn serve_one(store: &Store, io: &mut UnixStream) -> Result<()> {
+#[cfg(target_os = "macos")]
+fn peer_pid(io: &UnixStream) -> Result<i32> {
+    use std::os::fd::AsRawFd;
+    // Ask for the connecting process, even if it has a delegated effective PID.
+    let mut pid: libc::pid_t = 0;
+    let mut len = size_of_val(&pid) as libc::socklen_t;
+    // SAFETY: the socket remains open and the output buffer has the declared size.
+    let rc = unsafe {
+        libc::getsockopt(
+            io.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut len,
+        )
+    };
+    ensure!(
+        rc == 0 && pid > 0,
+        "Could not identify the local Orchestrator process."
+    );
+    Ok(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_pid(io: &UnixStream) -> Result<i32> {
+    // Tokio obtains SO_PEERCRED on Linux.
+    io.peer_cred()?
+        .pid()
+        .ok_or_else(|| anyhow::anyhow!("Could not identify the local Orchestrator process."))
+}
+
+async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<Connection>>> {
+    let peer = io.peer_cred()?;
     // SAFETY: geteuid reads the effective process user without dereferencing pointers.
     ensure!(
-        io.peer_cred()?.uid() == unsafe { libc::geteuid() },
+        peer.uid() == unsafe { libc::geteuid() },
         "Wrong local user."
     );
     let mut request = read(io, MAX_REQUEST).await?;
@@ -98,10 +135,42 @@ async fn serve_one(store: &Store, io: &mut UnixStream) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Invalid message."))?;
     fields.remove("v");
     let area = fields.remove("area").unwrap_or_default();
+    if area == "lead" {
+        let run = request["run"].as_str().unwrap_or_default();
+        let desktop = request["desktop"] == true;
+        let lead = match peer_pid(io).and_then(|pid| app.connect_lead(run, desktop, pid)) {
+            Ok(lead) => lead,
+            Err(error) => {
+                write(io, &json!({"error":error.to_string()}), MAX_REPLY).await?;
+                return Ok(None);
+            }
+        };
+        if let Some(cwd) = request["cwd"].as_str() {
+            app.watch_lead(run, cwd, desktop).await;
+        }
+        write(
+            io,
+            &json!({"token":lead.secret,"instance":app.instance}),
+            MAX_REPLY,
+        )
+        .await?;
+        return Ok(Some(lead));
+    }
     let result = match area.as_str() {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
-        Some("ledger") => store.ledger(request).await,
-        Some("memory") => store.memory(request).await,
+        Some("files") => app.store.files(request).await,
+        Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
+        Some("ledger") => app.store.ledger(request).await,
+        Some("memory") => app.store.memory(request).await,
+        Some("reply") => {
+            // A reply can resume an idle worker. Finish registering it even on IPC timeout.
+            let owner = app.clone();
+            tokio::spawn(async move {
+                let run = request["run"].as_str().unwrap_or_default();
+                owner.send_worker(run, &request, true).await
+            })
+            .await?
+        }
         _ => bail!("Unknown local request."),
     };
     // SQL errors and rejected payloads never cross into the webview.
@@ -109,10 +178,11 @@ async fn serve_one(store: &Store, io: &mut UnixStream) -> Result<()> {
         Ok(data) => json!({"ok":true,"data":data}),
         Err(_) => json!({"ok":false}),
     };
-    write(io, &reply, MAX_REPLY).await
+    write(io, &reply, MAX_REPLY).await?;
+    Ok(None)
 }
 
-pub(crate) async fn serve(listener: UnixListener, store: Store) -> Result<()> {
+pub(crate) async fn serve(listener: UnixListener, app: Arc<Daemon>) -> Result<()> {
     let slots = std::sync::Arc::new(Semaphore::new(24));
     loop {
         let permit = slots.clone().acquire_owned().await?;
@@ -121,18 +191,68 @@ pub(crate) async fn serve(listener: UnixListener, store: Store) -> Result<()> {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             continue;
         };
-        let store = store.clone();
+        let app = app.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            let _ = timeout(TIMEOUT, serve_one(&store, &mut io)).await;
+            let connection = timeout(TIMEOUT, serve_one(&app, &mut io)).await;
+            drop(permit);
+            if let Ok(Ok(Some(_lead))) = connection {
+                tokio::select! {
+                    _ = io.read_u8() => {},
+                    _ = app.stop.cancelled() => {},
+                }
+            }
         });
     }
 }
 
-async fn exchange(path: &Path, value: &Value) -> Result<Value> {
+async fn connect(path: &Path) -> Result<UnixStream> {
     check_owner(path.parent().unwrap(), false)?;
     check_owner(path, true)?;
-    let mut io = UnixStream::connect(path).await?;
+    Ok(UnixStream::connect(path).await?)
+}
+
+pub(crate) struct Registration {
+    _connection: UnixStream,
+    pub token: String,
+    pub instance: String,
+    pub desktop: bool,
+}
+
+pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<Registration> {
+    timeout(TIMEOUT, async {
+        let cwd = match worker_cwd {
+            Some(cwd) => PathBuf::from(cwd),
+            None => std::env::current_dir()?,
+        };
+        let mut io = connect(&path_for(&state_dir())).await?;
+        write(
+            &mut io,
+            &json!({"area":"lead","v":PROTOCOL,"run":run,"desktop":worker_cwd.is_some(),"cwd":cwd}),
+            MAX_REQUEST,
+        )
+        .await?;
+        let reply = read(&mut io, MAX_REPLY).await?;
+        if let Some(reason) = reply["error"].as_str() {
+            bail!("{reason}");
+        }
+        let token = reply["token"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Orchestrator registration failed."))?;
+        let instance = reply["instance"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Missing daemon instance."))?;
+        Ok(Registration {
+            _connection: io,
+            token: token.into(),
+            instance: instance.into(),
+            desktop: worker_cwd.is_some(),
+        })
+    })
+    .await?
+}
+
+async fn exchange(path: &Path, value: &Value) -> Result<Value> {
+    let mut io = connect(path).await?;
     write(&mut io, value, MAX_REQUEST).await?;
     let mut reply = read(&mut io, MAX_REPLY).await?;
     ensure!(reply["ok"] == true, "Fern declined this local operation.");
@@ -153,6 +273,10 @@ pub async fn ready() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Store;
+    fn fixture(store: Store) -> Arc<Daemon> {
+        Daemon::new(store, Default::default(), None)
+    }
     #[tokio::test]
     async fn isolation_and_limits() -> Result<()> {
         let home = tempfile::tempdir()?;
@@ -161,7 +285,7 @@ mod tests {
         let path = path_for(home.path());
         let listener = listen(home.path())?;
         let store = Store::open(Path::new(":memory:")).await?;
-        let task = tokio::spawn(serve(listener, store));
+        let task = tokio::spawn(serve(listener, fixture(store)));
         let ping = json!({"area":"health","v":PROTOCOL});
         assert_eq!(exchange(&path, &ping).await?["fern"], VERSION);
         assert!(exchange(&path_for(other.path()), &ping).await.is_err());
@@ -179,6 +303,37 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn watch_failure_reports_a_run_notice_and_keeps_registration() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = path_for(home.path());
+        let store = Store::open(Path::new(":memory:")).await?;
+        let app = fixture(store.clone());
+        let task = tokio::spawn(serve(listen(home.path())?, app.clone()));
+        let mut io = connect(&path).await?;
+        // The watcher rejects the filesystem root before subscribing.
+        let request = json!({"area":"lead","v":PROTOCOL,"run":"r","desktop":true,"cwd":"/"});
+        write(&mut io, &request, MAX_REQUEST).await?;
+        assert!(read(&mut io, MAX_REPLY).await?["token"].is_string());
+        assert!(app.lead_connected("r"));
+        let mut duplicate = connect(&path).await?;
+        write(&mut duplicate, &request, MAX_REQUEST).await?;
+        assert!(read(&mut duplicate, MAX_REPLY).await?["error"].is_string());
+        let (notes, _) = store.pending_messages("r".into(), i64::MAX).await?;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["kind"], "note");
+        assert!(notes[0]["text"].as_str().unwrap().contains("File watching"));
+        assert!(
+            store
+                .pending_messages("other".into(), i64::MAX)
+                .await?
+                .0
+                .is_empty()
+        );
+        task.abort();
+        store.close().await
+    }
+
+    #[tokio::test]
     async fn restart_replay_is_private_scoped_and_idempotent() -> Result<()> {
         let home = tempfile::tempdir()?;
         let other = tempfile::tempdir()?;
@@ -191,7 +346,7 @@ mod tests {
             "agent_id":"driver","harness":"codex","model":"gpt-5.5","kind":"message.sent"});
         for first in [true, false] {
             let handle = Store::open(&db).await?;
-            let task = tokio::spawn(serve(listen(home.path())?, handle.clone()));
+            let task = tokio::spawn(serve(listen(home.path())?, fixture(handle.clone())));
             assert_eq!(exchange(&path, &add).await?["created"], first);
             let mut sensitive = add.clone();
             sensitive["prompt"] = "CANARY".into();
@@ -222,7 +377,7 @@ mod tests {
             "profile_id":"local","workspace_id":workspace,"op":op})
         };
         let handle = Store::open(&db).await?;
-        let task = tokio::spawn(serve(listen(home.path())?, handle.clone()));
+        let task = tokio::spawn(serve(listen(home.path())?, fixture(handle.clone())));
         let mut note = scope("save", &here);
         note["scope"] = "workspace".into();
         note["text"] = "Use pnpm for package installs.".into();
@@ -236,7 +391,7 @@ mod tests {
         let _ = task.await;
         handle.close().await?;
         let handle = Store::open(&db).await?;
-        let task = tokio::spawn(serve(listen(home.path())?, handle.clone()));
+        let task = tokio::spawn(serve(listen(home.path())?, fixture(handle.clone())));
         let mut lookup = scope("recall", &here);
         lookup["query"] = "install packages".into();
         lookup["stage"] = "chat".into();

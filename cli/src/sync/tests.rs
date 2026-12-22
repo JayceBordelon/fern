@@ -58,7 +58,7 @@ fn write_session(user_id: &str, token: &str, notice_version: Option<Value>) {
         "refresh_token": "rt1",
         "expires_at": (TEST_NOW / 1_000) + 3_600,
         "user_id": user_id,
-        "email": "gardener@example.invalid",
+        "email": "person@example.invalid",
     });
     if let Some(notice) = notice_version {
         session["notice_version"] = notice;
@@ -314,7 +314,7 @@ async fn handle_api(
                 "access_token": "at2",
                 "refresh_token": "rt2",
                 "expires_at": (TEST_NOW / 1_000) + 3_600,
-                "user": { "id": "u1", "email": "gardener@example.invalid" },
+                "user": { "id": "u1", "email": "person@example.invalid" },
             })),
         )
             .into_response();

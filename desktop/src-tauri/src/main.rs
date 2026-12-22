@@ -1,38 +1,44 @@
 mod capture;
 mod chat;
+mod code;
 mod console;
 mod diagnostics;
 mod dock;
-mod garden;
 mod history;
+mod live;
 mod paths;
 #[cfg(feature = "preview-ledger")]
 mod prices;
 mod pty;
 
-use garden::{Garden, Runs};
+use live::Live;
 use tauri::{Emitter, State, WebviewWindow, WebviewWindowBuilder, webview::NewWindowResponse};
 
 #[tauri::command]
-async fn list_runs(garden: State<'_, Garden>) -> Result<Runs, &'static str> {
-    garden.list_runs().await
-}
-
-#[tauri::command]
 async fn follow(
-    garden: State<'_, Garden>,
+    live: State<'_, Live>,
     window: WebviewWindow,
     run: String,
 ) -> Result<(), &'static str> {
     if run.is_empty() {
-        garden.detach().await;
+        live.detach().await;
         return Ok(());
     }
-    garden
-        .follow(run, move |event, payload| {
-            let _ = window.emit(event, payload);
-        })
-        .await
+    live.follow(run, move |event, payload| {
+        let _ = window.emit(event, payload);
+    })
+    .await
+}
+
+#[tauri::command]
+async fn live_reply(
+    live: State<'_, Live>,
+    run: String,
+    worker: String,
+    message: String,
+    re: i64,
+) -> Result<i64, String> {
+    live.reply(&run, &worker, &message, re).await
 }
 
 #[tauri::command]
@@ -43,14 +49,47 @@ async fn render_failed(driver: String) {
 async fn recent_failures() -> serde_json::Value {
     diagnostics::recent().await
 }
+
+fn configure() -> Result<(), String> {
+    fern::configure_ports().map_err(|e| e.to_string())?;
+    if let Some(home) = std::env::var_os("FERN_HOME") {
+        // The engine and its children can have different working directories.
+        if !std::path::Path::new(&home).is_absolute() {
+            return Err("Set FERN_HOME to an absolute folder path.".into());
+        }
+        // sockaddr_un needs a trailing NUL. Count the encoded bytes, including the socket name.
+        let limit = std::mem::size_of::<libc::sockaddr_un>()
+            - std::mem::offset_of!(libc::sockaddr_un, sun_path)
+            - 1;
+        let state = fern::state_dir();
+        if state.join("ipc/desktop.sock").as_os_str().len() > limit {
+            return Err(format!(
+                "Choose a shorter FERN_HOME. The full path to ipc/desktop.sock must fit in {limit} bytes."
+            ));
+        }
+        std::fs::create_dir_all(state)
+            .map_err(|e| format!("Could not open the FERN_HOME folder. {e}"))?;
+    }
+    Ok(())
+}
+
 fn main() {
+    if let Err(message) = configure() {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Fern could not start")
+            .set_description(message)
+            .show();
+        return;
+    }
     let mut context = tauri::generate_context!();
     context.package_info_mut().version = fern::VERSION.parse().expect("release version");
     context.config_mut().version = Some(fern::VERSION.into());
     let app = tauri::Builder::default()
-        .manage(Garden::new())
+        .manage(Live::new())
         .manage(pty::Console::default())
         .manage(chat::Chat::default())
+        .manage(code::Code::default())
         .invoke_handler(tauri::generate_handler![
             console::console_open,
             console::console_input,
@@ -59,8 +98,10 @@ fn main() {
             recent_failures,
             dock::dock_icon,
             render_failed,
-            list_runs,
             follow,
+            live_reply,
+            code::code_files,
+            code::code_preview,
             history::local_data,
             history::discover_connections,
             chat::chat_action,
@@ -72,12 +113,7 @@ fn main() {
             chat::choose_workspace
         ])
         .setup(|app| {
-            let mut window = app.config().app.windows[0].clone();
-            if std::env::args_os().any(|a| a == "--garden-only") {
-                window.width = 640.;
-                window.min_width = Some(380.);
-                window.title = "Fern Garden".to_owned();
-            }
+            let window = app.config().app.windows[0].clone();
             let _view = WebviewWindowBuilder::from_config(app, &window)?
                 .initialization_script(format!(
                     "window.fernPalette = {};",
@@ -116,4 +152,47 @@ fn main() {
         #[cfg(target_os = "macos")]
         dock::on_event(app, event);
     });
+}
+
+#[test]
+fn isolated_startup() {
+    // Ports are set once per process. Keep the test runner's environment intact.
+    if let Ok(expected) = std::env::var("TEST_FERN_STARTUP") {
+        let result = configure();
+        if expected.is_empty() {
+            result.unwrap();
+            assert_eq!(fern::daemon_url(), "http://127.0.0.1:58123");
+            assert_eq!(fern::state_dir(), std::env::temp_dir());
+            assert_eq!(fern::config_dir(), fern::state_dir());
+        } else {
+            assert!(result.unwrap_err().contains(&expected));
+        }
+        return;
+    }
+    let home = std::env::temp_dir();
+    let long = home.join("é".repeat(64));
+    let exe = std::env::current_exe().unwrap();
+    for (dir, http, otlp, error) in [
+        (home.as_path(), "58123", "58124", ""),
+        (&home, "0", "58124", "FERN_HTTP_PORT"),
+        (&home, "58123", "bad", "FERN_OTLP_PORT"),
+        (&home, "58123", "58123", "must differ"),
+        (&long, "58123", "58124", "bytes"),
+        (&exe, "58123", "58124", "FERN_HOME"),
+        (std::path::Path::new(""), "58123", "58124", "FERN_HOME"),
+    ] {
+        let child = std::process::Command::new(&exe)
+            .args(["--exact", "isolated_startup"])
+            .env("TEST_FERN_STARTUP", error)
+            .env("FERN_HOME", dir)
+            .env("FERN_HTTP_PORT", http)
+            .env("FERN_OTLP_PORT", otlp)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+    }
 }

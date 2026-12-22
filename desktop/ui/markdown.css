@@ -4,13 +4,15 @@
 .assistant h1 { font-size:1.42em; }
 .assistant h2 { font-size:1.26em; }
 .assistant :is(h4,h5,h6) { font-size:1em; }
-.assistant :is(p,table,ul,ol,pre) { margin-block:.65em; }
+.assistant :is(p,.table-scroll,ul,ol,pre) { margin-block:.65em; }
 .assistant > :first-child { margin-top:0; }
 .assistant :is(p:last-child,li:last-child) { margin-bottom:0; }
 .assistant :is(ul,ol) { padding-left:1.5em; }
 .assistant li::marker { color:var(--frond); }
 .assistant blockquote { padding-left:14px; border-left:3px solid var(--glow); margin:12px 0; color:var(--detail); }
-.assistant table { border-collapse:collapse; width:fit-content; max-width:100%; font-size:14px; display:block; overflow:auto; }
+.assistant .table-scroll { max-width:100%; overflow-x:auto; }
+.assistant table { border-collapse:collapse; width:auto; table-layout:auto; font-size:14px; }
+#chat .assistant table :is(td,th,code,button.fern-link) { overflow-wrap:normal; word-break:normal; }
 .assistant :is(td,th) { border:1px solid var(--track); padding:7px 11px; text-align:left; }
 .assistant th { background:var(--forest); color:var(--sprout); }
 .assistant code, #prompt-box pre { font:13px/1.6 var(--mono); }

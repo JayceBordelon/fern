@@ -1,4 +1,5 @@
-//! One turn of presentation metadata. Only public plan steps carry provider text.
+//! One turn of presentation metadata. Keep plan steps and sanitized tool progress public.
+use super::{activity, permissions};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -54,6 +55,16 @@ impl Progress {
                 "contextCompaction" => "compacting",
                 _ => return None,
             }),
+            "item/completed" if p["item"]["type"] == "reasoning" && self.phase == "thinking" => {
+                self.phase("")
+            }
+            "item/mcpToolCall/progress" => {
+                let id = p["itemId"]
+                    .as_str()
+                    .filter(|id| permissions::identifier(id))?;
+                let detail = activity::line(&p["message"], 100)?;
+                Some(json!({"type":"progress","id":id,"detail":detail}))
+            }
             "item/reasoning/summaryPartAdded"
             | "item/reasoning/summaryTextDelta"
             | "item/reasoning/textDelta" => self.phase("thinking"),
@@ -121,6 +132,9 @@ impl Progress {
                     "text_delta" => self.phase("writing"),
                     _ => None,
                 },
+                // A finished response no longer thinks or writes, though its turn can go on
+                // for a tool, a background task or a hook.
+                "message_stop" => self.phase(""),
                 _ => None,
             },
             // Assistant blocks can repeat a message's usage. The result covers the turn.
@@ -216,6 +230,21 @@ mod tests {
     }
 
     #[test]
+    fn codex_tool_progress_only_reports_a_redacted_line() {
+        let row = json!({"method":"item/mcpToolCall/progress","params":{
+            "itemId":"call","message":"Reading\n  API_KEY=PRIVATE","arguments":"PRIVATE"}});
+        let events = Progress::default().push("codex", &row);
+        assert_eq!(events[0]["id"], "call");
+        assert!(
+            events[0]["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Reading ")
+        );
+        assert!(!events[0].to_string().contains("PRIVATE"));
+    }
+
+    #[test]
     fn only_explicit_public_plan_fields_cross_the_bridge() {
         let mut p = Progress::default();
         let steps = json!([{"step":"Read","status":"completed"},{"step":"Edit","status":"inProgress"},
@@ -274,6 +303,10 @@ mod tests {
         assert_eq!(p.push("claude", &retry), [phase("retrying")]);
         let compact = json!({"type":"system","subtype":"status","status":"compacting"});
         assert_eq!(p.push("claude", &compact), [phase("compacting")]);
+        // Once a response stops, the turn may wait for minutes. It is not thinking then.
+        let stop = stream(json!({"type":"message_stop"}));
+        assert_eq!(p.push("claude", &stop), [phase("")]);
+        assert!(p.push("claude", &stop).is_empty());
     }
 
     #[test]

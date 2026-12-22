@@ -8,6 +8,9 @@ import time
 from pathlib import Path
 
 driver = Path(sys.argv[0]).name
+if sys.argv[1:] == ["--version"]:
+    print("2.1.354 (Claude Code)" if driver == "claude" else "2.1.354")
+    sys.exit(0)
 thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0000-4000-a000-000000000002",
           "agy": "00000000-0000-4000-a000-000000000003"}[driver]
 turn = 0
@@ -35,6 +38,9 @@ def read(content):
 
 PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", arguments={"id":"abc"})
 
+SERVER = "fern"
+HANDOFF = f"mcp__{SERVER}__handoff"
+
 def selected(value):
     explicit = "install a package\n\nMy saved notes:\n- Use pnpm for package installs."
     return "Selected pnpm" if value == explicit else "Selected default"
@@ -48,6 +54,11 @@ def echo(content, name, client=None):
 def hold():
     # A tool that keeps running unless the whole process group is stopped.
     return subprocess.Popen(["/bin/sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+def crash():
+    print("old detail", "x" * 100000, file=sys.stderr)
+    print("Sign-in failed API_KEY=PRIVATE", file=sys.stderr)
+    sys.exit(17)
 
 def done(message):
     event("item/completed",item={"type":"agentMessage","id":str(turn),"text":message})
@@ -247,7 +258,7 @@ for line in sys.stdin:
             if p.get("cursor") == "2":
                 reply({"data":[{"name":"cua_repl","tools":{"js":{}}}],"nextCursor":None})
             else:
-                reply({"data":[{"name":"garden","tools":{"task_list":{}}}],"nextCursor":"2"})
+                reply({"data":[{"name":SERVER,"tools":{"task_list":{}}}],"nextCursor":"2"})
         elif method == "turn/steer":
             if live and p["expectedTurnId"] == str(turn):
                 reply({"turnId":str(turn)})
@@ -266,11 +277,18 @@ for line in sys.stdin:
             reply({"turn":initial})
             event("turn/started",turn=initial)
             echo(p["input"], "user")
+            if value == "crash":
+                crash()
+            if value == "diagnostic":
+                print("Model unavailable API_KEY=PRIVATE", file=sys.stderr, flush=True)
+                codex_usage(0, 0)
+                event("turn/completed",turn=codex_turn("failed"))
+                continue
             if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):
                 codex_demo()
             elif value == "connector":
                 event("item/completed", turnId=str(turn), item=dict(id="h", type="mcpToolCall",
-                      server="garden", tool="handoff", status="completed", arguments=PROPOSAL))
+                      server=SERVER, tool="handoff", status="completed", arguments=PROPOSAL))
                 done("Waiting for your decision.")
             elif value == "formats":
                 done("""## Verified findings
@@ -357,8 +375,12 @@ for line in sys.stdin:
                 review = None
             event("turn/completed",turn={"id":str(turn),"status":"interrupted"})
     elif driver == "claude":
+        assert "--replay-user-messages" in sys.argv
         assert request["message"]["role"] == "user"
         value = read(request["message"]["content"])
+        def replay(row):
+            assert row["type"] == "user" and row["message"]["role"] == "user"
+            send(dict(row, isReplay=True, parent_tool_use_id=None))
         def finish(text):
             send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":text}]}})
             send({"type":"result","session_id":thread,"subtype":"success","result":text,"is_error":False})
@@ -369,17 +391,197 @@ for line in sys.stdin:
             reply = json.loads(sys.stdin.readline())["response"]
             assert reply["request_id"] == rid
             return reply["response"]["behavior"]
+        def notification():
+            send(dict(type="system",subtype="task_notification",session_id=thread,status="completed"))
+            send(dict(type="system",subtype="init",session_id=thread))
+        if value == "behind":
+            # The new user input is already on stdin when the background turn starts.
+            notification()
+            finish("Background answer")
+        replay(request)
+        if value == "closed-input":
+            os.close(0)
+            send({"type":"system","subtype":"init","session_id":thread})
+            time.sleep(60)
+            break
         send({"type":"system","subtype":"init","session_id":thread})
+        if value == "behind":
+            finish("User answer")
+            continue
+        if value == "notify":
+            finish("Scheduled")
+            notification()
+            name = "mcp__fern__roles_list"
+            send(dict(type="control_request",request_id="roles",request=dict(
+                subtype="can_use_tool",tool_name=name,input={})))
+            assert answer("roles") == "allow"
+            send(dict(type="assistant",message=dict(id="task",content=[
+                dict(type="tool_use",id="roles",name=name,input={})])))
+            send(dict(type="user",message=dict(content=[
+                dict(type="tool_result",tool_use_id="roles",content="[]")])))
+            ask("check", command=TEST)
+            assert answer("check") == "deny"
+            extra = json.loads(sys.stdin.readline())
+            assert read(extra["message"]["content"]) == "more"
+            replay(extra)
+            finish("Background answer")
+            continue
+        if value == "background":
+            tool = hold()
+            finish(f"{os.getpid()} {tool.pid}")
+            continue
+        if value.startswith('<fern source="workers">'):
+            assert tool.poll() is None
+            finish(f"{os.getpid()} {tool.pid}")
+            continue
+        if value == "leave":
+            finish(str(os.getpid()))
+            break
+        if value == "resumed":
+            assert sys.argv[sys.argv.index("--resume")+1] == thread
+            finish(str(os.getpid()))
+            continue
+        if value == "crash":
+            send(dict(type="result",subtype="error",is_error=True,session_id=thread,
+                      usage=dict(input_tokens=0,output_tokens=0)))
+            crash()
+        if value == "worker-tools":
+            for tool, args in [
+                ("worker_send", dict(worker="w2", message="Keep it.", re=9)),
+                ("worker_start", dict(title="Check", task="Read", prompt="Test")),
+            ]:
+                send(dict(type="control_request", request_id=tool, request=dict(
+                    subtype="can_use_tool", tool_name=f"mcp__fern__{tool}", input=args)))
+                reply = json.loads(sys.stdin.readline())["response"]
+                assert reply["request_id"] == tool
+                assert reply["response"] == dict(behavior="allow", updatedInput=args)
+            finish("Sent")
+            break
+        if value == "api-failure":
+            send(dict(type="assistant", error="invalid_request", isApiErrorMessage=True,
+                      message=dict(content=[dict(type="text", text="Model retired. API_KEY=PRIVATE")])))
+            send(dict(type="result", subtype="error", is_error=True, session_id=thread,
+                      usage=dict(input_tokens=0, output_tokens=0)))
+            break
+        if value in ("steer", "late-steer", "queued-interrupt"):
+            if value == "late-steer":
+                send(dict(type="assistant",message=dict(id="m",content=[dict(type="text",text="First answer")])))
+            extra = json.loads(sys.stdin.readline())
+            assert read(extra["message"]["content"]) == "more"
+            # Neither a tool result nor an agent's user row is a receipt.
+            send(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="t")])))
+            send(dict(type="user",agent_id="a",message=dict(content="more")))
+            if value == "late-steer":
+                send(dict(type="user",message=dict(content="This session is being continued after compaction.")))
+                send(dict(type="user",message=dict(content="<local-command-stdout>done</local-command-stdout>")))
+                send(dict(type="result",session_id=thread,subtype="success",result="First answer",
+                          usage=dict(input_tokens=4,output_tokens=2)))
+                replay(extra)
+                send({"type":"system","subtype":"init","session_id":thread})
+                finish("Second answer")
+                continue
+            if value == "steer":
+                replay(extra)
+                send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Steered"}]}})
+        if value in ("steer", "interrupt-closed", "late-interrupt", "queued-interrupt", "reject-interrupt"):
+            stop = json.loads(sys.stdin.readline())
+            assert stop["type"] == "control_request" and stop["request"]["subtype"] == "interrupt"
+            if value == "reject-interrupt":
+                send({"type":"control_response","response":{"request_id":stop["request_id"],"subtype":"error"}})
+                finish(str(os.getpid()))
+                continue
+            if value == "interrupt-closed":
+                Path("interrupted").touch()
+                break
+            send({"type":"control_response","response":{"request_id":stop["request_id"],"subtype":"success"}})
+            if value == "queued-interrupt":
+                send(dict(type="user",parent_tool_use_id=None,message=dict(role="user",content=[
+                    dict(type="text",text="[Request interrupted by user]")])))
+            if value == "late-interrupt":
+                send(dict(type="assistant", message=dict(content=[dict(type="text",text="Already done")])))
+                send(dict(type="result", session_id=thread, subtype="success", result="Already done",
+                          usage=dict(input_tokens=11, output_tokens=2)))
+            else:
+                send(dict(type="result",session_id=thread,subtype="error",is_error=True))
+            if value == "queued-interrupt":
+                replay(extra)
+                send({"type":"system","subtype":"init","session_id":thread})
+                time.sleep(11)
+                finish("Queued answer")
+            replacement = json.loads(sys.stdin.readline())
+            assert replacement["type"] == "user" and read(replacement["message"]["content"]) == "instead"
+            replay(replacement)
+            finish("Replaced in place")
+            break
+        if value == "instead":
+            assert Path("interrupted").exists() and sys.argv[sys.argv.index("--resume")+1] == thread
+            finish("Resumed")
+            break
+        if value == "questions":
+            first = dict(question="Which branch?", header="Branch", multiSelect=False,
+                         options=[dict(label="Main",description="Stable",preview="git switch main"),dict(label="Next")])
+            second = dict(question="What to run?", multiSelect=True, options=[dict(label="Tests"),dict(label="Lint")])
+            def question(rid, rows):
+                data = dict(questions=rows,metadata=dict(source="PRIVATE"))
+                send(dict(type="control_request",request_id=rid,request=dict(
+                    subtype="can_use_tool",tool_name="AskUserQuestion",input=data)))
+                return data
+            question("withdrawn", [first])
+            send(dict(type="control_cancel_request",request_id="withdrawn"))
+            data = question("answer", [first, second])
+            response = json.loads(sys.stdin.readline())["response"]
+            assert response["request_id"] == "answer" and response["subtype"] == "success"
+            data["answers"] = {"Which branch?":"release","What to run?":"Tests, Lint"}
+            assert response["response"] == dict(behavior="allow",updatedInput=data)
+            data = question("partial", [first, second])
+            response = json.loads(sys.stdin.readline())["response"]
+            data["answers"] = {"What to run?":"Lint"}
+            assert response["request_id"] == "partial"
+            assert response["response"] == dict(behavior="allow",updatedInput=data)
+            question("skip", [first])
+            assert answer("skip") == "deny"
+            question("repeated", [first, first])
+            response = json.loads(sys.stdin.readline())["response"]
+            assert response["request_id"] == "repeated" and "as text" in response["response"]["message"]
+            finish("Answered")
+            break
         if value == "connector":
             send(dict(type="control_request", request_id="handoff", request=dict(
-                subtype="can_use_tool", tool_name="mcp__garden__handoff", input=PROPOSAL)))
+                subtype="can_use_tool", tool_name=HANDOFF, input=PROPOSAL)))
             assert answer("handoff") == "allow"
             send({"type":"assistant","message":{"id":"h","content":[dict(type="tool_use",id="1",
-                 name="mcp__garden__handoff",input=PROPOSAL)]}})
+                 name=HANDOFF,input=PROPOSAL)]}})
             finish("Waiting for your decision.")
             break
         if value == "demo":
             claude_demo()
+            continue
+        if value == "long":
+            # A lead that thinks, says what it does, starts a worker, then waits inside the turn.
+            def stream(**event):
+                send({"type":"stream_event","event":event,"session_id":thread,"parent_tool_use_id":None})
+            stream(type="message_start",message={"id":"m1","model":"claude-opus-5-5"})
+            stream(type="content_block_start",index=0,content_block={"type":"thinking","thinking":""})
+            stream(type="content_block_delta",index=0,delta={"type":"thinking_delta","thinking":"PRIVATE"})
+            stream(type="content_block_stop",index=0)
+            stream(type="content_block_start",index=1,content_block={"type":"text","text":""})
+            stream(type="content_block_delta",index=1,delta={"type":"text_delta","text":"Starting a worker."})
+            stream(type="content_block_stop",index=1)
+            start = {"type":"tool_use","id":"t1","name":f"mcp__{SERVER}__worker_start","input":{}}
+            stream(type="content_block_start",index=2,content_block=start)
+            send({"type":"assistant","message":{"id":"m1","content":[{**start,"input":{"title":"Check links"}}]},
+                  "session_id":thread,"parent_tool_use_id":None})
+            stream(type="content_block_stop",index=2)
+            stream(type="message_stop")
+            send({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1",
+                  "content":[{"type":"text","text":json.dumps({"worker":"w1","status":"working"})}]}]},
+                  "session_id":thread,"parent_tool_use_id":None})
+            time.sleep(1.2)
+            stream(type="message_start",message={"id":"m2","model":"claude-opus-5-5"})
+            stream(type="content_block_delta",index=0,delta={"type":"text_delta","text":"The worker finished."})
+            send({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"The worker finished."}]},
+                  "session_id":thread,"parent_tool_use_id":None})
+            send({"type":"result","session_id":thread,"subtype":"success","result":"The worker finished.","is_error":False})
             break
         if value.startswith("install a package"):
             finish(selected(value))
@@ -409,13 +611,20 @@ for line in sys.stdin:
                 "delta":{"type":"text_delta","text":part}}})
             time.sleep(.08)
         finish("Claude **fixture** 🌿")
-        break
+        continue
     else:
         assert request["event"] == "user" and request["message"]["content"]
+        if request["message"]["content"] == "refused":
+            send({"event":"error","error":{"message":"No session"}})
+            break
+        if request["message"]["content"] == "instead":
+            assert sys.argv[sys.argv.index("--conversation")+1] == thread
         send({"event":"init","conversation_id":thread})
+        if request["message"]["content"] == "crash":
+            crash()
         if request["message"]["content"] == "connector":
             send({"event":"step_update","step_update":{"step_index":1,"step_type":"tool",
-                  "conversation_id":thread,"state":"DONE","tool_info":{"name":"mcp__garden__handoff","parameters":PROPOSAL}}})
+                  "conversation_id":thread,"state":"DONE","tool_info":{"name":HANDOFF,"parameters":PROPOSAL}}})
             send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Waiting for your decision."}})
             break
         if request["message"]["content"] == "demo":

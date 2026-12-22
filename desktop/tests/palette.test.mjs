@@ -2,17 +2,12 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 
-test("Every specialist has a distinct color and six valid palette entries", async () => {
-  globalThis.window = {
-    fernPalette: JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url)))
-  };
-  const {colors, themes, props} = await import("../ui/palette.js");
-  assert.ok(colors.frond && colors.title && props.ink);
-  const entries = Object.values(themes);
-  assert.equal(entries.length,15);
-  assert.equal(new Set(entries.map(row=>row[0])).size,15);
-  for (const row of entries) {
-    assert.equal(row.length,6);
-    assert.ok(row.every(hex=>/^#[0-9a-f]{6}$/i.test(hex)));
+test("The window gets every tone and desktop color as an exact hex value", async () => {
+  const palette = JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url)));
+  globalThis.window = {fernPalette: palette};
+  const {colors} = await import("../ui/palette.js");
+  for (const name of [...Object.keys(palette.tones), ...Object.keys(palette.desktop.colors)]) {
+    assert.match(colors[name], /^#[0-9a-f]{6}$/i, name);
   }
+  for (const name of palette.crew) assert.equal(colors[name], palette.tones[name].hex, name);
 });

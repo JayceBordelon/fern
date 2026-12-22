@@ -46,10 +46,6 @@ button.picker:disabled {
   color: color-mix(in srgb, var(--detail) 65%, var(--dusk));
 }
 
-#runs + .picker { width: 118px; min-height: 34px; }
-@container garden (max-width: 620px) {
-  #runs + .picker { width: 112px; padding: 0 7px; font-size: 12px; gap: 5px; }
-}
 dialog .picker, #prompt-box .picker { width: 100%; }
 
 .picker-list {

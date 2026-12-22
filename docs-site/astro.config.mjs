@@ -102,7 +102,8 @@ export default defineConfig({
       },
       sidebar: [
         'index',
-        { label: 'Guides', items: ['garden', 'multi-model'] },
+        'how-it-works',
+        { label: 'Guides', items: ['messages', 'multi-model'] },
         { label: 'Settings', items: ['config', 'account'] },
       ],
     }),

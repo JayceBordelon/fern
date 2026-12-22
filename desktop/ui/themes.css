@@ -39,16 +39,12 @@
 [data-appearance=light] :is(dialog,#latest,#chat #composer,.picker-list) { box-shadow:0 8px 30px color-mix(in srgb,var(--ink) 16%,transparent); }
 [data-appearance=light] dialog::backdrop { background:color-mix(in srgb,var(--ink) 30%,transparent); }
 
-/* The Garden's art is painted once from the dark palette, so soften it instead of redrawing it. */
-[data-appearance=light] #sky { opacity:.16; }
-[data-appearance=light] #sky + div:not([id]) { --sprout:var(--leaf); --frond:var(--shoot); }
-[data-appearance=light] #moon { filter:brightness(.72); }
-[data-appearance=light] .speech { color:var(--ink); }
-[data-appearance=light] .worker { --hue:var(--tone); }
-[data-appearance=light] .worker:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--tone) 28%,transparent); }
-[data-appearance=light] .info { --tone:color-mix(in srgb,var(--hue) 38%,var(--ink)); }
-[data-appearance=light] .worker:focus-visible { outline-color:color-mix(in srgb,var(--tone) 38%,var(--ink)); }
-[data-appearance=light] #worker { color:color-mix(in srgb,var(--tone) 38%,var(--ink)); }
+/* Crew colors are drawn for a dark ground. On paper their text and marks take ink. */
+[data-appearance=light] :is(#crew,#messages) [data-family] {
+  --mark:color-mix(in srgb,var(--hue) 52%,var(--ink)); --tint:color-mix(in srgb,var(--hue) 38%,var(--ink));
+  --disc:color-mix(in srgb,var(--hue) 22%,var(--paper));
+}
+[data-appearance=light] #crew .crew-card { box-shadow:0 12px 34px color-mix(in srgb,var(--ink) 16%,transparent); }
 
 /* Terminal programs assume a dark screen, and the console paints one in every theme. */
 [data-appearance=light] #chat #terminal { background:var(--ink); }

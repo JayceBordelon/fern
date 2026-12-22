@@ -380,7 +380,13 @@ export function renderMarkdown(container, text) {
       tableRow(head, "th", header.header, align);
       i++;
       table.append(head, body);
-      parent.append(table);
+      const scroll = element("div");
+      scroll.className = "table-scroll";
+      scroll.tabIndex = 0;
+      scroll.setAttribute("role", "region");
+      scroll.setAttribute("aria-label", "Table");
+      scroll.append(table);
+      parent.append(scroll);
       group = body;
     } else {
       // Revisit an open span only when a wrapped line could close it.

@@ -7,6 +7,18 @@ fn root() -> &'static Path {
 }
 
 #[test]
+fn desktop_metadata_matches_the_bundled_engine() {
+    let desktop = root().join("desktop/src-tauri");
+    let manifest = fs::read_to_string(desktop.join("Cargo.toml")).unwrap();
+    let package: toml::Value = toml::from_str(&manifest).unwrap();
+    let config: Value =
+        serde_json::from_slice(&fs::read(desktop.join("tauri.conf.json")).unwrap()).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(package["package"]["version"].as_str(), Some(version));
+    assert_eq!(config["version"], version);
+}
+
+#[test]
 fn source_and_release_are_self_contained() {
     let root = root();
     assert!(
@@ -113,7 +125,7 @@ fn daemon_only_binds_ipv4_loopback() {
         .next()
         .unwrap();
     assert_eq!(production.matches("TcpListener::bind(").count(), 2);
-    for port in [4318, 4319] {
+    for port in ["crate::ports().logs", "crate::ports().http"] {
         assert!(production.contains(&format!("TcpListener::bind((\"127.0.0.1\", {port}))")));
     }
 }

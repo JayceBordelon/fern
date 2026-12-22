@@ -1,26 +1,45 @@
 #!/bin/sh
-# Build and test one release archive on its target OS and CPU. Never install or publish it.
+# Build and test one release archive. Never install or publish it.
+# FERN_PACKAGE_TRIPLE builds for the other macOS CPU, which this host cannot run.
 set -eu
 cd "$(dirname "$0")/.."
-case "$(rustc -vV | awk '/^host:/ {print $2}')" in
-  aarch64-apple-darwin) target=darwin-arm64 ;;
-  x86_64-apple-darwin) target=darwin-x64 ;;
-  aarch64-unknown-linux-gnu) target=linux-arm64 ;;
-  x86_64-unknown-linux-gnu) target=linux-x64 ;;
+host=$(rustc -vV | awk '/^host:/ {print $2}')
+triple=${FERN_PACKAGE_TRIPLE:-$host}
+case "$triple" in
+  aarch64-apple-darwin) target=darwin-arm64 arch=arm64 ;;
+  x86_64-apple-darwin) target=darwin-x64 arch=x86_64 ;;
+  aarch64-unknown-linux-gnu) target=linux-arm64 arch= ;;
+  x86_64-unknown-linux-gnu) target=linux-x64 arch= ;;
   *) echo 'Unsupported Fern release target' >&2; exit 1 ;;
+esac
+case "$host $triple" in
+  *-apple-darwin\ *-apple-darwin) ;;
+  *) test "$triple" = "$host" || { echo 'Fern cross builds only between macOS CPUs' >&2; exit 1; } ;;
 esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export FERN_HOME="$tmp/home"
 mkdir -p "$FERN_HOME" "$tmp/bin" "$tmp/check" dist
-cargo build --locked --release --bin fern
-cp "${CARGO_TARGET_DIR:-target}/release/fern" "$tmp/bin/fern"
+if [ "$triple" = "$host" ]; then
+  cargo build --locked --release --bin fern
+  cp "${CARGO_TARGET_DIR:-target}/release/fern" "$tmp/bin/fern"
+else
+  cargo build --locked --release --bin fern --target "$triple"
+  cp "${CARGO_TARGET_DIR:-target}/$triple/release/fern" "$tmp/bin/fern"
+fi
 archive="fern-$target.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "$tmp/$archive" -C "$tmp" bin/fern
 test "$(tar -tzf "$tmp/$archive")" = bin/fern
 tar -xzf "$tmp/$archive" -C "$tmp/check"
 cmp "$tmp/bin/fern" "$tmp/check/bin/fern"
-FERN_TEST_BIN="$tmp/check/bin/fern" cargo test --locked --test terminal
+if [ "$triple" = "$host" ]; then
+  FERN_TEST_BIN="$tmp/check/bin/fern" cargo test --locked --test terminal
+else
+  # This host cannot run the binary, so check its CPU and oldest supported macOS.
+  test "$(lipo -archs "$tmp/check/bin/fern")" = "$arch"
+  minos=$(otool -l "$tmp/check/bin/fern" | awk '/minos/ {print $2; exit}')
+  test "$minos" = "${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+fi
 mv "$tmp/$archive" dist/
 (
   cd dist

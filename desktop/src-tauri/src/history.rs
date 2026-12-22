@@ -62,8 +62,8 @@ pub async fn local_data(
         };
         return result.map_err(|_| UNAVAILABLE.into());
     }
-    if !fern::local::ready().await {
-        ensure_service(&Tools::find()?).await?;
+    if !fern::local::ready().await && !ensure_service(&Tools::find()?).await? {
+        return Err("Wait for workers to finish before updating the Fern engine.".into());
     }
     if area == "ledger" && op == "export" {
         return export(body).await;
@@ -143,7 +143,7 @@ pub async fn discover_connections(workspace: PathBuf, harness: String) -> Result
     if harness == "codex" {
         return crate::chat::inventory::discover(&tools, &root).await;
     }
-    fern::connections::discover_in(&tools.path, &harness, &root)
+    fern::connections::discover_in(&tools.path, &harness, &root, tools.exe(&harness))
         .await
         .map_err(|_| "Client inventory unavailable.".into())
 }

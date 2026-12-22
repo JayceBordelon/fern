@@ -41,6 +41,10 @@ fn reply(v: Value) -> Response {
     ([("cache-control", "no-store")], Json(v)).into_response()
 }
 
+pub(crate) mod messages;
+mod relay;
+pub(crate) use relay::Connection;
+mod files;
 mod signals;
 mod task_list;
 use signals::Turn;
@@ -52,6 +56,7 @@ struct Log {
     turns: BTreeMap<(String, String), Turn>,
 }
 pub(crate) struct Daemon {
+    pub(crate) instance: String,
     log: Mutex<Log>,
     decoding: Arc<Mutex<()>>,
     pub(crate) store: Store,
@@ -61,13 +66,16 @@ pub(crate) struct Daemon {
     pub(crate) usage: Usage,
     pub(crate) sync: Syncer,
     requests: AtomicUsize,
+    relays: relay::Relays,
+    files: files::Watches,
     note: Option<String>,
     pub(crate) stop: CancellationToken,
 }
 
 impl Daemon {
-    fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
+    pub(crate) fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
         Arc::new(Self {
+            instance: uuid::Uuid::new_v4().to_string(),
             decoding: Arc::default(),
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
@@ -82,6 +90,8 @@ impl Daemon {
             sync: Syncer::new(store.clone()),
             store,
             requests: AtomicUsize::new(0),
+            relays: relay::Relays::default(),
+            files: files::Watches::default(),
             note,
             stop: CancellationToken::new(),
         })
@@ -89,14 +99,20 @@ impl Daemon {
     pub(crate) async fn record(
         &self,
         make: impl FnOnce(&mut Ingest) -> Result<Vec<Value>>,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         let mut log = self.log.lock().await;
         let messages = make(&mut log.ingest)?;
         if messages.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
+        let mut message_seq = None;
         let written = self.store.write(messages).await?;
         for m in written {
+            if let Some(message) = m.get("msg")
+                && message.get("copy_of").is_none()
+            {
+                message_seq = message["seq"].as_i64();
+            }
             log.observe_task(&m);
             if let Some(step) = m.get("milestone") {
                 log.milestones.insert(
@@ -113,7 +129,11 @@ impl Daemon {
             }
             let _ = self.publish.send(Arc::new(m));
         }
-        Ok(())
+        Ok(message_seq)
+    }
+    pub(crate) async fn restore_task(&self, agent: Value) {
+        let mut log = self.log.lock().await;
+        log.observe_task(&json!({"agent":agent}));
     }
     pub(crate) async fn driver(&self, run: &str) -> Value {
         self.log.lock().await.ingest.driver_of(run)
@@ -123,7 +143,9 @@ impl Daemon {
             .workers
             .list()
             .into_iter()
-            .filter(|w| w["status"] == "working" || !w["pid"].is_null())
+            .filter(|w| {
+                matches!(w["status"].as_str(), Some("working" | "waiting")) || !w["pid"].is_null()
+            })
             .filter_map(|w| w["run"].as_str().map(String::from))
             .collect();
         let mut log = self.log.lock().await;
@@ -134,6 +156,18 @@ impl Daemon {
         log.milestones.retain(|(id, _), _| !expired.contains(id));
         log.tasks.retain(|(id, _), _| !expired.contains(id));
         log.turns.retain(|(id, _), _| !expired.contains(id));
+        drop(log);
+        let root = crate::workspace::root()?;
+        for retained in crate::workspace::prune(&root, std::time::SystemTime::now(), |run| {
+            self.lead_connected(run)
+                || self.workers.list().iter().any(|w| {
+                    w["run"] == run && matches!(w["status"].as_str(), Some("waiting" | "working"))
+                })
+        })
+        .await?
+        {
+            eprintln!("fern: kept {retained}");
+        }
         Ok(())
     }
     async fn status(&self) -> Value {
@@ -141,9 +175,10 @@ impl Daemon {
         let mut runs = self.log.lock().await.ingest.live_runs();
         for r in &mut runs {
             let active = r["last_ms"].as_i64().unwrap_or_default() >= now_ms() - 300_000
-                || workers
-                    .iter()
-                    .any(|w| w["run"] == r["run_id"] && w["status"] == "working");
+                || workers.iter().any(|w| {
+                    w["run"] == r["run_id"]
+                        && matches!(w["status"].as_str(), Some("working" | "waiting"))
+                });
             *r = json!({"run":r["run_id"],"model":r["model"],"harness":r["harness"],"status":if active{"active"}else{"idle"}});
         }
         json!({"runs":runs,"workers":workers})
@@ -171,13 +206,36 @@ fn filter_live_event(msg: &mut Arc<Value>, run_filtered: bool) {
 
 async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     let run = params.get("run").cloned();
+    let to = params.get("to").cloned();
+    if let Some(id) = to.as_deref()
+        && id != "lead"
+        && id != "*"
+        && !id
+            .strip_prefix('w')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(bad("Expected to=lead or a worker id."));
+    }
     let after = params
         .get("after")
         .map(|s| s.parse::<i64>())
         .transpose()
         .map_err(bad)?
         .unwrap_or(0);
-    let plans = params.contains_key("usage");
+    let subscription = if to.as_deref() == Some("lead") {
+        let run = run
+            .as_deref()
+            .filter(|id| crate::workspace::valid_run(id))
+            .ok_or_else(|| bad("Specify a valid run for the Orchestrator inbox."))?;
+        Some(
+            app.subscribe_lead(run)
+                .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let plans = to.is_none() && params.contains_key("usage");
+    let files = to.is_none() && (run.is_some() || params.get("files").is_some_and(|v| v == "1"));
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
     let log = app.log.lock().await;
@@ -202,21 +260,36 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         Value::Null
     };
     let stream = async_stream::stream! {
+        let _subscription = subscription;
         let initial=if mark{json!({"snapshot":"begin"}).to_string()}else if plans{json!({"usage":usage}).to_string()}else{String::new()};
         yield Ok::<_,std::io::Error>(format!("{initial}\n"));
         let mut refresh=tokio::time::interval(Duration::from_secs(300));
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        for row in runs {yield Ok(format!("{}\n",json!({"run":row})))}
-        for row in agents {yield Ok(format!("{}\n",json!({"agent":row})))}
+        if to.is_none() {
+            for row in runs {yield Ok(format!("{}\n",json!({"run":row})))}
+            for row in agents {yield Ok(format!("{}\n",json!({"agent":row})))}
+        }
         let mut seq=after;
         while seq<last && !app.stop.is_cancelled(){
-            match app.store.replay_page(seq,last,run.clone()).await {
+            match app.store.stream_page(seq,last,run.clone(),files).await {
                 Ok(page) if page.is_empty()=>break,
-                Ok(page)=>for row in page{seq=row["seq"].as_i64().unwrap_or(last);yield Ok(format!("{}\n",json!({"event":row})))},
+                Ok(page) => for row in page {
+                    seq = row["seq"].as_i64().unwrap_or(last);
+                    if row.get("to").is_some() {
+                        if messages::addressed(&row, to.as_deref()) {
+                            yield Ok(format!("{}\n", json!({"msg":row})));
+                        }
+                    } else if to.is_none() {
+                        let key = if row.get("path").is_some() {"file"} else {"event"};
+                        yield Ok(format!("{}\n", json!({key:row})));
+                    }
+                },
                 Err(e)=>{yield Err(std::io::Error::other(e));return}
             }
         }
-        for m in milestones.into_iter().chain(states) {yield Ok(format!("{m}\n"))}
+        if to.is_none() {
+            for m in milestones.into_iter().chain(states) {yield Ok(format!("{m}\n"))}
+        }
         if mark {yield Ok(format!("{}\n",json!({"snapshot":"end"})))}
         loop{
             tokio::select!{
@@ -227,12 +300,18 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                 },
                 msg=live.recv()=>match msg{
                     Ok(mut msg)=>{
-                        if let Some(v)=msg.get("usage"){
+                        if let Some(m) = msg.get("msg") {
+                            if run.as_ref().is_some_and(|r| m["run"] != *r)
+                                || !messages::addressed(m, to.as_deref())
+                                || m["seq"].as_i64().is_some_and(|n| n <= seq) { continue }
+                        } else if to.is_some() {
+                            continue
+                        } else if let Some(v)=msg.get("usage"){
                             if !plans || usage==*v {continue}
                             usage=v.clone();
                         } else {
                             if run.as_ref().is_some_and(|r|msg.as_object().and_then(|o|o.values().next()).is_none_or(|m|m["run_id"]!=*r)){continue}
-                            if msg["event"]["seq"].as_i64().is_some_and(|n|n<=seq){continue}
+                            if msg["event"]["seq"].as_i64().or_else(||msg["file"]["seq"].as_i64()).is_some_and(|n|n<=seq){continue}
                             filter_live_event(&mut msg, run.is_some());
                         }
                         yield Ok(format!("{msg}\n"));
@@ -287,11 +366,30 @@ async fn require_native(request: axum::extract::Request, next: axum::middleware:
     }
     next.run(request).await
 }
-async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+async fn rpc(State(app): State<App>, mut headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+    let registration = match app.authorize(&mut headers) {
+        Ok(lead) => lead,
+        Err(e) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"instance":app.instance, "reason":e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    // A long poll owns its subscription only while the client is connected.
+    if msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait" {
+        drop(registration);
+        return dispatch(app, headers, msg).await;
+    }
     // A disconnected client must not strand a child between spawn and monitor registration.
-    tokio::spawn(dispatch(app, headers, msg))
-        .await
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    tokio::spawn(async move {
+        // Keep the run reserved until any worker started by this call is registered.
+        let _registration = registration;
+        dispatch(app, headers, msg).await
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     struct Running<'a>(&'a AtomicUsize);
@@ -303,31 +401,90 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     if app.stop.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    app.requests.fetch_add(1, SeqCst);
-    let _guard = Running(&app.requests);
-    let Some(id) = msg.get("id") else {
-        return StatusCode::ACCEPTED.into_response();
-    };
+    let waiting = msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait";
+    let _guard = (!waiting).then(|| {
+        app.requests.fetch_add(1, SeqCst);
+        Running(&app.requests)
+    });
     let run = header(&headers, "x-fern-run");
     let agent = header(&headers, "x-fern-agent");
     let desktop =
         run.is_some() && agent.is_none() && header(&headers, "x-fern-desktop") == Some("1");
     let params = &msg["params"];
+    let Some(id) = msg.get("id") else {
+        if let Some(run) = run
+            && agent.is_none()
+            && !desktop
+            && msg["method"] == "notifications/cancelled"
+        {
+            app.cancel_wait(run, &params["requestId"]);
+        }
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let push = desktop || params["_meta"]["fern/push"] == true;
+    let instructions = || {
+        let common = include_str!("../assets/driver.txt")
+            .split_once("\n\n")
+            .unwrap()
+            .0;
+        let delivery = if push {
+            "Questions and results arrive automatically."
+        } else {
+            "Use worker_wait to receive questions and results."
+        };
+        format!("{common} {delivery}")
+    };
     let result = match msg["method"].as_str() {
         Some("initialize") => {
-            json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern-garden","version":VERSION}})
+            if let (Some(run), Some(id)) = (run, agent)
+                && let Err(e) = app.workers.prepare_caches(run, id)
+            {
+                return bad(e).into_response();
+            }
+            let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}});
+            if agent.is_none() {
+                init["instructions"] = instructions().into();
+            }
+            init
         }
         Some("ping") => json!({}),
+        Some("fern/ack") if agent.is_none() && !desktop => {
+            let (Some(run), Some(seq)) = (run, params["through"].as_i64()) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            if app
+                .store
+                .ack_messages(run.into(), seq, now_ms())
+                .await
+                .is_err()
+            {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            json!({})
+        }
         Some("tools/list") => {
-            let catalog: Value =
+            let mut catalog: Value =
                 serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+            for tool in catalog.as_array_mut().unwrap() {
+                if tool["name"] == "worker_start" {
+                    tool["description"] = format!(
+                        "{} {}",
+                        instructions(),
+                        tool["description"].as_str().unwrap()
+                    )
+                    .into();
+                }
+            }
             let mut tools: Vec<_> = catalog
                 .as_array()
                 .unwrap()
                 .iter()
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
-                    Some("commit" | "say" | "worker_state") => agent.is_some() && run.is_some(),
+                    Some("commit" | "say" | "worker_state" | "tell_lead" | "tell_worker") => {
+                        agent.is_some() && run.is_some()
+                    }
+                    Some("worker_wait") => agent.is_none() && run.is_some() && !push,
                     Some("routing_guide" | "report_failure" | "task_list") => {
                         agent.is_none() && run.is_some()
                     }
@@ -344,7 +501,15 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         Some("tools/call") => {
             let args = &params["arguments"];
             let name = params["name"].as_str().unwrap_or_default();
-            let result = if desktop && name == "handoff" {
+            let result = if waiting {
+                app.wait_for_lead(
+                    run.unwrap_or_default(),
+                    header(&headers, "x-fern-token").unwrap_or_default(),
+                    id,
+                    args,
+                )
+                .await
+            } else if desktop && name == "handoff" {
                 crate::handoff::acknowledge(args)
             } else {
                 call(&app, run, agent, name, args).await
@@ -423,6 +588,15 @@ async fn call(
         );
         return app.workers.commit(run, who, message).await;
     }
+    if name == "tell_worker" {
+        let who = agent.context("Only a worker can use tell_worker.")?;
+        signals::only(args, &["to", "kind", "text", "re"])?;
+        return app.tell_worker(run, who, args).await;
+    }
+    if name == "tell_lead" {
+        let who = agent.context("Only a worker can use tell_lead.")?;
+        return app.tell_lead(run, who, args).await;
+    }
     if name == "say" || name == "worker_state" {
         let who = agent.with_context(|| format!("Only a worker can use {name}."))?;
         return app.signal(run, who, name, args).await;
@@ -431,6 +605,9 @@ async fn call(
         agent.is_none(),
         "Workers cannot delegate or manage other workers."
     );
+    if name == "worker_wait" {
+        return app.worker_wait(run, args).await;
+    }
     if matches!(name, "routing_guide" | "task_list") {
         ensure!(
             args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
@@ -438,7 +615,7 @@ async fn call(
         );
         if name == "task_list" {
             let log = app.log.lock().await;
-            return Ok(log.task_list(run, app.workers.list()));
+            return Ok(log.task_list(run, app.workers.tasks(run)));
         }
         return Ok(serde_json::from_str(include_str!("../routing-guide.json"))?);
     }
@@ -498,7 +675,7 @@ async fn health(State(app): State<App>) -> Response {
         json!({"fern":VERSION,"protocol":crate::local::PROTOCOL,"note":app.note,"viewers":app.publish.receiver_count()}),
     )
 }
-fn routes(app: App) -> Router {
+pub(crate) fn routes(app: App) -> Router {
     Router::new()
         .route("/health",get(health))
         .route("/status",get(|State(a):State<App>|async move{reply(a.status().await)}))
@@ -520,7 +697,12 @@ fn routes(app: App) -> Router {
 }
 
 async fn windows() -> (HashMap<String, i64>, Option<String>) {
-    let mut cmd = tokio::process::Command::new("codex");
+    let Ok(mut cmd) = crate::harness::need("codex", "")
+        .await
+        .and_then(|exe| crate::harness::command(&exe))
+    else {
+        return (HashMap::new(), None);
+    };
     cmd.args(["debug", "models"])
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null());
@@ -530,9 +712,9 @@ async fn windows() -> (HashMap<String, i64>, Option<String>) {
             Some("codex debug models failed, so Codex fill is not shown".into()),
         )
     };
-    let output = match tokio::time::timeout(Duration::from_millis(1500), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => out,
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return (HashMap::new(), None),
+    let output = match cmd.output().await {
+        Ok(out) if out.status.success() => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (HashMap::new(), None),
         _ => return failed(),
     };
     let Ok(v) = serde_json::from_slice::<Value>(&output.stdout) else {
@@ -555,13 +737,23 @@ async fn windows() -> (HashMap<String, i64>, Option<String>) {
 }
 pub async fn run() -> Result<()> {
     // Bind before opening SQLite. The listeners form the single-instance lock.
-    let logs = TcpListener::bind(("127.0.0.1", 4318)).await?;
-    let http = TcpListener::bind(("127.0.0.1", 4319)).await?;
+    let logs = TcpListener::bind(("127.0.0.1", crate::ports().logs)).await?;
+    let http = TcpListener::bind(("127.0.0.1", crate::ports().http)).await?;
     let home = crate::state_dir();
     let local = crate::local::listen(&home)?;
-    let (catalog, note) = windows().await;
+    // Optional model telemetry must fit inside the daemon readiness deadline,
+    // including version discovery when there are multiple copies of Codex.
+    let (catalog, note) = tokio::time::timeout(Duration::from_millis(1500), windows())
+        .await
+        .unwrap_or_else(|_| {
+            (
+                HashMap::new(),
+                Some("Codex model lookup timed out, so Codex fill is not shown".into()),
+            )
+        });
     let store = Store::open(&crate::state_dir().join("fern.db")).await?;
     let app = Daemon::new(store, catalog, note);
+    app.initialize_workers().await?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
     let result = async {
@@ -569,7 +761,7 @@ pub async fn run() -> Result<()> {
         tokio::pin!(main);
         tokio::select! {
             result = &mut main => result,
-            result = crate::local::serve(local, app.store.clone()) => {
+            result = crate::local::serve(local, app.clone()) => {
                 app.stop.cancel();
                 main.await?;
                 result
@@ -613,10 +805,12 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
             }
         }
     });
+    let mut questions = tokio::time::interval(Duration::from_secs(1));
     let mut sweep = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
             _=app.stop.cancelled()=>break,
+            _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
             _=sweep.tick()=>if let Err(e)=app.sweep().await{eprintln!("fern: pruning failed: {e}")},
         }
     }
@@ -640,7 +834,7 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn garden_rejects_foreign_hosts_and_browser_origins() {
+    fn daemon_rejects_foreign_hosts_and_browser_origins() {
         let mut h = HeaderMap::new();
         assert!(!native_caller(&h));
         h.insert("host", "localhost:4318".parse().unwrap());
@@ -814,6 +1008,7 @@ mod tests {
             "worker_status",
             "worker_send",
             "worker_stop",
+            "worker_wait",
             "report_failure",
             "routing_guide",
             "task_list",

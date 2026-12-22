@@ -42,7 +42,9 @@ fn checked(images: &[String]) -> Result<Vec<(&str, &str)>, String> {
         return Err(format!("Attach up to {MAX_IMAGES} images."));
     }
     let parts = images.iter().map(|url| parse(url)).collect::<Option<_>>();
-    parts.ok_or_else(|| "Attach PNG, JPEG, GIF or WebP images of up to 3.75 MB each.".into())
+    parts.ok_or_else(|| {
+        "Attach PNG, JPEG, GIF or WebP images that fit the 5 MiB encoded limit.".into()
+    })
 }
 
 /// The `input` of a Codex `turn/start` request.

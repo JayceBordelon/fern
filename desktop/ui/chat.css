@@ -5,20 +5,12 @@
 body { flex-direction:row; overflow:hidden; isolation:isolate;
   background:radial-gradient(ellipse at 30% 100%,var(--grove),transparent 58%),
     linear-gradient(165deg,var(--midnight),var(--sky) 51%,var(--forest)); }
-#sky { pointer-events:none; }
 #chat:has(#messages article)::before { content:"";position:absolute;inset:0 -6% 0 0;z-index:-1;
   background:linear-gradient(to right, color-mix(in srgb,var(--background) 68%,transparent) 88%,transparent); }
-#chat nav,#garden header { min-height:60px; }
-#garden header { gap:8px; }
+#chat nav { min-height:60px; }
 #chat #error-list > div { padding:10px 0; border-top:1px solid var(--track); }
 #chat #error-list small { margin:4px 0 0; }
 
-#garden {
-  position:relative; display:flex; flex-direction:column; container:garden / inline-size;
-  isolation:isolate; overflow:hidden;
-}
-#sky { position:absolute; }
-.garden-only #chat,.garden-hidden #garden { display:none; }
 #chat { position:relative; display:flex; flex-direction:column; flex:1; min-width:0; }
 #chat nav { display:flex; align-items:center; gap:5px; padding:12px 17px; color:var(--detail); font-size:13px; }
 #chat svg:not(.fern-mark) { stroke:currentColor; fill:none; stroke-width:1.65; stroke-linejoin:round; stroke-linecap:round; width:17px; flex:none; }
@@ -71,11 +63,6 @@ dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em; color:var(--
 #terminal { flex:1; min-height:0; padding:6px 14px; display:flex; flex-direction:column; }
 #screen { flex:1; min-height:0; }
 #terminal-note { color:var(--detail); font-size:12px; margin:7px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-@container garden (max-width:400px) {
-  header { flex-wrap:wrap; }
-  header h1 { font-size:16px; }
-  header h1 svg { width:20px; }
-}
 @media(prefers-reduced-motion:reduce) { button { transition:none; } }
 
 #chat #terminal { background:var(--background); }
@@ -100,9 +87,6 @@ dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em; color:var(--
 #chat #commands button { width:100%; justify-content:flex-start; color:var(--detail); padding:9px 12px; font-size:13px; }
 #chat #commands strong { min-width:108px; text-align:left; font:500 13px/1.5 var(--mono); }
 #chat #commands button[aria-selected=true] { background:var(--forest); color:var(--sprout); }
-.garden-only #garden { width:100%; border:0; }
-body:not(.garden-only) #garden :is(#runs + .picker,#history,#alerts,#pause,#retry) { display:none!important; }
-body:not(.garden-only) #garden { width:clamp(302px,34vw,520px); }
 
 #reference p { overflow-wrap:anywhere; user-select:text; }
 #icon-error { font-size:13px; color:var(--ember); }

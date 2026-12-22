@@ -36,14 +36,19 @@ fn standalone_commands() {
     };
     assert_eq!(cli(&["--version"], true).trim(), env!("CARGO_PKG_VERSION"));
     let help = cli(&["help"], true);
-    assert!(help.contains("fern garden") && help.contains("--no-orchestrator"));
+    assert!(help.contains("fern models check") && help.contains("--no-orchestrator"));
     assert!(!help.contains("--full"));
+    assert!(cli(&["--full", "--help"], false).contains("unknown option --full"));
+    let usage = cli(&["models", "check", "--help"], true);
+    assert!(usage.starts_with("Usage: fern models check\n"));
+    assert!(usage.contains("catalog") && usage.contains("partial results"));
+    assert_eq!(cli(&["models", "-h"], true), usage);
     for args in [
-        &["--full", "--help"][..],
-        &["garden", "--full"],
-        &["garden", "--full", "--replay", "recording"],
+        &["models"][..],
+        &["models", "list"],
+        &["models", "check", "extra"],
     ] {
-        assert!(cli(args, false).contains("unknown option --full"));
+        assert_eq!(cli(args, false), format!("fern: {usage}"));
     }
     assert!(cli(&["removed"], false).contains("no command"));
     cli(&["pref", "codex", "gpt-6.3-astra"], true);
@@ -56,7 +61,7 @@ fn standalone_commands() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let input = json!({"tool_name":"mcp__garden__milestones","agent_id":"w1","tool_input":{"done":2,"total":4}});
+    let input = json!({"tool_name":"mcp__fern__milestones","agent_id":"w1","tool_input":{"done":2,"total":4}});
     serde_json::to_writer(hook.stdin.take().unwrap(), &input).unwrap();
     let output = hook.wait_with_output().unwrap();
     assert!(output.status.success());
@@ -156,122 +161,6 @@ impl Drop for Viewer {
     }
 }
 
-fn screen(still: bool, attach: bool) {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    let mut lines = Vec::new();
-    for (id, title, access) in [("w1", "Trace startup", None), ("w2", "Test", Some("full"))] {
-        lines.push(json!({"agent":{"run_id":"fixture","agent_id":id,"title":title,"access":access,"role":"explorer","model":"gpt-6.3-astra","family":"openai"}}).to_string());
-        lines.push(json!({"event":{"run_id":"fixture","agent_id":id,"kind":"agent_start","ts_ms":1,"recv_ms":1}}).to_string());
-        lines.push(
-            json!({"milestone":{"run_id":"fixture","agent_id":id,"done":2,"total":4}}).to_string(),
-        );
-    }
-    fs::write(home.join("activity.jsonl"), lines.join("\n")).unwrap();
-    let mut tty = Terminal::open();
-    let original = tty.mode();
-    tty.resize(64, 32);
-    let mut cmd = fern(home);
-    cmd.args(["garden", "--replay", "activity.jsonl"]);
-    if attach {
-        cmd.args(["--attach", "fixture"]);
-    }
-    let fd = || tty.slave.try_clone().unwrap();
-    let mut viewer = Viewer(
-        cmd.env("FERN_REDUCED_MOTION", if still { "1" } else { "0" })
-            .stdin(fd())
-            .stdout(fd())
-            .stderr(fd())
-            .spawn()
-            .unwrap(),
-    );
-    let screen = tty.until("replayed");
-    for marker in [
-        "Working",
-        "gpt-6.3-astra",
-        "Trace startup",
-        "! full",
-        "2/4",
-        "\x1b[?1049h",
-        "\x1b[38;2;",
-    ] {
-        assert!(screen.contains(marker), "missing {marker:?} in {screen:?}");
-    }
-    if still {
-        assert!(
-            !tty.readable(Duration::from_millis(350)),
-            "writes while idle"
-        );
-    } else {
-        tty.until("\x1b[");
-    }
-    tty.master.write_all(b"2\r").unwrap();
-    tty.until("Worker details");
-    tty.master.write_all(b"p").unwrap();
-    tty.until("Plans");
-    tty.master.write_all(b"p").unwrap();
-    tty.until("Worker details");
-    tty.master.write_all(b"\r").unwrap();
-    tty.until("2 working");
-    for (w, h, expected) in [
-        (24, 21, "2/4"),
-        (12, 6, "! full"),
-        (64, 32, "gpt-6.3-astra"),
-    ] {
-        tty.resize(w, h);
-        // SAFETY: signal our own child while the handle is held.
-        assert_eq!(
-            unsafe { libc::kill(viewer.0.id() as i32, libc::SIGWINCH) },
-            0
-        );
-        tty.until(expected);
-    }
-    tty.master
-        .write_all(if still { b"q" } else { b"\x03" })
-        .unwrap();
-    tty.until("\x1b[?1049l");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if let Some(status) = viewer.0.try_wait().unwrap() {
-            assert!(status.success());
-            break;
-        }
-        assert!(Instant::now() < deadline, "garden did not exit");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mode = tty.mode();
-    assert_eq!(
-        (
-            mode.c_iflag,
-            mode.c_oflag,
-            mode.c_cflag,
-            mode.c_lflag,
-            mode.c_cc
-        ),
-        (
-            original.c_iflag,
-            original.c_oflag,
-            original.c_cflag,
-            original.c_lflag,
-            original.c_cc
-        )
-    );
-    assert!(!home.join("fern.db").exists());
-}
-
-#[test]
-fn reduced_motion_and_resize() {
-    screen(true, false);
-}
-#[test]
-fn animation_and_interrupt() {
-    screen(false, false);
-}
-#[test]
-fn attached_replay_shows_the_crew() {
-    screen(true, true);
-}
-
 #[test]
 fn picker_navigates_and_restores_terminal() {
     picker_session(false);
@@ -315,49 +204,4 @@ fn picker_session(queued: bool) {
         serde_json::from_slice(&fs::read(home.join("preferences.json")).unwrap()).unwrap();
     assert_eq!(saved["harness"], "codex");
     assert_eq!(saved["model"], "gpt-6.3-astra");
-}
-
-#[test]
-fn stalled_terminal_does_not_block_exit_or_change_shell_flags() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut tty = Terminal::open();
-    let original = tty.mode();
-    let fd = || tty.slave.try_clone().unwrap();
-    // SAFETY: F_GETFL only reads the flags of the open slave descriptor.
-    let raw_fd = tty.slave.as_raw_fd();
-    let flags = || unsafe { libc::fcntl(raw_fd, libc::F_GETFL) };
-    let initial_flags = flags();
-    tty.resize(220, 50);
-    let mut viewer = Viewer(
-        fern(temp.path())
-            .args(["garden", "--replay"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run.jsonl"))
-            .stdin(fd())
-            .stdout(fd())
-            .stderr(fd())
-            .spawn()
-            .unwrap(),
-    );
-    tty.until("\x1b[?1049h");
-    // Stop consuming output and force more redraws than fit in a PTY buffer.
-    for width in 220..246 {
-        tty.resize(width, 50);
-        // SAFETY: only our own child receives the signal.
-        unsafe {
-            libc::kill(viewer.0.id() as i32, libc::SIGWINCH);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(flags(), initial_flags);
-    tty.master.write_all(b"q").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while viewer.0.try_wait().unwrap().is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "viewer hung on a stalled terminal"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(viewer.0.wait().unwrap().success());
-    assert_eq!(tty.mode().c_lflag, original.c_lflag);
 }

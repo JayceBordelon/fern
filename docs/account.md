@@ -9,13 +9,13 @@ A saved session with the current notice works offline. Fern tries to renew it ne
 
 ## Share failures
 
-Notice 4 offers one optional setting, **Share failures**. It starts off. To change it, run `fern logout` to remove the saved session, then `fern login`.
+Notice 4 offers one optional setting, **Share failures**. It starts off. Turn it on or off with `fern pref --share-failures on|off`. The command needs a sign-in on the current notice, so run `fern login` first if it asks.
 
 New failures inform [routing](multi-model.md#model-selection) while the daemon runs. Turn sharing on to make new reports available to other sessions and machines on your account.
 
 Reports can contain private data. They include the task title, type, brief, what went wrong, blame, model, harness, effort, role, size and recent tool activity. In a Git worktree with a usable origin and an initial commit, Fern includes the repository location without login details and the starting and ending commit IDs. The ending ID can refer to a local snapshot of tracked changes. In other cases Fern includes output or an error and may include text file changes.
 
-Turning sharing off blocks new uploads. You can still [export existing reports or delete your account](../server/README.md#api). Fern purges reports older than 180 days during uploads.
+Turning sharing off blocks new uploads. Existing reports stay on your account. The app has no control to export or delete them yet. The [server API](../server/README.md#api) has routes for both. Fern purges reports older than 180 days during uploads.
 
 ## Sync
 

@@ -6,7 +6,6 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
     io::{self, IsTerminal, Write},
-    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -73,6 +72,7 @@ enum HarnessState {
     Account(Account),
     Out,
     Missing,
+    TimedOut(String),
 }
 
 #[derive(Clone, Debug)]
@@ -306,10 +306,10 @@ pub async fn status() -> Result<()> {
     let (pref, session, health, daemon, usage, sync) = tokio::join!(
         crate::account::load_pref(true),
         crate::account::load_session(),
-        fetch_json(format!("{}/health", crate::GARDEN_URL)),
-        fetch_json(format!("{}/status", crate::GARDEN_URL)),
+        fetch_json(format!("{}/health", crate::daemon_url())),
+        fetch_json(format!("{}/status", crate::daemon_url())),
         fetch_usage(),
-        fetch_json(format!("{}/sync", crate::GARDEN_URL)),
+        fetch_json(format!("{}/sync", crate::daemon_url())),
     );
     let pref = pref.map_err(|error| error.to_string());
     let session = session.map_err(|error| error.to_string());
@@ -358,14 +358,14 @@ async fn fetch_json(url: String) -> Option<Value> {
 
 async fn fetch_usage() -> Option<Value> {
     let refreshed = crate::client()
-        .post(format!("{}/usage/refresh", crate::GARDEN_URL))
+        .post(format!("{}/usage/refresh", crate::daemon_url()))
         .header("x-fern-refresh", "1")
         .timeout(Duration::from_secs(4))
         .send()
         .await;
     match refreshed {
         Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
-            fetch_json(format!("{}/usage", crate::GARDEN_URL)).await
+            fetch_json(format!("{}/usage", crate::daemon_url())).await
         }
         Ok(response) => response.error_for_status().ok()?.json().await.ok(),
         Err(_) => None,
@@ -692,7 +692,7 @@ fn format_ago(ms: i64, now: i64) -> String {
 pub async fn failures() -> Result<()> {
     crate::ensure_daemon().await?;
     let response = crate::client()
-        .get(format!("{}/failures", crate::GARDEN_URL))
+        .get(format!("{}/failures", crate::daemon_url()))
         .timeout(Duration::from_secs(2))
         .send()
         .await
@@ -942,7 +942,7 @@ pub async fn harness_logins() -> Result<()> {
         if picker.select(&prompt, &["Yes", "No"]).await? != Some(0) {
             continue;
         }
-        let Some(executable) = find_executable(entry.name) else {
+        let Ok(mut command) = login_command(entry.name).await else {
             continue;
         };
         let args = LOGIN_ARGS
@@ -950,7 +950,6 @@ pub async fn harness_logins() -> Result<()> {
             .find(|(name, _)| *name == entry.name)
             .map(|(_, args)| *args)
             .unwrap_or(&[]);
-        let mut command = login_command(&executable);
         let status = command
             .args(args)
             .stdin(Stdio::inherit())
@@ -993,6 +992,7 @@ fn harness_row(entry: &HarnessEntry) -> String {
                 dim(&format!("not installed · {install}"))
             )
         }
+        HarnessState::TimedOut(reason) => format!("  {} {}  {reason}", warn(), bold(&name)),
         HarnessState::Out => format!("  {} {}  not signed in", warn(), bold(&name)),
         HarnessState::Account(account) => format!(
             "  {} {}  {}{}",
@@ -1009,11 +1009,16 @@ fn harness_row(entry: &HarnessEntry) -> String {
 }
 
 async fn check_harness(name: &'static str) -> HarnessEntry {
-    let Some(executable) = find_executable(name) else {
-        return HarnessEntry {
-            name,
-            state: HarnessState::Missing,
-        };
+    let mut command = match login_command(name).await {
+        Ok(command) => command,
+        Err(error) => {
+            let state = if error.is::<tokio::time::error::Elapsed>() {
+                HarnessState::TimedOut(error.to_string())
+            } else {
+                HarnessState::Missing
+            };
+            return HarnessEntry { name, state };
+        }
     };
     let args = STATUS_ARGS
         .iter()
@@ -1022,10 +1027,7 @@ async fn check_harness(name: &'static str) -> HarnessEntry {
         .unwrap_or(&[]);
     let result = timeout(
         Duration::from_secs(3),
-        login_command(&executable)
-            .args(args)
-            .stdin(Stdio::null())
-            .output(),
+        command.args(args).stdin(Stdio::null()).output(),
     )
     .await;
     let state = match result {
@@ -1088,30 +1090,11 @@ fn plan_label(tier: &str) -> String {
     capitalize(&words)
 }
 
-fn login_command(executable: &Path) -> Command {
-    let mut command = Command::new(executable);
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if matches!(
-            name.as_ref(),
-            "ANTHROPIC_API_KEY"
-                | "ANTHROPIC_AUTH_TOKEN"
-                | "CLAUDE_CODE_OAUTH_TOKEN"
-                | "ANTHROPIC_PROFILE"
-        ) || name.starts_with("CLAUDE_CODE_USE_")
-        {
-            command.env_remove(key);
-        }
-    }
-    command
-}
-
-fn find_executable(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|directory| directory.join(name))
-        .find(|path| path.is_file())
+async fn login_command(name: &str) -> Result<Command> {
+    let exe = crate::harness::need(name, "").await?;
+    let mut command = crate::harness::command(&exe)?;
+    crate::harness::clean_env(&mut command);
+    Ok(command)
 }
 
 fn models_for(harness: &str) -> Vec<(&'static str, bool)> {
@@ -1604,14 +1587,6 @@ fn read_quotas(value: Option<&Value>) -> (Vec<QuotaRow>, bool) {
     (parsed, false)
 }
 
-/// Render the same plan rows in the status screen and the full garden.
-pub fn plan_lines(usage: &Value, cells: usize, now_ms: i64) -> Vec<String> {
-    quota_rows(read_quotas(Some(usage)), cells, now_ms)
-        .iter()
-        .map(|row| render_runs(row))
-        .collect()
-}
-
 fn render_runs(runs: &[Run]) -> String {
     runs.iter()
         .map(|run| tint(run.tone, &run.text))
@@ -1749,7 +1724,7 @@ mod tests {
             "model": "gpt-6.3-astra",
             "share_failures": true
         })));
-        let session = Ok(Some(json!({"email":"gardener@example.com"})));
+        let session = Ok(Some(json!({"email":"person@example.com"})));
         let formatted = format_pref(&pref, &session);
         assert!(formatted.contains("harness  Codex"));
         assert!(formatted.contains("model    Astra 6.3  gpt-6.3-astra"));
@@ -1870,7 +1845,7 @@ mod tests {
                 "model": "claude-opus-5-5",
                 "share_failures": false
             }))),
-            session: Ok(Some(json!({"email":"gardener@example.com"}))),
+            session: Ok(Some(json!({"email":"person@example.com"}))),
             health: Some(json!({"fern":"old","viewers":2})),
             daemon: Some(json!({
                 "runs":[{"run":"r1","harness":"claude-code","model":"claude-opus-5-5","status":"active"}],
@@ -1887,10 +1862,16 @@ mod tests {
                 "db_bytes":51_200,
                 "last_error":"rate limited (429)"
             })),
-            harnesses: vec![HarnessEntry {
-                name: "codex",
-                state: HarnessState::Out,
-            }],
+            harnesses: vec![
+                HarnessEntry {
+                    name: "codex",
+                    state: HarnessState::Out,
+                },
+                HarnessEntry {
+                    name: "claude",
+                    state: HarnessState::TimedOut("unknown version".into()),
+                },
+            ],
         };
         let formatted = format_status(&data, now, 80);
         assert!(formatted.contains("CLI is v"));
@@ -1901,5 +1882,6 @@ mod tests {
         assert!(formatted.contains("local db 50.0 KB"));
         assert!(formatted.contains("error    rate limited (429)"));
         assert!(formatted.contains("! codex   not signed in"));
+        assert!(formatted.contains("! claude  unknown version"));
     }
 }

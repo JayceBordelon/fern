@@ -1,15 +1,10 @@
-//! Prepare the palette, driver picker and indexed braille artwork without a JS toolchain.
-use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+//! Prepare the palette and the driver picker.
 use serde_json::Value;
-use std::{
-    env, fs,
-    io::{BufRead, BufReader, Write},
-    path::Path,
-};
+use std::{env, fs, path::Path};
 
 fn main() {
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for asset in ["palette.json", "garden.tsv.gz", "help.txt"] {
+    for asset in ["palette.json", "help.txt"] {
         println!("cargo:rerun-if-changed=assets/{asset}");
     }
     println!("cargo:rerun-if-changed=models.json");
@@ -17,7 +12,6 @@ fn main() {
     fs::write(out.join("help.txt"), help.trim_end()).unwrap();
     picker(&out);
     colors(&out);
-    artwork(&out);
 }
 
 fn picker(out: &Path) {
@@ -64,52 +58,9 @@ fn colors(out: &Path) {
             u8::try_from(tone["ansi"].as_u64().unwrap()).unwrap(),
         )
     };
-    let escapes: Vec<_> = palette["order"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|name| {
-            let (r, g, b, ansi) = color(name.as_str().unwrap());
-            [
-                format!("\x1b[38;5;{ansi}m"),
-                format!("\x1b[38;2;{r};{g};{b}m"),
-            ]
-        })
-        .collect();
-    fs::write(
-        out.join("colors.json"),
-        serde_json::to_vec(&escapes).unwrap(),
-    )
-    .unwrap();
     let mut arms = String::from("match tone {");
     for key in ["Frond", "Secondary", "Dim", "Ember", "Crozier", "Moss"] {
         arms += &format!("Tone::{key} => {:?},", color(&key.to_lowercase()));
     }
     fs::write(out.join("tones.rs"), arms + "}").unwrap();
-}
-
-// Compress each action separately. A viewer only loads one animation at a time.
-fn artwork(out: &Path) {
-    let source = fs::File::open("assets/garden.tsv.gz").unwrap();
-    let reader = BufReader::new(GzDecoder::new(source));
-    let mut archive = Vec::new();
-    let mut index = String::from("&[");
-    for line in reader.lines() {
-        let line = line.unwrap();
-        let mut fields = line.splitn(5, '\t');
-        let mut number = || fields.next().unwrap().parse::<usize>().unwrap();
-        let (width, height, level) = (number(), number(), number());
-        let name = fields.next().unwrap();
-        let frames = fields.next().unwrap();
-        let offset = archive.len();
-        let mut block = GzEncoder::new(&mut archive, Compression::new(5));
-        block.write_all(frames.as_bytes()).unwrap();
-        block.finish().unwrap();
-        let end = archive.len();
-        index += &format!(
-            "Clip{{width:{width},height:{height},level:{level},action:{name:?},start:{offset},end:{end}}},\n"
-        );
-    }
-    fs::write(out.join("animation.bin"), archive).unwrap();
-    fs::write(out.join("clips.rs"), index + "]").unwrap();
 }
