@@ -539,7 +539,7 @@ async function start(){
   $("preferences").addEventListener("close",()=>{if(!phase&&workspace)recall.draft(message.value);});
   $("learning-panel").ontoggle=()=>{if($("learning-panel").open){void memory.refresh();void recall.summary();}};
   initConnections($("connections"),async harness=>{
-    if(!workspace)throw new Error("Choose a workspace first.");
+    if(!workspace)return {state:"workspace"};
     const original=workspace;
     const list=await invoke("discover_connections",{workspace,harness});
     if(original!==workspace)throw new Error("Workspace changed.");
@@ -548,7 +548,7 @@ async function start(){
   });
   const wake=()=>document.dispatchEvent(new CustomEvent("fern-available"));
   handoffs=createHandoffs({
-    mount:$("handoffs"),error,
+    mount:$("handoffs"),error,text:info.handoff,
     answer:({request,client})=>invoke("chat_handoff",{key,request,client,action:client?"approve":"decline"}),
     stop:({request})=>invoke("chat_handoff",{key,request,action:"stop"}),
     deliver:report=>{

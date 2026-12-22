@@ -3,7 +3,7 @@
 //!
 //! Every function returns the same snapshot:
 //! `{harness, state, checked_ms, complete, servers: [{name, status, tools?}]}`.
-//! - `state` is `ok`, `missing` (not installed), `timeout` or `failed`.
+//! - `state` is `ok`, `missing` (not installed), `timeout`, `config` (bad settings file) or `failed`.
 //! - `complete` is false when part of the answer was not understood, so `servers` can be short.
 //! - `status` is `connected`, `configured` (listed but not tested), `auth`, `approval`, `denied`,
 //!   `disabled`, `unchecked` (the client does not trust the folder), `failed` or `unknown`.
@@ -83,8 +83,9 @@ async fn check(
         Err(_) => ("missing", Listing::default()),
         Ok(client) => match timeout(limit, ask(&client.exe, &client.path, &root)).await {
             Err(_) => ("timeout", Listing::default()),
-            Ok(None) => ("failed", Listing::default()),
-            Ok(Some(text)) => ("ok", read(harness, &text)),
+            Ok(Reply::Config) if harness == "agy" => ("config", Listing::default()),
+            Ok(Reply::Config | Reply::Failed) => ("failed", Listing::default()),
+            Ok(Reply::Ok(text)) => ("ok", read(harness, &text)),
         },
     };
     let mut view = snapshot(harness, state, list);
@@ -103,38 +104,65 @@ impl Drop for Group {
     }
 }
 
-/// The client's errors can quote its configuration, so they are discarded unread.
-async fn ask(exe: &Path, path: &OsStr, root: &Path) -> Option<String> {
+enum Reply {
+    Ok(String),
+    Config,
+    Failed,
+}
+
+async fn read_bounded(pipe: impl tokio::io::AsyncRead + Unpin) -> std::result::Result<Vec<u8>, ()> {
+    let mut text = Vec::new();
+    pipe.take(MAX_OUTPUT + 1)
+        .read_to_end(&mut text)
+        .await
+        .map_err(|_| ())?;
+    if text.len() as u64 > MAX_OUTPUT {
+        return Err(());
+    }
+    Ok(text)
+}
+
+/// The client's errors can quote its configuration, so stderr is read bounded, classified and dropped.
+async fn ask(exe: &Path, path: &OsStr, root: &Path) -> Reply {
     let mut command = Command::new(exe);
     harness::clean_env(&mut command);
     for name in ["FERN_RUN", "FERN_AGENT", "FORCE_COLOR"] {
         command.env_remove(name);
     }
-    let mut child = command
+    let Ok(mut child) = command
         .args(["mcp", "list"])
         .current_dir(root)
         .env("PATH", path)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
         .spawn()
-        .ok()?;
-    let _group = Group(child.id()? as i32);
-    let mut text = Vec::new();
-    child
-        .stdout
-        .take()?
-        .take(MAX_OUTPUT + 1)
-        .read_to_end(&mut text)
-        .await
-        .ok()?;
-    if text.len() as u64 > MAX_OUTPUT || !child.wait().await.ok()?.success() {
-        return None;
+    else {
+        return Reply::Failed;
+    };
+    let Some(pid) = child.id() else {
+        return Reply::Failed;
+    };
+    let _group = Group(pid as i32);
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Reply::Failed;
+    };
+    let Ok((out, err)) = tokio::try_join!(read_bounded(stdout), read_bounded(stderr)) else {
+        return Reply::Failed;
+    };
+    let Ok(status) = child.wait().await else {
+        return Reply::Failed;
+    };
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err);
+        let config =
+            err.to_ascii_lowercase().contains("failed to parse") && err.contains("mcp_config.json");
+        return if config { Reply::Config } else { Reply::Failed };
     }
-    Some(String::from_utf8_lossy(&text).into_owned())
+    Reply::Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 #[derive(Default)]
@@ -692,5 +720,103 @@ echo PRIVATE >&2"#,
         drop(open);
         let word = timeout(Duration::from_secs(20), rx.recv()).await;
         assert_eq!(word.expect("the server kept running"), Some("released"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_config_parse_error_classifies_as_config_and_drops_stderr_keys() {
+        let (bin, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let work = root.path().join("project");
+        fs::create_dir(&work).unwrap();
+        let canary = "sk-live-FAKE_KEY_CANARY_987654321";
+
+        // Broken ~/.gemini/config/mcp_config.json prints a parse error with a secret key on stderr.
+        client(
+            bin.path(),
+            "agy",
+            &format!(
+                "echo 'failed to parse ~/.gemini/config/mcp_config.json: {canary} invalid character' >&2; exit 1"
+            ),
+        );
+        let path = bin.path().as_os_str();
+        let broken = discover_in(path, "agy", &work, None).await.unwrap();
+        assert_eq!(
+            (&broken["state"], &broken["complete"], &broken["servers"]),
+            (&json!("config"), &json!(false), &json!([]))
+        );
+        let text = broken.to_string();
+        assert!(!text.contains(canary));
+        assert!(!text.contains("failed to parse"));
+        assert!(!text.contains("mcp_config.json"));
+
+        // Non-config stderr errors with a fake key stay failed and drop stderr.
+        client(
+            bin.path(),
+            "agy",
+            &format!("echo 'auth token {canary} invalid' >&2; exit 1"),
+        );
+        let other = discover_in(path, "agy", &work, None).await.unwrap();
+        assert_eq!(other["state"], "failed");
+        assert!(!other.to_string().contains(canary));
+
+        // Missing either phrase stays failed, and Claude never maps to Antigravity config.
+        client(
+            bin.path(),
+            "agy",
+            "echo 'failed to parse something else' >&2; exit 1",
+        );
+        assert_eq!(
+            discover_in(path, "agy", &work, None).await.unwrap()["state"],
+            "failed"
+        );
+        client(
+            bin.path(),
+            "agy",
+            "echo 'touched mcp_config.json' >&2; exit 1",
+        );
+        assert_eq!(
+            discover_in(path, "agy", &work, None).await.unwrap()["state"],
+            "failed"
+        );
+        client(
+            bin.path(),
+            "claude",
+            "echo 'failed to parse mcp_config.json' >&2; exit 1",
+        );
+        assert_eq!(
+            discover_in(path, "claude", &work, None).await.unwrap()["state"],
+            "failed"
+        );
+
+        // Concurrent stdout + stderr larger than a pipe buffer (below MAX_OUTPUT) never deadlocks.
+        client(
+            bin.path(),
+            "agy",
+            &format!(
+                "x=0123456789abcdef; x=$x$x$x$x$x$x$x$x; x=$x$x$x$x$x$x$x$x; \
+                 i=0; while [ \"$i\" -lt 80 ]; do printf '%s' \"$x\"; printf '%s' \"$x\" >&2; i=$((i+1)); done; \
+                 echo ' failed to parse mcp_config.json {canary}' >&2; exit 1"
+            ),
+        );
+        let big = discover_in(path, "agy", &work, None).await.unwrap();
+        assert_eq!(big["state"], "config");
+        assert!(!big.to_string().contains(canary));
+
+        // Endless stderr stops at MAX_OUTPUT without hanging or leaking keys.
+        client(
+            bin.path(),
+            "agy",
+            &format!("while :; do echo 'failed to parse mcp_config.json {canary}' >&2; done"),
+        );
+        let flooded = discover_in(path, "agy", &work, None).await.unwrap();
+        assert_eq!(flooded["state"], "failed");
+        assert!(!flooded.to_string().contains(canary));
+
+        // Healthy agy after fixing config returns ok.
+        client(bin.path(), "agy", "echo 'No MCP servers configured.'");
+        let healthy = discover_in(path, "agy", &work, None).await.unwrap();
+        assert_eq!(
+            (&healthy["state"], &healthy["complete"], &healthy["servers"]),
+            (&json!("ok"), &json!(true), &json!([]))
+        );
     }
 }

@@ -101,20 +101,31 @@ test("A failed check never repeats the reason and replaces the old answer",async
   await answer(request=>request.resolve({state:"ok",complete:true,servers:[{name:"files",status:"configured"}]}));
   assert.deepEqual(ui.rows(),[["files","Not checked","Not checked","On, not tested"]]);
   for(const [settle,note,text] of [
-    [request=>request.reject(new Error("CANARY")),"No answer",/^Could not check Antigravity\. Choose a workspace/],
-    [request=>request.resolve(null),"No answer",/^Could not check/],
-    [request=>request.resolve({state:"CANARY",servers:[]}),"No answer",/^Could not check/],
-    [request=>request.resolve({state:"timeout",servers:[]}),"No answer in time",/did not answer in time/],
-    [request=>request.resolve({state:"missing",servers:[]}),"Not installed",/was not found/],
+    [request=>request.reject(new Error("CANARY")),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
+    [request=>request.resolve(null),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
+    [request=>request.resolve({state:"CANARY",servers:[]}),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
+    [request=>request.resolve({state:"failed",servers:[],error:"CANARY"}),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
+    [request=>request.resolve({state:"config",servers:[],error:"CANARY"}),"Bad settings file","Antigravity could not read its settings file ~/.gemini/config/mcp_config.json. Fix or remove it, then check again."],
+    [request=>request.resolve({state:"workspace",servers:[]}),"No workspace","Choose a workspace, then check again."],
+    [request=>request.resolve({state:"timeout",servers:[]}),"No answer in time","Antigravity did not answer in time. Try again."],
+    [request=>request.resolve({state:"missing",servers:[]}),"Not installed","Antigravity was not found. Install it, then check again."],
   ]){
     await answer(settle);
     assert.equal(ui.notes()[2],note);
-    assert.match(ui.status(),text);
+    assert.equal(ui.status(),text);
     assert.deepEqual(ui.rows(),[["Nothing reported yet."]]);
     assert.ok(!ui.root.textContent.includes("CANARY"));
   }
+  await answer(request=>request.resolve({state:"failed",servers:[]}),"Claude Code");
+  assert.equal(ui.status(),"Could not check Claude Code. Open Claude Code in this workspace to see why.");
+  await answer(request=>request.resolve({state:"failed",servers:[]}),"Codex");
+  assert.equal(ui.status(),"Could not check Codex. Open Codex in this workspace to see why.");
+  await answer(request=>request.resolve({state:"ok",complete:true,servers:[{name:"files",status:"configured"}]}));
+  assert.equal(ui.status(),"Antigravity lists 1 server.");
+  assert.deepEqual(ui.rows(),[["files","Not checked","Not checked","On, not tested"]]);
+  assert.deepEqual(ui.notes().slice(0,2),["No answer","No answer"]);
   observeConnections(codex([{name:"files",status:"connected"}]));
-  assert.deepEqual(ui.rows(),[["files","Connected","Not checked","Not installed"]]);
+  assert.deepEqual(ui.rows(),[["files","Connected","Not checked","On, not tested"]]);
   observeConnections(codex([],{state:"failed",complete:false}));
   assert.equal(ui.notes()[0],"No answer");
 });
