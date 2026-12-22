@@ -533,7 +533,7 @@ async fn a_long_claude_turn_shows_text_and_calls_before_it_ends() {
                 .position(|l| l.contains("inProgress"))
                 .unwrap()
     );
-    assert!(before("phase ") >= Duration::from_millis(900));
+    assert!(end - seen[waiting].1 >= Duration::from_millis(900));
     assert!(before("delta The worker finished.") < Duration::from_millis(900));
     assert!(!format!("{labels:?}").contains("PRIVATE"));
 }
