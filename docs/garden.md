@@ -17,6 +17,16 @@ Without push delivery, the lead uses `worker_wait` to collect messages. A questi
 
 For a terminal Claude Code lead, set `FERN_CLAUDE_CHANNEL=1` before launching Fern to opt in to channel notifications. The relay starts polling only after the client declares channel support and completes initialization. Desktop receives messages directly over the run’s event stream. Only one consumer can receive a run’s lead inbox at a time.
 
+## Desktop integration
+
+Start one lead relay per run with `fern mcp --run <run> --worker-cwd <absolute-workspace>`. Use the daemon’s `FERN_HOME` and port settings. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset. The workspace argument marks the lead as Desktop and supplies the default worker directory.
+
+Only `POST /mcp` requires relay authentication. Send ordinary JSON-RPC over the relay’s stdin. The relay registers on the private IPC socket and adds `X-Fern-Run` and `X-Fern-Token` to every HTTP request. Closing the registration revokes the token. Worker relays use their own attempt token and add `X-Fern-Agent`. The daemon discards any caller-supplied `X-Fern-Desktop` header.
+
+From the native client, use the loopback host with an explicit port and no `Origin` header. Read `GET /stream?run=<encoded-run>&to=lead&after=<seq>` without a token. Advance the cursor after injecting each message and deduplicate by `(msg.run, msg.seq)`. A conflicting inbox subscription returns HTTP 409. Omit `to` for a separate activity viewer. Desktop owns its delivery cursor and does not call `worker_wait` or `fern/ack`.
+
+Send `handoff` as a Desktop lead `tools/call` on the same relay. Supply `server`, `operation`, `resource`, an `arguments` object and an optional `recipient`. Keep credentials out of the call. A response of `asked` means the daemon validated the request. Desktop still presents the exact call for approval and handles execution locally.
+
 ## Plan usage
 
 Run `fern status` to check the reported five-hour and weekly limits for each provider.

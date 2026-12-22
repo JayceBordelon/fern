@@ -417,6 +417,28 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
         ("r1", token, None),
         ("r1", &worker, Some("w3")),
     ] {
+        // A caller-supplied Desktop header cannot grant a terminal or worker a handoff.
+        let handoff: Value = request(run, key, agent)
+            .header("x-fern-desktop", "1")
+            .json(
+                &json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{
+                "name":"handoff","arguments":{"server":"calendar","operation":"list",
+                "resource":"calendar","arguments":{}}}}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let result = &handoff["result"];
+        if run == "desktop" {
+            let body: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(body["status"], "asked");
+        } else {
+            assert_eq!(result["isError"], true);
+        }
         let list: Value = request(run, key, agent)
             .json(&json!({"jsonrpc":"2.0","id":31,"method":"tools/list"}))
             .send()
