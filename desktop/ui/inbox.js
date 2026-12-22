@@ -26,22 +26,27 @@ export function format(batch,describe=id=>id){
   return parts.join("\n");
 }
 
-// `deliver(text, batch)` answers true once the chat has taken the text.
-// `store(run, seq)` keeps the last delivered sequence number across restarts.
+// Only the follow-up queue's receipt commits a delivery. The daemon can replay any
+// earlier notes that did not fit alongside an urgent message, even after a restart.
 export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.now(),
   setTimer=(f,ms)=>setTimeout(f,ms),clearTimer=id=>clearTimeout(id)}){
-  let run=null, mark=null, seen=-1, held=[], wake=false, since=0, timer=null;
+  let run=null, mark=null, gaps=new Set(), held=[], flight=null, timer=null;
+  let since=0, lastNote=null, flush=false, replaying=false;
+  const due=()=>lastNote!==null&&lastNote+HOLD_MS>since?lastNote+HOLD_MS:since+HOLD_MS;
 
-  // Only notes that are not due yet need a timer. Anything due waits for the chat to ask.
   function schedule(){
     clearTimer(timer);timer=null;
-    const wait=since+HOLD_MS-now();
-    if(held.length&&!wake&&wait>0)timer=setTimer(()=>{timer=null;poke();},wait);
+    if(!held.length||flight||replaying)return;
+    const wait=flush||held.some(urgent)?0:due()-now();
+    // Chat events normally wake us immediately. Retry a blocked wake at most once a second.
+    timer=setTimer(poke,wait>0?wait:1000);
   }
   function take(){
     const batch=[];
     let size=0;
-    for(const m of held){
+    const notes=flush||lastNote===null||now()>=lastNote+HOLD_MS;
+    // Reserve space for questions and final replies ahead of any waiting notes.
+    for(const m of [...held.filter(urgent),...held.filter(m=>!urgent(m)&&(notes||m.local))]){
       const next=bytes(format([m],describe));
       if(batch.length&&size+next>MAX_BYTES)break;
       batch.push(m);size+=next;
@@ -49,52 +54,59 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
     return batch;
   }
   function poke(){
-    if(!run||!held.length)return false;
-    if(!wake&&now()<since+HOLD_MS){schedule();return false;}
+    if(!run||flight||!held.length||replaying)return false;
+    if(!flush&&!held.some(urgent)&&now()<due()){schedule();return false;}
     const batch=take();
-    if(!deliver(format(batch,describe),batch))return false;
-    held=held.slice(batch.length);
-    const top=Math.max(-1,...batch.filter(m=>!m.local).map(m=>m.seq));
-    if(top>=0){mark=Math.max(mark??-1,top);store(run,mark);}
-    wake=held.some(urgent);
-    since=now();
+    const id=deliver(format(batch,describe),batch);
+    if(!id){if(id===false)schedule();return false;}
+    flight={id,batch};
+    held=held.filter(m=>!batch.includes(m));
+    flush=false;
     schedule();
     return true;
   }
-
+  function finish(id,result){
+    if(flight?.id!==id)return;
+    const {batch}=flight;flight=null;
+    if(result==="retry")held.unshift(...batch);
+    if(result==="sent"||result==="steered"){
+      if(batch.some(m=>!m.local&&m.kind==="note"))lastNote=now();
+      for(const m of batch){
+        if(m.local)continue;
+        mark=Math.max(mark??-1,m.seq);
+        gaps.delete(m.seq);
+      }
+      for(const m of held)if(!m.local&&m.seq<=mark)gaps.add(m.seq);
+      if(mark!==null)store(run,mark,{gaps:[...gaps],lastNote});
+    }
+    schedule();
+    return batch;
+  }
+  function hold(m){
+    if(!held.length)since=now();
+    held.push(m);
+    schedule();
+  }
   return {
-    // `saved` is the last delivered sequence number, or null for a run never delivered here.
     reset(next,saved=null){
       clearTimer(timer);timer=null;
-      run=next||null;mark=Number.isSafeInteger(saved)?saved:null;seen=-1;held=[];wake=false;since=0;
+      run=next||null;mark=saved?.seq??null;gaps=new Set(saved?.gaps);
+      lastNote=saved?.lastNote??null;held=[];flight=null;flush=false;replaying=false;
     },
-    add(m,{replay=false}={}){
+    settle(){replaying=false;schedule();},
+    add(m,replay=false){
       if(!run||m?.to!=="lead"||!Number.isSafeInteger(m.seq))return false;
-      seen=Math.max(seen,m.seq);
-      // Without a known place, replayed history is shown in the layer but never resent.
-      if(mark===null&&replay)return false;
-      if(mark!==null&&m.seq<=mark||held.some(h=>h.seq===m.seq))return false;
-      if(!held.length)since=now();
-      held.push(m);held.sort((a,b)=>(a.local?1:0)-(b.local?1:0)||a.seq-b.seq);
-      if(urgent(m))wake=true;
-      schedule();
+      if(replay)replaying=true;
+      if(mark!==null&&m.seq<=mark&&!gaps.has(m.seq))return false;
+      if(held.some(h=>h.seq===m.seq)||flight?.batch.some(h=>h.seq===m.seq))return false;
+      hold(m);
       return true;
     },
-    // A line from Fern itself, delivered with the next wake.
     note(text){
-      if(!run)return;
-      if(!held.length)since=now();
-      held.push({local:true,text,seq:-1,kind:"note",to:"lead"});
-      schedule();
+      if(run)hold({local:true,text,seq:-1,kind:"note",to:"lead"});
     },
-    // The mailbox finished its replay. A run seen for the first time starts after it.
-    settle(){
-      if(run&&mark===null){mark=seen;store(run,mark);}
-    },
-    // The chat may be able to take a message now.
-    poke,
-    // The person asked to send what is held without waiting.
-    flush(){wake=held.length>0;return poke();},
+    poke,finish,
+    flush(){flush=held.length>0;return poke();},
     held:()=>held.filter(m=>!m.local),
     get run(){return run;},
     get mark(){return mark;}

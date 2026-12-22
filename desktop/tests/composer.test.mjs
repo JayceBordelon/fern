@@ -20,19 +20,24 @@ function element(localName){
   };
 }
 let serial=0;
-async function setup(t,driver="codex",mac=true){
+const liveRun="r"+"a".repeat(32);
+const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
+async function setup(t,driver="codex",mac=true,live=false){
+  const run=live?liveRun:"run", storage=new Map();
   const nodes={},actions=[],events={},opens=[],prepared=[],signals=[];
   globalThis.handoffs={size:0,reset(){}};
   globalThis.recall={clear(){},draft(){},prepare(value){prepared.push(value);},delivered(){},reset(){}};
   const $=id=>nodes[id]??=element("div");
   globalThis.document={body:element("body"),getElementById:$,createElement:element,
-    querySelector:()=>null,addEventListener:(name,fn)=>events[name]=fn,dispatchEvent(event){signals.push(event);}};
+    querySelector:()=>null,querySelectorAll:()=>[],addEventListener:(name,fn)=>events[name]=fn,
+    dispatchEvent(event){signals.push(event);events[event.type]?.(event);}};
+  globalThis.requestAnimationFrame=f=>setTimeout(f,0);
   globalThis.matchMedia=()=>({matches:true});
   globalThis.ResizeObserver=class{observe(){}};
   globalThis.CSS={supports:()=>true};
   Object.defineProperty(globalThis,"navigator",{configurable:true,value:{platform:mac?"MacIntel":"Linux"}});
   Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{
-    getItem:key=>key==="fern.defaultRoute.v1"?JSON.stringify({model:"m",effort:"high"}):null,setItem(){}
+    getItem:key=>key==="fern.defaultRoute.v1"?JSON.stringify({model:"m",effort:"high"}):storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)
   }});
   globalThis.window={__TAURI__:{event:{listen:async(name,fn)=>events[name]=fn},core:{invoke:async(name,args)=>{
     if(name==="chat_info")return {workspace:"/project",models:[{harness:driver,id:"m",name:"Fixture",efforts:["high"]}]};
@@ -47,7 +52,9 @@ async function setup(t,driver="codex",mac=true){
     history:"export const initHistory=()=>({reset(){}});",
     memory:"export const initMemory=()=>({});",
     theme:"export const initTheme=()=>{};",
-    handoff:"export const createHandoffs=()=>globalThis.handoffs;",
+    handoff:"export const createHandoffs=({changed})=>Object.assign(globalThis.handoffs,{changed});",
+    palette:"export const colors={};",
+    live:"export const createLayer=()=>({render(){},reset(){},pulse(){}});",
     recall:"export const initRecall=()=>globalThis.recall;"
   };
   const hook=registerHooks({load(url,ctx,next){
@@ -56,17 +63,28 @@ async function setup(t,driver="codex",mac=true){
   }});
   const field=$("message");
   field.form=$("composer");$("folder").append(element("span"));
-  try{await import("../ui/chat.js?test="+(++serial));await settle();}finally{hook.deregister();}
+  try{
+    if(live)await import("../ui/app.js?test="+serial);
+    await import("../ui/chat.js?test="+(++serial));await settle();
+  }finally{hook.deregister();}
   const emit=(type,data={})=>events["chat-event"]({payload:{key:opens.at(-1).key,type,...data}});
   const key=async(text,flags={})=>{
     field.value=text;field.oninput();
     const event={key:"Enter",...flags,preventDefault(){this.prevented=true;}};
     field.onkeydown(event);await settle();return event.prevented;
   };
-  const ready=(items=[])=>emit("ready",{run:"run",thread:"thread",items});
+  const ready=(items=[])=>emit("ready",{run,thread:"thread",items});
   await key("start");ready();emit("sent",{turn:"one"});await settle();
   assert.equal(actions.shift().text,"start");
-  return {field,actions,emit,key,opens,ready,nodes,signals,prepared,deliver:detail=>events["fern-deliver"]({detail}),escape:()=>events.keydown({key:"Escape",preventDefault(){}})};
+  const mail=(seq,replay=false)=>{
+    const payload={run,replay,msg:{seq,from:"w1",to:"lead",kind:"question",text:"Question "+seq}};
+    events["live-msg"]({payload});
+    events["live-mail"]({payload});
+    if(replay)events["live-mail"]({payload:{run,status:"live"}});
+  };
+  const mark=()=>JSON.parse(storage.get("fern.lead.v1")??"[]")[0]?.seq;
+  if(live)t.after(()=>events["fern-follow"]({detail:""}));
+  return {field,actions,emit,key,opens,ready,nodes,signals,prepared,mail,mark,deliver:detail=>events["fern-deliver"]({detail}),escape:()=>events.keydown({key:"Escape",preventDefault(){}})};
 }
 
 test("Enter steers where supported and a refusal queues the same draft exactly once",async t=>{
@@ -315,4 +333,73 @@ test("Immediate sends check slash commands, handoffs and the approved recall tex
     emit("done",{status:"interrupted"});await settle();
     assert.deepEqual(actions.map(a=>a.text||a.type),[stop?"stop":"interrupt","new with notes"]);
   }
+});
+
+test("A refused worker steer starts the next Codex turn and only that receipt saves its sequence",async t=>{
+  const {mail,mark,emit,actions,nodes}=await setup(t,"codex",true,true);
+  mail(1);await tick();
+  const [steer]=actions;
+  assert.equal(steer.type,"steer");
+  emit("steered",{id:steer.id,turn:"one",ok:false});
+  emit("done",{status:"completed"});await tick();
+  assert.deepEqual(actions.map(a=>a.type),["steer","send"]);
+  assert.equal(actions[1].text,steer.text);
+  assert.ok(!(mark()>=1));
+  emit("sent",{turn:"two"});await tick();
+  assert.equal(mark(),1);
+  mail(1,true);await tick();
+  assert.equal(actions.length,2);
+  assert.doesNotMatch(nodes.messages.textContent,/Question 1/);
+});
+
+test("A worker wake waits for Claude's late echo and ignores duplicate replay",async t=>{
+  const {mail,mark,emit,actions}=await setup(t,"claude",true,true);
+  mail(1);await tick();mail(1,true);
+  emit("done",{status:"completed",continuing:true});await tick();
+  assert.ok(!(mark()>=1));
+  assert.equal(actions.length,1);
+  emit("sent",{turn:"two",steer:actions[0].id});await tick();
+  assert.equal(mark(),1);
+});
+
+test("Reconnect to the same lead keeps mail from the gap and first subscription",async t=>{
+  const {mail,mark,emit,actions,ready}=await setup(t,"codex",true,true);
+  mail(1,true);await tick();
+  assert.match(actions[0]?.text??"",/Question 1/);
+  emit("steered",{id:actions[0].id,turn:"one",ok:true});await tick();
+  emit("closed",{message:"Disconnected"});mail(2);await tick();
+  assert.equal(actions.length,1);
+  ready();mail(2,true);mail(3);await tick();
+  assert.equal(actions.length,2);
+  assert.match(actions[1].text,/Question 2[\s\S]*Question 3/);
+  emit("sent",{turn:"two"});await tick();
+  assert.equal(mark(),3);
+});
+
+test("A held question wakes as soon as the handoff or a blocking follow-up leaves",async t=>{
+  const {mail,emit,actions,key,nodes}=await setup(t,"codex",true,true);
+  handoffs.size=1;mail(1);await tick();
+  assert.equal(actions.length,0);
+  handoffs.size=0;handoffs.changed();await tick();
+  assert.match(actions[0]?.text??"",/Question 1/);
+  emit("steered",{id:actions[0].id,turn:"one",ok:true});await tick();
+  await key("wait");
+  emit("steered",{id:actions[1].id,turn:"one",ok:false});await tick();
+  mail(2);await tick();
+  assert.equal(actions.length,2);
+  nodes.outbox.lastElementChild.lastElementChild.lastElementChild.lastElementChild.onclick();
+  await tick();
+  assert.match(actions[2]?.text??"",/Question 2/);
+});
+
+test("Disconnect releases an unconfirmed worker steer for the same lead to take once",async t=>{
+  const {mail,mark,emit,actions,ready,nodes}=await setup(t,"claude",true,true);
+  mail(1);await tick();
+  emit("closed",{message:"Disconnected"});await tick();
+  assert.equal(nodes.outbox.hidden,true);
+  assert.equal(mark(),undefined);
+  ready();mail(1,true);await tick();
+  assert.deepEqual(actions.map(a=>a.type),["steer","send"]);
+  emit("sent",{turn:"two"});await tick();
+  assert.equal(mark(),1);
 });

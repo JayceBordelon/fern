@@ -201,7 +201,7 @@ async fn roster(
                 };
                 emit("live-row", row);
             } else if let Some(msg) = parse_msg(&line, run) {
-                // A daemon that also publishes messages here shows traffic in both directions.
+                // The roster is the layer's single ordered source for lifecycle and traffic.
                 emit("live-msg", json!({"run":run,"replay":replay,"msg":msg}));
             }
         }
@@ -228,7 +228,7 @@ async fn mailbox(
                 continue;
             }
             after = seq;
-            emit("live-msg", json!({"run":run,"replay":replay,"msg":msg}));
+            emit("live-mail", json!({"run":run,"replay":replay,"msg":msg}));
         }
     }
     after
@@ -640,7 +640,9 @@ mod tests {
             future::ready(Ok(body(&lines))),
             |name, data| {
                 events.borrow_mut().push(match name {
-                    "live-msg" => format!("{} {}", data["msg"]["seq"], data["replay"]),
+                    "live-mail" if data["msg"].is_object() => {
+                        format!("{} {}", data["msg"]["seq"], data["replay"])
+                    }
                     _ => data["status"].as_str().unwrap().to_owned(),
                 });
             },

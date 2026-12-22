@@ -73,7 +73,7 @@ function save(chat){
   catch{ /* The list still works until Fern closes. */ }
 }
 
-export function createFollowups({mount,send,steer,changed=()=>{}}) {
+export function createFollowups({mount,send,steer,changed=()=>{},settled=()=>{}}) {
   const rows=new Map(), parked=[];
   let chat=open({key:null,run:null,thread:null}), live=idle();
   let turn=null;    // {id,busy,over} from the first sign of a turn until the chat is idle.
@@ -108,10 +108,16 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     item.status="unconfirmed";item.note=String(reason?.message||reason||checkFirst);
     if(flight===item)flight=null;
   }
-  function drop(item,owner=chat){
+  function drop(item,owner=chat,result="removed"){
     owner.items=owner.items.filter(row=>row!==item);
     if(!owner.items.length)owner.paused="";
     if(flight===item)flight=null;
+    if(item.origin==="worker")settled(item.id,result);
+  }
+  function disconnect(){
+    // The inbox retains these until confirmed. Never park another copy in this queue.
+    for(const item of chat.items)if(item.origin==="worker")drop(item,chat,"retry");
+    update();
   }
   // The one answer to "why not now", for both sending and the status line.
   function hold(){
@@ -154,13 +160,13 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     catch(reason){if(flight===item && item.attempt===attempt)failed(reason);}
   }
   async function steerTurn(item){
-    const owner=chat, binding=handOver(item,"steering"), {attempt}=item;
+    const owner=chat, turnId=turn.id, binding=handOver(item,"steering"), {attempt}=item;
     let took=null,refused=false;
-    try{took=await steer({id:item.id,text:item.text,images:item.images,turn:turn.id,origin:item.origin},binding);}
+    try{took=await steer({id:item.id,text:item.text,images:item.images,turn:turnId,origin:item.origin},binding);}
     catch{refused=true;}
     // The turn, the connection or the person may have moved on before this answer.
     if(item.attempt!==attempt)return;
-    if(took)drop(item,owner);
+    if(took)drop(item,owner,took===turnId?"steered":"sent");
     else if(refused && binding.key===chat.key && live.connected){
       Object.assign(item,{status:"queued",note:notSteered});
       if(flight===item)flight=null;
@@ -184,7 +190,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     if(!stays || next.key!==chat.key){
       // Nothing can answer for the old connection any more.
       if(flight)unconfirm(flight);
-      if(!stays)pauseFor("left");
+      if(!stays){disconnect();pauseFor("left");}
       else if(turn && !turn.over)pauseFor("ended");
       if(!stays){
         save(chat);
@@ -214,7 +220,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     if(!id||id===seen)return;
     seen=id;
     if(turn)turn.id=id;
-    if(flight?.status==="sending")drop(flight);
+    if(flight?.status==="sending")drop(flight,chat,"sent");
     update();
   }
   function completed(){
@@ -324,7 +330,7 @@ export function createFollowups({mount,send,steer,changed=()=>{}}) {
     shown={count,hold:why};changed({...shown});
   }
 
-  return {bind,state,pause,delivered,failed,completed,
+  return {bind,state,pause,disconnect,delivered,failed,completed,
     get paused(){return !!chat.paused;},
     enqueue:(text,origin)=>add(text,origin)?.id??null,
     submit(text,images,origin,label){

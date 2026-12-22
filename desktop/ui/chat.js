@@ -390,6 +390,7 @@ function receive(m){
     case "closed":
       handoffs.reset();observeConnections();prompts.reset();ready=false;toolStatus="Disconnected";
       if(retry)return retryEmpty(m.message);
+      queue.disconnect();
       fail(m.message);break;
     case "done":
       if(m.continuing){
@@ -517,6 +518,7 @@ async function start(){
     handoffs.observe(list);
     return list;
   });
+  const wake=()=>document.dispatchEvent(new CustomEvent("fern-available"));
   handoffs=createHandoffs({
     mount:$("handoffs"),error,
     answer:({request,client})=>invoke("chat_handoff",{key,request,client,action:client?"approve":"decline"}),
@@ -539,7 +541,7 @@ async function start(){
       $("messages").append(panel);
       return true;
     },
-    changed:()=>{busyState();updateCompose();}
+    changed:()=>{busyState();updateCompose();if(!handoffs.size)wake();}
   });
   attachments=initImages($("attachments"),$("chat"),message,updateCompose);
   queue=createFollowups({
@@ -561,8 +563,10 @@ async function start(){
         if(steering?.id===id){steering=null;reject(reason);render();}
       });
     }),
+    settled:(id,result)=>document.dispatchEvent(new CustomEvent("fern-delivery",{detail:{id,result}})),
     changed:({count})=>{
       queued=count;
+      if(!count)wake();
       for(const id of ["model","effort"])$(id).disabled=!!phase||!!count||!!handoffs.size;
       updateCompose();
     },

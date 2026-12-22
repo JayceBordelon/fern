@@ -147,35 +147,38 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   const time=clock(), sent=[], marks=[];
   let busy=false;
   const inbox=createInbox({...time,describe:id=>id+" · Coder",store:(r,seq)=>marks.push([r,seq]),
-    deliver:(text,batch)=>{if(busy)return false;sent.push([text,batch.map(m=>m.seq)]);return true;}});
-  inbox.reset(run,null);inbox.settle();
-  assert.deepEqual(marks,[[run,-1]]);
+    deliver:(text,batch)=>{if(busy)return false;return sent.push([text,batch.map(m=>m.seq)]);}});
+  inbox.reset(run);
+  assert.deepEqual(marks,[]);
   inbox.add(msg(8,"w1","lead","note","Found three helpers."));
   assert.equal(inbox.poke(),false);
   assert.equal(time.pending,1);
   time.advance(10000);
   inbox.add(msg(9,"w2","lead","question","Keep the signature?"));
   assert.equal(inbox.poke(),true);
-  assert.deepEqual(sent[0][1],[8,9]);
+  assert.deepEqual(sent[0][1],[9,8]);
   assert.match(sent[0][0],/^Fern relayed 2 messages from workers in this run\./);
   assert.match(sent[0][0],/w2 · Coder · question · #9\nKeep the signature\?\nAnswer with worker_send \{"worker":"w2","re":9,"message":"…"\}\./);
+  assert.equal(inbox.mark,null);
+  inbox.finish(1,"steered");
   assert.equal(inbox.mark,9);
-  // A note right after a wake waits its own 30 seconds.
+  // The next bundle waits until 30 seconds after the first receipt.
   time.advance(2000);
   inbox.add(msg(10,"w1","lead","note","Two are unused."));
   assert.equal(inbox.poke(),false);
-  time.advance(HOLD_MS-1);
+  time.advance(HOLD_MS-2001);
   assert.equal(sent.length,1);
   time.advance(1);
-  assert.deepEqual(sent.map(([,seqs])=>seqs),[[8,9],[10]]);
-  // A busy lead keeps the message until the chat asks again. Nothing spins meanwhile.
+  assert.deepEqual(sent.map(([,seqs])=>seqs),[[9,8],[10]]);
+  inbox.finish(2,"sent");
+  // A blocked wake retries even without a chat event.
   busy=true;
   inbox.add(msg(14,"w1","lead","done","All clear.",{status:"idle"}));
   assert.equal(inbox.poke(),false);
-  assert.equal(time.pending,0);
+  assert.equal(time.pending,1);
   assert.deepEqual(inbox.held().map(m=>m.seq),[14]);
-  busy=false;
-  assert.equal(inbox.poke(),true);
+  busy=false;time.advance(1000);
+  inbox.finish(3,"sent");
   assert.match(sent[2][0],/w1 · Coder · done \(idle\) · #14\nAll clear\./);
   assert.deepEqual(marks.at(-1),[run,14]);
   // The person's direct answer rides with the next wake.
@@ -185,34 +188,69 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   assert.match(sent[3][0],/#15\nKept it\.\n\nThe user answered question #9 directly\.$/);
 });
 
-test("Delivery resumes where it stopped and never resends unseen history",()=>{
-  const sent=[];
-  const inbox=createInbox({deliver:(text,batch)=>{sent.push(batch.map(m=>m.seq));return true;}});
-  // A known place replays only what is newer.
-  inbox.reset(run,13);
-  assert.equal(inbox.add(msg(9,"w2","lead","question","Old"),{replay:true}),false);
-  assert.equal(inbox.add(msg(14,"w1","lead","done","New",{status:"idle"}),{replay:true}),true);
+test("Restart replays unconfirmed messages, once per run and sequence",()=>{
+  const sent=[], saved=new Map();
+  const inbox=createInbox({...clock(),deliver:(text,batch)=>sent.push(batch.map(m=>m.seq)),
+    store:(run,seq,state)=>saved.set(run,{seq,...state})});
+  const question=msg(9,"w2","lead","question","Which branch?");
+  inbox.reset(run);
+  assert.ok(inbox.add(question));
   inbox.poke();
-  assert.deepEqual(sent,[[14]]);
-  // A run first seen here starts after its history. Messages to workers never count.
-  inbox.reset(run,null);
-  assert.equal(inbox.add(msg(20,"w1","lead","question","History"),{replay:true}),false);
-  assert.equal(inbox.add(msg(21,"lead","w1","answer","Out")),false);
-  inbox.settle();
-  assert.equal(inbox.mark,20);
-  assert.equal(inbox.add(msg(20,"w1","lead","question","History")),false);
-  assert.equal(inbox.add(msg(22,"w1","lead","question","Live")),true);
-  // A chat that is not this run's lead never delivers.
+  assert.equal(inbox.add(question),false);
+  assert.equal(saved.size,0);
+  inbox.reset(run,saved.get(run));
+  inbox.add(question);inbox.poke();
+  inbox.finish(1,"sent");
+  assert.equal(saved.size,0);
+  inbox.finish(2,"sent");
+  inbox.reset(run,saved.get(run));
+  assert.equal(inbox.add(question),false);
+  assert.equal(inbox.add(msg(10,"lead","w1","answer","Out")),false);
+  inbox.reset("other");
+  assert.ok(inbox.add({...question,run:"other"}));inbox.poke();
+  assert.deepEqual(sent,[[9],[9],[9]]);
   inbox.reset(null);
-  assert.equal(inbox.add(msg(30,"w1","lead","question","Elsewhere")),false);
+  assert.equal(inbox.add(question),false);
+});
+
+test("An urgent wake bypasses recent notes without skipping them on replay",()=>{
+  const time=clock(),sent=[];
+  let saved;
+  const inbox=createInbox({...time,deliver:(text,batch)=>sent.push(batch.map(m=>m.seq)),
+    store:(run,seq,state)=>saved={seq,...state}});
+  inbox.reset(run);
+  inbox.add(msg(1,"w1","lead","note","A"));
+  inbox.add(msg(2,"w1","lead","question","Q"));inbox.poke();inbox.finish(1,"sent");
+  time.advance(1000);
+  const note=msg(3,"w1","lead","note","B"), done=msg(4,"w1","lead","done","D");
+  inbox.add(note);inbox.add(done);inbox.poke();inbox.finish(2,"steered");
+  assert.deepEqual(sent,[[2,1],[4]]);
+  inbox.reset(run,saved);
+  assert.ok(inbox.add(note));
+  assert.equal(inbox.add(done),false);
+  time.advance(HOLD_MS-1001);assert.equal(sent.length,2);
+  time.advance(1);assert.deepEqual(sent[2],[3]);
+  inbox.finish(3,"sent");
+  assert.deepEqual(saved.gaps,[]);
+  assert.equal(saved.seq,4);
+});
+
+test("A question wakes the lead even behind a full batch of notes",()=>{
+  const sent=[];
+  const inbox=createInbox({...clock(),deliver:(text,batch)=>sent.push(batch)});
+  inbox.reset(run);
+  for(let i=1;i<=20;i++)inbox.add(msg(i,"w1","lead","note","x".repeat(6000)));
+  inbox.add(msg(21,"w2","lead","question","Urgent"));inbox.poke();
+  assert.equal(sent[0][0].seq,21);
+  assert.ok(inbox.held().length);
 });
 
 test("A large burst goes out in bundles under the size limit",()=>{
   const sent=[];
-  const inbox=createInbox({deliver:text=>{sent.push(text);return true;}});
-  inbox.reset(run,0);
+  const inbox=createInbox({deliver:text=>sent.push(text)});
+  inbox.reset(run);
   for(let n=1;n<=40;n++)inbox.add(msg(n,"w1","lead","done","x".repeat(9000),{status:"idle"}));
-  while(inbox.poke());
+  while(inbox.poke())inbox.finish(sent.length,"sent");
   assert.ok(sent.length>1);
   for(const text of sent)assert.ok(new TextEncoder().encode(text).length<=96*1024);
   assert.equal(sent.join("").split("Shortened by Fern").length-1,40);
