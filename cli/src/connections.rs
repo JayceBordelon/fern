@@ -11,14 +11,7 @@
 use crate::{harness, local, now_ms};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    env,
-    ffi::OsStr,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+use std::{env, ffi::OsStr, path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 // Claude Code starts each server it has approved and waits for an answer.
@@ -60,24 +53,35 @@ pub(crate) fn worker_reaches(harness: &str, full: bool) -> bool {
 /// Claude Code can start approved servers there. The snapshot also names the `workspace` by its ID.
 /// Fails only for another client or a bad workspace.
 pub async fn discover(harness: &str, cwd: &Path) -> Result<Value> {
-    discover_in(&env::var_os("PATH").unwrap_or_default(), harness, cwd).await
+    discover_in(&env::var_os("PATH").unwrap_or_default(), harness, cwd, None).await
 }
 
 /// As `discover`, with the PATH the desktop resolved. Apps opened from Finder start with a short one.
-pub async fn discover_in(path: &OsStr, harness: &str, cwd: &Path) -> Result<Value> {
-    check(path, harness, cwd, TIMEOUT).await
+pub async fn discover_in(
+    path: &OsStr,
+    harness: &str,
+    cwd: &Path,
+    exe: Option<&Path>,
+) -> Result<Value> {
+    check(path, harness, cwd, exe, TIMEOUT).await
 }
 
-async fn check(path: &OsStr, harness: &str, cwd: &Path, limit: Duration) -> Result<Value> {
+async fn check(
+    path: &OsStr,
+    harness: &str,
+    cwd: &Path,
+    exe: Option<&Path>,
+    limit: Duration,
+) -> Result<Value> {
     ensure!(
         matches!(harness, "claude" | "agy"),
         "Only Claude Code and Antigravity can be checked here."
     );
     let workspace = local::workspace_id(cwd)?;
     let root = cwd.canonicalize()?;
-    let (state, list) = match find(harness, path, &root) {
-        None => ("missing", Listing::default()),
-        Some(exe) => match timeout(limit, ask(&exe, path, &root)).await {
+    let (state, list) = match harness::desktop_harness(harness, "", exe, path, &root).await {
+        Err(_) => ("missing", Listing::default()),
+        Ok(client) => match timeout(limit, ask(&client.exe, &client.path, &root)).await {
             Err(_) => ("timeout", Listing::default()),
             Ok(None) => ("failed", Listing::default()),
             Ok(Some(text)) => ("ok", read(harness, &text)),
@@ -86,25 +90,6 @@ async fn check(path: &OsStr, harness: &str, cwd: &Path, limit: Duration) -> Resu
     let mut view = snapshot(harness, state, list);
     view["workspace"] = workspace.into();
     Ok(view)
-}
-
-/// A checkout can carry a file named like a client. Skip relative entries and any inside the workspace,
-/// unless the workspace holds the whole home directory.
-fn find(name: &str, path: &OsStr, root: &Path) -> Option<PathBuf> {
-    let home = env::home_dir().is_some_and(|home| home.starts_with(root));
-    let allowed = |path: &Path| {
-        path.canonicalize()
-            .is_ok_and(|real| home || !real.starts_with(root))
-    };
-    env::split_paths(path)
-        .filter(|dir| dir.is_absolute() && allowed(dir))
-        .map(|dir| dir.join(name))
-        .find(|exe| {
-            allowed(exe)
-                && exe
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
 }
 
 /// A check can start servers of its own. Stop the whole group however the check ends.
@@ -388,7 +373,7 @@ fn claude_prefix(server: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io::Read};
+    use std::{fs, io::Read, os::unix::fs::PermissionsExt};
 
     fn rows(view: &Value) -> Vec<(&str, &str)> {
         view["servers"]
@@ -626,7 +611,7 @@ echo PRIVATE >&2"#,
         );
         client(bin.path(), "agy", "echo PRIVATE; echo PRIVATE >&2; exit 1");
         let path = bin.path().as_os_str();
-        let view = discover_in(path, "claude", &work).await.unwrap();
+        let view = discover_in(path, "claude", &work, None).await.unwrap();
         assert_eq!(rows(&view), [("project", "connected")]);
         assert_eq!(
             (&view["state"], &view["complete"]),
@@ -636,7 +621,7 @@ echo PRIVATE >&2"#,
         assert!(now_ms() - view["checked_ms"].as_i64().unwrap() < 60_000);
         assert!(!view.to_string().contains("PRIVATE"));
 
-        let failed = discover_in(path, "agy", &work).await.unwrap();
+        let failed = discover_in(path, "agy", &work, None).await.unwrap();
         assert_eq!(
             (&failed["state"], &failed["servers"]),
             (&json!("failed"), &json!([]))
@@ -644,7 +629,7 @@ echo PRIVATE >&2"#,
         assert!(!failed.to_string().contains("PRIVATE"));
 
         for (harness, cwd) in [("codex", work.as_path()), ("claude", Path::new("project"))] {
-            assert!(discover_in(path, harness, cwd).await.is_err());
+            assert!(discover_in(path, harness, cwd, None).await.is_err());
         }
     }
 
@@ -659,7 +644,7 @@ echo PRIVATE >&2"#,
         fs::write(other.path().join("agy"), "").unwrap();
         let path = env::join_paths([bin.as_path(), Path::new("."), other.path()]).unwrap();
         for name in ["claude", "agy"] {
-            let view = discover_in(&path, name, root.path()).await.unwrap();
+            let view = discover_in(&path, name, root.path(), None).await.unwrap();
             assert_eq!(view["state"], "missing");
         }
         assert!(!bin.join("claude.ran").exists());
@@ -679,14 +664,16 @@ echo PRIVATE >&2"#,
         );
         client(bin.path(), "agy", "while :; do echo NAME; done");
         let path = bin.path().as_os_str();
-        let stalled = check(path, "claude", root.path(), Duration::ZERO)
+        let stalled = check(path, "claude", root.path(), None, Duration::ZERO)
             .await
             .unwrap();
         assert_eq!(
             (&stalled["state"], &stalled["servers"]),
             (&json!("timeout"), &json!([]))
         );
-        let endless = check(path, "agy", root.path(), TIMEOUT).await.unwrap();
+        let endless = check(path, "agy", root.path(), None, TIMEOUT)
+            .await
+            .unwrap();
         assert_eq!(endless["state"], "failed");
 
         // Dropping the check, as closing the window does, also ends the server it started.
@@ -697,7 +684,7 @@ echo PRIVATE >&2"#,
             let _ = end.read_to_end(&mut Vec::new());
             let _ = tx.send("released");
         });
-        let mut open = Box::pin(check(path, "claude", root.path(), TIMEOUT));
+        let mut open = Box::pin(check(path, "claude", root.path(), None, TIMEOUT));
         tokio::select! {
             _ = &mut open => panic!("the client never answers"),
             word = rx.recv() => assert_eq!(word, Some("held")),

@@ -14,6 +14,7 @@ use tokio::process::{Child, Command};
 
 mod versions;
 pub(crate) use versions::need;
+pub use versions::{DesktopHarness, desktop as desktop_harness, search_dirs};
 
 fn otlp_url() -> &'static str {
     &crate::ports().otlp_url
@@ -56,7 +57,7 @@ pub async fn driver(
 }
 
 pub async fn desktop_codex(
-    codex: &Path,
+    codex: Option<&Path>,
     fern: &Path,
     cwd: &Path,
     run: &str,
@@ -69,8 +70,9 @@ pub async fn desktop_codex(
     let fern = fern
         .to_str()
         .context("fern: the Fern CLI path must be UTF-8")?;
-    let chosen = versions::resolve("codex", "", path, Some(codex)).await?;
-    let codex = chosen.as_path();
+    let chosen = versions::desktop("codex", "", codex, path, cwd).await?;
+    let codex = chosen.exe.as_path();
+    let path = chosen.path.as_os_str();
     let mut command = codex_app_server(codex, cwd);
     let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
     command
@@ -87,7 +89,8 @@ pub async fn desktop_codex(
 
 /// Build one graphical chat turn using the harness's own saved conversation.
 pub struct StreamTurn<'a> {
-    pub exe: &'a Path,
+    pub exe: Option<&'a Path>,
+    pub path: &'a OsStr,
     pub fern: &'a Path,
     pub cwd: &'a Path,
     pub harness: &'a str,
@@ -98,17 +101,10 @@ pub struct StreamTurn<'a> {
     pub orchestrate: bool,
 }
 
-pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
-    let chosen = versions::desktop(turn.harness, turn.model, turn.exe)?;
-    desktop_stream_at(StreamTurn {
-        exe: &chosen,
-        ..turn
-    })
-}
-
-fn desktop_stream_at(turn: StreamTurn<'_>) -> Result<Prepared> {
+pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     let StreamTurn {
         exe,
+        path,
         fern,
         cwd,
         harness,
@@ -118,7 +114,9 @@ fn desktop_stream_at(turn: StreamTurn<'_>) -> Result<Prepared> {
         resume,
         orchestrate,
     } = turn;
-    let mut cmd = Command::new(exe);
+    let chosen = versions::desktop(harness, model, exe, path, cwd).await?;
+    let mut cmd = Command::new(chosen.exe);
+    cmd.env("PATH", chosen.path);
     let mut workspace = None;
     // A client may start its MCP subprocess outside the chat directory.
     let root = cwd.to_str().context("the workspace must be UTF-8")?;
@@ -1858,13 +1856,17 @@ done
         executable(exe, &format!("#!/bin/sh\n{CODEX_SERVER}"));
     }
 
-    #[test]
-    fn desktop_streams_use_the_relay_in_the_chat_directory() {
+    #[tokio::test]
+    async fn desktop_streams_use_the_relay_in_the_chat_directory() {
         let fern = Path::new("/opt/Fern Desktop/fern");
         let cwd = Path::new("/work/selected project 文");
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("driver");
+        executable(&stub, "#!/bin/sh\nexit 1\n");
         for harness in ["claude", "agy"] {
-            let prepared = desktop_stream_at(StreamTurn {
-                exe: Path::new("/stub/driver"),
+            let prepared = desktop_stream(StreamTurn {
+                exe: Some(&stub),
+                path: dir.path().as_os_str(),
                 fern,
                 cwd,
                 harness,
@@ -1874,6 +1876,7 @@ done
                 resume: Some("saved"),
                 orchestrate: true,
             })
+            .await
             .unwrap();
             let args = strings(&prepared.cmd);
             let config: Value = if harness == "claude" {
@@ -1906,7 +1909,7 @@ done
         executable(&fern, "#!/bin/sh\nexit 1\n");
         fs::create_dir(&cwd).unwrap();
 
-        let mut command = desktop_codex(&codex, &fern, &cwd, "r7", path, true)
+        let mut command = desktop_codex(Some(&codex), &fern, &cwd, "r7", path, true)
             .await
             .unwrap();
         assert_eq!(command.as_std().get_program(), codex.as_os_str());
@@ -1961,7 +1964,7 @@ done
         let fern = cwd.join("fern");
         executable(&codex, "#!/bin/sh\n: > \"$0.probed\"\nexit 1\n");
 
-        let command = desktop_codex(&codex, &fern, cwd, "r7", cwd.as_os_str(), false)
+        let command = desktop_codex(Some(&codex), &fern, cwd, "r7", cwd.as_os_str(), false)
             .await
             .unwrap();
         assert!(!cwd.join("codex.probed").exists());
@@ -1986,14 +1989,14 @@ done
         let path = cwd.as_os_str();
         let codex = cwd.join("codex");
         codex_stub(&codex);
-        let error = desktop_codex(&codex, Path::new("fern"), cwd, "r7", path, true)
+        let error = desktop_codex(Some(&codex), Path::new("fern"), cwd, "r7", path, true)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("absolute"));
 
         executable(&codex, "#!/bin/sh\nexit 1\n");
         let fern = cwd.join("fern");
-        let error = desktop_codex(&codex, &fern, cwd, "r7", path, true)
+        let error = desktop_codex(Some(&codex), &fern, cwd, "r7", path, true)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("developer instructions"));
@@ -2136,11 +2139,8 @@ done
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("claude");
         executable(&stub, "#!/bin/sh\nexit 0\n");
-        let path = env::join_paths([dir.path()]).unwrap();
-        assert_eq!(
-            versions::candidates("claude", &path, None, None),
-            vec![stub]
-        );
-        assert!(versions::candidates("codex", &path, None, None).is_empty());
+        let dirs = vec![dir.path().to_owned()];
+        assert_eq!(versions::candidates("claude", dirs.clone()), vec![stub]);
+        assert!(versions::candidates("codex", dirs).is_empty());
     }
 }

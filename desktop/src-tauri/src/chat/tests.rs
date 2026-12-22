@@ -9,7 +9,7 @@ impl Drop for Fixture {
 }
 
 struct Client {
-    _dir: Fixture,
+    dir: Fixture,
     tx: mpsc::Sender<Action>,
     events: mpsc::UnboundedReceiver<Value>,
     model: String,
@@ -24,7 +24,7 @@ impl Client {
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         let tools = Tools {
             codex: Some(exe.clone()),
-            claude: vec![exe.clone()],
+            claude: Some(exe.clone()),
             agy: Some(exe),
             fern: dir.0.join("fern"),
             path: "/usr/bin:/bin".into(),
@@ -55,7 +55,7 @@ impl Client {
             }
         });
         let mut client = Self {
-            _dir: dir,
+            dir,
             tx,
             events,
             model,
@@ -427,6 +427,31 @@ async fn codex_file_approvals_follow_only_the_live_turn_and_item() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn an_old_explicit_claude_reports_the_requirement_before_launch() {
+    let mut client = Client::start("claude").await;
+    let exe = client.dir.0.join("claude");
+    fs::write(
+        &exe,
+        "#!/bin/sh\n[ \"$1\" = --version ] || touch launched\necho 2.1.353\n",
+    )
+    .unwrap();
+    client.model = "claude-opus-5-6".into();
+    client.send("start").await;
+    let error = client.event("error").await;
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("needs Claude Code 2.1.354 or later"));
+    assert!(message.contains("2.1.353"));
+    assert!(!client.dir.0.join("launched").exists());
+
+    fs::write(exe, include_bytes!("../../../tests/stream-fixture.py")).unwrap();
+    client.send("leave").await;
+    client.event("sent").await;
+    client.event("session").await;
+    client.event("item").await;
+    assert_eq!(client.event("done").await["status"], "completed");
 }
 
 #[tokio::test]
