@@ -650,7 +650,10 @@ pub(crate) fn routes(app: App) -> Router {
 }
 
 async fn windows() -> (HashMap<String, i64>, Option<String>) {
-    let mut cmd = tokio::process::Command::new("codex");
+    let Ok(exe) = crate::harness::need("codex", "").await else {
+        return (HashMap::new(), None);
+    };
+    let mut cmd = tokio::process::Command::new(exe);
     cmd.args(["debug", "models"])
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null());

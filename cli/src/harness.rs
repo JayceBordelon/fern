@@ -12,6 +12,9 @@ use tempfile::{Builder, TempDir};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
+mod versions;
+pub(crate) use versions::need;
+
 fn otlp_url() -> &'static str {
     &crate::ports().otlp_url
 }
@@ -48,8 +51,7 @@ pub async fn driver(
     args: &[String],
     orchestrate: bool,
 ) -> Result<Prepared> {
-    validate_harness(harness)?;
-    let exe = need(harness)?;
+    let exe = need(harness, model).await?;
     driver_at(&exe, harness, run, session, model, args, orchestrate).await
 }
 
@@ -67,6 +69,8 @@ pub async fn desktop_codex(
     let fern = fern
         .to_str()
         .context("fern: the Fern CLI path must be UTF-8")?;
+    let chosen = versions::resolve("codex", "", path, Some(codex)).await?;
+    let codex = chosen.as_path();
     let mut command = codex_app_server(codex, cwd);
     let workspace = cwd.to_str().context("fern: the workspace must be UTF-8")?;
     command
@@ -95,6 +99,14 @@ pub struct StreamTurn<'a> {
 }
 
 pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
+    let chosen = versions::desktop(turn.harness, turn.model, turn.exe)?;
+    desktop_stream_at(StreamTurn {
+        exe: &chosen,
+        ..turn
+    })
+}
+
+fn desktop_stream_at(turn: StreamTurn<'_>) -> Result<Prepared> {
     let StreamTurn {
         exe,
         fern,
@@ -170,7 +182,7 @@ pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
 }
 
 #[expect(clippy::too_many_arguments)]
-pub fn worker(
+pub async fn worker(
     harness: &str,
     run: &str,
     id: &str,
@@ -180,8 +192,7 @@ pub fn worker(
     resume: Option<&str>,
     full: bool,
 ) -> Result<Prepared> {
-    validate_harness(harness)?;
-    let exe = need(harness)?;
+    let exe = need(harness, model).await?;
     worker_at(&exe, harness, run, id, model, effort, prompt, resume, full)
 }
 
@@ -205,22 +216,6 @@ fn validate_harness(harness: &str) -> Result<()> {
         "claude" | "codex" | "agy" => Ok(()),
         _ => Err(anyhow!("fern: unknown harness {harness}")),
     }
-}
-
-fn need(harness: &str) -> Result<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    find_executable_in(harness, &path)
-        .ok_or_else(|| anyhow!("fern: {harness} is not installed (not found on PATH)"))
-}
-
-fn find_executable_in(name: &str, path: &OsStr) -> Option<PathBuf> {
-    for directory in env::split_paths(path) {
-        let candidate = directory.join(name);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -248,8 +243,7 @@ pub async fn interactive_driver(
     args: &[String],
     orchestrate: bool,
 ) -> Result<Prepared> {
-    validate_harness(harness)?;
-    let exe = need(harness)?;
+    let exe = need(harness, model).await?;
     prepare_driver(&exe, harness, run, session, model, args, orchestrate, true).await
 }
 
@@ -1348,7 +1342,11 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(worker("missing", "r", "w", "m", "low", "p", None, false).is_err());
+        assert!(
+            worker("missing", "r", "w", "m", "low", "p", None, false)
+                .await
+                .is_err()
+        );
     }
 
     #[test]
@@ -1865,7 +1863,7 @@ done
         let fern = Path::new("/opt/Fern Desktop/fern");
         let cwd = Path::new("/work/selected project 文");
         for harness in ["claude", "agy"] {
-            let prepared = desktop_stream(StreamTurn {
+            let prepared = desktop_stream_at(StreamTurn {
                 exe: Path::new("/stub/driver"),
                 fern,
                 cwd,
@@ -2139,7 +2137,10 @@ done
         let stub = dir.path().join("claude");
         executable(&stub, "#!/bin/sh\nexit 0\n");
         let path = env::join_paths([dir.path()]).unwrap();
-        assert_eq!(find_executable_in("claude", &path), Some(stub));
-        assert!(find_executable_in("codex", &path).is_none());
+        assert_eq!(
+            versions::candidates("claude", &path, None, None),
+            vec![stub]
+        );
+        assert!(versions::candidates("codex", &path, None, None).is_empty());
     }
 }

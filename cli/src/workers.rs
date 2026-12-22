@@ -684,7 +684,8 @@ impl Daemon {
             &prompt,
             w.output.session.as_deref(),
             w.full,
-        )?;
+        )
+        .await?;
         // Routing, failure capture and earlier broadcasts can take time after
         // preflight. Recheck this particular volume at every spawn boundary.
         disk::guard(&w.cwd).await?;

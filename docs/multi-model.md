@@ -11,6 +11,8 @@ The driver assigns one writer per shared change and checks progress before reass
 
 Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
 
+Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later.
+
 ## Fern tools
 
 | Tool | Use |
@@ -19,6 +21,7 @@ Codex receives the combined developer instructions in a `-c` argument. Anyone wh
 | `worker_start` | Give a task type, title and prompt. Fern returns the worker ID immediately. Questions and final replies arrive automatically with push delivery. |
 | `worker_status` | Check the latest reply, reply history, pending messages, last delivered sequence or error. |
 | `task_list` | List this run’s workers, progress and estimated costs. |
+| `tell_worker` | Send a note, question or answer to a peer in the same run. The lead gets a copy. |
 | `worker_send` | Send a message to one worker or `*` for working, waiting and resumable idle workers. Pass the question’s sequence in `re` to answer it. |
 | `tell_lead` | Workers send notes and questions to the lead. |
 | `worker_wait` | Leads without push delivery wait up to 20 seconds for messages. |
