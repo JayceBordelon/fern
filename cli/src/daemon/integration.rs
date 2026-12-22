@@ -11,6 +11,7 @@ echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 resumed=
 for last; do [ "$last" = --resume ] && resumed=1; done
 IFS= read -r record || exit 2
+printf '%s\n' "$record"
 task=${record%%"Do the work yourself"*}
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
@@ -18,10 +19,27 @@ case "$resumed:$task" in
   *interactive*)
     IFS= read -r first || exit 3
     IFS= read -r second || exit 4
+    printf '%s\n' "$first" "$second"
     printf '%s\n' "$record" "$first" "$second" > "$FERN_AGENT.input"
     echo '{"type":"result","result":"received"}'
     if IFS= read -r after; then exit 5; fi
     echo closed > "$FERN_AGENT.closed" ;;
+  *crossing*)
+    IFS= read -r next || exit 3
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ignored"}]}}'
+    echo '{"type":"result","result":"first turn"}'
+    while [ ! -f echo-now ]; do /bin/sleep 0.02; done
+    printf '%s\n' "$next"
+    echo '{"type":"system","subtype":"init","session_id":"test-session"}'
+    echo '{"type":"result","result":"second turn"}'
+    if IFS= read -r after; then exit 5; fi
+    /bin/sleep 2.2
+    echo closed > "$FERN_AGENT.closed"
+    exit 7 ;;
+  *undelivered*)
+    IFS= read -r next || exit 3
+    echo '{"type":"result","result":"permission denied","is_error":true}'
+    exit 1 ;;
   *descendant*)
     /bin/sleep 60 &
     echo $! > "$FERN_AGENT.child"
@@ -87,14 +105,18 @@ fn isolated(test: &str) -> String {
     let bin = home.path().join("claude");
     fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-    if test.ends_with("queued_turns") {
+    if test.ends_with("queued_turns")
+        || test.ends_with("resume_disk_guard")
+        || test.contains("restart_")
+    {
         for name in ["agy", "codex"] {
             let exe = home.path().join(name);
             fs::write(&exe, delivery::QUEUED).unwrap();
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
-    let output = std::process::Command::new(env::current_exe().unwrap())
+    let mut command = std::process::Command::new(env::current_exe().unwrap());
+    command
         .args(["--exact", test, "--nocapture"])
         .current_dir(home.path())
         .env_clear()
@@ -103,17 +125,11 @@ fn isolated(test: &str) -> String {
         .env("FERN_HOME", home.path())
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
-        .env("FERN_ISOLATED", "1")
-        .env(
-            "FERN_MIN_FREE_GB",
-            if test.ends_with("low_disk") {
-                "999999"
-            } else {
-                "5"
-            },
-        )
-        .output()
-        .unwrap();
+        .env("FERN_ISOLATED", "1");
+    if test.ends_with("low_disk") {
+        command.env("FERN_MIN_FREE_GB", "999999");
+    }
+    let output = command.output().unwrap();
     let printed = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

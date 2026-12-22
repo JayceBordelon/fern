@@ -2,23 +2,33 @@
 //! sending end. The monitor owns the reader and always joins its writer.
 use super::*;
 use crate::daemon::messages::{message, message_text};
+use std::collections::VecDeque;
 use tokio::{io::AsyncWriteExt, process::ChildStdin, sync::mpsc};
 
 const CAPACITY: usize = 32;
 
+#[derive(Clone)]
+pub(super) struct Delivery {
+    pub seq: i64,
+    pub text: String,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Mailbox {
     live: Option<mpsc::Sender<String>>,
-    next: Vec<String>,
+    // A resume may combine several messages in its first input record.
+    initial: Option<usize>,
+    pending: VecDeque<Delivery>,
 }
 
 pub(super) struct Input {
-    initial: Option<String>,
+    initial: String,
     live: Option<mpsc::Receiver<String>>,
+    eof: bool,
 }
 
 impl Mailbox {
-    pub(super) fn open(harness: &str, initial: Option<String>) -> (Self, Input) {
+    pub(super) fn open(harness: &str, initial: String, batch: &[Delivery]) -> (Self, Input) {
         let (live, reader) = if harness == "claude" {
             let (tx, rx) = mpsc::channel(CAPACITY);
             (Some(tx), Some(rx))
@@ -26,84 +36,162 @@ impl Mailbox {
             (None, None)
         };
         (
-            Self { live, next: vec![] },
+            Self {
+                live,
+                initial: Some(batch.len()),
+                pending: batch.iter().cloned().collect(),
+            },
             Input {
                 initial,
                 live: reader,
+                eof: harness == "codex",
             },
         )
     }
 
     fn check(&self) -> Result<()> {
         ensure!(
-            self.live
-                .as_ref()
-                .is_none_or(|tx| tx.is_closed() || tx.capacity() > 0),
+            self.pending.len() < CAPACITY,
             "Worker inbox is full. Try again after it reads a message."
         );
         Ok(())
     }
 
-    fn send(&mut self, text: &str) -> Result<&'static str> {
+    fn send(&mut self, item: Delivery) -> Result<&'static str> {
+        if self.pending.iter().any(|pending| pending.seq == item.seq) {
+            return Ok("pending");
+        }
+        self.check()?;
+        let mut state = "queued";
         if let Some(tx) = &self.live {
-            match tx.try_send(text.into()) {
-                Ok(()) => return Ok("sent"),
+            match tx.try_send(item.text.clone()) {
+                Ok(()) => state = "pending",
                 Err(mpsc::error::TrySendError::Full(_)) => bail!("Worker inbox is full."),
-                // The result arrived while the message was being committed.
-                Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => self.live = None,
             }
         }
-        self.next.push(text.into());
-        Ok("queued")
+        self.pending.push_back(item);
+        Ok(state)
     }
 
-    pub(super) fn finish(self, mut unwritten: Vec<String>) -> Vec<String> {
-        unwritten.extend(self.next);
-        unwritten
+    pub(super) fn has_initial(&self) -> bool {
+        self.initial.is_some()
+    }
+
+    pub(super) fn unconfirmed_resume(&self) -> bool {
+        self.initial.is_some_and(|count| count > 0)
+    }
+
+    pub(super) fn pending(&self) -> impl Iterator<Item = i64> + '_ {
+        self.pending.iter().map(|d| d.seq)
+    }
+
+    pub(super) fn finish(self) -> Vec<Delivery> {
+        self.pending.into()
+    }
+
+    // Seal under the worker directory lock. A later sender must queue a resume.
+    pub(super) fn seal_if_answered(&mut self) -> bool {
+        if self.initial.is_some() || !self.pending.is_empty() {
+            return false;
+        }
+        self.live = None;
+        true
+    }
+}
+
+impl Worker {
+    /// Streaming Claude acknowledges the initial record and then each message
+    /// in FIFO order. Codex and agy take only the initial record per process.
+    pub(super) fn received(&mut self) {
+        let inbox = self.inbox.as_mut().unwrap();
+        let count = inbox.initial.take().unwrap_or(1);
+        for item in inbox.pending.drain(..count.min(inbox.pending.len())) {
+            self.delivered_seq = Some(item.seq);
+        }
     }
 }
 
 impl Input {
-    /// Close on result even if a client stops reading midway through a write.
-    /// Return messages that lost the race to the next turn, in arrival order.
     pub(super) async fn write(
         mut self,
         mut pipe: ChildStdin,
         closed: CancellationToken,
-    ) -> Vec<String> {
-        let mut writing = None;
+    ) -> std::io::Result<()> {
         let feed = async {
-            if let Some(initial) = self.initial {
-                pipe.write_all(initial.as_bytes()).await?;
-            }
+            pipe.write_all(self.initial.as_bytes()).await?;
             if let Some(rx) = self.live.as_mut() {
                 while let Some(text) = rx.recv().await {
-                    let line = harness::claude_input(&text);
-                    writing = Some(text);
-                    pipe.write_all(line.as_bytes()).await?;
-                    writing = None;
+                    pipe.write_all(harness::claude_input(&text).as_bytes())
+                        .await?;
                 }
+            } else if !self.eof {
+                closed.cancelled().await;
             }
-            closed.cancelled().await;
-            Ok::<_, std::io::Error>(())
+            Ok(())
         };
         tokio::select! {
-            _ = closed.cancelled() => {},
-            _ = feed => {},
+            _ = closed.cancelled() => Ok(()),
+            result = feed => result,
         }
-        drop(pipe);
-        let mut unwritten: Vec<_> = writing.into_iter().collect();
-        if let Some(mut rx) = self.live {
-            rx.close();
-            while let Ok(text) = rx.try_recv() {
-                unwritten.push(text);
-            }
-        }
-        unwritten
     }
 }
 
 impl Daemon {
+    pub(crate) async fn ask_lead(&self, run: &str, id: &str, text: &str) -> Result<Value> {
+        // Serialize the question with process exit and an immediate reply.
+        let _guard = self.workers.changes.lock().await;
+        ensure!(
+            self.workers.running(run, id),
+            "Only a running worker can contact the lead."
+        );
+        let row = message(run, id, "lead", "question", text);
+        let queued = self.workers.with(run, id, |w| w.harness() != "claude")?;
+        let seq = self
+            .record(|_| Ok(vec![row]))
+            .await?
+            .context("Missing question sequence")?;
+        if !queued {
+            return Ok(json!({"seq":seq}));
+        }
+        self.workers.with(run, id, |w| w.question = Some(seq))?;
+        self.signal(
+            run,
+            id,
+            "worker_state",
+            &json!({"state":"waiting","reason":"Waiting for the lead's answer"}),
+        )
+        .await?;
+        Ok(format!("Question #{seq} sent. End your turn now. Fern will resume this session with the lead's answer.").into())
+    }
+
+    pub(super) async fn end_waiting(
+        &self,
+        w: &Worker,
+        status: &'static str,
+        text: &str,
+    ) -> Result<()> {
+        let mut row = message(&w.run, &w.id, "lead", "done", text);
+        row["msg"]["status"] = status.into();
+        self.record(|i| {
+            let mut rows = i.worker_end(
+                &w.run,
+                &w.id,
+                source(w.harness()),
+                Some("unknown"),
+                now_ms(),
+            );
+            rows.push(row);
+            Ok(rows)
+        })
+        .await?;
+        self.workers.with(&w.run, &w.id, |item| {
+            item.status = status;
+            item.question = None;
+            item.output.error = Some(text.to_owned());
+        })
+    }
+
     /// The changes lock serializes validation, durable publication and dispatch
     /// against other sends, stops and the transition to a new worker process.
     pub(super) async fn send_worker(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
@@ -121,13 +209,17 @@ impl Daemon {
             self.workers
                 .list()
                 .into_iter()
-                .filter(|w| w["run"] == run)
+                .filter(|w| {
+                    w["run"] == run
+                        && (w["status"] == "waiting"
+                            || (w["status"] == "working" && w["pid"].is_number()))
+                })
                 .map(|w| w["id"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         } else {
             vec![target.to_owned()]
         };
-        ensure!(!ids.is_empty(), "No workers in this run.");
+        ensure!(!ids.is_empty(), "No active workers in this run.");
         let mut ready = Vec::new();
         let mut reports = Vec::new();
         for id in ids {
@@ -146,15 +238,30 @@ impl Daemon {
         let kind = if re.is_some() { "answer" } else { "note" };
         let mut row = message(run, "lead", target, kind, text);
         row["msg"]["re"] = re.into();
-        let seq = self.record(|_| Ok(vec![row])).await?;
+        let seq = self
+            .record(|_| Ok(vec![row]))
+            .await?
+            .context("Missing message sequence")?;
         for id in ready {
-            match self.deliver(run, &id, text, re.is_some()).await {
+            match self
+                .deliver(
+                    run,
+                    &id,
+                    Delivery {
+                        seq,
+                        text: text.into(),
+                    },
+                )
+                .await
+            {
                 Ok(delivery) => reports
                     .push(json!({"worker":id, "status":"working", "delivery":delivery, "seq":seq})),
-                Err(e) if target == "*" => {
+                Err(e) => {
+                    if target != "*" {
+                        return Err(e);
+                    }
                     reports.push(json!({"worker":id, "error":e.to_string()}))
                 }
-                Err(e) => return Err(e),
             }
         }
         if target == "*" {
@@ -188,21 +295,18 @@ impl Daemon {
         self: &Arc<Self>,
         run: &str,
         id: &str,
-        text: &str,
-        answer: bool,
+        item: Delivery,
     ) -> Result<&'static str> {
-        if let Some(result) = self
-            .workers
-            .with(run, id, |w| w.inbox.as_mut().map(|inbox| inbox.send(text)))?
-        {
+        if let Some(result) = self.workers.with(run, id, |w| {
+            if w.delivered_seq.is_some_and(|seq| seq >= item.seq) {
+                return Some(Ok("delivered"));
+            }
+            w.inbox.as_mut().map(|inbox| inbox.send(item.clone()))
+        })? {
             return result;
         }
         let w = self.workers.with(run, id, |w| w.clone())?;
-        if w.status == "idle" && !answer && !w.captured {
-            self.capture_auto(&w, "follow_up", "worker", "incomplete", text)
-                .await;
-        }
-        self.spawn_worker(w, text, "worker.followed_up").await?;
+        self.resume_queued(&w, &[item]).await?;
         Ok("resumed")
     }
 }
@@ -213,14 +317,76 @@ mod tests {
 
     #[test]
     fn claude_backpressure_is_bounded_and_a_closed_writer_queues_the_next_turn() {
-        let (mut mailbox, input) = Mailbox::open("claude", None);
-        for _ in 0..32 {
-            assert_eq!(mailbox.send("text").unwrap(), "sent");
+        let (mut mailbox, input) = Mailbox::open("claude", String::new(), &[]);
+        let delivery = |seq| Delivery {
+            seq,
+            text: "text".into(),
+        };
+        for n in 1..=32 {
+            assert_eq!(mailbox.send(delivery(n)).unwrap(), "pending");
         }
-        assert!(mailbox.check().is_err());
-        assert!(mailbox.send("overflow").is_err());
+        assert_eq!(mailbox.send(delivery(1)).unwrap(), "pending");
+        assert!(mailbox.send(delivery(33)).is_err());
+        assert!(!mailbox.seal_if_answered());
+        assert_eq!(mailbox.finish().len(), 32);
         drop(input);
-        assert_eq!(mailbox.send("next").unwrap(), "queued");
-        assert_eq!(mailbox.finish(vec![]), ["next"]);
+        let (mut mailbox, input) = Mailbox::open("claude", String::new(), &[]);
+        drop(input);
+        assert_eq!(mailbox.send(delivery(1)).unwrap(), "queued");
+        assert_eq!(mailbox.finish()[0].seq, 1);
+    }
+
+    #[tokio::test]
+    async fn disconnect_clears_leftovers_once_the_last_worker_finishes() -> Result<()> {
+        use crate::{local, store::Store};
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let listener = local::listen(&crate::state_dir())?;
+        let server = tokio::spawn(local::serve(listener, app.clone()));
+        for disconnect_first in [false, true] {
+            let (relay, _) = local::lead("r", false).await?;
+            let leftover = Worker {
+                id: "w1".into(),
+                run: "r".into(),
+                status: "idle",
+                inbox: Some(Mailbox::default()),
+                ..Default::default()
+            };
+            app.workers
+                .all
+                .lock()
+                .unwrap()
+                .insert("w1".into(), leftover);
+            if disconnect_first {
+                let active = Worker {
+                    id: "w2".into(),
+                    run: "r".into(),
+                    status: "working",
+                    inbox: Some(Mailbox::default()),
+                    ..Default::default()
+                };
+                app.workers.all.lock().unwrap().insert("w2".into(), active);
+            }
+            app.cleanup_disconnected_run("r");
+            assert!(app.workers.mailbox_count() > 0);
+            drop(relay);
+            timeout(Duration::from_secs(2), async {
+                while app.lead_connected("r") {
+                    tokio::task::yield_now().await
+                }
+            })
+            .await?;
+            if disconnect_first {
+                assert_eq!(app.workers.mailbox_count(), 2);
+                app.workers.with("r", "w2", |w| w.status = "idle")?;
+                app.cleanup_disconnected_run("r");
+            }
+            assert_eq!(app.workers.mailbox_count(), 0);
+        }
+        server.abort();
+        app.store.close().await
     }
 }

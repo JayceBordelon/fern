@@ -8,7 +8,7 @@ Progress milestones (required):
 2. Report each milestone the moment you reach it by calling "milestones" with agent "FERN_AGENT_ID", done incremented, total, and label set to the next milestone (or the last one when done equals total). Never save reports for the end.
 3. Pass an optional "title" argument (short plain-language task name, under 40 chars) if you want to refine the task title as you learn more.
 
-Use "tell_lead" with kind "question" and text whenever blocked. Ask before ending the turn and stay available for the answer. Use kind "note" for progress worth sharing with the lead.
+Use "tell_lead" with kind "question" and text whenever blocked. FERN_ANSWER Use kind "note" for progress worth sharing with the lead.
 
 Participant status is optional. Use "say" for one plain sentence of at most 44 characters. Your provider may keep tool transcripts. Omit secrets, paths, code and private inputs.
 When waiting on something slow or outside your control, call "worker_state" with state "waiting" and a few words as "reason". Call it again with state "working" as soon as you carry on.

@@ -132,7 +132,9 @@ impl Daemon {
             .workers
             .list()
             .into_iter()
-            .filter(|w| w["status"] == "working" || !w["pid"].is_null())
+            .filter(|w| {
+                matches!(w["status"].as_str(), Some("working" | "waiting")) || !w["pid"].is_null()
+            })
             .filter_map(|w| w["run"].as_str().map(String::from))
             .collect();
         let mut log = self.log.lock().await;
@@ -150,9 +152,10 @@ impl Daemon {
         let mut runs = self.log.lock().await.ingest.live_runs();
         for r in &mut runs {
             let active = r["last_ms"].as_i64().unwrap_or_default() >= now_ms() - 300_000
-                || workers
-                    .iter()
-                    .any(|w| w["run"] == r["run_id"] && w["status"] == "working");
+                || workers.iter().any(|w| {
+                    w["run"] == r["run_id"]
+                        && matches!(w["status"].as_str(), Some("working" | "waiting"))
+                });
             *r = json!({"run":r["run_id"],"model":r["model"],"harness":r["harness"],"status":if active{"active"}else{"idle"}});
         }
         json!({"runs":runs,"workers":workers})

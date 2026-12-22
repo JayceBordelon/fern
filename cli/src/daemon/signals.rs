@@ -133,7 +133,7 @@ fn parse(name: &str, args: &Value) -> Result<(&'static str, Value)> {
 impl Daemon {
     /// Publishes what a running worker said or reported. Its run and id come from its connection,
     /// so no argument can name another worker.
-    pub(super) async fn signal(
+    pub(crate) async fn signal(
         &self,
         run: &str,
         who: &str,

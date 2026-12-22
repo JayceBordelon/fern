@@ -36,7 +36,7 @@ const CONTENT_OFF: &[(&str, &str)] = &[
 pub struct Prepared {
     pub cmd: Command,
     pub workspace: Option<TempDir>,
-    /// A record for the process's stdin, which stays open until the turn has its result.
+    /// Initial stdin data. Codex reads to EOF. Streaming harnesses need the pipe until result.
     pub input: Option<String>,
 }
 
@@ -120,6 +120,7 @@ pub fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
                 "--print",
                 "--verbose",
                 "--include-partial-messages",
+                "--replay-user-messages",
                 "--permission-prompt-tool",
                 "stdio",
                 "--mcp-config",
@@ -925,7 +926,7 @@ fn worker_at(
     resume: Option<&str>,
     full: bool,
 ) -> Result<Prepared> {
-    let worker_prompt = format!("{prompt}{}", worker_note(id));
+    let worker_prompt = format!("{prompt}{}", worker_note(id, harness));
     let mut command = Command::new(exe);
     let workspace = match harness {
         "agy" => Some(agy_workspace(run, Some(id), false)?.0),
@@ -946,6 +947,7 @@ fn worker_at(
                 "-p",
                 "--input-format",
                 "stream-json",
+                "--replay-user-messages",
                 "--output-format",
                 "stream-json",
                 "--verbose",
@@ -1030,8 +1032,8 @@ fn worker_at(
             if let Some(resume) = resume {
                 command.arg(resume);
             }
-            command.arg(worker_prompt);
-            None
+            command.arg("-");
+            Some(worker_prompt)
         }
         "agy" => {
             command.args(["--no-server", "--add-dir"]);
@@ -1076,8 +1078,15 @@ pub(crate) fn claude_input(text: &str) -> String {
     format!("{record}\n")
 }
 
-fn worker_note(id: &str) -> String {
-    include_str!("../assets/worker.txt").replace("FERN_AGENT_ID", id)
+fn worker_note(id: &str, harness: &str) -> String {
+    let answer = if harness == "claude" {
+        "Stay available for the answer during this turn."
+    } else {
+        "After asking, end your turn. The answer will resume your session."
+    };
+    include_str!("../assets/worker.txt")
+        .replace("FERN_AGENT_ID", id)
+        .replace("FERN_ANSWER", answer)
 }
 
 #[cfg(test)]
@@ -1324,6 +1333,7 @@ mod tests {
             args.windows(2)
                 .any(|pair| pair == ["--input-format", "stream-json"])
         );
+        assert!(args.contains(&"--replay-user-messages".into()));
         assert!(!args.iter().any(|arg| arg.contains("say 'hi'")));
         let input: Value = serde_json::from_str(ordinary.input.as_deref().unwrap()).unwrap();
         assert_eq!(input["type"], "user");
@@ -1393,6 +1403,8 @@ mod tests {
                 .any(|pair| pair == ["-c", "sandbox_mode=\"workspace-write\""])
         );
         assert!(args.windows(2).any(|pair| pair == ["resume", "--json"]));
+        assert_eq!(args.last().unwrap(), "-");
+        assert!(resumed.input.unwrap().starts_with("task\n"));
         assert!(args.contains(&"thread 3".to_owned()));
 
         let full = worker_at(
@@ -1480,7 +1492,12 @@ mod tests {
 
     #[test]
     fn the_worker_note_keeps_its_start_and_names_the_signal_tools_without_a_worker_argument() {
-        let note = worker_note("w7");
+        let note = worker_note("w7", "claude");
+        assert!(note.contains("Stay available"));
+        for harness in ["agy", "codex"] {
+            let note = worker_note("w7", harness);
+            assert!(note.contains("end your turn") && !note.contains("Stay available"));
+        }
         assert!(note.starts_with(
             "\n\nDo the work yourself. Never delegate to subagents or start other workers."
         ));

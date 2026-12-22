@@ -20,6 +20,9 @@ impl Daemon {
             .filter(|k| matches!(*k, "note" | "question"))
             .context("Set kind to note or question.")?;
         let text = message_text(&args["text"])?;
+        if kind == "question" {
+            return self.ask_lead(run, who, text).await;
+        }
         let seq = self
             .record(|_| {
                 ensure!(

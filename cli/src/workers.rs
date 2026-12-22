@@ -1,6 +1,9 @@
 //! The process monitor owns the child, its private workspace and both pipes until exit.
 //! The directory is locked only for short in-memory changes, never while waiting for I/O.
-use crate::{daemon::Daemon, failures, harness, local, now_ms, router};
+use crate::{
+    daemon::{Daemon, messages::message},
+    failures, harness, local, now_ms, router,
+};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use regex::Regex;
@@ -24,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 mod disk;
 mod mailbox;
-use mailbox::{Input, Mailbox};
+use mailbox::{Delivery, Input, Mailbox};
 #[cfg(test)]
 mod lifecycle;
 mod specialists;
@@ -76,8 +79,7 @@ pub(crate) struct Workers {
     all: Mutex<HashMap<String, Worker>>,
     changes: tokio::sync::Mutex<()>,
 }
-#[derive(Clone)]
-#[cfg_attr(test, derive(Default))]
+#[derive(Clone, Default)]
 struct Worker {
     id: String,
     run: String,
@@ -110,6 +112,9 @@ struct Worker {
     committing: bool,
     status: &'static str,
     output: Output,
+    history: Vec<String>,
+    delivered_seq: Option<i64>,
+    question: Option<i64>,
     token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
@@ -168,12 +173,21 @@ impl Worker {
         let granted = self.activity("orchestrator", "worker.access", access);
         started.into_iter().chain(granted).collect()
     }
+    fn state(&self) -> &'static str {
+        if self.question.is_some() && self.status == "working" {
+            "waiting"
+        } else {
+            self.status
+        }
+    }
     fn status(&self) -> Value {
         let mut v = self.route.clone();
         let fields = json!({
-            "worker":self.id,"title":self.title,"status":self.status,"role":self.role,
+            "worker":self.id,"title":self.title,"status":self.state(),"question":self.question,"role":self.role,
             "access":if self.full{"full"}else{"workspace"},
-            "session":self.output.session,"reply":self.output.reply,"error":self.output.error
+            "session":self.output.session,"reply":self.output.reply,"error":self.output.error,
+            "history":self.history,"delivered_seq":self.delivered_seq,
+            "pending":self.inbox.iter().flat_map(Mailbox::pending).collect::<Vec<_>>()
         });
         if let (Value::Object(route), Value::Object(fields)) = (&mut v, fields) {
             route.extend(fields);
@@ -256,7 +270,7 @@ impl Workers {
         let all = self.all.lock().unwrap();
         let mut rows: Vec<_> = all.values().collect();
         rows.sort_by_key(|w| w.id[1..].parse::<u64>().unwrap_or(0));
-        rows.iter().map(|w|json!({"id":w.id,"run":w.run,"role":w.role,"harness":w.harness(),"model":w.model(),"status":w.status,"pid":w.pid})).collect()
+        rows.iter().map(|w|json!({"id":w.id,"run":w.run,"role":w.role,"harness":w.harness(),"model":w.model(),"status":w.state(),"pid":w.pid})).collect()
     }
     pub(crate) fn observe(&self, event: &Value) {
         let _ = self.with(text(&event["run_id"]), text(&event["agent_id"]), |w| {
@@ -268,7 +282,10 @@ impl Workers {
     }
     pub(crate) fn prune(&self, expired: &HashSet<String>) {
         self.all.lock().unwrap().retain(|_, w| {
-            !expired.contains(&w.run) || w.status == "working" || w.pid.is_some() || w.committing
+            !expired.contains(&w.run)
+                || matches!(w.status, "working" | "waiting")
+                || w.pid.is_some()
+                || w.committing
         });
     }
     pub(crate) fn retitle(&self, run: &str, id: &str, title: &str) {
@@ -317,6 +334,11 @@ impl Daemon {
         let w = self.workers.with(run, id, |w| w.clone())?;
         match name {
             "worker_stop" => {
+                if w.status == "waiting" {
+                    self.end_waiting(&w, "stopped", "Stopped while waiting for an answer.")
+                        .await?;
+                    return Ok(json!({"worker":id,"status":"stopped"}));
+                }
                 ensure!(w.status == "working", "{id} is already {}.", w.status);
                 w.cancel.cancel();
                 drop(_guard);
@@ -325,7 +347,7 @@ impl Daemon {
             }
             "report_failure" => {
                 ensure!(
-                    w.status != "working",
+                    !matches!(w.status, "working" | "waiting"),
                     "Wait for the worker to finish before reporting a failure."
                 );
                 ensure!(
@@ -407,7 +429,7 @@ impl Daemon {
                 w.run == run
                     && w.task == task
                     && (w.title == title || w.start_title == title)
-                    && w.status != "working"
+                    && !matches!(w.status, "working" | "waiting")
                     && !w.retried
             })
             .max_by_key(|w| w.start)
@@ -497,6 +519,9 @@ impl Daemon {
             committing: false,
             status: "working",
             output: Output::default(),
+            history: Vec::new(),
+            delivered_seq: None,
+            question: None,
             token: String::new(),
             pid: None,
             inbox: None,
@@ -504,7 +529,7 @@ impl Daemon {
             done: CancellationToken::new(),
         };
         let _guard = self.workers.changes.lock().await;
-        self.spawn_worker(w, &request, kind).await?;
+        self.spawn_worker(w, &request, kind, &[]).await?;
         let mut result = route;
         result["worker"] = id.into();
         result["status"] = "working".into();
@@ -587,7 +612,13 @@ impl Daemon {
     }
 
     /// Starts one attempt. The ledger files it under `kind`, which says how it came about.
-    async fn spawn_worker(self: &Arc<Self>, mut w: Worker, prompt: &str, kind: &str) -> Result<()> {
+    async fn spawn_worker(
+        self: &Arc<Self>,
+        mut w: Worker,
+        prompt: &str,
+        kind: &str,
+        batch: &[Delivery],
+    ) -> Result<()> {
         let mut prepared = harness::worker(
             w.harness(),
             &w.run,
@@ -602,30 +633,28 @@ impl Daemon {
         // preflight. Recheck this particular volume at every spawn boundary.
         disk::guard(&w.cwd).await?;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
-        let input = prepared.input.take();
+        let input = prepared.input.take().context("Missing worker input")?;
         w.token = uuid::Uuid::new_v4().to_string();
         let mut child = prepared
             .cmd
             .current_dir(&w.cwd)
             .process_group(0)
             .env("FERN_WORKER_TOKEN", &w.token)
-            .stdin(match input {
-                Some(_) => Stdio::piped(),
-                None => Stdio::null(),
-            })
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
         let pid = child.id().context("Worker process has no pid")? as i32;
         w.pid = Some(pid);
-        let (inbox, input) = Mailbox::open(w.harness(), input);
+        let (inbox, input) = Mailbox::open(w.harness(), input, batch);
         w.inbox = Some(inbox);
         w.output = Output {
             session: w.output.session.take(),
             ..Output::default()
         };
         w.status = "working";
+        w.question = None;
         w.captured = false;
         w.done = CancellationToken::new();
         w.cancel = CancellationToken::new();
@@ -682,21 +711,17 @@ impl Daemon {
             let _done = done.drop_guard();
             let closed = CancellationToken::new();
             let mut writer = tokio::task::JoinSet::new();
-            if let Some(stdin) = child.stdin.take() {
-                writer.spawn(input.write(stdin, closed.clone()));
-            }
+            let stdin = child.stdin.take().unwrap();
+            writer.spawn(input.write(stdin, closed.clone()));
             let mut outcome = app
                 .monitor(&run, &id, &harness, child, closed.clone(), cancel.clone())
                 .await;
             closed.cancel();
-            let unwritten = match writer.join_next().await {
-                Some(Ok(pending)) => pending,
-                Some(Err(err)) => {
-                    outcome = Err(err.into());
-                    Vec::new()
-                }
-                None => Vec::new(),
-            };
+            if let Some(result) = writer.join_next().await
+                && outcome.is_ok()
+            {
+                outcome = result.map_err(anyhow::Error::from).and_then(|r| Ok(r?));
+            }
             let _guard = app.workers.changes.lock().await;
             let status = if cancel.is_cancelled() || app.stop.is_cancelled() {
                 "stopped"
@@ -705,7 +730,7 @@ impl Daemon {
             } else {
                 "idle"
             };
-            // The driver stops one worker at a time. Stopping the whole daemon is up to the user.
+            // Keep a worker_stop distinct from shutting down the entire daemon.
             let (actor, kind, result) = match status {
                 "stopped" if cancel.is_cancelled() => {
                     ("orchestrator", "worker.cancelled", "cancelled")
@@ -723,36 +748,83 @@ impl Daemon {
                 if let Err(e) = outcome {
                     w.output.error = Some(e.to_string())
                 }
-                let pending = w.inbox.take().unwrap().finish(unwritten);
+                let pending = w.inbox.take().unwrap().finish();
+                if let Some(reply) = &w.output.reply {
+                    w.history.push(reply.clone());
+                }
+                w.captured = status != "idle";
                 (w.activity(actor, kind, result), w.clone(), pending)
             }) else {
                 return;
             };
+            // A successful question turn leaves the task open. Its answer
+            // starts the next process, even if it arrives after this one exits.
+            let waiting = snapshot.question.is_some()
+                && pending.is_empty()
+                && snapshot.output.session.is_some();
+            if status == "idle" && waiting {
+                let _ = app.workers.with(&run, &id, |w| w.status = "waiting");
+                if let Some(reply) = &snapshot.output.reply
+                    && !reply.is_empty()
+                    && app
+                        .record(|_| Ok(vec![message(&run, &id, "lead", "note", reply)]))
+                        .await
+                        .is_err()
+                {
+                    eprintln!("fern: could not save worker reply");
+                }
+                return;
+            }
             app.note(closed).await;
             let resuming = status == "idle" && !pending.is_empty();
             let mut final_status = status;
+            let mut reply = snapshot.output.reply.clone().unwrap_or_default();
+            let mut reason = snapshot.output.error.clone();
             if resuming {
-                // Finish telemetry for this attempt, but keep the participant
-                // working and send just one final reply for the whole exchange.
-                let _ = app
-                    .record(|i| Ok(i.worker_end(&run, &id, source(&harness), error, now_ms())))
+                // Publish the finished turn before replacing its process.
+                let sent = app
+                    .record(|i| {
+                        let mut rows = i.worker_end(&run, &id, source(&harness), error, now_ms());
+                        if !reply.is_empty() {
+                            rows.push(message(&run, &id, "lead", "note", &reply));
+                        }
+                        Ok(rows)
+                    })
                     .await;
-                match app.resume_queued(&snapshot, pending).await {
+                let resumed = match sent {
+                    Ok(_) => {
+                        reply.clear();
+                        app.resume_queued(&snapshot, &pending).await
+                    }
+                    Err(err) => Err(err.context("Could not save the completed turn")),
+                };
+                match resumed {
                     Ok(()) => return,
                     Err(err) => {
                         final_status = "failed";
-                        let _ = app
-                            .workers
-                            .with(&run, &id, |w| w.output.error = Some(err.to_string()));
+                        reason = Some(err.to_string());
                     }
                 }
             }
-            let reply = snapshot.output.reply.as_deref().unwrap_or_default();
-            let mut row = crate::daemon::messages::message(&run, &id, "lead", "done", reply);
+            if !pending.is_empty() {
+                let why = reason.as_deref().unwrap_or("worker stopped");
+                if !reply.is_empty() {
+                    reply.push('\n');
+                }
+                reply.push_str(&format!("Undelivered messages ({why})"));
+                for item in pending {
+                    reply.push_str(&format!("\n#{} {}", item.seq, item.text));
+                }
+            }
+            let mut row = message(&run, &id, "lead", "done", &reply);
             row["msg"]["status"] = final_status.into();
             let sent = app
                 .record(|i| {
-                    app.workers.with(&run, &id, |w| w.status = final_status)?;
+                    app.workers.with(&run, &id, |w| {
+                        w.status = final_status;
+                        w.question = None;
+                        w.output.error = reason;
+                    })?;
                     let mut rows = if resuming {
                         Vec::new()
                     } else {
@@ -780,12 +852,17 @@ impl Daemon {
         });
     }
 
-    async fn resume_queued(self: &Arc<Self>, w: &Worker, pending: Vec<String>) -> Result<()> {
+    async fn resume_queued(self: &Arc<Self>, w: &Worker, pending: &[Delivery]) -> Result<()> {
         ensure!(
             w.output.session.is_some(),
             "Cannot deliver queued messages without a session."
         );
-        self.spawn_worker(w.clone(), &pending.join("\n\n"), "worker.followed_up")
+        let prompt = pending
+            .iter()
+            .map(|d| d.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.spawn_worker(w.clone(), &prompt, "worker.followed_up", pending)
             .await
     }
 
@@ -805,16 +882,19 @@ impl Daemon {
         let read = async {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
-                let (session, ended) = self
-                    .workers
-                    .with(run, id, |w| (w.output.read(harness, &line), w.output.ended))?;
+                let (session, note, ended) = self.workers.with(run, id, |w| {
+                    let (session, note) = w.read_line(harness, &line);
+                    (session, note, w.output.ended)
+                })?;
                 if ended {
                     closed.cancel();
                 }
-                if let Some(session) = session {
+                if session.is_some() || note.is_some() {
                     self.record(|i| {
-                        i.worker_session(run, id, &session);
-                        Ok(vec![])
+                        if let Some(session) = session {
+                            i.worker_session(run, id, &session);
+                        }
+                        Ok(note.into_iter().collect())
                     })
                     .await?;
                 }
@@ -824,7 +904,12 @@ impl Daemon {
         };
         let finish_input = async {
             closed.cancelled().await;
-            sleep(Duration::from_secs(2)).await;
+            sleep(Duration::from_secs(if harness == "claude" {
+                30
+            } else {
+                2
+            }))
+            .await;
         };
         let drain = async {
             let mut tail = Vec::new();
@@ -880,10 +965,17 @@ impl Daemon {
         }
         let _ = child.wait().await;
         let Some(result) = result else { return Ok(()) };
-        let (exit, (), stderr) = result?;
-        let (reply, error) = self.workers.with(run, id, |w| {
-            (w.output.reply.is_some(), w.output.error.clone())
+        let (reply, error, ended) = self.workers.with(run, id, |w| {
+            (
+                w.output.reply.is_some(),
+                w.output.error.clone(),
+                w.output.ended,
+            )
         })?;
+        if harness == "claude" && ended && error.is_none() {
+            return Ok(());
+        }
+        let (exit, (), stderr) = result?;
         if let Some(line) = stderr.lines().find(|s| QUOTA.is_match(s))
             && !error.as_deref().is_some_and(|e| QUOTA.is_match(e))
         {
@@ -906,6 +998,16 @@ impl Daemon {
             )
         }
         ensure!(harness != "agy" || reply, "agy returned no result");
+        ensure!(
+            !self
+                .workers
+                .with(run, id, |w| w.inbox.as_ref().unwrap().unconfirmed_resume())?,
+            "The harness exited before accepting the resume."
+        );
+        ensure!(
+            harness != "claude" || ended,
+            "Claude exited before echoing and answering all input."
+        );
         Ok(())
     }
     pub(crate) async fn shutdown_workers(&self) {
@@ -931,14 +1033,51 @@ fn signal_group(pid: i32, signal: i32) -> bool {
     pid > 1 && unsafe { libc::kill(-pid, signal) == 0 }
 }
 
-impl Output {
-    fn read(&mut self, harness: &str, line: &str) -> Option<String> {
+impl Worker {
+    fn read_line(&mut self, harness: &str, line: &str) -> (Option<String>, Option<Value>) {
         let Ok(m) = serde_json::from_str::<Value>(line) else {
-            if QUOTA.is_match(line) {
-                self.error = Some(line.trim().into())
+            if QUOTA.is_match(line) && !self.output.ended {
+                self.output.error = Some(line.trim().into());
             }
-            return None;
+            return (None, None);
         };
+        if harness == "claude" && m["type"] == "user" {
+            let content = &m["message"]["content"];
+            if content.is_string()
+                || content.as_array().is_some_and(|parts| {
+                    !parts.is_empty() && parts.iter().all(|p| p["type"] == "text")
+                })
+            {
+                self.received();
+            }
+        }
+        // A successful pipe write alone does not prove the harness started a resume.
+        if (harness == "codex" && m["type"] == "thread.started")
+            || (harness == "agy" && m["event"] == "init")
+        {
+            let inbox = self.inbox.as_ref().unwrap();
+            if inbox.has_initial() {
+                self.received();
+            }
+        }
+        let session = self.output.read(harness, &m);
+        if harness == "claude"
+            && m["type"] == "result"
+            && !self.inbox.as_mut().unwrap().seal_if_answered()
+        {
+            self.output.ended = false;
+            if let Some(reply) = self.output.reply.take() {
+                let note = message(&self.run, &self.id, "lead", "note", &reply);
+                self.history.push(reply);
+                return (session, Some(note));
+            }
+        }
+        (session, None)
+    }
+}
+
+impl Output {
+    fn read(&mut self, harness: &str, m: &Value) -> Option<String> {
         let quota = self.error.clone().filter(|e| QUOTA.is_match(e));
         let err = |v: &Value| v.as_str().or(v["message"].as_str()).map(str::to_owned);
         let result = &m["result"];
@@ -1006,16 +1145,16 @@ mod tests {
             ),
         ] {
             let mut out = Output::default();
-            assert_eq!(out.read(h, &m.to_string()).as_deref(), Some("s"));
-            assert_eq!(out.read(h, &m.to_string()), None);
+            assert_eq!(out.read(h, &m).as_deref(), Some("s"));
+            assert_eq!(out.read(h, &m), None);
         }
-        let mut out = Output::default();
-        out.read("codex", "quota exceeded");
-        out.read(
+        let mut w = Worker::default();
+        w.read_line("codex", "quota exceeded");
+        w.read_line(
             "codex",
             r#"{"type":"turn.failed","error":{"message":"generic"}}"#,
         );
-        assert_eq!(out.error.as_deref(), Some("quota exceeded"));
+        assert_eq!(w.output.error.as_deref(), Some("quota exceeded"));
     }
 
     #[test]
@@ -1042,7 +1181,7 @@ mod tests {
             ),
         ] {
             let mut out = Output::default();
-            out.read("agy", &record.to_string());
+            out.read("agy", &record);
             assert_eq!(out.ended, ended, "{record}");
             let said = out.error.as_deref();
             assert_eq!(said.is_some(), error.is_some(), "{record}");
@@ -1052,9 +1191,8 @@ mod tests {
                 "{record}: {said:?}"
             );
         }
-        // Claude also closes input on a result.
         let mut out = Output::default();
-        out.read("claude", r#"{"type":"result","result":"ok"}"#);
+        out.read("claude", &json!({"type":"result","result":"ok"}));
         assert!(out.reply.is_some() && out.ended);
     }
 
