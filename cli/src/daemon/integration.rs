@@ -548,6 +548,9 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                     "worker_wait"
                 },
             ];
+            if run == "desktop" {
+                expected.push("show");
+            }
             expected.sort_unstable();
             assert_eq!(names, expected);
         }
