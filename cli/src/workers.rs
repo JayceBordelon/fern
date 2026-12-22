@@ -598,16 +598,13 @@ impl Daemon {
                 None,
             ));
         };
-        // Its directory was canonical when queued. A link put there since would move the sandbox.
+        // Checked again at the spawn. Asked here first, so a moved directory is not mistaken for
+        // a full disk.
         if !task.full
             && task.created_by != LEAD
-            && task.cwd.is_some()
-            && !std::fs::canonicalize(&cwd).is_ok_and(|real| real == std::path::Path::new(&cwd))
+            && let Err(error) = workspace::pin(&cwd)
         {
-            return Ok(Claim::Failed(
-                "The directory of this restricted task moved after it was queued.".into(),
-                None,
-            ));
+            return Ok(Claim::Failed(error.to_string(), None));
         }
         let own = workspace::own(
             &task.kind,
@@ -739,7 +736,11 @@ impl Daemon {
             full: task.full,
             run_dir,
             branch: place.branch.clone(),
-            cwd: place.path.clone(),
+            // A worker's restricted child keeps the directory that was checked when queued.
+            cwd: match !task.full && task.created_by != LEAD {
+                true => cwd.clone(),
+                false => place.path.clone(),
+            },
             attempt: previous.as_ref().and_then(|p| p.attempt.clone()),
             route,
             available,
@@ -922,9 +923,26 @@ impl Daemon {
         if std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id) {
             self.watch_files(&w.run, &w.id, std::path::Path::new(&w.cwd))?;
         }
+        if w.full {
+            prepared.cmd.current_dir(&w.cwd);
+        } else {
+            // A restricted agent's directory is its sandbox. Start in the handle that was
+            // checked, so no link swapped in from here on can move it.
+            use std::os::fd::AsRawFd;
+            let dir = workspace::pin(&w.cwd)?;
+            prepared.cmd.env_remove("PWD");
+            // SAFETY: fchdir is async-signal-safe and the handle lives as long as the closure.
+            unsafe {
+                prepared
+                    .cmd
+                    .pre_exec(move || match libc::fchdir(dir.as_raw_fd()) {
+                        0 => Ok(()),
+                        _ => Err(std::io::Error::last_os_error()),
+                    })
+            };
+        }
         let child = prepared
             .cmd
-            .current_dir(&w.cwd)
             .process_group(0)
             .env("FERN_WORKER_TOKEN", &token)
             .stdin(Stdio::piped())
@@ -1275,8 +1293,32 @@ impl Daemon {
         });
     }
 
-    /// Starts a parked agent again with the results of its child tasks. The caller holds the
-    /// changes lock. `false` when it did not start, which leaves it waiting for another try.
+    /// Why an agent can never be resumed, as opposed to not just now.
+    fn never_resumes(&self, w: &Worker) -> Result<()> {
+        ensure!(
+            w.output.session.is_some(),
+            "No session was established before the daemon exited."
+        );
+        let cwd = std::path::absolute(&w.cwd)?;
+        ensure!(cwd.is_dir(), "The workspace was removed.");
+        if !w.full {
+            workspace::pin(&w.cwd)?;
+        }
+        ensure!(
+            Some(local::workspace_id(&cwd)?) == w.workspace,
+            "The worker workspace changed."
+        );
+        ensure!(
+            harness::installed(w.harness()),
+            "{} is no longer installed.",
+            w.harness()
+        );
+        Ok(())
+    }
+
+    /// Starts a parked agent again, with the results of its child tasks or what it is owed. The
+    /// caller holds the changes lock. An agent that can never start fails here. One that cannot
+    /// just now stays parked, the Orchestrator hears once and `false` asks for another try.
     pub(crate) async fn resume_worker(
         self: &Arc<Self>,
         run: &str,

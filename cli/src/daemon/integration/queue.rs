@@ -1149,3 +1149,126 @@ isolated_test!(
         assert!(left.iter().all(|q| q["referred"] != true), "{left:?}");
     }
 );
+
+/// A restricted parent with `sub` beneath it, and a directory outside both.
+async fn restricted(app: &App) -> tempfile::TempDir {
+    let mut parent = read_only("hold-for-go restricted");
+    parent["full_access"] = false.into();
+    queue(app, "r", vec![parent]).await;
+    fs::create_dir("sub").unwrap();
+    tempfile::tempdir().unwrap()
+}
+
+fn child_in_sub(prompt: &str) -> Value {
+    json!({"tasks":[{"title":prompt,"prompt":prompt,"kind":"explore","cwd":"sub"}]})
+}
+
+/// Moves `sub` aside and puts a link to `outside` in its place.
+fn swap_for_link(outside: &tempfile::TempDir) {
+    fs::rename("sub", "moved").unwrap();
+    std::os::unix::fs::symlink(outside.path(), "sub").unwrap();
+}
+
+fn untouched(outside: &tempfile::TempDir) {
+    let found: Vec<_> = fs::read_dir(outside.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(found.is_empty(), "written outside: {found:?}");
+}
+
+isolated_test!(
+    a_link_swapped_in_during_a_launch_never_moves_a_restricted_child,
+    async {
+        // Every launch says where it really is.
+        stub(&STUB.replace(
+            "resumed=\n",
+            "pwd -P >> \"$FERN_HOME/launched-in\"\nresumed=\n",
+        ));
+        limits(json!({"running":40,"running_total":40,"children":40}));
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let outside = restricted(&app).await;
+        std::os::unix::fs::symlink(outside.path(), "link").unwrap();
+        let held: Vec<_> = (0..20)
+        .map(|n| json!({"title":format!("c{n}"),"prompt":"c","kind":"explore","cwd":"sub","hold":true}))
+        .collect();
+        worker(&app, "r", "w1", "task_queue", json!({ "tasks": held }))
+            .await
+            .unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let flip = std::thread::spawn(move || {
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                for (from, to) in [("sub", "spare"), ("link", "sub"), ("spare", "link")] {
+                    fs::rename(from, to).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+        for n in 2..22 {
+            let args = json!({"task":format!("t{n}")});
+            worker(&app, "r", "w1", "task_release", args).await.ok();
+        }
+        sleep(Duration::from_millis(500)).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        flip.join().unwrap();
+        let log = Path::new(&env::var("FERN_HOME").unwrap()).join("launched-in");
+        let outside = outside.path().canonicalize().unwrap();
+        let escaped: Vec<_> = fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter(|dir| Path::new(dir).starts_with(&outside))
+            .map(str::to_owned)
+            .collect();
+        assert!(escaped.is_empty(), "{} launched outside", escaped.len());
+    }
+);
+
+isolated_test!(
+    a_message_never_resumes_a_restricted_child_through_a_link,
+    async {
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let outside = restricted(&app).await;
+        worker(&app, "r", "w1", "task_queue", child_in_sub("c"))
+            .await
+            .unwrap();
+        until(&app, "r", "t2", "state", "done").await;
+        swap_for_link(&outside);
+        let note = json!({"to":"w2","kind":"note","text":"again"});
+        let peer = worker(&app, "r", "w1", "tell_worker", note).await;
+        let again = json!({"worker":"w2","message":"again"});
+        let sent = lead(&app, "r", "worker_send", again).await;
+        sleep(Duration::from_millis(500)).await;
+        untouched(&outside);
+        let error = peer.expect_err("resumed").to_string();
+        assert!(error.contains("became a link"), "{error}");
+        assert!(sent.map_or_else(
+            |e| e.to_string().contains("became a link"),
+            |v| v.to_string().contains("became a link")
+        ));
+    }
+);
+
+isolated_test!(
+    a_restart_never_resumes_a_restricted_child_through_a_link,
+    async {
+        let app = open("link.db").await;
+        let connection = connect(&app, "r");
+        let outside = restricted(&app).await;
+        worker(&app, "r", "w1", "task_queue", child_in_sub("hold-for-go c"))
+            .await
+            .unwrap();
+        session(&app, "r", "w2").await;
+        app.shutdown_workers().await;
+        drop(connection);
+        app.store.close().await.unwrap();
+        swap_for_link(&outside);
+        let app = open("link.db").await;
+        let _lead = connect(&app, "r");
+        until(&app, "r", "t2", "state", "failed").await;
+        sleep(Duration::from_millis(300)).await;
+        untouched(&outside);
+    }
+);

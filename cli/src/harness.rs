@@ -14,7 +14,7 @@ use tokio::process::{Child, Command};
 
 mod versions;
 pub use versions::{DesktopHarness, desktop as desktop_harness, search_dirs};
-pub(crate) use versions::{command, need};
+pub(crate) use versions::{command, installed, need};
 
 fn otlp_url() -> &'static str {
     &crate::ports().otlp_url

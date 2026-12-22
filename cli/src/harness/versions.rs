@@ -163,6 +163,13 @@ async fn select(
     Ok(chosen.to_owned())
 }
 
+/// Whether any client of this harness is on the search path, without running one.
+pub(crate) fn installed(harness: &str) -> bool {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let home = env::var_os("HOME").map(PathBuf::from);
+    !candidates(harness, search_dirs(&path, home.as_deref())).is_empty()
+}
+
 pub(crate) async fn need(harness: &str, model: &str) -> Result<PathBuf> {
     validate_harness(harness)?;
     let path = env::var_os("PATH").unwrap_or_default();
