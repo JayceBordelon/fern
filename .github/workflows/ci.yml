@@ -4,7 +4,7 @@
 # fern binaries, the Linux desktop archive and SHA256SUMS, tagged on the merged commit, with that
 # version's notes from CHANGELOG.md. The install script downloads from the latest release, and the
 # Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY. Tests run on pull requests,
-# so main only lints and builds. A manual run tests everything and rehearses the release without
+# so main only lints, compiles and builds. A manual run tests everything and rehearses the release without
 # publishing.
 name: ci
 
@@ -104,12 +104,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/check lint
 
-  # Code behind cfg(target_os = "macos") only lints on macOS. Nothing waits for this job.
-  lint-macos:
+  # On main this only compiles, which writes the cache that pull requests read.
+  test:
     needs: changes
     if: needs.changes.outputs.cli == 'true'
-    runs-on: macos-15-intel
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: ubuntu-24.04, target: linux-x64 }
+          - { host: ubuntu-24.04-arm, target: linux-arm64 }
+          # Code behind cfg(target_os = "macos") only lints on macOS.
+          - { host: macos-15-intel, target: darwin-x64, lint: true }
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -117,37 +125,15 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: lint-darwin-x64
+          shared-key: test-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: ./scripts/check lint
-
-  test:
-    needs: [changes, lint]
-    if: github.event_name != 'push' && needs.changes.outputs.cli == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { host: ubuntu-24.04, target: linux-x64 }
-          - { host: ubuntu-24.04-arm, target: linux-arm64 }
-          - { host: macos-15-intel, target: darwin-x64 }
-    runs-on: ${{ matrix.host }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      # The package job on main writes this cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: cli-${{ matrix.target }}
-          save-if: false
-      - run: ./scripts/check test
+      - if: matrix.lint
+        run: ./scripts/check lint
+      - run: ./scripts/check test ${{ github.event_name == 'push' && '--no-run' || '' }}
 
   # Pull requests that skip the tests still run the repository rules, which read docs and every tracked file.
   repository:
-    needs: [changes, lint]
+    needs: changes
     if: needs.changes.outputs.cli != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -158,12 +144,12 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: cli-linux-x64
+          shared-key: test-linux-x64
           save-if: false
       - run: cargo test --locked --test repository
 
   package:
-    needs: [changes, lint]
+    needs: changes
     if: needs.changes.outputs.cli == 'true'
     strategy:
       fail-fast: false
@@ -171,9 +157,8 @@ jobs:
         include:
           - { host: ubuntu-24.04, target: linux-x64 }
           - { host: ubuntu-24.04-arm, target: linux-arm64 }
-          # The Apple Silicon package is cross built on Intel.
-          - { host: macos-15-intel, target: darwin-arm64, triple: aarch64-apple-darwin }
-          - { host: macos-15-intel, target: darwin-x64 }
+          # One Intel runner builds both darwin archives and cross builds Apple Silicon.
+          - { host: macos-15-intel, target: darwin-x64, triple: aarch64-apple-darwin }
     runs-on: ${{ matrix.host }}
     timeout-minutes: 45
     permissions:
@@ -185,9 +170,11 @@ jobs:
         run: rustup target add --toolchain "$RUSTUP_TOOLCHAIN" ${{ matrix.triple }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: cli-${{ matrix.target }}
+          shared-key: pkg-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/package
+      - if: matrix.triple
+        run: ./scripts/package
         env:
           FERN_PACKAGE_TRIPLE: ${{ matrix.triple }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -197,9 +184,17 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
+      - if: matrix.triple
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fern-darwin-arm64
+          path: dist/fern-darwin-arm64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
 
   desktop-check:
-    needs: [changes, lint]
+    needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -226,7 +221,7 @@ jobs:
         run: cargo test --locked --all-features ${{ github.event_name == 'push' && '--no-run' || '' }}
 
   desktop-package:
-    needs: [changes, lint]
+    needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -258,7 +253,7 @@ jobs:
 
   # Builds with test clients, apart from the release bundle.
   desktop-selftest:
-    needs: [changes, lint]
+    needs: changes
     if: github.event_name != 'push' && needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -280,7 +275,7 @@ jobs:
 
   # Assembles the release exactly as it would be published, on every run that built all of it.
   release-check:
-    needs: [version, package, desktop-package]
+    needs: [version, lint, package, desktop-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -427,7 +422,7 @@ jobs:
   # The one check to require. A skipped job passes, a failed or cancelled one does not.
   ci-ok:
     needs:
-      [changes, version, lint, lint-macos, test, repository, package, desktop-check, desktop-package, desktop-selftest, release-check]
+      [changes, version, lint, test, repository, package, desktop-check, desktop-package, desktop-selftest, release-check]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
