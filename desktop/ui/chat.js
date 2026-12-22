@@ -32,6 +32,11 @@ let receiptId=null;
 function bindQueue(){
   queue.bind({key,run,thread,scope:JSON.stringify([workspaceId,driver.value,model.value,effort.value])});
 }
+function routeChanged(){
+  if(!ready)return;
+  if(!phase&&driver.value==="claude")void action({type:"stop"}).catch(error);
+  bindQueue();
+}
 function unconfirmed(){
   clearTimeout(steering?.timer);
   steering?.resolve(null);
@@ -92,6 +97,8 @@ const driverName=()=>harnesses[driver.value]||"Fern";
 const current=()=>models.find(m=>m.id===model.value);
 const effortName=()=>effort.selectedOptions[0]?.text||"";
 const routeKey="fern.defaultRoute.v1";
+const claudeDefault="claude-opus-5-6";
+const initialEffort=(id,level)=>id===claudeDefault||id==="claude-sonnet-5-6"?"medium":level;
 let defaultRoute=null, needsRoute=false, source="user";
 function useDefault(){
   needsRoute=!defaultRoute;
@@ -276,7 +283,11 @@ function receive(m){
     ["item","delta","approval","questions","handoff","included","plan"].includes(m.type) ||
     m.type==="steered"&&m.ok))submission.used=true;
   switch(m.type){
+    case "daemon_wait":
+      receipt("Waiting for workers to finish before updating the Fern engine.");
+      break;
     case "ready":
+      receipt("");
       ready=true;thread=m.thread;run=m.run;workspaceId=m.workspaceId;
       bindQueue();
       if(driver.value!=="codex")toolStatus="";
@@ -364,6 +375,10 @@ function receive(m){
     case "tools":if(m.servers){observeConnections(m.servers);handoffs.observe(m.servers);}if(driver.value==="codex")toolStatus=m.computer?"Computer use available":"Computer use not reported";break;
     case "questions": case "approval":prompts.add(m);break;
     case "resolved":prompts.remove(m.request);break;
+    case "interrupt_failed":
+      phase="turn";sendAfterStop=null;
+      error(m.message);
+      break;
     case "notice":
       error(m.message);
       if(m.approval && m.message){
@@ -388,6 +403,7 @@ function receive(m){
       if(retry)return retryEmpty(m.message);
       fail(m.message);break;
     case "closed":
+      if(phase==="opening")receipt("");
       handoffs.reset();observeConnections();prompts.reset();ready=false;toolStatus="Disconnected";
       if(retry)return retryEmpty(m.message);
       queue.disconnect();
@@ -456,7 +472,8 @@ function resume(row){
   driver.value=row.driver||"codex";
   workspace=row.workspace;thread=row.thread;run=row.run||null;title=row.title||"Saved chat";
   const match=defaultRoute&&models.find(m=>m.id===defaultRoute.model&&m.harness===driver.value);
-  options(row.model||match?.id||"gpt-6.3-astra",row.effort||(match&&(!row.model||match.id===row.model)?defaultRoute.effort:"xhigh"));
+  const preferred=row.model||match?.id||(driver.value==="claude"?claudeDefault:"gpt-6.3-astra");
+  options(preferred,row.effort||(match?.id===preferred?defaultRoute.effort:initialEffort(preferred,"xhigh")));
   if(!current()){reset();error("This client has no available models.");return;}
   if((row.model?model.value!==row.model:!match)||(row.effort&&row.effort!==effort.value)){
     askRoute(true);return;
@@ -488,7 +505,8 @@ async function start(){
     if((event.metaKey||event.ctrlKey) && event.key==="n" && !phase){event.preventDefault();reset();}
   });
   workspace=info.workspace;
-  models=info.models;
+  // The picker combines all harnesses. Put Opus first for Claude without changing the saved route.
+  models=info.models.sort((a,b)=>Number(b.id===claudeDefault)-Number(a.id===claudeDefault));
   initTheme($("appearance"));
   historyPanel=initHistory(body=>local("ledger",body));
   recall=initRecall({mount:$("recall"),transcript:$("messages"),stats:$("memory-impact"),
@@ -591,14 +609,14 @@ async function start(){
   model.onchange=()=>{
     const changed=driver.value!==current()?.harness;
     driver.value=current()?.harness||"codex";
-    efforts(models,model.value,"effort",changed?"xhigh":effort.value);
+    efforts(models,model.value,"effort",initialEffort(model.value,changed?"xhigh":effort.value));
     if(changed)toolStatus="";
     if(!$("preferences").hasAttribute("data-routing"))saveRoute();
     recall.clear();
-    if(ready)bindQueue();
+    routeChanged();
     error(null);render();
   };
-  effort.onchange=()=>{if(!$("preferences").hasAttribute("data-routing"))saveRoute();if(ready)bindQueue();render();};
+  effort.onchange=()=>{if(!$("preferences").hasAttribute("data-routing"))saveRoute();routeChanged();render();};
   keys=promptKeys(message,{
     attach:["Attach an image",()=>attachments.browse()],
     settings:["Open Settings",()=>$("settings").click()],
@@ -720,6 +738,7 @@ async function start(){
     queue?.pause();
     message.focus();
     if(phase==="opening"){
+      receipt("");
       finish("interrupted");
       const old=key++;phase="";pending=null;selection=null;toolStatus="";render();
       await invoke("chat_close",{key:old}).catch(error);

@@ -355,11 +355,11 @@ impl Daemon {
         if name == "worker_start" {
             return self.start_worker(run, args).await;
         }
+        if name == "worker_send" {
+            return self.send_worker(run, args, false).await;
+        }
         let _guard = self.workers.changes.lock().await;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
-        if name == "worker_send" {
-            return self.send_worker(run, args).await;
-        }
         let w = self.workers.with(run, id, |w| w.clone())?;
         match name {
             "worker_stop" => {

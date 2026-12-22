@@ -57,8 +57,9 @@ swap(src / "live.rs", "    fern::daemon_url()\n}", '    "http://127.0.0.1:1"\n}'
 quote = lambda path: json.dumps(str(path), ensure_ascii=False)
 swap(src / "diagnostics.rs", "fern::state_dir()", f"std::path::PathBuf::from({quote(home)})", expected=2)
 swap(src / "chat.rs", '"workspace":workspace', '"workspace":'+quote(home))
-fields = ",".join(f"{name}: Some({quote(work/name)}.into())" for name in ["codex","agy","claude"])
-swap(src / "chat.rs", "    ensure_service(&tools).await?;", "    let tools=Tools{"+fields+",..tools};")
+fields = ",".join(f"{name}: Some({quote(work/name)}.into())" for name in ["codex","agy"])
+fields += f',claude: vec![{quote(work/"claude")}.into()]'
+swap(src / "chat.rs", "    wait_for_service(&tools, emit).await?;", "    let tools=Tools{"+fields+",..tools};")
 if args.self_test:
     shutil.copyfile(desktop / "tests" / "webview.js", copy / "ui" / "webview.js")
     swap(copy / "ui/chat.js", "  const info=await invoke(\"chat_info\");",

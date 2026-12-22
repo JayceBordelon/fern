@@ -129,6 +129,15 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Conn
         Some("files") => app.store.files(request).await,
         Some("ledger") => app.store.ledger(request).await,
         Some("memory") => app.store.memory(request).await,
+        Some("reply") => {
+            // A reply can resume an idle worker. Finish registering it even on IPC timeout.
+            let owner = app.clone();
+            tokio::spawn(async move {
+                let run = request["run"].as_str().unwrap_or_default();
+                owner.send_worker(run, &request, true).await
+            })
+            .await?
+        }
         _ => bail!("Unknown local request."),
     };
     // SQL errors and rejected payloads never cross into the webview.

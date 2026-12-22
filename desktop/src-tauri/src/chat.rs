@@ -309,6 +309,27 @@ pub async fn chat_handoff(
     client: Option<String>,
 ) -> Result<()> {
     use fern::handoff::{Place, run};
+    // Check the installed client before taking the session and handoff locks.
+    let target = if action == "approve" && !crate::history::FIXTURE {
+        let tools = Tools::find()?;
+        match client.as_deref() {
+            Some("claude") => {
+                let chosen = tools.newest_claude().await?;
+                chosen.check(CLAUDE_HANDOFF.0)?;
+                Some((chosen.exe, chosen.path, CLAUDE_HANDOFF))
+            }
+            Some("codex") => Some((
+                tools
+                    .codex
+                    .ok_or("Install Codex and connect the server first.")?,
+                tools.path,
+                CODEX_HANDOFF,
+            )),
+            _ => return Err("Choose a client.".into()),
+        }
+    } else {
+        None
+    };
     let guard = chat.0.lock().await;
     let session = guard
         .as_ref()
@@ -323,14 +344,8 @@ pub async fn chat_handoff(
         }
         "stop" => desk.stop(request),
         "approve" if !crate::history::FIXTURE => {
-            let tools = Tools::find()?;
             let client = client.as_deref().ok_or("Choose a client.")?;
-            let (exe, (model, effort)) = match client {
-                "claude" => (tools.claude, CLAUDE_HANDOFF),
-                "codex" => (tools.codex, CODEX_HANDOFF),
-                _ => return Err("This client cannot verify its tools.".into()),
-            };
-            let exe = exe.ok_or("Install this client and connect the server first.")?;
+            let (exe, path, (model, effort)) = target.ok_or("Choose a client.")?;
             let cwd = session.workspace.clone();
             if fern::local::workspace_id(&cwd).ok().as_ref() != Some(&session.scope) {
                 return Err("Workspace changed. Reopen this chat.".into());
@@ -342,7 +357,7 @@ pub async fn chat_handoff(
                     grant,
                     Place {
                         exe: &exe,
-                        path: &tools.path,
+                        path: &path,
                         cwd: &cwd,
                         model,
                         effort,
@@ -413,48 +428,28 @@ fn failure_code(reason: &str) -> (&'static str, &'static str) {
     }
 }
 
-async fn daemon_ready() -> bool {
-    let response = fern::client()
-        .get(format!("{}/health", fern::daemon_url()))
-        .timeout(Duration::from_millis(750))
-        .send()
-        .await;
-    match response {
-        Ok(r) if r.status().is_success() => {
-            r.json::<Value>()
-                .await
-                .is_ok_and(|v| v["fern"] == fern::VERSION && v["protocol"] == fern::local::PROTOCOL)
-                && fern::local::ready().await
-        }
-        _ => false,
-    }
+pub(crate) async fn ensure_service(tools: &Tools) -> Result<bool> {
+    // Settings and a new conversation can both need the engine at startup.
+    static START: Mutex<()> = Mutex::const_new(());
+    let _guard = START.lock().await;
+    fern::transport::ensure_desktop_daemon(&tools.fern, &tools.path)
+        .await
+        .map_err(|_| {
+            "Could not start the matching Fern engine. Check the daemon version and FERN_HOME."
+                .into()
+        })
 }
 
-pub(crate) async fn ensure_service(tools: &Tools) -> Result<()> {
-    if daemon_ready().await {
-        return Ok(());
-    }
-    let mut child = Command::new(&tools.fern)
-        .arg("daemon")
-        .env("PATH", &tools.path)
-        .env_remove("FERN_AGENT")
-        .env_remove("FERN_RUN")
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Could not start the local Fern daemon.")?;
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
-    for _ in 0..30 {
-        time::sleep(Duration::from_millis(125)).await;
-        if daemon_ready().await {
-            return Ok(());
+async fn wait_for_service(tools: &Tools, emit: &impl Fn(Value)) -> Result<()> {
+    let mut waiting = false;
+    while !ensure_service(tools).await? {
+        if !waiting {
+            emit(json!({"type":"daemon_wait"}));
+            waiting = true;
         }
+        time::sleep(Duration::from_secs(1)).await;
     }
-    Err("Check the daemon version and FERN_HOME. Finish any active runs before restarting with the matching CLI.".into())
+    Ok(())
 }
 
 async fn drive(
@@ -464,7 +459,7 @@ async fn drive(
     rx: mpsc::Receiver<Action>,
     emit: &(impl Fn(Value) + Sync),
 ) -> Result<()> {
-    ensure_service(&tools).await?;
+    wait_for_service(&tools, emit).await?;
     run_driver(tools, options, run, rx, emit).await
 }
 
@@ -970,7 +965,7 @@ async fn conversation(
                         match stream::send_initial(&mut out,start,&mut rx,deadline,emit).await? {
                             stream::Delivery::Closed=>return Ok(()),
                             stream::Delivery::Stopped=>return Err("Stopped while sending. Reopen this conversation to continue.".into()),
-                            stream::Delivery::Sent=>{}
+                            stream::Delivery::Sent{..}=>{}
                         }
                     }
                     Action::Steer{text,images,turn:expected,id}=>{

@@ -43,7 +43,7 @@ The progress line shows elapsed time, active tools and reported phases. **Thinki
 | Client | In chat | Reopening a chat |
 |---|---|---|
 | Codex | Questions, command and file edit approvals, turn-scoped permissions and MCP forms | Close the other client first. Fern can replay the saved thread. |
-| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output), questions with selectable or custom answers, and tool decisions under your permission settings | Continues by session ID on the next message. |
+| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output), questions with selectable or custom answers, and tool decisions under your permission settings | Keeps the same process across turns. After Stop, a model or effort change, or an exit, the next message resumes the session by ID. |
 | Antigravity | Step updates and [headless replies](https://antigravity.google/docs/cli/headless/) | Continues by conversation ID on the next message. |
 
 For Claude and Antigravity, Fern shows a continuation marker. Read earlier messages in the native client.
