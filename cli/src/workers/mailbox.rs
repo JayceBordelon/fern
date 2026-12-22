@@ -553,10 +553,13 @@ impl Daemon {
             );
             return Ok(Reservation::Hold);
         }
+        // A message that wakes an agent a restart left waiting still tells it what happened.
         let prompt = worker
-            .held
-            .iter()
-            .map(|d| d.text.as_str())
+            .owed
+            .as_deref()
+            .filter(|owed| !owed.is_empty())
+            .into_iter()
+            .chain(worker.held.iter().map(|d| d.text.as_str()))
             .chain([text])
             .collect::<Vec<_>>()
             .join("\n\n");

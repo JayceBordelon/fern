@@ -744,8 +744,9 @@ impl Daemon {
             full: task.full,
             run_dir,
             branch: place.branch.clone(),
-            // A worker's restricted child keeps the directory that was checked when queued.
-            cwd: match !task.full && task.created_by != LEAD {
+            // A worker's restricted child without a worktree keeps the directory that was checked
+            // when it was queued.
+            cwd: match !task.full && task.created_by != LEAD && !own {
                 true => cwd.clone(),
                 false => place.path.clone(),
             },

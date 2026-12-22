@@ -140,8 +140,14 @@ pub(crate) fn own(task: &str, args: &Value) -> Result<bool> {
 /// Opens a directory and proves it is the one `dir` names, with no link anywhere on the way.
 /// A process that starts in the returned handle is there whatever is renamed afterwards.
 pub(crate) fn pin(dir: &str) -> Result<std::fs::File> {
-    let handle = std::fs::File::open(dir).context("The workspace was removed.")?;
-    ensure!(handle.metadata()?.is_dir(), "The workspace was removed.");
+    use std::os::unix::fs::OpenOptionsExt;
+    // Whoever owns the parent directory can put anything at this name. Only a directory may
+    // open, so a pipe there cannot hold the dispatcher until somebody writes to it.
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .open(dir)
+        .context("The workspace was removed or is not a directory.")?;
     ensure!(
         real_path(&handle)? == Path::new(dir),
         "{dir} moved or became a link, so a restricted agent cannot run there."

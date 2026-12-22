@@ -1451,3 +1451,156 @@ isolated_test!(a_task_lost_in_a_restart_explains_its_dependents, async {
     let told = notes(&app, "r").await;
     assert!(told.contains("t2") && told.contains("t1 failed"), "{told}");
 });
+
+isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
+    repo().await;
+    stub(&STUB.replace(
+        "resumed=\n",
+        "pwd -P >> \"$FERN_HOME/$FERN_AGENT.pwd\"\nresumed=\n",
+    ));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![read_only("hold-for-go parent")]).await;
+    session(&app, "r", "w1").await;
+    let mut child = writer("hold-for-go child");
+    child["full_access"] = false.into();
+    let mut after = read_only("hold-for-go after");
+    after["after"] = json!(["#0"]);
+    worker(
+        &app,
+        "r",
+        "w1",
+        "task_queue",
+        json!({"tasks":[child, after]}),
+    )
+    .await
+    .unwrap();
+    session(&app, "r", "w2").await;
+    let own = crate::workspace::run_dir("r").unwrap().join("w2");
+    let status = lead(&app, "r", "worker_status", json!({"worker":"w2"}))
+        .await
+        .unwrap();
+    assert_eq!(status["access"]["full"], false);
+    assert_eq!(status["workspace"]["path"], own.to_str().unwrap());
+    let started = Path::new(&env::var("FERN_HOME").unwrap()).join("w2.pwd");
+    assert_eq!(
+        fs::read_to_string(started).unwrap().trim(),
+        own.to_str().unwrap()
+    );
+    fs::write(own.join("w2.go"), "").unwrap();
+    until(&app, "r", "t2", "state", "done").await;
+    sleep(Duration::from_millis(300)).await;
+    let waiting = row(&app, "r", "t3").await;
+    assert_eq!(
+        (&waiting["state"], &waiting["held"]),
+        (&json!("queued"), &json!(true))
+    );
+});
+
+isolated_test!(
+    a_fifo_swapped_in_for_a_queued_directory_never_blocks,
+    async {
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let _outside = restricted(&app).await;
+        let mut held = child_in_sub("c");
+        held["tasks"][0]["hold"] = true.into();
+        worker(&app, "r", "w1", "task_queue", held).await.unwrap();
+        fs::remove_dir("sub").unwrap();
+        let made = std::process::Command::new("/usr/bin/mkfifo")
+            .arg("sub")
+            .status();
+        assert!(made.unwrap().success());
+        // A blocked open would hold the runtime thread, where no timeout can fire. This lets it go
+        // and tells whether anything was stuck: opening to write succeeds only if somebody reads.
+        let (released, waiting) = std::sync::mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The open may be tried again, so keep letting it go until the call returns.
+            let mut stuck = false;
+            let mut patience = Duration::from_secs(8);
+            while waiting.recv_timeout(patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                let writer = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open("sub");
+                stuck |= writer.is_ok();
+                if !stuck {
+                    break;
+                }
+                patience = Duration::from_millis(20);
+            }
+            stuck
+        });
+        let reply = lead(&app, "r", "task_release", json!({"task":"t2"})).await;
+        released.send(()).ok();
+        assert!(!watchdog.join().unwrap(), "stuck opening the fifo");
+        assert_eq!(reply.unwrap()["state"], "failed");
+    }
+);
+
+isolated_test!(every_run_hears_what_a_restart_blocked, async {
+    let app = open("lost2.db").await;
+    let leads = (connect(&app, "r"), connect(&app, "s"));
+    for run in ["r", "s"] {
+        let mut second = task("second");
+        second["after"] = json!(["#0"]);
+        queue(&app, run, vec![task("hold-for-go lost"), second]).await;
+        session(&app, run, "w1").await;
+    }
+    app.shutdown_workers().await;
+    drop(leads);
+    app.store.close().await.unwrap();
+    // The records of both agents are gone, and they had done work.
+    let db = rusqlite::Connection::open("lost2.db").unwrap();
+    db.execute("DELETE FROM worker_sessions", []).unwrap();
+    db.execute(
+        "UPDATE tasks SET extra = json_set(extra,'$.output',json('true')) WHERE task_id = 't1'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let app = open("lost2.db").await;
+    for run in ["r", "s"] {
+        until(&app, run, "t1", "state", "failed").await;
+        let told = notes(&app, run).await;
+        assert!(
+            told.contains("t2") && told.contains("t1 failed"),
+            "{run}: {told}"
+        );
+    }
+});
+
+isolated_test!(a_message_to_a_stuck_agent_keeps_its_restart_prompt, async {
+    let app = open("owed.db").await;
+    let connection = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go one")]).await;
+    session(&app, "r", "w1").await;
+    app.shutdown_workers().await;
+    drop(connection);
+    app.store.close().await.unwrap();
+    limits(json!({}));
+    let config = crate::config_dir().join("config.json");
+    fs::write(&config, r#"{"min_free_gb":999999}"#).unwrap();
+
+    let app = open("owed.db").await;
+    let _lead = connect(&app, "r");
+    let mut told = String::new();
+    for _ in 0..300 {
+        told = notes(&app, "r").await;
+        if told.contains("cannot resume yet") {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(told.contains("cannot resume yet"), "{told}");
+    fs::write(&config, "{}").unwrap();
+    let message = json!({"worker":"w1","message":"also this"});
+    lead(&app, "r", "worker_send", message).await.unwrap();
+    soon("the agent to resume", || fs::exists("w1.resumed").unwrap()).await;
+    until(&app, "r", "t1", "state", "done").await;
+    let resumed = fs::read_to_string("w1.resumed").unwrap();
+    assert!(resumed.contains("Fern restarted"), "{resumed}");
+    assert!(resumed.contains("also this"), "{resumed}");
+});

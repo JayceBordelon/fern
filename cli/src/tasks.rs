@@ -262,7 +262,7 @@ fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
             if task.run != done.run
                 || task.state != State::Queued
                 || !task.after.contains(&done.id)
-                || changed.iter().any(|t| t.id == task.id)
+                || changed.iter().any(|t| t.run == task.run && t.id == task.id)
             {
                 continue;
             }
