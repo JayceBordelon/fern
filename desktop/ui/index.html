@@ -12,8 +12,9 @@
   <link rel="stylesheet" href="./timeline.css">
   <link rel="stylesheet" href="./markdown.css">
   <link rel="stylesheet" href="./picker.css">
-  <link rel="stylesheet" href="./live.css">
-  <link rel="stylesheet" href="./code.css">
+  <link rel="stylesheet" href="./layout.css">
+  <link rel="stylesheet" href="./tree.css">
+  <link rel="stylesheet" href="./viewer.css">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./followups.css">
   <link rel="stylesheet" href="./approvals.css">
@@ -28,23 +29,48 @@
   <script type="module" src="./chat.js"></script>
 </head>
 <body>
-  <div id="chat">
-    <nav aria-label="Conversation">
-      <button id="recents" class="icon" aria-label="Recent chats" title="Recent chats">
-        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M5.7 8h.6m-.6 3h.6"/></svg>
-      </button>
-      <span id="subject">New chat</span>
-      <div id="run-views" role="group" aria-label="Run view" hidden>
-        <button id="agents-view" aria-pressed="true" title="Agents (Ctrl+Backtick)" aria-keyshortcuts="Control+`">Agents</button>
-        <button id="code-view" aria-pressed="false" title="Code (Ctrl+Backtick)" aria-keyshortcuts="Control+`">Code</button>
+  <aside id="sidebar" aria-label="Agents">
+    <header class="bar">
+      <button id="sidebar-toggle" class="icon" aria-controls="outline" aria-expanded="true" aria-label="Collapse sidebar"></button>
+      <h1><span id="sprout"></span>Agents</h1>
+      <span id="agent-count"></span>
+      <button id="fold" class="icon" aria-label="Collapse branches" hidden></button>
+    </header>
+    <div id="rail" hidden>
+      <button id="rail-show" data-family="lead"><span id="rail-leaf" class="face"></span><span id="rail-count"></span></button>
+      <button id="rail-reply" class="needs" hidden></button>
+    </div>
+    <div id="outline">
+      <div id="counts">
+        <span id="running"></span>
+        <span id="queued" class="queued"></span>
+        <button id="all-done"></button>
       </div>
+      <div id="models" hidden></div>
+      <div id="paused" hidden></div>
+      <div id="tree-scroll">
+        <div id="tree" role="tree" aria-label="Orchestrator and tasks"></div>
+      </div>
+      <button id="offscreen" hidden></button>
+      <section id="activity" aria-label="Messages between agents" hidden>
+        <button id="activity-toggle" aria-controls="exchanges"></button>
+        <div id="exchanges"></div>
+      </section>
+    </div>
+  </aside>
+  <div id="resize-side" class="split" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
+  <main id="chat">
+    <nav aria-label="Conversation">
+      <span id="subject">New chat</span>
       <button id="end-client" hidden>Back to chat</button>
       <button id="settings" class="icon" aria-label="Settings" title="Settings" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h5m5 0h8M3 17h8m5 0h5"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="13.5" cy="17" r="2.5"/></svg>
       </button>
+      <button id="recents" class="icon" aria-label="Recent chats" title="Recent chats"></button>
       <button id="compose" class="icon" aria-label="New chat" title="New chat (⌘N)">
         <svg viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4L19 2l3 3-9 9z"/></svg>
       </button>
+      <button id="viewer-toggle" class="icon" aria-label="Open viewer" aria-controls="viewer" aria-expanded="false"></button>
     </nav>
     <div id="terminal" hidden><div id="screen"></div><div id="terminal-note" role="status"></div></div>
     <div id="transcript" tabindex="0" aria-label="Conversation">
@@ -60,7 +86,6 @@
         <span id="escape"><kbd>esc</kbd> stop</span>
       </div>
     </div>
-    <section id="code" aria-label="Run changes" hidden></section>
     <div id="dock">
       <div id="welcome">
         <svg class="fern-mark" viewBox="0 0 60 52" aria-hidden="true">
@@ -73,7 +98,6 @@
       <button id="latest" hidden aria-label="Jump to latest message" title="Jump to latest message">
         <svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
       </button>
-      <div id="crew" role="region" aria-label="Orchestrator and workers" hidden></div>
       <div id="requests">
       <div id="prompt-box" hidden></div>
       <div id="handoffs" hidden></div>
@@ -83,6 +107,7 @@
       <div id="recall" hidden></div>
       <div id="outbox" aria-label="Follow-up messages"></div>
       </div>
+      <div id="question" hidden></div>
       <form id="composer" aria-label="Message" aria-busy="false">
         <div id="attachments"></div>
         <textarea id="message" aria-label="Message Fern" aria-description="Enter to send. Shift Enter for a new line. Escape stops a response. Drop or paste images." placeholder="How can I help?" rows="1" maxlength="131072" aria-autocomplete="list" aria-controls="commands"></textarea>
@@ -196,6 +221,14 @@
         </form>
       </details>
     </dialog>
-  </div>
+  </main>
+  <div id="resize-view" class="split" role="separator" aria-orientation="vertical" aria-label="Resize viewer" tabindex="0" hidden></div>
+  <section id="viewer" aria-label="Viewer" hidden tabindex="-1"></section>
+  <section id="card" role="dialog" aria-label="Task details" tabindex="-1" hidden>
+    <button id="close-card" class="icon close-card" aria-label="Close details" title="Close details (Esc)"></button>
+    <div id="card-body"></div>
+    <div class="actions"><button id="changes" hidden>View changes</button></div>
+  </section>
+  <div class="sr" id="tree-status" role="status"></div>
 </body>
 </html>

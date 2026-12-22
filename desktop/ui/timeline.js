@@ -1,3 +1,5 @@
+import {leafToggle,mark} from "./marks.js"
+import {family} from "./crew.js"
 import {renderMarkdown, copyCode} from "./markdown.js";
 import {Stream} from "./stream.js";
 import {cleanTerminal, formatOutput} from "./outputs.js";
@@ -162,7 +164,7 @@ function disclosure(parent,cls){
   const body=el("div","","branches"), caption=el("span");
   const group={node,title,caption,body,manual:false};
   title.title=cls==="tools"?"Show or hide tool calls":"Show or hide plan";
-  title.append(toolIcon(cls),caption);
+  title.append(toolIcon(cls),caption,leafToggle())
   node.open=true;
   title.onclick=()=>{group.manual=true;};
   node.append(title,body);parent.append(node);
@@ -259,7 +261,8 @@ export class Timeline {
   }
   begin(prompt,model,effort){
     this.stream.clear();this.lastGroup=null;this.active.clear();
-    const identity=el("div",model,"identity-line");
+    const identity=el("div","","identity-line")
+    identity.append(mark(family(model)),model)
     identity.title=this.driver;
     identity.append(el("span",effort));
     this.root.append(identity);
@@ -380,13 +383,14 @@ export class Timeline {
       (total>3?" +"+(total-3):"")+(bad?" · Check results":"");
     const icon=total===1?first.icon:"tools";
     if(group.icon!==icon){
-      group.icon=icon;title.replaceChildren(toolIcon(icon),group.caption);
+      group.icon=icon
+      title.replaceChildren(toolIcon(icon),group.caption,leafToggle())
     }
     if(total===1){
       title.onclick=()=>{group.manual=true;if(!group.node.open)first.node.open=true;};
     }else title.onclick=()=>{group.manual=true;};
     title.title=summary+" · Show or hide details";
-    set(group.caption,summary);
+    set(group.caption,total>1 && !bad ? total+" tool calls" : summary)
     title.classList.toggle("has-failure",bad>0);
     if(this.turn)this.tick();
   }

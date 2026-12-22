@@ -1,0 +1,11 @@
+{"task":{"after":[],"attempt":0,"brief":"Inspect map","claimed_by":null,"claimed_ms":null,"created_by":"lead","created_ms":636,"effort":null,"finished_ms":null,"held":false,"kind":"implement","model":"claude-sonnet-5-5","parent_task_id":null,"position":1,"reason":"Ready","result":null,"role":null,"run_id":"r","size":null,"state":"queued","task_id":"t1","title":"Inspect map","v":1}}
+{"queue":{"paused":null,"run_id":"r","running":0,"starts_left":60}}
+{"run":{"harness":"unknown","run_id":"r","started_ms":778}}
+{"agent":{"access":"full","agent_id":"w1","effort":"medium","effort_source":"default","family":"anthropic","first_ms":778,"model":"claude-sonnet-5-5","parent_id":"lead","role":"implementer","run_id":"r","task_id":"t1","title":"Inspect map"}}
+{"event":{"agent_id":"w1","dkey":"test","fill_pm":null,"harness":"claude-code","kind":"agent_start","ok":null,"recv_ms":778,"run_id":"r","seq":1,"session_id":"","tool":null,"ts_ms":778}}
+{"task":{"after":[],"attempt":1,"brief":"Inspect map","claimed_by":"w1","claimed_ms":777,"created_by":"lead","created_ms":636,"effort":null,"finished_ms":null,"held":false,"kind":"implement","model":"claude-sonnet-5-5","parent_task_id":null,"position":1,"reason":null,"result":null,"role":null,"run_id":"r","size":null,"state":"in_progress","task_id":"t1","title":"Inspect map","v":1}}
+{"queue":{"paused":null,"run_id":"r","running":1,"starts_left":59}}
+{"msg":{"from":"w1","kind":"question","re":null,"run":"r","seq":4,"text":"Which one?","to":"lead","ts_ms":863,"v":1}}
+{"msg":{"from":"w1","kind":"question","re":null,"referred":true,"run":"r","seq":4,"text":"Which one?","to":"lead","ts_ms":863,"v":1}}
+{"msg":{"from":"lead","kind":"answer","re":4,"run":"r","seq":5,"text":"The first","to":"w1","ts_ms":868,"v":1}}
+{"msg":{"from":"w1","kind":"question","re":null,"run":"r","seq":4,"text":"Which one?","to":"lead","ts_ms":863,"v":1}}

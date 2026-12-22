@@ -1,8 +1,20 @@
+import {registerHooks} from "node:module"
+
+// The viewer has its own DOM suite. Exercise its public layout contract here.
+registerHooks({resolve(specifier,context,next){
+  if(specifier==="./viewer.js")return {url:new URL("./pane.mjs",import.meta.url).href,shortCircuit:true}
+  return next(specifier,context)
+}})
+
 // A small DOM for tests of the live layer: elements, classes, attributes and events.
 export function fakeDom(){
   const listeners={}, animations=[];
   let root=null;
   class Node{
+    matches(){return false}
+    removeAttribute(name){delete this.attributes[name]}
+    toggleAttribute(name,on){if(on)this.setAttribute(name,"")
+      else this.removeAttribute(name)}
     constructor(tag){
       Object.assign(this,{localName:tag,children:[],parentNode:null,dataset:{},attributes:{},hidden:false,
         text:"",value:"",classes:new Set(),clientWidth:730,offsetHeight:70,offsetTop:0,scrollLeft:0,scrollTop:0,active:new Set()});
@@ -59,14 +71,15 @@ export function fakeDom(){
   const ids={};
   globalThis.document={
     createElement:tag=>new Node(tag),createElementNS:(ns,tag)=>new Node(tag),activeElement:null,
-    documentElement:{style:{setProperty(){}},dataset:{}},
+    body:root,documentElement:{style:{setProperty(){}},dataset:{}},
     getElementById:id=>ids[id]??=Object.assign(root.insertBefore(new Node("div"),null),{id}),
     querySelectorAll:selector=>selector==="#messages .identity-line"?(ids.messages?.all("identity-line")??[]):[],
     addEventListener:(type,f)=>(listeners[type]??=[]).push(f),
     dispatchEvent:event=>{for(const f of listeners[event.type]??[])f(event);return true;}
   };
   globalThis.matchMedia=()=>({matches:true,addEventListener(){}});
-  globalThis.innerHeight=800;
+  globalThis.innerHeight=800
+  globalThis.innerWidth=1200
   globalThis.ResizeObserver=class{observe(){}};
   const events=new EventTarget();
   globalThis.addEventListener=events.addEventListener.bind(events);

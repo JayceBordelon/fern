@@ -1,10 +1,12 @@
 // The chat's live layer. It follows one run on the daemon, shows its lead and workers, and
 // delivers workers' messages to the lead when this chat is that lead.
 import { colors } from "./palette.js";
-import { Crew, family, modelName } from "./crew.js";
+import { Crew, family } from "./crew.js"
 import { createInbox } from "./inbox.js";
-import { createLayer } from "./live.js";
-import { createCode } from "./code.js"
+import {createLayout} from "./layout.js"
+import {createTree} from "./tree.js"
+import {createQuestions} from "./questions.js"
+import {createViewer} from "./viewer.js"
 
 const bridge = window.__TAURI__;
 const $ = id => document.getElementById(id);
@@ -35,9 +37,22 @@ let crew = new Crew(), followed = "", connection = "connecting", generation = 0,
 let own = null, leadState = "idle", frame = 0, poking = 0;
 let mailReady = false, initialRoster = true
 
-const layer = createLayer($("crew"), {reply, flush: () => inbox.flush(), code: id => code.worker(id)})
-const code = createCode((name, args) => bridge.core.invoke(name, args), layer,
-  id => modelName(id === "lead" ? $("model").value : crew.workers.get(id)?.model), id => crew.alias(id))
+let replay = true, chatKey
+const invoke = (name,args) => bridge.core.invoke(name,args)
+const questions = createQuestions(() => layout.focusChat())
+const tree = createTree({
+  reply:questions.reply,
+  async hasWorktree(author) {
+    const groups = await invoke("code_files",{run:followed,author})
+    return groups?.some(group => group.author === author && group.files)
+  },
+  changes(agent) {
+    const detail = {agent,run:followed,key:chatKey,view:"diff"}
+    document.dispatchEvent(new CustomEvent("fern-view",{detail}))
+  }
+})
+const layout = createLayout({createViewer,invoke,tree,reply:questions.reply,clearReply:questions.clear})
+const {viewer} = layout
 const inbox = createInbox({deliver, describe: id => crew.describe(id), store: saveMark});
 
 // The mailbox contains questions. Only the roster also contains their answers.
@@ -47,11 +62,17 @@ function syncInbox() {
 
 function paint() {
   frame = 0;
-  const waiting = inbox.held();
-  if (connection === "live") liveThrough = crew.received;
-  layer.render({...crew.view(connection, liveThrough), lead: {state: leadState, model: modelName($("model")?.value),
-    own: !!own && own === followed, held: waiting.length, waiting}});
+  if (connection === "live") liveThrough = crew.received
+  const view = crew.view(connection,liveThrough)
+  view.lead = {state:leadState,model:$("model").value,harness:$("chat-driver").value,
+    effort:$("effort").value,own:!!own && own === followed}
+  view.question = view.questions.find(item => view.lead.own && item.question.referred)
+  view.replay = replay || connection !== "live"
+  const row = tree.render(view)
+  questions.update(view.question,row)
+  replay = false
 }
+document.addEventListener("fern-sync",redraw)
 function redraw() {
   if (!frame) frame = requestAnimationFrame(paint);
 }
@@ -84,10 +105,6 @@ function deliver(text, batch) {
 document.addEventListener("fern-available", later);
 document.addEventListener("fern-delivery", ({detail: {id, result}}) => {
   const batch = inbox.finish(id, result);
-  if (batch && (result === "sent" || result === "steered")) {
-    layer.pulse({from: "lead", to: "lead", kind: "wake"})
-    redraw()
-  }
   const token = generation;
   if (batch && result === "sent") queueMicrotask(() => {
     if (token === generation && own === followed) credit(batch);
@@ -109,26 +126,13 @@ function credit(batch) {
   button.dataset.family = family(w?.model);
   button.textContent = summary(batch);
   button.title = "A worker’s message started this turn. Open " + name + ".";
-  button.onclick = () => layer.show(first.from, {focus: true});
+  button.onclick = () => tree.show(first.from)
   target.append(button);
 }
 
 function directNote(worker, text, re, seq) {
   const said = text.length > 600 ? text.slice(0, 600) + "…" : text
   inbox.note("The user answered question #" + re + " from " + crew.describe(worker) + " directly in Fern: " + said, seq)
-}
-
-async function reply(worker, text, re) {
-  if (!bridge) throw new Error("Fern is not connected.");
-  const run = followed;
-  const seq = await bridge.core.invoke("live_reply", {run, worker, message: text, re});
-  if (run !== followed) return;
-  for (const p of crew.replied(worker, re, text, seq)) layer.pulse(p);
-  if (inbox.run === run) {
-    inbox.answered(re);
-    directNote(worker, text, re, seq)
-  }
-  redraw();
 }
 
 async function follow(run) {
@@ -140,8 +144,10 @@ async function follow(run) {
   connection = "connecting";
   mailReady = false
   initialRoster = true
-  layer.reset();
-  code.reset(run)
+  replay = true
+  questions.reset()
+  tree.reset(run)
+  viewer.reset(run)
   inbox.reset(run && run === own ? run : null, run ? loadMark(run) : null);
   syncInbox()
   redraw();
@@ -168,11 +174,11 @@ document.addEventListener("fern-follow", ({detail: run}) => {
 
 // Every event of this chat, before the chat handles it.
 document.addEventListener("fern-chat", ({detail: m}) => {
-  if (m.type === "delta") return;
-  if (["done", "error", "closed"].includes(m.type)) crew.finishTurn();
+  if (m.type === "delta" || m.type === "item") return
   switch (m.type) {
     case "ready":
-      own = m.run || null;
+      own = m.run || null
+      chatKey = m.key
       leadState = "idle";
       if (own && own === followed && inbox.run !== own) void follow(own);
       else syncInbox()
@@ -188,11 +194,7 @@ document.addEventListener("fern-chat", ({detail: m}) => {
       // The subscription keeps advancing while disconnected. Keep collecting its mail.
       own = null;
       inbox.connected(false);
-      layer.clearPulses();
-      break;
-    case "item":
-      if (m.item?.role === "activity") for (const p of crew.call(m.item)) layer.pulse(p);
-      break;
+      break
   }
   // Only these can free the chat to take a message. Streamed text never does.
   if (["ready", "sent", "done", "error", "closed", "steered", "resolved"].includes(m.type)) later();
@@ -208,19 +210,15 @@ async function start() {
     syncInbox()
     if (connection === "live") {
       initialRoster = false
-      code.connected()
+      replay = true
       later()
     }
     redraw();
   });
   await bridge.event.listen("live-row", ({payload}) => {
-    if (payload.file) return code.file(payload.file, connection === "live")
+    if (payload.file?.run_id === followed) return viewer.file(payload.file, connection === "live")
     const change = crew.row(payload, {replay: connection !== "live", initialRoster})
     if (!change) return;
-    // A lead in this chat shows its own starts. Another lead's starts arrive here first.
-    if (change.started && connection === "live" && own !== followed) {
-      layer.pulse({from: "lead", to: change.id, kind: "start", arrive: true});
-    }
     redraw();
   });
   await bridge.event.listen("live-msg", ({payload}) => {
@@ -228,7 +226,8 @@ async function start() {
     if (payload.msg.from === "lead" && payload.msg.kind === "answer") inbox.answered(payload.msg.re);
     const {from, kind, by, to, text, re, seq} = payload.msg
     if (from === "lead" && kind === "answer" && by === "user") directNote(to, text, re, seq)
-    for (const p of crew.message(payload.msg, {replay: payload.replay, initialRoster})) layer.pulse(p)
+    const changes = crew.message(payload.msg,{replay:payload.replay,initialRoster})
+    if (changes.length) questions.answer(payload.msg)
     redraw();
   });
   await bridge.event.listen("live-mail", ({payload}) => {

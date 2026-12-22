@@ -9,7 +9,8 @@ import {initImages} from "./images.js";
 import {createFollowups,composing} from "./followups.js";
 import {Timeline} from "./timeline.js";
 import {promptKeys} from "./commands.js";
-import {setupConsole,efforts,setOptions,sync,follow} from "./console.js";
+import {defaultFor,claudeDefault,fileRequest} from "./routes.js"
+import {chatButtons,setupConsole,efforts,setOptions,sync,follow} from "./console.js"
 
 const $=id=>document.getElementById(id);
 const text=(tag,value,cls)=>{
@@ -97,16 +98,15 @@ const driverName=()=>harnesses[driver.value]||"Fern";
 const current=()=>models.find(m=>m.id===model.value);
 const effortName=()=>effort.selectedOptions[0]?.text||"";
 const routeKey="fern.defaultRoute.v1";
-const claudeDefault="claude-opus-5-6";
-let defaultRoute=null, needsRoute=false, source="user";
+let defaultRoute=null, needsRoute=false, source="user", submittedDraft
 function useDefault(){
   needsRoute=!defaultRoute;
-  options(defaultRoute?.model||"gpt-6.3-astra",defaultRoute?.effort);
+  options(defaultRoute?.model||claudeDefault,defaultRoute?.effort)
 }
 function saveRoute(){
   if(thread||run||!current())return;
   needsRoute=false;
-  defaultRoute={model:model.value,effort:effort.value};
+  defaultRoute={model:model.value,effort:effort.value,revised:true}
   try{localStorage.setItem(routeKey,JSON.stringify(defaultRoute));}
   catch{error("This default will last until Fern closes.");}
 }
@@ -163,7 +163,8 @@ function render(){
   timeline.state(phase,prompts.size>0,driverName());
   updateCompose();
   $("reconnect").hidden=busy||ready||!thread;
-  for(const id of ["compose","recents","model","effort"])$(id).disabled=busy;
+  chatButtons(busy || !$("terminal").hidden)
+  for(const id of ["model","effort"])$(id).disabled=busy
   $("launch").inert=busy;
   $("launch").hidden=busy;
   $("busy-client").hidden=!busy;
@@ -185,12 +186,16 @@ function render(){
 }
 function hidePrompts(){prompts.clear();}
 const action=value=>invoke("chat_action",{key,action:value});
+function view(request){
+  const detail={...request,key,run}
+  document.dispatchEvent(new CustomEvent("fern-view",{detail}))
+}
 document.addEventListener("fern-link",({detail:{href}})=>{
   const session=key;
   const open=()=>invoke("open_reference",{key:session,href}).catch(reason=>{
     if(session===key)error(reason);
   });
-  if(!/^https:\/\//i.test(href))return open();
+  if(!/^https:\/\//i.test(href))return href.endsWith("/")?open():view(fileRequest(href))
   const dialog=$("reference");
   dialog.querySelector("p").textContent=new URL(href).href;
   dialog.returnValue="";
@@ -264,7 +269,7 @@ function fail(reason){
   hidePrompts();error(reason);autosize();render();
 }
 async function send(retry=false){
-  if(!retry)submission={prompt:pending,request:{type:"send",text:selection?.wire??pending,
+  if(!retry)submission={prompt:pending,draft:submittedDraft,request:{type:"send",text:selection?.wire??pending,
     images:inFlightImages,model:model.value,effort:effort.value}};
   const current=submission;
   phase="turn";timeline.sticky=true;render();
@@ -281,9 +286,16 @@ function receive(m){
   if(submission&&m.type==="usage")submission.empty=m.input===0&&m.output===0;
   // Never replay visible work or tool calls.
   if(submission && (m.type==="usage"&&(m.input>0||m.output>0) ||
-    ["item","delta","approval","questions","handoff","included","plan"].includes(m.type) ||
+    ["item","delta","approval","questions","handoff","included","plan","view_request"].includes(m.type) ||
     m.type==="steered"&&m.ok))submission.used=true;
   switch(m.type){
+    case "view_request":{
+      if(!m.replay){
+        const {agent,path,view:mode,line,end_line,endLine}=m.request||m
+        view({agent,path,view:mode,line,endLine:endLine??end_line})
+      }
+      return
+    }
     case "daemon_wait":
       receipt("Waiting for workers to finish before updating the Fern engine.");
       break;
@@ -370,7 +382,10 @@ function receive(m){
         }).catch(()=>{});
         if(!included)timeline.begin(worker?"":display,current()?.name||driverName(),effortName());
         if(pending&&!worker)keys.remember(pending);
-        if(!fromQueue&&message.value===pending){message.value="";autosize();}
+        if(!fromQueue && message.value===submission?.draft){
+          message.value=""
+          autosize()
+        }
         if(!fromQueue&&inFlightImages.length)attachments.clear();
         fromQueue=false;
         inFlightImages=[];pending=null;remember();restoreFailed();
@@ -455,7 +470,8 @@ function receive(m){
   }
   render();
 }
-async function sendDraft({original,images,chosen}){
+async function sendDraft({original,images,chosen,draft}){
+  submittedDraft=draft
   pending=original;inFlightImages=images;selection=chosen;source="user";
   error(null);keys.hide();
   if(!ready)await openChat();else await send();
@@ -613,11 +629,14 @@ async function start(){
       if(!queue.submit(detail.text,[],"user","",resolve))reject(Error("The chat is unavailable."))
     })
   })
-  try{
-    const saved=JSON.parse(localStorage.getItem(routeKey));
-    if(models.some(m=>m.id===saved?.model&&m.efforts.includes(saved.effort)))defaultRoute=saved;
-  }catch{}
-  useDefault();
+  let saved
+  try{saved=JSON.parse(localStorage.getItem(routeKey))}catch{}
+  defaultRoute=defaultFor(models,saved)
+  useDefault()
+  if(saved?.model && !saved.revised && defaultRoute){
+    saveRoute()
+    if(saved.model!==defaultRoute.model)receipt("New chats now use "+current().name+" · "+effortName()+". Change this in Settings.")
+  }
   $("settings-done").onclick=()=>{
     if($("preferences").hasAttribute("data-routing"))$("settings-done").value="send";
     else $("settings-done").value="";
@@ -717,6 +736,11 @@ async function start(){
     error("Image input is unavailable for this Antigravity client.");return false;
   }
   $("composer").onsubmit=e=>{e.preventDefault();return submit(false);};
+  function quoted(text){
+    const detail={text}
+    document.dispatchEvent(new CustomEvent("fern-quote",{detail}))
+    return detail
+  }
   async function submit(replace){
     if(!canSend()||keys.select()||!supportedImages())return;
     const immediate=replace||phase==="stop";
@@ -724,7 +748,9 @@ async function start(){
     if(!immediate&&(phase||(queued&&!queue.paused)||handoffs.size)){
       const value=message.value;
       try{
-        if(!queue.submit(value,attachments.values()))return;
+        const answer=quoted(value)
+        if(!queue.submit(answer.text,attachments.values()))return
+        answer.accept?.()
         attachments.clear();
         if(message.value===value)message.value="";
         message.oninput();restoreFailed();
@@ -744,7 +770,10 @@ async function start(){
         original!==message.value||attachments.busy()||JSON.stringify(images)!==JSON.stringify(attachments.values()))return;
     }catch(reason){error(reason);return;}
     finally{reviewing=false;updateCompose();busyState();}
-    const draft={original,images,chosen};
+    const answer=quoted(original)
+    if(chosen?.wire && answer.accept)chosen.wire=answer.text+chosen.wire.slice(original.length)
+    const draft={original:answer.text,images,chosen,draft:original}
+    answer.accept?.()
     if(!phase)return sendDraft(draft);
     sendAfterStop=draft;
     if(phase==="turn")await interrupt();

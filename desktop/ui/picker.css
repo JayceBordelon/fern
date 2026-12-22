@@ -22,17 +22,7 @@ button.picker {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.picker::after {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin: 0 2px 3px 0;
-  border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-}
-.picker[aria-expanded=true]::after { transform: translateY(3px) rotate(225deg); }
+.picker[aria-expanded=true] .glyph { color:var(--mint) }
 button.picker:enabled:hover, button.picker[aria-expanded=true] {
   color: var(--sprout);
   border-color: var(--frond);

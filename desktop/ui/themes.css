@@ -40,12 +40,14 @@
 [data-appearance=light] dialog::backdrop { background:color-mix(in srgb,var(--ink) 30%,transparent); }
 
 /* Crew colors are drawn for a dark ground. On paper their text and marks take ink. */
-[data-appearance=light] :is(#crew,#messages) [data-family] {
+[data-appearance=light] [data-family] {
   --mark:color-mix(in srgb,var(--hue) 52%,var(--ink)); --tint:color-mix(in srgb,var(--hue) 38%,var(--ink));
   --disc:color-mix(in srgb,var(--hue) 22%,var(--paper));
 }
-[data-appearance=light] #crew .crew-card { box-shadow:0 12px 34px color-mix(in srgb,var(--ink) 16%,transparent); }
+[data-appearance=light] #card { box-shadow:0 12px 34px color-mix(in srgb,var(--ink) 16%,transparent); }
 
 /* Terminal programs assume a dark screen, and the console paints one in every theme. */
 [data-appearance=light] #chat #terminal { background:var(--ink); }
 [data-appearance=light] #terminal-note { color:var(--mist); }
+[data-appearance=light] .lab.openai { background-color:var(--ink); border-radius:50%; }
+[data-appearance=light] .face:has(.lab) { background:var(--ink); }

@@ -114,10 +114,10 @@ test("Syntax colors stay readable and tell their kinds apart in both themes", ()
 });
 
 test("Every model family's color stays readable in the live layer, in both themes", () => {
-  const live = rules("../ui/live.css");
+  const live = rules("../ui/tree.css")
   const own = selector => live.find(([name]) => name === selector)?.[1];
-  const base = own(":is(#crew,#messages) [data-family]");
-  const paper = light(":is(#crew,#messages) [data-family]");
+  const base = own("[data-family]")
+  const paper = light("[data-family]")
   const hues = live.filter(([name]) => /\[data-family=\w+\]$/.test(name)).map(([, body]) => body["--hue"]);
   assert.equal(hues.length, 8);
   for (const hue of hues) {
@@ -135,7 +135,7 @@ test("Every model family's color stays readable in the live layer, in both theme
     }
   }
   // A question stays readable on its own bar.
-  const bar = own(".crew-ask").background;
+  const bar = own("#question").background
   for (const [theme, where] of [["dark", dark], ["light", day]]) {
     for (const text of ["cream", "title"]) {
       assert.ok(contrast(color(`var(--${text})`, where), color(bar, where)) >= 4.5, `${theme} ${text} on the question bar`);

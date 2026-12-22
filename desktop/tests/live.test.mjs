@@ -10,11 +10,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   let accepting=true;
   globalThis.window={fernPalette:JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url))),
     __TAURI__:{event:{listen:async(name,f)=>{events[name]=f;}},core:{invoke:async(name,args)=>{calls.push([name,args]);
-      if(name==="live_reply"){
-        // The daemon can publish the answer before the RPC returns.
-        events["live-msg"]({payload:{run:args.run,msg:msg(11,"lead","answer",args.message,{to:args.worker,re:args.re})}});
-        return 11;
-      }}}}};
+}}}}
   globalThis.localStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)};
   globalThis.requestAnimationFrame=f=>setTimeout(f,0);
   node("model").value="claude-opus-5-5";
@@ -62,8 +58,10 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   assert.equal(store.has("fern.lead.v1"),false);
   confirm(0,"steered");
   assert.deepEqual(JSON.parse(store.get("fern.lead.v1")),[{run:A,seq:9,gaps:[],lastNote:null,answered:[],reported:[]}])
-  assert.equal(node("crew").hidden,false);
-  assert.match(node("crew").find("crew-ask").textContent,/^Coder asks/);
+  assert.ok(node("question").hidden)
+  events["live-msg"]({payload:{run:A,msg:msg(9,"w2","question","Keep the signature?",{referred:true})}})
+  await tick()
+  assert.match(node("question").textContent,/Keep the signature/)
 
   // Another run's traffic never reaches this lead, even while the layer shows that run.
   message({run:B,replay:false,msg:msg(10,"w1","question","Wrong run")});
@@ -82,27 +80,11 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   message({run:A,replay:true,msg:msg(9,"w2","question","Keep the signature?")});
   events["live-connection"]({payload:{run:A,status:"live"}});
   await tick();
-  // The person answers a new, held question from the layer.
-  message({run:A,replay:false,msg:msg(10,"w2","question","Which branch?")});
-  await tick();
-  node("crew").find("crew-ask").children.at(-1).onclick();
-  // Delivery to the lead did not answer #9. Reply to the held question explicitly.
-  const forms=node("crew").all("crew-reply");
-  assert.equal(forms.length,2);
-  const form=forms.find(f=>f.children[0].getAttribute("aria-label").endsWith("#10"));
-  assert.ok(form);
-  form.children[0].value="Keep it.";
-  await form.onsubmit({preventDefault(){}});
-  assert.deepEqual(calls.at(-1),["live_reply",{run:A,worker:"w2",message:"Keep it.",re:10}]);
-  await tick();
-  assert.equal(node("crew").find("crew-ask").hidden,false);
-  assert.match(node("crew").find("crew-ask").textContent,/Keep the signature/);
-  assert.equal(node("crew").all("crew-reply").length,1);
   message({run:A,replay:true,msg:msg(12,"w2","done","Kept it.",{status:"idle"})});
   await tick();
   assert.equal(delivered.length,1);
-  assert.equal(node("crew").find("crew-ask").hidden,true);
-  // A retry reconnects the same lead. Its pending mail and the person's answer stay together.
+  assert.ok(node("question").hidden)
+  // A retry reconnects the same lead and keeps its pending mail.
   fire("fern-chat",{type:"closed",key:1,retrying:true});
   fire("fern-chat",{type:"ready",key:2,run:A});
   fire("fern-follow",A);
@@ -112,7 +94,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   await tick();
   assert.equal(delivered.length,2);
   assert.doesNotMatch(delivered[1].text,/Which branch|Answer with worker_send/);
-  assert.match(delivered[1].text,/The user answered question #10 from w2 · Coder · Astra 6\.3 directly in Fern: Keep it\.\n\nw2 · Coder · Astra 6\.3 · done \(idle\) · #12\nKept it\.$/);
+  assert.match(delivered[1].text,/w2 · Coder · Astra 6\.3 · done \(idle\) · #12\nKept it\.$/)
   assert.equal(JSON.parse(store.get("fern.lead.v1"))[0].seq,9);
 
   // The turn this started names the worker beside the model, and opens it.
@@ -127,12 +109,8 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   assert.equal(credit.textContent,"Coder finished");
   assert.equal(credit.dataset.family,"gpt");
   credit.onclick();
-  assert.equal(node("crew").find("crew-card").hidden,false);
-
-  const history=node("crew").find("crew-history");
-  assert.equal(history.textContent.split("Keep it.").length,2);
-  assert.equal(history.all("crew-msg-head").filter(head=>head.children[0].textContent==="You · Answer").length,1);
-
+  assert.ok(!node("card").hidden)
+  assert.match(node("card-body").textContent,/Kept it/)
   // A closed chat is no lead.
   fire("fern-chat",{type:"closed",key:2});
   message({run:A,replay:false,msg:msg(13,"w2","question","Anyone?")});
