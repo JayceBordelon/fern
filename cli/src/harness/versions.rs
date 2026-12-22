@@ -185,7 +185,9 @@ pub async fn desktop(
         vec![exe.to_owned()]
     } else {
         let root = cwd.canonicalize()?;
-        let home = env::home_dir().is_some_and(|home| home.starts_with(&root));
+        let home = env::home_dir()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|home| home.starts_with(&root));
         let allowed = |p: &Path| {
             p.is_absolute()
                 && p.canonicalize()

@@ -57,16 +57,20 @@ async fn desktop(root: &Path, model: &str, exe: Option<&Path>) -> anyhow::Result
 async fn newest_harness_and_model_minimum() {
     if env::var_os("FERN_VERSION_FIXTURE").is_none() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        // Exercise the same path alias as /var and /private/var on macOS.
+        let home = dir.path().join("actual");
+        fs::create_dir(&home).unwrap();
+        let root = dir.path().join("alias");
+        std::os::unix::fs::symlink(home, &root).unwrap();
         let path = env::join_paths(["a", "b", "c"].map(|d| root.join(d))).unwrap();
         let status = Command::new(env::current_exe().unwrap())
             .env_clear()
             .env("PATH", path)
-            .env("HOME", root)
-            .env("FERN_HOME", root)
-            .env("TMPDIR", root)
-            .env("FERN_VERSION_FIXTURE", root)
-            .current_dir(root)
+            .env("HOME", &root)
+            .env("FERN_HOME", &root)
+            .env("TMPDIR", &root)
+            .env("FERN_VERSION_FIXTURE", &root)
+            .current_dir(&root)
             .arg("--exact")
             .arg("newest_harness_and_model_minimum")
             .status()
