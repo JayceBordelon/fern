@@ -14,7 +14,7 @@ Keep reproduction steps free of project data. Runtime failures have a separate l
 | Low contrast in the Dock | Switch between System, Light and Dark on macOS. Compare the stem and tile at 32 pixels. | dock.test.mjs and webview.js |
 | Solo mode lost at launch | Launch desktop with --no-orchestrator. Both driver paths must omit the orchestration prompt. | CLI launch and harness tests |
 | Finder could not resolve Node | Launch with an OS-only PATH and an NVM installation. Resolve the npm wrapper and its matching Node. | paths.rs fixtures |
-| Worker tools reopened the window | A graphical driver must give Garden the bundled CLI path. | harness.rs fixtures |
+| Worker tools reopened the window | A graphical driver must give Fern's MCP server the bundled CLI path. | harness.rs fixtures |
 | Silent denials | Send a scoped computer-use form and decide once. Replaying the decision must do nothing. | chat protocol and permission tests |
 | Escaped table delimiter and emphasis | Stream a table ending in an escaped pipe and nested emphasis across split chunks. | markdown.test.mjs |
 | Slow list rendering | Append 512 list entries. Existing items must survive incremental renders. | markdown.test.mjs |
@@ -25,7 +25,7 @@ Keep reproduction steps free of project data. Runtime failures have a separate l
 | Claude final echo | Whole-turn text in a final result must leave earlier blocks intact without printing them twice. | chat/claude.rs |
 | Antigravity multiple replies | A final echo joined by blank lines must not duplicate interleaved responses. | chat/agy.rs |
 | Codex stale chunks | Feed a late delta after a final item, a delta from another turn and a malformed line. Preserve the good text and surface the protocol failure. | chat/tests.rs |
-| Disconnect during replay | Delay a snapshot across multiple packets. On a current daemon wait for the end marker before showing live characters. | garden.rs |
+| Disconnect during replay | Delay a snapshot across multiple packets. On a current daemon wait for the end marker before showing live workers. | live.rs |
 | Node module hooks unavailable | Node 20 cannot load the UI test harness. Run the suite on Node 22.15 or newer. | package.json |
 | Provider error after cancellation | Force an unsuccessful turn after stopping a partial reply. Close the app, reopen it and check the timestamp and count. | macOS fixture and diagnostics.rs |
 | Waiting on approval looked like execution | Open a simulated command review. The progress label and unconfirmed command must not claim execution. Approve once, decline and interrupt separately. | timeline.test.mjs and macOS fixture |
@@ -33,15 +33,15 @@ Keep reproduction steps free of project data. Runtime failures have a separate l
 | Quadratic long tool transcripts | Insert 1,000 calls without reading back every existing label. Bound the summary and keep all rows accessible. | timeline.test.mjs |
 | Punctuation prevented Markdown reuse | Stream comma-separated inline filenames and compare against a fresh rendering. | markdown.test.mjs |
 | Input pipe backpressure | Send a large prompt to a stalled client. Stop and timeout must remain available. | Rust chat tests |
-| Mixed session Garden | Start with another active run, switch sessions and deliver a stale snapshot. Only this chat’s live workers may appear. | connection and session tests |
+| Mixed session layer | Start with another active run, switch sessions and deliver a stale message. Only this chat’s workers may appear, and only its own lead receives messages. | crew.test.mjs and live.test.mjs |
 | Inline whitespace disappeared | The two inputs in the demo table have different spacing. Preserve inline code whitespace. | macOS fixture |
 | Test diagnostics isolation | A first fixture build stopped on the two diagnostics references. Check both the reader and writer and fail the build if the expected substitution count changes. | build-fixture.py |
 | Unsigned fixture helper | Putting a Python stand-in in the macOS bundle's executable directory breaks nested signature checks. Use a signed helper in the Mac bundle and keep the transport simulators outside it. | build-fixture.py |
 | Staged install under workspace | Start the app from a parent of its installation. Resolve the regular sibling CLI without trusting symlinks or adding this directory to PATH. | paths.rs |
-| Serialized attachment | Pass a valid explicit run to chat. The webview must receive a plain string. Reject invalid bytes and malformed names. | garden.rs |
+| Serialized attachment | Pass a valid explicit run to chat. The webview must receive a plain string. Reject invalid bytes and malformed names. | live.rs |
 | Assistant accessible name | Send a message after selecting a different model. Its reply must have that model's accessible name. | timeline.test.mjs and webview.js |
 | Delayed Unicode stream | Feed new chunks for longer than one reveal interval. The first burst should finish within its own window and completed graphemes should not be repeatedly segmented. | stream.test.mjs |
-| Linux webview layout guard | The gradient beside chat bleeds 6% under the Garden. Check the widths of the transcript, dock and toolbar individually so the decoration does not trigger a false overflow alert. | webview.js |
+| Linux webview layout guard | The gradient beside chat bleeds 6% past its right edge. Check the widths of the transcript, dock and toolbar individually so the decoration does not trigger a false overflow alert. | webview.js |
 | Partial source snapshot | Copying the approval handler during an edit captured its new signatures before their definitions. Use a consistent source tree for packaging and final tests. | Native builds |
 | Delayed frame callbacks in a hidden test window | A second macOS benchmark with the same bundle ID missed the live roster while another test app was still open. Require animation callbacks before starting the benchmark and run self-tests in their own window. | webview.js |
 | Software GL fallback | With no render device on Ubuntu under Xvfb, WebKit's default mode delivered 74–864 ms p95 intervals. The same executable with CPU composition delivered 21 ms p95 in all three runs. | frame-probe.js |

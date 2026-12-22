@@ -58,7 +58,7 @@ Small rendering test. No tools, files, browsing, or delegation. Return exactly t
 
 Start with the [desktop build prerequisites](../README.md#local-builds). Run commands from the repository root.
 
-The [standard checks](../README.md#checks) cover Node, Rust and Linux staging. For the webview, the fixture builder needs cached crates. It copies the UI and chat code, substitutes Python clients and a synthetic Garden, disables interactive launches and isolates the failure journal. Keep the temporary directory until testing ends.
+The [standard checks](../README.md#checks) cover Node, Rust and Linux staging. For the webview, the fixture builder needs cached crates. It copies the UI and chat code, substitutes Python clients and a synthetic run stream, disables interactive launches and isolates the failure journal. Keep the temporary directory until testing ends.
 
 ### Automated webview run
 

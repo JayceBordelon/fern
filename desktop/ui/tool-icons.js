@@ -15,7 +15,7 @@ const paths=new Map(Object.entries({
   webfetch:globe,openPage:globe,browser:globe,
   computer:"M5 4h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 17v4m-4 0h8",
   imageGeneration:image,imageView:image,
-  garden:"M12 21V10M12 17C5 17 3 13 3 8c6 0 9 3 9 9Zm0-5C12 6 15 3 21 3c0 6-3 9-9 9Z",
+  fern:"M12 21V10M12 17C5 17 3 13 3 8c6 0 9 3 9 9Zm0-5C12 6 15 3 21 3c0 6-3 9-9 9Z",
   collabAgentToolCall:"M12 9v6M5 15v-3h14v3M9 3h6v6H9ZM2 15h6v6H2Zm14 0h6v6h-6Z",
   tasks:checklist,contextCompaction:"M4 4l6 6m-6 0h6V4m10 16-6-6m6 0h-6v6"
 }));

@@ -54,8 +54,8 @@ export function operation({kind,action:step,text="",target="",worker="",model=""
   const name=mcp?.[2] || (server || kind==="dynamicToolCall"?suffix:prefix) || "Tool";
   const tool=kind==="dynamicToolCall"?name:text;
   const action=name.replaceAll("_"," ").trim() || "Tool";
-  if(server.toLowerCase()==="garden")
-    return {label:"Garden",detail:join(action,target,worker,model),verb:"Garden · "+action,tool,target,icon:"garden"};
+  if(server.toLowerCase()==="fern")
+    return {label:"Fern",detail:join(action,target,worker,model),verb:"Fern · "+action,tool,target,icon:"fern"};
   const place=places.exec((server+" "+name).replace(/[_-]+/g," "));
   if(place){
     const icon=place[1]?"computer":"browser", [label,verb]=operations[icon];

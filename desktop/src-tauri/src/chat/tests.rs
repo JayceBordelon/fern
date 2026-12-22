@@ -471,6 +471,73 @@ async fn streamed_harnesses_preserve_turns_and_multibyte_text() {
     }
 }
 
+// A long lead turn shows its words and calls as they arrive, and stops claiming to think
+// while it waits inside the turn.
+#[tokio::test]
+async fn a_long_claude_turn_shows_text_and_calls_before_it_ends() {
+    let mut client = Client::start("claude").await;
+    client.send("long").await;
+    client.event("sent").await;
+    let mut seen = Vec::new();
+    loop {
+        let event = time::timeout(Duration::from_secs(10), client.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let label = match event["type"].as_str().unwrap() {
+            "delta" => format!("delta {}", text(&event["text"])),
+            "item" => format!(
+                "item {} {}",
+                text(&event["item"]["text"]),
+                text(&event["item"]["status"])
+            ),
+            "progress" => format!("phase {}", text(&event["phase"])),
+            other => other.to_owned(),
+        };
+        let done = event["type"] == "done";
+        seen.push((label, time::Instant::now()));
+        if done {
+            break;
+        }
+    }
+    let end = seen.last().unwrap().1;
+    let before = |part: &str| {
+        let (_, at) = seen
+            .iter()
+            .find(|(label, _)| label.contains(part))
+            .expect(part);
+        end - *at
+    };
+    // The fixture waits 1.2 s inside the turn. What came before the wait showed before it.
+    for part in [
+        "phase thinking",
+        "delta Starting a worker.",
+        "__worker_start inProgress",
+        "__worker_start completed",
+    ] {
+        assert!(
+            before(part) >= Duration::from_millis(900),
+            "{part} {seen:?}"
+        );
+    }
+    let labels: Vec<_> = seen.iter().map(|(label, _)| label.as_str()).collect();
+    let waiting = labels
+        .iter()
+        .position(|l| *l == "phase ")
+        .expect("a finished response clears its phase");
+    assert!(
+        waiting
+            > labels
+                .iter()
+                .position(|l| l.contains("inProgress"))
+                .unwrap()
+    );
+    assert!(before("phase ") >= Duration::from_millis(900));
+    assert!(before("delta The worker finished.") < Duration::from_millis(900));
+    assert!(!format!("{labels:?}").contains("PRIVATE"));
+}
+
 #[test]
 fn raw_protocol_and_hidden_reasoning_do_not_cross_the_bridge() {
     assert!(serde_json::from_value::<Action>(json!({"type":"rpc","method":"shell"})).is_err());
@@ -766,14 +833,14 @@ fn server_pages_join_until_the_list_ends_repeats_or_runs_too_long() {
     let failed = json!({"error":{"code":-32600,"message":"PRIVATE"}});
     for (pages, names, computer, complete) in [
         (
-            vec![page("garden", json!("a")), page("cua_repl", Value::Null)],
-            json!(["garden", "cua_repl"]),
+            vec![page("fern", json!("a")), page("cua_repl", Value::Null)],
+            json!(["fern", "cua_repl"]),
             true,
             true,
         ),
         (
-            vec![page("garden", json!("a")), page("files", json!("a"))],
-            json!(["garden", "files"]),
+            vec![page("fern", json!("a")), page("files", json!("a"))],
+            json!(["fern", "files"]),
             false,
             false,
         ),

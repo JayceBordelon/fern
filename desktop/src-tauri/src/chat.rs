@@ -60,9 +60,9 @@ pub fn chat_info() -> Value {
         .find(|w| w[0] == "--workspace")
         .map(|w| PathBuf::from(&w[1]))
         .filter(|p| p.is_absolute() && p.is_dir());
-    let attach = crate::garden::attachment(args.iter().cloned(), None);
+    let attach = crate::live::attachment(args.iter().cloned(), None);
     json!({"models":models(),"workspace":workspace,"attach":attach,"problem":Tools::find().err(),
-           "solo":args.iter().any(|a|a=="--no-orchestrator"),"gardenOnly":args.iter().any(|a|a=="--garden-only")})
+           "solo":args.iter().any(|a|a=="--no-orchestrator")})
 }
 
 #[tauri::command]
@@ -601,6 +601,13 @@ fn display_item(item: &Value) -> Option<Value> {
     Some(activity::codex(item, row))
 }
 
+// Codex names an MCP tool by server and tool. Both come from the CLI's own handoff name.
+fn handoff_call(item: &Value) -> bool {
+    let name = fern::handoff::TOOL.strip_prefix("mcp__");
+    let name = name.and_then(|name| name.split_once("__"));
+    name.is_some_and(|(server, tool)| item["server"] == server && item["tool"] == tool)
+}
+
 fn transcript(thread: &Value) -> Vec<Value> {
     thread["turns"]
         .as_array()
@@ -1055,7 +1062,7 @@ async fn conversation(
                                 write(&mut out,reply).await?;
                             }
                             if method=="item/fileChange/patchUpdated"{continue;}
-                            if method=="item/completed" && p["item"]["server"]=="garden" && p["item"]["tool"]=="handoff" && !stop && !stopping {
+                            if method=="item/completed" && handoff_call(&p["item"]) && !stop && !stopping {
                                 emit(json!({"type":"handoff_request","source":msg}));
                             }
                             if let Some(mut item)=display_item(&p["item"]) {

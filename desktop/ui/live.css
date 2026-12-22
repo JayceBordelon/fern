@@ -1,0 +1,180 @@
+/* The live layer. The lead and its workers sit on one stem above the composer, and
+   messages travel along it. Each model family keeps one crew color. */
+:is(#crew,#messages) [data-family=lead] { --hue:var(--frond); }
+:is(#crew,#messages) [data-family=opus] { --hue:var(--violet); }
+:is(#crew,#messages) [data-family=sonnet] { --hue:var(--chicory); }
+:is(#crew,#messages) [data-family=haiku] { --hue:var(--dewdrop); }
+:is(#crew,#messages) [data-family=fable] { --hue:var(--foxglove); }
+:is(#crew,#messages) [data-family=gpt] { --hue:var(--fuchsia); }
+:is(#crew,#messages) [data-family=gemini] { --hue:var(--cornflower); }
+:is(#crew,#messages) [data-family=other] { --hue:var(--snowdrop); }
+:is(#crew,#messages) [data-family] { --mark:var(--hue); --tint:color-mix(in srgb,var(--hue) 70%,var(--title)); --disc:color-mix(in srgb,var(--hue) 16%,var(--dusk)); }
+
+#crew { --face:26px; --axis:19px; position:relative; margin:0 0 10px; font-size:12px; line-height:16px; color:var(--detail); }
+.crew-band { position:relative; padding:6px 0 2px; }
+.crew-rail { position:absolute; top:calc(var(--axis) - .5px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none; }
+.crew-row { position:relative; display:flex; align-items:flex-start; gap:16px; margin:0; padding:0; list-style:none; }
+.crew-node { position:relative; flex:0 1 172px; min-width:0; }
+.crew-lead { flex:0 0 auto; max-width:150px; }
+
+#crew button.crew-hit {
+  display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:5px;
+  width:100%; min-height:0; padding:0 4px 2px 0; border:0; border-radius:10px;
+  text-align:left; color:inherit; background:none; font:inherit;
+}
+#crew button.crew-hit:hover,#crew button.crew-hit:active:enabled { color:inherit; background:none; }
+#crew button.crew-hit:focus-visible { outline:2px solid var(--sprout); outline-offset:3px; }
+
+.crew-avatar {
+  position:relative; display:grid; place-items:center; flex:none;
+  width:var(--face); height:var(--face); border-radius:50%;
+  background:var(--disc); box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--mark) 60%,transparent);
+  color:var(--tint); font:700 11.5px/1 -apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif;
+}
+.crew-avatar::before { content:attr(data-mono); }
+.crew-lead .crew-avatar::before { content:none; }
+#chat .crew-avatar svg { width:15px; height:15px; color:var(--mark); }
+#chat .crew-avatar svg .leaf { fill:currentColor; stroke:none; }
+.crew-avatar::after { content:""; position:absolute; inset:-4px; border-radius:50%; pointer-events:none; }
+[data-state=working] > .crew-hit .crew-avatar::after {
+  border:1.5px solid transparent; border-top-color:var(--mark);
+  border-right-color:color-mix(in srgb,var(--mark) 40%,transparent);
+}
+[data-state=waiting] > .crew-hit .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--cream),0 0 0 3px color-mix(in srgb,var(--cream) 20%,transparent); }
+[data-state=failed] > .crew-hit .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--warning); }
+:is([data-state=done],[data-state=stopped]) > .crew-hit .crew-avatar { background:color-mix(in srgb,var(--mark) 8%,var(--dusk)); box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--mark) 28%,transparent); }
+.crew-ghost .crew-avatar { background:none; box-shadow:none; border:1.5px dashed color-mix(in srgb,var(--frond) 75%,transparent); color:var(--frond); }
+.crew-ghost .crew-avatar::before { content:"+"; }
+#crew .crew-hit:hover .crew-avatar,#crew .crew-hit[aria-expanded=true] .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 4px color-mix(in srgb,var(--mark) 18%,transparent); }
+
+.crew-badge { position:absolute; right:-4px; bottom:-4px; display:none; width:12px; height:12px; border-radius:50%; font:800 8.5px/12px -apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif; text-align:center; color:var(--background); box-shadow:0 0 0 2px var(--background); }
+[data-state=waiting] .crew-badge { display:block; background:var(--cream); }
+[data-state=waiting] .crew-badge::before { content:"?"; }
+[data-state=failed] .crew-badge { display:block; background:var(--warning); }
+[data-state=failed] .crew-badge::before { content:"!"; }
+[data-state=done] .crew-badge { display:block; background:var(--frond); }
+[data-state=done] .crew-badge::before { content:"✓"; }
+[data-state=stopped] .crew-badge { display:block; background:var(--secondary); }
+[data-state=stopped] .crew-badge::before { content:""; display:inline-block; width:4px; height:4px; margin-bottom:1px; background:var(--background); }
+.crew-lead .crew-badge[data-held]:not([data-held=""]) { display:block; background:var(--cream); }
+.crew-lead .crew-badge[data-held]:not([data-held=""])::before { content:attr(data-held); }
+
+.crew-text { display:grid; min-width:0; max-width:100%; gap:1px; }
+.crew-name,.crew-line { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.crew-name { color:var(--title); font-size:12.5px; font-weight:620; }
+.crew-meta { color:var(--secondary); font-weight:450; }
+.crew-line { display:flex; align-items:baseline; gap:6px; color:var(--secondary); }
+.crew-state { flex:none; color:var(--detail); }
+.crew-say { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.crew-chip { flex:none; padding:0 5px; border-radius:6px; font:500 11px/15px var(--mono); color:var(--tint); background:color-mix(in srgb,var(--mark) 14%,transparent); }
+.crew-full { flex:none; color:var(--ember); font-weight:700; }
+/* The turning ring says working. Words are for the states that ask for attention. */
+.crew-node:not(.crew-lead)[data-state=working] .crew-state { display:none; }
+[data-state=waiting] .crew-state { color:var(--cream); }
+[data-state=failed] .crew-state { color:var(--warning); }
+.crew-lead .crew-line .crew-say,.crew-ghost .crew-state { display:none; }
+
+#crew[data-density=short] :is(.crew-say,.crew-state,.crew-meta) { display:none; }
+#crew[data-density=dots] .crew-text { display:none; }
+#crew[data-density=dots] .crew-node { flex:0 0 auto; }
+#crew[data-density=dots] .crew-row { gap:12px; }
+.crew-caption { display:none; margin:3px 0 0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--secondary); }
+#crew[data-density=dots] .crew-caption { display:block; }
+
+/* Traffic along the stem: out in the lead's green, back in the sender's color. */
+.crew-flight { position:absolute; inset:0; pointer-events:none; }
+.crew-pulse {
+  position:absolute; top:calc(var(--axis) - 3px); width:6px; height:6px; margin-left:-3px; border-radius:50%;
+  background:var(--mark); box-shadow:0 0 0 3px color-mix(in srgb,var(--mark) 22%,transparent),0 0 14px 2px color-mix(in srgb,var(--mark) 50%,transparent);
+}
+.crew-pulse[data-kind=question] { top:calc(var(--axis) - 5px); width:10px; height:10px; margin-left:-5px; background:var(--dusk); box-shadow:inset 0 0 0 2px var(--mark),0 0 14px 2px color-mix(in srgb,var(--mark) 45%,transparent); }
+.crew-pulse[data-kind=done] { top:calc(var(--axis) - 4px); width:8px; height:8px; margin-left:-4px; }
+#crew .crew-pulse[data-status=failed] { --hue:var(--warning); }
+.crew-pulse::after { content:""; position:absolute; top:50%; width:24px; height:2px; margin-top:-1px; border-radius:2px; }
+.crew-pulse[data-dir=out]::after { right:100%; background:linear-gradient(to right,transparent,color-mix(in srgb,var(--mark) 65%,transparent)); }
+.crew-pulse[data-dir=in]::after { left:100%; background:linear-gradient(to left,transparent,color-mix(in srgb,var(--mark) 65%,transparent)); }
+.crew-span { position:absolute; top:calc(var(--axis) - 1px); height:2px; border-radius:2px; background:color-mix(in srgb,var(--mark) 75%,transparent); }
+.crew-node.is-lit .crew-avatar { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 4px color-mix(in srgb,var(--mark) 38%,transparent); }
+
+/* A question waits here, in reach of the composer. */
+.crew-ask {
+  display:flex; align-items:center; gap:9px; margin:6px 0 0; padding:6px 6px 6px 9px; border-radius:13px;
+  background:color-mix(in srgb,var(--cream) 8%,var(--dusk)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cream) 32%,transparent);
+}
+.crew-ask strong { flex:none; color:var(--cream); font-weight:640; }
+.crew-ask q { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--title); }
+.crew-ask small { flex:none; color:var(--secondary); }
+#chat #crew .crew-ask button { flex:none; min-height:27px; padding:3px 13px; border-radius:9px; font-size:12.5px; }
+#crew .crew-mini { --face:20px; font-size:10px; }
+
+.crew-card {
+  position:absolute; z-index:20; bottom:calc(100% + 10px); width:min(400px,100%);
+  border-radius:16px; background:var(--dusk); border:1px solid color-mix(in srgb,var(--mark) 26%,var(--track));
+  box-shadow:0 18px 50px color-mix(in srgb,var(--background) 72%,transparent); color:var(--detail);
+}
+.crew-card::after {
+  content:""; position:absolute; top:100%; left:var(--point,24px); width:10px; height:10px; margin:-5px 0 0 -5px;
+  background:var(--dusk); border:solid color-mix(in srgb,var(--mark) 26%,var(--track)); border-width:0 1px 1px 0; transform:rotate(45deg);
+}
+.crew-card:focus { outline:0; }
+.crew-scroll { max-height:min(62vh,520px); overflow:auto; padding:14px 16px 13px; overflow-wrap:anywhere; }
+.crew-card header { display:flex; align-items:center; gap:10px; margin:0 28px 9px 0; }
+.crew-who { display:grid; min-width:0; }
+.crew-who strong { color:var(--title); font-size:14px; font-weight:650; }
+.crew-who span { color:var(--secondary); font-size:12px; }
+.crew-pill { margin-left:auto; flex:none; padding:1px 8px; border-radius:10px; font-size:11.5px; color:var(--tint); background:color-mix(in srgb,var(--mark) 14%,transparent); }
+.crew-card[data-state=waiting] .crew-pill { color:var(--cream); background:color-mix(in srgb,var(--cream) 14%,transparent); }
+.crew-card[data-state=failed] .crew-pill { color:var(--warning); background:color-mix(in srgb,var(--warning) 14%,transparent); }
+.crew-facts { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin:0 0 8px; color:var(--secondary); }
+.crew-task { color:var(--detail); }
+.crew-now { margin:0 0 4px; color:var(--title); }
+.crew-part { margin:12px 0 0; padding-top:10px; border-top:1px solid var(--line); }
+.crew-part h3 { margin:0 0 6px; color:var(--secondary); font-size:11px; font-weight:650; letter-spacing:.06em; text-transform:uppercase; }
+.crew-quote { margin:0; max-height:180px; overflow:auto; white-space:pre-wrap; color:var(--title); }
+.crew-part small { display:block; margin:6px 0 0; color:var(--secondary); }
+.crew-empty { margin:0; color:var(--secondary); }
+#chat #crew .crew-card button.crew-close { position:absolute; top:9px; right:9px; width:26px; min-height:26px; padding:0; border-radius:8px; font-size:17px; color:var(--detail); }
+#chat #crew .crew-card button:not(.crew-close,.crew-row-link) { min-height:30px; margin-top:8px; padding:5px 12px; }
+
+.crew-reply { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:end; margin-top:9px; }
+#chat #crew .crew-reply textarea {
+  margin:0; padding:8px 10px; resize:none; field-sizing:content; min-height:38px; max-height:132px;
+  border:1px solid color-mix(in srgb,var(--cream) 30%,var(--track)); border-radius:10px;
+  background:var(--background); color:var(--title); font:400 13.5px/1.45 -apple-system,BlinkMacSystemFont,"DejaVu Sans",sans-serif;
+}
+#chat #crew .crew-reply textarea:focus { border-color:var(--cream); outline:0; }
+#chat #crew .crew-reply button { margin:0; }
+.crew-reply small,.crew-problem { grid-column:1 / -1; margin:0; }
+.crew-problem { color:var(--warning); }
+
+.crew-history,.crew-roster { display:grid; gap:9px; margin:0; padding:0; list-style:none; }
+.crew-msg { padding-left:10px; border-left:2px solid color-mix(in srgb,var(--mark) 45%,transparent); }
+.crew-msg[data-dir=out] { border-left-color:color-mix(in srgb,var(--frond) 45%,transparent); }
+.crew-msg-head { display:flex; gap:6px; color:var(--secondary); font-size:11.5px; }
+.crew-msg-head time { margin-left:auto; flex:none; }
+.crew-msg p { margin:2px 0 0; max-height:7.6em; overflow:auto; white-space:pre-wrap; color:var(--detail); }
+.crew-roster { gap:2px; }
+#chat #crew button.crew-row-link { display:flex; width:100%; min-height:30px; gap:8px; padding:4px 6px; margin:0; border-radius:8px; color:var(--title); text-align:left; }
+.crew-row-link small { margin-left:auto; color:var(--secondary); }
+
+/* The turn a worker started credits it beside the model name. */
+#chat #messages .crew-cause {
+  gap:6px; min-height:22px; padding:1px 9px 1px 7px; border-radius:11px;
+  font-size:11.5px; font-weight:500; color:var(--secondary); background:color-mix(in srgb,var(--mark) 10%,transparent);
+}
+#chat #messages .crew-cause::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--mark); }
+#chat #messages .crew-cause:hover { color:var(--title); background:color-mix(in srgb,var(--mark) 18%,transparent); }
+
+.crew-voice { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+
+@keyframes crew-turn { to { transform:rotate(1turn); } }
+@keyframes crew-bloom {
+  from { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 0 color-mix(in srgb,var(--mark) 55%,transparent); }
+  to { box-shadow:inset 0 0 0 1.5px var(--mark),0 0 0 11px transparent; }
+}
+@keyframes crew-enter { from { opacity:0; transform:translateY(4px); } }
+@media (prefers-reduced-motion:no-preference) {
+  [data-state=working] > .crew-hit .crew-avatar::after { animation:crew-turn 1.8s linear infinite; }
+  .crew-node.is-hit .crew-avatar { animation:crew-bloom .6s ease-out; }
+  .crew-node,.crew-ask:not([hidden]),.crew-card:not([hidden]) { animation:crew-enter .2s ease-out; }
+}

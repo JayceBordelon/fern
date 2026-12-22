@@ -35,6 +35,21 @@ def read(content):
 
 PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", arguments={"id":"abc"})
 
+def own_server():
+    # Follow the name the CLI gives Fern's MCP server in each client's configuration.
+    args = sys.argv[1:]
+    for arg, value in zip(args, args[1:] + [""]):
+        if arg.startswith("mcp_servers.") and ".command=" in arg:
+            return arg.split(".")[1]
+        if arg == "--mcp-config":
+            return next(iter(json.loads(value)["mcpServers"]))
+        if arg == "--add-dir" and (Path(value) / ".agents" / "mcp_config.json").exists():
+            return next(iter(json.loads((Path(value) / ".agents" / "mcp_config.json").read_text())["mcpServers"]))
+    return "fern"
+
+SERVER = own_server()
+HANDOFF = f"mcp__{SERVER}__handoff"
+
 def selected(value):
     explicit = "install a package\n\nMy saved notes:\n- Use pnpm for package installs."
     return "Selected pnpm" if value == explicit else "Selected default"
@@ -252,7 +267,7 @@ for line in sys.stdin:
             if p.get("cursor") == "2":
                 reply({"data":[{"name":"cua_repl","tools":{"js":{}}}],"nextCursor":None})
             else:
-                reply({"data":[{"name":"garden","tools":{"task_list":{}}}],"nextCursor":"2"})
+                reply({"data":[{"name":SERVER,"tools":{"task_list":{}}}],"nextCursor":"2"})
         elif method == "turn/steer":
             if live and p["expectedTurnId"] == str(turn):
                 reply({"turnId":str(turn)})
@@ -283,7 +298,7 @@ for line in sys.stdin:
                 codex_demo()
             elif value == "connector":
                 event("item/completed", turnId=str(turn), item=dict(id="h", type="mcpToolCall",
-                      server="garden", tool="handoff", status="completed", arguments=PROPOSAL))
+                      server=SERVER, tool="handoff", status="completed", arguments=PROPOSAL))
                 done("Waiting for your decision.")
             elif value == "formats":
                 done("""## Verified findings
@@ -433,14 +448,41 @@ for line in sys.stdin:
             break
         if value == "connector":
             send(dict(type="control_request", request_id="handoff", request=dict(
-                subtype="can_use_tool", tool_name="mcp__garden__handoff", input=PROPOSAL)))
+                subtype="can_use_tool", tool_name=HANDOFF, input=PROPOSAL)))
             assert answer("handoff") == "allow"
             send({"type":"assistant","message":{"id":"h","content":[dict(type="tool_use",id="1",
-                 name="mcp__garden__handoff",input=PROPOSAL)]}})
+                 name=HANDOFF,input=PROPOSAL)]}})
             finish("Waiting for your decision.")
             break
         if value == "demo":
             claude_demo()
+            break
+        if value == "long":
+            # A lead that thinks, says what it does, starts a worker, then waits inside the turn.
+            def stream(**event):
+                send({"type":"stream_event","event":event,"session_id":thread,"parent_tool_use_id":None})
+            stream(type="message_start",message={"id":"m1","model":"claude-opus-5-5"})
+            stream(type="content_block_start",index=0,content_block={"type":"thinking","thinking":""})
+            stream(type="content_block_delta",index=0,delta={"type":"thinking_delta","thinking":"PRIVATE"})
+            stream(type="content_block_stop",index=0)
+            stream(type="content_block_start",index=1,content_block={"type":"text","text":""})
+            stream(type="content_block_delta",index=1,delta={"type":"text_delta","text":"Starting a worker."})
+            stream(type="content_block_stop",index=1)
+            start = {"type":"tool_use","id":"t1","name":f"mcp__{SERVER}__worker_start","input":{}}
+            stream(type="content_block_start",index=2,content_block=start)
+            send({"type":"assistant","message":{"id":"m1","content":[{**start,"input":{"title":"Check links"}}]},
+                  "session_id":thread,"parent_tool_use_id":None})
+            stream(type="content_block_stop",index=2)
+            stream(type="message_stop")
+            send({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1",
+                  "content":[{"type":"text","text":json.dumps({"worker":"w1","status":"working"})}]}]},
+                  "session_id":thread,"parent_tool_use_id":None})
+            time.sleep(1.2)
+            stream(type="message_start",message={"id":"m2","model":"claude-opus-5-5"})
+            stream(type="content_block_delta",index=0,delta={"type":"text_delta","text":"The worker finished."})
+            send({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"The worker finished."}]},
+                  "session_id":thread,"parent_tool_use_id":None})
+            send({"type":"result","session_id":thread,"subtype":"success","result":"The worker finished.","is_error":False})
             break
         if value.startswith("install a package"):
             finish(selected(value))
@@ -480,7 +522,7 @@ for line in sys.stdin:
             crash()
         if request["message"]["content"] == "connector":
             send({"event":"step_update","step_update":{"step_index":1,"step_type":"tool",
-                  "conversation_id":thread,"state":"DONE","tool_info":{"name":"mcp__garden__handoff","parameters":PROPOSAL}}})
+                  "conversation_id":thread,"state":"DONE","tool_info":{"name":HANDOFF,"parameters":PROPOSAL}}})
             send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Waiting for your decision."}})
             break
         if request["message"]["content"] == "demo":

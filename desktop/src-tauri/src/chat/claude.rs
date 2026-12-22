@@ -323,7 +323,7 @@ impl Decoder {
             next["status"] = "inProgress".into();
         }
         // Workers report a model of their own.
-        if !matches!(name, "Agent" | "Task") && !name.starts_with(activity::GARDEN) {
+        if !matches!(name, "Agent" | "Task") && !name.starts_with(activity::FERN) {
             activity::merge(&mut next, json!({"model":model}));
         }
         // The first stream block often precedes the arguments.
@@ -352,14 +352,14 @@ impl Decoder {
         let content = &block["content"];
         let text = content.as_str().or_else(|| content[0]["text"].as_str());
         let code = content["error_code"].as_str();
-        let garden = tool.item["text"]
+        let fern = tool.item["text"]
             .as_str()
-            .is_some_and(|name| name.starts_with(activity::GARDEN));
+            .is_some_and(|name| name.starts_with(activity::FERN));
         if code.is_some() || block["is_error"] == true {
             let message = code.or(text).unwrap_or_default();
             activity::merge(&mut tool.item, activity::failure(message));
-        } else if garden {
-            activity::merge(&mut tool.item, activity::garden(content));
+        } else if fern {
+            activity::merge(&mut tool.item, activity::fern_reply(content));
         }
         if !tool.item["text"].is_null() {
             out.push(json!({"type":"item","item":tool.item}));
@@ -728,7 +728,7 @@ mod tests {
         ));
         let agent = json!({"description":"Audit login","subagent_type":"Explore"});
         let links = json!({"title":"Check links"});
-        let start = "mcp__garden__worker_start";
+        let start = "mcp__fern__worker_start";
         let events = d.push(&assistant(
             "m",
             json!([call("a", "Agent", agent), call("b", start, links)]),

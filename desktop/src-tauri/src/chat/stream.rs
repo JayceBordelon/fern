@@ -438,7 +438,7 @@ pub(super) async fn drive(
                         let unique=!withdraw(&row,&mut pending,emit) && pending.len()<OPEN_PROMPTS
                             && row["request_id"].as_str().is_some_and(permissions::identifier);
                         let safe=unique && row["request"]["subtype"]=="can_use_tool";
-                        // This Garden request only proposes a call. A separate, single-use
+                        // This Fern request only proposes a call. A separate, single-use
                         // approval in the desktop is required before any other client starts.
                         if safe && row["request"]["tool_name"]==fern::handoff::TOOL && fern::handoff::acknowledge(&row["request"]["input"]).is_ok() {
                             send_control(&mut input,control(&row,true)).await?;
@@ -685,10 +685,10 @@ mod tests {
                 "example.org/docs",
             ),
             (
-                "mcp__garden__worker_stop",
+                "mcp__fern__worker_stop",
                 json!({"worker":"w1"}),
                 "mcp",
-                "mcp__garden__worker_stop",
+                "mcp__fern__worker_stop",
                 r#"{"worker":"w1"}"#,
             ),
         ] {

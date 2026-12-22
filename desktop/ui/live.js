@@ -1,0 +1,465 @@
+// The live layer: the lead and its workers sit on one stem above the composer. Messages
+// travel along the stem as pulses, out from the lead and back from each worker.
+import {family,modelName,line} from "./crew.js";
+
+const MAX_SHOWN=10;
+const states={working:"working",waiting:"waiting",done:"done",failed:"failed",stopped:"stopped"};
+const kinds={note:"Note",question:"Question",answer:"Answer",done:"Done",start:"Started"};
+const finals=new Set(["done","failed","stopped"]);
+const leaf=["M11.5 21v-8","M11.5 17Q2 17 2 8Q11.5 8 11.5 17Z","M11.5 13Q11.5 2.5 22 2.5Q22 13 11.5 13Z"];
+
+function el(tag,value="",cls=""){
+  const node=document.createElement(tag);
+  if(value)node.textContent=value;
+  if(cls)node.className=cls;
+  return node;
+}
+const set=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
+const reduced=()=>!!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const composing=event=>event.isComposing||event.keyCode===229;
+
+export function monogram(name){
+  return (/\p{L}|\p{N}/u.exec(name||"")?.[0]||"?").toUpperCase();
+}
+
+// How much each worker can show, from the room it gets on one line.
+export function density(width,count){
+  const each=(width-130)/Math.max(1,count);
+  return each>=148?"full":each>=86?"short":"dots";
+}
+
+// Launch order stays put. Past the limit, the oldest finished workers fold into a count.
+export function visible(workers,max=MAX_SHOWN){
+  let extra=Math.max(0,workers.length-max);
+  const shown=workers.filter(w=>!(extra>0&&finals.has(w.state)&&extra--));
+  return {shown:shown.slice(-max),folded:workers.length-Math.min(shown.length,max)};
+}
+
+export function statusLine(w){
+  if(w.state==="waiting")return w.question?"Asks: "+line(w.question.text,200):w.reason||"Waiting";
+  if(w.state==="done")return line(w.reply?.text||w.say||w.title,200)||"Finished";
+  if(w.state==="failed")return line(w.reply?.text||w.title,200)||"Failed";
+  if(w.state==="stopped")return line(w.reply?.text||w.title,200)||"Stopped";
+  return w.say||w.step||w.title||"Working";
+}
+
+// With only avatars on the line, one sentence counts who is in which state.
+export function tally(workers){
+  const words={working:"working",waiting:"waiting",done:"done",failed:"failed",stopped:"stopped"};
+  const counts=new Map();
+  for(const w of workers)counts.set(w.state,(counts.get(w.state)||0)+1);
+  return Object.keys(words).filter(state=>counts.has(state)).map(state=>counts.get(state)+" "+words[state]).join(" · ");
+}
+
+export function label(w){
+  const parts=[w.name+(w.name==="Worker"?" "+w.id:""),modelName(w.model),states[w.state]];
+  if(w.progress)parts.push(w.progress.join(" of "));
+  if(w.full)parts.push("full access");
+  parts.push(statusLine(w));
+  return parts.filter(Boolean).join(", ");
+}
+
+function ago(at,now=Date.now()){
+  const s=Math.max(0,Math.round((now-at)/1000));
+  if(s<45)return "now";
+  if(s<3600)return Math.round(s/60)+" min ago";
+  return new Date(at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+}
+
+function avatar(cls="crew-avatar"){
+  const node=el("span","",cls);
+  node.setAttribute("aria-hidden","true");
+  return node;
+}
+function leafMark(){
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 24 24");
+  leaf.forEach((d,i)=>{
+    const path=document.createElementNS(svg.namespaceURI,"path");
+    path.setAttribute("d",d);
+    if(i)path.setAttribute("class","leaf");
+    svg.append(path);
+  });
+  svg.setAttribute("aria-hidden","true");
+  return svg;
+}
+
+export function createLayer(mount,actions={}){
+  const band=el("div","","crew-band"), rail=el("div","","crew-rail"), row=el("ol","","crew-row");
+  const flight=el("div","","crew-flight"), caption=el("p","","crew-caption");
+  const ask=el("div","","crew-ask"), card=el("div","","crew-card");
+  const voice=el("span","","crew-voice");
+  rail.setAttribute("aria-hidden","true");flight.setAttribute("aria-hidden","true");
+  voice.setAttribute("aria-live","polite");
+  card.setAttribute("role","dialog");card.tabIndex=-1;card.hidden=true;ask.hidden=true;
+  band.append(rail,row,flight);
+  mount.append(band,caption,ask,card,voice);
+
+  const nodes=new Map(), queued=[], centers=new Map();
+  let view=null, open=null, opener=null, form=null, announced=new Set();
+
+  function node(id,lead=false){
+    let n=nodes.get(id);
+    if(n)return n;
+    const item=el("li","","crew-node"+(lead?" crew-lead":""));
+    const hit=el("button","","crew-hit"), face=avatar(), badge=el("span","","crew-badge");
+    const text=el("span","","crew-text"), name=el("span","","crew-name"), who=el("span"), meta=el("span","","crew-meta");
+    const status=el("span","","crew-line"), state=el("span","","crew-state"), chip=el("span","","crew-chip");
+    const say=el("span","","crew-say"), full=el("span","! full","crew-full");
+    hit.type="button";hit.setAttribute("aria-haspopup","dialog");hit.setAttribute("aria-expanded","false");
+    if(lead)face.append(leafMark());
+    face.append(badge);
+    name.append(who,meta);
+    status.append(full,state,chip,say);
+    text.append(name,status);
+    hit.append(face,text);item.append(hit);
+    hit.onclick=()=>open===id?close(true):show(id,{focus:false});
+    item.dataset.id=id;
+    n={item,hit,face,badge,who,meta,state,chip,say,full};
+    nodes.set(id,n);
+    return n;
+  }
+
+  function fill(n,{name,meta,state,chip,say,full=false,fam,title}){
+    set(n.who,name);
+    set(n.meta,meta?" · "+meta:"");
+    set(n.state,state);
+    set(n.chip,chip);n.chip.hidden=!chip;
+    set(n.say,say);
+    n.full.hidden=!full;
+    n.item.dataset.family=fam;
+    n.hit.title=title;
+    n.hit.setAttribute("aria-label",title);
+    n.hit.setAttribute("aria-expanded",String(open===n.item.dataset.id));
+  }
+
+  function render(next){
+    view=next;
+    const {workers,starting=[],questions=[],lead={}}=next;
+    mount.hidden=!workers.length&&!starting.length;
+    if(mount.hidden){close();return;}
+    const {shown,folded}=visible(workers);
+    const items=[];
+    const head=node("lead",true);
+    const leadState=lead.state==="working"?"working":"idle";
+    head.item.dataset.state=leadState;
+    head.badge.dataset.held=lead.held?String(lead.held):"";
+    fill(head,{name:"Lead",meta:lead.model||"",state:lead.held?lead.held+" held":leadState,chip:"",say:"",
+      fam:"lead",title:["Lead",lead.model,leadState,lead.held?lead.held+" messages held for the lead":""].filter(Boolean).join(", ")});
+    items.push(head.item);
+    if(folded){
+      const more=node("more");
+      more.item.className="crew-node crew-more";
+      more.face.dataset.mono="+"+folded;
+      fill(more,{name:"Earlier",meta:"",state:folded+" finished",chip:"",say:"",fam:"other",
+        title:folded+" earlier workers finished. Open the lead to see them all."});
+      more.hit.onclick=()=>show("lead",{focus:false});
+      items.push(more.item);
+    }
+    for(const w of shown){
+      const n=node(w.id);
+      n.item.dataset.state=w.state;
+      n.face.dataset.mono=monogram(w.name==="Worker"?w.id.replace(/^w/,""):w.name);
+      fill(n,{name:w.name==="Worker"?w.id:w.name,meta:modelName(w.model),state:states[w.state],
+        chip:w.progress?w.progress.join("/"):"",say:statusLine(w),full:w.full,fam:family(w.model),title:label(w)});
+      items.push(n.item);
+    }
+    for(const s of starting){
+      const n=node("new:"+s.id);
+      n.item.classList.add("crew-ghost");
+      n.item.dataset.state="starting";
+      n.hit.disabled=true;
+      fill(n,{name:"Starting",meta:"",state:"starting",chip:"",say:s.title,fam:"lead",title:"Starting a worker"+(s.title?": "+s.title:"")});
+      items.push(n.item);
+    }
+    const keep=new Set(items);
+    for(const [id,n] of nodes)if(!keep.has(n.item)){n.item.remove();if(id.startsWith("new:"))nodes.delete(id);}
+    items.forEach((item,i)=>{if(row.children[i]!==item)row.insertBefore(item,row.children[i]||null);});
+    mount.dataset.density=density(band.clientWidth||mount.clientWidth||730,shown.length+starting.length+(folded?1:0));
+    set(caption,tally(workers));
+    renderAsk(questions);
+    layout();
+    if(open)fillCard();
+    while(queued.length)play(queued.shift());
+  }
+
+  function renderAsk(questions){
+    const first=questions[0];
+    ask.hidden=!first;
+    if(!first)return;
+    ask.dataset.family=family(first.model);
+    const mark=avatar("crew-avatar crew-mini");
+    mark.dataset.mono=monogram(first.name);
+    const who=el("strong",(first.name==="Worker"?first.id:first.name)+" asks");
+    const text=el("q",line(first.question.text,240));
+    const reply=el("button","Reply","positive");
+    reply.type="button";
+    reply.onclick=()=>show(first.id,{reply:true});
+    const parts=[mark,who,text];
+    if(questions.length>1)parts.push(el("small","+"+(questions.length-1)+" more"));
+    parts.push(reply);
+    ask.replaceChildren(...parts);
+    ask.title=first.question.text;
+    if(!announced.has(first.question.seq)){
+      announced.add(first.question.seq);
+      set(voice,(first.name==="Worker"?first.id:first.name)+" asks: "+line(first.question.text,200));
+    }
+  }
+
+  // Avatar centers along the stem, for the rail and for pulses.
+  function layout(){
+    centers.clear();
+    const box=band.getBoundingClientRect?.();
+    if(!box)return;
+    for(const [id,n] of nodes){
+      if(!n.item.isConnected)continue;
+      const r=n.face.getBoundingClientRect();
+      centers.set(id,r.left+r.width/2-box.left);
+    }
+    const xs=[...centers.values()];
+    const first=centers.get("lead")??0, last=Math.max(first,...xs);
+    rail.style.left=first+"px";
+    rail.style.width=Math.max(0,last-first)+"px";
+  }
+
+  function centerOf(id){
+    if(id==="new")return [...centers.entries()].filter(([key])=>key.startsWith("new:")).at(-1)?.[1];
+    return centers.get(id);
+  }
+  function hueOf(id){
+    if(id==="lead"||id==="new")return "lead";
+    return nodes.get(id)?.item.dataset.family||"other";
+  }
+
+  function arrive(id,cls){
+    const n=id==="new"?[...nodes.entries()].filter(([key])=>key.startsWith("new:")).at(-1)?.[1]:nodes.get(id);
+    if(!n)return;
+    n.item.classList.remove(cls);
+    void n.item.offsetWidth;
+    n.item.classList.add(cls);
+    setTimeout(()=>n.item.classList.remove(cls),cls==="is-lit"?1400:700);
+  }
+
+  function travel(from,to,{kind,status}){
+    const x0=centerOf(from), x1=centerOf(to);
+    if(x0==null||x1==null||mount.hidden)return;
+    if(reduced()){
+      // A still highlight of the path and both ends replaces the moving pulse.
+      const span=el("span","","crew-span");
+      span.dataset.family=hueOf(from==="lead"?to:from);
+      span.style.left=Math.min(x0,x1)+"px";span.style.width=Math.abs(x1-x0)+"px";
+      flight.append(span);
+      setTimeout(()=>span.remove(),1400);
+      arrive(from,"is-lit");arrive(to,"is-lit");
+      return;
+    }
+    const dot=el("span","","crew-pulse");
+    dot.dataset.family=hueOf(from);
+    dot.dataset.kind=kind;
+    dot.dataset.dir=from==="lead"?"out":"in";
+    if(status)dot.dataset.status=status;
+    dot.style.left=x0+"px";
+    flight.append(dot);
+    const run=dot.animate?.([
+      {transform:"translateX(0) scale(.6)",opacity:0},
+      {transform:`translateX(${(x1-x0)*.08}px) scale(1)`,opacity:1,offset:.08},
+      {transform:`translateX(${(x1-x0)*.92}px) scale(1)`,opacity:1,offset:.92},
+      {transform:`translateX(${x1-x0}px) scale(.6)`,opacity:0}
+    ],{duration:Math.min(1500,460+Math.abs(x1-x0)*1.3),easing:"cubic-bezier(.45,0,.25,1)"});
+    const land=()=>{dot.remove();arrive(to,"is-hit");};
+    if(run)run.onfinish=land;else land();
+  }
+
+  function play(p){
+    // A hidden window catches up on state, not on traffic that is already over.
+    if(Date.now()-p.at>2500)return;
+    if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
+    if(p.to==="*"){
+      for(const w of view?.workers||[])if(!finals.has(w.state))travel("lead",w.id,p);
+      return;
+    }
+    if(p.kind==="start"&&p.to!=="new"&&!p.arrive){arrive(p.to,reduced()?"is-lit":"is-hit");return;}
+    travel(p.from,p.to,p);
+  }
+
+  // --- The card that opens beside a worker or the lead.
+
+  function section(title,...body){
+    const part=el("section","","crew-part");
+    part.append(el("h3",title),...body);
+    return part;
+  }
+  function message(entry,w){
+    const item=el("li","","crew-msg");
+    item.dataset.dir=entry.dir;
+    const who=entry.dir==="in"?(w.name==="Worker"?w.id:w.name):entry.by==="you"?"You":"Lead";
+    const kind=entry.kind==="done"&&entry.status&&entry.status!=="idle"?entry.status[0].toUpperCase()+entry.status.slice(1):kinds[entry.kind]||entry.kind;
+    const head=el("span",who+" · "+kind+(entry.answered?" · answered":"")+(entry.failed?" · not delivered":""),"crew-msg-head");
+    head.append(el("time",ago(entry.at)));
+    item.append(head,el("p",entry.text||"(no text)"));
+    return item;
+  }
+  function replyForm(w){
+    if(form?.worker===w.id&&form.seq===w.question.seq)return form.node;
+    const node=el("form","","crew-reply"), field=el("textarea"), send=el("button","Send reply","positive");
+    const note=el("small","Goes straight to "+(w.name==="Worker"?w.id:w.name)+" as an answer to this question.");
+    const problem=el("p","","crew-problem");
+    problem.setAttribute("role","alert");problem.hidden=true;
+    field.rows=2;field.maxLength=65536;field.placeholder="Reply to "+(w.name==="Worker"?w.id:w.name);
+    field.setAttribute("aria-label","Reply to "+(w.name==="Worker"?w.id:w.name));
+    send.type="submit";
+    const sync=()=>{send.disabled=!field.value.trim()||node.dataset.busy==="true";};
+    field.oninput=sync;sync();
+    field.onkeydown=event=>{
+      if(composing(event))return;
+      if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();if(!event.repeat)node.requestSubmit();}
+    };
+    const {seq}=w.question, worker=w.id;
+    node.onsubmit=async event=>{
+      event.preventDefault();
+      const value=field.value.trim();
+      if(!value||node.dataset.busy==="true")return;
+      node.dataset.busy="true";sync();problem.hidden=true;
+      try{
+        await actions.reply?.(worker,value,seq);
+        field.value="";
+      }catch(reason){
+        problem.textContent=String(reason?.message||reason||"Could not send the reply.");
+        problem.hidden=false;
+      }finally{delete node.dataset.busy;sync();}
+    };
+    node.append(field,send,note,problem);
+    form={worker,seq,node,field};
+    return node;
+  }
+
+  function workerCard(w){
+    const head=el("header");
+    const face=avatar();face.dataset.mono=monogram(w.name);face.append(el("span","","crew-badge"));
+    const names=el("div","","crew-who");
+    names.append(el("strong",w.name==="Worker"?w.id:w.name),el("span",[modelName(w.model),w.effort,w.id].filter(Boolean).join(" · ")));
+    const state=el("span",states[w.state],"crew-pill");
+    head.append(face,names,state);
+    const parts=[head];
+    const facts=[];
+    if(w.full)facts.push(el("span","! Full access","crew-full"));
+    if(w.title)facts.push(el("span",w.title,"crew-task"));
+    if(w.progress)facts.push(el("span",w.progress.join("/")+(w.step?" · "+w.step:""),"crew-chip"));
+    if(Number.isFinite(w.cost))facts.push(el("span","Est. $"+w.cost.toFixed(w.cost>=.1?3:4),"crew-cost"));
+    if(facts.length){const row=el("p","","crew-facts");row.append(...facts);parts.push(row);}
+    if(w.say&&!finals.has(w.state))parts.push(el("p",w.say,"crew-now"));
+    if(w.question)parts.push(section("Question",el("p",w.question.text,"crew-quote"),replyForm(w)));
+    if(w.reply)parts.push(section(w.reply.status==="failed"?"Failed":w.reply.status==="stopped"?"Stopped":"Final reply",el("p",w.reply.text||"(no reply)","crew-quote")));
+    if(w.note&&w.note.seq!==w.reply?.seq)parts.push(section("Latest note",el("p",w.note.text,"crew-quote")));
+    const history=el("ol","","crew-history");
+    history.append(...w.history.map(entry=>message(entry,w)));
+    parts.push(section("Messages",w.history.length?history:el("p","No messages yet.","crew-empty")));
+    return parts;
+  }
+
+  function leadCard(){
+    const {lead={},workers=[]}=view||{};
+    const head=el("header");
+    const face=avatar();face.append(leafMark());
+    const names=el("div","","crew-who");
+    names.append(el("strong","Lead"),el("span",lead.model||"This chat"));
+    head.append(face,names,el("span",lead.state==="working"?"working":"idle","crew-pill"));
+    const parts=[head];
+    const held=lead.waiting||[];
+    if(held.length){
+      const list=el("ol","","crew-history");
+      list.append(...held.map(m=>{
+        const item=el("li","","crew-msg");item.dataset.dir="in";
+        const head=el("span",(view.workers.find(w=>w.id===m.from)?.name||m.from)+" · "+(kinds[m.kind]||m.kind),"crew-msg-head");
+        item.append(head,el("p",m.text));
+        return item;
+      }));
+      const now=el("button","Send to the lead now");
+      now.type="button";
+      now.onclick=()=>{if(!actions.flush?.())now.textContent="The lead is busy. Sending when it can.";};
+      parts.push(section("Held for the lead",list,el("small","Notes go with the next question or result, or after 30 seconds."),now));
+    }else if(lead.own)parts.push(el("p","Questions and results reach the lead at once. Notes follow within 30 seconds.","crew-now"));
+    else parts.push(el("p","This run’s lead works outside this chat. Messages to it are shown, not delivered here.","crew-now"));
+    const roster=el("ol","","crew-roster");
+    roster.append(...workers.map(w=>{
+      const item=el("li"), go=el("button","","crew-row-link");
+      const face=avatar("crew-avatar crew-mini");face.dataset.mono=monogram(w.name);
+      go.type="button";go.dataset.family=family(w.model);go.dataset.state=w.state;
+      go.append(face,el("span",w.name==="Worker"?w.id:w.name),el("small",[modelName(w.model),states[w.state],w.progress?.join("/")].filter(Boolean).join(" · ")));
+      go.onclick=()=>show(w.id,{focus:true});
+      item.append(go);
+      return item;
+    }));
+    parts.push(section("Workers",roster));
+    return parts;
+  }
+
+  function fillCard(){
+    if(!open)return;
+    const w=view?.workers.find(x=>x.id===open);
+    if(open!=="lead"&&!w){close();return;}
+    // Updates arrive while someone reads or types here. Keep their place and their cursor.
+    const typing=!!form&&document.activeElement===form.field;
+    const [start,end]=typing?[form.field.selectionStart,form.field.selectionEnd]:[0,0];
+    const scroll=card.querySelector?.(".crew-scroll")?.scrollTop??0;
+    card.dataset.family=open==="lead"?"lead":family(w.model);
+    card.dataset.state=open==="lead"?"":w.state;
+    const shut=el("button","×","crew-close"), body=el("div","","crew-scroll");
+    shut.type="button";shut.setAttribute("aria-label","Close");
+    shut.onclick=()=>close(true);
+    body.append(...(open==="lead"?leadCard():workerCard(w)));
+    card.replaceChildren(shut,body);
+    card.setAttribute("aria-label",open==="lead"?"Lead":(w.name==="Worker"?w.id:w.name));
+    body.scrollTop=scroll;
+    if(typing&&form.field.isConnected){
+      form.field.focus({preventScroll:true});
+      form.field.setSelectionRange?.(start,end);
+    }
+    place();
+  }
+
+  function place(){
+    const x=centers.get(open==="lead"?"lead":open)??0;
+    const width=mount.clientWidth||400, size=Math.min(400,width);
+    const left=Math.max(0,Math.min(width-size,x-34));
+    card.style.left=left+"px";
+    card.style.setProperty("--point",Math.max(14,Math.min(size-14,x-left))+"px");
+  }
+
+  function show(id,{reply=false,focus=true}={}){
+    if(open!==id)form=null;
+    opener=nodes.get(id)?.hit||document.activeElement;
+    open=id;card.hidden=false;
+    for(const [key,n] of nodes)n.hit.setAttribute("aria-expanded",String(key===id));
+    fillCard();
+    if(reply&&form)form.field.focus({preventScroll:true});
+    else if(focus)card.focus({preventScroll:true});
+  }
+  // `restore` returns focus to the worker, unless the person clicked somewhere else.
+  function close(restore=false){
+    if(!open)return;
+    const inside=card.contains(document.activeElement);
+    open=null;form=null;card.hidden=true;card.replaceChildren();
+    for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
+    if((restore||inside)&&opener?.isConnected)opener.focus?.({preventScroll:true});
+  }
+
+  // Escape stops the lead's turn elsewhere. While the card is open it closes the card first.
+  document.addEventListener("keydown",event=>{
+    if(open&&event.key==="Escape"&&!composing(event)){event.preventDefault();event.stopImmediatePropagation();close(true);}
+  },true);
+  document.addEventListener("pointerdown",event=>{
+    if(open&&!card.contains(event.target)&&!band.contains(event.target)&&!ask.contains(event.target))close();
+  },true);
+  globalThis.ResizeObserver&&new ResizeObserver(()=>{if(view)render(view);}).observe(mount);
+
+  return {
+    render,
+    // Traffic plays after the next render, so a new seat exists before a pulse heads to it.
+    pulse(p){queued.push({...p,at:Date.now()});},
+    show,close,
+    reset(){close();queued.length=0;announced=new Set();
+      for(const n of nodes.values())n.item.remove();nodes.clear();mount.hidden=true;ask.hidden=true;},
+    get open(){return open;}
+  };
+}

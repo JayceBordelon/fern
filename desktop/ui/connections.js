@@ -48,8 +48,8 @@ function keep(snapshot,harness){
   for(const [other,view] of seen)if(workspace && view.workspace && view.workspace!==workspace)seen.delete(other);
   const servers=new Map();
   for(const server of Array.isArray(snapshot.servers)?snapshot.servers:[]){
-    // Fern adds the Garden to every chat itself.
-    if(typeof server?.name==="string" && server.name!=="garden")servers.set(server.name,server);
+    // Fern adds its own server to every chat itself.
+    if(typeof server?.name==="string" && server.name!=="fern")servers.set(server.name,server);
   }
   seen.set(harness,{state,complete,at,workspace,servers});
 }
