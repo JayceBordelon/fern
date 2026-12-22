@@ -280,7 +280,7 @@ export function createLayer(mount,actions={}){
     renderAsk(questions);
     layout();
     if(open)fillCard();
-    while(queued.length)play(queued.shift());
+    for(const p of queued.splice(0))play(p)
   }
 
   function renderAsk(questions){
@@ -464,6 +464,12 @@ export function createLayer(mount,actions={}){
     if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
     if(p.kind==="start"&&p.to!=="new"&&!p.arrive){arrive(p.to,reduced()?"is-lit":"is-hit");return;}
     if(exchanges.has(p)){
+      // A worker_send call can precede the resumed worker's agent_start by several
+      // frames. Wait for that seat instead of routing both ends to the Orchestrator.
+      if(p.from==="lead"&&!nodes.has(p.to)){
+        queued.push(p)
+        return
+      }
       const send=()=>{
         if(!exchanges.has(p))return;
         travel(p.from,p.to,p);
@@ -742,7 +748,8 @@ export function createLayer(mount,actions={}){
       if(seat){seat.to=p.to;seat.arrive=true;return;}
     }
     const trip={...p,at:Date.now()};
-    if(p.from.startsWith("w")&&p.to.startsWith("w"))exchanges.add(trip);
+    const resume=p.from==="lead"&&p.kind!=="start"&&!nodes.has(p.to)
+    if(p.to.startsWith("w")&&(p.from.startsWith("w")||resume))exchanges.add(trip)
     queued.push(trip);
   }
   function clearPulses(){

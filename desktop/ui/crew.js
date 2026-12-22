@@ -136,8 +136,10 @@ export class Crew {
       }
       w.seq=seq;w.changed=time;
       if(item.kind==="agent_start"){
+        // A resume already has a message from its sender.
+        const first=!w.end
         beginAttempt(w);
-        return {id,started:true};
+        return {id,started:first}
       }
       if(item.kind==="agent_end"){
         if(!finals.has(w.state))finishAttempt(w,item.ok===false||item.ok===0?"failed":"done",seq,replay);
