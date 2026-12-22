@@ -94,6 +94,9 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
         if to == "*" && let Some(recipients @ Value::Array(_)) = m.get("recipients") {
             msg["recipients"] = recipients.clone();
         }
+        if kind == "question" && let Some(referred) = m.get("referred").and_then(Value::as_bool) {
+            msg["referred"] = referred.into();
+        }
         if to == "lead" {
             let original = |key: &str| m.get(key)?.as_i64().filter(|n| (0..seq).contains(n));
             if kind == "note"
@@ -210,7 +213,8 @@ async fn roster(
                 };
                 emit("live-row", row);
             } else if let Some(msg) = parse_msg(&line, run) {
-                // The roster is the layer's single ordered source for lifecycle and traffic.
+                // Referral updates repeat the original question's sequence.
+                // Keep the replay cursor monotonic and deliver every update.
                 after = after.max(msg["seq"].as_i64().unwrap_or_default());
                 emit("live-msg", json!({"run":run,"replay":replay,"msg":msg}));
             }
@@ -712,6 +716,48 @@ mod tests {
         );
         assert_eq!(events.iter().filter(|e| *e == "agent").count(), 10);
         assert_eq!(events.last().unwrap(), "disconnected");
+    }
+
+    #[test]
+    fn roster_forwards_referrals_and_clears_without_rewinding_the_cursor() {
+        let mut question = json!({"msg":{"v":1,"run":"r","from":"w1","to":"lead","kind":"question",
+            "text":"Which file?","re":null,"ts_ms":0,"seq":4}});
+        let plain = question.to_string();
+        question["msg"]["referred"] = true.into();
+        let referred = question.to_string();
+        let lines = [
+            r#"{"snapshot":"begin"}"#,
+            &plain,
+            r#"{"snapshot":"end"}"#,
+            r#"{"file":{"run_id":"r","seq":7,"path":"a"}}"#,
+            &referred,
+            &plain,
+        ];
+        let messages = RefCell::new(Vec::new());
+        let after = block_on(roster(
+            "r",
+            0,
+            future::ready(Ok(body(&lines))),
+            |name, data| {
+                if name == "live-msg" {
+                    let msg = &data["msg"];
+                    messages.borrow_mut().push((
+                        msg["seq"].clone(),
+                        data["replay"].clone(),
+                        msg.get("referred").cloned(),
+                    ));
+                }
+            },
+        ));
+        assert_eq!(after, 7);
+        assert_eq!(
+            messages.into_inner(),
+            [
+                (json!(4), json!(true), None),
+                (json!(4), json!(false), Some(json!(true))),
+                (json!(4), json!(false), None),
+            ]
+        );
     }
 
     #[test]
