@@ -108,10 +108,11 @@ async fn attempts() {
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let finished = ("idle".to_owned(), json!("done"));
 
-        // A start and its follow-up both leave Antigravity's policy in charge and take the task
-        // over stdin, which closes only once the answer is in.
+        // Start and resume both use the terminal sandbox and take the task over
+        // stdin, which closes only once the answer is in.
         let edit = start(&base, "edit", "edit", false).await;
         assert_eq!(settled(&base, &edit).await, finished);
+        assert!(given("args").contains("--sandbox\n"));
         assert!(!given("args").contains("--dangerously"));
         assert!(!given("args").contains(CANARY));
         assert!(given("input").contains(CANARY));
@@ -120,6 +121,7 @@ async fn attempts() {
         tool(&base, "worker_send", follow_up).await;
         assert_eq!(settled(&base, &edit).await, finished);
         assert!(given("args").contains("--conversation\nc1\n"));
+        assert!(given("args").contains("--sandbox\n"));
         assert!(!given("args").contains("--dangerously"));
         assert!(!given("args").contains(CANARY));
         let report =

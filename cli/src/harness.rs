@@ -796,8 +796,16 @@ fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(T
     agy_workspace_at(&config, agent.is_none() && orchestrate)
 }
 
+fn private_tempdir(prefix: &str) -> std::io::Result<TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    Builder::new()
+        .prefix(prefix)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
 fn agy_workspace_at(config: &Value, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
-    let workspace = Builder::new().prefix("fern-agy-").tempdir()?;
+    let workspace = private_tempdir("fern-agy-")?;
     let agents = workspace.path().join(".agents");
     fs::create_dir(&agents)?;
     if orchestrate {
@@ -872,6 +880,52 @@ fn set_content_off(command: &mut Command) {
     }
 }
 
+// Claude already allows reads (except protected files) and writes to cwd and its
+// own TMPDIR. A Cargo target under cwd needs no additional write grant. In
+// particular, never turn an inherited CARGO_TARGET_DIR into a writable root.
+fn claude_worker_settings() -> Value {
+    json!({
+        "sandbox": {
+            "enabled": true,
+            "failIfUnavailable": true,
+            "autoAllowBashIfSandboxed": true,
+            "allowUnsandboxedCommands": false,
+            // Claude Code 2.1.354 has a separate macOS domain rule list.
+            // The runtime rejects a bare "*" in allowedDomains.
+            "network": {"allow": ["*"], "allowLocalBinding": true}
+        }
+    })
+}
+
+fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf>) -> Value {
+    // agy 1.6.1 restricts reads outside the workspace, including toolchains.
+    // Grant the Cargo binaries and cache separately to leave credentials out.
+    let root = |key: &str, default: &str| {
+        get(key)
+            .filter(|p| p.is_absolute() && p.parent().is_some() && Some(p.as_path()) != home)
+            .or_else(|| home.map(|h| h.join(default)))
+    };
+    let mut allow = vec!["read_url(*)".to_owned(), "download_url(*)".to_owned()];
+    let cargo = root("CARGO_HOME", ".cargo");
+    let paths = ["bin", "registry", "git"].map(|name| cargo.as_ref().map(|dir| dir.join(name)));
+    for path in paths
+        .into_iter()
+        .chain([
+            root("RUSTUP_HOME", ".rustup"),
+            root("NVM_DIR", ".nvm"),
+            root("VOLTA_HOME", ".volta"),
+        ])
+        .flatten()
+    {
+        if let Some(path) = path.to_str()
+            && !path.contains(['*', '(', ')', '\n', '\r'])
+        {
+            allow.push(format!("read_file({path})"));
+        }
+    }
+    json!({"allowNonWorkspaceAccess": false, "permissions": {"allow": allow}})
+}
+
 #[expect(clippy::too_many_arguments)]
 fn worker_at(
     exe: &Path,
@@ -885,9 +939,22 @@ fn worker_at(
     full: bool,
 ) -> Result<Prepared> {
     let worker_prompt = format!("{prompt}{}", worker_note(id));
-    let (mut command, workspace, input) = match harness {
+    let mut command = Command::new(exe);
+    let workspace = match harness {
+        "agy" => Some(agy_workspace(run, Some(id), false)?.0),
+        _ if !full => Some(private_tempdir("fern-worker-")?),
+        _ => None,
+    };
+    // The process monitor keeps this directory alive until the child exits.
+    // Reuse agy's existing --add-dir so it can also write temporary files.
+    if !full && let Some(dir) = &workspace {
+        command.env("TMPDIR", dir.path());
+        if harness == "claude" {
+            command.env("CLAUDE_CODE_TMPDIR", dir.path());
+        }
+    }
+    let input = match harness {
         "claude" => {
-            let mut command = Command::new(exe);
             command.args([
                 "-p",
                 "--input-format",
@@ -903,6 +970,9 @@ fn worker_at(
             if full {
                 command.arg("--dangerously-skip-permissions");
             } else {
+                // --permission-prompts none rejects any command that still needs
+                // approval. Cover both Cargo invocations without excluding either
+                // from the sandbox or granting every Bash command.
                 command.args([
                     "--permission-mode",
                     "acceptEdits",
@@ -911,10 +981,13 @@ fn worker_at(
                     "--setting-sources",
                     "project,local",
                     "--settings",
-                    r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true}}"#,
+                    &claude_worker_settings().to_string(),
                     "--strict-mcp-config",
                     "--allowedTools",
-                    "Edit,Write,NotebookEdit,mcp__fern__*",
+                    concat!(
+                        "Edit,Write,NotebookEdit,mcp__fern__*,WebSearch,WebFetch,",
+                        "Bash(cargo *),Bash(CARGO_TARGET_DIR=* cargo *),Bash(curl *)"
+                    ),
                 ]);
             }
             command
@@ -923,10 +996,9 @@ fn worker_at(
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
-            (command, None, Some(claude_input(&worker_prompt)))
+            Some(claude_input(&worker_prompt))
         }
         "codex" => {
-            let mut command = Command::new(exe);
             command.arg("exec");
             if resume.is_some() {
                 command.arg("resume");
@@ -939,6 +1011,9 @@ fn worker_at(
                 "apps",
                 "--disable",
                 "plugins",
+                // --search is a top-level flag, not an exec or resume option.
+                "-c",
+                "web_search=\"live\"",
                 "-m",
                 model,
                 "-c",
@@ -949,23 +1024,31 @@ fn worker_at(
             ));
             if full {
                 command.arg("--dangerously-bypass-approvals-and-sandbox");
-            } else if resume.is_some() {
-                command.args(["-c", "sandbox_mode=\"workspace-write\""]);
             } else {
-                command.args(["-s", "workspace-write"]);
+                if resume.is_some() {
+                    command.args(["-c", "sandbox_mode=\"workspace-write\""]);
+                } else {
+                    command.args(["-s", "workspace-write"]);
+                }
+                command.args([
+                    "-c",
+                    "sandbox_workspace_write.network_access=true",
+                    "-c",
+                    "sandbox_workspace_write.exclude_slash_tmp=true",
+                    "-c",
+                    "sandbox_workspace_write.exclude_tmpdir_env_var=false",
+                ]);
             }
             command.args(codex_config(&fern_command()?, &mcp_args(run, Some(id)))?);
             if let Some(resume) = resume {
                 command.arg(resume);
             }
             command.arg(worker_prompt);
-            (command, None, None)
+            None
         }
         "agy" => {
-            let (workspace, _) = agy_workspace(run, Some(id), false)?;
-            let mut command = Command::new(exe);
             command.args(["--no-server", "--add-dir"]);
-            command.arg(workspace.path());
+            command.arg(workspace.as_ref().expect("agy workspace").path());
             command.args([
                 "--input-format",
                 "stream-json",
@@ -976,16 +1059,19 @@ fn worker_at(
                 "--effort",
                 effort,
             ]);
-            // Without full access the user's own Antigravity policy stays in charge. Nobody can
-            // approve a prompt in a headless turn, so it can deny what needs review.
             if full {
                 command.arg("--dangerously-skip-permissions");
+            } else {
+                let settings = agy_worker_settings(env::home_dir().as_deref(), |key| {
+                    env::var_os(key).map(PathBuf::from)
+                });
+                command.args(["--sandbox", "--settings", &settings.to_string()]);
             }
             if let Some(resume) = resume {
                 command.args(["--conversation", resume]);
             }
             let message = json!({"event": "user", "message": {"content": worker_prompt}});
-            (command, Some(workspace), Some(format!("{message}\n")))
+            Some(format!("{message}\n"))
         }
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     };
@@ -1352,9 +1438,11 @@ mod tests {
         };
         // The wildcard already lets a sandboxed worker call every tool of the Fern server.
         let sandboxed = claude(false);
-        assert_eq!(
-            flag(&sandboxed, "--allowedTools").as_deref(),
-            Some("Edit,Write,NotebookEdit,mcp__fern__*")
+        assert!(
+            flag(&sandboxed, "--allowedTools")
+                .unwrap()
+                .split(',')
+                .any(|name| name == "mcp__fern__*")
         );
         let full = claude(true);
         assert!(full.contains(&"--dangerously-skip-permissions".to_owned()));
@@ -1453,22 +1541,152 @@ mod tests {
                         Some("sandbox_mode=\"workspace-write\""),
                     ),
                     "codex" => (after("-s"), Some("workspace-write")),
-                    // Fern names no limit of its own, so the user's Antigravity policy applies.
-                    _ => (None, None),
+                    "agy" => (
+                        args.iter().find(|a| *a == "--sandbox").map(String::as_str),
+                        Some("--sandbox"),
+                    ),
+                    _ => unreachable!(),
                 };
                 assert_eq!(limit, expected.filter(|_| !full), "{case}");
+                if full {
+                    assert!(after("--settings").is_none(), "{case}");
+                    assert!(env_value(&worker.cmd, "TMPDIR").is_none(), "{case}");
+                }
                 if harness == "claude" && !full {
                     let settings: Value =
                         serde_json::from_str(after("--settings").unwrap()).unwrap();
                     assert_eq!(
                         settings,
                         json!({"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true,
-                            "allowUnsandboxedCommands": false, "failIfUnavailable": true}})
+                            "allowUnsandboxedCommands": false, "failIfUnavailable": true,
+                            "network": {"allow": ["*"], "allowLocalBinding": true}}})
                     );
                     assert_eq!(after("--permission-prompts"), Some("none"));
                     assert_eq!(after("--setting-sources"), Some("project,local"));
                 }
             }
+        }
+    }
+
+    fn sandboxed_worker(harness: &str, resume: Option<&str>) -> Prepared {
+        let exe = Path::new("/stub").join(harness);
+        worker_at(&exe, harness, "r1", "w1", "m", "low", "task", resume, false).unwrap()
+    }
+
+    #[test]
+    fn claude_approves_web_and_build_tools_inside_the_sandbox() {
+        for resume in [None, Some("saved")] {
+            let worker = sandboxed_worker("claude", resume);
+            let args = strings(&worker.cmd);
+            let tools = args.windows(2).find(|a| a[0] == "--allowedTools").unwrap();
+            assert_eq!(
+                tools[1].split(',').collect::<Vec<_>>(),
+                [
+                    "Edit",
+                    "Write",
+                    "NotebookEdit",
+                    "mcp__fern__*",
+                    "WebSearch",
+                    "WebFetch",
+                    "Bash(cargo *)",
+                    "Bash(CARGO_TARGET_DIR=* cargo *)",
+                    "Bash(curl *)",
+                ]
+            );
+            assert!(!args.iter().any(|a| a == "--add-dir"));
+        }
+    }
+
+    #[test]
+    fn codex_uses_live_search_and_workspace_network_even_without_user_config() {
+        for resume in [None, Some("saved")] {
+            let worker = sandboxed_worker("codex", resume);
+            let args = strings(&worker.cmd);
+            assert!(args.iter().any(|a| a == "--ignore-user-config"));
+            for setting in [
+                "web_search=\"live\"",
+                "sandbox_workspace_write.network_access=true",
+                "sandbox_workspace_write.exclude_slash_tmp=true",
+                "sandbox_workspace_write.exclude_tmpdir_env_var=false",
+            ] {
+                assert!(args.windows(2).any(|a| a == ["-c", setting]), "{setting}");
+            }
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a == "--add-dir" || a.contains("writable_roots"))
+            );
+        }
+    }
+
+    #[test]
+    fn agy_grants_url_access_and_read_only_toolchains_per_session() {
+        for resume in [None, Some("saved")] {
+            let worker = sandboxed_worker("agy", resume);
+            let args = strings(&worker.cmd);
+            let flag = |name| &args.windows(2).find(|a| a[0] == name).unwrap()[1];
+            let settings: Value = serde_json::from_str(flag("--settings")).unwrap();
+            assert_eq!(settings["allowNonWorkspaceAccess"], false);
+            let grants = settings["permissions"]["allow"].as_array().unwrap();
+            assert!(grants.contains(&json!("read_url(*)")));
+            assert!(grants.contains(&json!("download_url(*)")));
+            for rule in grants {
+                let rule = rule.as_str().unwrap();
+                assert!(
+                    matches!(rule, "read_url(*)" | "download_url(*)")
+                        || (rule.starts_with("read_file(/") && !rule.contains('*')),
+                    "{rule}"
+                );
+            }
+            assert_eq!(
+                Some(flag("--add-dir").clone()),
+                env_value(&worker.cmd, "TMPDIR")
+            );
+        }
+    }
+
+    #[test]
+    fn agy_toolchain_grants_cover_defaults_and_custom_roots_without_opening_home() {
+        let home = Path::new("/fixture/local builder");
+        let settings = agy_worker_settings(Some(home), |key| match key {
+            "CARGO_HOME" => Some("/tools/cargo".into()),
+            "VOLTA_HOME" => Some(home.into()),
+            "NVM_DIR" => Some("/".into()),
+            _ => None,
+        });
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!([
+                "read_url(*)",
+                "download_url(*)",
+                "read_file(/tools/cargo/bin)",
+                "read_file(/tools/cargo/registry)",
+                "read_file(/tools/cargo/git)",
+                "read_file(/fixture/local builder/.rustup)",
+                "read_file(/fixture/local builder/.nvm)",
+                "read_file(/fixture/local builder/.volta)"
+            ])
+        );
+    }
+
+    #[test]
+    fn worker_temp_directories_are_private_and_removed_after_each_attempt() {
+        for harness in ["claude", "codex", "agy"] {
+            let worker = sandboxed_worker(harness, None);
+            let resumed = sandboxed_worker(harness, Some("saved"));
+            let tmp = env_value(&worker.cmd, "TMPDIR").unwrap();
+            assert_ne!(Some(tmp.clone()), env_value(&resumed.cmd, "TMPDIR"));
+            assert_eq!(
+                env_value(&worker.cmd, "CLAUDE_CODE_TMPDIR").as_deref(),
+                (harness == "claude").then_some(tmp.as_str())
+            );
+            assert_eq!(
+                fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            fs::write(Path::new(&tmp).join("build.log"), "test").unwrap();
+            drop(worker);
+            assert!(!Path::new(&tmp).exists());
         }
     }
 
