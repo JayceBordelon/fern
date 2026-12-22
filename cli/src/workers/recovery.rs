@@ -47,9 +47,6 @@ impl Worker {
 
 impl Daemon {
     pub(crate) async fn initialize_workers(self: &Arc<Self>) -> Result<()> {
-        self.workers
-            .next
-            .store(self.store.worker_cursor().await?, Ordering::Relaxed);
         // The listeners are bound but no calls can race registration yet.
         // One broken inbox must not prevent other leads from connecting.
         for run in self.store.pending_runs().await? {
@@ -108,7 +105,8 @@ impl Daemon {
                 worker.held = std::mem::take(&mut pending);
             }
             self.restore_task(worker.agent()).await;
-            self.workers.all.lock().unwrap().insert(id, worker.clone());
+            let key = (run.to_owned(), id);
+            self.workers.all.lock().unwrap().insert(key, worker.clone());
             let resume = async {
                 ensure!(
                     worker.output.session.is_some(),

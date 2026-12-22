@@ -216,6 +216,10 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     {
         return Err(bad("Expected to=lead or a worker id."));
     }
+    // Worker ids repeat between runs.
+    if to.as_deref().is_some_and(|id| id != "*") && run.is_none() {
+        return Err(bad("Specify the run for this inbox."));
+    }
     let after = params
         .get("after")
         .map(|s| s.parse::<i64>())

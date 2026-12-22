@@ -225,19 +225,6 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn worker_cursor(&self) -> Result<u64> {
-        self.call(|db| {
-            Ok(db.conn.query_row(
-                "SELECT coalesce(max(cast(substr(agent_id, 2) AS INTEGER)), 0)
-             FROM (SELECT agent_id FROM agents UNION ALL SELECT agent_id FROM worker_inbox)
-             WHERE agent_id GLOB 'w[0-9]*'",
-                [],
-                |r| r.get(0),
-            )?)
-        })
-        .await
-    }
-
     pub(crate) async fn pending_runs(&self) -> Result<Vec<String>> {
         self.call(|db| {
             let mut stmt = db.conn.prepare(

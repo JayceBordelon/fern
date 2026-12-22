@@ -13,10 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     process::Stdio,
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -78,8 +75,8 @@ fn source(harness: &str) -> &str {
 
 #[derive(Default)]
 pub(crate) struct Workers {
-    next: AtomicU64,
-    all: Mutex<HashMap<String, Worker>>,
+    /// Keyed by run and worker id, because every run counts from `w1`.
+    all: Mutex<HashMap<(String, String), Worker>>,
     changes: tokio::sync::Mutex<()>,
 }
 
@@ -317,8 +314,7 @@ impl Workers {
     fn with<T>(&self, run: &str, id: &str, f: impl FnOnce(&mut Worker) -> T) -> Result<T> {
         let mut all = self.all.lock().unwrap();
         let w = all
-            .get_mut(id)
-            .filter(|w| w.run == run)
+            .get_mut(&(run.to_owned(), id.to_owned()))
             .with_context(|| format!("No worker \"{id}\" in this run."))?;
         Ok(f(w))
     }
@@ -362,6 +358,11 @@ impl Workers {
         self.with(run, id, |w| w.token.clone()).unwrap()
     }
     #[cfg(test)]
+    fn insert_test(&self, w: Worker) {
+        let key = (w.run.clone(), w.id.clone());
+        self.all.lock().unwrap().insert(key, w);
+    }
+    #[cfg(test)]
     pub(crate) fn mailbox_count(&self) -> usize {
         self.all
             .lock()
@@ -394,7 +395,7 @@ impl Workers {
     pub(crate) fn list(&self) -> Vec<Value> {
         let all = self.all.lock().unwrap();
         let mut rows: Vec<_> = all.values().collect();
-        rows.sort_by_key(|w| w.number());
+        rows.sort_by(|a, b| (&a.run, a.number()).cmp(&(&b.run, b.number())));
         rows.iter().map(|w|json!({"id":w.id,"run":w.run,"role":w.role,"harness":w.harness(),"model":w.model(),"status":w.state(),"pid":w.pid})).collect()
     }
     pub(crate) fn observe(&self, event: &Value) {
@@ -607,9 +608,9 @@ impl Daemon {
                     .await
             }
         }
-        let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
         let run_dir = workspace::run_dir(run)?;
         disk::guard(run_dir.to_str().context("Invalid run directory")?).await?;
+        let id = self.next_worker_id(run, &cwd, &run_dir).await?;
         let place = workspace::Place::plan(&cwd, &run_dir, &id, own).await?;
         let mut request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
         if let Some(note) = &place.note {
@@ -648,6 +649,26 @@ impl Daemon {
         }
         claim.previous = None;
         Ok(result)
+    }
+
+    /// The next number of this run, past any directory or branch an earlier one left behind.
+    async fn next_worker_id(
+        &self,
+        run: &str,
+        cwd: &str,
+        run_dir: &std::path::Path,
+    ) -> Result<String> {
+        loop {
+            let id = format!("w{}", self.store.next_agent(run.into()).await?);
+            let branch = format!("refs/heads/fern/{run}/{id}");
+            if !run_dir.join(&id).try_exists()?
+                && failures::git(cwd, &["rev-parse", "--verify", "--quiet", &branch])
+                    .await
+                    .is_err()
+            {
+                return Ok(id);
+            }
+        }
     }
 
     async fn start_prepared(
@@ -824,7 +845,8 @@ impl Daemon {
             w.cancel.clone(),
             w.done.clone(),
         );
-        let previous = self.workers.all.lock().unwrap().insert(id.clone(), w);
+        let key = (run.clone(), id.clone());
+        let previous = self.workers.all.lock().unwrap().insert(key.clone(), w);
         if let Err(e) = self
             .record(|i| {
                 let mut rows = i.worker_start(agent, source(&harness), now_ms());
@@ -840,9 +862,9 @@ impl Daemon {
             signal_group(pid, libc::SIGKILL);
             let _ = child.wait().await;
             let mut all = self.workers.all.lock().unwrap();
-            all.remove(&id);
+            all.remove(&key);
             if let Some(old) = previous {
-                all.insert(id, old);
+                all.insert(key, old);
             }
             return Err(e);
         }
@@ -1407,7 +1429,7 @@ mod tests {
                 prompt: "private".into(),
                 ..Default::default()
             };
-            app.workers.all.lock().unwrap().insert(id.into(), worker);
+            app.workers.insert_test(worker);
         }
         assert_eq!(
             local::request("worktrees", json!({"run":"r"})).await?,
@@ -1672,11 +1694,7 @@ mod tests {
         failed.task = "implement".into();
         failed.start_title = "First title".into();
         failed.status = "failed";
-        workers
-            .all
-            .lock()
-            .unwrap()
-            .insert(failed.id.clone(), failed.clone());
+        workers.insert_test(failed.clone());
         for title in ["First title", "Edit"] {
             assert!(
                 workers
@@ -1697,11 +1715,7 @@ mod tests {
         latest.id = "w2".into();
         for status in ["working", "waiting", "idle", "stopped"] {
             latest.status = status;
-            workers
-                .all
-                .lock()
-                .unwrap()
-                .insert(latest.id.clone(), latest.clone());
+            workers.insert_test(latest.clone());
             assert!(
                 workers
                     .previous("r", "implement", "Edit")

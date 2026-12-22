@@ -683,7 +683,7 @@ async fn signals() {
         };
         // One worker that stays running in each of two runs.
         let request = json!({"task":"implement","workspace":"shared","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
-        for (run, id) in [("r1", "w1"), ("r2", "w2")] {
+        for (run, id) in [("r1", "w1"), ("r2", "w1")] {
             let started = invoke(&app, Some(run), None, "worker_start", &request).await.unwrap();
             assert_eq!(started["worker"], id);
         }
@@ -707,7 +707,7 @@ async fn signals() {
         ] {
             assert!(invoke(&app, Some("r1"), Some("w1"), "say", &args).await.is_err(), "{args}");
         }
-        for (run, who) in [("r2", "w1"), ("r1", "w2"), ("r1", "w9")] {
+        for (run, who) in [("r3", "w1"), ("r1", "w2"), ("r1", "w9")] {
             assert!(say(run, who, "x".into()).await.is_err(), "{run} {who}");
             assert!(report(run, who, json!({"state":"waiting"})).await.is_err());
         }
@@ -725,7 +725,7 @@ async fn signals() {
         ] {
             assert!(report("r1", "w1", args.clone()).await.is_err(), "{args}");
         }
-        for (run, who, text) in [("r2", "w2", "two"), ("r1", "w1", "three"), ("r2", "w2", "four"), ("r1", "w1", "five"), ("r2", "w2", "six")] {
+        for (run, who, text) in [("r2", "w1", "two"), ("r1", "w1", "three"), ("r2", "w1", "four"), ("r1", "w1", "five"), ("r2", "w1", "six")] {
             say(run, who, text.into()).await.unwrap();
         }
         let rows = one.until(spoke("five")).await;
@@ -755,9 +755,9 @@ async fn signals() {
         }]}));
         let working = invoke(&app, Some("r2"), None, "task_list", &Value::Null).await.unwrap();
         assert_eq!(working["tasks"].as_array().unwrap().len(), 1);
-        assert_eq!(working["tasks"][0]["worker"], "w2");
+        assert_eq!(working["tasks"][0]["worker"], "w1");
         assert_eq!(working["tasks"][0]["status"], "working");
-        say("r2", "w2", "seven".into()).await.unwrap();
+        say("r2", "w1", "seven".into()).await.unwrap();
         say("r1", "w1", "eight".into()).await.unwrap();
         let rows = one.until(spoke("eight")).await;
         let seen: Vec<_> = reports(&rows)
@@ -780,7 +780,7 @@ async fn signals() {
         assert_eq!(latest.len(), 1, "{rows:?}");
         assert_eq!((latest[0]["state"].as_str(), latest[0]["reason"].as_str()), (Some("waiting"), Some(again.as_str())));
         let mut other = Viewer::open(&app, Some("r2")).await;
-        say("r2", "w2", "ten".into()).await.unwrap();
+        say("r2", "w1", "ten".into()).await.unwrap();
         let rows = other.until(spoke("ten")).await;
         assert!(reports(&rows).is_empty() && said(&rows) == ["ten"]);
 
@@ -816,18 +816,18 @@ async fn signals() {
         assert_eq!(reports(&rows).len(), 1, "{rows:?}");
 
         // The turn's end alone refuses signals, even while the process is not yet reaped.
-        let agent = json!({"run_id":"r2","agent_id":"w2","role":"implementer","title":"linger","family":"anthropic","model":"claude-sonnet-5-5","effort":"low","access":null,"first_ms":1});
-        app.record(|i| Ok(i.worker_end("r2", "w2", "claude-code", None, now_ms()))).await.unwrap();
-        assert!(say("r2", "w2", "late".into()).await.is_err());
-        assert!(report("r2", "w2", json!({"state":"waiting"})).await.is_err());
+        let agent = json!({"run_id":"r2","agent_id":"w1","role":"implementer","title":"linger","family":"anthropic","model":"claude-sonnet-5-5","effort":"low","access":null,"first_ms":1});
+        app.record(|i| Ok(i.worker_end("r2", "w1", "claude-code", None, now_ms()))).await.unwrap();
+        assert!(say("r2", "w1", "late".into()).await.is_err());
+        assert!(report("r2", "w1", json!({"state":"waiting"})).await.is_err());
         app.record(|i| Ok(i.worker_start(agent, "claude-code", now_ms()))).await.unwrap();
-        assert_eq!(say("r2", "w2", "again".into()).await.unwrap(), "w2: said");
+        assert_eq!(say("r2", "w1", "again".into()).await.unwrap(), "w1: said");
 
         // Nothing a worker said or gave as a reason was stored.
         let (runs, agents, last) = app.store.replay_start(None).await.unwrap();
         let events = app.store.replay_page(0, last, None).await.unwrap();
         assert!(!json!([runs, agents, events]).to_string().contains(CANARY));
-        for (run, id) in [("r1", "w1"), ("r2", "w2")] {
+        for (run, id) in [("r1", "w1"), ("r2", "w1")] {
             invoke(&app, Some(run), None, "worker_stop", &json!({"worker":id})).await.unwrap();
         }
         assert!(app.workers.list().iter().all(|w| w["pid"].is_null()));

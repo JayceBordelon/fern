@@ -606,7 +606,7 @@ mod tests {
             inbox: Some(Mailbox::default()),
             ..Default::default()
         };
-        app.workers.all.lock().unwrap().insert("w1".into(), worker);
+        app.workers.insert_test(worker);
         let re = app
             .record(|_| Ok(vec![message("r", "w1", "lead", "question", "Keep it?")]))
             .await?
@@ -678,15 +678,12 @@ mod tests {
             .kill_on_drop(true)
             .spawn()?;
         let peer = child.id().unwrap() as i32;
-        app.workers.all.lock().unwrap().insert(
-            "w1".into(),
-            Worker {
-                id: "w1".into(),
-                run: "owned".into(),
-                status: "waiting",
-                ..Default::default()
-            },
-        );
+        app.workers.insert_test(Worker {
+            id: "w1".into(),
+            run: "owned".into(),
+            status: "waiting",
+            ..Default::default()
+        });
         drop(connection);
         let replacement = app.connect_lead("owned", true, peer)?;
         assert_ne!(replacement.secret, old_token);
@@ -732,11 +729,7 @@ mod tests {
                 inbox: Some(Mailbox::default()),
                 ..Default::default()
             };
-            app.workers
-                .all
-                .lock()
-                .unwrap()
-                .insert("w1".into(), leftover);
+            app.workers.insert_test(leftover);
             if disconnect_first {
                 let active = Worker {
                     id: "w2".into(),
@@ -745,7 +738,7 @@ mod tests {
                     inbox: Some(Mailbox::default()),
                     ..Default::default()
                 };
-                app.workers.all.lock().unwrap().insert("w2".into(), active);
+                app.workers.insert_test(active);
             }
             app.cleanup_disconnected_run("r");
             assert!(app.workers.mailbox_count() > 0);
