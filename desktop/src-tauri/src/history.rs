@@ -62,8 +62,8 @@ pub async fn local_data(
         };
         return result.map_err(|_| UNAVAILABLE.into());
     }
-    if !fern::local::ready().await {
-        ensure_service(&Tools::find()?).await?;
+    if !fern::local::ready().await && !ensure_service(&Tools::find()?).await? {
+        return Err("Wait for workers to finish before updating the Fern engine.".into());
     }
     if area == "ledger" && op == "export" {
         return export(body).await;

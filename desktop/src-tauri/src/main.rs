@@ -49,6 +49,7 @@ async fn recent_failures() -> serde_json::Value {
     diagnostics::recent().await
 }
 fn main() {
+    fern::configure_ports().expect("invalid Fern daemon ports");
     let mut context = tauri::generate_context!();
     context.package_info_mut().version = fern::VERSION.parse().expect("release version");
     context.config_mut().version = Some(fern::VERSION.into());

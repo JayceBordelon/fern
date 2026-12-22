@@ -276,7 +276,11 @@ function receive(m){
     ["item","delta","approval","questions","handoff","included","plan"].includes(m.type) ||
     m.type==="steered"&&m.ok))submission.used=true;
   switch(m.type){
+    case "daemon_wait":
+      receipt("Waiting for workers to finish before updating the Fern engine.");
+      break;
     case "ready":
+      receipt("");
       ready=true;thread=m.thread;run=m.run;workspaceId=m.workspaceId;
       bindQueue();
       if(driver.value!=="codex")toolStatus="";
@@ -388,6 +392,7 @@ function receive(m){
       if(retry)return retryEmpty(m.message);
       fail(m.message);break;
     case "closed":
+      if(phase==="opening")receipt("");
       handoffs.reset();observeConnections();prompts.reset();ready=false;toolStatus="Disconnected";
       if(retry)return retryEmpty(m.message);
       queue.disconnect();
@@ -720,6 +725,7 @@ async function start(){
     queue?.pause();
     message.focus();
     if(phase==="opening"){
+      receipt("");
       finish("interrupted");
       const old=key++;phase="";pending=null;selection=null;toolStatus="";render();
       await invoke("chat_close",{key:old}).catch(error);

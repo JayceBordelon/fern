@@ -87,6 +87,21 @@ async function setup(t,driver="codex",mac=true,live=false){
   return {field,actions,emit,key,opens,ready,nodes,signals,prepared,mail,mark,deliver:detail=>events["fern-deliver"]({detail}),escape:()=>events.keydown({key:"Escape",preventDefault(){}})};
 }
 
+test("The upgrade status lasts until the chat connects or the person cancels",async t=>{
+  for(const cancel of [false,true]){
+    const {emit,nodes,key,ready,escape,actions}=await setup(t);
+    emit("closed",{message:"Gone"});
+    await key("try again");
+    emit("daemon_wait");
+    assert.match(nodes.receipt.textContent,/Waiting for workers/);
+    assert.equal(actions.length,0);
+    if(cancel)escape();else ready();
+    await settle();
+    assert.ok(nodes.receipt.hidden);
+    assert.equal(actions.length,cancel?0:1);
+  }
+});
+
 test("Enter steers where supported and a refusal queues the same draft exactly once",async t=>{
   for(const driver of ["codex","claude","agy"]){
     const {key,emit,field,actions}=await setup(t,driver);

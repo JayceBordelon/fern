@@ -413,48 +413,28 @@ fn failure_code(reason: &str) -> (&'static str, &'static str) {
     }
 }
 
-async fn daemon_ready() -> bool {
-    let response = fern::client()
-        .get(format!("{}/health", fern::daemon_url()))
-        .timeout(Duration::from_millis(750))
-        .send()
-        .await;
-    match response {
-        Ok(r) if r.status().is_success() => {
-            r.json::<Value>()
-                .await
-                .is_ok_and(|v| v["fern"] == fern::VERSION && v["protocol"] == fern::local::PROTOCOL)
-                && fern::local::ready().await
-        }
-        _ => false,
-    }
+pub(crate) async fn ensure_service(tools: &Tools) -> Result<bool> {
+    // Settings and a new conversation can both need the engine at startup.
+    static START: Mutex<()> = Mutex::const_new(());
+    let _guard = START.lock().await;
+    fern::transport::ensure_desktop_daemon(&tools.fern, &tools.path)
+        .await
+        .map_err(|_| {
+            "Could not start the matching Fern engine. Check the daemon version and FERN_HOME."
+                .into()
+        })
 }
 
-pub(crate) async fn ensure_service(tools: &Tools) -> Result<()> {
-    if daemon_ready().await {
-        return Ok(());
-    }
-    let mut child = Command::new(&tools.fern)
-        .arg("daemon")
-        .env("PATH", &tools.path)
-        .env_remove("FERN_AGENT")
-        .env_remove("FERN_RUN")
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Could not start the local Fern daemon.")?;
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
-    for _ in 0..30 {
-        time::sleep(Duration::from_millis(125)).await;
-        if daemon_ready().await {
-            return Ok(());
+async fn wait_for_service(tools: &Tools, emit: &impl Fn(Value)) -> Result<()> {
+    let mut waiting = false;
+    while !ensure_service(tools).await? {
+        if !waiting {
+            emit(json!({"type":"daemon_wait"}));
+            waiting = true;
         }
+        time::sleep(Duration::from_secs(1)).await;
     }
-    Err("Check the daemon version and FERN_HOME. Finish any active runs before restarting with the matching CLI.".into())
+    Ok(())
 }
 
 async fn drive(
@@ -464,7 +444,7 @@ async fn drive(
     rx: mpsc::Receiver<Action>,
     emit: &(impl Fn(Value) + Sync),
 ) -> Result<()> {
-    ensure_service(&tools).await?;
+    wait_for_service(&tools, emit).await?;
     run_driver(tools, options, run, rx, emit).await
 }
 

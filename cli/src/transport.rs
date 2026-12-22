@@ -4,8 +4,11 @@ use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -21,7 +24,7 @@ async fn get(base: &str, path: &str) -> Result<Value> {
         .json()
         .await?)
 }
-fn launch() -> Result<()> {
+fn launch(mut command: Command) -> Result<()> {
     let dir = state_dir();
     fs::create_dir_all(&dir)?;
     let path = dir.join("daemon.log");
@@ -34,7 +37,6 @@ fn launch() -> Result<()> {
         .append(true)
         .create(true)
         .open(path)?;
-    let mut command = Command::new(env::current_exe()?);
     command
         .arg("daemon")
         .stdin(Stdio::null())
@@ -63,38 +65,83 @@ fn version(v: &str) -> Option<[u64; 3]> {
         .try_into()
         .ok()
 }
-async fn retire(base: &str, v: &str) -> bool {
-    let Ok(s) = get(base, "status").await else {
-        return false;
-    };
-    let Some(workers) = s["workers"].as_array() else {
-        return false;
-    };
+fn older(v: &str) -> bool {
+    version(v).zip(version(VERSION)).is_some_and(|(a, b)| a < b)
+}
+
+async fn retire(base: &str, v: &str) -> Result<bool> {
+    let s = get(base, "status").await?;
+    let workers = s["workers"].as_array().context("Missing worker status.")?;
+    ensure!(
+        workers
+            .iter()
+            .all(|w| w["status"].is_string() && w.get("pid").is_some()),
+        "Missing worker status."
+    );
     if !workers.iter().all(|w| {
         w.get("pid") == Some(&Value::Null)
             && matches!(w["status"].as_str(), Some("idle" | "failed" | "stopped"))
     }) {
-        return false;
+        return Ok(false);
     }
-    client()
+    let reply = client()
         .post(format!("{base}/stop"))
         .timeout(Duration::from_secs(1))
         .header("x-fern-stop", "1")
         .header("x-fern-if-idle", v)
         .send()
-        .await
-        .is_ok_and(|r| r.status() == 204)
+        .await?;
+    match reply.status().as_u16() {
+        204 => Ok(true),
+        409 => Ok(false), // A worker may have started since /status.
+        _ => bail!("The old Fern daemon declined the upgrade."),
+    }
 }
-pub async fn ensure_daemon() -> Result<Value> {
-    let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
-    let health = ensure_at(daemon_url(), ms, launch).await?;
+
+async fn verify(health: &Value) -> Result<()> {
     ensure!(
-        health["protocol"] == crate::local::PROTOCOL && crate::local::ready().await,
+        health["fern"] == VERSION
+            && health["protocol"] == crate::local::PROTOCOL
+            && crate::local::ready().await,
         "Fern daemon version or home mismatch. Finish active work, then restart with the matching CLI and FERN_HOME."
     );
+    Ok(())
+}
+
+pub async fn ensure_daemon() -> Result<Value> {
+    let ms = env::var("FERN_DAEMON_TIMEOUT_MS").map_or(3000, |s| s.parse::<u64>().unwrap_or(0));
+    let health = ensure_at(daemon_url(), ms, false, || {
+        launch(Command::new(env::current_exe()?))
+    })
+    .await?;
+    verify(&health).await?;
     Ok(health)
 }
-async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Result<Value> {
+
+/// Desktop launches its bundled engine. A busy older daemon can be retried after a pause.
+pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> {
+    let health = ensure_at(daemon_url(), 3750, true, || {
+        let mut command = Command::new(engine);
+        command
+            .env("PATH", path)
+            .env_remove("FERN_AGENT")
+            .env_remove("FERN_RUN");
+        launch(command)
+    })
+    .await?;
+    if health["fern"].as_str().is_some_and(older) {
+        return Ok(false);
+    }
+    verify(&health).await?;
+    Ok(true)
+}
+
+async fn ensure_at(
+    base: &str,
+    ms: u64,
+    desktop: bool,
+    start: impl Fn() -> Result<()>,
+) -> Result<Value> {
     ensure!(
         (1..=9_007_199_254_740_991).contains(&ms),
         "FERN_DAEMON_TIMEOUT_MS must be a positive integer."
@@ -106,13 +153,15 @@ async fn ensure_at(base: &str, ms: u64, start: impl Fn() -> Result<()>) -> Resul
             if let Ok(health) = get(base, "health").await
                 && let Some(v) = health["fern"].as_str()
             {
-                if health.get("protocol").is_some()
-                    || version(v).zip(version(VERSION)).is_none_or(|(a, b)| a >= b)
-                {
+                if !older(v) || !desktop && health.get("protocol").is_some() {
                     return Ok(health);
                 }
                 if !retiring {
-                    retiring = retire(base, v).await;
+                    retiring = match retire(base, v).await {
+                        Ok(stopped) => stopped,
+                        Err(error) if desktop => return Err(error),
+                        Err(_) => return Ok(health),
+                    };
                     if !retiring {
                         return Ok(health);
                     }
@@ -574,7 +623,7 @@ mod tests {
                     .0
                     .is_empty()
             );
-            assert!(retire(&url, VERSION).await);
+            assert!(retire(&url, VERSION).await?);
             let ended = rx.recv().await.unwrap();
             assert_eq!(ended["id"], 4);
             assert!(batch(&ended)?.is_empty());
@@ -669,6 +718,7 @@ mod startup {
         workers: Value,
         stops: usize,
         launches: usize,
+        protocol: bool,
     }
     type Shared = Arc<Mutex<Service>>;
 
@@ -679,14 +729,22 @@ mod startup {
             workers: Value::Null,
             stops: 0,
             launches: 0,
+            protocol: false,
         }));
         let app = Router::new()
             .route(
                 "/health",
                 get(|State(s): State<Shared>| async move {
-                    let version = s.lock().unwrap().version;
-                    version
-                        .map(|v| Json(json!({"fern":v,"viewers":2})))
+                    let service = s.lock().unwrap();
+                    service
+                        .version
+                        .map(|v| {
+                            let mut health = json!({"fern":v,"viewers":2});
+                            if service.protocol {
+                                health["protocol"] = crate::local::PROTOCOL.into();
+                            }
+                            Json(health)
+                        })
                         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
                 }),
             )
@@ -701,7 +759,14 @@ mod startup {
                 post(|State(s): State<Shared>, headers: HeaderMap| async move {
                     assert_eq!(headers["x-fern-stop"], "1");
                     assert_eq!(headers["x-fern-if-idle"], "0.9.0");
-                    s.lock().unwrap().stops += 1;
+                    let mut service = s.lock().unwrap();
+                    if service.protocol && !service.workers.as_array().unwrap().is_empty() {
+                        // Work began between the status check and the guarded stop.
+                        service.workers = json!([]);
+                        return StatusCode::CONFLICT;
+                    }
+                    service.stops += 1;
+                    drop(service);
                     tokio::spawn(async move {
                         sleep(Duration::from_millis(60)).await;
                         s.lock().unwrap().version = None;
@@ -728,23 +793,49 @@ mod startup {
         ] {
             state.lock().unwrap().workers = workers;
             assert_eq!(
-                ensure_at(&base, 2000, launch).await.unwrap()["fern"],
+                ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
                 "0.9.0"
             );
         }
         state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
         for version in [VERSION, "999.0.0", "unknown"] {
             state.lock().unwrap().version = Some(version);
-            assert_eq!(ensure_at(&base, 2000, launch).await.unwrap()["viewers"], 2);
+            assert_eq!(
+                ensure_at(&base, 2000, false, launch).await.unwrap()["viewers"],
+                2
+            );
         }
         assert_eq!(state.lock().unwrap().stops, 0);
         state.lock().unwrap().version = Some("0.9.0");
         assert_eq!(
-            ensure_at(&base, 2000, launch).await.unwrap()["fern"],
+            ensure_at(&base, 2000, false, launch).await.unwrap()["fern"],
+            VERSION
+        );
+        {
+            let mut s = state.lock().unwrap();
+            assert_eq!((s.stops, s.launches), (1, 1));
+            // An old Desktop daemon can speak the same IPC protocol.
+            s.protocol = true;
+            s.version = Some("0.9.0");
+            s.workers = json!([{"status":"working","pid":7}]);
+        }
+        assert_eq!(
+            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
+            "0.9.0"
+        );
+        assert_eq!(state.lock().unwrap().stops, 1);
+        state.lock().unwrap().workers = json!([{"status":"idle","pid":null}]);
+        assert_eq!(
+            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
+            "0.9.0"
+        );
+        assert_eq!(state.lock().unwrap().launches, 1);
+        assert_eq!(
+            ensure_at(&base, 2000, true, launch).await.unwrap()["fern"],
             VERSION
         );
         let s = state.lock().unwrap();
-        assert_eq!((s.stops, s.launches), (1, 1));
+        assert_eq!((s.stops, s.launches), (2, 2));
         server.abort();
     }
 
@@ -759,8 +850,8 @@ mod startup {
             count.set(count.get() + 1);
             Ok(())
         };
-        assert!(ensure_at(&base, 0, launch).await.is_err());
-        let err = ensure_at(&base, 250, launch).await.unwrap_err();
+        assert!(ensure_at(&base, 0, false, launch).await.is_err());
+        let err = ensure_at(&base, 250, false, launch).await.unwrap_err();
         assert!(err.to_string().contains("within 250 ms"));
         assert_eq!(count.get(), 1);
         server.abort();
