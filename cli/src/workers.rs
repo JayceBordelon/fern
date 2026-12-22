@@ -1498,6 +1498,64 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn slow_failure_capture_leaves_worker_changes_unlocked() -> Result<()> {
+        let app = Daemon::new(
+            crate::store::Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let worker = started("claude", "claude-haiku-5-5", true);
+        let child = tokio::process::Command::new("/usr/bin/false")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let launch = Launch {
+            child,
+            input: String::new(),
+            token: "test".into(),
+            workspace: None,
+        };
+        let pause = app.sync.pause_snapshots().await;
+        app.activate(worker, launch, "worker.started", &[]).await?;
+        timeout(Duration::from_secs(3), async {
+            while !app
+                .workers
+                .with("r", "w1", |w| w.status == "failed")
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        // Let the final event finish saving. The failure snapshot is still blocked.
+        drop(
+            timeout(Duration::from_secs(1), app.workers.changes.lock())
+                .await
+                .context("automatic capture held the lock")?,
+        );
+        let done = app.workers.with("r", "w1", |w| w.done.clone())?;
+        assert!(!done.is_cancelled());
+        drop(pause);
+        timeout(Duration::from_secs(3), done.cancelled()).await?;
+
+        let pause = app.sync.pause_snapshots().await;
+        let args = json!({"worker":"w1","kind":"incomplete","blame":"worker","explanation":"missing file"});
+        let report = app.worker_call("r", "report_failure", &args);
+        tokio::pin!(report);
+        assert!(futures_util::poll!(&mut report).is_pending());
+        assert!(
+            app.workers.changes.try_lock().is_ok(),
+            "report_failure held the lock"
+        );
+        drop(pause);
+        assert_eq!(report.await?["recorded"], true);
+        app.store.close().await
+    }
+
     #[test]
     fn only_top_level_claude_replays_confirm_delivery() {
         let mut w = started("claude", "claude-haiku-5-5", true);
