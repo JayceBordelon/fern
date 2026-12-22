@@ -876,47 +876,6 @@ mod tests {
         ]
     }"#;
 
-    // One shell script serves as the claude, codex and agy fixtures. Each call is logged to `calls`,
-    // and `mode` picks the behavior, so no test reaches a real provider.
-    #[cfg(unix)]
-    const FIXTURE: &str = r#"#!/bin/sh
-DIR='__DIR__'
-name=$(basename "$0")
-echo "$name $*" >> "$DIR/calls"
-mode=$(cat "$DIR/mode")
-case "$name" in
-claude)
-  [ "$mode" = out ] && exit 1
-  printf '%s' '{"loggedIn":true,"planTier":"max"}'
-  ;;
-agy)
-  if [ "$1" = login ]; then
-    [ "$mode" = out ] && exit 1
-    exit 0
-  fi
-  [ "$mode" = agy-fail ] && exit 1
-  [ "$mode" = busy ] && exec sleep 30
-  printf '%s' '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.75,"reset_time":"2030-01-01T00:00:00Z"},{"id":"3p-weekly","remaining_fraction":0.5}]}]}}}'
-  ;;
-codex)
-  if [ "$1" = login ]; then
-    [ "$mode" = out ] && exit 1
-    exit 0
-  fi
-  read -r _initialize
-  printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
-  read -r _initialized
-  read -r _request
-  case "$mode" in
-  codex-fail) printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"down"}}' ;;
-  sparse) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":45,"resetsAt":null}}}}' ;;
-  moved) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"planType":"pro","primary":{"windowDurationMins":300,"usedPercent":40,"resetsAt":null},"secondary":{"windowDurationMins":10080,"usedPercent":13,"resetsAt":1893456000}}}}' ;;
-  *) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"planType":"pro","primary":{"windowDurationMins":300,"usedPercent":20,"resetsAt":null},"secondary":{"windowDurationMins":10080,"usedPercent":13,"resetsAt":1893456000}}}}' ;;
-  esac
-  ;;
-esac
-"#;
-
     #[cfg(unix)]
     struct Fixture {
         dir: tempfile::TempDir,
@@ -925,16 +884,12 @@ esac
     #[cfg(unix)]
     impl Fixture {
         fn new() -> Self {
-            use std::os::unix::fs::PermissionsExt;
-
             let dir = tempfile::tempdir().unwrap();
-            let script = FIXTURE.replace("__DIR__", &dir.path().display().to_string());
+            // A new executable per login can use up the cancellation test's
+            // deadline before the hung read starts on a busy Mac.
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/usage.sh");
             for name in ["claude", "codex", "agy"] {
-                let path = dir.path().join(name);
-                std::fs::write(&path, &script).unwrap();
-                let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-                permissions.set_mode(0o755);
-                std::fs::set_permissions(&path, permissions).unwrap();
+                std::os::unix::fs::symlink(script, dir.path().join(name)).unwrap();
             }
             let fixture = Self { dir };
             fixture.set_mode("in");
@@ -942,7 +897,7 @@ esac
         }
 
         fn set_mode(&self, mode: &str) {
-            std::fs::write(self.dir.path().join("mode"), mode).unwrap();
+            std::fs::write(self.dir.path().join("mode"), format!("{mode}\n")).unwrap();
         }
 
         fn calls(&self) -> Vec<String> {
@@ -1232,12 +1187,13 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
             async move { usage.available().await }
         });
         timeout(Duration::from_secs(5), async {
-            while fixture.count("agy usage --json") == 0 {
+            while !fixture.dir.path().join("busy").exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .expect("agy usage never started");
+        assert_eq!(fixture.count("agy usage --json"), 1);
 
         timeout(Duration::from_secs(5), usage.stop())
             .await
