@@ -11,7 +11,7 @@
 .assistant li::marker { color:var(--frond); }
 .assistant blockquote { padding-left:14px; border-left:3px solid var(--glow); margin:12px 0; color:var(--detail); }
 .assistant .table-scroll { max-width:100%; overflow-x:auto; }
-.assistant table { border-collapse:collapse; width:max-content; min-width:100%; table-layout:auto; font-size:14px; }
+.assistant table { border-collapse:collapse; width:auto; table-layout:auto; font-size:14px; }
 #chat .assistant table :is(td,th,code,button.fern-link) { overflow-wrap:normal; word-break:normal; }
 .assistant :is(td,th) { border:1px solid var(--track); padding:7px 11px; text-align:left; }
 .assistant th { background:var(--forest); color:var(--sprout); }

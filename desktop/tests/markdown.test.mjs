@@ -227,7 +227,8 @@ test("A wide table scrolls independently and keeps each column's words intact", 
   assert.deepEqual(table.lastElementChild.lastElementChild.children.map(cell => cell.textContent), columns);
   const css = readFileSync(new URL("../ui/markdown.css", import.meta.url), "utf8");
   assert.match(css, /\.table-scroll\s*\{[^}]*overflow-x:auto/);
-  assert.match(css, /\.assistant table\s*\{[^}]*width:max-content[^}]*table-layout:auto/);
+  assert.match(css, /\.assistant table\s*\{[^}]*width:auto[^}]*table-layout:auto/);
+  assert.doesNotMatch(css, /\.assistant table\s*\{[^}]*(min-width|width:max-content)/);
   assert.match(css, /table :is\(td,th[^}]*overflow-wrap:normal[^}]*word-break:normal/);
 });
 

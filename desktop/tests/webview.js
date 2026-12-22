@@ -129,6 +129,16 @@ async function demo(model){
   check(!visible(ticker),"ticker rests after completion");
   check($("chat-error").hidden,"no driver error");
   check(all(".assistant table").length===1&&all(".assistant pre").length===1,"one code block and table");
+  const table=document.querySelector(".assistant table"), scroll=table.parentElement;
+  check(table.offsetWidth<scroll.clientWidth,"short table keeps its natural width");
+  const cell=table.querySelector("td"), original=[...cell.childNodes], range=document.createRange();
+  const lines=()=>{range.selectNodeContents(cell);return range.getClientRects().length;};
+  cell.textContent="Words wrap inside the available space. ".repeat(12);
+  check(lines()>1&&scroll.scrollWidth<=scroll.clientWidth+1,"table prose wraps");
+  cell.textContent="unbroken".repeat(40);
+  check(scroll.scrollWidth>scroll.clientWidth,"wide table scrolls");
+  check(lines()===1,"long word stays on one line");
+  cell.replaceChildren(...original);
   check(transcript().split("Slug tests passed").length===2&&!/wrong turn|late duplicate/.test(transcript()),"no repeated answer");
   check(all(".turn-end[data-status=completed]").length===1&&transcript().includes("↑"),"completion and usage");
   const name=all(".assistant").at(-1).getAttribute("aria-label");
