@@ -111,7 +111,7 @@ export function createHandoffs({mount,answer,stop,deliver,error,changed=()=>{},n
       button("Allow "+nameOf(client)+" once",client===best?"positive":"",()=>decide(entry,client));
     return [
       el("strong","Let "+(only?name:"another client")+" make this call?"),
-      el("p",driver+" says it cannot reach this tool. "+name+" uses its own sign-in, in a new session in this workspace. "+entry.clients.map(c=>c==="claude"?"Claude Opus 5.5 · max":"Codex Astra 6.3 · xhigh").join(" or ")+". Native rules may allow actions before Fern can stop them."),
+      el("p",driver+" says it cannot reach this tool. "+name+" uses its own sign-in, in a new session in this workspace. "+entry.clients.map(c=>entry.routes[c]).join(" or ")+". Native rules may allow actions before Fern can stop them."),
       facts,
       el("pre",entry.arguments),
       ...entry.repeat?[el("p","You declined this same call earlier in this chat.","repeat")]:[],
