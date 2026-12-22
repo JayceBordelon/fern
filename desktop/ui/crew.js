@@ -151,7 +151,7 @@ export class Crew {
   remember(w,entry){
     if(entry.seq!=null&&w.history.some(row=>row.seq===entry.seq))return;
     // The same send can show up as the lead's call and again as the daemon's message.
-    const twin=entry.seq!=null&&w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
+    const twin=entry.seq!=null&&entry.to!=="*"&&w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
     if(twin){twin.seq=entry.seq;return;}
     w.history.push(entry);
     w.history.sort((a,b)=>(a.at-b.at)||((a.seq??Infinity)-(b.seq??Infinity)));
@@ -165,11 +165,6 @@ export class Crew {
     if(!w.question&&w.state==="waiting")w.state="working";
   }
 
-  targets(to){
-    if(to!=="*")return this.workers.has(to)?[this.workers.get(to)]:[];
-    return [...this.workers.values()].filter(w=>!finals.has(w.state));
-  }
-
   // One protocol v1 message. Replayed history changes state but never travels.
   message(msg,{replay=false,now=Date.now()}={}){
     if(!msg||!Number.isSafeInteger(msg.seq)||this.seen.has(msg.seq)||!kinds.has(msg.kind))return [];
@@ -178,14 +173,19 @@ export class Crew {
     const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now, text=clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
     if(msg.from==="lead"){
-      const targets=this.targets(msg.to);
-      // A send the lead's own call already showed does not travel twice.
-      const shown=targets.some(w=>w.history.some(row=>row.seq==null&&row.dir==="out"&&same(row.text,text)));
-      for(const w of targets){
+      const targets=msg.to==="*"?msg.recipients:[msg.to];
+      if(!Array.isArray(targets))return [];
+      const pulses=[];
+      for(const id of new Set(targets)){
+        if(typeof id!=="string"||!/^w\d{1,9}$/.test(id))continue;
+        const w=this.worker(id);
+        // A send the lead's own call already showed does not travel twice.
+        const shown=msg.to!=="*"&&w.history.some(row=>row.seq==null&&row.dir==="out"&&same(row.text,text));
         this.remember(w,{...entry,dir:"out",to:msg.to});
         if(msg.re!=null)this.answered(w,msg.re);
+        if(!replay&&!shown)pulses.push({from:"lead",to:id,kind:msg.kind});
       }
-      return replay||shown||!targets.length?[]:[{from:"lead",to:msg.to,kind:msg.kind}];
+      return pulses;
     }
     if(msg.to!=="lead")return [];
     const w=this.worker(msg.from);
@@ -247,18 +247,19 @@ export class Crew {
       }
       return pulses;
     }
+    // Only the daemon knows who received a broadcast. Wait for its recorded list.
+    if(call.worker==="*")return [];
+    const w=this.workers.get(call.worker);
     const kind=call.re!=null?"answer":"note";
     if(!call.sent&&call.worker&&!failed){
       call.sent=true;
-      for(const w of this.targets(call.worker))this.remember(w,{seq:null,at:now,dir:"out",kind,text:call.text,re:call.re});
+      if(w)this.remember(w,{seq:null,at:now,dir:"out",kind,text:call.text,re:call.re});
       pulses.push({from:"lead",to:call.worker,kind});
     }
-    if(before!==call.status&&call.sent){
-      for(const w of this.targets(call.worker)){
-        if(call.status==="completed"&&call.re!=null)this.answered(w,call.re);
-        const sent=w.history.findLast(row=>row.dir==="out"&&same(row.text,call.text));
-        if(sent&&failed)sent.failed=true;
-      }
+    if(w&&before!==call.status&&call.sent){
+      if(call.status==="completed"&&call.re!=null)this.answered(w,call.re);
+      const sent=w.history.findLast(row=>row.dir==="out"&&same(row.text,call.text));
+      if(sent&&failed)sent.failed=true;
     }
     return pulses;
   }

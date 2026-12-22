@@ -274,10 +274,6 @@ export function createLayer(mount,actions={}){
     // A hidden window catches up on state, not on traffic that is already over.
     if(Date.now()-p.at>2500)return;
     if(p.kind==="wake"){arrive("lead",reduced()?"is-lit":"is-hit");return;}
-    if(p.to==="*"){
-      for(const w of view?.workers||[])if(!finals.has(w.state))travel("lead",w.id,p);
-      return;
-    }
     if(p.kind==="start"&&p.to!=="new"&&!p.arrive){arrive(p.to,reduced()?"is-lit":"is-hit");return;}
     travel(p.from,p.to,p);
   }

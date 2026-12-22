@@ -15,7 +15,7 @@
     "{\"msg\":{\"v\":1,\"seq\":8,\"run\":\"r0123456789abcdef0123456789abcdef\",\"from\":\"w1\",\"to\":\"lead\",\"kind\":\"note\",\"text\":\"Found three helpers. Two look unused.\",\"re\":null,\"ts_ms\":1797886903000}}",
     "{\"msg\":{\"v\":1,\"seq\":9,\"run\":\"r0123456789abcdef0123456789abcdef\",\"from\":\"w2\",\"to\":\"lead\",\"kind\":\"question\",\"text\":\"Should I keep the legacy slugify(text, sep) signature?\",\"re\":null,\"ts_ms\":1797886904000}}",
     "{\"msg\":{\"v\":1,\"seq\":10,\"run\":\"r0123456789abcdef0123456789abcdef\",\"from\":\"lead\",\"to\":\"w2\",\"kind\":\"answer\",\"text\":\"Keep it and add slugify_v2 beside it.\",\"re\":9,\"ts_ms\":1797886905000}}",
-    "{\"msg\":{\"v\":1,\"seq\":11,\"run\":\"r0123456789abcdef0123456789abcdef\",\"from\":\"lead\",\"to\":\"*\",\"kind\":\"note\",\"text\":\"Use pnpm for installs, not npm.\",\"re\":null,\"ts_ms\":1797886906000}}",
+    "{\"msg\":{\"v\":1,\"seq\":11,\"run\":\"r0123456789abcdef0123456789abcdef\",\"from\":\"lead\",\"to\":\"*\",\"recipients\":[\"w1\",\"w2\",\"w3\"],\"kind\":\"note\",\"text\":\"Use pnpm for installs, not npm.\",\"re\":null,\"ts_ms\":1797886906000}}",
     "{\"worker_state\":{\"run_id\":\"r0123456789abcdef0123456789abcdef\",\"agent_id\":\"w3\",\"state\":\"waiting\",\"reason\":\"Waiting for the build\",\"ts_ms\":1797886906500}}",
     "{\"event\":{\"run_id\":\"r0123456789abcdef0123456789abcdef\",\"agent_id\":\"w3\",\"kind\":\"agent_end\",\"ok\":false,\"seq\":12,\"ts_ms\":1797886907000}}",
     "{\"msg\":{\"v\":1,\"seq\":13,\"run\":\"r0123456789abcdef0123456789abcdef\",\"from\":\"w3\",\"to\":\"lead\",\"kind\":\"done\",\"status\":\"failed\",\"text\":\"Tests could not start: the fixture folder is missing.\",\"re\":null,\"ts_ms\":1797886907100}}",

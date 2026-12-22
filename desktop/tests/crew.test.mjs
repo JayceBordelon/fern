@@ -52,9 +52,9 @@ test("The fixture builds ten workers in launch order with their states, question
   assert.ok(!crew.workers.has("../w1"));
   assert.equal(crew.workers.get("w2").history.filter(row=>row.dir==="in").length,1);
   assert.deepEqual(pulses.map(p=>`${p.from}>${p.to} ${p.kind}`),[
-    "w1>lead note","w2>lead question","lead>w2 answer","lead>* note",
+    "w1>lead note","w2>lead question","lead>w2 answer","lead>w1 note","lead>w2 note","lead>w3 note",
     "w3>lead done","w1>lead done","w5>lead question","w4>lead note"]);
-  assert.equal(pulses[4].status,"failed");
+  assert.equal(pulses[6].status,"failed");
   assert.equal(crew.describe("w2"),"w2 · Coder · Astra 6.3");
 });
 
@@ -129,13 +129,14 @@ test("The lead's calls travel out once, and the daemon's copy of a send does not
   // The answer settles the question only once the call succeeds.
   assert.equal(crew.workers.get("w2").state,"working");
   assert.equal(crew.workers.get("w2").question,null);
-  assert.deepEqual(out[6],[{from:"lead",to:"*",kind:"note"}]);
-  assert.deepEqual(out.slice(7),[[],[],[]]);
+  assert.deepEqual(out.slice(6),[[],[],[],[]]);
   assert.deepEqual(fernTool({text:"mcp__fern__worker_start"}),"worker_start");
   assert.equal(fernTool({text:"fern · worker_send"}),null);
   assert.equal(fernTool({kind:"mcpToolCall",text:"fern · worker_send"}),"worker_send");
-  // The daemon publishes the broadcast too. It joins the call's entry instead of repeating it.
-  assert.deepEqual(crew.message(msg(11,"lead","*","note","Use pnpm for installs, not npm.")),[]);
+  // Only the daemon's broadcast can identify the recipients.
+  const recipients=["w1","w2","w3"];
+  const sent=crew.message(msg(11,"lead","*","note","Use pnpm for installs, not npm.",{recipients}));
+  assert.deepEqual(sent.map(p=>p.to),recipients);
   for(const id of ["w1","w2","w3"]){
     const sent=crew.workers.get(id).history.filter(row=>row.dir==="out"&&row.text.startsWith("Use pnpm"));
     assert.deepEqual(sent.map(row=>row.seq),[11],id);
@@ -145,6 +146,24 @@ test("The lead's calls travel out once, and the daemon's copy of a send does not
   failed.call({id:"x",role:"activity",text:"mcp__fern__worker_send",status:"inProgress",worker:"w3",target:"Stop"});
   failed.call({id:"x",role:"activity",text:"mcp__fern__worker_send",status:"failed",worker:"w3"});
   assert.equal(failed.workers.get("w3").history.at(-1).failed,true);
+});
+
+test("Broadcast history and traffic follow the recipients recorded at send time",()=>{
+  const broadcast=msg(5,"lead","*","note","Update",{recipients:["w1","w3"]});
+  for(const replay of [true,false]){
+    const crew=new Crew(run);
+    // The roster snapshot includes even the agents created after this broadcast.
+    for(const id of ["w1","w2","w3","w4"])crew.row({agent:{agent_id:id,run_id:run}});
+    for(const [index,id] of ["w1","w2","w3"].entries()){
+      crew.row({event:{agent_id:id,run_id:run,kind:"agent_start",seq:index+1}});
+    }
+    crew.row({event:{agent_id:"w3",run_id:run,kind:"agent_end",seq:4}});
+    const pulses=crew.message(broadcast,{replay});
+    crew.row({event:{agent_id:"w4",run_id:run,kind:"agent_start",seq:6}});
+    assert.deepEqual(ids(crew.view().workers.filter(w=>w.history.length)),["w1","w3"]);
+    assert.deepEqual(pulses.map(p=>p.to),replay?[]:["w1","w3"]);
+    assert.deepEqual(crew.message(broadcast),[]);
+  }
 });
 
 test("A question and the person's answer make a round trip",()=>{
