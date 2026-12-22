@@ -10,21 +10,44 @@ fn threshold(value: Option<&str>) -> Result<u64> {
         .parse::<u64>()
         .ok()
         .and_then(|n| n.checked_mul(GB))
-        .context("FERN_MIN_FREE_GB must be a nonnegative whole number of GB.")
+        .context(
+            "FERN_MIN_FREE_GB or config.json min_free_gb must be a nonnegative whole number of GB.",
+        )
 }
 
 fn check(free: u64, minimum: u64) -> Result<()> {
     ensure!(
         free >= minimum,
-        "Cannot start worker. Workspace volume has {:.3} GB free ({free} bytes), below the required {} GB ({minimum} bytes).",
+        "Cannot start or resume worker. Workspace volume has {:.3} GB free ({free} bytes), below the required {} GB ({minimum} bytes).",
         free as f64 / GB as f64,
         minimum / GB
     );
     Ok(())
 }
 
+// Read on each launch so a running Desktop daemon sees local changes.
+async fn minimum() -> Result<u64> {
+    if let Ok(value) = std::env::var("FERN_MIN_FREE_GB") {
+        return threshold(Some(&value));
+    }
+    let path = crate::config_dir().join("config.json");
+    let contents = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return threshold(None),
+        Err(e) => return Err(e).context("Cannot read config.json"),
+    };
+    let config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&contents).context("Invalid config.json")?;
+    threshold(
+        config
+            .get("min_free_gb")
+            .map(ToString::to_string)
+            .as_deref(),
+    )
+}
+
 pub(super) async fn guard(cwd: &str) -> Result<()> {
-    let minimum = threshold(std::env::var("FERN_MIN_FREE_GB").ok().as_deref())?;
+    let minimum = minimum().await?;
     let cwd = cwd.to_owned();
     let volume = tokio::task::spawn_blocking(move || rustix::fs::statvfs(cwd))
         .await?

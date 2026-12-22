@@ -16,6 +16,16 @@ The config directory holds `preferences.json` and the private `session.json`. Th
 
 Set `XDG_CONFIG_HOME` to use its `fern` subdirectory for config. On Linux, `XDG_STATE_HOME` works the same way for state. Set `FERN_HOME` to put both in one directory on a local disk.
 
+## Free space for workers
+
+Fern checks the worker’s workspace volume before every start or resume. To change the default of 5 GB for Desktop or the CLI, put a whole number of decimal gigabytes in `config.json` in the config directory.
+
+```json
+{"min_free_gb": 8}
+```
+
+The daemon rereads this local setting before each launch. A daemon started with `FERN_MIN_FREE_GB` uses that value first. Zero disables the minimum.
+
 ## Worker roles
 
-Ask your driver to call `roles_list` to see the built-in roles. Fern adds the role's instructions to the worker's brief. To override the role chosen for the task type, pass `role` to [`worker_start`](multi-model.md#garden-tools).
+Ask your driver to call `roles_list` to see the built-in roles. Fern adds the role's instructions to the worker's brief. To override the role chosen for the task type, pass `role` to [`worker_start`](multi-model.md#fern-tools).
