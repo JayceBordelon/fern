@@ -348,6 +348,8 @@ export function createLayer(mount,actions={}){
     }
     if(!w.end||w.end.replay||w.state==="failed"||returned.has(w.end))return;
     returned.add(w.end);
+    // In Code there is no return pulse to wait for. Archive the worker now.
+    if(!band.clientWidth)return
     const p=queued.findLast(p=>p.kind==="done"&&p.from===w.id);
     if(!p&&w.reply)return;
     const trip=p||{from:w.id,to:"lead",kind:"done",at:Date.now()};

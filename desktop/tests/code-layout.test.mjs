@@ -75,16 +75,23 @@ async function setup(theme) {
   await new Promise(resolve=>setTimeout(resolve,0))
   const emit = (name,payload) => handlers[name]({payload})
   const row = payload=>emit("live-row",payload)
-  const change = seq=>row({file:{run_id:run,agent_id:"w2",kind:"change",path:"src/retry.ts",seq}})
+  let seq = 0
+  const change = ()=>row({file:{run_id:run,agent_id:"w2",kind:"change",path:"src/retry.ts",seq:++seq}})
+  const finish = (id,replay=false)=>{
+    row({event:{run_id:run,agent_id:id,kind:"agent_end",seq:++seq,ok:true}})
+    emit("live-msg",{run,replay,msg:{seq:++seq,kind:"done",from:id,to:"lead",status:"idle",text:"Checks passed for "+id}})
+  }
   for (const [agent_id,model,specialist] of [
     ["w2","gpt-6.3-astra","implementer"],["w3","claude-sonnet-5-5","reviewer"],["w4","gemini-4-neon","tester"]
   ]) {
     const agent = {run_id:run,agent_id,model,specialist}
     row({agent})
-    row({event:{...agent,kind:"agent_start"}})
-    row({event:{...agent,kind:"agent_end"}})
+    row({event:{...agent,kind:"agent_start",seq:++seq}})
   }
-  change(1)
+  row({milestone:{run_id:run,agent_id:"w2",done:2,total:3,label:"Adding retries"}})
+  row({speech:{run_id:run,agent_id:"w3",text:"Checking status codes"}})
+  finish("w4",true)
+  change()
   emit("live-connection",{run,status:"live"})
   const timeline = new Timeline({})
   timeline.put({role:"user",text:"Retry requests after a rate limit or a server error.",id:"q"})
@@ -105,37 +112,53 @@ async function setup(theme) {
     while (!$(selector) && performance.now()<end) await new Promise(requestAnimationFrame)
     check($(selector),"Missing "+selector)
   }
-  const click = selector=>$(selector).click()
+  const pointer = control=>control.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"mouse"}))
+  const tab = control=>control.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true}))
+  const click = selector=>{
+    const control = $(selector)
+    pointer(control)
+    control.click()
+  }
   function ring(selector, part) {
     const control = $(selector), target = part ? control.querySelector(part) : control
+    tab(control)
     control.focus({preventScroll:true})
     const style = getComputedStyle(target)
     check(style.outlineStyle==="solid" && style.outlineWidth==="1px" && style.outlineOffset==="-1px",
       "Missing tight keyboard ring on "+selector)
-    control.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"mouse"}))
+    pointer(control)
     check(style.outlineStyle==="none","Pointer left a keyboard ring on "+selector)
-    control.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true}))
+    tab(control)
     check(style.outlineStyle==="solid","Keyboard ring did not return on "+selector)
     control.blur()
   }
-  window.fixture = {check, visible, wait, click, $, ring, ask:()=>{
-    emit("live-msg",{run,replay:false,msg:{seq:21,kind:"question",from:"w2",to:"lead",text:"Retry after 429?"}})
+  window.fixture = {check, visible, wait, click, $, ring, finish, ask:()=>{
+    emit("live-msg",{run,replay:false,msg:{seq:++seq,kind:"question",from:"w2",to:"lead",text:"Retry after 429?"}})
   }, change:()=>{
     latest = patch.replace("250","300")
     source[8] = "  const base = 300"
-    change(2)
+    change()
   }}
+}
+
+async function agents() {
+  const {check, visible, wait, $} = fixture
+  await wait('[data-id="w2"] .crew-hit')
+  visible('[data-id="w3"] .crew-messages')
+  check(!$('.crew-node[data-id="w4"]'),"Replay put a finished worker on stage")
+  check($(".crew-lead").innerText.includes("Orchestrator"),"Missing Orchestrator")
 }
 
 async function inspect() {
   const {check, visible, wait, click, $, ring} = fixture
-  await wait('[data-id="w2"] .crew-hit')
   ring("#agents-view")
   ring("#code-view")
   ring('[data-id="w2"] .crew-messages')
   click('[data-id="w2"] .crew-messages')
   visible(".crew-card")
+  check($('[data-id="w2"] .crew-messages').ariaExpanded==="true","Messages not expanded")
   click(".crew-close")
+  check(document.activeElement===$('[data-id="w2"] .crew-messages'),"Messages lost focus")
   click('[data-id="w2"] .crew-hit')
   await wait("#code .source-hunk")
   check(document.querySelectorAll(".file-group").length===1,"Worker filter")
@@ -162,6 +185,7 @@ async function inspect() {
 
 async function interact() {
   const {check, visible, wait, click, $} = fixture
+  fixture.finish("w3")
   $('#code [data-sign="-"]').focus()
   fixture.change()
   await wait("#code .fresh")
@@ -200,6 +224,14 @@ async function timeline() {
   check($(".source-scroll .code-notice").textContent==="Binary file.","Binary notice")
   document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"c",bubbles:true}))
   visible("#transcript")
+  check(!$('.crew-node[data-id="w3"]'),"Worker finished in Code but stayed on stage")
+  click(".crew-lead .crew-hit")
+  const finished = [...document.querySelectorAll(".crew-finished button")]
+  check(finished.length===2 && finished[0].innerText.includes("w3") && finished[1].innerText.includes("w4"),
+    "Missing finished workers after switching views")
+  click(".crew-finished button")
+  check($(".crew-quote").textContent==="Checks passed for w3","Missing final reply")
+  click(".crew-close")
   click(".tools > summary")
   await wait(".edit-diff .source-hunk")
   check($(".edit-diff .tok-keyword"),"Timeline highlighting")
@@ -238,6 +270,8 @@ for (const [width,height] of [[580,480],[1160,800]]) for (const theme of ["dark"
     const size = width+"x"+height+"-"+theme
     await evaluate("window.ready")
     assert.deepEqual(await evaluate("[innerWidth,innerHeight]"),[width,height])
+    await evaluate("("+agents+")()")
+    await shot("agents-"+size)
     await evaluate("("+inspect+")()")
     await shot("code-"+size)
     await evaluate("("+interact+")()")
