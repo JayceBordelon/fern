@@ -748,6 +748,12 @@ fn stdio_mcp(harness: &str, command: &str, args: &[String]) -> Value {
     let mut server = json!({ "command": command, "args": args });
     if harness == "claude" {
         server["alwaysLoad"] = true.into();
+    } else if harness == "agy" {
+        // Antigravity loads individual schemas. The relay still decides which tools to offer.
+        let tools: Vec<Value> = serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
+        for tool in tools {
+            server["tools"][tool["name"].as_str().unwrap()] = json!({"eager":true});
+        }
     }
     json!({ "mcpServers": { "fern": server } })
 }
@@ -1733,6 +1739,8 @@ mod tests {
             let worker = sandboxed_worker("agy", resume);
             let args = strings(&worker.cmd);
             let flag = |name| &args.windows(2).find(|a| a[0] == name).unwrap()[1];
+            let path = Path::new(flag("--add-dir")).join(".agents/mcp_config.json");
+            let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             let settings: Value = serde_json::from_str(flag("--settings")).unwrap();
             assert_eq!(settings["allowNonWorkspaceAccess"], false);
             let grants = settings["permissions"]["allow"].as_array().unwrap();
@@ -1746,6 +1754,7 @@ mod tests {
                 "say",
             ] {
                 assert!(grants.contains(&json!(format!("mcp(fern/{name})"))));
+                assert_eq!(config["mcpServers"]["fern"]["tools"][name]["eager"], true);
             }
             for rule in grants {
                 let rule = rule.as_str().unwrap();
@@ -1933,6 +1942,12 @@ done
             if harness == "claude" {
                 expected["alwaysLoad"] = true.into();
                 assert!(env_value(&prepared.cmd, "ENABLE_TOOL_SEARCH").is_none());
+            } else {
+                let tools = &config["mcpServers"]["fern"]["tools"];
+                for name in ["worker_start", "worker_send", "worker_stop", "task_list"] {
+                    assert_eq!(tools[name]["eager"], true);
+                }
+                expected["tools"] = tools.clone();
             }
             assert_eq!(config, json!({"mcpServers":{"fern":expected}}));
         }
