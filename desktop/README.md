@@ -2,9 +2,9 @@
 
 Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop includes the Fern CLI and works without Ghostty or tmux. Install and sign in to each provider client you want to use.
 
-**Version 1.0.0.** This is the first Desktop release after the CLI previews. Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
+**Version 1.0.1.** Desktop bundles its own engine. If you also use the standalone CLI, keep it at the same version. Desktop verifies the daemon protocol and local home before chat starts.
 
-**Database compatibility.** The new daemon upgrades the ledger to v11. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
+**Database compatibility.** The new daemon upgrades the ledger to v15. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. Test with a disposable `FERN_HOME` and check ports 4318 and 4319 first. They are shared across homes.
 
 ## Start a chat
 
