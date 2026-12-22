@@ -431,7 +431,7 @@ isolated_test!(
         let app = open("queue.db").await;
         until(&app, "r", "t1", "state", "done").await;
         let resumed = fs::read_to_string("w1.resumed").unwrap();
-        assert!(resumed.contains("The daemon restarted"), "{resumed}");
+        assert!(resumed.contains("Fern restarted while you were working."), "{resumed}");
         let waiting = row(&app, "r", "t2").await;
         assert_eq!(
             (&waiting["state"], &waiting["reason"]),

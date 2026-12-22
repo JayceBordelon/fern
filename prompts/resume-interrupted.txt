@@ -1,1 +1,1 @@
-The daemon restarted while you were working. Check where your work stands, then finish your task.
+Fern restarted while you were working. Commands you had running were stopped. Check what is already done, then continue.
