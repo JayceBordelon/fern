@@ -180,7 +180,10 @@ pub(super) fn settle_referrals(tx: &Transaction<'_>, msg: &Value) -> Result<Vec<
     };
     flag(
         tx,
-        "run_id = ?1 AND agent_id = ?2 AND (?3 IS NULL OR seq = ?3)
+        // An escalated question and its copy to the Orchestrator are one question.
+        "run_id = ?1 AND agent_id = ?2 AND (?3 IS NULL OR seq = ?3
+           OR json_extract(message,'$.escalated_from') = ?3
+           OR seq = (SELECT json_extract(message,'$.escalated_from') FROM events WHERE seq = ?3))
          AND json_extract(message,'$.referred')",
         params![msg["run"].as_str(), asker, msg["re"].as_i64()],
         false,

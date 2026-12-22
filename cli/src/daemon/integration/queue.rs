@@ -1101,3 +1101,51 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
             .ok();
     }
 });
+
+isolated_test!(
+    answering_an_escalated_question_clears_both_referrals,
+    async {
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        queue(&app, "r", vec![task("hold-for-go parent")]).await;
+        let child = json!({"tasks":[read_only("hold-for-go child")]});
+        worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+        let question = json!({"kind":"question","text":"Which?"});
+        worker(&app, "r", "w2", "tell_parent", question)
+            .await
+            .unwrap();
+        app.escalate_questions(now_ms() + 600_000).await.unwrap();
+        let questions = async || {
+            let (_, _, last) = app.store.replay_start(Some("r".into())).await.unwrap();
+            let events = app
+                .store
+                .replay_page(0, last, Some("r".into()))
+                .await
+                .unwrap();
+            events
+                .into_iter()
+                .filter(|e| e["kind"] == "question")
+                .collect::<Vec<_>>()
+        };
+        let escalated = questions()
+            .await
+            .iter()
+            .find(|q| q["to"] == "lead")
+            .unwrap()["seq"]
+            .clone();
+        lead(
+            &app,
+            "r",
+            "refer_to_user",
+            json!({"agent":"w2","seq":escalated}),
+        )
+        .await
+        .unwrap();
+        let referred = questions().await;
+        assert_eq!(referred.iter().filter(|q| q["referred"] == true).count(), 2);
+        let answer = json!({"worker":"w2","message":"The first","re":escalated});
+        lead(&app, "r", "worker_send", answer).await.unwrap();
+        let left = questions().await;
+        assert!(left.iter().all(|q| q["referred"] != true), "{left:?}");
+    }
+);
