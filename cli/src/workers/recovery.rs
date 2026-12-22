@@ -115,17 +115,9 @@ impl Daemon {
             self.workers.all.lock().unwrap().insert(key, worker.clone());
             let working = self.restore_progress(&worker).await?;
             let resume = async {
-                ensure!(
-                    worker.output.session.is_some(),
-                    "No session was established before the daemon exited."
-                );
-                let cwd = std::path::absolute(&worker.cwd)?;
-                ensure!(
-                    Some(local::workspace_id(&cwd)?) == worker.workspace,
-                    "The worker workspace changed."
-                );
+                self.never_resumes(&worker)?;
                 if !pending.is_empty() {
-                    self.resume_queued(&worker, &pending).await?;
+                    self.resume_owed(&worker, pending.clone(), "").await?;
                 } else if working && worker.question.is_none() && worker.held.is_empty() {
                     self.resume_interrupted(&worker).await?;
                 }
@@ -172,13 +164,28 @@ impl Daemon {
             self.park(&w.run, &w.id, children.open).await;
             return Ok(());
         }
+        let prompt = include_str!("../../../prompts/resume-interrupted.txt");
+        self.resume_owed(w, Vec::new(), prompt.trim()).await
+    }
+
+    /// Resumes an agent with what the restart left it. If that cannot happen yet it stays parked
+    /// and the dispatcher tries again.
+    async fn resume_owed(
+        self: &Arc<Self>,
+        w: &Worker,
+        pending: Vec<Delivery>,
+        prompt: &str,
+    ) -> Result<()> {
         let _guard = self.workers.changes.lock().await;
         self.workers.with(&w.run, &w.id, |w| {
             w.status = "waiting";
             w.parked = true;
+            w.owed = Some(prompt.to_owned());
+            w.held.extend(pending);
         })?;
-        let prompt = include_str!("../../../prompts/resume-interrupted.txt");
-        self.resume_worker(&w.run, &w.id, prompt.trim()).await?;
+        if !self.resume_worker(&w.run, &w.id, prompt).await? {
+            self.kick();
+        }
         Ok(())
     }
 }

@@ -1275,6 +1275,10 @@ impl Daemon {
             if self.stop.is_cancelled() {
                 break;
             }
+            if let Some(prompt) = self.workers.owed(&run, &agent) {
+                deferred |= !self.resume_worker(&run, &agent, &prompt).await?;
+                continue;
+            }
             let tasks = self.store.tasks(Some(run.clone())).await?;
             let children = Children::of(&tasks, &agent);
             if !children.resume() {

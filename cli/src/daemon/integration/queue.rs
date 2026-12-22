@@ -1272,3 +1272,114 @@ isolated_test!(
         untouched(&outside);
     }
 );
+
+isolated_test!(
+    child_results_never_resume_a_restricted_agent_through_a_link,
+    async {
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let outside = restricted(&app).await;
+        worker(&app, "r", "w1", "task_queue", child_in_sub("hold-for-go c"))
+            .await
+            .unwrap();
+        let grandchild = json!({"tasks":[read_only("hold-for-go g")]});
+        worker(&app, "r", "w2", "task_queue", grandchild)
+            .await
+            .unwrap();
+        fs::write("sub/w2.go", "").unwrap();
+        until(&app, "r", "t2", "status", "waiting").await;
+        session(&app, "r", "w3").await;
+        swap_for_link(&outside);
+        fs::write("moved/w3.go", "").unwrap();
+        until(&app, "r", "t2", "state", "failed").await;
+        sleep(Duration::from_millis(300)).await;
+        untouched(&outside);
+    }
+);
+
+isolated_test!(
+    an_agent_that_cannot_resume_after_a_restart_is_tried_again,
+    async {
+        let app = open("stuck.db").await;
+        let connection = connect(&app, "r");
+        queue(&app, "r", vec![task("hold-for-go one")]).await;
+        session(&app, "r", "w1").await;
+        app.shutdown_workers().await;
+        drop(connection);
+        app.store.close().await.unwrap();
+        limits(json!({}));
+        let config = crate::config_dir().join("config.json");
+        fs::write(&config, r#"{"min_free_gb":999999}"#).unwrap();
+
+        let app = open("stuck.db").await;
+        let _lead = connect(&app, "r");
+        let mut told = String::new();
+        for _ in 0..300 {
+            told = notes(&app, "r").await;
+            if told.contains("cannot resume yet") {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(told.contains("w1 cannot resume yet"), "{told}");
+        app.kick();
+        sleep(Duration::from_millis(300)).await;
+        // Said once, however often it is tried.
+        let told = notes(&app, "r").await;
+        assert_eq!(told.matches("cannot resume yet").count(), 1, "{told}");
+        fs::write(&config, "{}").unwrap();
+        app.kick();
+        until(&app, "r", "t1", "state", "done").await;
+        assert!(
+            fs::read_to_string("w1.resumed")
+                .unwrap()
+                .contains("Fern restarted")
+        );
+    }
+);
+
+isolated_test!(an_agent_that_can_never_resume_fails_and_says_so, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let mut after = task("after");
+    after["after"] = json!(["#0"]);
+    queue(&app, "r", vec![task("hold-for-go parent"), after]).await;
+    let child = json!({"tasks":[read_only("hold-for-go child")]});
+    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+    go("w1");
+    until(&app, "r", "t1", "status", "waiting").await;
+    session(&app, "r", "w2").await;
+    fs::remove_file("claude").unwrap();
+    go("w2");
+    until(&app, "r", "t1", "state", "failed").await;
+    assert_eq!(row(&app, "r", "t2").await["reason"], "Dependency failed");
+    let told = notes(&app, "r").await;
+    assert!(told.contains("no longer installed"), "{told}");
+});
+
+isolated_test!(
+    an_agent_whose_workspace_was_removed_fails_and_says_so,
+    async {
+        repo().await;
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let rows = queue(&app, "r", vec![writer("hold-for-go parent")]).await;
+        let path = rows[0]["workspace"]["path"].as_str().unwrap().to_owned();
+        let child = json!({"tasks":[read_only("hold-for-go child")]});
+        worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+        fs::write(format!("{path}/w1.go"), "").unwrap();
+        until(&app, "r", "t1", "status", "waiting").await;
+        session(&app, "r", "w2").await;
+        let child_path = row(&app, "r", "t2").await["workspace"]["path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fs::rename(&path, format!("{path}.gone")).unwrap();
+        // A read-only child works where its parent does, so it moved along.
+        let moved = child_path.replacen(&path, &format!("{path}.gone"), 1);
+        fs::write(format!("{moved}/w2.go"), "").unwrap();
+        until(&app, "r", "t1", "state", "failed").await;
+        let told = notes(&app, "r").await;
+        assert!(told.contains("workspace was removed"), "{told}");
+    }
+);

@@ -114,6 +114,10 @@ struct Worker {
     creator: String,
     /// Its turn ended to wait for child tasks.
     parked: bool,
+    /// The prompt of a resume that nothing else will ask for again.
+    owed: Option<String>,
+    /// The Orchestrator has been told that this agent cannot resume yet.
+    blocked: bool,
     role: String,
     size: String,
     prompt: String,
@@ -392,6 +396,10 @@ impl Workers {
             .count()
     }
     /// Agents that ended their turn to wait for child tasks.
+    pub(crate) fn owed(&self, run: &str, id: &str) -> Option<String> {
+        self.with(run, id, |w| w.owed.clone()).ok().flatten()
+    }
+
     pub(crate) fn parked(&self) -> Vec<(String, String)> {
         let all = self.all.lock().unwrap();
         let mut parked: Vec<_> = all
@@ -984,6 +992,8 @@ impl Daemon {
         w.question = None;
         w.failure_record = FailureRecord::None;
         w.parked = false;
+        w.owed = None;
+        w.blocked = false;
         w.done = CancellationToken::new();
         w.cancel = CancellationToken::new();
         let agent = w.agent();
@@ -1335,7 +1345,15 @@ impl Daemon {
             text.push_str("\n\n");
             text.push_str(&item.text);
         }
-        let launched = match self.launch(&w, &text).await {
+        if let Err(why) = self.never_resumes(&w) {
+            let mut reason = format!("Could not resume. {why}");
+            for item in &batch {
+                reason.push_str(&format!("\nUndelivered #{} {}", item.seq, item.text));
+            }
+            self.end_waiting(&w, "failed", &reason).await?;
+            return Ok(false);
+        }
+        let launched = match self.launch(&w, text.trim()).await {
             Ok(launch) => {
                 self.activate(w.clone(), launch, "worker.followed_up", &batch)
                     .await
@@ -1346,7 +1364,13 @@ impl Daemon {
             Ok(()) => Ok(true),
             Err(e) if self.stop.is_cancelled() => Err(e),
             Err(e) => {
-                eprintln!("fern: could not resume {id} yet: {e}");
+                if !w.blocked {
+                    let why = format!("{id} cannot resume yet. {e} Fern keeps trying.");
+                    let note = message(run, "fern", LEAD, "note", &why);
+                    self.record(|_| Ok(vec![note])).await?;
+                    self.workers.with(run, id, |w| w.blocked = true)?;
+                    self.show_waiting(run, id, &why).await;
+                }
                 Ok(false)
             }
         }
