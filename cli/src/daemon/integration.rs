@@ -13,7 +13,7 @@ for last; do [ "$last" = --resume ] && resumed=1; done
 IFS= read -r record || exit 2
 replay() { printf '{"isReplay":true,%s\n' "${1#?}"; }
 replay "$record"
-task=${record%%"Do the work yourself"*}
+task=${record%%"Do your task yourself"*}
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
   1:*) echo '{"type":"result","result":"corrected"}' ;;
@@ -81,7 +81,7 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
             command.args(["--resume", "test-session"]);
         }
         // The note trails the prompt, and here it holds every word the stub reacts to.
-        let note = "\n\nDo the work yourself. linger orphan reject --resume";
+        let note = "\n\nDo your task yourself unless it is big. linger orphan reject --resume";
         use std::io::Write;
         use std::process::Stdio;
         let mut child = command
@@ -176,6 +176,18 @@ fn isolated_crew_list() {
     isolated("daemon::integration::crew_list");
 }
 
+/// Queues one task as the Orchestrator and returns what `task_queue` said about it. Nothing new
+/// starts without an Orchestrator, so one is connected for the call if none is.
+async fn queue_one(app: &App, run: &str, task: &Value) -> Result<Value> {
+    let lead = (!app.lead_connected(run))
+        .then(|| app.connect_lead(run, true, std::process::id() as i32))
+        .transpose()?;
+    let args = json!({"tasks":[task]});
+    let reply = invoke(app, Some(run), None, "task_queue", &args).await;
+    drop(lead);
+    Ok(reply?["tasks"][0].clone())
+}
+
 /// Run three fixture processes through the tools and participant stream.
 #[tokio::test]
 async fn crew_list() {
@@ -193,11 +205,9 @@ async fn crew_list() {
         ("coder", "linger on coding"),
         ("reviewer", "review"),
     ] {
-        let request = json!({"task":"implement","workspace":"shared","role":role,
+        let request = json!({"kind":"implement","workspace":"shared","role":role,
             "title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
-        invoke(&app, Some("crew"), None, "worker_start", &request)
-            .await
-            .unwrap();
+        queue_one(&app, "crew", &request).await.unwrap();
     }
     invoke(
         &app,
@@ -312,8 +322,9 @@ async fn loopback() {
         assert!(instructions.contains("Use worker_wait") && instructions.contains("worker_status only"));
         assert!(!instructions.contains("automatically"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
-        let request=|prompt:&str|json!({"task":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
-        let w=rpc_at(&base,token,"worker_start",request("edit")).await;
+        let request=|prompt:&str|json!({"kind":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
+        let queue=|prompt:&str|json!({"tasks":[request(prompt)]});
+        let w=rpc_at(&base,token,"task_queue",queue("edit")).await["tasks"][0].clone();
         assert_eq!(w["worker"],"w1");
         let first=status_at(&base,token,"w1").await;
         let milestone=json!({"agent":"w1","done":1,"total":2,"label":"Checking","title":"  Read   tests "});
@@ -324,7 +335,8 @@ async fn loopback() {
         assert_eq!(w["effort"],"low");
         assert_eq!(w["effort_source"],"explicit");
         assert_eq!(first["access"],json!({"full":true,"internet":true}));
-        assert_eq!(w,json!({"worker":"w1","title":"edit","status":"working","task":"implement","role":"implementer",
+        assert_eq!(w,json!({"worker":"w1","title":"edit","status":"working","task":"t1","state":"in_progress",
+            "position":1,"reason":null,"role":"implementer",
             "harness":"claude","model":"claude-sonnet-5-5","effort":"low","effort_source":"explicit",
             "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null}}));
         assert_eq!(first["session"],"test-session");
@@ -341,7 +353,9 @@ async fn loopback() {
         assert!(!history.to_string().contains("test-session"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[{
             "worker":"w1","title":"Read tests","model":"claude-sonnet-5-5","status":"idle",
-            "harness":"claude","task":"implement","role":"implementer","effort":"low","effort_source":"explicit",
+            "task":"t1","kind":"implement","state":"done","position":1,"created_by":"lead",
+            "parent_task_id":null,"after":[],"held":false,"attempt":1,"reason":null,"claimed_by":"w1",
+            "harness":"claude","role":"implementer","effort":"low","effort_source":"explicit",
             "access":w["access"],"workspace":w["workspace"],
             "progress":{"done":1,"total":2},"stage":"Checking","estimated_usd":null
         }]}));
@@ -354,9 +368,9 @@ async fn loopback() {
         rpc_at(&base,token,"worker_send",json!({"worker":"w1","message":"correction"})).await;
         assert_eq!(status_at(&base,token,"w1").await["reply"],"corrected");
         app.record(|_|Ok(vec![usage("second")])).await.unwrap();
-        rpc_at(&base,token,"worker_start",request("reject")).await;
+        rpc_at(&base,token,"task_queue",queue("reject")).await;
         assert_eq!(status_at(&base,token,"w2").await["status"],"failed");
-        rpc_at(&base,token,"worker_start",request("linger")).await;
+        rpc_at(&base,token,"task_queue",queue("linger")).await;
         check_protocol(&app,&base,token).await;
         let stop=||client().post(format!("{base}/stop")).header("x-fern-stop","1").header("x-fern-if-idle",VERSION);
         assert_eq!(stop().send().await.unwrap().status(),409);
@@ -374,7 +388,7 @@ async fn loopback() {
         assert!(rpc_at(&base,token,"task_list",json!({})).await["tasks"][0]["estimated_usd"].is_null());
         // A grandchild inheriting both pipes cannot keep a finished worker alive.
         let start=tokio::time::Instant::now();
-        rpc_at(&base,token,"worker_start",request("orphan")).await;
+        rpc_at(&base,token,"task_queue",queue("orphan")).await;
         let done=status_at(&base,token,"w4").await;
         assert_eq!(done["reply"], "child exited");
         assert_eq!(done["status"], "idle");
@@ -427,9 +441,9 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
     }
     let call = |name: &str| json!({"id":2,"method":"tools/call","params":{"name":name,"arguments":{"kind":"question","text":"verified"}}});
     let send = |name: &str| request("r1", &worker, Some("w3")).json(&call(name)).send();
-    let denied: Value = send("worker_start").await.unwrap().json().await.unwrap();
+    let denied: Value = send("queue_extend").await.unwrap().json().await.unwrap();
     assert_eq!(denied["result"]["isError"], true);
-    let sent: Value = send("tell_lead").await.unwrap().json().await.unwrap();
+    let sent: Value = send("tell_parent").await.unwrap().json().await.unwrap();
     assert_ne!(sent["result"]["isError"], true);
     let rows = app
         .worker_wait("r1", &json!({"timeout_s":0}))
@@ -502,9 +516,17 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                     "milestones",
                     "roles_list",
                     "say",
-                    "tell_lead",
+                    "task_cancel",
+                    "task_claim",
+                    "task_done",
+                    "task_list",
+                    "task_queue",
+                    "task_release",
+                    "task_retry",
+                    "tell_parent",
                     "tell_worker",
-                    "worker_state"
+                    "worker_state",
+                    "worker_status"
                 ]
             );
         } else {
@@ -524,7 +546,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|t| t["name"] == "worker_start")
+                .find(|t| t["name"] == "task_queue")
                 .unwrap();
             assert!(
                 start["description"]
@@ -537,9 +559,16 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                 "report_failure",
                 "roles_list",
                 "routing_guide",
+                "queue_extend",
+                "refer_to_user",
+                "task_cancel",
+                "task_claim",
+                "task_done",
                 "task_list",
+                "task_queue",
+                "task_release",
+                "task_retry",
                 "worker_send",
-                "worker_start",
                 "worker_status",
                 "worker_stop",
                 if run == "desktop" {
@@ -682,9 +711,9 @@ async fn signals() {
             async move { invoke(&app, Some(run), Some(who), "worker_state", &args).await }
         };
         // One worker that stays running in each of two runs.
-        let request = json!({"task":"implement","workspace":"shared","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
+        let request = json!({"kind":"implement","workspace":"shared","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
         for (run, id) in [("r1", "w1"), ("r2", "w1")] {
-            let started = invoke(&app, Some(run), None, "worker_start", &request).await.unwrap();
+            let started = queue_one(&app, run, &request).await.unwrap();
             assert_eq!(started["worker"], id);
         }
         let mut one = Viewer::open(&app, Some("r1")).await;
@@ -749,7 +778,9 @@ async fn signals() {
         let waiting = invoke(&app, Some("r1"), None, "task_list", &json!({})).await.unwrap();
         assert_eq!(waiting, json!({"tasks":[{
             "worker":"w1","title":"linger","model":"claude-sonnet-5-5","status":"waiting",
-            "harness":"claude","task":"implement","role":"implementer","effort":"medium","effort_source":"default",
+            "task":"t1","kind":"implement","state":"in_progress","position":1,"created_by":"lead",
+            "parent_task_id":null,"after":[],"held":false,"attempt":1,"reason":null,"claimed_by":"w1",
+            "harness":"claude","role":"implementer","effort":"medium","effort_source":"default",
             "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null},
             "progress":null,"stage":null,"estimated_usd":null
         }]}));

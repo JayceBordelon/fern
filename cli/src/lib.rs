@@ -122,6 +122,7 @@ mod prompts;
 pub mod router;
 pub mod store;
 pub mod sync;
+mod tasks;
 pub mod usage;
 pub mod view;
 mod wire;

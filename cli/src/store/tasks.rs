@@ -140,13 +140,6 @@ impl Task {
         })
     }
 
-    pub fn number(&self) -> i64 {
-        self.id
-            .strip_prefix('t')
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(0)
-    }
-
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         let after: String = row.get("after")?;
         let state: String = row.get("state")?;

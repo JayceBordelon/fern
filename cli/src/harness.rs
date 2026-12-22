@@ -21,6 +21,7 @@ fn otlp_url() -> &'static str {
 }
 const MILESTONES_TOOL: &str = "mcp__fern__milestones";
 const ORCHESTRATOR_PROMPT: &str = include_str!("../../prompts/driver.txt");
+pub(crate) const DESKTOP_PROMPT: &str = include_str!("../../prompts/driver-desktop.txt");
 // A newly installed client can take several seconds to produce its first
 // output under load. Keep the same process alive for the whole probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -83,7 +84,12 @@ pub async fn desktop_codex(
         .args(codex_config(fern, &desktop_mcp_args(run, workspace))?);
     if orchestrate {
         let (prior, _) = codex_instructions(codex, cwd, &[], Some(path)).await?;
-        command.arg("-c").arg(codex_prompt(prior.as_deref())?);
+        let viewer = DESKTOP_PROMPT.trim();
+        let prior = match prior {
+            Some(prior) => format!("{prior}\n\n{viewer}"),
+            None => viewer.to_owned(),
+        };
+        command.arg("-c").arg(codex_prompt(Some(&prior))?);
     }
     set_harness_env(&mut command, "codex", run, None);
     crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
@@ -144,7 +150,8 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
                 &claude_settings(run, fern).to_string(),
             ]);
             if orchestrate {
-                cmd.args(claude_args(&[]));
+                let viewer = ["--append-system-prompt", DESKTOP_PROMPT.trim()].map(str::to_owned);
+                cmd.args(claude_args(&viewer));
             }
             if let Some(id) = resume {
                 cmd.args(["--resume", id]);
@@ -157,10 +164,16 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
                 // Headless Antigravity cannot prompt for MCP permission.
                 let settings = json!({"permissions":{"allow":[
                     "mcp(fern/roles_list)", "mcp(fern/routing_guide)", "mcp(fern/task_list)",
-                    "mcp(fern/worker_start)", "mcp(fern/worker_status)", "mcp(fern/worker_send)",
+                    "mcp(fern/task_queue)", "mcp(fern/task_release)", "mcp(fern/task_retry)",
+                    "mcp(fern/task_cancel)", "mcp(fern/task_claim)", "mcp(fern/task_done)",
+                    "mcp(fern/queue_extend)", "mcp(fern/refer_to_user)",
+                    "mcp(fern/worker_status)", "mcp(fern/worker_send)",
                     "mcp(fern/worker_stop)", "mcp(fern/milestones)"
                 ]}});
                 cmd.args(["--settings", &settings.to_string()]);
+                let rules = dir.path().join("AGENTS.md");
+                let mut file = OpenOptions::new().append(true).open(rules)?;
+                write!(file, "\n\n{DESKTOP_PROMPT}")?;
             }
             workspace = Some(dir);
             if let Some(id) = resume {
@@ -771,14 +784,28 @@ fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
     stdio_mcp("claude", &exe.to_string_lossy(), &args)
 }
 
-fn claude_settings(run: &str, exe: &Path) -> Value {
-    let args = vec!["hook".to_owned(), "--run".to_owned(), run.to_owned()];
+/// Hooks that report subagents and attribute their milestones. Workers name themselves.
+fn claude_hooks(run: &str, agent: Option<&str>, exe: &str) -> Value {
+    let mut args = vec!["hook", "--run", run];
+    if let Some(agent) = agent {
+        args.extend(["--agent", agent]);
+    }
     let hook = json!({
         "type": "command",
-        "command": exe.to_string_lossy(),
+        "command": exe,
         "args": args,
         "timeout": 2
     });
+    json!({
+        "PreToolUse": [{ "matcher": format!("Agent|Task|{MILESTONES_TOOL}"), "hooks": [hook.clone()] }],
+        "SubagentStart": [{ "hooks": [hook.clone()] }],
+        "SubagentStop": [{ "hooks": [hook] }]
+    })
+}
+
+fn claude_settings(run: &str, exe: &Path) -> Value {
+    let mut hooks = claude_hooks(run, None, &exe.to_string_lossy());
+    hooks["SessionStart"] = json!([{ "hooks": hooks["SubagentStop"][0]["hooks"] }]);
     let exe_string = exe.to_string_lossy();
     let statusline = [exe_string.as_ref(), "statusline"]
         .iter()
@@ -787,12 +814,7 @@ fn claude_settings(run: &str, exe: &Path) -> Value {
         .join(" ");
     json!({
         "statusLine": { "type": "command", "command": statusline },
-        "hooks": {
-            "SessionStart": [{ "hooks": [hook.clone()] }],
-            "PreToolUse": [{ "matcher": format!("Agent|Task|{MILESTONES_TOOL}"), "hooks": [hook.clone()] }],
-            "SubagentStart": [{ "hooks": [hook.clone()] }],
-            "SubagentStop": [{ "hooks": [hook] }]
-        }
+        "hooks": hooks
     })
 }
 
@@ -950,10 +972,19 @@ fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf
         "read_url(*)".to_owned(),
         "download_url(*)".to_owned(),
         "mcp(fern/milestones)".to_owned(),
-        "mcp(fern/tell_lead)".to_owned(),
+        "mcp(fern/tell_parent)".to_owned(),
         "mcp(fern/tell_worker)".to_owned(),
         "mcp(fern/worker_state)".to_owned(),
         "mcp(fern/say)".to_owned(),
+        "mcp(fern/roles_list)".to_owned(),
+        "mcp(fern/task_queue)".to_owned(),
+        "mcp(fern/task_list)".to_owned(),
+        "mcp(fern/task_release)".to_owned(),
+        "mcp(fern/task_retry)".to_owned(),
+        "mcp(fern/task_cancel)".to_owned(),
+        "mcp(fern/task_claim)".to_owned(),
+        "mcp(fern/task_done)".to_owned(),
+        "mcp(fern/worker_status)".to_owned(),
     ];
     let cargo = root("CARGO_HOME", ".cargo");
     let paths = ["bin", "registry", "git"].map(|name| cargo.as_ref().map(|dir| dir.join(name)));
@@ -1007,9 +1038,13 @@ fn worker_at(
                 "--effort",
                 effort,
             ]);
+            let hooks = claude_hooks(run, Some(id), &fern_command()?);
             if full {
                 command.arg("--dangerously-skip-permissions");
+                command.args(["--settings", &json!({"hooks":hooks}).to_string()]);
             } else {
+                let mut settings = claude_worker_settings(prompt);
+                settings["hooks"] = hooks;
                 // --permission-prompts none rejects any command that still needs
                 // approval. Cover both Cargo invocations without excluding either
                 // from the sandbox or granting every Bash command.
@@ -1021,7 +1056,7 @@ fn worker_at(
                     "--setting-sources",
                     "project,local",
                     "--settings",
-                    &claude_worker_settings(prompt).to_string(),
+                    &settings.to_string(),
                     "--strict-mcp-config",
                     "--allowedTools",
                     concat!(
@@ -1486,9 +1521,12 @@ mod tests {
         let input: Value = serde_json::from_str(ordinary.input.as_deref().unwrap()).unwrap();
         assert_eq!(input["type"], "user");
         assert_eq!(input["message"]["role"], "user");
-        assert!(input["message"]["content"].as_str().unwrap().starts_with(
-            "say 'hi'\n\nDo the work yourself. Never delegate to subagents or start other workers.",
-        ));
+        assert!(
+            input["message"]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("say 'hi'\n\nDo your task yourself unless it is big.",)
+        );
         assert!(!args.contains(&"--resume".to_owned()));
 
         let resumed = worker_at(
@@ -1646,9 +1684,7 @@ mod tests {
             let note = worker_note("w7", harness);
             assert!(note.contains("end your turn") && !note.contains("Stay available"));
         }
-        assert!(note.starts_with(
-            "\n\nDo the work yourself. Never delegate to subagents or start other workers."
-        ));
+        assert!(note.starts_with("\n\nDo your task yourself unless it is big."));
         assert!(note.contains("with agent \"w7\"") && !note.contains("FERN_AGENT_ID"));
         let signals: Vec<_> = note
             .lines()
@@ -1702,13 +1738,29 @@ mod tests {
                     _ => unreachable!(),
                 };
                 assert_eq!(limit, expected.filter(|_| !full), "{case}");
+                // Claude workers always carry the hooks that report their subagents.
+                if full && harness == "claude" {
+                    let settings: Value =
+                        serde_json::from_str(after("--settings").unwrap()).unwrap();
+                    let keys: Vec<_> = settings.as_object().unwrap().keys().collect();
+                    assert_eq!(keys, ["hooks"], "{case}");
+                    let hook = &settings["hooks"]["SubagentStart"][0]["hooks"][0];
+                    assert_eq!(
+                        hook["args"],
+                        json!(["hook", "--run", "r1", "--agent", "w1"])
+                    );
+                }
                 if full {
-                    assert!(after("--settings").is_none(), "{case}");
+                    assert!(
+                        harness == "claude" || after("--settings").is_none(),
+                        "{case}"
+                    );
                     assert!(env_value(&worker.cmd, "TMPDIR").is_none(), "{case}");
                 }
                 if harness == "claude" && !full {
-                    let settings: Value =
+                    let mut settings: Value =
                         serde_json::from_str(after("--settings").unwrap()).unwrap();
+                    assert!(settings.as_object_mut().unwrap().remove("hooks").is_some());
                     assert_eq!(
                         settings,
                         json!({"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true,
@@ -1815,7 +1867,7 @@ mod tests {
             assert!(grants.contains(&json!("download_url(*)")));
             for name in [
                 "milestones",
-                "tell_lead",
+                "tell_parent",
                 "tell_worker",
                 "worker_state",
                 "say",
@@ -1854,10 +1906,19 @@ mod tests {
                 "read_url(*)",
                 "download_url(*)",
                 "mcp(fern/milestones)",
-                "mcp(fern/tell_lead)",
+                "mcp(fern/tell_parent)",
                 "mcp(fern/tell_worker)",
                 "mcp(fern/worker_state)",
                 "mcp(fern/say)",
+                "mcp(fern/roles_list)",
+                "mcp(fern/task_queue)",
+                "mcp(fern/task_list)",
+                "mcp(fern/task_release)",
+                "mcp(fern/task_retry)",
+                "mcp(fern/task_cancel)",
+                "mcp(fern/task_claim)",
+                "mcp(fern/task_done)",
+                "mcp(fern/worker_status)",
                 "read_file(/tools/cargo/bin)",
                 "read_file(/tools/cargo/registry)",
                 "read_file(/tools/cargo/git)",
@@ -1935,7 +1996,7 @@ mod tests {
             message["message"]["content"]
                 .as_str()
                 .unwrap()
-                .starts_with("prompt with spaces\n\nDo the work yourself.")
+                .starts_with("prompt with spaces\n\nDo your task yourself")
         );
         let root = prepared.workspace.as_ref().unwrap().path().to_path_buf();
         assert!(root.join(".agents/mcp_config.json").is_file());
@@ -2022,7 +2083,7 @@ mod tests {
                 assert!(env_value(&prepared.cmd, "ENABLE_TOOL_SEARCH").is_none());
             } else {
                 let tools = &config["mcpServers"]["fern"]["tools"];
-                for name in ["worker_start", "worker_send", "worker_stop", "task_list"] {
+                for name in ["task_queue", "worker_send", "worker_stop", "task_list"] {
                     assert_eq!(tools[name]["eager"], true);
                 }
                 expected["tools"] = tools.clone();
@@ -2058,12 +2119,7 @@ mod tests {
             if let Some(pair) = settings {
                 let config: Value = serde_json::from_str(&pair[1]).unwrap();
                 let rules = config["permissions"]["allow"].as_array().unwrap();
-                for tool in [
-                    "worker_start",
-                    "worker_send",
-                    "worker_status",
-                    "worker_stop",
-                ] {
+                for tool in ["task_queue", "worker_send", "worker_status", "worker_stop"] {
                     assert!(rules.contains(&json!(format!("mcp(fern/{tool})"))));
                 }
                 assert!(rules.iter().all(|r| {
@@ -2134,7 +2190,10 @@ mod tests {
         );
         assert_eq!(
             config["developer_instructions"],
-            format!("project\n\n{ORCHESTRATOR_PROMPT}")
+            format!(
+                "project\n\n{}\n\n{ORCHESTRATOR_PROMPT}",
+                DESKTOP_PROMPT.trim()
+            )
         );
 
         let mut child = command.spawn().unwrap();
@@ -2210,7 +2269,7 @@ mod tests {
                     }
                     for rule in [
                         "Assign one writer per shared change",
-                        "Check worker_status and inspect the work so far before reassigning it",
+                        "A failed task comes back to you. Read why, then task_retry or task_cancel",
                         "Ask workers for evidence and any checks they couldn't run",
                         "collect findings before sharing reviewers' conclusions",
                     ] {

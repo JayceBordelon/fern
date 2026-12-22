@@ -215,7 +215,8 @@ pub async fn stop() -> Result<()> {
     Ok(())
 }
 
-pub async fn hook(run: &str) -> Result<()> {
+/// `agent` names the worker whose Claude process ran the hook. The Orchestrator has none.
+pub async fn hook(run: &str, agent: Option<&str>) -> Result<()> {
     let body = crate::wire::single(tokio::io::stdin()).await?;
     let msg: Value = serde_json::from_str(&body)?;
     if msg["tool_name"] == "mcp__fern__milestones" {
@@ -228,8 +229,11 @@ pub async fn hook(run: &str) -> Result<()> {
             );
         }
     } else {
-        client()
-            .post(format!("{}/hook", daemon_url()))
+        let mut request = client().post(format!("{}/hook", daemon_url()));
+        if let Some(agent) = agent {
+            request = request.header("x-fern-agent", agent);
+        }
+        request
             .header("x-fern-run", run)
             .header("content-type", "application/json")
             .body(body)
@@ -285,16 +289,17 @@ async fn send_rpc(
 ) -> Option<Value> {
     if agent.is_none()
         && msg["method"] == "tools/call"
-        && msg["params"]["name"] == "worker_start"
-        && let Some(args) = msg.pointer_mut("/params/arguments")
-        && args.is_object()
+        && msg["params"]["name"] == "task_queue"
+        && let Some(Value::Array(tasks)) = msg.pointer_mut("/params/arguments/tasks")
     {
         // A long-lived daemon may have started in a different repository.
         // Resolve relative overrides beside the lead as well.
-        args["cwd"] = match args["cwd"].as_str() {
-            Some(path) => json!(std::path::Path::new(worker_cwd).join(path)),
-            None => worker_cwd.into(),
-        };
+        for task in tasks.iter_mut().filter(|t| t.is_object()) {
+            task["cwd"] = match task["cwd"].as_str() {
+                Some(path) => json!(std::path::Path::new(worker_cwd).join(path)),
+                None => worker_cwd.into(),
+            };
+        }
     }
     let id = msg.get("id");
     let send = async |secret: &str| {
@@ -898,7 +903,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn terminal_and_desktop_worker_starts_use_the_lead_directory() {
+    async fn terminal_and_desktop_task_queues_use_the_lead_directory() {
         use axum::{Json, Router, routing::post};
         let app = Router::new().route("/mcp", post(|msg: Json<Value>| async move { msg }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -908,24 +913,25 @@ mod tests {
         let send = |msg: &Value, agent, cwd| send_rpc(&url, "r1", agent, cwd, &auth, msg.clone());
         let mut start = json!({
             "id":7, "jsonrpc":"2.0", "method":"tools/call",
-            "params":{"name":"worker_start","arguments":{
-                "title":"Edit","prompt":"Fix this","task":"implement"
-            }}
+            "params":{"name":"task_queue","arguments":{"tasks":[
+                {"title":"Edit","prompt":"Fix this","kind":"implement"}
+            ]}}
         });
         let local = resolve_worker_cwd(None).unwrap();
         assert_eq!(std::path::Path::new(&local), env::current_dir().unwrap());
         let chat = resolve_worker_cwd(Some("/another chat/文")).unwrap();
         for cwd in [local.as_str(), chat.as_str()] {
             let mut expected = start.clone();
-            expected["params"]["arguments"]["cwd"] = cwd.into();
+            expected["params"]["arguments"]["tasks"][0]["cwd"] = cwd.into();
             assert_eq!(send(&start, None, cwd).await.unwrap(), expected);
         }
         let cwd = "/chat";
         assert_eq!(send(&start, Some("w2"), cwd).await.unwrap(), start);
         for path in ["/other worktree", "../sibling"] {
-            start["params"]["arguments"]["cwd"] = path.into();
+            start["params"]["arguments"]["tasks"][0]["cwd"] = path.into();
             let mut expected = start.clone();
-            expected["params"]["arguments"]["cwd"] = json!(std::path::Path::new(cwd).join(path));
+            expected["params"]["arguments"]["tasks"][0]["cwd"] =
+                json!(std::path::Path::new(cwd).join(path));
             assert_eq!(send(&start, None, cwd).await.unwrap(), expected);
         }
         start["params"]["arguments"] = json!([]);

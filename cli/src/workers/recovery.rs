@@ -1,11 +1,13 @@
 //! Restore sessions and inboxes once at startup. Persist the information needed
 //! to resume a session, never a prompt, access token or child environment.
 use super::*;
+use crate::tasks::Children;
 use std::collections::BTreeMap;
 
 impl Worker {
     pub(super) fn resume_info(&self) -> Value {
-        json!({"id":self.id,"title":self.title,"start_title":self.start_title,"task":self.task,"role":self.role,
+        json!({"id":self.id,"title":self.title,"task":self.task,"role":self.role,
+            "task_id":self.task_id,"creator":self.creator,
             "size":self.size,
             "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "attempt":self.attempt,"route":self.route,"session":self.output.session,
@@ -18,8 +20,9 @@ impl Worker {
             run: run.to_owned(),
             id: owned("id").context("Missing worker id")?,
             title: owned("title").unwrap_or_default(),
-            start_title: owned("start_title").unwrap_or_default(),
             task: owned("task").unwrap_or_default(),
+            task_id: owned("task_id"),
+            creator: owned("creator").unwrap_or_default(),
             role: owned("role").unwrap_or_default(),
             size: owned("size").unwrap_or_default(),
             cwd: owned("cwd").context("Missing worker directory")?,
@@ -53,6 +56,9 @@ impl Daemon {
             if let Err(error) = self.recover_workers(&run).await {
                 eprintln!("fern: could not recover worker inboxes for {run}: {error}");
             }
+        }
+        if !self.store.tasks(None).await?.is_empty() {
+            self.recover_tasks().await?;
         }
         Ok(())
     }
@@ -107,6 +113,7 @@ impl Daemon {
             self.restore_task(worker.agent()).await;
             let key = (run.to_owned(), id);
             self.workers.all.lock().unwrap().insert(key, worker.clone());
+            let working = self.restore_progress(&worker).await?;
             let resume = async {
                 ensure!(
                     worker.output.session.is_some(),
@@ -119,6 +126,8 @@ impl Daemon {
                 );
                 if !pending.is_empty() {
                     self.resume_queued(&worker, &pending).await?;
+                } else if working && worker.question.is_none() && worker.held.is_empty() {
+                    self.resume_interrupted(&worker).await?;
                 }
                 Ok::<_, anyhow::Error>(())
             }
@@ -131,6 +140,45 @@ impl Daemon {
                 self.end_waiting(&worker, "failed", &reason).await?;
             }
         }
+        Ok(())
+    }
+}
+
+impl Daemon {
+    /// Shows the task's last progress again. `true` when the agent had not finished its task.
+    async fn restore_progress(&self, w: &Worker) -> Result<bool> {
+        let Some(id) = &w.task_id else {
+            return Ok(false);
+        };
+        let tasks = self.store.tasks(Some(w.run.clone())).await?;
+        let Some(task) = tasks
+            .iter()
+            .find(|t| &t.id == id && t.claimed_by.as_deref() == Some(&w.id))
+        else {
+            return Ok(false);
+        };
+        if let Some(progress) = &task.extra.progress {
+            self.restore_milestone(&w.run, &w.id, progress).await;
+        }
+        Ok(task.state == State::InProgress)
+    }
+
+    /// An agent that was working when the daemon stopped carries on in the same session. One that
+    /// was waiting for child tasks goes on waiting.
+    async fn resume_interrupted(self: &Arc<Self>, w: &Worker) -> Result<()> {
+        let tasks = self.store.tasks(Some(w.run.clone())).await?;
+        let children = Children::of(&tasks, &w.id);
+        if children.open > 0 || !children.news.is_empty() {
+            self.park(&w.run, &w.id, children.open).await;
+            return Ok(());
+        }
+        let _guard = self.workers.changes.lock().await;
+        self.workers.with(&w.run, &w.id, |w| {
+            w.status = "waiting";
+            w.parked = true;
+        })?;
+        let prompt = include_str!("../../../prompts/resume-interrupted.txt");
+        self.resume_worker(&w.run, &w.id, prompt.trim()).await?;
         Ok(())
     }
 }

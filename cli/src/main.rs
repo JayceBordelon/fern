@@ -357,6 +357,14 @@ async fn run() -> Result<i32> {
                 }
             }
         }
+        Some("tasks") => {
+            let run = args.get("run").context("Use fern tasks --run <run>")?;
+            ensure_daemon().await?;
+            let rows = fern::local::request("tasks", json!({"run":run})).await?;
+            for row in rows.as_array().context("Invalid task list")? {
+                println!("{row}");
+            }
+        }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
         Some("memory") if args.positional.get(1).is_some_and(|v| v == "impact") => {
@@ -451,7 +459,10 @@ async fn run() -> Result<i32> {
             commands::harness_logins().await?
         }
         Some("logout") => account::logout().await?,
-        Some("hook") => transport::hook(args.get("run").context("fern hook --run <run>")?).await?,
+        Some("hook") => {
+            let run = args.get("run").context("fern hook --run <run>")?;
+            transport::hook(run, args.get("agent")).await?
+        }
         Some("statusline") => transport::statusline().await?,
         Some("mcp") => {
             transport::relay(

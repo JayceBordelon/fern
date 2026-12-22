@@ -41,6 +41,7 @@ impl Drop for Connection {
         }
         drop(leads);
         self.app.cleanup_disconnected_run(&self.run);
+        self.app.queue_changed(&self.run);
     }
 }
 
@@ -102,6 +103,21 @@ impl Daemon {
         Ok(Subscription(self.clone(), run.into()))
     }
 
+    /// The queue pauses without an Orchestrator, so viewers and the dispatcher hear of it.
+    fn queue_changed(self: &App, run: &str) {
+        let (app, run) = (self.clone(), run.to_owned());
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if app.has_tasks(&run).await {
+                    app.kick();
+                    if app.publish_queue(&run).await.is_err() {
+                        eprintln!("fern: could not read the task queue");
+                    }
+                }
+            });
+        }
+    }
+
     pub(crate) fn lead_connected(&self, run: &str) -> bool {
         self.relays.leads.lock().unwrap().contains_key(run)
     }
@@ -160,6 +176,8 @@ impl Daemon {
                 wait: None,
             },
         );
+        drop(leads);
+        self.queue_changed(run);
         Ok(connection)
     }
 

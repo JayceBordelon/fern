@@ -47,6 +47,7 @@ pub(crate) use relay::Connection;
 mod files;
 mod signals;
 mod task_list;
+use crate::tasks::LEAD;
 use signals::Turn;
 
 struct Log {
@@ -58,6 +59,9 @@ struct Log {
 pub(crate) struct Daemon {
     pub(crate) instance: String,
     log: Mutex<Log>,
+    /// Lets one dispatch pass run at a time. Taken before the workers' changes lock.
+    pub(crate) dispatching: Mutex<()>,
+    pub(crate) queue_wake: Arc<tokio::sync::Notify>,
     decoding: Arc<Mutex<()>>,
     pub(crate) store: Store,
     publish: broadcast::Sender<Arc<Value>>,
@@ -74,9 +78,11 @@ pub(crate) struct Daemon {
 
 impl Daemon {
     pub(crate) fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
-        Arc::new(Self {
+        let app = Arc::new(Self {
             instance: uuid::Uuid::new_v4().to_string(),
             decoding: Arc::default(),
+            dispatching: Mutex::new(()),
+            queue_wake: Arc::default(),
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
                 milestones: BTreeMap::new(),
@@ -94,7 +100,32 @@ impl Daemon {
             files: files::Watches::default(),
             note,
             stop: CancellationToken::new(),
-        })
+        });
+        app.start_dispatcher();
+        app
+    }
+    /// Runs a pass when something wakes the queue, and every minute to retry what was refused.
+    fn start_dispatcher(self: &Arc<Self>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (wake, stop) = (self.queue_wake.clone(), self.stop.clone());
+        let app = Arc::downgrade(self);
+        runtime.spawn(async move {
+            let mut retry = false;
+            loop {
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = wake.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(60)), if retry => {}
+                }
+                let Some(app) = app.upgrade() else { break };
+                retry = app.dispatch().await.unwrap_or_else(|_| {
+                    eprintln!("fern: could not start queued tasks");
+                    true
+                });
+            }
+        });
     }
     pub(crate) async fn record(
         &self,
@@ -110,6 +141,7 @@ impl Daemon {
         for m in written {
             if let Some(message) = m.get("msg")
                 && message.get("copy_of").is_none()
+                && m.get("again").is_none()
             {
                 message_seq = message["seq"].as_i64();
             }
@@ -130,6 +162,56 @@ impl Daemon {
             let _ = self.publish.send(Arc::new(m));
         }
         Ok(message_seq)
+    }
+    /// Stores task rows and sends them in one step, so a new viewer sees each change once.
+    pub(crate) async fn store_tasks(&self, tasks: Vec<crate::store::tasks::Task>) -> Result<()> {
+        let rows: Vec<_> = tasks.iter().map(|t| json!({"task":t.wire()})).collect();
+        let _log = self.log.lock().await;
+        self.store.save_tasks(tasks).await?;
+        for row in rows {
+            let _ = self.publish.send(Arc::new(row));
+        }
+        Ok(())
+    }
+    /// Flags a question for the viewers, which show it as waiting on the user.
+    pub(crate) async fn refer_to_user(&self, run: &str, args: &Value) -> Result<Value> {
+        signals::only(args, &["agent", "seq"])?;
+        let agent = args["agent"]
+            .as_str()
+            .context("Name the agent that asked.")?;
+        let seq = args["seq"]
+            .as_i64()
+            .context("Set seq to the question sequence.")?;
+        let open = self
+            .workers
+            .open_question(run, agent)
+            .with_context(|| format!("{agent} has no open question."))?;
+        let _log = self.log.lock().await;
+        let rows = self
+            .store
+            .refer_question(run.into(), agent.into(), seq, open)
+            .await?;
+        for row in rows {
+            let _ = self.publish.send(Arc::new(row));
+        }
+        Ok(json!({"agent":agent,"seq":seq,"referred":true}))
+    }
+    pub(crate) async fn publish_row(&self, row: Value) {
+        let _log = self.log.lock().await;
+        let _ = self.publish.send(Arc::new(row));
+    }
+    /// The live details of one agent: route, workspace, progress, stage and cost.
+    pub(crate) async fn agent_row(&self, run: &str, id: &str) -> Option<Value> {
+        let worker = self.workers.resolved_row(run, id)?;
+        Some(self.log.lock().await.agent_row(run, worker))
+    }
+    pub(crate) async fn restore_milestone(&self, run: &str, agent: &str, progress: &Value) {
+        let mut row = progress.clone();
+        row["run_id"] = run.into();
+        row["agent_id"] = agent.into();
+        let mut log = self.log.lock().await;
+        log.milestones
+            .insert((run.into(), agent.into()), json!({"milestone":row}));
     }
     pub(crate) async fn restore_task(&self, agent: Value) {
         let mut log = self.log.lock().await;
@@ -204,6 +286,14 @@ fn filter_live_event(msg: &mut Arc<Value>, run_filtered: bool) {
     }
 }
 
+/// Streams across every run leave out what was asked and answered.
+fn drop_text(row: &mut Value) {
+    if let Some(task) = row.get_mut("task").and_then(Value::as_object_mut) {
+        task.remove("brief");
+        task.remove("result");
+    }
+}
+
 async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     let run = params.get("run").cloned();
     let to = params.get("to").cloned();
@@ -251,6 +341,17 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .filter(|((id, _), _)| run.as_ref().is_none_or(|r| r == id))
         .map(|(_, m)| m.clone())
         .collect();
+    let mut queued = Vec::new();
+    if to.is_none() {
+        let tasks = app.store.tasks(run.clone()).await.map_err(bad)?;
+        queued.extend(tasks.iter().map(|t| json!({"task":t.wire()})));
+        for run in tasks.chunk_by(|a, b| a.run == b.run) {
+            queued.push(app.queue_row(&run[0].run).await.map_err(bad)?);
+        }
+        if run.is_none() {
+            queued.iter_mut().for_each(drop_text);
+        }
+    }
     let states: Vec<_> = log
         .turns
         .iter()
@@ -272,6 +373,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         if to.is_none() {
             for row in runs {yield Ok(format!("{}\n",json!({"run":row})))}
             for row in agents {yield Ok(format!("{}\n",json!({"agent":row})))}
+            for row in queued {yield Ok(format!("{row}\n"))}
         }
         let mut seq=after;
         while seq<last && !app.stop.is_cancelled(){
@@ -304,7 +406,13 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                 },
                 msg=live.recv()=>match msg{
                     Ok(mut msg)=>{
-                        if let Some(m) = msg.get("msg") {
+                        if msg.get("again").is_some() {
+                            // A changed question. Inboxes already have it.
+                            if to.is_some() || run.as_ref().is_some_and(|r| msg["msg"]["run"] != *r) { continue }
+                            if let Some(row) = Arc::make_mut(&mut msg).as_object_mut() {
+                                row.remove("again");
+                            }
+                        } else if let Some(m) = msg.get("msg") {
                             if run.as_ref().is_some_and(|r| m["run"] != *r)
                                 || !messages::addressed(m, to.as_deref())
                                 || m["seq"].as_i64().is_some_and(|n| n <= seq) { continue }
@@ -317,6 +425,9 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                             if run.as_ref().is_some_and(|r|msg.as_object().and_then(|o|o.values().next()).is_none_or(|m|m["run_id"]!=*r)){continue}
                             if msg["event"]["seq"].as_i64().or_else(||msg["file"]["seq"].as_i64()).is_some_and(|n|n<=seq){continue}
                             filter_live_event(&mut msg, run.is_some());
+                            if run.is_none() && msg.get("task").is_some() {
+                                drop_text(Arc::make_mut(&mut msg));
+                            }
                         }
                         yield Ok(format!("{msg}\n"));
                     },
@@ -351,7 +462,9 @@ async fn otlp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply 
     Ok(reply(json!({})))
 }
 async fn hook(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> Reply {
-    app.record(|i| i.hook(&body, header(&headers, "x-fern-run"), now_ms()))
+    let run = header(&headers, "x-fern-run");
+    let worker = header(&headers, "x-fern-agent");
+    app.record(|i| i.hook_from(&body, run, worker, now_ms()))
         .await
         .map_err(bad)?;
     Ok(reply(json!({})))
@@ -436,7 +549,12 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         } else {
             include_str!("../../prompts/driver-wait.txt")
         };
-        format!("{common} {delivery}")
+        let text = format!("{common} {delivery}");
+        if desktop {
+            format!("{text} {}", crate::harness::DESKTOP_PROMPT.trim())
+        } else {
+            text
+        }
     };
     let result = match msg["method"].as_str() {
         Some("initialize") => {
@@ -470,7 +588,8 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             let mut catalog: Value =
                 serde_json::from_str(include_str!("../../prompts/tools.json")).unwrap();
             for tool in catalog.as_array_mut().unwrap() {
-                if tool["name"] == "worker_start" {
+                // The Orchestrator also needs the standing instructions where it queues work.
+                if tool["name"] == "task_queue" && agent.is_none() {
                     tool["description"] = format!(
                         "{} {}",
                         instructions(),
@@ -479,17 +598,26 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     .into();
                 }
             }
+            let below_depth = match (run, agent) {
+                (Some(run), Some(id)) => app.below_depth(run, id).await,
+                _ => false,
+            };
             let mut tools: Vec<_> = catalog
                 .as_array()
                 .unwrap()
                 .iter()
                 .filter(|tool| match tool["name"].as_str() {
                     Some("roles_list" | "milestones") => true,
-                    Some("commit" | "say" | "worker_state" | "tell_lead" | "tell_worker") => {
+                    Some("commit" | "say" | "worker_state" | "tell_parent" | "tell_worker") => {
                         agent.is_some() && run.is_some()
                     }
+                    Some("task_done") => run.is_some(),
+                    Some(
+                        "task_queue" | "task_list" | "task_release" | "task_retry" | "task_cancel"
+                        | "task_claim" | "worker_status",
+                    ) => run.is_some() && (agent.is_none() || below_depth),
                     Some("worker_wait") => agent.is_none() && run.is_some() && !push,
-                    Some("routing_guide" | "report_failure" | "task_list") => {
+                    Some("routing_guide" | "report_failure" | "queue_extend" | "refer_to_user") => {
                         agent.is_none() && run.is_some()
                     }
                     _ => agent.is_none(),
@@ -539,6 +667,17 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     };
     reply(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
+const TASK_TOOLS: [&str; 8] = [
+    "task_queue",
+    "task_list",
+    "task_release",
+    "task_retry",
+    "task_cancel",
+    "task_claim",
+    "task_done",
+    "queue_extend",
+];
+
 async fn call(
     app: &App,
     run: Option<&str>,
@@ -571,7 +710,7 @@ async fn call(
             .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|s| !s.is_empty());
         app.record(|i|{
-            ensure!(i.has_agent(run,who),"No agent in this run. Use a worker id from worker_start.");
+            ensure!(i.has_agent(run,who),"No agent in this run. Use a worker id from task_queue.");
             let mut msgs=if let Some(title)=title.as_deref(){
                 app.workers.retitle(run,who,title);
                 i.retitle(run,who,title)
@@ -579,6 +718,8 @@ async fn call(
             msgs.push(json!({"milestone":{"run_id":run,"agent_id":who,"done":done,"total":total,"label":label}}));
             Ok(msgs)
         }).await?;
+        let progress = json!({"done":done,"total":total,"label":label});
+        app.keep_progress(run, who, progress, title).await?;
         return Ok(format!("{who}: {done}/{total}").into());
     }
     if name == "commit" {
@@ -598,30 +739,50 @@ async fn call(
         signals::only(args, &["to", "kind", "text", "re"])?;
         return app.tell_worker(run, who, args).await;
     }
-    if name == "tell_lead" {
-        let who = agent.context("Only a worker can use tell_lead.")?;
-        return app.tell_lead(run, who, args).await;
+    if name == "tell_parent" {
+        let who = agent.context("Only a worker can use tell_parent.")?;
+        return app.tell_parent(run, who, args).await;
     }
     if name == "say" || name == "worker_state" {
         let who = agent.with_context(|| format!("Only a worker can use {name}."))?;
         return app.signal(run, who, name, args).await;
     }
-    ensure!(
-        agent.is_none(),
-        "Workers cannot delegate or manage other workers."
-    );
+    if TASK_TOOLS.contains(&name) {
+        if let Some(who) = agent {
+            ensure!(
+                name != "queue_extend",
+                "Only the Orchestrator can use queue_extend."
+            );
+            ensure!(
+                app.workers.running(run, who),
+                "Only a running worker can use {name}."
+            );
+        }
+        return app.task_call(run, agent.unwrap_or(LEAD), name, args).await;
+    }
+    if name == "worker_status"
+        && let Some(who) = agent
+    {
+        ensure!(
+            args["worker"]
+                .as_str()
+                .is_some_and(|child| app.workers.child_of(run, child, who)),
+            "Ask about an agent working on a task you queued."
+        );
+        return app.worker_call(run, name, args).await;
+    }
+    ensure!(agent.is_none(), "Only the Orchestrator can use {name}.");
+    if name == "refer_to_user" {
+        return app.refer_to_user(run, args).await;
+    }
     if name == "worker_wait" {
         return app.worker_wait(run, args).await;
     }
-    if matches!(name, "routing_guide" | "task_list") {
+    if name == "routing_guide" {
         ensure!(
             args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
             "{name} takes no arguments."
         );
-        if name == "task_list" {
-            let log = app.log.lock().await;
-            return Ok(log.task_list(run, app.workers.tasks(run)));
-        }
         return Ok(serde_json::from_str(include_str!(
             "../../prompts/routing-guide.json"
         ))?);
@@ -1011,7 +1172,7 @@ mod tests {
             }
         }
         for tool in [
-            "worker_start",
+            "task_queue",
             "worker_status",
             "worker_send",
             "worker_stop",

@@ -42,12 +42,159 @@
     }
   },
   {
-    "name": "worker_start",
-    "description": "The result gives the worker ID, title, status, task, role, harness, model, effort and source, access and workspace. Workers have full access by default.",
+    "name": "task_queue",
+    "description": "Queue 1 to 20 tasks. Each gets its own agent as soon as a slot is free. The result gives each task's ID, state, position and reason, plus the worker and route for those already started. Workers have full access by default.",
     "inputSchema": {
       "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Short plain-language name for the work, at most about 40 characters (e.g. \"CLI picker and fern pref\")"
+              },
+              "prompt": {
+                "type": "string",
+                "description": "The task, with one goal, clear boundaries and a check",
+                "maxLength": 16384
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "explore",
+                  "research",
+                  "implement",
+                  "implement_hard",
+                  "review",
+                  "long_horizon",
+                  "quick"
+                ],
+                "description": "The kind of work"
+              },
+              "size": {
+                "type": "string",
+                "enum": [
+                  "small",
+                  "medium",
+                  "large"
+                ],
+                "description": "Expected scope of work, medium by default"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "researcher",
+                  "explorer",
+                  "implementer",
+                  "implementer-hard",
+                  "reviewer",
+                  "long-horizon",
+                  "quick-lookup",
+                  "coder",
+                  "debugger",
+                  "tester",
+                  "profiler",
+                  "designer",
+                  "writer",
+                  "animator",
+                  "planner",
+                  "architect",
+                  "analyst",
+                  "operator",
+                  "librarian"
+                ],
+                "description": "Choose a brief and avatar from roles_list. Defaults to the task's role."
+              },
+              "model": {
+                "type": "string",
+                "description": "Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus."
+              },
+              "effort": {
+                "type": "string",
+                "description": "Set an exact supported level. Omit it for the model's default. A retry after a failure raises it one level unless you set it.",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "workspace": {
+                "type": "string",
+                "enum": [
+                  "own",
+                  "shared"
+                ],
+                "description": "Writers get their own worktree or directory. Other tasks share the lead directory by default."
+              },
+              "full_access": {
+                "type": "boolean",
+                "default": true,
+                "description": "Set false to sandbox file access. Claude still has WebFetch and WebSearch, but Bash has no general internet access. Include each required HTTP or HTTPS URL in the launch or resume message."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The directory used as the workspace or worktree base. Relative paths resolve from yours."
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Task ids that must be done first, or \"#0\" for an earlier item of this call"
+              },
+              "hold": {
+                "type": "boolean",
+                "default": false,
+                "description": "Queue without starting until task_release"
+              }
+            },
+            "required": [
+              "title",
+              "prompt",
+              "kind"
+            ]
+          }
+        }
+      },
+      "required": [
+        "tasks"
+      ]
+    }
+  },
+  {
+    "name": "task_list",
+    "description": "List queued, running and finished tasks with their state, reason, parent and agent. Running and finished agents show route, access, workspace, milestone progress, current step and estimated USD, which is null when usage or pricing is missing. Use worker_status for a reply or error.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "task_release",
+    "description": "Start a held task. Tasks depending on a writer with its own branch are released once you have merged it. You can change its kind, size or prompt first.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "task": {
+          "type": "string",
+          "description": "A task id, such as t2"
+        },
+        "kind": {
           "type": "string",
           "enum": [
             "explore",
@@ -60,10 +207,6 @@
           ],
           "description": "The kind of work"
         },
-        "title": {
-          "type": "string",
-          "description": "Short plain-language name for the work, at most about 40 characters (e.g. \"CLI picker and fern pref\")"
-        },
         "size": {
           "type": "string",
           "enum": [
@@ -73,77 +216,148 @@
           ],
           "description": "Expected scope of work, medium by default"
         },
-        "effort": {
+        "prompt": {
           "type": "string",
-          "enum": ["low", "medium", "high", "xhigh", "max"],
-          "description": "Set an exact supported level. Omit it for the model's default on a new task. A retry matches the latest worker in this run by task type and original or current title, ignoring extra whitespace but keeping case. After a failed attempt or report_failure, Fern keeps an explicit effort unless you choose another. Otherwise, on that retry it raises the previous effort one level, capped at the selected model's limit."
+          "description": "The task, with one goal, clear boundaries and a check",
+          "maxLength": 16384
+        }
+      },
+      "required": [
+        "task"
+      ]
+    }
+  },
+  {
+    "name": "task_retry",
+    "description": "Put a failed task, or a done one you reported with report_failure, back in the queue for a new agent.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "A task id, such as t2"
         },
-        "role": {
+        "prompt": {
           "type": "string",
-          "enum": [
-            "researcher",
-            "explorer",
-            "implementer",
-            "implementer-hard",
-            "reviewer",
-            "long-horizon",
-            "quick-lookup",
-            "coder",
-            "debugger",
-            "tester",
-            "profiler",
-            "designer",
-            "writer",
-            "animator",
-            "planner",
-            "architect",
-            "analyst",
-            "operator",
-            "librarian"
-          ],
-          "description": "Choose a brief and avatar from roles_list. Defaults to the task's role."
+          "description": "The task, with one goal, clear boundaries and a check",
+          "maxLength": 16384
         },
         "model": {
           "type": "string",
           "description": "Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus."
         },
-        "prompt": {
+        "effort": {
           "type": "string",
-          "description": "The task"
-        },
-        "workspace": {
-          "type": "string",
-          "enum": ["own", "shared"],
-          "description": "Writers get their own worktree or directory. Other tasks share the lead directory by default."
-        },
-        "full_access": {
-          "type": "boolean",
-          "default": true,
-          "description": "Set false to sandbox file access. Claude still has WebFetch and WebSearch, but Bash has no general internet access. Include each required HTTP or HTTPS URL in the launch or resume message."
-        },
-        "cwd": {
-          "type": "string",
-          "description": "The lead directory used as the workspace or worktree base. Relative paths resolve from the lead directory."
+          "description": "Set an exact supported level. Omit it for the model's default. A retry after a failure raises it one level unless you set it.",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
         }
       },
       "required": [
-        "task",
-        "title",
-        "prompt"
+        "task"
       ]
     }
   },
   {
-    "name": "task_list",
-    "description": "List workers with their task, role, resolved model, effort, access and workspace. Each task shows its status (working, waiting, idle, failed or stopped), milestone progress and current step. Estimated USD is null when usage or pricing is missing. Use worker_status for a reply or error.",
+    "name": "task_cancel",
+    "description": "Cancel a task with every task queued beneath it and stop their agents.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
-      "additionalProperties": false
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "A task id, such as t2"
+        }
+      },
+      "required": [
+        "task"
+      ]
+    }
+  },
+  {
+    "name": "task_claim",
+    "description": "Take a queued task and do it yourself. Returns its prompt. Finish it with task_done.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "A task id, such as t2"
+        }
+      },
+      "required": [
+        "task"
+      ]
+    }
+  },
+  {
+    "name": "task_done",
+    "description": "Record the result of your task or of one you claimed. Use outcome failed when you could not finish it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "type": "string",
+          "description": "The result, up to 16 KiB",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "done",
+            "failed"
+          ]
+        },
+        "task": {
+          "type": "string",
+          "description": "Only for a task you claimed"
+        }
+      },
+      "required": [
+        "summary"
+      ]
+    }
+  },
+  {
+    "name": "queue_extend",
+    "description": "Allow 60 more agent starts in this run. Call it only after the user agrees in chat.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  {
+    "name": "refer_to_user",
+    "description": "Mark a worker's open question as waiting on the user. Then ask the user in chat.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The worker that asked"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The question's sequence number"
+        }
+      },
+      "required": [
+        "agent",
+        "seq"
+      ]
     }
   },
   {
@@ -213,7 +427,7 @@
   },
   {
     "name": "worker_stop",
-    "description": "Stop a working or waiting worker.",
+    "description": "Stop a working or waiting worker and cancel its task and child tasks.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -236,7 +450,7 @@
         "worker": {
           "type": "string",
           "pattern": "^w[1-9]\\d*$",
-          "description": "The id from worker_start"
+          "description": "The worker id of the task's agent"
         },
         "kind": {
           "type": "string",
@@ -303,22 +517,44 @@
   },
   {
     "name": "tell_worker",
-    "description": "Send another worker in this run a note, question or answer. The lead gets a copy. Unanswered questions go to the lead after two minutes. Use re to answer a question.",
+    "description": "Send another worker in this run a note, question or answer. The lead gets a copy, except between you and your parent or child. Unanswered questions go to the lead after two minutes. Use re to answer a question.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "to": { "type": "string", "description": "Another worker id in this run" },
-        "kind": { "type": "string", "enum": ["note", "question", "answer"] },
-        "text": { "type": "string", "minLength": 1, "maxLength": 16384 },
-        "re": { "type": "integer", "minimum": 1, "description": "Required for answers" }
+        "to": {
+          "type": "string",
+          "description": "Another worker id in this run"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "note",
+            "question",
+            "answer"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "re": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Required for answers"
+        }
       },
-      "required": ["to", "kind", "text"]
+      "required": [
+        "to",
+        "kind",
+        "text"
+      ]
     }
   },
   {
-    "name": "tell_lead",
-    "description": "Send the lead a progress note or a question. When blocked, ask a question and follow your harness instructions for receiving the answer.",
+    "name": "tell_parent",
+    "description": "Send whoever queued your task a progress note or a question. That is the Orchestrator or the agent you are working for. When blocked, ask a question and follow your harness instructions for receiving the answer.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

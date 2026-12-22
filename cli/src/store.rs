@@ -343,11 +343,11 @@ impl Db {
                 messages::track(&tx, message, seq, recipients)?;
                 let copy = messages::copy_for_lead(&tx, message, seq)?;
                 message["seq"] = seq.into();
-                if let Some(copy) = copy {
-                    fresh.push(msg);
-                    fresh.push(copy);
-                    continue;
-                }
+                let cleared = messages::settle_referrals(&tx, message)?;
+                fresh.push(msg);
+                fresh.extend(copy);
+                fresh.extend(cleared);
+                continue;
             } else if let Some(event) = msg.get_mut("event") {
                 let Some(seq) = insert_event(&tx, event)? else {
                     continue;

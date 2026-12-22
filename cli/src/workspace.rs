@@ -15,7 +15,7 @@ mod copy;
 const MARKER: &str = ".fern-run";
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
 
-fn config() -> Result<serde_json::Map<String, Value>> {
+pub(crate) fn config() -> Result<serde_json::Map<String, Value>> {
     match fs::read(config_dir().join("config.json")) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).context("Invalid config.json")?),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Default::default()),

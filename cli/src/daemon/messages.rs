@@ -19,13 +19,23 @@ pub(crate) fn message(run: &str, from: &str, to: &str, kind: &str, text: &str) -
 }
 
 impl Daemon {
-    pub(super) async fn tell_lead(&self, run: &str, who: &str, args: &Value) -> Result<Value> {
+    /// Sends to whoever queued the agent's task, or the Orchestrator once that agent has ended.
+    pub(super) async fn tell_parent(
+        self: &Arc<Self>,
+        run: &str,
+        who: &str,
+        args: &Value,
+    ) -> Result<Value> {
         signals::only(args, &["kind", "text"])?;
         let kind = args["kind"]
             .as_str()
             .filter(|k| matches!(*k, "note" | "question"))
             .context("Set kind to note or question.")?;
         let text = message_text(&args["text"])?;
+        if let Some(parent) = self.workers.open_creator(run, who) {
+            let args = json!({"to":parent,"kind":kind,"text":text});
+            return self.tell_worker(run, who, &args).await;
+        }
         if kind == "question" {
             return self.ask_lead(run, who, text).await;
         }
@@ -35,7 +45,7 @@ impl Daemon {
                     self.workers.running(run, who),
                     "Only a running worker can contact the Orchestrator."
                 );
-                Ok(vec![message(run, who, "lead", kind, text)])
+                Ok(vec![message(run, who, LEAD, kind, text)])
             })
             .await?;
         Ok(json!({"seq":seq}))

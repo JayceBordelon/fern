@@ -555,15 +555,31 @@ pub fn route_handoff(
     route(task, size, &Value::Object(pools), failures, model, now)
 }
 
-fn route_within(
-    window_days: f64,
+/// The checks of `route_within` that need no live usage, so a task is refused when it is queued.
+pub(crate) fn validate_worker(
     task: &str,
     size: &str,
-    available: &Value,
-    failures: &[Value],
-    (model, effort): (Option<&str>, Effort<'_>),
-    now: i64,
-) -> Result<Value> {
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<()> {
+    check_request(task, size, model, effort)?;
+    if let Some(model) = model
+        && catalog_entry(model).is_none()
+    {
+        bail!(
+            "No available route for {size} {task} with model \"{model}\". Check availability, sign-in and quota."
+        );
+    }
+    Ok(())
+}
+
+/// Returns the position of `size`.
+fn check_request(
+    task: &str,
+    size: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<usize> {
     if !TASKS.contains(&task) {
         bail!("Choose a task type from {}.", TASKS.join(", "));
     }
@@ -571,7 +587,7 @@ fn route_within(
         .iter()
         .position(|name| *name == size)
         .ok_or_else(|| anyhow!("Choose a size from {}.", SIZES.join(", ")))?;
-    if let (Some(entry), Effort::Explicit(level)) = (model.and_then(catalog_entry), effort)
+    if let (Some(entry), Some(level)) = (model.and_then(catalog_entry), effort)
         && !entry.efforts.iter().any(|e| e == level)
     {
         bail!(
@@ -581,9 +597,26 @@ fn route_within(
             entry.efforts.last().context("No supported efforts")?
         );
     }
-    if let Effort::Explicit(level) = effort {
+    if let Some(level) = effort {
         output_budget(level)?;
     }
+    Ok(size_index)
+}
+
+fn route_within(
+    window_days: f64,
+    task: &str,
+    size: &str,
+    available: &Value,
+    failures: &[Value],
+    (model, effort): (Option<&str>, Effort<'_>),
+    now: i64,
+) -> Result<Value> {
+    let explicit = match effort {
+        Effort::Explicit(level) => Some(level),
+        _ => None,
+    };
+    let size_index = check_request(task, size, model, explicit)?;
     let multiplier = if task == "long_horizon" || task == "implement_hard" {
         2.0
     } else {

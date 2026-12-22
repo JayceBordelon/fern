@@ -1,0 +1,3 @@
+Your child tasks have news. Integrate and verify what is done. Call task_retry or task_cancel for what failed. Release held tasks once you have merged what they depend on. End your turn to wait for the rest.
+
+FERN_RESULTS

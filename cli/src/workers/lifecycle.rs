@@ -79,9 +79,9 @@ async fn tool(base: &Lead<'_>, name: &str, args: Value) -> Value {
     serde_json::from_str(text(&reply["result"]["content"][0]["text"])).unwrap()
 }
 async fn start(base: &Lead<'_>, title: &str, task: &str, full: bool) -> Value {
-    let args = json!({"task":"implement","workspace":"shared","title":format!("{CANARY} {title}"),"prompt":format!("{CANARY} {task}"),
+    let args = json!({"kind":"implement","workspace":"shared","title":format!("{CANARY} {title}"),"prompt":format!("{CANARY} {task}"),
         "model":"gemini-4-neon","full_access":full});
-    tool(base, "worker_start", args).await["worker"].clone()
+    tool(base, "task_queue", json!({"tasks":[args]})).await["tasks"][0]["worker"].clone()
 }
 /// The status and reply of a worker once its attempt is over.
 async fn settled(base: &Lead<'_>, worker: &Value) -> (String, Value) {
@@ -155,7 +155,8 @@ async fn attempts() {
             settled(&lead, &failing).await,
             ("failed".into(), Value::Null)
         );
-        let retry = start(&lead, "fix", "linger", false).await;
+        let again = json!({"task":"t3","prompt":format!("{CANARY} linger")});
+        let retry = tool(&lead, "task_retry", again).await["claimed_by"].clone();
         let status = tool(&lead, "worker_status", json!({"worker":retry})).await;
         assert_eq!(status["effort"], "high");
         assert_eq!(status["effort_source"], "climbed");
