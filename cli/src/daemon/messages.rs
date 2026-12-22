@@ -40,14 +40,15 @@ impl Daemon {
             .get("timeout_s")
             .map(|v| v.as_u64().context("Use a nonnegative timeout in seconds."))
             .transpose()?
-            .unwrap_or(30);
+            .unwrap_or(20)
+            .min(20);
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(seconds))
             .context("Timeout too large.")?;
         // Subscribe before looking in SQLite, including on the first poll.
         let mut live = self.publish.subscribe();
         loop {
-            let (batch, due) = self.store.take_messages(run.into(), now_ms()).await?;
+            let (batch, due) = self.store.pending_messages(run.into(), now_ms()).await?;
             if !batch.is_empty() || Instant::now() >= deadline {
                 return Ok(Value::Array(batch));
             }
@@ -70,10 +71,12 @@ impl Daemon {
 }
 
 pub(crate) fn message_text(value: &Value) -> Result<&str> {
-    value
+    let text = value
         .as_str()
         .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
-        .context("Supply a nonempty message.")
+        .context("Supply a nonempty message.")?;
+    ensure!(text.len() <= 16 * 1024, "Message exceeds 16 KiB.");
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -180,8 +183,11 @@ mod tests {
             .await?;
         store.close().await?;
         let store = Store::open(&path).await?;
-        let (batch, _) = store.take_messages("r1".into(), now_ms()).await?;
+        let (batch, _) = store.pending_messages("r1".into(), now_ms()).await?;
         assert_eq!(batch, [saved[0]["msg"].clone(), saved[1]["msg"].clone()]);
+        store
+            .ack_messages("r1".into(), batch[1]["seq"].as_i64().unwrap(), now_ms())
+            .await?;
         let history = store.ledger(query.clone()).await?;
         assert_eq!(history["items"].as_array().unwrap().len(), 2);
         assert!(!history.to_string().contains("private text"));
@@ -190,7 +196,7 @@ mod tests {
         let store = Store::open(&path).await?;
         assert!(
             store
-                .take_messages("r1".into(), now_ms())
+                .pending_messages("r1".into(), now_ms())
                 .await?
                 .0
                 .is_empty()
@@ -215,7 +221,7 @@ mod tests {
             row["msg"]["ts_ms"] = 1_000.into();
             app.record(move |_| Ok(vec![row]))
         };
-        let take = |at| app.store.take_messages("r".into(), at);
+        let take = |at| app.store.pending_messages("r".into(), at);
         add("note").await?;
         assert_eq!(take(1_000).await?, (vec![], Some(30_000)));
         add("question").await?;
@@ -223,14 +229,19 @@ mod tests {
         assert_eq!(batch.len(), 2);
         assert_eq!(batch[0]["kind"], "note");
         assert_eq!(batch[1]["kind"], "question");
+        app.store.ack_messages("r".into(), 2, 2_000).await?;
         add("note").await?;
         add("done").await?;
+        add("note").await?;
         let (batch, _) = take(3_000).await?;
-        assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0]["kind"], "done");
-        assert_eq!(take(31_999).await?, (vec![], Some(1)));
-        assert_eq!(take(32_000).await?.0[0]["seq"], 3);
-        assert_eq!(take(32_001).await?, (vec![], None));
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0]["seq"], 3);
+        assert_eq!(batch[1]["kind"], "done");
+        app.store.ack_messages("r".into(), 4, 3_000).await?;
+        assert_eq!(take(32_999).await?, (vec![], Some(1)));
+        assert_eq!(take(33_000).await?.0[0]["seq"], 5);
+        app.store.ack_messages("r".into(), 5, 33_000).await?;
+        assert_eq!(take(33_001).await?, (vec![], None));
         app.store.close().await
     }
 
@@ -283,8 +294,31 @@ mod tests {
         let batch = tokio::time::timeout(Duration::from_secs(1), second).await???;
         assert_eq!(batch.as_array().unwrap().len(), 2);
         assert_eq!(batch[1]["text"], "help");
+        assert_eq!(app.worker_wait("r", &poll).await?, batch);
+        app.store
+            .ack_messages("r".into(), batch[1]["seq"].as_i64().unwrap(), now_ms())
+            .await?;
         assert_eq!(app.worker_wait("r", &poll).await?, json!([]));
         assert_eq!(app.publish.receiver_count(), before);
         app.store.close().await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn long_waits_are_capped_at_twenty_seconds() -> Result<()> {
+        let app = fixture().await;
+        let before = Instant::now();
+        assert_eq!(
+            app.worker_wait("r", &json!({"timeout_s":u64::MAX})).await?,
+            json!([])
+        );
+        assert_eq!(before.elapsed(), Duration::from_secs(20));
+        app.store.close().await
+    }
+
+    #[test]
+    fn messages_are_bounded_in_utf8_bytes() {
+        assert!(message_text(&json!("a".repeat(16 * 1024))).is_ok());
+        assert!(message_text(&json!("é".repeat(8193))).is_err());
+        assert!(message_text(&json!("bad\0message")).is_err());
     }
 }

@@ -110,6 +110,7 @@ struct Worker {
     committing: bool,
     status: &'static str,
     output: Output,
+    token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
     cancel: CancellationToken,
@@ -207,6 +208,30 @@ impl Workers {
             .with_context(|| format!("No worker \"{id}\" in this run."))?;
         Ok(f(w))
     }
+    pub(crate) fn owns_group(&self, group: i32) -> bool {
+        self.all
+            .lock()
+            .unwrap()
+            .values()
+            .any(|w| w.pid == Some(group))
+    }
+    pub(crate) fn authenticated(&self, run: &str, id: &str, secret: &str) -> bool {
+        self.with(run, id, |w| {
+            w.token == secret && w.pid.is_some() && !w.cancel.is_cancelled()
+        })
+        .unwrap_or(false)
+    }
+    pub(crate) fn clear_finished_mailboxes(&self, run: &str) {
+        let mut all = self.all.lock().unwrap();
+        if !all
+            .values()
+            .any(|w| w.run == run && (w.pid.is_some() || matches!(w.status, "working" | "waiting")))
+        {
+            for worker in all.values_mut().filter(|w| w.run == run) {
+                worker.inbox = None;
+            }
+        }
+    }
     pub(crate) fn running(&self, run: &str, id: &str) -> bool {
         self.with(run, id, |w| {
             w.status == "working" && w.pid.is_some() && !w.cancel.is_cancelled()
@@ -214,6 +239,10 @@ impl Workers {
         .unwrap_or(false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_token(&self, run: &str, id: &str) -> String {
+        self.with(run, id, |w| w.token.clone()).unwrap()
+    }
     #[cfg(test)]
     pub(crate) fn mailbox_count(&self) -> usize {
         self.all
@@ -468,6 +497,7 @@ impl Daemon {
             committing: false,
             status: "working",
             output: Output::default(),
+            token: String::new(),
             pid: None,
             inbox: None,
             cancel: CancellationToken::new(),
@@ -573,10 +603,12 @@ impl Daemon {
         disk::guard(&w.cwd).await?;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let input = prepared.input.take();
+        w.token = uuid::Uuid::new_v4().to_string();
         let mut child = prepared
             .cmd
             .current_dir(&w.cwd)
             .process_group(0)
+            .env("FERN_WORKER_TOKEN", &w.token)
             .stdin(match input {
                 Some(_) => Stdio::piped(),
                 None => Stdio::null(),
@@ -733,6 +765,7 @@ impl Daemon {
             if sent.is_err() {
                 eprintln!("fern: could not save worker completion");
             }
+            app.cleanup_disconnected_run(&run);
             drop(_guard);
             if status != "idle" {
                 let why = snapshot.output.error.as_deref().unwrap_or("worker stopped");

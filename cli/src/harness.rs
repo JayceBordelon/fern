@@ -1,4 +1,3 @@
-use crate::daemon_url;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
@@ -711,6 +710,8 @@ fn codex_config(fern: &str, args: &[String]) -> Result<Vec<String>> {
         "-c".to_owned(),
         format!("mcp_servers.fern.args={}", serde_json::to_string(args)?),
         "-c".to_owned(),
+        r#"mcp_servers.fern.env_vars=["FERN_WORKER_TOKEN","FERN_HTTP_PORT","FERN_HOME","XDG_STATE_HOME"]"#.to_owned(),
+        "-c".to_owned(),
         "mcp_servers.fern.default_tools_approval_mode=\"approve\"".to_owned(),
     ])
 }
@@ -739,29 +740,11 @@ fn stdio_mcp(command: &str, args: &[String]) -> Value {
 }
 
 fn claude_lead_mcp(run: &str, exe: &Path, channel: bool) -> Value {
-    if !channel {
-        return claude_mcp(run, None);
-    }
     let mut args = mcp_args(run, None);
-    args.push("--claude-channel".into());
-    stdio_mcp(&exe.to_string_lossy(), &args)
-}
-
-fn claude_mcp(run: &str, agent: Option<&str>) -> Value {
-    let mut headers = serde_json::Map::new();
-    headers.insert("X-Fern-Run".to_owned(), json!(run));
-    if let Some(agent) = agent {
-        headers.insert("X-Fern-Agent".to_owned(), json!(agent));
+    if channel {
+        args.push("--claude-channel".into());
     }
-    json!({
-        "mcpServers": {
-            "fern": {
-                "type": "http",
-                "url": format!("{}/mcp", daemon_url()),
-                "headers": Value::Object(headers)
-            }
-        }
-    })
+    stdio_mcp(&exe.to_string_lossy(), &args)
 }
 
 fn claude_settings(run: &str, exe: &Path) -> Value {
@@ -848,7 +831,9 @@ fn set_harness_env(command: &mut Command, harness: &str, run: &str, agent: Optio
     if let Some(agent) = agent {
         command.env("FERN_AGENT", agent);
     } else {
-        command.env_remove("FERN_AGENT");
+        command
+            .env_remove("FERN_AGENT")
+            .env_remove("FERN_WORKER_TOKEN");
     }
 
     match harness {
@@ -994,7 +979,7 @@ fn worker_at(
             }
             command
                 .arg("--mcp-config")
-                .arg(claude_mcp(run, Some(id)).to_string());
+                .arg(stdio_mcp(&fern_command()?, &mcp_args(run, Some(id))).to_string());
             if let Some(resume) = resume {
                 command.args(["--resume", resume]);
             }
@@ -1163,15 +1148,14 @@ mod tests {
     fn claude_channel_is_an_explicit_terminal_lead_option() {
         let exe = Path::new("/bin/fern");
         let default = claude_lead_mcp("r1", exe, false);
-        assert_eq!(default["mcpServers"]["fern"]["type"], "http");
+        assert_eq!(
+            default["mcpServers"]["fern"]["args"],
+            json!(["mcp", "--run", "r1"])
+        );
         let enabled = claude_lead_mcp("r1", exe, true);
         assert_eq!(
             enabled["mcpServers"]["fern"]["args"],
             json!(["mcp", "--run", "r1", "--claude-channel"])
-        );
-        assert_eq!(
-            claude_mcp("r1", Some("w1"))["mcpServers"]["fern"]["type"],
-            "http"
         );
     }
 
@@ -1229,7 +1213,10 @@ mod tests {
         assert_eq!(args[0], "--model");
         assert_eq!(args[1], "claude-opus");
         assert_eq!(args[2], "--mcp-config");
-        assert!(args[3].contains("X-Fern-Run"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&args[3]).unwrap()["mcpServers"]["fern"]["args"],
+            json!(["mcp", "--run", "r1"])
+        );
         assert_eq!(args[4], "--settings");
         let settings: Value = serde_json::from_str(&args[5]).unwrap();
         assert_eq!(

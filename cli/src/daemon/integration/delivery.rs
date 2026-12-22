@@ -74,7 +74,13 @@ async fn start(app: &App, model: &str, prompt: &str) -> String {
 async fn wait(app: &App) -> Vec<Value> {
     let batch = tool(app, "worker_wait", json!({"timeout_s":5})).await;
     assert_ne!(batch, json!([]), "timed out: {:?}", app.workers.list());
-    batch.as_array().unwrap().clone()
+    let rows = batch.as_array().unwrap().clone();
+    let through = rows.last().unwrap()["seq"].as_i64().unwrap();
+    app.store
+        .ack_messages("r".into(), through, now_ms())
+        .await
+        .unwrap();
+    rows
 }
 
 #[tokio::test]

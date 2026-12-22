@@ -43,7 +43,7 @@
   },
   {
     "name": "worker_start",
-    "description": "Start a background worker. Fern picks the model and effort for the task and returns its id, route and reason. Check on it with worker_status. Set full_access only when the user asked for it for this task.",
+    "description": "worker_start returns at once. Questions and the final reply arrive automatically. Use worker_status only to inspect or recover. Use worker_wait only when you have no push delivery. Fern returns the worker id, route and reason. Set full_access only when the user asked for it for this task.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -137,7 +137,7 @@
   },
   {
     "name": "worker_status",
-    "description": "A worker's status (working, idle, failed or stopped), its last reply once idle, and its error once failed.",
+    "description": "A worker's status, latest reply, full reply history, pending sequences, last delivered sequence and error.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -152,17 +152,19 @@
   },
   {
     "name": "worker_send",
-    "description": "Message a working worker or resume an idle one. Claude receives messages during the turn. Codex and Antigravity queue them for the next turn. Set re when answering a question.",
+    "description": "Message a working or waiting worker, or resume an idle one. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. Set re when answering a question.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "worker": {
           "type": "string",
-          "description": "A worker id or * for every worker in this run"
+          "description": "A worker id or * for working and waiting workers in this run"
         },
         "message": {
           "type": "string",
-          "minLength": 1
+          "description": "Up to 16 KiB of UTF-8",
+          "minLength": 1,
+          "maxLength": 16384
         },
         "re": {
           "type": "integer",
@@ -179,7 +181,7 @@
   },
   {
     "name": "worker_wait",
-    "description": "Wait for the next batch of worker messages. Questions and final replies wake you immediately. Notes are bundled at most once every 30 seconds. Returns an empty list on timeout.",
+    "description": "Wait for a batch of worker messages only when push delivery is unavailable. Questions and final replies wake you immediately. Urgent messages include earlier notes. Notes alone are bundled at most once every 30 seconds. Returns an empty list on timeout.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -187,14 +189,15 @@
         "timeout_s": {
           "type": "integer",
           "minimum": 0,
-          "default": 30
+          "maximum": 20,
+          "default": 20
         }
       }
     }
   },
   {
     "name": "worker_stop",
-    "description": "Stop a working worker.",
+    "description": "Stop a working or waiting worker.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -284,7 +287,7 @@
   },
   {
     "name": "tell_lead",
-    "description": "Send the lead a progress note or a question. When blocked, ask a question and keep the turn open.",
+    "description": "Send the lead a progress note or a question. When blocked, ask a question and follow your harness instructions for receiving the answer.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -298,7 +301,9 @@
         },
         "text": {
           "type": "string",
-          "minLength": 1
+          "description": "Up to 16 KiB of UTF-8",
+          "minLength": 1,
+          "maxLength": 16384
         }
       },
       "required": [

@@ -202,16 +202,16 @@ async fn crew_list() {
         .unwrap();
     }
 }
-async fn rpc_at(base: &str, name: &str, args: Value) -> Value {
-    let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1")
+async fn rpc_at(base: &str, token: &str, name: &str, args: Value) -> Value {
+    let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1").header("x-fern-token",token)
         .json(&json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":args}}))
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
     assert_ne!(response["result"]["isError"], true, "{response}");
     serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
 }
-async fn status_at(base: &str, id: &str) -> Value {
+async fn status_at(base: &str, token: &str, id: &str) -> Value {
     loop {
-        let v = rpc_at(base, "worker_status", json!({"worker":id})).await;
+        let v = rpc_at(base, token, "worker_status", json!({"worker":id})).await;
         if v["status"] != "working" {
             return v;
         }
@@ -230,24 +230,46 @@ async fn loopback() {
         let base=format!("http://{}",http.local_addr().unwrap());
         let app=Daemon::new(Store::open(":memory:".as_ref()).await.unwrap(),HashMap::new(),None);
         let server=tokio::spawn(serve(app.clone(),logs,http));
-        check_protocol(&base).await;
+        let desktop=app.connect_lead("r1",true,std::process::id() as i32).unwrap();
         let before = app.publish.receiver_count();
         let mut live=client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap();
         assert!(live.chunk().await.unwrap().is_some());
+        app.record(|_|Ok(vec![messages::message("other","w1","lead","note","wrong run"),
+            messages::message("r1","lead","w1","note","wrong recipient"),
+            messages::message("r1","w1","lead","question","live")])).await.unwrap();
+        let data=live.chunk().await.unwrap().unwrap();
+        let row:Value=serde_json::from_slice(&data).unwrap();
+        assert_eq!(row["msg"]["text"],"live");
+        assert_eq!(row["msg"]["run"],"r1");
         assert_eq!(app.publish.receiver_count(),before+1);
+        assert_eq!(client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap().status(),409);
+        drop(desktop);
+        assert!(app.connect_lead("r1",false,std::process::id() as i32).is_err());
         drop(live);
         while app.publish.receiver_count()!=before {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(rpc_at(&base,"task_list",json!({})).await,json!({"tasks":[]}));
+        let lead=app.connect_lead("r1",false,std::process::id() as i32).unwrap();
+        let token = &lead.secret;
+        assert_eq!(client().get(format!("{base}/stream?run=r1&to=lead")).send().await.unwrap().status(),409);
+        let initialized:Value=client().post(format!("{base}/mcp"))
+            .header("x-fern-run","r1").header("x-fern-token",token)
+            .json(&json!({"id":7,"method":"initialize"})).send().await.unwrap().json().await.unwrap();
+        let instructions=initialized["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.len()<=512);
+        let tools:Value=serde_json::from_str(include_str!("../../assets/tools.json")).unwrap();
+        let start=tools.as_array().unwrap().iter().find(|t|t["name"]=="worker_start").unwrap();
+        assert!(start["description"].as_str().unwrap().starts_with(instructions));
+        assert!(instructions.contains("worker_wait only") && instructions.contains("worker_status only"));
+        assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
         let request=|prompt:&str|json!({"task":"implement","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
-        let w=rpc_at(&base,"worker_start",request("edit")).await;
+        let w=rpc_at(&base,token,"worker_start",request("edit")).await;
         assert_eq!(w["worker"],"w1");
-        let first=status_at(&base,"w1").await;
+        let first=status_at(&base,token,"w1").await;
         let milestone=json!({"agent":"w1","done":1,"total":2,"label":"Checking","title":"  Read   tests "});
         assert!(call(&app,Some("r2"),None,"milestones",&milestone).await.is_err());
         assert_eq!(call(&app,Some("r1"),Some("w1"),"milestones",&milestone).await.unwrap(),"w1: 1/2");
-        assert_eq!(status_at(&base,"w1").await["title"],"Read tests");
+        assert_eq!(status_at(&base,token,"w1").await["title"],"Read tests");
         assert_eq!(first["reply"],"first","{first}");
         assert_eq!(first["access"],"workspace");
         assert_eq!(first["session"],"test-session");
@@ -262,27 +284,28 @@ async fn loopback() {
         assert_eq!(done["parent_id"],start["event_id"]);
         assert_eq!(done["source"],"worker");
         assert!(!history.to_string().contains("test-session"));
-        assert_eq!(rpc_at(&base,"task_list",json!({})).await,json!({"tasks":[{
+        assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[{
             "worker":"w1","title":"Read tests","model":"claude-sonnet-5-5","status":"idle",
             "progress":{"done":1,"total":2},"stage":"Checking","estimated_usd":null
         }]}));
         assert!(call(&app,Some("other"),None,"worker_status",&json!({"worker":"w1"})).await.is_err());
-        let failure=rpc_at(&base,"report_failure",json!({"worker":"w1","blame":"orchestrator","kind":"incomplete","explanation":"missing detail"})).await;
+        let failure=rpc_at(&base,token,"report_failure",json!({"worker":"w1","blame":"orchestrator","kind":"incomplete","explanation":"missing detail"})).await;
         assert_eq!(failure["shared"],false);
         let usage=|key:&str|json!({"event":{"run_id":"r1","agent_id":"w1","kind":"usage",
             "harness":"claude-code","dkey":key,"tok_in":1000,"tok_out":0}});
         app.record(|_|Ok(vec![usage("first"),usage("first")])).await.unwrap();
-        rpc_at(&base,"worker_send",json!({"worker":"w1","message":"correction"})).await;
-        assert_eq!(status_at(&base,"w1").await["reply"],"corrected");
+        rpc_at(&base,token,"worker_send",json!({"worker":"w1","message":"correction"})).await;
+        assert_eq!(status_at(&base,token,"w1").await["reply"],"corrected");
         app.record(|_|Ok(vec![usage("second")])).await.unwrap();
-        rpc_at(&base,"worker_start",request("reject")).await;
-        assert_eq!(status_at(&base,"w2").await["status"],"failed");
-        rpc_at(&base,"worker_start",request("linger")).await;
+        rpc_at(&base,token,"worker_start",request("reject")).await;
+        assert_eq!(status_at(&base,token,"w2").await["status"],"failed");
+        rpc_at(&base,token,"worker_start",request("linger")).await;
+        check_protocol(&app,&base,token).await;
         let stop=||client().post(format!("{base}/stop")).header("x-fern-stop","1").header("x-fern-if-idle",VERSION);
         assert_eq!(stop().send().await.unwrap().status(),409);
-        let result=rpc_at(&base,"worker_stop",json!({"worker":"w3"})).await;
+        let result=rpc_at(&base,token,"worker_stop",json!({"worker":"w3"})).await;
         assert_eq!(result["status"],"stopped");
-        let tasks=rpc_at(&base,"task_list",json!({})).await;
+        let tasks=rpc_at(&base,token,"task_list",json!({})).await;
         assert!(tasks["tasks"][0]["progress"].is_null());
         assert!(tasks["tasks"][0]["stage"].is_null());
         assert_eq!(tasks["tasks"][0]["estimated_usd"],0.004);
@@ -291,11 +314,11 @@ async fn loopback() {
         let mut missing=usage("unpriced");
         missing["event"]["tok_out"]=Value::Null;
         app.record(|_|Ok(vec![missing,usage("third")])).await.unwrap();
-        assert!(rpc_at(&base,"task_list",json!({})).await["tasks"][0]["estimated_usd"].is_null());
+        assert!(rpc_at(&base,token,"task_list",json!({})).await["tasks"][0]["estimated_usd"].is_null());
         // A grandchild inheriting both pipes cannot keep a finished worker alive.
         let start=tokio::time::Instant::now();
-        rpc_at(&base,"worker_start",request("orphan")).await;
-        let done=status_at(&base,"w4").await;
+        rpc_at(&base,token,"worker_start",request("orphan")).await;
+        let done=status_at(&base,token,"w4").await;
         assert_eq!(done["reply"], "child exited");
         assert_eq!(done["status"], "idle");
         assert!(start.elapsed()<Duration::from_secs(4), "waited {:?} for inherited pipes",start.elapsed());
@@ -305,16 +328,79 @@ async fn loopback() {
     }).await.unwrap();
 }
 
-async fn check_protocol(base: &str) {
-    for agent in [false, true] {
+async fn check_protocol(app: &App, base: &str, token: &str) {
+    let desktop = app
+        .connect_lead("desktop", true, std::process::id() as i32)
+        .unwrap();
+    let worker = app.workers.test_token("r1", "w3");
+    let worker_pid = app
+        .workers
+        .list()
+        .into_iter()
+        .find(|w| w["id"] == "w3")
+        .unwrap()["pid"]
+        .as_i64()
+        .unwrap() as i32;
+    assert!(app.connect_lead("another", false, worker_pid).is_err());
+    let request = |run, token: &str, agent: Option<&str>| {
         let mut req = client()
             .post(format!("{base}/mcp"))
-            .header("x-fern-run", "r1")
-            .header("x-fern-desktop", "1");
-        if agent {
-            req = req.header("x-fern-agent", "w1");
+            .header("x-fern-run", run)
+            .header("x-fern-token", token);
+        if let Some(id) = agent {
+            req = req.header("x-fern-agent", id);
         }
-        let list: Value = req
+        req
+    };
+    for (run, key, agent) in [
+        ("r1", worker.as_str(), None),
+        ("r1", worker.as_str(), Some("w1")),
+        ("r2", worker.as_str(), Some("w3")),
+        ("r1", token, Some("w3")),
+        ("other", token, None),
+        ("r1", "", None),
+    ] {
+        let denied = request(run, key, agent)
+            .json(&json!({"id":1,"method":"tools/call",
+            "params":{"name":"worker_stop","arguments":{"worker":"w3"}}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 403);
+    }
+    let call = |name: &str| json!({"id":2,"method":"tools/call","params":{"name":name,"arguments":{"kind":"question","text":"verified"}}});
+    let send = |name: &str| request("r1", &worker, Some("w3")).json(&call(name)).send();
+    let denied: Value = send("worker_start").await.unwrap().json().await.unwrap();
+    assert_eq!(denied["result"]["isError"], true);
+    let sent: Value = send("tell_lead").await.unwrap().json().await.unwrap();
+    assert_ne!(sent["result"]["isError"], true);
+    let rows = app
+        .worker_wait("r1", &json!({"timeout_s":0}))
+        .await
+        .unwrap();
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["from"] == "w3" && m["text"] == "verified")
+    );
+    let wait = json!({"id":1,"method":"tools/call","params":{"name":"worker_wait","arguments":{"timeout_s":0}}});
+    let refused: Value = request("desktop", &desktop.secret, None)
+        .json(&wait)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+
+    for (run, key, agent) in [
+        ("desktop", desktop.secret.as_str(), None),
+        ("r1", token, None),
+        ("r1", &worker, Some("w3")),
+    ] {
+        let list: Value = request(run, key, agent)
             .json(&json!({"jsonrpc":"2.0","id":31,"method":"tools/list"}))
             .send()
             .await
@@ -322,20 +408,27 @@ async fn check_protocol(base: &str) {
             .json()
             .await
             .unwrap();
-        assert_eq!(
-            list["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v["name"] == "handoff"),
-            !agent
-        );
-    }
-    for (run, agent, expected) in [
-        (
-            true,
-            false,
-            vec![
+        let mut names: Vec<_> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        if agent.is_some() {
+            assert_eq!(
+                names,
+                [
+                    "commit",
+                    "milestones",
+                    "roles_list",
+                    "say",
+                    "tell_lead",
+                    "worker_state"
+                ]
+            );
+        } else {
+            let mut expected = vec![
                 "milestones",
                 "report_failure",
                 "roles_list",
@@ -345,60 +438,15 @@ async fn check_protocol(base: &str) {
                 "worker_start",
                 "worker_status",
                 "worker_stop",
-                "worker_wait",
-            ],
-        ),
-        (
-            true,
-            true,
-            vec![
-                "commit",
-                "milestones",
-                "roles_list",
-                "say",
-                "tell_lead",
-                "worker_state",
-            ],
-        ),
-        (
-            false,
-            false,
-            vec![
-                "milestones",
-                "roles_list",
-                "worker_send",
-                "worker_start",
-                "worker_status",
-                "worker_stop",
-            ],
-        ),
-    ] {
-        let mut req = client().post(format!("{base}/mcp"));
-        if run {
-            req = req.header("x-fern-run", "r1");
+                if run == "desktop" {
+                    "handoff"
+                } else {
+                    "worker_wait"
+                },
+            ];
+            expected.sort_unstable();
+            assert_eq!(names, expected);
         }
-        if agent {
-            req = req.header("x-fern-agent", "w1");
-        }
-        let res: Value = req
-            .json(&json!({"jsonrpc":"2.0","id":12,"method":"tools/list"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(res["id"], 12);
-        let mut tools: Vec<_> = res["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        tools.sort_unstable();
-        assert_eq!(tools, expected);
     }
     for (path, code) in [
         ("usage", 400),
@@ -599,7 +647,6 @@ async fn signals() {
         let working = invoke(&app, Some("r2"), None, "task_list", &Value::Null).await.unwrap();
         assert_eq!(working["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(working["tasks"][0]["worker"], "w2");
-        assert_eq!(working["tasks"][0]["status"], "working");
         assert_eq!(working["tasks"][0]["status"], "working");
         say("r2", "w2", "seven".into()).await.unwrap();
         say("r1", "w1", "eight".into()).await.unwrap();

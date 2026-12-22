@@ -42,6 +42,8 @@ fn reply(v: Value) -> Response {
 }
 
 pub(crate) mod messages;
+mod relay;
+pub(crate) use relay::Connection;
 mod signals;
 mod task_list;
 use signals::Turn;
@@ -62,12 +64,13 @@ pub(crate) struct Daemon {
     pub(crate) usage: Usage,
     pub(crate) sync: Syncer,
     requests: AtomicUsize,
+    relays: relay::Relays,
     note: Option<String>,
     pub(crate) stop: CancellationToken,
 }
 
 impl Daemon {
-    fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
+    pub(crate) fn new(store: Store, windows: HashMap<String, i64>, note: Option<String>) -> App {
         Arc::new(Self {
             decoding: Arc::default(),
             log: Mutex::new(Log {
@@ -83,6 +86,7 @@ impl Daemon {
             sync: Syncer::new(store.clone()),
             store,
             requests: AtomicUsize::new(0),
+            relays: relay::Relays::default(),
             note,
             stop: CancellationToken::new(),
         })
@@ -192,6 +196,10 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .transpose()
         .map_err(bad)?
         .unwrap_or(0);
+    let subscription = (to.as_deref() == Some("lead"))
+        .then(|| app.subscribe_lead(run.clone()))
+        .transpose()
+        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
     let plans = to.is_none() && params.contains_key("usage");
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
@@ -217,6 +225,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         Value::Null
     };
     let stream = async_stream::stream! {
+        let _subscription = subscription;
         let initial=if mark{json!({"snapshot":"begin"}).to_string()}else if plans{json!({"usage":usage}).to_string()}else{String::new()};
         yield Ok::<_,std::io::Error>(format!("{initial}\n"));
         let mut refresh=tokio::time::interval(Duration::from_secs(300));
@@ -321,7 +330,10 @@ async fn require_native(request: axum::extract::Request, next: axum::middleware:
     }
     next.run(request).await
 }
-async fn rpc(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+async fn rpc(State(app): State<App>, mut headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+    if app.authorize(&mut headers).is_err() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     // A long poll owns its subscription only while the client is connected.
     if msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait" {
         return dispatch(app, headers, msg).await;
@@ -341,21 +353,53 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     if app.stop.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    app.requests.fetch_add(1, SeqCst);
-    let _guard = Running(&app.requests);
-    let Some(id) = msg.get("id") else {
-        return StatusCode::ACCEPTED.into_response();
-    };
+    let waiting = msg["method"] == "tools/call" && msg["params"]["name"] == "worker_wait";
+    let _guard = (!waiting).then(|| {
+        app.requests.fetch_add(1, SeqCst);
+        Running(&app.requests)
+    });
     let run = header(&headers, "x-fern-run");
     let agent = header(&headers, "x-fern-agent");
     let desktop =
         run.is_some() && agent.is_none() && header(&headers, "x-fern-desktop") == Some("1");
     let params = &msg["params"];
+    let Some(id) = msg.get("id") else {
+        if let Some(run) = run
+            && agent.is_none()
+            && !desktop
+            && msg["method"] == "notifications/cancelled"
+        {
+            app.cancel_wait(run, &params["requestId"]);
+        }
+        return StatusCode::ACCEPTED.into_response();
+    };
     let result = match msg["method"].as_str() {
         Some("initialize") => {
-            json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}})
+            let mut init = json!({"protocolVersion":params["protocolVersion"].as_str().unwrap_or("2025-06-18"),"capabilities":{"tools":{}},"serverInfo":{"name":"fern","version":VERSION}});
+            if agent.is_none() {
+                init["instructions"] = include_str!("../assets/driver.txt")
+                    .split_once("\n\n")
+                    .unwrap()
+                    .0
+                    .into();
+            }
+            init
         }
         Some("ping") => json!({}),
+        Some("fern/ack") if agent.is_none() && !desktop => {
+            let (Some(run), Some(seq)) = (run, params["through"].as_i64()) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            if app
+                .store
+                .ack_messages(run.into(), seq, now_ms())
+                .await
+                .is_err()
+            {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            json!({})
+        }
         Some("tools/list") => {
             let catalog: Value =
                 serde_json::from_str(include_str!("../assets/tools.json")).unwrap();
@@ -368,7 +412,8 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     Some("commit" | "say" | "worker_state" | "tell_lead") => {
                         agent.is_some() && run.is_some()
                     }
-                    Some("routing_guide" | "report_failure" | "task_list" | "worker_wait") => {
+                    Some("worker_wait") => agent.is_none() && run.is_some() && !desktop,
+                    Some("routing_guide" | "report_failure" | "task_list") => {
                         agent.is_none() && run.is_some()
                     }
                     _ => agent.is_none(),
@@ -384,7 +429,15 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
         Some("tools/call") => {
             let args = &params["arguments"];
             let name = params["name"].as_str().unwrap_or_default();
-            let result = if desktop && name == "handoff" {
+            let result = if waiting {
+                app.wait_for_lead(
+                    run.unwrap_or_default(),
+                    header(&headers, "x-fern-token").unwrap_or_default(),
+                    id,
+                    args,
+                )
+                .await
+            } else if desktop && name == "handoff" {
                 crate::handoff::acknowledge(args)
             } else {
                 call(&app, run, agent, name, args).await
@@ -545,7 +598,7 @@ async fn health(State(app): State<App>) -> Response {
         json!({"fern":VERSION,"protocol":crate::local::PROTOCOL,"note":app.note,"viewers":app.publish.receiver_count()}),
     )
 }
-fn routes(app: App) -> Router {
+pub(crate) fn routes(app: App) -> Router {
     Router::new()
         .route("/health",get(health))
         .route("/status",get(|State(a):State<App>|async move{reply(a.status().await)}))
@@ -616,7 +669,7 @@ pub async fn run() -> Result<()> {
         tokio::pin!(main);
         tokio::select! {
             result = &mut main => result,
-            result = crate::local::serve(local, app.store.clone()) => {
+            result = crate::local::serve(local, app.clone()) => {
                 app.stop.cancel();
                 main.await?;
                 result

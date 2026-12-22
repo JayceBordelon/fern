@@ -65,23 +65,26 @@ fn isolated_attempts() {
     assert!(!printed.contains("could not save"), "{printed}");
 }
 
-async fn tool(base: &str, name: &str, args: Value) -> Value {
+struct Lead<'a>(&'a str, &'a str);
+
+async fn tool(base: &Lead<'_>, name: &str, args: Value) -> Value {
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
     let response = crate::client()
-        .post(format!("{base}/mcp"))
+        .post(format!("{}/mcp", base.0))
+        .header("x-fern-token", base.1)
         .header("x-fern-run", "r1")
         .json(&request);
     let reply: Value = response.send().await.unwrap().json().await.unwrap();
     assert_ne!(reply["result"]["isError"], true, "{reply}");
     serde_json::from_str(text(&reply["result"]["content"][0]["text"])).unwrap()
 }
-async fn start(base: &str, title: &str, task: &str, full: bool) -> Value {
+async fn start(base: &Lead<'_>, title: &str, task: &str, full: bool) -> Value {
     let args = json!({"task":"implement","title":format!("{CANARY} {title}"),"prompt":format!("{CANARY} {task}"),
         "model":"gemini-4-neon","full_access":full});
     tool(base, "worker_start", args).await["worker"].clone()
 }
 /// The status and reply of a worker once its attempt is over.
-async fn settled(base: &str, worker: &Value) -> (String, Value) {
+async fn settled(base: &Lead<'_>, worker: &Value) -> (String, Value) {
     loop {
         let status = tool(base, "worker_status", json!({"worker":worker})).await;
         if status["status"] != "working" {
@@ -104,45 +107,56 @@ async fn attempts() {
     timeout(Duration::from_secs(30), async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let routes = crate::daemon::test_routes().await;
+        let app = Daemon::new(
+            crate::store::Store::open(":memory:".as_ref())
+                .await
+                .unwrap(),
+            HashMap::new(),
+            None,
+        );
+        let connection = app
+            .connect_lead("r1", false, std::process::id() as i32)
+            .unwrap();
+        let routes = crate::daemon::routes(app);
+        let lead = Lead(&base, &connection.secret);
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let finished = ("idle".to_owned(), json!("done"));
 
         // Start and resume both use the terminal sandbox and take the task over
         // stdin, which closes only once the answer is in.
-        let edit = start(&base, "edit", "edit", false).await;
-        assert_eq!(settled(&base, &edit).await, finished);
+        let edit = start(&lead, "edit", "edit", false).await;
+        assert_eq!(settled(&lead, &edit).await, finished);
         assert!(given("args").contains("--sandbox\n"));
         assert!(!given("args").contains("--dangerously"));
         assert!(!given("args").contains(CANARY));
         assert!(given("input").contains(CANARY));
         assert!(Path::new("closed").exists());
         let follow_up = json!({"worker":edit,"message":format!("{CANARY} again")});
-        tool(&base, "worker_send", follow_up).await;
-        assert_eq!(settled(&base, &edit).await, finished);
+        tool(&lead, "worker_send", follow_up).await;
+        assert_eq!(settled(&lead, &edit).await, finished);
         assert!(given("args").contains("--conversation\nc1\n"));
         assert!(given("args").contains("--sandbox\n"));
         assert!(!given("args").contains("--dangerously"));
         assert!(!given("args").contains(CANARY));
         let report =
             json!({"worker":edit,"kind":"incomplete","blame":"worker","explanation":CANARY});
-        tool(&base, "report_failure", report).await;
+        tool(&lead, "report_failure", report).await;
 
         // Full access lifts the policy. This one answers but never leaves, so Fern ends it and
         // keeps the answer.
-        let full = start(&base, "full", "overstay", true).await;
-        assert_eq!(settled(&base, &full).await, finished);
+        let full = start(&lead, "full", "overstay", true).await;
+        assert_eq!(settled(&lead, &full).await, finished);
         assert!(given("args").contains("--dangerously-skip-permissions\n"));
 
         // A failure, the retry the driver stops, and a worker still running when the user stops Fern.
-        let failing = start(&base, "fix", "reject", false).await;
+        let failing = start(&lead, "fix", "reject", false).await;
         assert_eq!(
-            settled(&base, &failing).await,
+            settled(&lead, &failing).await,
             ("failed".into(), Value::Null)
         );
-        let retry = start(&base, "fix", "linger", false).await;
-        tool(&base, "worker_stop", json!({"worker":retry})).await;
-        start(&base, "wait", "linger", false).await;
+        let retry = start(&lead, "fix", "linger", false).await;
+        tool(&lead, "worker_stop", json!({"worker":retry})).await;
+        start(&lead, "wait", "linger", false).await;
         let stop = crate::client()
             .post(format!("{base}/stop"))
             .header("x-fern-stop", "1");
