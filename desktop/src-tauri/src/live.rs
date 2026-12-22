@@ -122,7 +122,6 @@ struct Lines<R> {
     lines: FramedRead<R, LinesCodec>,
     marked: bool,
     catching_up: bool,
-    deadline: time::Instant,
 }
 
 async fn open(
@@ -137,7 +136,6 @@ async fn open(
         ),
         marked: false,
         catching_up: true,
-        deadline: time::Instant::now() + Duration::from_secs(2),
     })
 }
 
@@ -146,26 +144,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
     /// when the replay ends.
     async fn next(&mut self, live: &impl Fn()) -> Option<(String, bool)> {
         loop {
-            // Only older daemons lack the explicit snapshot boundary.
-            let line = if self.catching_up && !self.marked {
-                let until = self
-                    .deadline
-                    .min(time::Instant::now() + Duration::from_millis(80));
-                match time::timeout_at(until, self.lines.try_next()).await {
-                    Ok(line) if time::Instant::now() < self.deadline => line,
-                    result => {
-                        live();
-                        self.catching_up = false;
-                        match result {
-                            Ok(line) => line,
-                            Err(_) => continue,
-                        }
-                    }
-                }
-            } else {
-                self.lines.try_next().await
-            };
-            let Ok(Some(line)) = line else { return None };
+            let line = self.lines.try_next().await.ok()??;
             if line == r#"{"snapshot":"begin"}"# {
                 self.marked = true;
                 continue;
@@ -527,6 +506,22 @@ mod tests {
         assert!(parse_msg(&msg("lead", "*"), "r").is_some());
         assert!(parse_msg(&msg("*", "lead"), "r").is_none());
         assert!(parse_msg(&msg("w1", "w1"), "r").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_slow_snapshot_stays_replay_until_the_marker() {
+        let chunks = futures_util::stream::once(async {
+            time::sleep(Duration::from_millis(120)).await;
+            Ok::<_, io::Error>("{\"snapshot\":\"begin\"}\nhistory\n{\"snapshot\":\"end\"}\nnew\n")
+        });
+        let response = tauri::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let mut lines = open(future::ready(Ok(response.into()))).await.unwrap();
+        let live = std::cell::Cell::new(false);
+        let mark = || live.set(true);
+        assert_eq!(lines.next(&mark).await, Some(("history".into(), true)));
+        assert!(!live.get());
+        assert_eq!(lines.next(&mark).await, Some(("new".into(), false)));
+        assert!(live.get());
     }
 
     #[test]
