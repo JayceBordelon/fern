@@ -51,13 +51,20 @@ function argument(item,label){
   return typeof row?.[1]==="string"?row[1]:"";
 }
 
+function beginAttempt(w){
+  w.questions.clear();
+  Object.assign(w,{state:"working",reply:null,reason:"",say:"",step:"",progress:null});
+}
+
 export class Crew {
   constructor(run=""){
     this.run=run;
     this.workers=new Map();
     this.starting=new Map();
     this.calls=new Map();
-    this.seen=new Set();
+    this.finished=new Set();
+    this.received=-1;
+    this.sent=-1;
     this.after=-1;
     this.joined=0;
   }
@@ -67,7 +74,8 @@ export class Crew {
     if(!w){
       const number=/^w(\d{1,9})$/.exec(id);
       w={id,name:"Worker",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
-        step:"",progress:null,cost:null,unpriced:false,question:null,note:null,reply:null,
+        step:"",progress:null,cost:null,unpriced:false,questions:new Map(),note:null,reply:null,
+        get question(){return this.questions.values().next().value??null;},
         history:[],seq:-1,changed:0,order:number?Number(number[1]):1e9+this.joined++};
       this.workers.set(id,w);
     }
@@ -100,15 +108,22 @@ export class Crew {
         w.cost=w.unpriced?null:(w.cost??0)+usd;
         return {id};
       }
-      if(seq<w.seq)return null;
+      // A queued resume can have an end and start with no final message between them.
+      // Retire only questions older than that boundary when the mailbox ran ahead.
+      if(seq<w.seq){
+        if(!w.question||w.question.seq>=seq)return null;
+        for(const key of w.questions.keys())if(key<seq)w.questions.delete(key);
+        if(!w.question)w.state="working";
+        return {id};
+      }
       w.seq=seq;w.changed=time;
       if(item.kind==="agent_start"){
-        Object.assign(w,{state:"working",question:null,reason:"",say:"",step:"",progress:null});
+        beginAttempt(w);
         return {id,started:true};
       }
       if(item.kind==="agent_end"){
         if(!finals.has(w.state))w.state=item.ok===false||item.ok===0?"failed":"done";
-        w.question=null;w.reason="";
+        w.questions.clear();w.reason="";
         return {id};
       }
       return null;
@@ -138,7 +153,7 @@ export class Crew {
   remember(w,entry){
     if(entry.seq!=null&&w.history.some(row=>row.seq===entry.seq))return;
     // The same send can show up as the lead's call and again as the daemon's message.
-    const twin=entry.seq!=null&&w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
+    const twin=entry.seq!=null&&entry.to!=="*"&&w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
     if(twin){twin.seq=entry.seq;return;}
     w.history.push(entry);
     w.history.sort((a,b)=>(a.at-b.at)||((a.seq??Infinity)-(b.seq??Infinity)));
@@ -146,48 +161,54 @@ export class Crew {
   }
 
   answered(w,re){
-    if(!w.question||(re!=null&&w.question.seq!==re))return;
-    const asked=w.history.find(row=>row.seq===w.question.seq);
+    if(!w.questions.delete(re))return;
+    const asked=w.history.find(row=>row.seq===re);
     if(asked)asked.answered=true;
-    w.question=null;
-    if(w.state==="waiting")w.state="working";
-  }
-
-  targets(to){
-    if(to!=="*")return this.workers.has(to)?[this.workers.get(to)]:[];
-    return [...this.workers.values()].filter(w=>!finals.has(w.state));
+    if(!w.question&&w.state==="waiting")w.state="working";
   }
 
   // One protocol v1 message. Replayed history changes state but never travels.
   message(msg,{replay=false,now=Date.now()}={}){
-    if(!msg||!Number.isSafeInteger(msg.seq)||this.seen.has(msg.seq)||!kinds.has(msg.kind))return [];
+    if(!msg||!Number.isSafeInteger(msg.seq)||!kinds.has(msg.kind))return [];
     if(msg.from!=="lead"&&!/^w\d{1,9}$/.test(msg.from)||msg.kind==="done"&&!Object.hasOwn(ended,msg.status))return [];
-    this.seen.add(msg.seq);
+    if(msg.from!=="lead"&&msg.to!=="lead")return [];
+    // Both streams carry incoming messages in sequence. Only the roster carries
+    // outgoing messages, which may still be catching up with the mailbox.
+    const cursor=msg.from==="lead"?"sent":"received";
+    if(msg.seq<=this[cursor])return [];
+    this[cursor]=msg.seq;
     const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now, text=clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
     if(msg.from==="lead"){
-      const targets=this.targets(msg.to);
-      // A send the lead's own call already showed does not travel twice.
-      const shown=targets.some(w=>w.history.some(row=>row.seq==null&&row.dir==="out"&&same(row.text,text)));
-      for(const w of targets){
+      const targets=msg.to==="*"?msg.recipients:[msg.to];
+      if(!Array.isArray(targets))return [];
+      const pulses=[];
+      for(const id of new Set(targets)){
+        if(typeof id!=="string"||!/^w\d{1,9}$/.test(id))continue;
+        const w=this.worker(id);
+        // A send the lead's own call already showed does not travel twice.
+        const shown=msg.to!=="*"&&w.history.some(row=>row.seq==null&&row.dir==="out"&&same(row.text,text));
         this.remember(w,{...entry,dir:"out",to:msg.to});
         if(msg.re!=null)this.answered(w,msg.re);
+        if(!replay&&!shown)pulses.push({from:"lead",to:id,kind:msg.kind});
       }
-      return replay||shown||!targets.length?[]:[{from:"lead",to:msg.to,kind:msg.kind}];
+      return pulses;
     }
-    if(msg.to!=="lead")return [];
     const w=this.worker(msg.from);
     this.remember(w,{...entry,dir:"in"});
     if(msg.seq>=w.seq){
       w.seq=msg.seq;
-      if(msg.kind==="question"&&!finals.has(w.state)){
-        w.question={seq:msg.seq,text,at};
+      // The mailbox can pass the roster. A message newer than a final result belongs
+      // to the next attempt even if its agent_start is still in the other stream.
+      if(msg.kind!=="done"&&finals.has(w.state))beginAttempt(w);
+      if(msg.kind==="question"){
+        w.questions.set(msg.seq,{seq:msg.seq,text,at});
         w.state="waiting";
       }else if(msg.kind==="done"){
         w.state=ended[msg.status]||"done";
         w.reply={seq:msg.seq,text,status:msg.status||"idle",at};
-        w.question=null;w.reason="";
-      }else if(msg.kind!=="question"){
+        w.questions.clear();w.reason="";
+      }else{
         w.note={seq:msg.seq,text,at};
         w.state??="working";
       }
@@ -198,9 +219,8 @@ export class Crew {
   // The lead's own worker_start and worker_send calls, as the chat reports them.
   call(item,now=Date.now()){
     const tool=fernTool(item);
-    if(!tool||typeof item.id!=="string")return [];
+    if(!tool||typeof item.id!=="string"||this.finished.has(item.id))return [];
     const call=this.calls.get(item.id)??{tool,sent:false,worker:"",text:"",re:null,status:"inProgress"};
-    this.calls.set(item.id,call);
     if(typeof item.worker==="string"&&item.worker)call.worker=line(item.worker,16);
     const text=clean(argument(item,"Message")||argument(item,"Title")||item.target||"");
     if(text)call.text=text;
@@ -208,6 +228,12 @@ export class Crew {
     if(argument(item,"Re")&&Number.isSafeInteger(re))call.re=re;
     const before=call.status;
     if(typeof item.status==="string")call.status=item.status;
+    if(call.status==="inProgress")this.calls.set(item.id,call);
+    else{
+      this.calls.delete(item.id);
+      this.finished.add(item.id);
+      if(this.finished.size>MAX_HISTORY)this.finished.delete(this.finished.values().next().value);
+    }
     const failed=["failed","declined","interrupted"].includes(call.status);
     const pulses=[];
     if(tool==="worker_start"){
@@ -221,31 +247,37 @@ export class Crew {
         return pulses;
       }
       this.starting.delete(item.id);
-      if(call.status==="completed"&&!call.landed&&/^w\d{1,9}$/.test(call.worker)){
-        call.landed=true;
+      if(call.status==="completed"&&/^w\d{1,9}$/.test(call.worker)){
         const w=this.worker(call.worker);
         if(!w.title&&call.text)w.title=line(call.text,200);
         if(typeof item.model==="string"&&!w.model)w.model=line(item.model,64);
         w.state??="working";
         this.remember(w,{seq:null,at:now,dir:"out",kind:"start",text:call.text});
-        pulses.push({from:"lead",to:w.id,kind:"start",arrive:!call.sent});
+        pulses.push({from:"lead",to:w.id,kind:"start",call:item.id,arrive:!call.sent});
       }
       return pulses;
     }
+    // Only the daemon knows who received a broadcast. Wait for its recorded list.
+    if(call.worker==="*")return [];
+    const w=this.workers.get(call.worker);
     const kind=call.re!=null?"answer":"note";
     if(!call.sent&&call.worker&&!failed){
       call.sent=true;
-      for(const w of this.targets(call.worker))this.remember(w,{seq:null,at:now,dir:"out",kind,text:call.text,re:call.re});
+      if(w)this.remember(w,{seq:null,at:now,dir:"out",kind,text:call.text,re:call.re});
       pulses.push({from:"lead",to:call.worker,kind});
     }
-    if(before!==call.status&&call.sent){
-      for(const w of this.targets(call.worker)){
-        if(call.status==="completed"&&call.re!=null)this.answered(w,call.re);
-        const sent=w.history.findLast(row=>row.dir==="out"&&same(row.text,call.text));
-        if(sent&&failed)sent.failed=true;
-      }
+    if(w&&before!==call.status&&call.sent){
+      if(call.status==="completed"&&call.re!=null)this.answered(w,call.re);
+      const sent=w.history.findLast(row=>row.dir==="out"&&same(row.text,call.text));
+      if(sent&&failed)sent.failed=true;
     }
     return pulses;
+  }
+
+  finishTurn(){
+    this.starting.clear();
+    this.calls.clear();
+    this.finished.clear();
   }
 
   // The person answered a question from the layer.
@@ -262,11 +294,13 @@ export class Crew {
     return [id,w?.name!=="Worker"&&w?.name,modelName(w?.model)].filter(Boolean).join(" · ");
   }
 
-  view(){
-    const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order);
-    const questions=workers.filter(w=>w.question&&w.state==="waiting").sort((a,b)=>a.question.seq-b.question.seq);
+  view(connection="live"){
+    const workers=[...this.workers.values()].filter(w=>w.state).sort((a,b)=>a.order-b.order)
+      .map(w=>connection!=="live"&&w.state==="working"?{...w,state:"offline"}:w);
+    const questions=workers.flatMap(({id,name,model,questions})=>
+      Array.from(questions.values(),question=>({id,name,model,question}))).sort((a,b)=>a.question.seq-b.question.seq);
     const counts={working:0,waiting:0,done:0,failed:0,stopped:0};
-    for(const w of workers)counts[w.state]++;
-    return {run:this.run,workers,starting:[...this.starting.values()],questions,counts};
+    for(const w of workers)counts[w.state]=(counts[w.state]||0)+1;
+    return {run:this.run,connection,workers,starting:[...this.starting.values()],questions,counts};
   }
 }

@@ -52,9 +52,9 @@ test("The fixture builds ten workers in launch order with their states, question
   assert.ok(!crew.workers.has("../w1"));
   assert.equal(crew.workers.get("w2").history.filter(row=>row.dir==="in").length,1);
   assert.deepEqual(pulses.map(p=>`${p.from}>${p.to} ${p.kind}`),[
-    "w1>lead note","w2>lead question","lead>w2 answer","lead>* note",
+    "w1>lead note","w2>lead question","lead>w2 answer","lead>w1 note","lead>w2 note","lead>w3 note",
     "w3>lead done","w1>lead done","w5>lead question","w4>lead note"]);
-  assert.equal(pulses[4].status,"failed");
+  assert.equal(pulses[6].status,"failed");
   assert.equal(crew.describe("w2"),"w2 · Coder · Astra 6.3");
 });
 
@@ -65,7 +65,7 @@ test("Replayed history changes state but never travels, and a final state holds"
   assert.deepEqual(feed(crew,["{\"snapshot\":\"begin\"}",...lines]),[]);
   assert.equal(crew.workers.get("w1").state,"done");
   // A late, older question cannot reopen a finished worker.
-  assert.deepEqual(crew.message(msg(7,"w1","lead","question","Still there?")),[{from:"w1",to:"lead",kind:"question",status:null}]);
+  assert.deepEqual(crew.message(msg(7,"w1","lead","question","Still there?")),[]);
   assert.equal(crew.workers.get("w1").state,"done");
   assert.equal(crew.view().questions.length,1);
   // The same sequence number never counts twice.
@@ -76,6 +76,38 @@ test("Replayed history changes state but never travels, and a final state holds"
   stopped.row({event:{run_id:run,agent_id:"w4",kind:"agent_end",ok:true,seq:6}});
   assert.equal(stopped.workers.get("w4").state,"stopped");
   assert.equal(stopped.row({event:{run_id:"other",agent_id:"w4",kind:"agent_start",seq:9}}),null);
+});
+
+test("Roster and mailbox replay agree when a worker resumes and asks again",()=>{
+  const start=seq=>({event:{run_id:run,agent_id:"w1",kind:"agent_start",seq}});
+  const mail=[
+    msg(2,"w1","lead","done","First result",{status:"idle"}),
+    msg(5,"w1","lead","question","Second task?"),
+    msg(6,"w1","lead","note","Waiting for input")
+  ];
+  const roster=[start(1),mail[0],{event:{...start(3).event,kind:"agent_end"}},start(4),...mail.slice(1)];
+  for(let split=0;split<=roster.length;split++){
+    const crew=new Crew(run);
+    for(const entry of [...roster.slice(0,split),...mail,...roster.slice(split)]){
+      if(entry.event)crew.row(entry);
+      else assert.deepEqual(crew.message(entry,{replay:true}),[]);
+    }
+    const {workers:[w],questions}=crew.view();
+    assert.equal(w.state,"waiting","mail after roster row "+split);
+    assert.equal(questions[0].question.seq,5);
+    assert.equal(w.note.seq,6);
+    assert.deepEqual(w.history.map(entry=>entry.seq),[2,5,6]);
+  }
+});
+
+test("An early mailbox replay keeps only the questions from a queued resume",()=>{
+  const crew=new Crew(run);
+  for(const seq of [2,5])crew.message(msg(seq,"w1","lead","question","Choice?"),{replay:true});
+  for(const [seq,kind] of [[1,"agent_start"],[3,"agent_end"],[4,"agent_start"]]){
+    crew.row({event:{run_id:run,agent_id:"w1",kind,seq}});
+  }
+  assert.deepEqual(crew.view().questions.map(w=>w.question.seq),[5]);
+  assert.equal(crew.workers.get("w1").state,"waiting");
 });
 
 test("The lead's calls travel out once, and the daemon's copy of a send does not travel again",()=>{
@@ -90,20 +122,21 @@ test("The lead's calls travel out once, and the daemon's copy of a send does not
   }
   assert.deepEqual(out[0],[{from:"lead",to:"new",kind:"start",call:"t1/tool-0"}]);
   assert.deepEqual(out[1],[]);
-  assert.deepEqual(out[2],[{from:"lead",to:"w1",kind:"start",arrive:false}]);
+  assert.deepEqual(out[2],[{from:"lead",to:"w1",kind:"start",call:"t1/tool-0",arrive:false}]);
   assert.deepEqual(crew.view().starting,[]);
   assert.deepEqual(out[3],[]);
   assert.deepEqual(out[4],[{from:"lead",to:"w2",kind:"answer"}]);
   // The answer settles the question only once the call succeeds.
   assert.equal(crew.workers.get("w2").state,"working");
   assert.equal(crew.workers.get("w2").question,null);
-  assert.deepEqual(out[6],[{from:"lead",to:"*",kind:"note"}]);
-  assert.deepEqual(out.slice(7),[[],[],[]]);
+  assert.deepEqual(out.slice(6),[[],[],[],[]]);
   assert.deepEqual(fernTool({text:"mcp__fern__worker_start"}),"worker_start");
   assert.equal(fernTool({text:"fern · worker_send"}),null);
   assert.equal(fernTool({kind:"mcpToolCall",text:"fern · worker_send"}),"worker_send");
-  // The daemon publishes the broadcast too. It joins the call's entry instead of repeating it.
-  assert.deepEqual(crew.message(msg(11,"lead","*","note","Use pnpm for installs, not npm.")),[]);
+  // Only the daemon's broadcast can identify the recipients.
+  const recipients=["w1","w2","w3"];
+  const sent=crew.message(msg(11,"lead","*","note","Use pnpm for installs, not npm.",{recipients}));
+  assert.deepEqual(sent.map(p=>p.to),recipients);
   for(const id of ["w1","w2","w3"]){
     const sent=crew.workers.get(id).history.filter(row=>row.dir==="out"&&row.text.startsWith("Use pnpm"));
     assert.deepEqual(sent.map(row=>row.seq),[11],id);
@@ -113,6 +146,42 @@ test("The lead's calls travel out once, and the daemon's copy of a send does not
   failed.call({id:"x",role:"activity",text:"mcp__fern__worker_send",status:"inProgress",worker:"w3",target:"Stop"});
   failed.call({id:"x",role:"activity",text:"mcp__fern__worker_send",status:"failed",worker:"w3"});
   assert.equal(failed.workers.get("w3").history.at(-1).failed,true);
+});
+
+test("Broadcast history and traffic follow the recipients recorded at send time",()=>{
+  const broadcast=msg(5,"lead","*","note","Update",{recipients:["w1","w3"]});
+  for(const replay of [true,false]){
+    const crew=new Crew(run);
+    // The roster snapshot includes even the agents created after this broadcast.
+    for(const id of ["w1","w2","w3","w4"])crew.row({agent:{agent_id:id,run_id:run}});
+    for(const [index,id] of ["w1","w2","w3"].entries()){
+      crew.row({event:{agent_id:id,run_id:run,kind:"agent_start",seq:index+1}});
+    }
+    crew.row({event:{agent_id:"w3",run_id:run,kind:"agent_end",seq:4}});
+    const pulses=crew.message(broadcast,{replay});
+    crew.row({event:{agent_id:"w4",run_id:run,kind:"agent_start",seq:6}});
+    assert.deepEqual(ids(crew.view().workers.filter(w=>w.history.length)),["w1","w3"]);
+    assert.deepEqual(pulses.map(p=>p.to),replay?[]:["w1","w3"]);
+    assert.deepEqual(crew.message(broadcast),[]);
+  }
+});
+
+test("Long runs forget finished calls and keep replay idempotent across both directions",()=>{
+  const crew=new Crew(run);
+  const first=msg(1,"w1","lead","note","first");
+  crew.message(first);
+  for(let seq=2;seq<=1000;seq++){
+    crew.message(msg(seq*2,"w1","lead","note","Progress "+seq));
+    crew.call({id:"send"+seq,text:"mcp__fern__worker_send",worker:"w1",status:"completed",target:"Note "+seq});
+  }
+  assert.equal(crew.workers.get("w1").history.length,60);
+  for(const collection of Object.values(crew)){
+    if(collection instanceof Map||collection instanceof Set)assert.ok(collection.size<=60);
+  }
+  assert.deepEqual(crew.message(first),[]);
+  // The mailbox can pass a lead send that only the roster stream sees.
+  assert.equal(crew.message(msg(801,"lead","w1","note","From lead")).length,1);
+  assert.deepEqual(crew.message(msg(801,"lead","w1","note","From lead")),[]);
 });
 
 test("A question and the person's answer make a round trip",()=>{
@@ -126,6 +195,37 @@ test("A question and the person's answer make a round trip",()=>{
   assert.deepEqual(w2.history.map(row=>[row.dir,row.kind,row.by??"",!!row.answered]),
     [["in","question","",true],["out","answer","you",false]]);
   assert.deepEqual(crew.replied("w9",1,"Nobody"),[]);
+});
+
+test("Every open question has its own draft and reply until answered by sequence",async()=>{
+  const crew=new Crew(run), mount=dom();
+  const {createLayer}=await import("../ui/live.js");
+  const replies=[];
+  const layer=createLayer(mount,{reply:async(...args)=>{replies.push(args);crew.replied(...args);}});
+  const ask=seq=>crew.message(msg(seq,"w1","lead","question","Choice "+seq+"?"));
+  ask(1);
+  layer.render(crew.view());
+  mount.find("crew-ask").children.at(-1).onclick();
+  mount.find("crew-reply").children[0].value="First answer";
+  ask(2);
+  layer.render(crew.view());
+  assert.deepEqual(crew.view().questions.map(w=>w.question.seq),[1,2]);
+  assert.match(mount.find("crew-ask").textContent,/Choice 1\?.*\+1 more/);
+  const [first,second]=mount.all("crew-reply");
+  assert.equal(first.children[0].value,"First answer");
+  second.children[0].value="Second answer";
+  await second.onsubmit({preventDefault(){}});
+  assert.deepEqual(replies,[["w1","Second answer",2]]);
+  crew.message(msg(3,"lead","w1","answer","Second answer",{re:2}));
+  layer.render(crew.view());
+  assert.equal(crew.workers.get("w1").state,"waiting");
+  assert.equal(mount.find("crew-ask").hidden,false);
+  assert.deepEqual(mount.all("crew-reply"),[first]);
+  crew.message(msg(4,"lead","w1","answer","First answer",{re:1}));
+  layer.render(crew.view());
+  assert.equal(crew.workers.get("w1").state,"working");
+  assert.equal(mount.find("crew-ask").hidden,true);
+  assert.equal(mount.all("crew-reply").length,0);
 });
 
 function clock(){
@@ -296,7 +396,7 @@ test("The layer shows the lead, ten workers, their states and the open question"
   assert.match(w1.find("crew-hit").attributes["aria-label"],/^Researcher, Haiku 5\.5, done, 1 of 3, Two helpers are unused/);
   assert.equal(nodes[2].find("crew-full").hidden,false);
   assert.equal(nodes[1].find("crew-full").hidden,true);
-  // Ten workers do not fit a line of text each, so only the stem of avatars shows.
+  // Ten workers share a compact row of avatars, IDs and access marks.
   assert.equal(mount.dataset.density,"dots");
   assert.equal(density(730,3),"full");
   assert.equal(density(564,4),"short");
@@ -329,6 +429,32 @@ test("The layer shows the lead, ten workers, their states and the open question"
   // No workers, no layer.
   layer.render({workers:[],starting:[],questions:[],lead:{}});
   assert.equal(mount.hidden,true);
+});
+
+test("Crowded rows keep active workers, open questions, full access and distinct names",async()=>{
+  const {createLayer}=await import("../ui/live.js");
+  const mount=dom(), crew=new Crew(run), layer=createLayer(mount);
+  for(let n=1;n<=11;n++){
+    const agent={run_id:run,agent_id:"w"+n,specialist:"reviewer",access:n===2?"full":null};
+    crew.row({agent});
+    crew.row({event:{...agent,kind:"agent_start",seq:n}});
+  }
+  crew.message(msg(12,"w1","lead","question","Ship?"));
+  layer.render(crew.view());
+  const nodes=mount.all("crew-node");
+  assert.equal(nodes.length,12);
+  for(let i=1;i<=11;i++){
+    assert.equal(nodes[i].dataset.id,"w"+i);
+    assert.match(nodes[i].find("crew-hit").getAttribute("aria-label"),new RegExp("w"+i+"\\b"));
+    assert.ok(nodes[i].find("crew-name").textContent.includes("w"+i));
+  }
+  assert.match(mount.find("crew-ask").textContent,/w1/);
+  assert.match(mount.find("crew-caption").textContent,/! full/);
+  crew.message(msg(13,"w2","lead","done","Finished",{status:"idle"}));
+  crew.message(msg(14,"w3","lead","done","Failure",{status:"failed"}));
+  layer.render(crew.view());
+  assert.ok(mount.all("crew-node").some(node=>node.dataset.id==="w2"));
+  assert.match(mount.find("crew-more").find("crew-hit").title,/1 failed/);
 });
 
 test("A start shows a new seat until the worker joins",async()=>{

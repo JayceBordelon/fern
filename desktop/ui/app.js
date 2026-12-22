@@ -38,7 +38,7 @@ const inbox = createInbox({deliver, describe: id => crew.describe(id), store: sa
 function paint() {
   frame = 0;
   const waiting = inbox.held();
-  layer.render({...crew.view(), lead: {state: leadState, model: modelName($("model")?.value),
+  layer.render({...crew.view(connection), lead: {state: leadState, model: modelName($("model")?.value),
     own: !!own && own === followed, held: waiting.length, waiting}});
 }
 function redraw() {
@@ -145,6 +145,8 @@ document.addEventListener("fern-follow", ({detail: run}) => {
 
 // Every event of this chat, before the chat handles it.
 document.addEventListener("fern-chat", ({detail: m}) => {
+  if (m.type === "delta") return;
+  if (["done", "error", "closed"].includes(m.type)) crew.finishTurn();
   switch (m.type) {
     case "ready":
       own = m.run || null;
