@@ -9,7 +9,8 @@ const roles={implementer:"Coder","implementer-hard":"Coder",explore:"Explorer",
 
 const unsafe=/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 const cut=(text,max)=>text.length<=max?text:text.slice(0,max).replace(/[\ud800-\udbff]$/,"");
-export const clean=(value,max=MAX_TEXT)=>typeof value==="string"?cut(value.replace(unsafe," ").trim(),max):"";
+const safeText=value=>typeof value==="string"?value.replace(unsafe," "):"";
+export const clean=(value,max=MAX_TEXT)=>cut(safeText(value).trim(),max);
 export const line=(value,max=160)=>cut(clean(value,max*4).replace(/\s+/g," "),max);
 // A call's argument is clipped for display, so compare the start of two texts.
 const same=(a,b)=>line(a,240)===line(b,240);
@@ -151,13 +152,15 @@ export class Crew {
   }
 
   remember(w,entry){
-    if(entry.seq!=null&&w.history.some(row=>row.seq===entry.seq))return;
+    if(entry.seq!=null&&w.history.some(row=>row.seq===entry.seq))return false;
     // The same send can show up as the lead's call and again as the daemon's message.
-    const twin=entry.seq!=null&&entry.to!=="*"&&w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
-    if(twin){twin.seq=entry.seq;return;}
+    const twin=entry.seq!=null&&!entry.by&&entry.to!=="*"&&
+      w.history.find(row=>row.seq==null&&row.dir===entry.dir&&same(row.text,entry.text));
+    if(twin){twin.seq=entry.seq;return false;}
     w.history.push(entry);
     w.history.sort((a,b)=>(a.at-b.at)||((a.seq??Infinity)-(b.seq??Infinity)));
     if(w.history.length>MAX_HISTORY)w.history.splice(0,w.history.length-MAX_HISTORY);
+    return true;
   }
 
   answered(w,re){
@@ -177,7 +180,8 @@ export class Crew {
     const cursor=msg.from==="lead"?"sent":"received";
     if(msg.seq<=this[cursor])return [];
     this[cursor]=msg.seq;
-    const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now, text=clean(msg.text);
+    const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now;
+    const text=msg.kind==="question"?safeText(msg.text):clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
     if(msg.from==="lead"){
       const targets=msg.to==="*"?msg.recipients:[msg.to];
@@ -186,11 +190,9 @@ export class Crew {
       for(const id of new Set(targets)){
         if(typeof id!=="string"||!/^w\d{1,9}$/.test(id))continue;
         const w=this.worker(id);
-        // A send the lead's own call already showed does not travel twice.
-        const shown=msg.to!=="*"&&w.history.some(row=>row.seq==null&&row.dir==="out"&&same(row.text,text));
-        this.remember(w,{...entry,dir:"out",to:msg.to});
+        const added=this.remember(w,{...entry,dir:"out",to:msg.to});
         if(msg.re!=null)this.answered(w,msg.re);
-        if(!replay&&!shown)pulses.push({from:"lead",to:id,kind:msg.kind});
+        if(!replay&&added)pulses.push({from:"lead",to:id,kind:msg.kind});
       }
       return pulses;
     }
@@ -280,11 +282,13 @@ export class Crew {
     this.finished.clear();
   }
 
-  // The person answered a question from the layer.
-  replied(id,re,text,now=Date.now()){
+  // The reply can beat earlier broadcasts. Only the ordered stream advances sent.
+  replied(id,re,text,seq,now=Date.now()){
     const w=this.workers.get(id);
     if(!w)return [];
-    this.remember(w,{seq:null,at:now,dir:"out",kind:"answer",text:clean(text),re,by:"you"});
+    const echo=w.history.find(row=>row.seq===seq);
+    if(echo){echo.by="you";return [];}
+    this.remember(w,{seq,at:now,dir:"out",kind:"answer",text:clean(text),re,by:"you"});
     this.answered(w,re);
     return [{from:"lead",to:id,kind:"answer"}];
   }

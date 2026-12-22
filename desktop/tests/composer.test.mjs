@@ -160,6 +160,34 @@ test("Worker relays steer Claude and Codex and stay out of user bubbles",async t
   }
 });
 
+test("Only the latest user steer owns the receipt across delayed Codex echoes",async t=>{
+  const {deliver,emit,actions,nodes,key}=await setup(t);
+  const ack=action=>emit("steered",{id:action.id,turn:"one",ok:true});
+  const echo=action=>emit("included",{id:action.id,turn:"one"});
+  await key("first");
+  const first=actions.shift();
+  ack(first);await settle();
+  const worker={run:"run",text:"Worker update"};
+  deliver(worker);
+  const relay=actions.shift();
+  echo(relay);ack(relay);await settle();
+  assert.doesNotMatch(nodes.messages.textContent,/Worker update/);
+  assert.equal(nodes.receipt.textContent,"Delivered to current turn");
+  await key("second");
+  const second=actions.shift();
+  ack(second);await settle();
+  echo(first);
+  assert.equal(nodes.receipt.textContent,"Delivered to current turn");
+  echo(second);
+  assert.equal(nodes.receipt.textContent,"Applied to current turn input");
+  await key("third");
+  const third=actions.shift();
+  echo(third);ack(third);await settle();
+  assert.equal(nodes.receipt.textContent,"Applied to current turn input");
+  emit("done",{status:"completed"});
+  assert.equal(nodes.receipt.textContent,"Follow-up included in this turn.");
+});
+
 test("Interrupt and send takes precedence over queued drafts on Mac and other platforms",async t=>{
   for(const [driver,mac] of [["codex",true],["claude",false],["agy",true]]){
     const {key,emit,actions,field}=await setup(t,driver,mac);

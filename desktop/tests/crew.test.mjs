@@ -189,19 +189,20 @@ test("A question and the person's answer make a round trip",()=>{
   feed(crew,fixture.stream.slice(0,7));
   crew.message(msg(9,"w2","lead","question","Keep the old signature?"));
   assert.equal(crew.workers.get("w2").state,"waiting");
-  assert.deepEqual(crew.replied("w2",9,"Keep it."),[{from:"lead",to:"w2",kind:"answer"}]);
+  assert.deepEqual(crew.replied("w2",9,"Keep it.",10),[{from:"lead",to:"w2",kind:"answer"}]);
+  assert.deepEqual(crew.message(msg(10,"lead","w2","answer","Keep it.",{re:9})),[]);
   const w2=crew.workers.get("w2");
   assert.equal(w2.state,"working");
   assert.deepEqual(w2.history.map(row=>[row.dir,row.kind,row.by??"",!!row.answered]),
     [["in","question","",true],["out","answer","you",false]]);
-  assert.deepEqual(crew.replied("w9",1,"Nobody"),[]);
+  assert.deepEqual(crew.replied("w9",1,"Nobody",11),[]);
 });
 
 test("Every open question has its own draft and reply until answered by sequence",async()=>{
   const crew=new Crew(run), mount=dom();
   const {createLayer}=await import("../ui/live.js");
   const replies=[];
-  const layer=createLayer(mount,{reply:async(...args)=>{replies.push(args);crew.replied(...args);}});
+  const layer=createLayer(mount,{reply:async(id,text,re)=>{replies.push([id,text,re]);crew.replied(id,re,text,3);}});
   const ask=seq=>crew.message(msg(seq,"w1","lead","question","Choice "+seq+"?"));
   ask(1);
   layer.render(crew.view());
@@ -376,6 +377,21 @@ function dom(){
   const {node}=fakeDom();
   return node("crew");
 }
+
+test("Worker cards keep the whole question and its last line live and on replay",async()=>{
+  const {createLayer}=await import("../ui/live.js");
+  const text="  Which file?\n"+"🌿".repeat(50000)+"\nFinal line\n";
+  for(const replay of [false,true]){
+    const mount=dom(),layer=createLayer(mount),crew=new Crew(run);
+    crew.message(msg(1,"w1","lead","question",text),{replay});
+    layer.render(crew.view());
+    mount.find("crew-ask").children.at(-1).onclick();
+    const quote=mount.find("crew-quote").textContent;
+    assert.equal(quote.length,text.length);
+    assert.equal(quote,text);
+    assert.ok(mount.find("crew-history").textContent.includes(text));
+  }
+});
 
 test("The layer shows the lead, ten workers, their states and the open question",async()=>{
   const mount=dom();
