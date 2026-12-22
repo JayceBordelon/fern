@@ -11,7 +11,8 @@ echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 resumed=
 for last; do [ "$last" = --resume ] && resumed=1; done
 IFS= read -r record || exit 2
-printf '%s\n' "$record"
+replay() { printf '{"isReplay":true,%s\n' "${1#?}"; }
+replay "$record"
 task=${record%%"Do the work yourself"*}
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
@@ -19,7 +20,8 @@ case "$resumed:$task" in
   *interactive*)
     IFS= read -r first || exit 3
     IFS= read -r second || exit 4
-    printf '%s\n' "$first" "$second"
+    replay "$first"
+    replay "$second"
     printf '%s\n' "$record" "$first" "$second" > "$FERN_AGENT.input"
     echo '{"type":"result","result":"received"}'
     if IFS= read -r after; then exit 5; fi
@@ -27,9 +29,12 @@ case "$resumed:$task" in
   *crossing*)
     IFS= read -r next || exit 3
     echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ignored"}]}}'
+    echo '{"type":"user","message":{"role":"user","content":"Check the project"},"parent_tool_use_id":"toolu_subagent"}'
+    echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Subagent prompt"}]}}'
+    echo '{"type":"user","isReplay":true,"parent_tool_use_id":"toolu_subagent","message":{"content":"nested replay"}}'
     echo '{"type":"result","result":"first turn"}'
     while [ ! -f echo-now ]; do /bin/sleep 0.02; done
-    printf '%s\n' "$next"
+    replay "$next"
     echo '{"type":"system","subtype":"init","session_id":"test-session"}'
     echo '{"type":"result","result":"second turn"}'
     if IFS= read -r after; then exit 5; fi

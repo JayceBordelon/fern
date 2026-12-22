@@ -1237,7 +1237,11 @@ impl Worker {
             }
             return (None, None);
         };
-        if harness == "claude" && m["type"] == "user" {
+        if harness == "claude"
+            && m["type"] == "user"
+            && m["isReplay"] == true
+            && m["parent_tool_use_id"].is_null()
+        {
             let content = &m["message"]["content"];
             if content.is_string()
                 || content.as_array().is_some_and(|parts| {
@@ -1492,6 +1496,28 @@ mod tests {
             route: json!({"harness":harness,"model":model,"effort":"high"}),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn only_top_level_claude_replays_confirm_delivery() {
+        let mut w = started("claude", "claude-haiku-5-5", true);
+        let batch = [Delivery {
+            seq: 42,
+            text: "next".into(),
+        }];
+        let (inbox, _input) = Mailbox::open("claude", "next".into(), &batch);
+        w.inbox = Some(inbox);
+        for event in [
+            json!({"type":"user","message":{"role":"user","content":"subagent task"}}),
+            json!({"type":"user","parent_tool_use_id":"toolu_1","message":{"content":"nested"}}),
+            json!({"type":"user","isReplay":true,"parent_tool_use_id":"toolu_1","message":{"content":"nested"}}),
+            json!({"type":"user","isReplay":true,"message":{"content":[{"type":"tool_result","content":"ok"}]}}),
+        ] {
+            w.read_line("claude", &event.to_string());
+            assert_eq!(w.delivered_seq, None, "{event}");
+        }
+        w.read_line("claude", r#"{"type":"user","isReplay":true,"parent_tool_use_id":null,"message":{"content":"next"}}"#);
+        assert_eq!(w.delivered_seq, Some(42));
     }
 
     #[test]
