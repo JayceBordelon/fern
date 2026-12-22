@@ -542,7 +542,7 @@ async fn call(
     args: &Value,
 ) -> Result<Value> {
     if name == "roles_list" {
-        let roles: Value = serde_json::from_str(include_str!("../roles.default.json"))?;
+        let roles: Value = serde_json::from_str(include_str!("../../defaults/roles.default.json"))?;
         let roles: Vec<_> = roles["roles"]
             .as_array()
             .unwrap()

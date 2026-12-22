@@ -530,7 +530,7 @@ impl Daemon {
             .map(|v| v.as_str().context("Choose a role from roles_list."))
             .transpose()?
             .unwrap_or(role_name(task)?);
-        let roles: Value = serde_json::from_str(include_str!("../roles.default.json"))?;
+        let roles: Value = serde_json::from_str(include_str!("../../defaults/roles.default.json"))?;
         let spec = roles["roles"]
             .as_array()
             .unwrap()
@@ -1710,7 +1710,8 @@ mod tests {
 
     #[test]
     fn role_catalog_and_avatar_match_the_start_schema() {
-        let roles: Value = serde_json::from_str(include_str!("../roles.default.json")).unwrap();
+        let roles: Value =
+            serde_json::from_str(include_str!("../../defaults/roles.default.json")).unwrap();
         let tools: Value = serde_json::from_str(include_str!("../../prompts/tools.json")).unwrap();
         let schema = &tools
             .as_array()
