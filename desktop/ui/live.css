@@ -85,9 +85,14 @@
 .crew-id { display:none; }
 #crew[data-density=short] :is(.crew-say,.crew-state,.crew-meta) { display:none; }
 #crew[data-density=dots] .crew-band { padding-bottom:5px; }
-#crew[data-density=dots] .crew-row { display:grid; grid-template-columns:repeat(var(--columns),minmax(0,1fr)); gap:12px 4px; padding:0 5px; }
+#crew[data-density=dots] .crew-row { display:grid; grid-template-columns:minmax(76px,1fr) repeat(calc(var(--columns) - 1),minmax(0,1fr)); gap:12px 4px; padding:0 5px; }
 #crew[data-density=dots] .crew-rail { display:none; }
-#crew[data-density=dots] .crew-joined::before { content:""; position:absolute; right:50%; top:calc(var(--face) / 2 - .5px); width:calc(100% + 4px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none; }
+#crew[data-density=dots] .crew-joined::before,
+#crew[data-density=dots] .crew-node:has(+ .crew-joined)::after {
+  content:""; position:absolute; right:50%; top:calc(var(--face) / 2 - .5px);
+  width:calc(50% + 4px); height:1px; background:color-mix(in srgb,var(--track) 85%,transparent); pointer-events:none;
+}
+#crew[data-density=dots] .crew-node:has(+ .crew-joined)::after { right:0; width:50%; }
 #crew[data-density=dots] button.crew-hit { justify-items:center; padding-right:0; }
 #crew[data-density=dots] .crew-text { justify-items:center; }
 #crew[data-density=dots] .crew-id { display:block; font-size:11px; color:var(--title); }

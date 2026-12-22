@@ -56,6 +56,7 @@ test("A chat's lead gets its own run's messages once and in order, and never ano
   await tick();
   assert.equal(delivered.length,1);
   assert.equal(delivered[0].run,A);
+  assert.equal(delivered[0].label,"For the orchestrator: Coder’s question");
   assert.match(delivered[0].text,/^Fern relayed a message from a worker in this run\.\n\nw2 · Coder · Astra 6\.3 · question · #9\nKeep the signature\?\n/);
   assert.doesNotMatch(delivered[0].text,/Old news/);
   assert.equal(store.has("fern.lead.v1"),false);

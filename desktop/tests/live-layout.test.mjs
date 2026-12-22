@@ -59,6 +59,7 @@ function checkLayout(Crew,createLayer,wide,tall){
     crew.row({event:{...agent,kind:"agent_start",seq:i}});
   };
   start(1);
+  check(mount.getAttribute("aria-label")==="Orchestrator and workers","Wrong live region name");
   const question="Which file? ".repeat(1000)+"\nFinal line";
   crew.message({seq:20,from:"w1",to:"lead",kind:"question",text:question});
   layer.render(crew.view());
@@ -102,6 +103,7 @@ function checkLayout(Crew,createLayer,wide,tall){
   worker.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Tab"}));
   checkFocus(worker);
   layer.show("lead");
+  check(get(".crew-card").getAttribute("aria-label")==="Orchestrator","Wrong orchestrator card name");
   checkFocus(get(".crew-row-link"));
   layer.close();
   for(let i=3;i<=11;i++){
@@ -109,6 +111,9 @@ function checkLayout(Crew,createLayer,wide,tall){
     if(i<10)continue;
     layer.render(crew.view());
     const first=get('[data-id="w1"]');
+    const label=get(".crew-lead .crew-id"), next=first.querySelector(".crew-id");
+    check(label.innerText==="Orchestrator"&&label.scrollWidth<=label.clientWidth&&
+      label.getBoundingClientRect().right<next.getBoundingClientRect().left,"Orchestrator name clipped at "+i);
     for(const button of mount.querySelectorAll(".crew-hit"))checkFocus(button);
     check(first?.innerText.includes("! full"),"Missing full access at "+i);
     check(first?.innerText.includes("w1")&&get('[data-id="w2"]').innerText.includes("w2"),"Missing worker IDs at "+i);

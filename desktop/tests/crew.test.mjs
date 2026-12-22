@@ -322,7 +322,7 @@ test("A lead answer parks the draft without sending another answer or focusing C
   assert.ok(document.activeElement===mount.find("crew-card"));
   const draft=mount.find("crew-draft");
   assert.match(draft.textContent,/already answered/i);
-  assert.match(draft.textContent,/note to lead/i);
+  assert.match(draft.textContent,/note to orchestrator/i);
   assert.equal(draft.children[0].value,"Yes, keep");
   assert.deepEqual(replies,[]);
   layer.close();layer.show("w1");
@@ -333,6 +333,7 @@ test("A lead answer parks the draft without sending another answer or focusing C
   await draft.onsubmit({preventDefault(){}});
   assert.deepEqual(replies,[]);
   assert.equal(notes[0].run,run);
+  assert.equal(notes[0].label,"Note for the orchestrator");
   assert.match(notes[0].text,/w1.*#1[^]*Yes, keep/);
   assert.equal(mount.find("crew-draft"),undefined);
 });
@@ -501,7 +502,31 @@ test("Worker cards keep the whole question and its last line live and on replay"
   }
 });
 
-test("The layer shows the lead, ten workers, their states and the open question",async()=>{
+test("Only protocol addresses use lead in the live layer",async()=>{
+  const mount=dom(), crew=new Crew(run);
+  const {createLayer}=await import("../ui/live.js");
+  const layer=createLayer(mount,{flush:()=>false});
+  const request=msg(1,"w1","lead","question","Which file?");
+  crew.message(request);
+  crew.message(msg(2,"lead","w1","note","Checking"));
+  layer.render({...crew.view(),lead:{own:true,held:1,waiting:[request]}});
+  const head=mount.find("crew-lead"), card=mount.find("crew-card");
+  assert.equal(head.find("crew-name").textContent,"Orchestrator");
+  assert.equal(head.find("crew-id").textContent,"Orchestrator");
+  assert.match(head.find("crew-hit").getAttribute("aria-label"),/^Orchestrator,.*held for the orchestrator/);
+  layer.show("lead");
+  assert.equal(card.getAttribute("aria-label"),"Orchestrator");
+  assert.match(card.textContent,/Held for the orchestrator/);
+  const send=card.find("crew-part").children.at(-1);
+  assert.equal(send.textContent,"Send to the orchestrator now");
+  send.onclick();
+  assert.match(send.textContent,/orchestrator is busy/);
+  layer.show("w1");
+  assert.match(card.find("crew-history").textContent,/Orchestrator · Note/);
+  assert.doesNotMatch(mount.textContent,/\blead\b/i);
+});
+
+test("The layer shows the orchestrator, ten workers, their states and the open question",async()=>{
   const mount=dom();
   const {createLayer,density,visible,statusLine,monogram}=await import("../ui/live.js");
   const replies=[];

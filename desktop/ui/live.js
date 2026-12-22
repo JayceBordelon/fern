@@ -143,7 +143,7 @@ export function createLayer(mount,actions={}){
     if(id!=="more")face.append(badge);
     name.append(who,meta);
     status.append(full,state,chip,say);
-    const compact=el("span",lead?"Lead":id==="more"?"More":id.startsWith("new:")?"New":id,"crew-id");
+    const compact=el("span",lead?"Orchestrator":id==="more"?"More":id.startsWith("new:")?"New":id,"crew-id");
     text.append(name,compact,status);
     hit.append(face,text);item.append(hit);
     hit.onclick=()=>open===id?close(true):show(id,{focus:false});
@@ -175,8 +175,8 @@ export function createLayer(mount,actions={}){
     set(connection,connection.hidden?"":next.connection==="disconnected"?"Workers disconnected":"Connecting to workers…");
     names.clear();
     for(const w of workers)names.set(w.name,(names.get(w.name)||0)+1);
-    // Compact columns need 37px, a 4px gap and 5px padding at each end.
-    const width=band.clientWidth, columns=Math.max(1,Math.floor((width-10+4)/(37+4)));
+    // Reserve 76px for Orchestrator, then 36px and a 4px gap per worker.
+    const width=band.clientWidth, columns=1+Math.max(1,Math.floor((width-10-76)/(36+4)));
     const {shown,folded,hidden}=visible(workers,columns-1-starting.length,
       w=>w.id===open||nodes.get(w.id)?.hit===document.activeElement);
     const items=[];
@@ -184,15 +184,16 @@ export function createLayer(mount,actions={}){
     const leadState=lead.state==="working"?"working":"idle";
     head.item.dataset.state=leadState;
     head.badge.dataset.held=lead.held?String(lead.held):"";
-    fill(head,{name:"Lead",meta:lead.model||"",state:lead.held?lead.held+" held":leadState,chip:"",say:"",
-      fam:"lead",title:["Lead",lead.model,leadState,lead.held?lead.held+" messages held for the lead":""].filter(Boolean).join(", ")});
+    fill(head,{name:"Orchestrator",meta:lead.model||"",state:lead.held?lead.held+" held":leadState,chip:"",say:"",
+      fam:"lead",title:["Orchestrator",lead.model,leadState,
+        lead.held?lead.held+(lead.held===1?" message":" messages")+" held for the orchestrator":""].filter(Boolean).join(", ")});
     items.push(head.item);
     if(folded){
       const more=node("more");
       more.item.className="crew-node crew-more";
       set(more.face,"+"+folded);
       fill(more,{name:"More",meta:"",state:tally(hidden),chip:"",say:"",fam:"other",
-        title:"+"+folded+" more, "+tally(hidden)+". Open the lead to see them all."});
+        title:"+"+folded+" more, "+tally(hidden)+". Open the orchestrator to see them all."});
       more.hit.onclick=()=>{show("lead",{focus:false});opener=more.hit;};
       items.push(more.item);
     }
@@ -352,7 +353,7 @@ export function createLayer(mount,actions={}){
       messages.set(entry,{item,label,time});
     }
     const {item,label,time}=messages.get(entry);
-    const who=entry.dir==="in"?nameOf(w):entry.by==="you"?"You":"Lead";
+    const who=entry.dir==="in"?nameOf(w):entry.by==="you"?"You":"Orchestrator";
     const kind=entry.kind==="done"&&entry.status&&entry.status!=="idle"?entry.status[0].toUpperCase()+entry.status.slice(1):kinds[entry.kind]||entry.kind;
     set(label,who+" · "+kind+(entry.answered?" · answered":"")+(entry.failed?" · not delivered":""));
     set(time,ago(entry.at));
@@ -386,10 +387,10 @@ export function createLayer(mount,actions={}){
       try{
         if(!form.closed)await actions.reply(worker,value,seq);
         else if(view.lead?.own){
-          const detail={run:view.run,label:"Note for the lead",id:null,
+          const detail={run:view.run,label:"Note for the orchestrator",id:null,
             text:"The user left a note about "+worker+"’s question #"+seq+":\n"+value};
           document.dispatchEvent(new CustomEvent("fern-deliver",{detail}));
-          if(!detail.id)throw new Error("The lead is busy. Try again when the chat is ready.");
+          if(!detail.id)throw new Error("The orchestrator is busy. Try again when the chat is ready.");
         }else{
           await navigator.clipboard.writeText(value);
           set(note,"Note copied.");
@@ -417,7 +418,7 @@ export function createLayer(mount,actions={}){
       discard.hidden=false;
       const answered=w.history.some(entry=>entry.seq===seq&&entry.answered);
       set(note,answered?"Already answered. Your draft is still here.":"Question closed. Your draft is still here.");
-      set(send,view.lead?.own?"Send note to lead":"Copy note");
+      set(send,view.lead?.own?"Send note to orchestrator":"Copy note");
     };
     return form;
   }
@@ -460,16 +461,16 @@ export function createLayer(mount,actions={}){
 
   const roster=el("ol","","crew-roster"), links=new Map();
   const rosterPart=section("Workers",roster);
-  const heldList=el("ol","","crew-history"), now=el("button","Send to the lead now");
+  const heldList=el("ol","","crew-history"), now=el("button","Send to the orchestrator now");
   now.type="button";
-  now.onclick=()=>{if(!actions.flush?.())now.textContent="The lead is busy. Sending when it can.";};
-  const heldPart=section("Held for the lead",heldList,el("small","Notes go with the next question or result, or after 30 seconds."),now);
+  now.onclick=()=>{if(!actions.flush?.())now.textContent="The orchestrator is busy. Sending when it can.";};
+  const heldPart=section("Held for the orchestrator",heldList,el("small","Notes go with the next question or result, or after 30 seconds."),now);
   function leadCard(){
     const {lead={},workers=[]}=view||{};
     const head=el("header");
     const face=avatar();face.append(leafMark());
     const names=el("div","","crew-who");
-    names.append(el("strong","Lead"),el("span",lead.model||"This chat"));
+    names.append(el("strong","Orchestrator"),el("span",lead.model||"This chat"));
     head.append(face,names,el("span",lead.state==="working"?"working":"idle","crew-pill"));
     const parts=[head];
     const held=lead.waiting||[];
@@ -482,8 +483,8 @@ export function createLayer(mount,actions={}){
         return item;
       }));
       parts.push(heldPart);
-    }else if(lead.own)parts.push(el("p","Questions and results reach the lead at once. Notes follow within 30 seconds.","crew-now"));
-    else parts.push(el("p","This run’s lead works outside this chat. Messages to it are shown, not delivered here.","crew-now"));
+    }else if(lead.own)parts.push(el("p","Questions and results reach the orchestrator at once. Notes follow within 30 seconds.","crew-now"));
+    else parts.push(el("p","This run’s orchestrator works outside this chat. This chat shows worker messages without forwarding them.","crew-now"));
     syncChildren(roster,workers.map(w=>{
       if(!links.has(w.id)){
         const item=el("li"), go=el("button","","crew-row-link");
@@ -512,7 +513,7 @@ export function createLayer(mount,actions={}){
     card.dataset.family=open==="lead"?"lead":family(w.model);
     card.dataset.state=open==="lead"?"":w.state;
     syncChildren(body,open==="lead"?leadCard():workerCard(w));
-    card.setAttribute("aria-label",open==="lead"?"Lead":nameOf(w));
+    card.setAttribute("aria-label",open==="lead"?"Orchestrator":nameOf(w));
     body.scrollTop=scroll;
     if(focused&&!body.contains(document.activeElement))card.focus({preventScroll:true});
     place();
@@ -554,7 +555,7 @@ export function createLayer(mount,actions={}){
     if(opener===replyButton&&view?.questions?.[0]?.id!==open)opener=nodes.get(open)?.hit;
     open=null;dropEmptyForms();card.hidden=true;body.replaceChildren();
     history.replaceChildren();
-    links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the lead now");
+    links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the orchestrator now");
     for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
     if((restore||inside)&&opener?.isConnected)opener.focus({preventScroll:true});
   }

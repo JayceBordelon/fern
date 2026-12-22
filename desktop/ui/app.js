@@ -64,7 +64,7 @@ function summary(batch) {
 
 function deliver(text, batch) {
   if (!own || own !== followed) return null;
-  const detail = {run: own, text, label: "For the lead: " + summary(batch), id: null};
+  const detail = {run: own, text, label: "For the orchestrator: " + summary(batch), id: null};
   document.dispatchEvent(new CustomEvent("fern-deliver", {detail}));
   if (!detail.id) return false;
   leadState = "working";
