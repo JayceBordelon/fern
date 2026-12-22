@@ -112,7 +112,8 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(get(".crew-card").getAttribute("aria-label")==="Orchestrator","Wrong orchestrator card name");
   checkFocus(get(".crew-row-link"));
   layer.close();
-  const capacity=wide===580?11:16
+  // Linux draws a classic scrollbar inside the band, which leaves room for 10 workers at 580 wide.
+  const capacity=wide===580?10:16
   for(let i=3;i<=capacity;i++){
     start(i);
     if(i===3)crew.row({milestone:{run_id:"test",agent_id:"w3",done:1,total:3,label:"Reviewing changes"}})
