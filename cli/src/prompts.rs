@@ -4,13 +4,19 @@
 ///
 /// Inserted values are never scanned again, so a value that names another placeholder stays
 /// literal. A `FERN_` word with no matching pair is left as written.
+/// When one name is a prefix of another, the longer name is the placeholder.
 pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(at) = rest.find("FERN_") {
         out.push_str(&rest[..at]);
         let tail = &rest[at..];
-        match values.iter().find(|(name, _)| tail.starts_with(name)) {
+        // The longest name wins, so FERN_TOOL is not cut short by a FERN_TO listed first.
+        let found = values
+            .iter()
+            .filter(|(name, _)| tail.starts_with(name))
+            .max_by_key(|(name, _)| name.len());
+        match found {
             Some((name, value)) => {
                 out.push_str(value);
                 rest = &tail[name.len()..];
@@ -95,6 +101,15 @@ mod tests {
             out,
             "Server: FERN_TOOL\nTool: FERN_ARGUMENTS\nArguments:\n{\"path\":\"FERN_SERVER\"}"
         );
+    }
+
+    #[test]
+    fn a_short_name_listed_first_does_not_cut_a_longer_one() {
+        let template = "To FERN_TO. Tool FERN_TOOL.";
+        let out = fill(template, &[("FERN_TO", "w2"), ("FERN_TOOL", "read")]);
+        assert_eq!(out, "To w2. Tool read.");
+        let reversed = fill(template, &[("FERN_TOOL", "read"), ("FERN_TO", "w2")]);
+        assert_eq!(reversed, "To w2. Tool read.");
     }
 
     #[test]
