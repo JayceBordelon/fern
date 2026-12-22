@@ -74,16 +74,17 @@ impl Decoder {
         let Some(index) = step["step_index"].as_u64() else {
             return;
         };
-        let done = match step["state"].as_str() {
-            Some("ACTIVE") => false,
-            Some("DONE") => true,
+        let status = match step["state"].as_str() {
+            Some("ACTIVE") => "inProgress",
+            Some("DONE") => "completed",
+            Some("ERROR") if step["step_type"] == "tool" => "failed",
             _ => return,
         };
         if step["step_type"] == "tool"
             || step["step_type"] == "subagent"
             || step["subagent_info"].is_object()
         {
-            self.activity(index, step, done, events);
+            self.activity(index, step, status, events);
             return;
         }
         if step["step_type"] != "agent_response" {
@@ -93,11 +94,11 @@ impl Decoder {
         if reply.done {
             return;
         }
-        reply.done = done;
+        reply.done = status == "completed";
         let mut text = step["text_delta"].as_str().unwrap_or_default();
         // DONE can carry a final fragment (even just a newline) or replay the step.
         // ACTIVE fragments can legitimately repeat.
-        if done {
+        if reply.done {
             text = text.strip_prefix(&reply.text).unwrap_or(text);
         }
         if !text.is_empty() {
@@ -106,7 +107,7 @@ impl Decoder {
         }
     }
 
-    fn activity(&mut self, index: u64, step: &Value, done: bool, events: &mut Vec<Value>) {
+    fn activity(&mut self, index: u64, step: &Value, status: &str, events: &mut Vec<Value>) {
         let tool = &step["tool_info"];
         let agents = &step["subagent_info"];
         let row = self.activities.entry(index).or_insert_with(|| Activity {
@@ -166,7 +167,7 @@ impl Decoder {
         if row.name.starts_with(activity::FERN) {
             activity::merge(&mut next, activity::fern_reply(&tool["output"]));
         }
-        next["status"] = if done { "completed" } else { "inProgress" }.into();
+        next["status"] = status.into();
         for error in [&tool["error"], &agents["error"]] {
             if !error.is_null() {
                 let kind = error["type"].as_str().unwrap_or_default();
@@ -530,6 +531,26 @@ mod tests {
         assert_eq!(send[0]["item"]["target"], "Go");
         let other = start().push(&step("mcp_other_worker_start", json!({})));
         assert!(other[0]["item"].get("worker").is_none());
+    }
+
+    #[test]
+    fn a_successful_turn_keeps_a_rejected_worker_start_failed() {
+        let mut d = start();
+        let mut row = json!({"event":"step_update","step_update":{
+            "step_index":2,"step_type":"tool","state":"ACTIVE","tool_name":"mcp_fern_worker_start",
+            "tool_info":{"parameters":{"title":"Pine"}}
+        }});
+        d.push(&row);
+        row["step_update"]["state"] = "ERROR".into();
+        row["step_update"]["tool_info"]["error"] =
+            json!({"type":"TOOL_ERROR","message":"No available route for PRIVATE."});
+        let failed = d.push(&row);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["item"]["status"], "failed");
+        assert_eq!(failed[0]["item"]["error"], "No available route");
+        assert!(!failed[0].to_string().contains("PRIVATE"));
+        d.push(&reply(3, "DONE", "ok"));
+        assert_eq!(d.push(&result("ok")), [done()]);
     }
 
     #[test]
