@@ -335,8 +335,9 @@ export class Crew {
   }
 
   // The name a person reads for an agent. Lookups and routes keep the real id.
+  // Read only: an agent not yet seen in the roster keeps its id until it joins.
   alias(id){
-    return this.worker(id).alias;
+    return this.workers.get(id)?.alias??id;
   }
 
   describe(id){

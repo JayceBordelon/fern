@@ -834,3 +834,25 @@ test("A worker's accessible name announces its state once",async()=>{
   assert.equal(label({...worker,say:"Checking tests"}),"Coder, working, Checking tests")
   assert.equal(label({...worker,state:"waiting",reason:"Waiting for tests"}),"Coder, Waiting for tests")
 })
+
+test("Reading an alias never adds a worker, and s1 and s2 hold as agents join",()=>{
+  const crew=new Crew(run);
+  const join=(id,seq)=>{
+    crew.row({agent:{agent_id:id,run_id:run,specialist:"general-purpose"}});
+    crew.row({event:{agent_id:id,run_id:run,kind:"agent_start",seq}});
+  };
+  join("afdd8e1eb5321a4c",1);
+  assert.equal(crew.alias("afdd8e1eb5321a4c"),"s1");
+  const before=[...crew.workers.keys()];
+  assert.equal(crew.alias("b07e2d9f4a6c81e3"),"b07e2d9f4a6c81e3");
+  assert.equal(crew.alias("w9"),"w9");
+  assert.deepEqual([...crew.workers.keys()],before);
+  assert.equal(crew.workers.has("b07e2d9f4a6c81e3"),false);
+  join("b07e2d9f4a6c81e3",2);
+  assert.equal(crew.alias("b07e2d9f4a6c81e3"),"s2");
+  assert.equal(crew.alias("afdd8e1eb5321a4c"),"s1");
+  join("c4e91f07d2a8b56d",3);
+  assert.equal(crew.alias("c4e91f07d2a8b56d"),"s3");
+  assert.equal(crew.alias("b07e2d9f4a6c81e3"),"s2");
+  assert.equal(crew.alias("afdd8e1eb5321a4c"),"s1");
+});
