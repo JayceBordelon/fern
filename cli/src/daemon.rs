@@ -708,6 +708,7 @@ async fn call(
         let title = args["title"]
             .as_str()
             .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|s| crate::tasks::cut(s, crate::tasks::MAX_TITLE))
             .filter(|s| !s.is_empty());
         app.record(|i|{
             ensure!(i.has_agent(run,who),"No agent in this run. Use a worker id from task_queue.");

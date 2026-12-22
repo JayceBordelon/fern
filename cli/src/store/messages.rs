@@ -365,6 +365,22 @@ impl Store {
 
     /// Process init can race an early send. Save its session for any such
     /// messages. Only an echo or a confirmed resume advances the FIFO.
+    /// Drops what would resume an agent that is never coming back.
+    pub(crate) async fn forget_session(&self, run: String, id: String) -> Result<()> {
+        self.call(move |db| {
+            let tx = db.conn.transaction()?;
+            for table in ["worker_sessions", "worker_inbox"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE run_id = ?1 AND agent_id = ?2"),
+                    params![run, id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) async fn worker_receipt(
         &self,
         run: String,

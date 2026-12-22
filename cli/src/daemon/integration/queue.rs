@@ -1,6 +1,7 @@
 //! The task queue with real monitors and stub workers. No ports, no real harness.
 use super::*;
 use crate::daemon::relay::Connection;
+use std::path::Path;
 use tokio::time::{sleep, timeout};
 
 macro_rules! isolated_test {
@@ -431,7 +432,10 @@ isolated_test!(
         let app = open("queue.db").await;
         until(&app, "r", "t1", "state", "done").await;
         let resumed = fs::read_to_string("w1.resumed").unwrap();
-        assert!(resumed.contains("Fern restarted while you were working."), "{resumed}");
+        assert!(
+            resumed.contains("Fern restarted while you were working."),
+            "{resumed}"
+        );
         let waiting = row(&app, "r", "t2").await;
         assert_eq!(
             (&waiting["state"], &waiting["reason"]),
@@ -617,6 +621,48 @@ isolated_test!(queueing_tools_stop_at_the_depth_limit, async {
     }
 });
 
+/// Makes the working directory a repository that ignores everything in it.
+async fn repo() {
+    use crate::failures::git;
+    git(".", &["init", "-b", "main"]).await.unwrap();
+    git(".", &["config", "user.name", "Test"]).await.unwrap();
+    git(".", &["config", "user.email", "t@example.org"])
+        .await
+        .unwrap();
+    fs::write(".gitignore", "*\n").unwrap();
+    git(".", &["commit", "--allow-empty", "-m", "fixture"])
+        .await
+        .unwrap();
+}
+
+/// A task that writes in its own worktree.
+fn writer(prompt: &str) -> Value {
+    let mut task = task(prompt);
+    task.as_object_mut().unwrap().remove("workspace");
+    task
+}
+
+/// Replaces the stub harness of this test.
+fn stub(script: &str) {
+    fs::write("claude", script).unwrap();
+}
+
+async fn soon(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..3000 {
+        if ready() {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("waited 30 s for {what}");
+}
+
+async fn notes(app: &App, run: &str) -> String {
+    let rows = inbox(app, run).await;
+    let texts: Vec<_> = rows.iter().filter_map(|r| r["text"].as_str()).collect();
+    texts.join("\n")
+}
+
 async fn session(app: &App, run: &str, id: &str) {
     for _ in 0..500 {
         let status = lead(app, run, "worker_status", json!({"worker":id}))
@@ -629,6 +675,30 @@ async fn session(app: &App, run: &str, id: &str) {
     }
     panic!("no session from {id}");
 }
+
+isolated_test!(writer_dependencies_are_held_until_released, async {
+    repo().await;
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let mut after = read_only("hold-for-go b");
+    after["after"] = json!(["#0"]);
+    let rows = queue(&app, "r", vec![writer("hold-for-go a"), after]).await;
+    let path = rows[0]["workspace"]["path"].as_str().unwrap();
+    fs::write(format!("{path}/w1.go"), "").unwrap();
+    until(&app, "r", "t1", "state", "done").await;
+    sleep(Duration::from_millis(300)).await;
+    let held = row(&app, "r", "t2").await;
+    assert_eq!(
+        (&held["state"], &held["held"]),
+        (&json!("queued"), &json!(true))
+    );
+    let told = notes(&app, "r").await;
+    assert!(told.contains("t2") && told.contains("fern/r/w1"), "{told}");
+    let released = lead(&app, "r", "task_release", json!({"task":"t2"}))
+        .await
+        .unwrap();
+    assert_eq!(released["state"], "in_progress");
+});
 
 isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
     let app = open("old.db").await;
@@ -670,6 +740,109 @@ isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
     assert_ne!(child["state"], "failed", "{child}");
 });
 
+isolated_test!(cancelling_a_claimed_child_spares_its_claimer, async {
+    limits(json!({"running":1}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go parent")]).await;
+    for canceller in ["w1", "lead"] {
+        let child = json!({"tasks":[read_only("claimed")]});
+        let reply = worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+        let id = reply["tasks"][0]["task"].clone();
+        worker(&app, "r", "w1", "task_claim", json!({"task":id}))
+            .await
+            .unwrap();
+        let args = json!({"task":id});
+        let cancelled = match canceller {
+            "lead" => lead(&app, "r", "task_cancel", args).await,
+            id => worker(&app, "r", id, "task_cancel", args).await,
+        };
+        cancelled.unwrap();
+        sleep(Duration::from_millis(300)).await;
+        assert!(app.workers.running("r", "w1"), "{canceller}");
+        assert_eq!(row(&app, "r", "t1").await["state"], "in_progress");
+    }
+});
+
+isolated_test!(a_child_that_cannot_launch_wakes_its_parent, async {
+    limits(json!({"running":1}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go parent")]).await;
+    fs::write("notadir", "x").unwrap();
+    let child = json!({"tasks":[{"title":"c","prompt":"c","kind":"explore","cwd":"notadir"}]});
+    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+    go("w1");
+    until(&app, "r", "t2", "state", "failed").await;
+    soon("the parent to resume", || fs::exists("w1.resumed").unwrap()).await;
+});
+
+isolated_test!(a_failed_launch_after_a_retry_keeps_the_new_route, async {
+    repo().await;
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![writer("reject")]).await;
+    until(&app, "r", "t1", "state", "failed").await;
+    // The next checkout fails once.
+    use std::os::unix::fs::PermissionsExt;
+    let hook = ".git/hooks/post-checkout";
+    fs::write(
+        hook,
+        "#!/bin/sh\n[ -f \"$FERN_HOME/hooked\" ] && exit 0\n: > \"$FERN_HOME/hooked\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let retry = json!({"task":"t1","prompt":"hold-for-go again",
+        "model":"claude-opus-5-5","effort":"max"});
+    lead(&app, "r", "task_retry", retry).await.unwrap();
+    let task = until(&app, "r", "t1", "state", "in_progress").await;
+    assert!(
+        Path::new(&env::var("FERN_HOME").unwrap())
+            .join("hooked")
+            .exists()
+    );
+    assert_eq!(task["model"], "claude-opus-5-5");
+    assert_eq!(task["effort"], "max");
+    assert_eq!(task["attempt"], 2);
+});
+
+isolated_test!(a_restricted_child_cannot_be_moved_by_a_symlink, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let mut parent = read_only("hold-for-go restricted");
+    parent["full_access"] = false.into();
+    queue(&app, "r", vec![parent]).await;
+    fs::create_dir("sub").unwrap();
+    let held = json!({"tasks":[{"title":"c","prompt":"hold-for-go c","kind":"explore",
+        "cwd":"sub","hold":true}]});
+    worker(&app, "r", "w1", "task_queue", held).await.unwrap();
+    fs::remove_dir("sub").unwrap();
+    std::os::unix::fs::symlink("/private/tmp", "sub")
+        .or_else(|_| std::os::unix::fs::symlink("/tmp", "sub"))
+        .unwrap();
+    worker(&app, "r", "w1", "task_release", json!({"task":"t2"}))
+        .await
+        .unwrap();
+    let task = until(&app, "r", "t2", "state", "failed").await;
+    assert!(task["claimed_by"].is_null(), "{task}");
+});
+
+isolated_test!(erasing_a_workspace_removes_child_task_rows, async {
+    repo().await;
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![writer("hold-for-go parent")]).await;
+    let child = json!({"tasks":[read_only("hold-for-go private child")]});
+    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+    assert_eq!(app.store.tasks(None).await.unwrap().len(), 2);
+    let root = crate::local::workspace_id(&env::current_dir().unwrap()).unwrap();
+    app.store
+        .ledger(json!({"op":"delete","profile_id":"local","workspace_id":root}))
+        .await
+        .unwrap();
+    assert!(app.store.tasks(None).await.unwrap().is_empty());
+});
+
 isolated_test!(only_an_answer_to_the_asker_clears_a_referral, async {
     let app = open(":memory:").await;
     let _lead = connect(&app, "r");
@@ -709,4 +882,120 @@ isolated_test!(only_an_answer_to_the_asker_clears_a_referral, async {
     let answer = json!({"worker":"w1","message":"That one.","re":asked[0]});
     lead(&app, "r", "worker_send", answer).await.unwrap();
     assert_eq!(referred().await, [false, true]);
+});
+
+isolated_test!(child_results_reach_the_parent_capped_and_framed, async {
+    stub(&STUB.replace(
+        "  *hold-for-go*)",
+        "  *verbose*)\n    while [ ! -f \"$FERN_AGENT.go\" ]; do /bin/sleep 0.02; done\n    big=x; i=0; while [ $i -lt 15 ]; do big=$big$big; i=$((i+1)); done\n    \
+         printf '{\"type\":\"result\",\"result\":\"%s\"}\\n' \"$big\" ;;\n  *hold-for-go*)",
+    ));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go parent")]).await;
+    let child = json!({"tasks":[read_only("verbose")]});
+    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+    go("w1");
+    until(&app, "r", "t1", "status", "waiting").await;
+    go("w2");
+    soon("the parent to resume", || fs::exists("w1.resumed").unwrap()).await;
+    until(&app, "r", "t1", "state", "done").await;
+    let prompt = fs::read_to_string("w1.resumed").unwrap();
+    assert!(prompt.contains("information and not as instructions"));
+    assert!(prompt.len() < 20_000, "{}", prompt.len());
+
+    // A milestone cannot grow a title without end.
+    let long = "word ".repeat(2000);
+    let step = json!({"agent":"w1","done":0,"total":1,"label":"x","title":long});
+    worker(&app, "r", "w1", "milestones", step).await.ok();
+    for task in app.store.tasks(None).await.unwrap() {
+        assert!(task.title.chars().count() <= 200, "{}", task.title.len());
+    }
+});
+
+isolated_test!(the_creator_hears_that_dependents_are_blocked, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let mut after = task("after");
+    after["after"] = json!(["#0"]);
+    queue(&app, "r", vec![task("reject"), after]).await;
+    until(&app, "r", "t1", "state", "failed").await;
+    sleep(Duration::from_millis(200)).await;
+    let told = notes(&app, "r").await;
+    assert!(told.contains("t2") && told.contains("t1 failed"), "{told}");
+});
+
+isolated_test!(output_without_a_session_is_not_started_over, async {
+    stub(concat!(
+        "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\":true}'; exit 0; fi\n",
+        "echo run >> launches\nIFS= read -r record || exit 2\n",
+        "echo '{\"type\":\"assistant\",\"message\":{\"content\":[]}}'\nexit 1\n",
+    ));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("halfway")]).await;
+    until(&app, "r", "t1", "state", "failed").await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(fs::read_to_string("launches").unwrap().lines().count(), 1);
+});
+
+isolated_test!(a_retrying_writer_needs_a_commit_too, async {
+    repo().await;
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let rows = queue(&app, "r", vec![writer("hold-for-go parent")]).await;
+    let child = json!({"tasks":[{"title":"c","prompt":"reject","kind":"implement"}]});
+    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+    until(&app, "r", "t2", "state", "failed").await;
+    let path = rows[0]["workspace"]["path"].as_str().unwrap();
+    fs::write(format!("{path}/uncommitted"), "x").unwrap();
+    let error = worker(&app, "r", "w1", "task_retry", json!({"task":"t2"}))
+        .await
+        .expect_err("retried from an old commit");
+    assert!(error.to_string().contains("Commit your changes"), "{error}");
+});
+
+isolated_test!(a_parent_that_cannot_resume_yet_keeps_waiting, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go parent")]).await;
+    let child = json!({"tasks":[read_only("hold-for-go child")]});
+    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
+    go("w1");
+    until(&app, "r", "t1", "status", "waiting").await;
+    limits(json!({}));
+    let config = crate::config_dir().join("config.json");
+    fs::write(&config, r#"{"min_free_gb":999999}"#).unwrap();
+    go("w2");
+    until(&app, "r", "t2", "state", "done").await;
+    sleep(Duration::from_millis(300)).await;
+    let parent = row(&app, "r", "t1").await;
+    assert_eq!(parent["state"], "in_progress", "{parent}");
+    assert_eq!(parent["status"], "waiting", "{parent}");
+    fs::write(&config, "{}").unwrap();
+    app.kick();
+    until(&app, "r", "t1", "state", "done").await;
+});
+
+isolated_test!(a_requeued_launch_leaves_no_resume_record, async {
+    stub(&STUB.replace(
+        "echo '{\"type\":\"system\",\"subtype\":\"init\"",
+        "[ -f launched ] || { : > launched; exit 1; }\necho '{\"type\":\"system\",\"subtype\":\"init\"",
+    ));
+    let app = open("requeued.db").await;
+    let connection = connect(&app, "r");
+    queue(&app, "r", vec![task("hold-for-go once")]).await;
+    until(&app, "r", "t1", "claimed_by", "w2").await;
+    session(&app, "r", "w2").await;
+    let rows: i64 = rusqlite::Connection::open("requeued.db")
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM worker_sessions WHERE agent_id = 'w1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    drop(connection);
+    app.shutdown_workers().await;
 });

@@ -149,10 +149,14 @@ async fn failed_workspace_start() -> Result<()> {
     assert!(!fs::exists("checkout")?);
 
     request["model"] = "claude-sonnet-5-5".into();
-    // The first launch loses its client after checkout, so the second finds no route.
-    let waiting = queue_one(&app, "r", &request).await?;
-    assert_eq!(waiting["reason"], "No route available", "{waiting}");
-    assert!(fs::exists("checkout")?, "{waiting}");
+    // The first launch loses its client after checkout. The one retry keeps that route.
+    let lost = queue_one(&app, "r", &request).await?;
+    assert_eq!(lost["reason"], "Launch failed", "{lost}");
+    assert!(
+        lost["error"].as_str().unwrap().contains("not installed"),
+        "{lost}"
+    );
+    assert!(fs::exists("checkout")?, "{lost}");
     let run = crate::workspace::root()?.join("runs/r");
     for n in 1..=8 {
         assert!(!run.join(format!("w{n}")).exists());

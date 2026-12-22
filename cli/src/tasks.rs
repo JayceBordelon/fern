@@ -214,7 +214,10 @@ pub(crate) fn news(tasks: &[Task], ids: &[String]) -> String {
                     waits_on(tasks, t).unwrap_or_default()
                 ),
                 State::InProgress => "is claimed by you and still open".into(),
-                State::Done => "is done".into(),
+                State::Done => match &t.extra.branch {
+                    Some(branch) => format!("is done on branch {branch}"),
+                    None => "is done".into(),
+                },
                 State::Failed => format!(
                     "failed: {}",
                     t.reason.as_deref().unwrap_or(reason::WORKER_FAILED)
@@ -230,6 +233,62 @@ pub(crate) fn news(tasks: &[Task], ids: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+pub(crate) const MAX_RESULT: usize = 16 * 1024;
+pub(crate) const MAX_TITLE: usize = 200;
+
+/// At most `max` bytes of `text`, cut between characters.
+pub(crate) fn cut(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let end = (0..=max).rev().find(|&n| text.is_char_boundary(n));
+        text.truncate(end.unwrap_or_default());
+    }
+    text
+}
+
+/// Holds or explains the queued tasks that waited on a task in `changed`, adding them to it.
+/// Returns what the Orchestrator should hear about the ones it queued.
+fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
+    let mut notes = Vec::new();
+    for done in changed.clone() {
+        let how = match (done.state, &done.extra.branch) {
+            (State::Done, Some(_)) => None,
+            (State::Failed, _) => Some((reason::DEPENDENCY_FAILED, "failed")),
+            (State::Cancelled, _) => Some((reason::DEPENDENCY_CANCELLED, "was cancelled")),
+            _ => continue,
+        };
+        for task in tasks {
+            if task.state != State::Queued
+                || !task.after.contains(&done.id)
+                || changed.iter().any(|t| t.id == task.id)
+            {
+                continue;
+            }
+            let mut task = task.clone();
+            let (id, title, dep) = (&task.id, &task.title, &done.id);
+            let text = match how {
+                None => format!(
+                    "Task {id} \"{title}\" is held until you merge {} from {dep}. Then call task_release.",
+                    done.extra.branch.as_deref().unwrap_or_default()
+                ),
+                Some((_, what)) => format!(
+                    "Task {id} \"{title}\" cannot start because {dep} {what}. Retry {dep} or cancel {id}."
+                ),
+            };
+            task.held |= how.is_none();
+            task.reason = Some(how.map_or(reason::HELD, |(why, _)| why).into());
+            // A worker hears with its other children, the Orchestrator through its inbox.
+            task.extra.reported = task.created_by == LEAD;
+            if task.created_by == LEAD {
+                let mut note = message(&task.run, "fern", LEAD, "note", "");
+                note["msg"]["text"] = text.into();
+                notes.push(note);
+            }
+            changed.push(task);
+        }
+    }
+    notes
 }
 
 /// What the end of one agent means for its task.
@@ -324,6 +383,7 @@ impl Item {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
+        let title = cut(title, MAX_TITLE);
         ensure!(
             !title.is_empty(),
             "Give the worker a short plain-language title."
@@ -511,6 +571,21 @@ impl Daemon {
         Ok(())
     }
 
+    /// Remembers that an attempt without a session did something.
+    pub(crate) async fn mark_output(&self, run: &str, agent: &str) -> Result<()> {
+        let _guard = self.workers.changes.lock().await;
+        let Some(id) = self.workers.task_of(run, agent) else {
+            return Ok(());
+        };
+        let tasks = self.store.tasks(Some(run.into())).await?;
+        if let Some(task) = find(&tasks, &id).filter(|t| t.claimed_by.as_deref() == Some(agent)) {
+            let mut task = task.clone();
+            task.extra.output = true;
+            self.save_tasks(vec![task]).await?;
+        }
+        Ok(())
+    }
+
     /// Tasks left in progress with no agent to finish them, after a restart.
     pub(crate) async fn recover_tasks(&self) -> Result<()> {
         let _guard = self.workers.changes.lock().await;
@@ -524,13 +599,14 @@ impl Daemon {
                 continue;
             }
             let mut task = task.clone();
-            if task.extra.requeued {
+            if task.extra.requeued || task.extra.output {
                 task.state = State::Failed;
                 task.finished_ms = Some(now_ms());
             } else {
                 task.state = State::Queued;
                 task.extra.requeued = true;
                 task.claimed_by = None;
+                task.attempt -= 1;
             }
             task.reason = Some(reason::INTERRUPTED.into());
             lost.push(task);
@@ -662,8 +738,9 @@ impl Daemon {
                 let cwd = match (&creator, item.cwd) {
                     (None, cwd) => Some(cwd.unwrap_or_else(|| lead_cwd.clone())),
                     (Some(creator), Some(cwd)) => {
-                        let cwd = Path::new(&creator.cwd).join(cwd);
-                        let within = cwd.canonicalize().is_ok_and(|path| {
+                        let mut cwd = Path::new(&creator.cwd).join(cwd);
+                        let real = cwd.canonicalize();
+                        let within = real.as_ref().is_ok_and(|path| {
                             Path::new(&creator.cwd)
                                 .canonicalize()
                                 .is_ok_and(|root| path.starts_with(root))
@@ -672,6 +749,13 @@ impl Daemon {
                             creator.full || within,
                             "Without full access cwd must stay inside your directory."
                         );
+                        // A restricted task keeps the real path, so a link swapped in later
+                        // cannot move it.
+                        if !(creator.full && item.full.unwrap_or(true))
+                            && let Ok(real) = real
+                        {
+                            cwd = real;
+                        }
                         Some(cwd.to_string_lossy().into_owned())
                     }
                     (Some(_), None) => None,
@@ -708,7 +792,11 @@ impl Daemon {
                     created_ms: now,
                     ..Default::default()
                 };
-                task.extra.workspace_id = crate::local::workspace_id(Path::new(&base)).ok();
+                // A child is filed with the task above it, so erasing the workspace finds it.
+                task.extra.workspace_id = match parent.as_deref().and_then(|p| find(&tasks, p)) {
+                    Some(parent) => parent.extra.workspace_id.clone(),
+                    None => crate::local::workspace_id(Path::new(&base)).ok(),
+                };
                 let known: Vec<_> = tasks.iter().chain(&rows).cloned().collect();
                 task.reason =
                     Some(waits_on(&known, &task).unwrap_or_else(|| self.idle_reason(run)));
@@ -886,7 +974,13 @@ impl Daemon {
                 task.model.as_deref(),
                 task.effort.as_deref(),
             )?;
+            if let Some(creator) = self.creator(run, caller).await? {
+                creator
+                    .allows(&task.kind, task.workspace.as_deref())
+                    .await?;
+            }
             task.extra.previous = task.claimed_by.take().filter(|w| w != LEAD);
+            task.extra.output = false;
             task.extra.reported = false;
             task.extra.failure_reported = false;
             task.extra.requeued = false;
@@ -930,11 +1024,13 @@ impl Daemon {
             }
             let mut agents: Vec<_> = rows
                 .iter()
-                .filter_map(|t| Some((depth(&tasks, &t.id), t.id == id, t.claimed_by.clone()?)))
+                .filter_map(|t| Some((depth(&tasks, &t.id), t.id == id, self.agent_of(t)?)))
                 .collect();
             agents.sort_by_key(|(depth, root, _)| (!root, usize::MAX - depth));
             let cancelled: Vec<_> = rows.iter().map(|t| t.id.clone()).collect();
+            let notes = dependents(&tasks, &mut rows);
             self.save_tasks(rows).await?;
+            self.tell(notes).await?;
             (agents, cancelled)
         };
         for (_, _, agent) in agents {
@@ -942,6 +1038,21 @@ impl Daemon {
         }
         self.kick();
         Ok(json!({"task":id,"state":"cancelled","cancelled":cancelled}))
+    }
+
+    /// The agent launched for a task. A claim by the Orchestrator or a parent has none, and
+    /// cancelling it must not stop them.
+    fn agent_of(&self, task: &Task) -> Option<String> {
+        task.claimed_by
+            .clone()
+            .filter(|agent| self.workers.task_of(&task.run, agent).as_ref() == Some(&task.id))
+    }
+
+    async fn tell(&self, notes: Vec<Value>) -> Result<()> {
+        if !notes.is_empty() {
+            self.record(|_| Ok(notes)).await?;
+        }
+        Ok(())
     }
 
     /// The rows of a task and its descendants that are not finished, marked cancelled.
@@ -1050,7 +1161,7 @@ impl Daemon {
         if self.store.tasks(None).await?.is_empty() {
             return Ok(false);
         }
-        self.resume_parents().await?;
+        let deferred = self.resume_parents().await?;
         let mut refused = HashMap::new();
         loop {
             let next = {
@@ -1067,12 +1178,12 @@ impl Daemon {
                 Claim::Refused(why) => {
                     refused.insert(key, why);
                 }
-                Claim::Failed(why) => self.launch_failed(&task, &why).await?,
+                Claim::Failed(why, route) => self.launch_failed(&task, &why, route).await?,
             }
         }
         self.refresh_reasons(&refused).await?;
         // What was refused is worth another try later without any change.
-        Ok(!refused.is_empty())
+        Ok(deferred || !refused.is_empty())
     }
 
     /// The first queued task that may start now.
@@ -1157,7 +1268,8 @@ impl Daemon {
 
     /// Resumes each agent that ended its turn to wait for children and now has something to hear.
     /// Resuming never waits for a slot, so parents and children cannot deadlock.
-    async fn resume_parents(self: &Arc<Self>) -> Result<()> {
+    async fn resume_parents(self: &Arc<Self>) -> Result<bool> {
+        let mut deferred = false;
         for (run, agent) in self.workers.parked() {
             let _guard = self.workers.changes.lock().await;
             if self.stop.is_cancelled() {
@@ -1184,9 +1296,11 @@ impl Daemon {
                 .collect();
             if self.resume_worker(&run, &agent, &prompt).await? {
                 self.save_tasks(told).await?;
+            } else {
+                deferred = true;
             }
         }
-        Ok(())
+        Ok(deferred)
     }
 
     /// Applies the end of an agent to the task it was working on. The caller holds the changes
@@ -1231,13 +1345,15 @@ impl Daemon {
                 None => (State::Done, None, result),
             },
             "stopped" => (State::Cancelled, Some(reason::STOPPED), result),
-            _ if !session && reply.is_empty() => {
+            _ if !session && reply.is_empty() && !task.extra.output => {
                 settled.requeued = !task.extra.requeued;
                 if settled.requeued {
                     task.extra.requeued = true;
                     task.extra.same_route = true;
                     task.extra.previous = Some(agent.into());
                     task.claimed_by = None;
+                    // Nothing came of it, so it does not count against the limit.
+                    task.attempt -= 1;
                     (State::Queued, Some(reason::LAUNCH_FAILED), None)
                 } else {
                     (State::Failed, Some(reason::LAUNCH_FAILED), None)
@@ -1247,7 +1363,7 @@ impl Daemon {
         };
         task.state = state;
         task.reason = why.map(Into::into);
-        task.result = result;
+        task.result = result.map(|text| cut(text, MAX_RESULT));
         task.finished_ms = (!state.open()).then(now_ms);
         // The Orchestrator hears through its inbox.
         task.extra.reported = task.created_by == LEAD;
@@ -1258,10 +1374,15 @@ impl Daemon {
                     rows.extend(self.cancel_rows(&tasks, &child.id, reason::CANCELLED));
                 }
             }
-            settled.orphans = rows.iter().filter_map(|t| t.claimed_by.clone()).collect();
+            settled.orphans = rows.iter().filter_map(|t| self.agent_of(t)).collect();
         }
         rows.push(task);
+        let notes = dependents(&tasks, &mut rows);
         self.save_tasks(rows).await?;
+        if settled.requeued {
+            self.store.forget_session(run.into(), agent.into()).await?;
+        }
+        self.tell(notes).await?;
         self.kick();
         Ok(settled)
     }
@@ -1313,17 +1434,19 @@ impl Daemon {
     }
 
     /// A launch that produced nothing is tried again once on the same route, then fails.
-    async fn launch_failed(&self, task: &Task, why: &str) -> Result<()> {
+    async fn launch_failed(&self, task: &Task, why: &str, route: Option<Value>) -> Result<()> {
         let _guard = self.workers.changes.lock().await;
         let tasks = self.store.tasks(Some(task.run.clone())).await?;
         let Some(current) = find(&tasks, &task.id).filter(|t| t.state == State::Queued) else {
             return Ok(());
         };
         let mut next = current.clone();
-        next.attempt += 1;
-        next.extra.route = task.extra.route.clone();
+        if let Some(route) = route {
+            next.extra.route = Some(route);
+        }
         next.reason = Some(reason::LAUNCH_FAILED.into());
         if next.extra.requeued {
+            next.attempt += 1;
             next.state = State::Failed;
             next.result = Some(why.into());
             next.finished_ms = Some(now_ms());
@@ -1331,16 +1454,19 @@ impl Daemon {
             next.extra.requeued = true;
             next.extra.same_route = next.extra.route.is_some();
         }
-        let failed = (next.state == State::Failed && next.created_by == LEAD).then(|| {
-            let mut row = message(&next.run, "fern", LEAD, "note", "");
-            row["msg"]["text"] =
+        let mut notes = Vec::new();
+        if next.state == State::Failed && next.created_by == LEAD {
+            let mut note = message(&next.run, "fern", LEAD, "note", "");
+            note["msg"]["text"] =
                 format!("Task {} \"{}\" could not start. {why}", next.id, next.title).into();
-            row
-        });
-        self.save_tasks(vec![next]).await?;
-        if let Some(row) = failed {
-            self.record(|_| Ok(vec![row])).await?;
+            notes.push(note);
         }
+        let mut rows = vec![next];
+        notes.extend(dependents(&tasks, &mut rows));
+        self.save_tasks(rows).await?;
+        self.tell(notes).await?;
+        // A parent may be waiting on exactly this, and this pass has already looked.
+        self.kick();
         Ok(())
     }
 }

@@ -47,8 +47,8 @@ pub(crate) enum Claim {
     Gone,
     /// It stays queued for this public reason and is tried again.
     Refused(&'static str),
-    /// Nothing was launched.
-    Failed(String),
+    /// Nothing was launched. The route is the one this claim picked, if it got that far.
+    Failed(String, Option<Value>),
 }
 
 /// Only a fixed, public failure category can reach telemetry. Harness errors may contain secrets.
@@ -153,6 +153,8 @@ struct Worker {
 }
 #[derive(Default, Clone)]
 struct Output {
+    /// The harness showed work of its own.
+    produced: bool,
     session: Option<String>,
     reply: Option<String>,
     error: Option<String>,
@@ -593,8 +595,20 @@ impl Daemon {
         let Some(cwd) = task.cwd.clone().or(creator) else {
             return Ok(Claim::Failed(
                 "The directory of the agent that queued this task is gone.".into(),
+                None,
             ));
         };
+        // Its directory was canonical when queued. A link put there since would move the sandbox.
+        if !task.full
+            && task.created_by != LEAD
+            && task.cwd.is_some()
+            && !std::fs::canonicalize(&cwd).is_ok_and(|real| real == std::path::Path::new(&cwd))
+        {
+            return Ok(Claim::Failed(
+                "The directory of this restricted task moved after it was queued.".into(),
+                None,
+            ));
+        }
         let own = workspace::own(
             &task.kind,
             &match &task.workspace {
@@ -668,6 +682,7 @@ impl Daemon {
                     .await
             }
         }
+        let picked = route.clone();
         match self
             .launch_task(task, cwd, own, route, available, previous)
             .await
@@ -675,7 +690,7 @@ impl Daemon {
             Ok(true) => Ok(Claim::Started),
             Ok(false) => Ok(Claim::Gone),
             Err(_) if self.stop.is_cancelled() => Ok(Claim::Gone),
-            Err(e) => Ok(Claim::Failed(e.to_string())),
+            Err(e) => Ok(Claim::Failed(e.to_string(), Some(picked))),
         }
     }
 
@@ -799,6 +814,8 @@ impl Daemon {
         task.reason = None;
         task.extra.route = Some(w.route.clone());
         task.extra.same_route = false;
+        task.extra.output = false;
+        task.extra.branch = w.branch.clone();
         let launch = self.launch_prepared(&w, prepared).await?;
         self.activate(w, launch, kind, &[]).await?;
         self.save_tasks(vec![task]).await?;
@@ -1259,7 +1276,7 @@ impl Daemon {
     }
 
     /// Starts a parked agent again with the results of its child tasks. The caller holds the
-    /// changes lock. `false` when it could not be resumed, which ends it.
+    /// changes lock. `false` when it did not start, which leaves it waiting for another try.
     pub(crate) async fn resume_worker(
         self: &Arc<Self>,
         run: &str,
@@ -1287,8 +1304,7 @@ impl Daemon {
             Ok(()) => Ok(true),
             Err(e) if self.stop.is_cancelled() => Err(e),
             Err(e) => {
-                let why = format!("Could not resume with the child results. {e}");
-                self.end_waiting(&w, "failed", &why).await?;
+                eprintln!("fern: could not resume {id} yet: {e}");
                 Ok(false)
             }
         }
@@ -1329,18 +1345,25 @@ impl Daemon {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
                 activity.notify_one();
-                let (session, note, ended, ack, retry) = self.workers.with(run, id, |w| {
-                    let previous = w.delivered_seq;
-                    let (session, note) = w.read_line(harness, &line);
-                    let ack = w.delivered_seq.filter(|seq| Some(*seq) != previous);
-                    let retry = harness == "codex"
-                        && !w.output.ended
-                        && w.output
-                            .error
-                            .take_if(|err| err.starts_with(RECONNECT))
-                            .is_some();
-                    (session, note, w.output.ended, ack, retry)
-                })?;
+                let (session, note, ended, ack, retry, began) =
+                    self.workers.with(run, id, |w| {
+                        let previous = w.delivered_seq;
+                        let produced = w.output.produced;
+                        let (session, note) = w.read_line(harness, &line);
+                        let ack = w.delivered_seq.filter(|seq| Some(*seq) != previous);
+                        let retry = harness == "codex"
+                            && !w.output.ended
+                            && w.output
+                                .error
+                                .take_if(|err| err.starts_with(RECONNECT))
+                                .is_some();
+                        // Work without a session cannot be resumed or safely started over.
+                        let began = !produced && w.output.produced && w.output.session.is_none();
+                        (session, note, w.output.ended, ack, retry, began)
+                    })?;
+                if began {
+                    self.mark_output(run, id).await?;
+                }
                 if retry {
                     reconnecting().await;
                 }
@@ -1564,6 +1587,11 @@ impl Worker {
         // Once sealed, later messages belong to a resume. A background
         // result still supersedes the earlier reply from this process.
         let sealed = self.output.ended;
+        self.output.produced |= match harness {
+            "claude" => m["type"] == "assistant",
+            "codex" => text(&m["type"]).starts_with("item."),
+            _ => !matches!(text(&m["event"]), "" | "init" | "result" | "error"),
+        };
         let session = self.output.read(harness, &m);
         if harness == "claude"
             && !sealed

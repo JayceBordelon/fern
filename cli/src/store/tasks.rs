@@ -84,6 +84,8 @@ pub(crate) struct Extra {
     pub requeued: bool,
     /// The latest attempt produced output, so an interrupted one cannot just start over.
     pub output: bool,
+    /// The branch of the latest attempt, when it writes on its own.
+    pub branch: Option<String>,
     /// The creator has been told how this task stands.
     pub reported: bool,
     /// The driver reported the finished result with `report_failure`, so it may be retried.
