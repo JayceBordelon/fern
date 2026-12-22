@@ -275,6 +275,17 @@ Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you creat
     }
 }
 impl Workers {
+    // Shared-directory edits belong to the lead. Only return checkouts Fern created.
+    pub(crate) fn worktrees(&self, run: &str) -> serde_json::Map<String, Value> {
+        self.all
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|w| w.run == run && w.run_dir.join(&w.id) == std::path::Path::new(&w.cwd))
+            .map(|w| (w.id.clone(), w.location()))
+            .collect()
+    }
+
     fn with<T>(&self, run: &str, id: &str, f: impl FnOnce(&mut Worker) -> T) -> Result<T> {
         let mut all = self.all.lock().unwrap();
         let w = all
@@ -1333,6 +1344,48 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_worktrees_are_scoped_to_the_run() -> Result<()> {
+        let app = Daemon::new(
+            crate::store::Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let listener = local::listen(&crate::state_dir())?;
+        let server = tokio::spawn(local::serve(listener, app.clone()));
+        for (run, id, cwd) in [
+            ("r", "w1", "/project"),
+            ("r", "w2", "/runs/r/w2"),
+            ("s", "w3", "/runs/s/w3"),
+        ] {
+            let worker = Worker {
+                id: id.into(),
+                run: run.into(),
+                cwd: cwd.into(),
+                run_dir: format!("/runs/{run}").into(),
+                branch: Some(format!("fern/{run}/{id}")),
+                base: Some("original".into()),
+                prompt: "private".into(),
+                ..Default::default()
+            };
+            app.workers.all.lock().unwrap().insert(id.into(), worker);
+        }
+        assert_eq!(
+            local::request("worktrees", json!({"run":"r"})).await?,
+            json!({"w2":{"path":"/runs/r/w2","branch":"fern/r/w2","base":"original"}})
+        );
+        let (_lead, _) = local::lead("r", None).await?;
+        let attached = local::request("worktrees", json!({"run":"r"})).await?;
+        assert_eq!(
+            attached["lead"]["path"],
+            json!(std::env::current_dir()?.canonicalize()?)
+        );
+        assert!(app.worktrees("s").get("lead").is_none());
+        server.abort();
+        Ok(())
+    }
+
     #[test]
     fn outputs_preserve_quota_and_resume_ids() {
         for (h, m) in [

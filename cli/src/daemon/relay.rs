@@ -20,6 +20,7 @@ impl Drop for Subscription {
 struct Lead {
     secret: String,
     desktop: bool,
+    checkout: Option<Value>,
     wait: Option<(Value, CancellationToken)>,
 }
 
@@ -43,6 +44,40 @@ impl Drop for Connection {
 }
 
 impl Daemon {
+    // Desktop takes its own snapshot before opening a chat. A terminal lead
+    // needs its starting commit even when Desktop attaches much later.
+    pub(crate) async fn watch_lead(self: &App, run: &str, cwd: &str, desktop: bool) -> Result<()> {
+        let root = std::path::Path::new(cwd).canonicalize()?;
+        self.watch_files(run, "lead", &root)?;
+        if !desktop {
+            let head = crate::failures::git(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]);
+            let base = tokio::time::timeout(Duration::from_secs(1), head)
+                .await
+                .ok()
+                .and_then(Result::ok);
+            if let Some(lead) = self.relays.leads.lock().unwrap().get_mut(run) {
+                lead.checkout = Some(json!({"path":root,"base":base}));
+            }
+        }
+        Ok(())
+    }
+
+    // Absolute paths and base commits travel only over the private local socket.
+    pub(crate) fn worktrees(&self, run: &str) -> Value {
+        let mut trees = self.workers.worktrees(run);
+        if let Some(tree) = self
+            .relays
+            .leads
+            .lock()
+            .unwrap()
+            .get(run)
+            .and_then(|l| l.checkout.clone())
+        {
+            trees.insert("lead".into(), tree);
+        }
+        trees.into()
+    }
+
     // Reserve delivery for the lifetime of the stream body, including replay.
     // Unfiltered telemetry subscribers do not consume any lead's inbox.
     pub(super) fn subscribe_lead(self: &App, run: Option<String>) -> Result<Subscription> {
@@ -108,6 +143,7 @@ impl Daemon {
             Lead {
                 secret: secret.clone(),
                 desktop,
+                checkout: None,
                 wait: None,
             },
         );

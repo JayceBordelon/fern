@@ -4,6 +4,7 @@ import { colors } from "./palette.js";
 import { Crew, family, modelName } from "./crew.js";
 import { createInbox } from "./inbox.js";
 import { createLayer } from "./live.js";
+import { createCode } from "./code.js"
 
 const bridge = window.__TAURI__;
 const $ = id => document.getElementById(id);
@@ -32,7 +33,9 @@ function saveMark(run, seq, {gaps, lastNote}) {
 let crew = new Crew(), followed = "", connection = "connecting", generation = 0;
 let own = null, leadState = "idle", frame = 0, poking = 0;
 
-const layer = createLayer($("crew"), {reply, flush: () => inbox.flush()});
+const layer = createLayer($("crew"), {reply, flush: () => inbox.flush(), code: id => code.worker(id)})
+const code = createCode((name, args) => bridge.core.invoke(name, args), layer,
+  id => modelName(id === "lead" ? $("model").value : crew.workers.get(id)?.model))
 const inbox = createInbox({deliver, describe: id => crew.describe(id), store: saveMark});
 
 function paint() {
@@ -121,6 +124,7 @@ async function follow(run) {
   crew = new Crew(run);
   connection = "connecting";
   layer.reset();
+  code.reset(run)
   inbox.reset(run && run === own ? run : null, run ? loadMark(run) : null);
   redraw();
   if (!bridge) return;
@@ -183,9 +187,11 @@ async function start() {
   await bridge.event.listen("live-connection", ({payload}) => {
     if (payload.run !== followed) return;
     connection = payload.status;
+    if (connection === "live") code.connected()
     redraw();
   });
   await bridge.event.listen("live-row", ({payload}) => {
+    if (payload.file) return code.file(payload.file, connection === "live")
     const change = crew.row(payload);
     if (!change) return;
     // A lead in this chat shows its own starts. Another lead's starts arrive here first.

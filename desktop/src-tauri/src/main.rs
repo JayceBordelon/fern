@@ -1,5 +1,6 @@
 mod capture;
 mod chat;
+mod code;
 mod console;
 mod diagnostics;
 mod dock;
@@ -57,6 +58,7 @@ fn main() {
         .manage(Live::new())
         .manage(pty::Console::default())
         .manage(chat::Chat::default())
+        .manage(code::Code::default())
         .invoke_handler(tauri::generate_handler![
             console::console_open,
             console::console_input,
@@ -67,6 +69,8 @@ fn main() {
             render_failed,
             follow,
             live_reply,
+            code::code_files,
+            code::code_preview,
             history::local_data,
             history::discover_connections,
             chat::chat_action,

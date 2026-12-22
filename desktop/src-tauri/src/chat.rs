@@ -185,6 +185,7 @@ impl Drop for Session {
 #[tauri::command]
 pub async fn chat_open(
     chat: State<'_, Chat>,
+    code: State<'_, crate::code::Code>,
     window: WebviewWindow,
     mut options: Open,
 ) -> Result<()> {
@@ -202,6 +203,7 @@ pub async fn chat_open(
     let key = options.key;
     let workspace = options.workspace.clone();
     let mut session = chat.0.lock().await;
+    code.start(&run, &workspace).await;
     let (tx, rx) = mpsc::channel(16);
     let local_scope =
         fern::local::workspace_id(&workspace).map_err(|_| "Cannot identify workspace.")?;

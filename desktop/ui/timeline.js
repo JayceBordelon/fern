@@ -2,6 +2,7 @@ import {renderMarkdown, copyCode} from "./markdown.js";
 import {Stream} from "./stream.js";
 import {cleanTerminal, formatOutput} from "./outputs.js";
 import {toolIcon} from "./tool-icons.js";
+import {bindEdit} from "./edits.js"
 
 const el=(tag, value="", cls="")=>{
   const node=document.createElement(tag);
@@ -28,7 +29,7 @@ const operations={
 const aliases={
   bash:"commandExecution",run_command:"commandExecution",view_file:"read",read_file:"read",
   grep_search:"grep",find_by_name:"glob",write_to_file:"write",replace_file_content:"edit",
-  multi_replace_file_content:"edit",notebookedit:"edit",generate_image:"imageGeneration",
+  multi_replace_file_content:"edit",notebookedit:"edit",apply_patch:"edit",generate_image:"imageGeneration",
   websearch:"webSearch",search_web:"webSearch",web_search:"webSearch",
   read_url_content:"webfetch",web_fetch:"webfetch",
   agent:"collabAgentToolCall",task:"collabAgentToolCall",invoke_subagent:"collabAgentToolCall"
@@ -355,6 +356,7 @@ export class Timeline {
     }else this.active.delete(item.id);
     showResult(row,this.waiting);
     callDetails(row,call);
+    bindEdit(row,call)
     // The outer disclosure is what remains visible after a successful turn.
     // Keep its first examples in arrival order as arguments and results stream in.
     const {title,total,bad,sample}=group;

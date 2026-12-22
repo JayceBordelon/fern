@@ -1,36 +1,12 @@
 // The page loads the real styles and layer without connecting a client or a daemon.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {accessSync,constants,existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
-import {homedir,tmpdir} from "node:os";
-import {delimiter,join} from "node:path";
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
 import {test} from "node:test";
 import {pathToFileURL} from "node:url";
-
-function findChromium(){
-  if(process.env.CHROME_BIN)return process.env.CHROME_BIN;
-  const cache=process.platform==="darwin"?join(homedir(),"Library/Caches"):process.env.XDG_CACHE_HOME||join(homedir(),".cache");
-  const browsers=process.env.PLAYWRIGHT_BROWSERS_PATH||join(cache,"ms-playwright");
-  const paths=[];
-  if(existsSync(browsers)){
-    const versions=readdirSync(browsers).filter(d=>/^chromium(_headless_shell)?-\d+$/.test(d)).sort().reverse();
-    for(const version of versions){
-      const root=join(browsers,version);
-      for(const dir of readdirSync(root)){
-        if(!dir.startsWith("chrome"))continue;
-        for(const bin of ["chrome-headless-shell","headless_shell","chrome","Chromium.app/Contents/MacOS/Chromium",
-          "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"])paths.push(join(root,dir,bin));
-      }
-    }
-  }
-  paths.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","/Applications/Chromium.app/Contents/MacOS/Chromium");
-  for(const dir of process.env.PATH.split(delimiter)){
-    for(const bin of ["chromium","chromium-browser","google-chrome","chrome-headless-shell"])paths.push(join(dir,bin));
-  }
-  return paths.find(path=>{
-    try{accessSync(path,constants.X_OK);return true;}catch{return false;}
-  });
-}
+import {findChromium} from "./chromium.mjs"
 
 function checkLayout(Crew,createLayer,wide,tall){
   const errors=[];
