@@ -1,0 +1,101 @@
+#!/bin/sh
+# Every CI build and test job runs one part of this.
+#   ./scripts/ci docker [part]   runs a part, by default all, in the Linux CI image
+#   ./scripts/ci <part>          runs a part on this machine, as the macOS jobs do
+# Parts: lint, test, package, desktop-check, desktop-package, desktop-selftest, all.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD
+
+# The tag names the Dockerfile and the week, so a change or a new week builds a new image.
+image() {
+  owner=$(printf '%s' "${GITHUB_REPOSITORY_OWNER:-JayceBordelon}" | tr '[:upper:]' '[:lower:]')
+  hash=$({ cat ci/Dockerfile; date -u +%G-%V; } | sha256sum | cut -c1-20)
+  echo "ghcr.io/$owner/fern-ci:$hash"
+}
+
+# Runs inside the container, on a copy of the checkout mounted at /src, so nothing on the host is
+# written to. Build outputs of the host are for another system, so they stay behind.
+in_copy() {
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/cache/target}"
+  mkdir /tmp/fern
+  tar -C "$root" --exclude=.git --exclude=target --exclude=node_modules --exclude=dist -cf - . |
+    tar -xf - -C /tmp/fern
+  cd /tmp/fern
+  git init -q
+  git add -A
+  exec ./scripts/ci "$@"
+}
+
+# The image is pulled, or built here when it cannot be.
+in_docker() {
+  ref=$(image)
+  docker image inspect "$ref" >/dev/null 2>&1 || docker pull "$ref" || docker build -t "$ref" ci
+  docker run --rm --init -v "$root:/src:ro" -v fern-ci-cache:/cache "$ref" /src/scripts/ci copy "$@"
+}
+
+lint() {
+  ./scripts/check lint
+  (cd desktop/src-tauri && cargo fmt --all --check)
+}
+
+desktop_setup() {
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
+  npm ci --prefix desktop --ignore-scripts
+}
+
+# --no-run only compiles, which writes the cache on main.
+desktop_check() {
+  desktop_setup
+  (cd desktop/src-tauri && cargo clippy --locked --all-targets --all-features -- -D warnings)
+  if [ "${1:-}" != --no-run ]; then
+    npm test --prefix desktop
+    ./desktop/tests/linux-package.sh
+  fi
+  (cd desktop/src-tauri && cargo test --locked --all-features "$@")
+}
+
+desktop_package() {
+  desktop_setup
+  cargo fetch --locked
+  cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
+  FERN_DESKTOP_TARGET_DIR="$CARGO_TARGET_DIR" ./desktop/scripts/build-linux.sh
+  test -x desktop/dist/linux/bin/fern-desktop
+  if grep -aq 'Fern Chat Benchmark' desktop/dist/linux/bin/fern-desktop; then exit 1; fi
+  tar -C desktop/dist/linux -czf desktop/dist/Fern-Desktop-linux-x64.tar.gz bin share
+}
+
+# Builds with test clients, apart from the release bundle.
+desktop_selftest() {
+  desktop_setup
+  cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
+  exe=$(python3 desktop/tests/build-fixture.py --self-test --release)
+  dbus-run-session -- xvfb-run -a "$exe"
+  dbus-run-session -- xvfb-run -a "$exe" --narrow
+}
+
+part=${1:-all}
+[ $# -eq 0 ] || shift
+case "$part" in
+  image) image ;;
+  docker) in_docker "$@" ;;
+  copy) in_copy "$@" ;;
+  lint) lint ;;
+  test) ./scripts/check test "$@" ;;
+  package) ./scripts/package ;;
+  desktop-check) desktop_check "$@" ;;
+  desktop-package) desktop_package ;;
+  desktop-selftest) desktop_selftest ;;
+  all)
+    lint
+    ./scripts/check test
+    ./scripts/package
+    desktop_check
+    desktop_package
+    desktop_selftest
+    ;;
+  *)
+    echo 'usage: ./scripts/ci [docker] [lint|test|package|desktop-check|desktop-package|desktop-selftest|all]' >&2
+    exit 2
+    ;;
+esac

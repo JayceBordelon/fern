@@ -3,4 +3,4 @@
 ## How you tested
 
 - [ ] `./scripts/check` passes
-- [ ] Desktop changes: the [desktop checks](../desktop/README.md) pass
+- [ ] Desktop changes: `./scripts/ci docker desktop-check` passes

@@ -19,6 +19,7 @@ Rules and non-obvious details for coding agents working on Fern.
 ## Build and test rules
 
 - Follow the setup and checks in [CONTRIBUTING.md](CONTRIBUTING.md).
+- CI runs `scripts/ci <part>` in the image from `ci/Dockerfile`. Run every Linux part locally with `docker run --rm --init -v "$PWD:/src:ro" -v fern-ci-cache:/cache "$(./scripts/ci image)" /src/scripts/ci copy all`. macOS cannot run in Docker.
 - Cargo builds the CLI in `cli/`. Keep the SQLite writer on its dedicated thread. Each release tarball holds only `bin/fern`.
 - Every Fern DB or Supabase write stays async.
 - Never run any command in `server/` that touches a real Supabase project unless asked. Leave the root `deno.lock` uncommitted after local Deno tests.
