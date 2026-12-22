@@ -141,16 +141,155 @@ test("Disconnect suspends working indicators until the roster is live again",asy
   assert.equal(worker.dataset.state,"working");
   connection("disconnected");frame();
   assert.match(mount.textContent,/disconnected/i);
-  assert.doesNotMatch(worker.find("crew-hit").getAttribute("aria-label"),/working/i);
-  assert.notEqual(worker.dataset.state,"working");
+  assert.equal(mount.all("crew-node").length,1);
   connection("connecting");frame();
-  assert.notEqual(worker.dataset.state,"working");
+  assert.equal(mount.all("crew-node").length,1);
   connection("live");frame();
-  assert.equal(worker.dataset.state,"working");
+  assert.equal(mount.all("crew-node")[1].dataset.state,"working");
+});
+
+test("A result lands before its worker leaves, even across roster and reply frames",async t=>{
+  const {mount,events,run,frame,fire,animations}=await controller("returns");
+  t.after(()=>fire("fern-follow",""));
+  const row=(seq,kind)=>events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",kind,seq,ok:true}}});
+  const done=(seq,status)=>events["live-msg"]({payload:{run,replay:false,
+    msg:{seq,kind:"done",from:"w1",to:"lead",text:"All clear",status}}});
+  row(1,"agent_start");frame();
+  const worker=mount.all("crew-node")[1];
+  worker.find("crew-hit").focus();
+  row(2,"agent_end");frame();
+  assert.ok(worker.isConnected);
+  done(3,"idle");frame();
+  const returns=mount.all("crew-pulse").filter(n=>n.dataset.dir==="in");
+  assert.equal(returns.length,1);
+  const travel=returns[0].getAnimations()[0];
+  assert.equal(worker.getAnimations().length,0);
+  assert.match(travel.keys.at(-1).transform,/translateX\(-/);
+  travel.onfinish();
+  assert.ok(mount.find("crew-lead").classList.contains("is-hit"));
+  assert.ok(worker.isConnected);
+  const exit=worker.getAnimations()[0];
+  assert.equal(exit.keys.at(-1).opacity,0);
+  exit.onfinish();
+  assert.equal(worker.isConnected,false);
+  assert.equal(document.activeElement,mount.find("crew-hit"));
+  assert.equal(mount.all("crew-node").length,1);
+  row(4,"agent_start");frame();
+  done(5,"stopped");frame();
+  const again=mount.all("crew-node")[1];
+  assert.equal(again.dataset.state,"stopped");
+  animations.at(-1).onfinish();
+  const finish=again.getAnimations()[0].onfinish;
+  row(6,"agent_start");frame();
+  assert.equal(again.getAnimations().length,0);
+  finish();
+  assert.equal(again.dataset.state,"working");
+  assert.ok(again.isConnected);
+  done(7,"idle");frame();
+  const late=animations.at(-1).onfinish;
+  row(8,"agent_start");frame();late();
+  assert.ok(again.isConnected);
+  assert.equal(again.getAnimations().length,0);
+});
+
+test("Reduced motion uses a static return highlight and clears it on detach",async t=>{
+  const {mount,events,run,frame,fire,animations}=await controller("still");
+  globalThis.matchMedia=()=>({matches:true});
+  const timers=new Map();
+  t.mock.method(globalThis,"setTimeout",(fn,ms)=>{timers.set(fn,ms);return fn;});
+  t.mock.method(globalThis,"clearTimeout",fn=>timers.delete(fn));
+  const result=(seq,status)=>events["live-msg"]({payload:{run,replay:false,
+    msg:{seq,kind:"done",from:"w1",to:"lead",text:"Finished",status}}});
+  result(1,"stopped");frame();
+  assert.equal(mount.all("is-lit").length,2);
+  assert.equal(mount.all("crew-span").length,1);
+  for(const fn of [...timers.keys()]){timers.delete(fn);fn();}
+  assert.equal(animations.length,0);
+  assert.equal(mount.all("crew-node").length,1);
+  assert.equal(mount.all("crew-span").length,0);
+  result(2,"idle");frame();
+  assert.equal(mount.all("is-lit").length,2);
+  fire("fern-follow","");
+  assert.equal(timers.size,0);
+  assert.equal(mount.hidden,true);
+});
+
+test("Dismissing a failure survives its late reply and does not mute the next attempt",async t=>{
+  const {events,run,frame,mount,fire}=await controller("failure");
+  t.after(()=>fire("fern-follow",""));
+  const row=(seq,kind)=>events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",seq,kind,ok:false}}});
+  const fail=seq=>events["live-msg"]({payload:{run,replay:false,
+    msg:{seq,from:"w1",to:"lead",kind:"done",text:"Failed test "+seq,status:"failed"}}});
+  const stage=()=>mount.all("crew-node").map(n=>n.dataset.id);
+  row(1,"agent_start");row(2,"agent_end");frame();
+  const dismiss=mount.find("crew-dismiss");
+  assert.ok(dismiss);
+  assert.match(dismiss.getAttribute("aria-label"),/Dismiss failure for w1/);
+  dismiss.focus();dismiss.onclick();
+  assert.deepEqual(stage(),["lead"]);
+  assert.equal(document.activeElement,mount.find("crew-hit"));
+  fail(3);frame();
+  assert.deepEqual(stage(),["lead"]);
+  mount.find("crew-hit").onclick();
+  mount.find("crew-finished").find("crew-row-link").onclick();
+  assert.match(mount.find("crew-quote").textContent,/Failed test 3/);
+  mount.find("crew-close").onclick();
+  row(4,"agent_start");frame();
+  assert.deepEqual(stage(),["lead","w1"]);
+  assert.equal(mount.find("crew-dismiss"),undefined);
+  fail(5);frame();
+  const again=mount.find("crew-dismiss");
+  assert.ok(again);
+  again.focus();
+  row(6,"agent_start");frame();
+  assert.equal(mount.find("crew-dismiss"),undefined);
+  assert.equal(document.activeElement,mount.all("crew-hit")[1]);
+  assert.equal(mount.all("crew-node")[1].dataset.state,"working");
+});
+
+test("A slow replay announces only questions still open when the snapshot ends",async()=>{
+  const {events,run,connection,frame,mount}=await controller("questions");
+  const ask=(seq,from,text)=>events["live-msg"]({payload:{run,replay:true,
+    msg:{seq,from,to:"lead",kind:"question",text}}});
+  connection("connecting");
+  ask(1,"w1","Already answered?");frame();
+  assert.ok(mount.find("crew-ask").hidden);
+  assert.equal(mount.find("crew-voice").textContent,"");
+  events["live-msg"]({payload:{run,replay:true,
+    msg:{seq:2,from:"w1",to:"lead",kind:"done",status:"idle",text:"Done"}}});
+  ask(3,"w2","Still open?");frame();
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead"]);
+  connection("live");frame();
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead","w2"]);
+  assert.match(mount.find("crew-voice").textContent,/Still open/);
+  mount.find("crew-ask").children.at(-1).onclick();
+  const field=mount.find("crew-reply").children[0];
+  field.value="Draft";
+  connection("connecting");
+  ask(4,"w2","Another question?");frame();
+  assert.equal(document.activeElement,field);
+  assert.equal(mount.all("crew-reply").length,1);
+  connection("live");frame();
+  assert.equal(mount.all("crew-reply").length,2);
+  assert.equal(document.activeElement,field);
+  assert.equal(field.value,"Draft");
+});
+
+test("A roster replay does not raise a new alert for an old failure",async()=>{
+  const {events,run,connection,frame,mount}=await controller("replay");
+  connection("connecting");
+  const row=event=>events["live-row"]({payload:{event:{run_id:run,agent_id:"w1",...event}}});
+  row({kind:"agent_start",seq:1});frame();
+  assert.equal(mount.all("crew-node").length,1);
+  row({kind:"agent_end",seq:2,ok:false});
+  connection("live");frame();
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead"]);
+  mount.find("crew-hit").onclick();
+  assert.match(mount.find("crew-finished").textContent,/w1.*failed/);
 });
 
 test("A disconnected lead holds mail without timers and detaching cancels pending work",async t=>{
-  const {chat,run,events,fire,frame,start}=await controller("timers");
+  const {chat,run,events,fire,frame,start,mount}=await controller("timers");
   const timers=new Map();
   t.mock.method(globalThis,"setTimeout",(fn,ms)=>{timers.set(fn,ms);return fn;});
   t.mock.method(globalThis,"clearTimeout",id=>timers.delete(id));
@@ -167,6 +306,7 @@ test("A disconnected lead holds mail without timers and detaching cancels pendin
   assert.ok([...timers.values()].includes(1000));
   start("a");frame();
   start("a","completed","w1");frame();
+  assert.equal(mount.all("crew-node")[1].dataset.state,"starting");
   assert.ok([...timers.values()].includes(700));
   fire("fern-follow","");
   assert.equal(timers.size,0);

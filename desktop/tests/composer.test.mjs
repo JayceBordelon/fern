@@ -335,6 +335,13 @@ test("Missing or partial usage, accepted input and a stored prompt prevent repla
   assert.match(nodes.messages.textContent,/already in the saved conversation/);
 });
 
+test("A saved request names the orchestrator when no disconnect detail arrived",async t=>{
+  const {emit,ready,nodes}=await setup(t);
+  emit("usage",{input:0,output:0});emit("closed",{});
+  ready([{role:"user",text:"start"}]);
+  assert.match(nodes.messages.textContent,/The orchestrator disconnected/);
+});
+
 test("Claude's confirmed input is never replayed after a zero usage failure",async t=>{
   const {actions,emit}=await setup(t,"claude");
   emit("usage",{input:0,output:0});
