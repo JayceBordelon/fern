@@ -27,10 +27,11 @@ Follow the [sign-in prompt](account.md) if it appears.
 
 Choose Claude Code, Codex or Antigravity and a model if you have no saved default. Fern uses your harness login. Choose whether to save your selection, then start or resume a session.
 
-Run `fern status` to see your sessions, active workers and plan usage.
+Run `fern status` to see your account, runs, workers and plan usage.
 
 ## Guides
 
+- [How it works](https://fern-agent.com/docs/how-it-works/): an interactive diagram of how Fern's processes talk to each other
 - [Worker messages and activity](messages.md)
 - [Workers and routing](multi-model.md)
 - [Configuration](config.md)

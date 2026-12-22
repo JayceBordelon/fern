@@ -29,16 +29,19 @@ Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The ne
 | `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
 | `say` | A running worker can show a one-line status. |
 | `worker_state` | A running worker can report `waiting` with an optional reason, then return to `working`. |
+| `report_failure` | The driver records a worker failure and who is to blame. See [Failures](#failures). |
+| `commit` | A running worker commits its changes in its own worktree and returns the commit ID. |
 
 ### Roles and status
 
-Use the optional `role` on `worker_start` to select the brief and avatar. The task still determines routing and the default workspace.
+Use the optional `role` on `worker_start` to select the brief and avatar. The task still determines routing and the default workspace. Ask the driver to call `roles_list` for the full list with purposes.
 
-- Build with `researcher`, `coder` or `reviewer`.
-- Check quality with `debugger`, `tester` or `profiler`.
+- Find answers with `researcher`, `explorer`, `librarian` or `quick-lookup`.
+- Build with `implementer`, `implementer-hard`, `coder` or `long-horizon`.
+- Check quality with `reviewer`, `debugger`, `tester` or `profiler`.
 - Create with `designer`, `writer` or `animator`.
-- Plan with `planner`, `explorer` or `architect`.
-- Operate with `analyst`, `operator` or `librarian`.
+- Plan and analyze with `planner`, `architect` or `analyst`.
+- Operate with `operator`.
 
 Workers can call `say({"text":"I found the resize bug."})` independently of milestones. Keep it to one sentence of at most 44 characters. Use plain language that is safe for anyone watching. A new line replaces only that worker's previous status. Leave secrets, code and private inputs out. Neither tool accepts a target worker.
 

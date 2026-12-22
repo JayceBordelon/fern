@@ -4,7 +4,7 @@ Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop incl
 
 Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
 
-**Database compatibility.** The new daemon upgrades the ledger to v16. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. For isolated tests, set `FERN_HOME` to a new absolute directory and choose two distinct, unused ports with `FERN_HTTP_PORT` and `FERN_OTLP_PORT`.
+**Database compatibility.** The new daemon upgrades the ledger to v17. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. For isolated tests, set `FERN_HOME` to a new absolute directory and choose two distinct, unused ports with `FERN_HTTP_PORT` and `FERN_OTLP_PORT`.
 
 ## Start a chat
 
@@ -46,7 +46,7 @@ Each chat keeps its own delivery position and answered question IDs even after i
 | Client | In chat | Reopening a chat |
 |---|---|---|
 | Codex | Questions, command and file edit approvals, turn-scoped permissions and MCP forms | Close the other client first. Fern can replay the saved thread. |
-| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output), questions with selectable or custom answers, and tool decisions under your permission settings | Keeps the same process across turns. After Stop, a model or effort change, or an exit, the next message resumes the session by ID. |
+| Claude Code | [Streamed replies](https://code.claude.com/docs/en/agent-sdk/streaming-output), questions with selectable or custom answers, and tool decisions under your permission settings | Keeps the same process across turns. After Stop, a model or effort change, or an exit, the next message resumes the session by ID, reconnects to the run's workers and keeps Fern's tools. |
 | Antigravity | Step updates and [headless replies](https://antigravity.google/docs/cli/headless/) | Continues by conversation ID on the next message. |
 
 For Claude and Antigravity, Fern shows a continuation marker. Read earlier messages in the native client.
@@ -83,7 +83,7 @@ The seven-day summary counts messages with selected notes, skipped offers, estim
 
 Start, continue or browse sessions in the client’s terminal UI inside Fern. Extra arguments go directly to the client, one per line, and can change permissions. Closing the console ends that client and returns to the draft. Closing the window ends its own chat processes. The shared daemon and independent CLI sessions can keep running.
 
-Advanced also offers accounts, preferences, plan usage and shutdown. **Stop Fern and all workers** affects every run.
+Advanced also offers preferences, status and accounts with plan usage, failure history, sign in and sign out, command help and shutdown. **Stop Fern and all workers** affects every run.
 
 **Desktop failures** groups up to 100 entries in `desktop-failures.json` in Fern’s state directory. Fern replaces this private file atomically. It stores only client, stage, code, latest timestamp and count. It excludes messages, paths and arguments. [Worker failure sharing](../docs/account.md#share-failures) is separate.
 

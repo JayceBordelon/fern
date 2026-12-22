@@ -9,7 +9,7 @@ A saved session with the current notice works offline. Fern tries to renew it ne
 
 ## Share failures
 
-Notice 4 offers one optional setting, **Share failures**. It starts off. To change it, run `fern logout` to remove the saved session, then `fern login`.
+Notice 4 offers one optional setting, **Share failures**. It starts off. Turn it on or off with `fern pref --share-failures on|off`. The command needs a sign-in on the current notice, so run `fern login` first if it asks.
 
 New failures inform [routing](multi-model.md#model-selection) while the daemon runs. Turn sharing on to make new reports available to other sessions and machines on your account.
 
