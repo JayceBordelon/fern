@@ -25,6 +25,42 @@ function feed(crew,lines=fixture.stream){
 const ids=list=>list.map(w=>w.id);
 const msg=(seq,from,to,kind,text,extra={})=>({v:1,seq,run,from,to,kind,text,re:null,ts_ms:1797886900000+seq,...extra});
 
+test("Peer traffic travels once, in order, without making the person answer",()=>{
+  const crew=new Crew(run);
+  for(const id of ["w1","w2"])crew.row({event:{run_id:run,agent_id:id,kind:"agent_start"}});
+  const messages=[
+    msg(1,"w2","w1","question","Ready?"),
+    msg(3,"w1","w2","answer","Yes",{re:1}),
+    msg(5,"w2","w1","note","Thanks")
+  ];
+  for(const m of messages){
+    const {from,to,kind,seq}=m;
+    assert.deepEqual(crew.message(m),[{from,to,kind}]);
+    assert.deepEqual(crew.message(msg(seq+1,from,"lead","note",m.text,{copy_of:seq,recipient:to})),[]);
+    assert.deepEqual(crew.view().questions,[]);
+  }
+  for(const w of crew.view().workers){
+    assert.deepEqual(w.history.map(m=>m.seq),[1,3,5]);
+    assert.ok(w.history[0].answered);
+    assert.equal(w.note,null);
+  }
+  const replay=new Crew(run);
+  for(const m of messages)assert.deepEqual(replay.message(m,{replay:true}),[]);
+  assert.deepEqual(replay.message(messages[2]),[]);
+  assert.equal(replay.worker("w1").history.length,3);
+});
+
+test("Only the escalation asks the Orchestrator, even if the copy arrives alone",()=>{
+  const crew=new Crew(run);
+  const copy=msg(8,"w1","lead","note","[question to w2, #7] Ready?",{copy_of:7,recipient:"w2"});
+  assert.deepEqual(crew.message(copy),[]);
+  assert.deepEqual(crew.view().workers,[]);
+  const question=msg(9,"w1","lead","question","No answer from w2",{escalated_from:7,ts_ms:copy.ts_ms+120000});
+  assert.deepEqual(crew.message(question),[{from:"w1",to:"lead",kind:"question",status:null}]);
+  assert.equal(crew.view().questions[0].question.seq,9);
+  assert.equal(crew.message(msg(10,"w1","lead","note",copy.text)).length,1);
+});
+
 test("The fixture builds ten workers in launch order with their states, questions and results",()=>{
   const crew=new Crew(run);
   const pulses=feed(crew);

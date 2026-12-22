@@ -192,6 +192,51 @@ test("A result lands before its worker leaves, even across roster and reply fram
   assert.equal(again.getAnimations().length,0);
 });
 
+test("Reduced motion lights both peers once and detach clears every highlight",async t=>{
+  const {mount,events,run,frame,fire,animations,connection}=await controller("peers");
+  globalThis.matchMedia=()=>({matches:true});
+  const timers=new Set();
+  t.mock.method(globalThis,"setTimeout",fn=>{timers.add(fn);return fn;});
+  t.mock.method(globalThis,"clearTimeout",fn=>timers.delete(fn));
+  connection("connecting");
+  for(const id of ["w1","w2"])events["live-row"]({payload:{event:{run_id:run,agent_id:id,kind:"agent_start"}}});
+  connection("live");
+  for(const msg of [{seq:1,to:"w2"},{seq:2,to:"lead",copy_of:1,recipient:"w2"}]){
+    events["live-msg"]({payload:{run,replay:false,msg:{from:"w1",kind:"note",text:"Ready",...msg}}});
+  }
+  frame();
+  assert.deepEqual(mount.all("is-lit").map(n=>n.dataset.id),["w1","w2"]);
+  assert.equal(mount.all("crew-span").length,1);
+  assert.equal(animations.length,0);
+  fire("fern-follow","");
+  assert.equal(timers.size,0);
+});
+
+test("A resume just behind peer mail targets the new seat and cannot follow a chat switch",async t=>{
+  const {mount,events,run,frame,fire,connection}=await controller("resume-peer");
+  const timers=new Map();
+  t.mock.method(globalThis,"setTimeout",(fn,ms)=>{timers.set(fn,ms);return fn;});
+  t.mock.method(globalThis,"clearTimeout",fn=>timers.delete(fn));
+  const row=(id,seq,kind)=>events["live-row"]({payload:{event:{run_id:run,agent_id:id,seq,kind}}});
+  const send=seq=>events["live-msg"]({payload:{run,replay:false,
+    msg:{from:"w1",to:"w2",seq,kind:"note",text:"Another check"}}});
+  connection("connecting");
+  row("w1",1,"agent_start");row("w2",2,"agent_end");
+  connection("live");frame();
+  send(3);frame();
+  assert.deepEqual(mount.all("crew-node").map(n=>n.dataset.id),["lead","w1"]);
+  assert.equal(mount.all("crew-pulse").length,0);
+  row("w2",4,"agent_start");frame();
+  for(const [fn,ms] of timers)if(ms<100){timers.delete(fn);fn();}
+  assert.deepEqual(mount.all("is-lit").map(n=>n.dataset.id),["w1","w2"]);
+  assert.equal(mount.find("crew-pulse").dataset.to,"w2");
+  connection("connecting");row("w2",5,"agent_end");connection("live");frame();
+  send(6);frame();
+  fire("fern-follow","");
+  assert.equal(timers.size,0);
+  assert.equal(mount.all("crew-pulse").length,0);
+});
+
 test("Reduced motion uses a static return highlight and clears it on detach",async t=>{
   const {mount,events,run,frame,fire,animations}=await controller("still");
   globalThis.matchMedia=()=>({matches:true});
