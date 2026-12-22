@@ -149,6 +149,15 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
         "agy" => {
             let (dir, _) = agy_workspace_at(&config, orchestrate)?;
             cmd.args(["--no-server", "--add-dir"]).arg(dir.path());
+            if orchestrate {
+                // Headless Antigravity cannot prompt for MCP permission.
+                let settings = json!({"permissions":{"allow":[
+                    "mcp(fern/roles_list)", "mcp(fern/routing_guide)", "mcp(fern/task_list)",
+                    "mcp(fern/worker_start)", "mcp(fern/worker_status)", "mcp(fern/worker_send)",
+                    "mcp(fern/worker_stop)", "mcp(fern/milestones)"
+                ]}});
+                cmd.args(["--settings", &settings.to_string()]);
+            }
             workspace = Some(dir);
             if let Some(id) = resume {
                 cmd.args(["--conversation", id]);
@@ -1892,6 +1901,49 @@ done
                 config["mcpServers"]["fern"],
                 json!({"command":fern,"args":["mcp","--run","r7","--worker-cwd",cwd]})
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_agy_grants_only_fern_orchestration_in_headless_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("agy");
+        executable(&stub, "#!/bin/sh\nexit 1\n");
+        for orchestrate in [true, false] {
+            let prepared = desktop_stream(StreamTurn {
+                exe: Some(&stub),
+                path: dir.path().as_os_str(),
+                fern: Path::new("/opt/Fern Desktop/fern"),
+                cwd: Path::new("/work/chat"),
+                harness: "agy",
+                run: "r7",
+                model: "gemini-4-neon",
+                effort: "medium",
+                resume: Some("saved"),
+                orchestrate,
+            })
+            .await
+            .unwrap();
+            let args = strings(&prepared.cmd);
+            assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+            let settings = args.windows(2).find(|a| a[0] == "--settings");
+            assert_eq!(settings.is_some(), orchestrate);
+            if let Some(pair) = settings {
+                let config: Value = serde_json::from_str(&pair[1]).unwrap();
+                let rules = config["permissions"]["allow"].as_array().unwrap();
+                for tool in [
+                    "worker_start",
+                    "worker_send",
+                    "worker_status",
+                    "worker_stop",
+                ] {
+                    assert!(rules.contains(&json!(format!("mcp(fern/{tool})"))));
+                }
+                assert!(rules.iter().all(|r| {
+                    let rule = r.as_str().unwrap();
+                    rule.starts_with("mcp(fern/") && !rule.contains('*')
+                }));
+            }
         }
     }
 

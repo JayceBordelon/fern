@@ -54,7 +54,7 @@ After an automatic decline, choose **Open client settings** or go to **Settings 
 
 The [Codex app server](https://developers.openai.com/codex/app-server/) reports Computer Use availability. Fern cannot install plugins or grant OS access.
 
-Antigravity can deny actions that need interactive review. Select an Antigravity model and choose **Settings > Advanced > Open Agent View** to review them.
+In Orchestrator mode, Antigravity can start, message, inspect and stop Fern workers without prompting. This permission applies only to the current session. Antigravity can deny actions that need interactive review. Select an Antigravity model and choose **Settings > Advanced > Open Agent View** to review them.
 
 ### Local controls
 
