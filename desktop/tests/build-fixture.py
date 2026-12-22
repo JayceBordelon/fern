@@ -32,7 +32,7 @@ rust = copy / "src-tauri"
 src = rust / "src"
 home = work / "home"
 home.mkdir()
-for folder in ["cli", "assets"]:
+for folder in ["cli", "assets", "prompts", "defaults"]:
     (work / folder).symlink_to(desktop.parent / folder)
 shutil.copytree(desktop / "ui", copy / "ui")
 (copy / "node_modules").symlink_to(desktop / "node_modules")
