@@ -1428,3 +1428,10 @@ fn worker_envelopes_never_enter_resumed_prompts() {
     assert_eq!(items[0]["id"], "b");
     assert_eq!(items[1]["role"], "assistant");
 }
+
+#[tokio::test]
+async fn agy_cannot_confirm_delivery_before_it_opens_the_session() {
+    let mut client = Client::start("agy").await;
+    client.send("refused").await;
+    assert_eq!(client.event("done").await["status"], "failed");
+}

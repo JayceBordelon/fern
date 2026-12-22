@@ -358,13 +358,10 @@ pub(super) async fn drive(
             Ok(Delivery::Sent) => {}
         }
         let mut turn = Uuid::new_v4().simple().to_string();
-        // The queue hands over one steer at a time. The first echo opens a turn.
-        let mut awaiting = driver == "claude";
+        // Claude echoes input. Antigravity acknowledges a new turn with its session.
+        let mut awaiting = true;
         let mut steer: Option<String> = None;
         let mut unconfirmed = None;
-        if !awaiting {
-            emit(json!({"type":"sent","turn":turn}));
-        }
         let mut progress = progress::Progress::default();
         let mut claude = claude::Decoder::default();
         let mut agy = agy::Decoder::default();
@@ -440,6 +437,10 @@ pub(super) async fn drive(
                                     && row["mcp_servers"].is_array() {
                                     event["servers"]=fern::connections::claude_session(&row);
                                 }
+                                if driver=="agy" && awaiting {
+                                    awaiting=false;
+                                    emit(json!({"type":"sent","turn":turn}));
+                                }
                                 session=Some(id);
                             }
                             Some("echo")=>{
@@ -452,7 +453,7 @@ pub(super) async fn drive(
                                 }
                                 continue;
                             }
-                            Some("done") if awaiting=>{
+                            Some("done") if awaiting && driver=="claude"=>{
                                 // An error can precede any consumption. Keep it for EOF.
                                 if event["status"]=="failed" {unconfirmed=Some(event);}
                                 claude=claude::Decoder::default();

@@ -559,6 +559,9 @@ for line in sys.stdin:
         break
     else:
         assert request["event"] == "user" and request["message"]["content"]
+        if request["message"]["content"] == "refused":
+            send({"event":"error","error":{"message":"No session"}})
+            break
         if request["message"]["content"] == "instead":
             assert sys.argv[sys.argv.index("--conversation")+1] == thread
         send({"event":"init","conversation_id":thread})
