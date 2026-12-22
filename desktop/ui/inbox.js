@@ -21,8 +21,7 @@ export function format(batch,describe=id=>id){
   return parts.join("\n");
 }
 
-// Only the follow-up queue's receipt commits a delivery. The daemon can replay any
-// earlier notes that did not fit alongside an urgent message, even after a restart.
+// Only the follow-up queue's receipt commits a delivery.
 export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.now(),
   setTimer=(f,ms)=>setTimeout(f,ms),clearTimer=id=>clearTimeout(id)}){
   let run=null, mark=null, gaps=new Set(), held=[], flight=null, timer=null;
@@ -44,9 +43,10 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
   function take(){
     const batch=[];
     let size=0;
-    const notes=flush||lastNote===null||now()>=lastNote+HOLD_MS;
-    // Reserve space for questions and final replies ahead of any waiting notes.
-    for(const m of [...held.filter(urgent),...held.filter(m=>!urgent(m)&&(notes||m.local))]){
+    // Merge direct reply notices from the roster with mail in ledger order.
+    // A wake drains earlier notes first, even when it takes several batches.
+    held.sort((a,b)=>a.seq-b.seq)
+    for(const m of held){
       const next=bytes(format([m],describe));
       if(batch.length&&size+next>MAX_BYTES)break;
       batch.push(m);size+=next;
@@ -60,7 +60,7 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
     const id=deliver(format(batch,describe),batch);
     if(!id){if(id===false)schedule();return false;}
     flight={id,batch};
-    held=held.filter(m=>!batch.includes(m));
+    held.splice(0,batch.length)
     flush=false;
     schedule();
     return true;

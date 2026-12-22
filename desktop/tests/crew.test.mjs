@@ -405,7 +405,7 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   time.advance(10000);
   inbox.add(msg(9,"w2","lead","question","Keep the signature?"));
   assert.equal(inbox.poke(),true);
-  assert.deepEqual(sent[0][1],[9,8]);
+  assert.deepEqual(sent[0][1],[8,9]);
   assert.match(sent[0][0],/^Fern relayed 2 messages from workers in this run\./);
   assert.match(sent[0][0],/w2 · Coder · question · #9\nKeep the signature\?\nAnswer with worker_send \{"worker":"w2","re":9,"message":"…"\}\./);
   assert.equal(inbox.mark,null);
@@ -418,7 +418,7 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   time.advance(HOLD_MS-2001);
   assert.equal(sent.length,1);
   time.advance(1);
-  assert.deepEqual(sent.map(([,seqs])=>seqs),[[9,8],[10]]);
+  assert.deepEqual(sent.map(([,seqs])=>seqs),[[8,9],[10]]);
   inbox.finish(2,"sent");
   // A blocked wake retries even without a chat event.
   busy=true;
@@ -431,10 +431,10 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   assert.match(sent[2][0],/w1 · Coder · done \(idle\) · #14\nAll clear\./);
   assert.deepEqual(marks.at(-1),[run,14]);
   // The person's direct answer rides with the next wake.
-  inbox.note("The user answered question #9 directly.",14_001)
-  inbox.add(msg(15,"w2","lead","done","Kept it.",{status:"idle"}));
+  inbox.note("The user answered question #9 directly.",15)
+  inbox.add(msg(16,"w2","lead","done","Kept it.",{status:"idle"}));
   inbox.poke();
-  assert.match(sent[3][0],/#15\nKept it\.\n\nThe user answered question #9 directly\.$/);
+  assert.match(sent[3][0],/The user answered question #9 directly\.\n\nw2 · Coder · done \(idle\) · #16\nKept it\.$/);
 });
 
 test("Restart replays unconfirmed messages, once per run and sequence",()=>{
@@ -496,7 +496,7 @@ test("Replayed mail waits for the snapshot even on a timer or manual flush",()=>
   assert.equal(sent.length,1)
 })
 
-test("An urgent wake bypasses recent notes without skipping them on replay",()=>{
+test("A result takes earlier notes from every worker even within the note window",()=>{
   const time=clock(),sent=[];
   let saved;
   const inbox=createInbox({...time,deliver:(text,batch)=>sent.push(batch.map(m=>m.seq)),
@@ -505,18 +505,32 @@ test("An urgent wake bypasses recent notes without skipping them on replay",()=>
   inbox.add(msg(1,"w1","lead","note","A"));
   inbox.add(msg(2,"w1","lead","question","Q"));inbox.poke();inbox.finish(1,"sent");
   time.advance(1000);
-  const note=msg(3,"w1","lead","note","B"), done=msg(4,"w1","lead","done","D");
-  inbox.add(note);inbox.add(done);inbox.poke();inbox.finish(2,"steered");
-  assert.deepEqual(sent,[[2,1],[4]]);
-  inbox.reset(run,saved);
-  assert.ok(inbox.add(note));
-  assert.equal(inbox.add(done),false);
-  time.advance(HOLD_MS-1001);assert.equal(sent.length,2);
-  time.advance(1);assert.deepEqual(sent[2],[3]);
-  inbox.finish(3,"sent");
-  assert.deepEqual(saved.gaps,[]);
-  assert.equal(saved.seq,4);
-});
+  const earlier=[msg(3,"w1","lead","note","B"),msg(4,"w2","lead","note","C")]
+  const done=msg(5,"w1","lead","done","D")
+  for(const item of [...earlier,done])inbox.add(item)
+  assert.ok(inbox.poke())
+  inbox.finish(2,"steered")
+  assert.deepEqual(sent,[[1,2],[3,4,5]])
+  inbox.reset(run,saved)
+  for(const item of [...earlier,done])assert.equal(inbox.add(item),false)
+  assert.deepEqual(saved.gaps,[])
+  assert.equal(saved.seq,5)
+})
+
+test("A late replay gap survives the next receipt without changing the note window",()=>{
+  let saved
+  const inbox=createInbox({...clock(),deliver:()=>1,store:(run,seq,state)=>saved={seq,...state}})
+  inbox.reset(run)
+  inbox.add(msg(2,"w2","lead","question","Q"))
+  inbox.poke()
+  const note=msg(1,"w1","lead","note","Earlier")
+  inbox.add(note,true)
+  inbox.finish(1,"sent")
+  assert.deepEqual(saved.gaps,[1])
+  assert.equal(saved.lastNote,null)
+  inbox.reset(run,saved)
+  assert.ok(inbox.add(note))
+})
 
 test("A question wakes the lead even behind a full batch of notes",()=>{
   const sent=[];
@@ -524,8 +538,11 @@ test("A question wakes the lead even behind a full batch of notes",()=>{
   inbox.reset(run);
   for(let i=1;i<=20;i++)inbox.add(msg(i,"w1","lead","note","x".repeat(6000)));
   inbox.add(msg(21,"w2","lead","question","Urgent"));inbox.poke();
-  assert.equal(sent[0][0].seq,21);
-  assert.ok(inbox.held().length);
+  assert.equal(sent[0][0].seq,1)
+  assert.ok(inbox.held().length)
+  inbox.finish(1,"sent")
+  assert.ok(inbox.poke())
+  assert.deepEqual(sent.flat().map(m=>m.seq),Array.from({length:21},(_,i)=>i+1))
 });
 
 test("A long question keeps its last line and travels in a batch of its own",()=>{
@@ -533,8 +550,8 @@ test("A long question keeps its last line and travels in a batch of its own",()=
   const sent=[];
   const inbox=createInbox({...clock(),deliver:value=>sent.push(value)});
   inbox.reset(run);
-  inbox.add(msg(1,"w1","lead","note","Later"));
-  inbox.add(msg(2,"w1","lead","question",text));
+  inbox.add(msg(1,"w1","lead","question",text))
+  inbox.add(msg(2,"w1","lead","note","Later"))
   inbox.poke();
   assert.ok(sent[0].includes(text));
   assert.doesNotMatch(sent[0],/worker_status|Later/);

@@ -95,7 +95,7 @@ A pulse travels from sender to recipient. When two workers exchange a question, 
 
 Select a worker to see its changes in **Code**. The message button beside it opens its task, open question, final reply and messages. Escape closes the worker’s details. A question stays above the message box in either view. **Reply** answers that worker directly. See [Worker messages and activity](../docs/messages.md) for delivery and replay details.
 
-This chat’s Orchestrator receives workers’ messages after your own follow-ups. A question addressed to the Orchestrator or a result goes through at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the Orchestrator is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
+This chat’s Orchestrator receives workers’ messages after your own follow-ups. A question or result wakes the Orchestrator immediately and brings all earlier notes from every worker in sequence order. Notes alone travel in bundles at most once every 30 seconds. Messages join a running turn when the client accepts them or start the next turn when the Orchestrator is free. A turn that a worker started names it beside the model.
 
 - Use `fern desktop --no-orchestrator` to omit the delegation prompt.
 - Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent, and its Orchestrator receives its own messages.

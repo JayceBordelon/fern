@@ -617,7 +617,8 @@ export function createLayer(mount,actions={}){
   const heldList=el("ol","","crew-history"), now=el("button","Send to the orchestrator now");
   now.type="button";
   now.onclick=()=>{if(!actions.flush?.())now.textContent="The orchestrator is busy. Sending when it can.";};
-  const heldPart=section("Held for the orchestrator",heldList,el("small","Notes go with the next question or result, or after 30 seconds."),now);
+  const delivery="Questions and results bring all earlier notes with them. Notes alone go in batches every 30 seconds."
+  const heldPart=section("Held for the orchestrator",heldList,el("small",delivery),now)
   function leadCard(){
     const {lead={},workers=[]}=view||{};
     const head=el("header");
@@ -636,7 +637,7 @@ export function createLayer(mount,actions={}){
         return item;
       }));
       parts.push(heldPart);
-    }else if(lead.own)parts.push(el("p","Questions and results reach the orchestrator at once. Notes follow within 30 seconds.","crew-now"));
+    }else if(lead.own)parts.push(el("p",delivery,"crew-now"))
     else parts.push(el("p","This run’s orchestrator works outside this chat. This chat shows worker messages without forwarding them.","crew-now"));
     const past=workers.filter(archived).sort((a,b)=>b.end.seq-a.end.seq);
     const current=workers.filter(w=>!archived(w));
