@@ -146,7 +146,6 @@ struct Worker {
     history: Vec<String>,
     delivered_seq: Option<i64>,
     question: Option<i64>,
-    lead_session: Option<String>,
     token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
@@ -303,18 +302,10 @@ impl Workers {
             .with_context(|| format!("No worker \"{id}\" in this run."))?;
         Ok(f(w))
     }
-    pub(crate) fn check_lead(&self, run: &str, pid: i32) -> Result<String> {
+    pub(crate) fn check_lead(&self, pid: i32) -> Result<()> {
         let workers = self.all.lock().unwrap();
         let pids: Vec<_> = workers.values().filter_map(|w| w.pid).collect();
-        let session = crate::process::lead_session(pid, &pids)?;
-        ensure!(
-            workers
-                .values()
-                .filter(|w| w.run == run)
-                .all(|w| w.lead_session.as_deref() == Some(&session)),
-            "This run has workers from another lead session. Start a new run."
-        );
-        Ok(session)
+        crate::process::check_lead(pid, &pids)
     }
     pub(crate) fn authenticated(&self, run: &str, id: &str, secret: &str) -> bool {
         self.with(run, id, |w| {
@@ -619,7 +610,6 @@ impl Daemon {
         let w = Worker {
             id: id.clone(),
             run: run.into(),
-            lead_session: self.lead_session(run),
             start_title: title.clone(),
             title,
             task: task.into(),
@@ -1393,8 +1383,6 @@ mod tests {
         );
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
-        // The workers belong to this process's lead session, so it may attach as their lead.
-        let session = crate::process::lead_session(std::process::id() as i32, &[])?;
         for (run, id, cwd) in [
             ("r", "w1", "/project"),
             ("r", "w2", "/runs/r/w2"),
@@ -1408,7 +1396,6 @@ mod tests {
                 branch: Some(format!("fern/{run}/{id}")),
                 base: Some("original".into()),
                 prompt: "private".into(),
-                lead_session: Some(session.clone()),
                 ..Default::default()
             };
             app.workers.all.lock().unwrap().insert(id.into(), worker);

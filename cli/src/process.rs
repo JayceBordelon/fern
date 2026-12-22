@@ -37,10 +37,9 @@ fn info(pid: i32) -> Option<(i32, u64)> {
     Some((parent, start))
 }
 
-/// Identify the same open relay across daemon restarts. A shell can create
-/// another process group, so check parents all the way to init.
-pub(crate) fn lead_session(pid: i32, workers: &[i32]) -> Result<String> {
-    let (mut parent, start) = info(pid).context("Could not identify the lead relay process.")?;
+/// A worker shell can create another process group, so check parents all the way to init.
+pub(crate) fn check_lead(pid: i32, workers: &[i32]) -> Result<()> {
+    let (mut parent, _) = info(pid).context("Could not identify the lead relay process.")?;
     // SAFETY: getpgid reads the group of the socket peer.
     let group = unsafe { libc::getpgid(pid) };
     ensure!(group > 0, "The lead relay process exited.");
@@ -54,7 +53,7 @@ pub(crate) fn lead_session(pid: i32, workers: &[i32]) -> Result<String> {
                 .0;
         }
     }
-    Ok(format!("{pid}-{start}"))
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

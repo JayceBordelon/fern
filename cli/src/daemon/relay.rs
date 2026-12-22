@@ -18,7 +18,6 @@ impl Drop for Subscription {
 }
 
 struct Lead {
-    session: String,
     connection: std::sync::Weak<Connection>,
     secret: String,
     desktop: bool,
@@ -92,15 +91,6 @@ impl Daemon {
         Ok(Subscription(self.clone(), run.into()))
     }
 
-    pub(crate) fn lead_session(&self, run: &str) -> Option<String> {
-        self.relays
-            .leads
-            .lock()
-            .unwrap()
-            .get(run)
-            .map(|l| l.session.clone())
-    }
-
     pub(crate) fn lead_connected(&self, run: &str) -> bool {
         self.relays.leads.lock().unwrap().contains_key(run)
     }
@@ -125,7 +115,7 @@ impl Daemon {
     ) -> Result<Arc<Connection>> {
         ensure!(crate::workspace::valid_run(run), "Invalid run.");
         let mut leads = self.relays.leads.lock().unwrap();
-        let session = self.workers.check_lead(run, pid)?;
+        self.workers.check_lead(pid)?;
         ensure!(
             !leads.contains_key(run),
             "A lead relay is already connected."
@@ -146,7 +136,6 @@ impl Daemon {
         leads.insert(
             run.into(),
             Lead {
-                session,
                 connection: Arc::downgrade(&connection),
                 secret,
                 desktop,
