@@ -654,7 +654,7 @@ impl Daemon {
         self.activate(w, launch, kind, batch).await
     }
 
-    async fn launch(&self, w: &Worker, prompt: &str) -> Result<Launch> {
+    async fn launch(self: &Arc<Self>, w: &Worker, prompt: &str) -> Result<Launch> {
         let prompt = format!("{prompt}
 
 Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you create inside this workspace. Use the supplied build and temporary directories.",w.cwd,w.branch.as_deref().unwrap_or("none"),w.base.as_deref().unwrap_or("none"));
@@ -676,6 +676,9 @@ Workspace path is {}. Branch is {}. Base commit is {}. Keep every file you creat
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let input = prepared.input.take().context("Missing worker input")?;
         let token = uuid::Uuid::new_v4().to_string();
+        if std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id) {
+            self.watch_files(&w.run, &w.id, std::path::Path::new(&w.cwd))?;
+        }
         let child = prepared
             .cmd
             .current_dir(&w.cwd)

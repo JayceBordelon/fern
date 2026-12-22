@@ -291,7 +291,12 @@ impl Daemon {
 
     // Reserve a mailbox slot or open the resume process before freezing
     // the recipient list. Input waits until the message is durable.
-    async fn reserve_delivery(&self, run: &str, id: &str, text: &str) -> Result<Option<Launch>> {
+    async fn reserve_delivery(
+        self: &Arc<Self>,
+        run: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<Option<Launch>> {
         let resume = self.workers.with(run, id, |w| -> Result<_> {
             if let Some(inbox) = &w.inbox {
                 ensure!(!w.cancel.is_cancelled(), "{id} is stopping.");
@@ -369,7 +374,7 @@ mod tests {
         let listener = local::listen(&crate::state_dir())?;
         let server = tokio::spawn(local::serve(listener, app.clone()));
         for disconnect_first in [false, true] {
-            let (relay, _) = local::lead("r", false).await?;
+            let (relay, _) = local::lead("r", None).await?;
             let leftover = Worker {
                 id: "w1".into(),
                 run: "r".into(),

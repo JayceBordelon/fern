@@ -27,6 +27,16 @@ From the native client, use the loopback host with an explicit port and no `Orig
 
 Send `handoff` as a Desktop lead `tools/call` on the same relay. Supply `server`, `operation`, `resource`, an `arguments` object and an optional `recipient`. Keep credentials out of the call. A response of `asked` means the daemon validated the request. Desktop still presents the exact call for approval and handles execution locally.
 
+## File changes
+
+Run `fern files --run <run>` to list file changes as JSON lines. Use `--agent w2` to filter by worker or `--after <seq>` to continue. Desktop receives the same records under `file` on the unfiltered activity stream, live and on replay.
+
+```json
+{"file":{"seq":81,"run_id":"r7","agent_id":"w2","path":"src/main.rs","kind":"change","ts_ms":1797886924322}}
+```
+
+A path is relative to the worker's workspace root. The watcher reports `create`, `change` and `delete`. It stores paths and timing only. Use the worktree and its base commit for the actual diff. Shared-directory edits appear under `lead` because file events do not identify the author. Git internals, build targets and dependency trees are excluded.
+
 ## Plan usage
 
 Run `fern status` to check the reported five-hour and weekly limits for each provider.

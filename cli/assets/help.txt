@@ -6,6 +6,7 @@ fern {version}
   fern pref       see and change your default
   fern config set workspace <path>  choose the workspace root
   fern status     what is running and who you are signed in as
+  fern files --run <run> [--agent <id>] [--after <seq>]  list file changes
   fern failures   recent failures by worker and driver model
   fern history    search or export local workspace activity
   fern memory     list or recall confirmed workspace preferences

@@ -66,13 +66,14 @@ impl Daemon {
     }
 
     pub(crate) fn cleanup_disconnected_run(&self, run: &str) {
-        if !self.lead_connected(run)
-            && self.workers.clear_finished_mailboxes(run)
-            && crate::workspace::valid_run(run)
-            && let Ok(root) = crate::workspace::root()
-            && let Err(e) = crate::workspace::finish(&root.join("runs").join(run))
-        {
-            eprintln!("fern: could not remove run temporary files: {e}");
+        if !self.lead_connected(run) && self.workers.clear_finished_mailboxes(run) {
+            self.files.close(run);
+            if crate::workspace::valid_run(run)
+                && let Ok(root) = crate::workspace::root()
+                && let Err(e) = crate::workspace::finish(&root.join("runs").join(run))
+            {
+                eprintln!("fern: could not remove run temporary files: {e}");
+            }
         }
     }
 

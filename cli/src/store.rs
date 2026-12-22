@@ -11,11 +11,12 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, 
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
+mod files;
 mod messages;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -71,9 +72,9 @@ const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY starte
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
 const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents";
 const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, specialist FROM agents WHERE run_id = ?1";
-// Only daemon telemetry and agent messages may be replayed over loopback.
-const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL) ORDER BY seq LIMIT 512";
-const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL) ORDER BY seq LIMIT 512";
+// Only daemon telemetry, relative file changes and agent messages may be replayed over loopback.
+const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
+const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR file_path IS NOT NULL) ORDER BY seq LIMIT 512";
 
 /// Work sent to the store thread. Each call runs to completion before the next one starts.
 enum Job {
@@ -314,6 +315,8 @@ impl Db {
                 upsert_run(&tx, run)?;
             } else if let Some(agent) = msg.get("agent") {
                 upsert_agent(&tx, agent)?;
+            } else if let Some(file) = msg.get_mut("file") {
+                file["seq"] = files::insert(&tx, file)?.into();
             } else if msg.get("msg").is_some() {
                 // Resume data stays on the store thread and never goes on the wire.
                 let recipients = msg.as_object_mut().unwrap().remove("resume");
@@ -367,7 +370,11 @@ impl Db {
             Some(run) => query_json(&self.conn, REPLAY_PAGE_OF_RUN, params![run, after, last]),
         }?;
         for row in &mut page {
-            if let Some(Value::String(body)) = row.as_object_mut().unwrap().remove("message") {
+            if let Some(Value::String(path)) = row.as_object_mut().unwrap().remove("file_path") {
+                *row = serde_json::json!({"seq":row["seq"],"run_id":row["run_id"],"agent_id":row["agent_id"],
+                    "kind":row["kind"],"ts_ms":row["ts_ms"],"path":path});
+            } else if let Some(Value::String(body)) = row.as_object_mut().unwrap().remove("message")
+            {
                 *row = messages::decode(row["seq"].as_i64().unwrap(), &body)?;
             }
         }
@@ -537,7 +544,7 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9..=11 => {}
+        9..=12 => {}
         _ => upgrade(&tx)?,
     }
     if from < 10 {
@@ -546,7 +553,10 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
     if from < 11 {
         tx.execute_batch(messages::SCHEMA)?;
     }
-    tx.execute_batch(messages::WORKER_INBOX)?;
+    if from < 12 {
+        tx.execute_batch(messages::WORKER_INBOX)?;
+    }
+    tx.execute_batch(files::SCHEMA)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -1361,16 +1371,16 @@ PRAGMA user_version = 7;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
         Connection::open(&path)?
-            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 13;")?;
+            .execute_batch("CREATE TABLE future (x INTEGER); INSERT INTO future VALUES (1); PRAGMA user_version = 14;")?;
         let before = fs::read(&path)?;
 
         let error = Store::open(&path)
             .await
             .err()
             .ok_or_else(|| anyhow!("newer database was opened"))?;
-        assert!(error.to_string().contains("schema version 13"), "{error}");
+        assert!(error.to_string().contains("schema version 14"), "{error}");
         assert_eq!(fs::read(&path)?, before);
-        assert_eq!(schema_version(&path)?, 13);
+        assert_eq!(schema_version(&path)?, 14);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
     }

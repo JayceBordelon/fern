@@ -283,7 +283,7 @@ pub async fn relay(
             env::var_os("FERN_WORKER_TOKEN").is_none(),
             "Workers cannot register as lead."
         );
-        let (connection, token) = crate::local::lead(run, worker_cwd.is_some()).await?;
+        let (connection, token) = crate::local::lead(run, worker_cwd.as_deref()).await?;
         (Some(connection), token)
     };
     relay_io(

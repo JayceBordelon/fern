@@ -327,6 +327,29 @@ async fn run() -> Result<i32> {
             )
             .await?
         }
+        Some("files") => {
+            let run = args
+                .get("run")
+                .context("Use fern files --run <run> [--agent <id>] [--after <seq>]")?;
+            let mut after = args.get("after").unwrap_or("0").parse::<i64>()?;
+            ensure!(after >= 0, "Choose a nonnegative sequence.");
+            ensure_daemon().await?;
+            loop {
+                let page = fern::local::request(
+                    "files",
+                    json!({"run":run,"agent":args.get("agent"),"after":after}),
+                )
+                .await?;
+                let rows = page.as_array().context("Invalid file list")?;
+                for row in rows {
+                    println!("{row}");
+                    after = row["seq"].as_i64().context("Missing file sequence")?;
+                }
+                if rows.len() < 256 {
+                    break;
+                }
+            }
+        }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
         Some("memory") if args.positional.get(1).is_some_and(|v| v == "impact") => {

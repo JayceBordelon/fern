@@ -44,6 +44,7 @@ fn reply(v: Value) -> Response {
 pub(crate) mod messages;
 mod relay;
 pub(crate) use relay::Connection;
+mod files;
 mod signals;
 mod task_list;
 use signals::Turn;
@@ -65,6 +66,7 @@ pub(crate) struct Daemon {
     pub(crate) sync: Syncer,
     requests: AtomicUsize,
     relays: relay::Relays,
+    files: files::Watches,
     note: Option<String>,
     pub(crate) stop: CancellationToken,
 }
@@ -87,6 +89,7 @@ impl Daemon {
             store,
             requests: AtomicUsize::new(0),
             relays: relay::Relays::default(),
+            files: files::Watches::default(),
             note,
             stop: CancellationToken::new(),
         })
@@ -264,7 +267,8 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                             yield Ok(format!("{}\n", json!({"msg":row})));
                         }
                     } else if to.is_none() {
-                        yield Ok(format!("{}\n", json!({"event":row})));
+                        let key = if row.get("path").is_some() {"file"} else {"event"};
+                        yield Ok(format!("{}\n", json!({key:row})));
                     }
                 },
                 Err(e)=>{yield Err(std::io::Error::other(e));return}
@@ -294,7 +298,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
                             usage=v.clone();
                         } else {
                             if run.as_ref().is_some_and(|r|msg.as_object().and_then(|o|o.values().next()).is_none_or(|m|m["run_id"]!=*r)){continue}
-                            if msg["event"]["seq"].as_i64().is_some_and(|n|n<=seq){continue}
+                            if msg["event"]["seq"].as_i64().or_else(||msg["file"]["seq"].as_i64()).is_some_and(|n|n<=seq){continue}
                             filter_live_event(&mut msg, run.is_some());
                         }
                         yield Ok(format!("{msg}\n"));

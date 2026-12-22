@@ -113,6 +113,9 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Conn
             request["desktop"] == true,
             pid,
         )?;
+        if let Some(cwd) = request["cwd"].as_str() {
+            app.watch_files(request["run"].as_str().unwrap(), "lead", Path::new(cwd))?;
+        }
         // Once a child has spawned, finish registering its monitor even if
         // this connection times out before the handshake is complete.
         let owner = app.clone();
@@ -123,6 +126,7 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Conn
     }
     let result = match area.as_str() {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
+        Some("files") => app.store.files(request).await,
         Some("ledger") => app.store.ledger(request).await,
         Some("memory") => app.store.memory(request).await,
         _ => bail!("Unknown local request."),
@@ -165,12 +169,16 @@ async fn connect(path: &Path) -> Result<UnixStream> {
     Ok(UnixStream::connect(path).await?)
 }
 
-pub(crate) async fn lead(run: &str, desktop: bool) -> Result<(UnixStream, String)> {
+pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<(UnixStream, String)> {
     timeout(TIMEOUT, async {
+        let cwd = match worker_cwd {
+            Some(cwd) => PathBuf::from(cwd),
+            None => std::env::current_dir()?,
+        };
         let mut io = connect(&path_for(&state_dir())).await?;
         write(
             &mut io,
-            &json!({"area":"lead","v":PROTOCOL,"run":run,"desktop":desktop}),
+            &json!({"area":"lead","v":PROTOCOL,"run":run,"desktop":worker_cwd.is_some(),"cwd":cwd}),
             MAX_REQUEST,
         )
         .await?;
