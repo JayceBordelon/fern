@@ -2,7 +2,7 @@
 
 Chat with Codex, Claude Code or Antigravity on macOS or Linux. Fern Desktop includes the Fern CLI and works without Ghostty or tmux. Install and sign in to each provider client you want to use.
 
-**Version 1.0.0.** This is the first Desktop release after the CLI previews. Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
+Update the bundled and standalone CLI together. The desktop verifies the daemon protocol and local home before chat starts.
 
 **Database compatibility.** The new daemon upgrades the ledger to v16. Before upgrading, finish active work, stop the old daemon and make a private backup of the database and its WAL files. An earlier build requires a matching backup. For isolated tests, set `FERN_HOME` to a new absolute directory and choose two distinct, unused ports with `FERN_HTTP_PORT` and `FERN_OTLP_PORT`.
 
@@ -24,7 +24,7 @@ Finder and the Dock use the dark green icon when Fern is closed. While Fern runs
 | Show local commands | `/` |
 | Inspect a tool | Expand it to see reported details such as the command, target, duration and exit code |
 | Expand or collapse all tools and plans | Ctrl+O |
-| Switch between Agents and Code | Ctrl+backtick, or C outside text fields |
+| Switch between Agents and Code | Ctrl+Backtick |
 | Interrupt a reply | Escape |
 
 Escape stops the current reply and leaves the editor open. A new message can go out immediately while earlier queued messages stay paused.
@@ -40,6 +40,8 @@ The progress line shows elapsed time, active tools and reported phases. **Thinki
 ## Conversations and approvals
 
 **Recent chats** stores up to 32 entries locally in the webview. New entries store a generic title, workspace path, session and run IDs, client, model and effort. The first message supplies a temporary in-memory title. The provider keeps the transcript.
+
+Each chat keeps its own delivery position and answered question IDs even after it leaves Recent chats. When you reopen a chat, Fern checks both message streams before forwarding anything. It rebuilds pending direct reply notices from the local ledger without storing a second copy of your reply.
 
 | Client | In chat | Reopening a chat |
 |---|---|---|
@@ -93,7 +95,7 @@ A pulse travels from sender to recipient. When two workers exchange a question, 
 
 Select a worker to see its changes in **Code**. The message button beside it opens its task, open question, final reply and messages. Escape closes the worker’s details. A question stays above the message box in either view. **Reply** answers that worker directly. See [Worker messages and activity](../docs/messages.md) for delivery and replay details.
 
-This chat’s Orchestrator receives workers’ messages after your own follow-ups. A question addressed to the Orchestrator or a result goes through at once. It joins a running Codex turn, and otherwise starts the next turn as soon as the Orchestrator is free. Notes travel with that delivery, or on their own at most every 30 seconds. They never appear as your messages. A turn that a worker started names it beside the model.
+This chat’s Orchestrator receives workers’ messages after your own follow-ups. A question or result wakes the Orchestrator immediately and brings all earlier notes from every worker in sequence order. Notes alone travel in bundles at most once every 30 seconds. Messages join a running turn when the client accepts them or start the next turn when the Orchestrator is free. A turn that a worker started names it beside the model.
 
 - Use `fern desktop --no-orchestrator` to omit the delegation prompt.
 - Use `fern desktop --attach <run>` to watch a run initially. Its terminal stays independent, and its Orchestrator receives its own messages.

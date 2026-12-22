@@ -356,7 +356,16 @@ test("A lead answer parks the draft without sending another answer or focusing C
   mount.find("crew-ask").children.at(-1).onclick();
   const field=mount.find("crew-reply").children[0];
   field.value="Yes, keep";field.oninput();
+  const form=mount.find("crew-reply")
+  let submits=0
+  form.requestSubmit=()=>submits++
+  const enter=repeat=>field.onkeydown({key:"Enter",repeat,preventDefault(){}})
+  enter(false)
+  enter(true)
+  assert.equal(submits,1)
   crew.message(msg(2,"lead","w1","answer","Keep it.",{re:1}));
+  await form.onsubmit({preventDefault(){}})
+  assert.deepEqual(replies,[],"A stale form sent a second answer before the next frame")
   render();
   assert.ok(document.activeElement===mount.find("crew-card"));
   const draft=mount.find("crew-draft");
@@ -368,12 +377,21 @@ test("A lead answer parks the draft without sending another answer or focusing C
   assert.equal(mount.find("crew-draft").children[0].value,"Yes, keep");
   await draft.onsubmit({preventDefault(){}});
   assert.equal(draft.children[0].value,"Yes, keep","A busy lead leaves the draft intact");
-  document.addEventListener("fern-deliver",({detail})=>{notes.push(detail);detail.id=7;});
-  await draft.onsubmit({preventDefault(){}});
+  const {promise,resolve}=Promise.withResolvers()
+  document.addEventListener("fern-note",({detail})=>{
+    notes.push(detail)
+    detail.delivery=promise
+  })
+  const sending=draft.onsubmit({preventDefault(){}})
+  await draft.onsubmit({preventDefault(){}})
+  assert.equal(notes.length,1)
+  assert.equal(field.value,"Yes, keep")
+  assert.ok(field.readOnly)
   assert.deepEqual(replies,[]);
   assert.equal(notes[0].run,run);
-  assert.equal(notes[0].label,"Note for the orchestrator");
   assert.match(notes[0].text,/w1.*#1[^]*Yes, keep/);
+  resolve("sent")
+  await sending
   assert.equal(mount.find("crew-draft"),undefined);
 });
 
@@ -405,7 +423,7 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   time.advance(10000);
   inbox.add(msg(9,"w2","lead","question","Keep the signature?"));
   assert.equal(inbox.poke(),true);
-  assert.deepEqual(sent[0][1],[9,8]);
+  assert.deepEqual(sent[0][1],[8,9]);
   assert.match(sent[0][0],/^Fern relayed 2 messages from workers in this run\./);
   assert.match(sent[0][0],/w2 · Coder · question · #9\nKeep the signature\?\nAnswer with worker_send \{"worker":"w2","re":9,"message":"…"\}\./);
   assert.equal(inbox.mark,null);
@@ -418,7 +436,7 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   time.advance(HOLD_MS-2001);
   assert.equal(sent.length,1);
   time.advance(1);
-  assert.deepEqual(sent.map(([,seqs])=>seqs),[[9,8],[10]]);
+  assert.deepEqual(sent.map(([,seqs])=>seqs),[[8,9],[10]]);
   inbox.finish(2,"sent");
   // A blocked wake retries even without a chat event.
   busy=true;
@@ -431,10 +449,10 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   assert.match(sent[2][0],/w1 · Coder · done \(idle\) · #14\nAll clear\./);
   assert.deepEqual(marks.at(-1),[run,14]);
   // The person's direct answer rides with the next wake.
-  inbox.note("The user answered question #9 directly.");
-  inbox.add(msg(15,"w2","lead","done","Kept it.",{status:"idle"}));
+  inbox.note("The user answered question #9 directly.",15)
+  inbox.add(msg(16,"w2","lead","done","Kept it.",{status:"idle"}));
   inbox.poke();
-  assert.match(sent[3][0],/#15\nKept it\.\n\nThe user answered question #9 directly\.$/);
+  assert.match(sent[3][0],/The user answered question #9 directly\.\n\nw2 · Coder · done \(idle\) · #16\nKept it\.$/);
 });
 
 test("Restart replays unconfirmed messages, once per run and sequence",()=>{
@@ -462,7 +480,41 @@ test("Restart replays unconfirmed messages, once per run and sequence",()=>{
   assert.equal(inbox.add(question),false);
 });
 
-test("An urgent wake bypasses recent notes without skipping them on replay",()=>{
+test("An answer closes a saved gap, survives a retry and belongs to only its own chat",()=>{
+  const sent=[]
+  let saved
+  const inbox=createInbox({...clock(),deliver:(text,batch)=>sent.push(batch.map(m=>m.seq)),
+    store:(run,seq,state)=>saved={seq,...state}})
+  const ask=msg(3,"w1","lead","question","Ready?")
+  inbox.reset(run,{seq:4,gaps:[3]})
+  assert.ok(inbox.add(ask))
+  inbox.poke()
+  inbox.answered(3)
+  inbox.finish(1,"retry")
+  assert.deepEqual(inbox.held(),[])
+  assert.deepEqual(saved.gaps,[])
+  assert.deepEqual(saved.answered,[3])
+  inbox.answered(7)
+  inbox.reset(run,saved)
+  assert.equal(inbox.add({...ask,seq:7}),false)
+  inbox.reset("another")
+  assert.ok(inbox.add({...ask,seq:7,run:"another"}))
+})
+
+test("Replayed mail waits for the snapshot even on a timer or manual flush",()=>{
+  const time=clock(), sent=[]
+  const inbox=createInbox({...time,deliver:text=>sent.push(text)})
+  inbox.reset(run)
+  inbox.add(msg(1,"w1","lead","question","Ready?"),true)
+  time.advance(HOLD_MS)
+  assert.equal(inbox.flush(),false)
+  assert.equal(sent.length,0)
+  inbox.settle()
+  assert.ok(inbox.poke())
+  assert.equal(sent.length,1)
+})
+
+test("A result takes earlier notes from every worker even within the note window",()=>{
   const time=clock(),sent=[];
   let saved;
   const inbox=createInbox({...time,deliver:(text,batch)=>sent.push(batch.map(m=>m.seq)),
@@ -471,18 +523,32 @@ test("An urgent wake bypasses recent notes without skipping them on replay",()=>
   inbox.add(msg(1,"w1","lead","note","A"));
   inbox.add(msg(2,"w1","lead","question","Q"));inbox.poke();inbox.finish(1,"sent");
   time.advance(1000);
-  const note=msg(3,"w1","lead","note","B"), done=msg(4,"w1","lead","done","D");
-  inbox.add(note);inbox.add(done);inbox.poke();inbox.finish(2,"steered");
-  assert.deepEqual(sent,[[2,1],[4]]);
-  inbox.reset(run,saved);
-  assert.ok(inbox.add(note));
-  assert.equal(inbox.add(done),false);
-  time.advance(HOLD_MS-1001);assert.equal(sent.length,2);
-  time.advance(1);assert.deepEqual(sent[2],[3]);
-  inbox.finish(3,"sent");
-  assert.deepEqual(saved.gaps,[]);
-  assert.equal(saved.seq,4);
-});
+  const earlier=[msg(3,"w1","lead","note","B"),msg(4,"w2","lead","note","C")]
+  const done=msg(5,"w1","lead","done","D")
+  for(const item of [...earlier,done])inbox.add(item)
+  assert.ok(inbox.poke())
+  inbox.finish(2,"steered")
+  assert.deepEqual(sent,[[1,2],[3,4,5]])
+  inbox.reset(run,saved)
+  for(const item of [...earlier,done])assert.equal(inbox.add(item),false)
+  assert.deepEqual(saved.gaps,[])
+  assert.equal(saved.seq,5)
+})
+
+test("A late replay gap survives the next receipt without changing the note window",()=>{
+  let saved
+  const inbox=createInbox({...clock(),deliver:()=>1,store:(run,seq,state)=>saved={seq,...state}})
+  inbox.reset(run)
+  inbox.add(msg(2,"w2","lead","question","Q"))
+  inbox.poke()
+  const note=msg(1,"w1","lead","note","Earlier")
+  inbox.add(note,true)
+  inbox.finish(1,"sent")
+  assert.deepEqual(saved.gaps,[1])
+  assert.equal(saved.lastNote,null)
+  inbox.reset(run,saved)
+  assert.ok(inbox.add(note))
+})
 
 test("A question wakes the lead even behind a full batch of notes",()=>{
   const sent=[];
@@ -490,8 +556,11 @@ test("A question wakes the lead even behind a full batch of notes",()=>{
   inbox.reset(run);
   for(let i=1;i<=20;i++)inbox.add(msg(i,"w1","lead","note","x".repeat(6000)));
   inbox.add(msg(21,"w2","lead","question","Urgent"));inbox.poke();
-  assert.equal(sent[0][0].seq,21);
-  assert.ok(inbox.held().length);
+  assert.equal(sent[0][0].seq,1)
+  assert.ok(inbox.held().length)
+  inbox.finish(1,"sent")
+  assert.ok(inbox.poke())
+  assert.deepEqual(sent.flat().map(m=>m.seq),Array.from({length:21},(_,i)=>i+1))
 });
 
 test("A long question keeps its last line and travels in a batch of its own",()=>{
@@ -499,8 +568,8 @@ test("A long question keeps its last line and travels in a batch of its own",()=
   const sent=[];
   const inbox=createInbox({...clock(),deliver:value=>sent.push(value)});
   inbox.reset(run);
-  inbox.add(msg(1,"w1","lead","note","Later"));
-  inbox.add(msg(2,"w1","lead","question",text));
+  inbox.add(msg(1,"w1","lead","question",text))
+  inbox.add(msg(2,"w1","lead","note","Later"))
   inbox.poke();
   assert.ok(sent[0].includes(text));
   assert.doesNotMatch(sent[0],/worker_status|Later/);
@@ -591,8 +660,12 @@ test("Replay keeps finished replies in the orchestrator card and only active wor
   crew.row({event:{...agent,kind:"agent_start",seq:1}});render();
   assert.deepEqual(stage(),["lead","w1"]);
   crew.row({worker_state:{...agent,state:"waiting",reason:"Build"}});render();
-  assert.deepEqual(stage(),["lead"]);
+  assert.deepEqual(stage(),["lead","w1"])
+  assert.equal(mount.find("crew-ask").hidden,true)
+  assert.match(mount.all("crew-hit")[1].getAttribute("aria-label"),/Build/)
   crew.message(msg(2,"w1","lead","question","Ready?"),{replay:true});render();
+  assert.equal(crew.row({worker_state:{...agent,state:"working",ts_ms:Number.MAX_SAFE_INTEGER}}),null)
+  assert.equal(crew.worker("w1").state,"waiting")
   assert.deepEqual(stage(),["lead","w1"]);
   const hit=mount.all("crew-hit")[1];hit.focus();
   crew.message(msg(3,"w1","lead","done","Completed review",{status:"idle"}),{replay:true});
@@ -731,3 +804,33 @@ test("A start shows a new seat until the worker joins",async()=>{
   assert.equal(mount.find("crew-ghost"),undefined);
   assert.deepEqual(mount.find("crew-row").children.map(n=>n.dataset.id),["lead","w1"]);
 });
+
+test("Escalating a peer question clears its peer status and preserves a completed attempt",()=>{
+  const crew=new Crew(run)
+  const agent={agent_id:"w1",run_id:run}
+  crew.row({event:{...agent,kind:"agent_start",seq:1}})
+  const ask=seq=>crew.message(msg(seq,"w1","w2","question","Ready?"))
+  const escalate=seq=>crew.message(msg(seq+1,"w1","lead","question","Ready?",{escalated_from:seq}))
+  ask(2)
+  const worker=crew.worker("w1")
+  assert.equal(worker.peerQuestion,2)
+  escalate(2)
+  assert.equal(worker.peerQuestion,null)
+  assert.equal(worker.question.seq,3)
+  ask(4)
+  crew.message(msg(5,"w1","lead","done","Done",{status:"idle"}))
+  const end=worker.end
+  crew.message(msg(6,"w1","lead","question","Ready?",{escalated_from:4}))
+  assert.equal(worker.end,end)
+  assert.equal(worker.state,"done")
+  assert.equal(worker.reply.text,"Done")
+  assert.equal(worker.question.seq,6)
+})
+
+test("A worker's accessible name announces its state once",async()=>{
+  const {label}=await import("../ui/live.js")
+  const worker={name:"Coder",state:"working"}
+  assert.equal(label(worker),"Coder, Working")
+  assert.equal(label({...worker,say:"Checking tests"}),"Coder, working, Checking tests")
+  assert.equal(label({...worker,state:"waiting",reason:"Waiting for tests"}),"Coder, Waiting for tests")
+})

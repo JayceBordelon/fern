@@ -12,31 +12,38 @@ for (const [name, value] of Object.entries(colors)) {
   document.documentElement.style.setProperty("--" + name, value);
 }
 
-// Store delivery positions and the note window locally. Message text stays in the ledger.
+// A chat keeps its own receipts even after it drops off the Recent chats list.
 const marksKey = "fern.lead.v1";
 function loadMark(run) {
   try {
     const row = JSON.parse(localStorage.getItem(marksKey))?.find?.(r => r?.run === run);
-    if (!Number.isSafeInteger(row?.seq)) return null;
-    return {seq: row.seq, gaps: Array.isArray(row.gaps) ? row.gaps.filter(Number.isSafeInteger) : [],
+    if (!row || row.seq !== null && !Number.isSafeInteger(row.seq)) return null
+    const ids = values => Array.isArray(values) ? values.filter(Number.isSafeInteger) : []
+    return {seq: row.seq, gaps: ids(row.gaps), answered: ids(row.answered), reported: ids(row.reported),
       lastNote: Number.isFinite(row.lastNote) ? row.lastNote : null};
   } catch { return null; }
 }
-function saveMark(run, seq, {gaps, lastNote}) {
+function saveMark(run, seq, state) {
   try {
     const rows = JSON.parse(localStorage.getItem(marksKey));
     const rest = Array.isArray(rows) ? rows.filter(r => r?.run !== run) : [];
-    localStorage.setItem(marksKey, JSON.stringify([{run, seq, gaps, lastNote}, ...rest].slice(0, 32)));
+    localStorage.setItem(marksKey, JSON.stringify([{run, seq, ...state}, ...rest]))
   } catch { /* Delivery still works until Fern closes. */ }
 }
 
 let crew = new Crew(), followed = "", connection = "connecting", generation = 0, liveThrough = -1;
 let own = null, leadState = "idle", frame = 0, poking = 0;
+let mailReady = false, initialRoster = true
 
 const layer = createLayer($("crew"), {reply, flush: () => inbox.flush(), code: id => code.worker(id)})
 const code = createCode((name, args) => bridge.core.invoke(name, args), layer,
   id => modelName(id === "lead" ? $("model").value : crew.workers.get(id)?.model))
 const inbox = createInbox({deliver, describe: id => crew.describe(id), store: saveMark});
+
+// The mailbox contains questions. Only the roster also contains their answers.
+function syncInbox() {
+  inbox.connected(!!own && own === followed && mailReady && connection === "live")
+}
 
 function paint() {
   frame = 0;
@@ -71,14 +78,16 @@ function deliver(text, batch) {
   const detail = {run: own, text, label: "For the orchestrator: " + summary(batch), id: null};
   document.dispatchEvent(new CustomEvent("fern-deliver", {detail}));
   if (!detail.id) return false;
-  leadState = "working";
-  layer.pulse({from: "lead", to: "lead", kind: "wake"});
   redraw();
   return detail.id;
 }
 document.addEventListener("fern-available", later);
 document.addEventListener("fern-delivery", ({detail: {id, result}}) => {
   const batch = inbox.finish(id, result);
+  if (batch && (result === "sent" || result === "steered")) {
+    layer.pulse({from: "lead", to: "lead", kind: "wake"})
+    redraw()
+  }
   const token = generation;
   if (batch && result === "sent") queueMicrotask(() => {
     if (token === generation && own === followed) credit(batch);
@@ -104,6 +113,11 @@ function credit(batch) {
   target.append(button);
 }
 
+function directNote(worker, text, re, seq) {
+  const said = text.length > 600 ? text.slice(0, 600) + "…" : text
+  inbox.note("The user answered question #" + re + " from " + crew.describe(worker) + " directly in Fern: " + said, seq)
+}
+
 async function reply(worker, text, re) {
   if (!bridge) throw new Error("Fern is not connected.");
   const run = followed;
@@ -112,8 +126,7 @@ async function reply(worker, text, re) {
   for (const p of crew.replied(worker, re, text, seq)) layer.pulse(p);
   if (inbox.run === run) {
     inbox.answered(re);
-    const said = text.length > 600 ? text.slice(0, 600) + "…" : text;
-    inbox.note("The user answered question #" + re + " from " + crew.describe(worker) + " directly in Fern: " + said);
+    directNote(worker, text, re, seq)
   }
   redraw();
 }
@@ -125,9 +138,12 @@ async function follow(run) {
   crew = new Crew(run);
   liveThrough = -1;
   connection = "connecting";
+  mailReady = false
+  initialRoster = true
   layer.reset();
   code.reset(run)
   inbox.reset(run && run === own ? run : null, run ? loadMark(run) : null);
+  syncInbox()
   redraw();
   if (!bridge) return;
   try {
@@ -159,7 +175,7 @@ document.addEventListener("fern-chat", ({detail: m}) => {
       own = m.run || null;
       leadState = "idle";
       if (own && own === followed && inbox.run !== own) void follow(own);
-      else if (own === followed) inbox.connected(true);
+      else syncInbox()
       break;
     case "sent":
       leadState = "working";
@@ -189,12 +205,17 @@ async function start() {
   await bridge.event.listen("live-connection", ({payload}) => {
     if (payload.run !== followed) return;
     connection = payload.status;
-    if (connection === "live") code.connected()
+    syncInbox()
+    if (connection === "live") {
+      initialRoster = false
+      code.connected()
+      later()
+    }
     redraw();
   });
   await bridge.event.listen("live-row", ({payload}) => {
     if (payload.file) return code.file(payload.file, connection === "live")
-    const change = crew.row(payload, {replay: connection !== "live"});
+    const change = crew.row(payload, {replay: connection !== "live", initialRoster})
     if (!change) return;
     // A lead in this chat shows its own starts. Another lead's starts arrive here first.
     if (change.started && connection === "live" && own !== followed) {
@@ -205,13 +226,18 @@ async function start() {
   await bridge.event.listen("live-msg", ({payload}) => {
     if (payload.run !== followed) return;
     if (payload.msg.from === "lead" && payload.msg.kind === "answer") inbox.answered(payload.msg.re);
-    for (const p of crew.message(payload.msg, {replay: payload.replay})) layer.pulse(p);
+    const {from, kind, by, to, text, re, seq} = payload.msg
+    if (from === "lead" && kind === "answer" && by === "user") directNote(to, text, re, seq)
+    for (const p of crew.message(payload.msg, {replay: payload.replay, initialRoster})) layer.pulse(p)
     redraw();
   });
   await bridge.event.listen("live-mail", ({payload}) => {
     if (payload.run !== followed) return;
-    if (payload.status === "live") inbox.settle();
-    else if (!inbox.add(payload.msg, payload.replay)) return;
+    if (payload.status === "live") {
+      mailReady = true
+      inbox.settle()
+      syncInbox()
+    } else if (!inbox.add(payload.msg, payload.replay)) return
     if (!payload.replay) later();
     redraw();
   });
