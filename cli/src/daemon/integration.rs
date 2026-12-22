@@ -689,7 +689,7 @@ async fn signals() {
         let waiting = invoke(&app, Some("r1"), None, "task_list", &json!({})).await.unwrap();
         assert_eq!(waiting, json!({"tasks":[{
             "worker":"w1","title":"linger","model":"claude-sonnet-5-5","status":"waiting",
-            "harness":"claude","task":"implement","role":"implementer","effort":"high","effort_source":"default",
+            "harness":"claude","task":"implement","role":"implementer","effort":"medium","effort_source":"default",
             "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null},
             "progress":null,"stage":null,"estimated_usd":null
         }]}));

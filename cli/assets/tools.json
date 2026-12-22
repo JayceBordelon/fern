@@ -76,7 +76,7 @@
         "effort": {
           "type": "string",
           "enum": ["low", "medium", "high", "xhigh", "max"],
-          "description": "Use this exact supported level. Omit it for the default."
+          "description": "Use this exact supported level. Omit it for the model's default."
         },
         "role": {
           "type": "string",
