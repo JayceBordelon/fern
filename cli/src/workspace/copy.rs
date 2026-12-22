@@ -15,8 +15,7 @@ fn generated(path: &Path) -> bool {
     matches!(
         path.file_name().and_then(|s| s.to_str()),
         Some(
-            ".git"
-                | ".fern"
+            ".fern"
                 | "target"
                 | "node_modules"
                 | "vendor"
@@ -47,7 +46,7 @@ fn entries(root: &Path, runs: Option<&Path>) -> Result<Option<Vec<PathBuf>>> {
             let kind = entry.file_type()?;
             if let Some(runs) = runs
                 && (path == runs
-                    || entry.file_name() == ".claude.json"
+                    || matches!(entry.file_name().to_str(), Some(".claude.json" | ".git"))
                     || (kind.is_dir() && generated(&path))
                     || !(kind.is_dir() || kind.is_file()))
             {
@@ -69,15 +68,26 @@ fn entries(root: &Path, runs: Option<&Path>) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(paths))
 }
 
-// Include inode and change time so replacements and edits with preserved mtimes count.
+fn open_file(path: &Path) -> Result<fs::File> {
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(file.metadata()?.is_file(), "Project file changed type.");
+    Ok(file)
+}
+
+// Timestamps alone can miss a same-size edit on a filesystem with a coarse clock.
 fn fingerprint(root: &Path, paths: &[PathBuf]) -> Result<[u8; 32]> {
     let mut hash = Sha256::new();
     let dir = root.symlink_metadata()?;
     hash.update(dir.ino().to_le_bytes());
     hash.update(dir.mtime().to_le_bytes());
     hash.update(dir.mtime_nsec().to_le_bytes());
+    let mut remaining = MAX_BYTES;
     for path in paths {
-        let meta = root.join(path).symlink_metadata()?;
+        let full = root.join(path);
+        let meta = full.symlink_metadata()?;
         hash.update(path.as_os_str().as_encoded_bytes());
         hash.update([0]);
         hash.update(meta.ino().to_le_bytes());
@@ -86,6 +96,13 @@ fn fingerprint(root: &Path, paths: &[PathBuf]) -> Result<[u8; 32]> {
         hash.update(meta.ctime_nsec().to_le_bytes());
         hash.update(meta.mtime().to_le_bytes());
         hash.update(meta.mtime_nsec().to_le_bytes());
+        if meta.is_file() {
+            ensure!(meta.len() <= remaining, "Project grew during comparison.");
+            let file = open_file(&full)?;
+            let bytes = io::copy(&mut file.take(meta.len() + 1), &mut hash)?;
+            ensure!(bytes == meta.len(), "Project changed during comparison.");
+            remaining -= bytes;
+        }
     }
     Ok(hash.finalize().into())
 }
@@ -109,19 +126,15 @@ pub(super) fn project(source: &Path, dest: &Path) -> Result<Option<Project>> {
             fs::create_dir(to)?;
             continue;
         }
-        let file = fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(from)?;
-        let meta = file.metadata()?;
-        ensure!(meta.is_file(), "Project changed during copy.");
+        let file = open_file(&from)?;
+        let permissions = file.metadata()?.permissions();
         let mut out = fs::File::create_new(to)?;
         let copied = io::copy(&mut file.take(remaining + 1), &mut out)?;
         if copied > remaining {
             return Ok(None);
         }
         remaining -= copied;
-        out.set_permissions(meta.permissions())?;
+        out.set_permissions(permissions)?;
     }
     let stamp = fingerprint(staging.path(), &paths)?;
     Ok(Some(Project { staging, stamp }))

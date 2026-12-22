@@ -469,6 +469,7 @@ mod tests {
         let cwd = source.to_str().unwrap();
         fs::create_dir(source.join("src"))?;
         fs::write(source.join("src/main"), "original")?;
+        fs::write(source.join("src/.git"), "gitdir: elsewhere")?;
         fs::write(source.join(".config"), "settings")?;
         std::os::unix::fs::symlink(&source, source.join("loop"))?;
         for dir in ["target", "src/node_modules", "dist", ".venv"] {
@@ -482,11 +483,21 @@ mod tests {
             let copy = run.join(id);
             assert_eq!(fs::read_to_string(copy.join("src/main"))?, "original");
             assert_eq!(fs::read_to_string(copy.join(".config"))?, "settings");
-            for skipped in ["target", "src/node_modules", "dist", ".venv", "loop"] {
+            for skipped in [
+                "target",
+                "src/node_modules",
+                "src/.git",
+                "dist",
+                ".venv",
+                "loop",
+            ] {
                 assert!(!copy.join(skipped).exists());
             }
         }
-        fs::write(run.join("w2/src/main"), "modified")?;
+        let edited = run.join("w2/src/main");
+        let original_time = edited.metadata()?.modified()?;
+        fs::write(&edited, "modified")?;
+        fs::File::open(&edited)?.set_modified(original_time)?;
         fs::remove_file(run.join("w3/.config"))?;
         fs::create_dir(run.join("w4/build"))?;
         fs::create_dir(run.join("w5"))?;
