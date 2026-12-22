@@ -324,7 +324,12 @@ export function createLayer(mount,actions={}){
   }
   function questionSection(worker,{seq,text}){
     const node=el("form","","crew-reply"), field=el("textarea"), send=el("button","Send reply","positive");
-    const note=el("small");
+    const note=el("small"), discard=el("button","Discard draft");
+    const part=section("Question #"+seq,el("p",text,"crew-quote"),node);
+    const form={worker,part,field,closed:false};
+    discard.type="button";discard.hidden=true;
+    discard.onclick=()=>{forms.delete(seq);fillCard();};
+    note.setAttribute("role","status");
     const problem=el("p","","crew-problem");
     problem.setAttribute("role","alert");problem.hidden=true;
     field.rows=2;field.maxLength=65536;
@@ -332,25 +337,57 @@ export function createLayer(mount,actions={}){
     const sync=()=>{send.disabled=!field.value.trim()||node.dataset.busy==="true";};
     field.oninput=sync;sync();
     field.onkeydown=event=>{
-      if(composing(event))return;
+      if(form.closed||composing(event))return;
       if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();if(!event.repeat)node.requestSubmit();}
     };
     node.onsubmit=async event=>{
       event.preventDefault();
       const value=field.value.trim();
       if(!value||node.dataset.busy==="true")return;
+      // An answer may already be in the model while the next frame is pending.
+      if(!form.closed&&!view.workers.find(w=>w.id===worker)?.questions.has(seq)){fillCard();return;}
       node.dataset.busy="true";sync();problem.hidden=true;
       try{
-        await actions.reply?.(worker,value,seq);
-        field.value="";
+        if(!form.closed)await actions.reply(worker,value,seq);
+        else if(view.lead?.own){
+          const detail={run:view.run,label:"Note for the lead",id:null,
+            text:"The user left a note about "+worker+"’s question #"+seq+":\n"+value};
+          document.dispatchEvent(new CustomEvent("fern-deliver",{detail}));
+          if(!detail.id)throw new Error("The lead is busy. Try again when the chat is ready.");
+        }else{
+          await navigator.clipboard.writeText(value);
+          set(note,"Note copied.");
+          return;
+        }
+        if(field.value.trim()===value)field.value="";
+        if(form.closed&&!field.value&&forms.get(seq)===form){forms.delete(seq);fillCard();}
       }catch(reason){
         problem.textContent=String(reason?.message||reason||"Could not send the reply.");
         problem.hidden=false;
       }finally{delete node.dataset.busy;sync();}
     };
-    node.append(field,send,note,problem);
-    const part=section("Question #"+seq,el("p",text,"crew-quote"),node);
-    return {part,field,note};
+    node.append(field,send,note,problem,discard);
+    form.update=w=>{
+      const closed=!w.questions.has(seq);
+      if(closed&&!form.closed&&node.contains(document.activeElement))card.focus({preventScroll:true});
+      form.closed=closed;
+      field.placeholder=closed?"Draft note":"Reply to "+nameOf(w);
+      field.setAttribute("aria-label",field.placeholder+" about question #"+seq);
+      if(!closed){
+        set(note,"Goes straight to "+nameOf(w)+" as an answer to this question.");
+        return;
+      }
+      node.classList.add("crew-draft");
+      discard.hidden=false;
+      const answered=w.history.some(entry=>entry.seq===seq&&entry.answered);
+      set(note,answered?"Already answered. Your draft is still here.":"Question closed. Your draft is still here.");
+      set(send,view.lead?.own?"Send note to lead":"Copy note");
+    };
+    return form;
+  }
+
+  function dropEmptyForms(){
+    for(const [seq,form] of forms)if(!form.field.value)forms.delete(seq);
   }
 
   function workerCard(w){
@@ -368,15 +405,15 @@ export function createLayer(mount,actions={}){
     if(Number.isFinite(w.cost))facts.push(el("span","Est. $"+w.cost.toFixed(w.cost>=.1?3:4),"crew-cost"));
     if(facts.length){const row=el("p","","crew-facts");row.append(...facts);parts.push(row);}
     if(w.say&&!finals.has(w.state)&&w.state!=="offline")parts.push(el("p",w.say,"crew-now"));
-    for(const seq of forms.keys())if(!w.questions.has(seq))forms.delete(seq);
     for(const question of w.questions.values()){
       const {seq}=question;
       if(!forms.has(seq))forms.set(seq,questionSection(w.id,question));
-      const {part,field,note}=forms.get(seq);
-      field.placeholder="Reply to "+nameOf(w);
-      field.setAttribute("aria-label",field.placeholder+" about question #"+seq);
-      set(note,"Goes straight to "+nameOf(w)+" as an answer to this question.");
-      parts.push(part);
+    }
+    for(const [seq,form] of forms){
+      if(form.worker!==w.id)continue;
+      if(!w.questions.has(seq)&&!form.field.value&&!form.closed){forms.delete(seq);continue;}
+      form.update(w);
+      parts.push(form.part);
     }
     if(w.reply)parts.push(section(w.reply.status==="failed"?"Failed":w.reply.status==="stopped"?"Stopped":"Final reply",el("p",w.reply.text||"(no reply)","crew-quote")));
     if(w.note&&w.note.seq!==w.reply?.seq)parts.push(section("Latest note",el("p",w.note.text,"crew-quote")));
@@ -442,7 +479,7 @@ export function createLayer(mount,actions={}){
     syncChildren(body,open==="lead"?leadCard():workerCard(w));
     card.setAttribute("aria-label",open==="lead"?"Lead":nameOf(w));
     body.scrollTop=scroll;
-    if(focused&&!body.contains(document.activeElement))shut.focus({preventScroll:true});
+    if(focused&&!body.contains(document.activeElement))card.focus({preventScroll:true});
     place();
   }
 
@@ -464,12 +501,12 @@ export function createLayer(mount,actions={}){
   }
 
   function show(id,{reply=false,focus=true}={}){
-    if(open!==id){forms.clear();body.scrollTop=0;}
+    if(open!==id){dropEmptyForms();body.scrollTop=0;}
     opener=reply?replyButton:nodes.get(id)?.hit||document.activeElement;
     open=id;card.hidden=false;
     for(const [key,n] of nodes)n.hit.setAttribute("aria-expanded",String(key===id));
     fillCard();
-    const first=forms.values().next().value;
+    const first=forms.get(view.questions?.find(q=>q.id===id)?.question.seq);
     if(reply&&first){
       first.field.focus({preventScroll:true});
       first.part.scrollIntoView?.({block:"nearest"});
@@ -481,7 +518,7 @@ export function createLayer(mount,actions={}){
     if(!open)return;
     const inside=card.contains(document.activeElement);
     if(opener===replyButton&&view?.questions?.[0]?.id!==open)opener=nodes.get(open)?.hit;
-    open=null;forms.clear();card.hidden=true;body.replaceChildren();
+    open=null;dropEmptyForms();card.hidden=true;body.replaceChildren();
     links.clear();roster.replaceChildren();heldList.replaceChildren();set(now,"Send to the lead now");
     for(const n of nodes.values())n.hit.setAttribute("aria-expanded","false");
     if((restore||inside)&&opener?.isConnected)opener.focus?.({preventScroll:true});
@@ -514,7 +551,7 @@ export function createLayer(mount,actions={}){
     queued.push({...p,at:Date.now()});
   }
   function reset(){
-    close();view=null;queued.length=0;announced=null;set(voice,"");
+    close();forms.clear();view=null;queued.length=0;announced=null;set(voice,"");
     for(const animation of flight.getAnimations?.({subtree:true})??[])animation.cancel();
     flight.replaceChildren();row.replaceChildren();centers.clear();nodes.clear();names.clear();
     mount.hidden=true;ask.hidden=true;

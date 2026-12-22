@@ -87,8 +87,13 @@ function checkLayout(Crew,createLayer,wide,tall){
   layer.render(crew.view());
   check(get(".crew-ask button").getBoundingClientRect().right<=wide,"Long name pushes Reply off screen");
   get(".crew-ask button").click();
+  const draft=get(".crew-reply textarea");
+  draft.value="Yes, keep";
+  draft.dispatchEvent(new Event("input"));
   crew.message({seq:21,from:"lead",to:"w1",kind:"answer",re:20,text:"Read the diff"});
   layer.render(crew.view());
+  check(document.activeElement===get(".crew-card"),"Lead answer moved focus to an action");
+  check(get(".crew-draft textarea")?.value==="Yes, keep","Lead answer lost the draft");
   get(".crew-close").click();
   check(document.activeElement===get('[data-id="w1"] button'),"Focus lost when the question is answered");
   parent.document.body.textContent=errors.join(", ")||"Layout passed";

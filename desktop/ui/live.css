@@ -160,6 +160,8 @@
 #chat #crew .crew-reply textarea:focus { border-color:var(--cream); outline:0; }
 #chat #crew .crew-reply button { margin:0; }
 .crew-reply small,.crew-problem { grid-column:1 / -1; margin:0; }
+.crew-draft small { grid-column:1; align-self:center; }
+#chat #crew .crew-draft button[type=button] { grid-area:2 / 2; margin:0; color:var(--detail); }
 .crew-problem { color:var(--warning); }
 
 .crew-history,.crew-roster { display:grid; gap:9px; margin:0; padding:0; list-style:none; }

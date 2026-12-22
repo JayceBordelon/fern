@@ -225,7 +225,38 @@ test("Every open question has its own draft and reply until answered by sequence
   layer.render(crew.view());
   assert.equal(crew.workers.get("w1").state,"working");
   assert.equal(mount.find("crew-ask").hidden,true);
-  assert.equal(mount.all("crew-reply").length,0);
+  assert.equal(mount.find("crew-draft").children[0].value,"First answer");
+});
+
+test("A lead answer parks the draft without sending another answer or focusing Close",async()=>{
+  const crew=new Crew(run), mount=dom();
+  const {createLayer}=await import("../ui/live.js");
+  const replies=[], notes=[];
+  const layer=createLayer(mount,{reply:(...args)=>replies.push(args)});
+  const render=()=>layer.render({...crew.view(),lead:{own:true}});
+  crew.message(msg(1,"w1","lead","question","Keep it?"));
+  render();
+  mount.find("crew-ask").children.at(-1).onclick();
+  const field=mount.find("crew-reply").children[0];
+  field.value="Yes, keep";field.oninput();
+  crew.message(msg(2,"lead","w1","answer","Keep it.",{re:1}));
+  render();
+  assert.ok(document.activeElement===mount.find("crew-card"));
+  const draft=mount.find("crew-draft");
+  assert.match(draft.textContent,/already answered/i);
+  assert.match(draft.textContent,/note to lead/i);
+  assert.equal(draft.children[0].value,"Yes, keep");
+  assert.deepEqual(replies,[]);
+  layer.close();layer.show("w1");
+  assert.equal(mount.find("crew-draft").children[0].value,"Yes, keep");
+  await draft.onsubmit({preventDefault(){}});
+  assert.equal(draft.children[0].value,"Yes, keep","A busy lead leaves the draft intact");
+  document.addEventListener("fern-deliver",({detail})=>{notes.push(detail);detail.id=7;});
+  await draft.onsubmit({preventDefault(){}});
+  assert.deepEqual(replies,[]);
+  assert.equal(notes[0].run,run);
+  assert.match(notes[0].text,/w1.*#1[^]*Yes, keep/);
+  assert.equal(mount.find("crew-draft"),undefined);
 });
 
 function clock(){
