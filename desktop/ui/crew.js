@@ -184,6 +184,7 @@ export class Crew {
     const text=msg.kind==="question"?safeText(msg.text):clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
     if(msg.from==="lead"){
+      if(msg.kind==="answer"&&msg.by==="user")entry.by="you";
       const targets=msg.to==="*"?msg.recipients:[msg.to];
       if(!Array.isArray(targets))return [];
       const pulses=[];

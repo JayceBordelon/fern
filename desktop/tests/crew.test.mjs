@@ -196,6 +196,9 @@ test("A question and the person's answer make a round trip",()=>{
   assert.deepEqual(w2.history.map(row=>[row.dir,row.kind,row.by??"",!!row.answered]),
     [["in","question","",true],["out","answer","you",false]]);
   assert.deepEqual(crew.replied("w9",1,"Nobody",11),[]);
+  const replay=new Crew(run);
+  replay.message(msg(10,"lead","w2","answer","Keep it.",{re:9,by:"user"}),{replay:true});
+  assert.equal(replay.workers.get("w2").history[0].by,"you");
 });
 
 test("Every open question has its own draft and reply until answered by sequence",async()=>{

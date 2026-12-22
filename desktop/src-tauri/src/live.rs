@@ -94,6 +94,9 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
         if to == "*" && let Some(recipients @ Value::Array(_)) = m.get("recipients") {
             msg["recipients"] = recipients.clone();
         }
+        if from == "lead" && kind == "answer" && m.get("by").is_some_and(|by| by == "user") {
+            msg["by"] = "user".into();
+        }
         msg
     })
 }
@@ -215,45 +218,20 @@ async fn mailbox(
     after
 }
 
-fn reply_request(worker: &str, message: &str, re: i64) -> Result<Value, &'static str> {
+fn reply_request(run: &str, worker: &str, message: &str, re: i64) -> Result<Value, &'static str> {
     if !party(worker) || matches!(worker, "lead" | "*") {
         return Err("Choose one worker to answer.");
     }
-    if message.trim().is_empty() {
+    if message.trim().is_empty() || message.contains('\0') {
         return Err("Write a reply.");
     }
-    if re < 0 {
+    if re <= 0 {
         return Err("This question is no longer open.");
     }
-    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"worker_send","arguments":{"worker":worker,"message":message,"re":re}}});
-    if body.to_string().len() > MAX_ROW {
-        return Err("Keep the reply under 8 MiB.");
+    if message.len() > 16 * 1024 {
+        return Err("Keep the reply under 16 KiB.");
     }
-    Ok(body)
-}
-
-/// A refused call comes back as text. Show only a short, plain reason.
-fn outcome(answer: &Value) -> Result<i64, String> {
-    let refused = answer["result"]["isError"] == true || !answer["error"].is_null();
-    if !refused && answer["result"].is_object() {
-        return answer["result"]["content"][0]["text"]
-            .as_str()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .and_then(|report| report["seq"].as_i64())
-            .filter(|seq| *seq > 0)
-            .ok_or_else(|| "Fern did not confirm the reply.".to_owned());
-    }
-    let reason = answer
-        .pointer("/result/content/0/text")
-        .or_else(|| answer.pointer("/error/message"))
-        .and_then(Value::as_str)
-        .unwrap_or("Fern did not take the reply.");
-    let words = clean(reason)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    Err(words.chars().take(300).collect())
+    Ok(json!({"run":run,"worker":worker,"message":message,"re":re}))
 }
 
 pub struct Live {
@@ -325,25 +303,14 @@ impl Live {
         if shown.as_deref() != Some(run) {
             return Err("This run is no longer shown.".into());
         }
-        let body = reply_request(worker, message, re)?;
-        let response = self
-            .http
-            .post(format!("{}/mcp", daemon()))
-            .header("x-fern-run", run)
-            .json(&body)
-            .timeout(TIMEOUT)
-            .send()
-            .await
-            .map_err(|_| "Cannot reach Fern.")?;
-        if response.status() != StatusCode::OK {
-            return Err("Fern did not take the reply.".into());
-        }
-        outcome(
-            &response
-                .json()
-                .await
-                .map_err(|_| "Invalid answer from Fern.")?,
-        )
+        let body = reply_request(run, worker, message, re)?;
+        let report = fern::local::request("reply", body).await.map_err(
+            |_| "Fern could not confirm the reply. Check the worker’s messages before retrying.",
+        )?;
+        report["seq"]
+            .as_i64()
+            .filter(|seq| *seq > 0)
+            .ok_or_else(|| "Fern did not confirm the reply.".to_owned())
     }
 
     async fn replace(&self, run: Option<String>, next: impl Future<Output = ()> + Send + 'static) {
@@ -717,38 +684,28 @@ mod tests {
 
     #[test]
     fn a_reply_is_one_worker_send_with_its_question() {
-        let request = reply_request("w2", "Keep it.", 9).unwrap();
-        assert_eq!(request["method"], "tools/call");
+        let request = reply_request("r1", "w2", "Keep it.", 9).unwrap();
         assert_eq!(
-            request["params"],
-            json!({"name":"worker_send","arguments":{"worker":"w2","message":"Keep it.","re":9}})
+            request,
+            json!({"run":"r1","worker":"w2","message":"Keep it.","re":9})
         );
+        let echo = json!({"msg":{"run":"r1","v":1,"from":"lead","to":"w2","kind":"answer",
+            "text":"Keep it.","seq":10,"re":9,"by":"user"}});
+        assert_eq!(parse_msg(&echo.to_string(), "r1").unwrap()["by"], "user");
         for (worker, message, re) in [
             ("*", "x", 1),
             ("lead", "x", 1),
             ("w2", " ", 1),
-            ("w2", "x", -1),
+            ("w2", "x", 0),
             ("../w2", "x", 1),
         ] {
             assert!(
-                reply_request(worker, message, re).is_err(),
+                reply_request("r1", worker, message, re).is_err(),
                 "{worker} {message} {re}"
             );
         }
-        assert!(reply_request("w2", &"x".repeat(MAX_ROW), 1).is_err());
-        let mut ok =
-            json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}]}});
-        assert!(outcome(&ok).is_err());
-        ok["result"]["content"][0]["text"] = r#"{"worker":"w2","seq":10}"#.into();
-        assert_eq!(outcome(&ok), Ok(10));
-        let refused = json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,
-            "content":[{"type":"text","text":"w2 is\u{7} done.\n\nStart a new worker."}]}});
-        assert_eq!(
-            outcome(&refused),
-            Err("w2 is done. Start a new worker.".into())
-        );
-        assert!(outcome(&json!({"error":{"code":-32601,"message":"Method not found"}})).is_err());
-        assert!(outcome(&json!({})).is_err());
+        assert!(reply_request("r1", "w2", &"é".repeat(8192), 1).is_ok());
+        assert!(reply_request("r1", "w2", &"é".repeat(8193), 1).is_err());
         block_on(async {
             let live = Live::new();
             assert!(live.reply("r1", "w2", "Keep it.", 9).await.is_err());
