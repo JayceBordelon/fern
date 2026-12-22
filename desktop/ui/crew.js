@@ -62,7 +62,9 @@ export class Crew {
     this.workers=new Map();
     this.starting=new Map();
     this.calls=new Map();
-    this.seen=new Set();
+    this.finished=new Set();
+    this.received=-1;
+    this.sent=-1;
     this.after=-1;
     this.joined=0;
   }
@@ -167,9 +169,14 @@ export class Crew {
 
   // One protocol v1 message. Replayed history changes state but never travels.
   message(msg,{replay=false,now=Date.now()}={}){
-    if(!msg||!Number.isSafeInteger(msg.seq)||this.seen.has(msg.seq)||!kinds.has(msg.kind))return [];
+    if(!msg||!Number.isSafeInteger(msg.seq)||!kinds.has(msg.kind))return [];
     if(msg.from!=="lead"&&!/^w\d{1,9}$/.test(msg.from)||msg.kind==="done"&&!Object.hasOwn(ended,msg.status))return [];
-    this.seen.add(msg.seq);
+    if(msg.from!=="lead"&&msg.to!=="lead")return [];
+    // Both streams carry incoming messages in sequence. Only the roster carries
+    // outgoing messages, which may still be catching up with the mailbox.
+    const cursor=msg.from==="lead"?"sent":"received";
+    if(msg.seq<=this[cursor])return [];
+    this[cursor]=msg.seq;
     const at=Number.isFinite(msg.ts_ms)?msg.ts_ms:now, text=clean(msg.text);
     const entry={seq:msg.seq,at,kind:msg.kind,text,re:msg.re??null,status:msg.status??null};
     if(msg.from==="lead"){
@@ -187,7 +194,6 @@ export class Crew {
       }
       return pulses;
     }
-    if(msg.to!=="lead")return [];
     const w=this.worker(msg.from);
     this.remember(w,{...entry,dir:"in"});
     if(msg.seq>=w.seq){
@@ -213,9 +219,8 @@ export class Crew {
   // The lead's own worker_start and worker_send calls, as the chat reports them.
   call(item,now=Date.now()){
     const tool=fernTool(item);
-    if(!tool||typeof item.id!=="string")return [];
+    if(!tool||typeof item.id!=="string"||this.finished.has(item.id))return [];
     const call=this.calls.get(item.id)??{tool,sent:false,worker:"",text:"",re:null,status:"inProgress"};
-    this.calls.set(item.id,call);
     if(typeof item.worker==="string"&&item.worker)call.worker=line(item.worker,16);
     const text=clean(argument(item,"Message")||argument(item,"Title")||item.target||"");
     if(text)call.text=text;
@@ -223,6 +228,12 @@ export class Crew {
     if(argument(item,"Re")&&Number.isSafeInteger(re))call.re=re;
     const before=call.status;
     if(typeof item.status==="string")call.status=item.status;
+    if(call.status==="inProgress")this.calls.set(item.id,call);
+    else{
+      this.calls.delete(item.id);
+      this.finished.add(item.id);
+      if(this.finished.size>MAX_HISTORY)this.finished.delete(this.finished.values().next().value);
+    }
     const failed=["failed","declined","interrupted"].includes(call.status);
     const pulses=[];
     if(tool==="worker_start"){

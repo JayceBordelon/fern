@@ -65,7 +65,7 @@ test("Replayed history changes state but never travels, and a final state holds"
   assert.deepEqual(feed(crew,["{\"snapshot\":\"begin\"}",...lines]),[]);
   assert.equal(crew.workers.get("w1").state,"done");
   // A late, older question cannot reopen a finished worker.
-  assert.deepEqual(crew.message(msg(7,"w1","lead","question","Still there?")),[{from:"w1",to:"lead",kind:"question",status:null}]);
+  assert.deepEqual(crew.message(msg(7,"w1","lead","question","Still there?")),[]);
   assert.equal(crew.workers.get("w1").state,"done");
   assert.equal(crew.view().questions.length,1);
   // The same sequence number never counts twice.
@@ -164,6 +164,24 @@ test("Broadcast history and traffic follow the recipients recorded at send time"
     assert.deepEqual(pulses.map(p=>p.to),replay?[]:["w1","w3"]);
     assert.deepEqual(crew.message(broadcast),[]);
   }
+});
+
+test("Long runs forget finished calls and keep replay idempotent across both directions",()=>{
+  const crew=new Crew(run);
+  const first=msg(1,"w1","lead","note","first");
+  crew.message(first);
+  for(let seq=2;seq<=1000;seq++){
+    crew.message(msg(seq*2,"w1","lead","note","Progress "+seq));
+    crew.call({id:"send"+seq,text:"mcp__fern__worker_send",worker:"w1",status:"completed",target:"Note "+seq});
+  }
+  assert.equal(crew.workers.get("w1").history.length,60);
+  for(const collection of Object.values(crew)){
+    if(collection instanceof Map||collection instanceof Set)assert.ok(collection.size<=60);
+  }
+  assert.deepEqual(crew.message(first),[]);
+  // The mailbox can pass a lead send that only the roster stream sees.
+  assert.equal(crew.message(msg(801,"lead","w1","note","From lead")).length,1);
+  assert.deepEqual(crew.message(msg(801,"lead","w1","note","From lead")),[]);
 });
 
 test("A question and the person's answer make a round trip",()=>{
