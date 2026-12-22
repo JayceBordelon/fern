@@ -39,7 +39,8 @@ Rules and non-obvious details for coding agents working on Fern.
 
 ## Releases
 
-- Bump the release version in its only home, `cli/Cargo.toml`, add a `CHANGELOG.md` section and squash-merge one release PR to `main`. `.github/workflows/release.yml` tags `v<version>`, publishes the four tarballs and updates `JayceBordelon/homebrew-fern`. Never push a tag by hand.
+- Bump the release version in its only home, `cli/Cargo.toml`, add a `CHANGELOG.md` section and squash-merge one release PR to `main`. `.github/workflows/ci.yml` tags `v<version>`, publishes the four CLI tarballs and the Linux desktop archive and updates `JayceBordelon/homebrew-fern`. Never push a tag by hand.
+- CI tests pull requests only. A push to `main` lints and builds, so merge a pull request whose `ci-ok` check passed on an up to date base.
 - Check formula edits in a scratch tap (inside the `homebrew/brew` container on macOS with an older Xcode), never the real tap.
 - Only maintainers deploy `server/` after merge. Agents must never run `supabase db push`, `functions deploy` or `config push`. See the [deploy instructions](server/README.md#deploy).
 
