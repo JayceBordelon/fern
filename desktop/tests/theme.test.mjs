@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {readFileSync} from "node:fs";
+import {fakeDom} from "./fake-dom.mjs";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const palette = JSON.parse(read("../../cli/assets/palette.json"));
@@ -14,9 +15,19 @@ const light = selector => {
   return body;
 };
 
-// view.js writes the palette inline on the root. Both themes have to come from there.
+// app.js writes the palette inline on the root. Both themes have to come from there.
 const raw = {...Object.fromEntries(Object.entries(palette.tones).map(([name, {hex}]) => [name, hex])), ...palette.desktop.colors};
 const inline = Object.fromEntries(Object.entries(raw).map(([name, hex]) => ["--" + name, hex]));
+test("The window installs the palette used for theme contrast checks", async () => {
+  fakeDom();
+  globalThis.window = {fernPalette: palette};
+  globalThis.requestAnimationFrame = () => 1;
+  const applied = {};
+  document.documentElement.style.setProperty = (name, value) => { applied[name] = value; };
+  await import("../ui/app.js");
+  assert.deepEqual(applied, inline);
+});
+
 const scope = (own, parent) => ({own, parent});
 const dark = scope(inline);
 const day = scope(light("body"), scope({...inline, ...themes.find(([name]) => name === ":root[data-appearance=light]")[1]}));
