@@ -1,4 +1,4 @@
-//! A source link reveals a workspace item. Never execute it or serve its contents.
+//! Share the same destination check for chat links, previews and explicit reveals.
 use super::{Chat, Result};
 use reqwest::Url;
 use std::path::{Path, PathBuf};
@@ -34,10 +34,16 @@ fn destination(root: &Path, href: &str) -> Option<Destination> {
     // URL conversion drops #Lx-Ly. File references may also use path:line:column.
     let file = url.to_file_path().ok()?;
     let path = file.to_str()?.split(':').next()?;
-    let resolved = Path::new(path).canonicalize().ok()?;
-    resolved
-        .starts_with(root)
-        .then_some(Destination::File(resolved))
+    file_destination(root, Path::new(path)).map(Destination::File)
+}
+
+// Viewer paths are already decoded and can contain literal URL punctuation.
+pub(crate) fn file_destination(root: &Path, path: &Path) -> Option<PathBuf> {
+    if !root.is_absolute() || root.canonicalize().ok()? != root {
+        return None;
+    }
+    let resolved = root.join(path).canonicalize().ok()?;
+    resolved.starts_with(root).then_some(resolved)
 }
 
 #[tauri::command]
@@ -56,12 +62,24 @@ pub async fn open_reference(chat: State<'_, Chat>, key: u64, href: String) -> Re
         .ok()
         .flatten()
         .ok_or("Choose an HTTPS link or an existing file inside this workspace.")?;
+    open(dest, false).await
+}
+
+pub(crate) async fn reveal(file: PathBuf, browser: bool) -> Result<()> {
+    open(Destination::File(file), browser).await
+}
+
+async fn open(dest: Destination, browser: bool) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut cmd = Command::new("/usr/bin/open");
     #[cfg(target_os = "linux")]
     let mut cmd = Command::new("/usr/bin/xdg-open");
     match dest {
         Destination::Web(url) => cmd.arg(url.as_str()),
+        Destination::File(file) if browser => {
+            let url = Url::from_file_path(file).map_err(|_| "Could not open this file.")?;
+            cmd.arg(url.as_str())
+        }
         #[cfg(target_os = "macos")]
         Destination::File(file) => cmd.arg("-R").arg(file),
         #[cfg(target_os = "linux")]

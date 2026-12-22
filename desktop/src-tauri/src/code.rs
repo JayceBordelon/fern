@@ -3,6 +3,7 @@
 mod git;
 #[cfg(test)]
 mod tests;
+pub mod viewer;
 
 use futures_util::{StreamExt, stream};
 use git::Checkout;
@@ -64,7 +65,10 @@ impl Code {
     // A new prompt or a resumed chat must never advance the starting point.
     pub async fn start(&self, run: &str, path: &Path) {
         let mut leads = self.leads.lock().await;
-        let start = if let Some(i) = leads.iter().position(|entry| entry.run == run) {
+        let start = if let Some(i) = leads
+            .iter()
+            .position(|entry| entry.run == run && entry.path == path)
+        {
             leads.remove(i).unwrap()
         } else {
             Arc::new(Start {
@@ -101,11 +105,9 @@ impl Code {
                 return Ok(trees);
             }
         }
-        let reply = fern::local::request("worktrees", json!({"run":run}))
-            .await
-            .map_err(|_| "Cannot reach Fern.")?;
+        let reply = registered(run).await?;
         for (id, value) in reply.as_object().ok_or(CLOSED)? {
-            if author.is_some_and(|wanted| id != wanted) {
+            if trees.contains_key(id) || author.is_some_and(|wanted| id != wanted) {
                 continue;
             }
             let path = value["path"].as_str().ok_or(CLOSED)?;
@@ -114,6 +116,12 @@ impl Code {
         }
         Ok(trees)
     }
+}
+
+async fn registered(run: &str) -> Result<Value> {
+    fern::local::request("worktrees", json!({"run":run}))
+        .await
+        .map_err(|_| "Cannot reach Fern.")
 }
 
 async fn list((author, tree): (String, Tree)) -> (String, Result<git::Changes>) {

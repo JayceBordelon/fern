@@ -145,7 +145,7 @@ async fn lead_preserves_initial_edits_and_untracked_files_across_turns() {
 }
 
 #[tokio::test]
-async fn untracked_folders_collapse_and_a_large_list_still_shows_changes() {
+async fn untracked_files_in_new_folders_are_selectable_and_large_lists_stay_bounded() {
     let repo = repo();
     let root = repo.path().canonicalize().unwrap();
     let tree = Checkout::start(&root).await.unwrap();
@@ -154,7 +154,7 @@ async fn untracked_folders_collapse_and_a_large_list_still_shows_changes() {
     fs::write(root.join("generated/file"), "generated").unwrap();
     assert_eq!(
         json!(tree.changes(".").await.unwrap().files),
-        json!({"generated/":"?"})
+        json!({"generated/file":"?"})
     );
     for i in 0..4002 {
         fs::write(root.join(format!("{i:04}{}", "x".repeat(134))), "").unwrap();
@@ -215,8 +215,7 @@ async fn preview_limits_cover_binary_long_and_oversized_files_on_both_sides() {
     for (name, content, reason) in [
         ("binary", vec![0, 1], "Binary"),
         ("nonutf8", vec![255], "Binary"),
-        ("huge", vec![b'x'; 524289], "Too large"),
-        ("tall", vec![b'\n'; 8001], "Too large"),
+        ("huge", vec![b'x'; git::LIMIT + 1], "Too large"),
     ] {
         fs::write(root.join(name), content).unwrap();
         for side in [Side::File, Side::Diff] {

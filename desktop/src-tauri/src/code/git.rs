@@ -13,7 +13,7 @@ use tokio::{
     process::Command,
 };
 
-const LIMIT: usize = 512 * 1024;
+pub(super) const LIMIT: usize = 2 * 1024 * 1024;
 const LARGE: &str = "Too large to preview.";
 const BINARY: &str = "Binary file.";
 const UNAVAILABLE: &str = "Cannot read this checkout.";
@@ -109,7 +109,7 @@ async fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
     }
 }
 
-fn safe(path: &str) -> bool {
+pub(super) fn safe(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 4096
         && !path.contains('\0')
@@ -118,7 +118,7 @@ fn safe(path: &str) -> bool {
             .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
 }
 
-fn private(path: &str) -> bool {
+pub(super) fn private(path: &str) -> bool {
     path.split('/').any(|part| {
         let name = part.to_ascii_lowercase();
         matches!(
@@ -142,11 +142,18 @@ fn private(path: &str) -> bool {
 
 // Open each component relative to the preceding handle. Neither a link in a
 // parent directory nor a file swapped out for a pipe may escape or stall a read.
-fn read_file(root: &Path, path: &str, limit: usize) -> Original {
+pub(super) fn read_file(root: &Path, path: &str, limit: usize) -> Original {
     if private(path) {
         return Err("Private file.");
     }
-    let mut file = File::open(root).map_err(|_| UNAVAILABLE)?;
+    let mut file = File::from(
+        rustix::fs::open(
+            root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| UNAVAILABLE)?,
+    );
     for part in path.split('/') {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         file = match openat(&file, part, flags, Mode::empty()) {
@@ -175,9 +182,6 @@ fn read_file(root: &Path, path: &str, limit: usize) -> Original {
 fn text(bytes: Vec<u8>) -> Result<String> {
     if bytes.contains(&0) {
         return Err(BINARY);
-    }
-    if bytes.iter().filter(|&&b| b == b'\n').count() > 8000 {
-        return Err(LARGE);
     }
     String::from_utf8(bytes).map_err(|_| BINARY)
 }
@@ -240,8 +244,6 @@ impl Checkout {
             "ls-files",
             "--others",
             "--exclude-standard",
-            "--directory",
-            "--no-empty-directory",
             "-z",
             "--",
             scope,

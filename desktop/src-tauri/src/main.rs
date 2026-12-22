@@ -100,6 +100,8 @@ fn main() {
             render_failed,
             follow,
             live_reply,
+            code::viewer::view_load,
+            code::viewer::view_reveal,
             code::code_files,
             code::code_preview,
             history::local_data,

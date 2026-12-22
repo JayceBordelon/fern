@@ -1708,3 +1708,27 @@ fn replay_and_subagents_cannot_show_a_file() {
         &unexpected,
     );
 }
+
+#[tokio::test]
+async fn viewer_rejects_foreign_runs_and_stale_chat_keys() {
+    let (tx, _rx) = mpsc::channel(1);
+    let workspace = env::current_dir().unwrap();
+    let chat = Chat(Mutex::new(Some(Session {
+        run: "run-a".into(),
+        key: 3,
+        scope: String::new(),
+        desk: std::sync::Arc::new(std::sync::Mutex::new(fern::handoff::Desk::new("codex"))),
+        capture: None,
+        workspace: workspace.clone(),
+        tx,
+        task: tokio::spawn(async {}),
+    })));
+    assert!(chat.workspace("run-b", Some(3)).await.is_err());
+    assert!(chat.workspace("run-a", Some(2)).await.is_err());
+    assert_eq!(
+        chat.workspace("run-a", None).await.unwrap(),
+        Some(workspace)
+    );
+    chat.shutdown().await;
+    assert!(chat.workspace("run-a", None).await.is_err());
+}

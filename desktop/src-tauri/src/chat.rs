@@ -165,6 +165,7 @@ impl fmt::Debug for Action {
 #[derive(Default)]
 pub struct Chat(Mutex<Option<Session>>);
 struct Session {
+    run: String,
     key: u64,
     scope: String,
     desk: std::sync::Arc<std::sync::Mutex<fern::handoff::Desk>>,
@@ -174,6 +175,21 @@ struct Session {
     task: JoinHandle<()>,
 }
 impl Chat {
+    pub(crate) async fn workspace(&self, run: &str, key: Option<u64>) -> Result<Option<PathBuf>> {
+        let current = self.0.lock().await;
+        match current.as_ref() {
+            Some(s) if s.run == run && key.is_none_or(|k| k == s.key) => {
+                Ok(Some(s.workspace.clone()))
+            }
+            None if key.is_none()
+                && crate::live::attachment(env::args_os(), None).as_deref() == Some(run) =>
+            {
+                Ok(None)
+            }
+            _ => Err("Reopen this chat to view files.".into()),
+        }
+    }
+
     pub async fn shutdown(&self) {
         let _ = time::timeout(Duration::from_millis(500), async {
             let session = self.0.lock().await.take();
@@ -227,6 +243,7 @@ pub async fn chat_open(
     )));
     let observed = desk.clone();
     let recording = capture.clone();
+    let session_run = run.clone();
     let task = tokio::spawn(async move {
         // Capture the baseline before the first prompt, without holding the session lock.
         code.start(&run, &options.workspace).await;
@@ -274,6 +291,7 @@ pub async fn chat_open(
         }
     });
     *session = Some(Session {
+        run: session_run,
         scope,
         desk,
         capture,
