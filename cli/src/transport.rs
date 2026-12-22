@@ -352,10 +352,10 @@ async fn send_rpc(
         if id.is_none() {
             return Ok::<_, anyhow::Error>(Value::Null);
         }
-        Ok(response
+        response
             .json::<Value>()
             .await
-            .context("Invalid reply from the Fern daemon.")?)
+            .context("Invalid reply from the Fern daemon.")
     }
     .await;
     let id = id?;
