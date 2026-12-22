@@ -237,6 +237,14 @@ fn delete(conn: &mut Connection, request: &Value) -> Result<Value> {
         params_from_iter(&values),
     )?;
     forget(&tx)?;
+    // Erasing a workspace or one of its runs also erases the task text filed there.
+    if FIELDS
+        .iter()
+        .all(|field| *field == "run_id" || request.get(field).is_none())
+    {
+        let (workspace, _) = scope(request)?;
+        crate::store::tasks::erase(&tx, workspace, request["run_id"].as_str())?;
+    }
     tx.commit()?;
     Ok(json!({"deleted": deleted}))
 }

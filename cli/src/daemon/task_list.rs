@@ -1,4 +1,4 @@
-//! Public task details for the driver, joined to the live Fern worker roster.
+//! Public details of one agent, joined to the live Fern worker roster.
 use super::*;
 
 #[derive(Default)]
@@ -37,29 +37,24 @@ impl Log {
         }
     }
 
-    pub(super) fn task_list(&self, run: &str, workers: Vec<Value>) -> Value {
-        let mut tasks = Vec::new();
-        for mut worker in workers {
-            let (Some(id), Some(status)) = (worker["worker"].as_str(), worker["status"].as_str())
-            else {
-                continue;
-            };
-            let key = (run.to_owned(), id.to_owned());
-            let Some(task) = self.tasks.get(&key) else {
-                continue;
-            };
-            let state = self.turns.get(&key).and_then(Turn::state);
-            if status == "working" && state.is_some_and(|s| s["worker_state"]["state"] == "waiting")
-            {
-                worker["status"] = "waiting".into();
-            }
-            let step = self.milestones.get(&key).map(|m| &m["milestone"]);
-            worker["title"] = json!(task.title);
-            worker["progress"] = json!(step.map(|m| json!({"done":m["done"],"total":m["total"]})));
-            worker["stage"] = json!(step.map(|m| &m["label"]));
-            worker["estimated_usd"] = json!(task.estimated_usd);
-            tasks.push(worker);
+    pub(super) fn agent_row(&self, run: &str, mut worker: Value) -> Value {
+        let (Some(id), Some(status)) = (worker["worker"].as_str(), worker["status"].as_str())
+        else {
+            return worker;
+        };
+        let key = (run.to_owned(), id.to_owned());
+        let state = self.turns.get(&key).and_then(Turn::state);
+        if status == "working" && state.is_some_and(|s| s["worker_state"]["state"] == "waiting") {
+            worker["status"] = "waiting".into();
         }
-        json!({"tasks":tasks})
+        let task = self.tasks.get(&key);
+        let step = self.milestones.get(&key).map(|m| &m["milestone"]);
+        if let Some(title) = task.and_then(|t| t.title.as_ref()) {
+            worker["title"] = json!(title);
+        }
+        worker["progress"] = json!(step.map(|m| json!({"done":m["done"],"total":m["total"]})));
+        worker["stage"] = json!(step.map(|m| &m["label"]));
+        worker["estimated_usd"] = json!(task.and_then(|t| t.estimated_usd));
+        worker
     }
 }

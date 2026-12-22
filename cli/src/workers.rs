@@ -4,7 +4,10 @@ use crate::{
     daemon::{Daemon, messages::message},
     failures, harness, local, now_ms,
     process::Descendants,
-    router, workspace,
+    router,
+    store::tasks::{State, Task},
+    tasks::{Creator, LEAD, reason},
+    workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
@@ -13,10 +16,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     process::Stdio,
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -39,6 +39,17 @@ const RECONNECT: &str = "Reconnecting...";
 static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:quota (?:has been |is )?(?:reached|exceeded|exhausted|depleted)|(?:usage|rate) limit (?:reached|exceeded)|hit your usage limit|out of quota|quota_exceeded|insufficient_quota)\b").unwrap()
 });
+
+/// What happened when the dispatcher tried to start a task.
+pub(crate) enum Claim {
+    Started,
+    /// It was cancelled, held or claimed in the meantime.
+    Gone,
+    /// It stays queued for this public reason and is tried again.
+    Refused(&'static str),
+    /// Nothing was launched. The route is the one this claim picked, if it got that far.
+    Failed(String, Option<Value>),
+}
 
 /// Only a fixed, public failure category can reach telemetry. Harness errors may contain secrets.
 fn failure_code(reason: &str) -> &'static str {
@@ -78,28 +89,9 @@ fn source(harness: &str) -> &str {
 
 #[derive(Default)]
 pub(crate) struct Workers {
-    next: AtomicU64,
-    all: Mutex<HashMap<String, Worker>>,
-    changes: tokio::sync::Mutex<()>,
-}
-
-// Claim one predecessor while the changes lock is released for worktree setup.
-// Only a successful launch consumes the retry, even if the start is cancelled.
-struct RetryClaim<'a> {
-    workers: &'a Workers,
-    previous: Option<&'a Worker>,
-}
-
-impl Drop for RetryClaim<'_> {
-    fn drop(&mut self) {
-        if let Some(p) = self.previous {
-            let _ = self.workers.with(&p.run, &p.id, |w| {
-                if w.attempt == p.attempt {
-                    w.retried = false;
-                }
-            });
-        }
-    }
+    /// Keyed by run and worker id, because every run counts from `w1`.
+    all: Mutex<HashMap<(String, String), Worker>>,
+    pub(crate) changes: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -115,8 +107,17 @@ struct Worker {
     id: String,
     run: String,
     title: String,
-    start_title: String,
     task: String,
+    /// The queued task this agent works on. Agents from before the queue have none.
+    task_id: Option<String>,
+    /// `lead` or the agent that queued the task.
+    creator: String,
+    /// Its turn ended to wait for child tasks.
+    parked: bool,
+    /// The prompt of a resume that nothing else will ask for again.
+    owed: Option<String>,
+    /// The Orchestrator has been told that this agent cannot resume yet.
+    blocked: bool,
     role: String,
     size: String,
     prompt: String,
@@ -131,6 +132,8 @@ struct Worker {
     attempt: Option<String>,
     route: Value,
     available: Value,
+    /// How the workspace was set up, when there is something to say about it.
+    note: Option<(bool, String)>,
     user: Option<String>,
     base: Option<String>,
     repo: Option<String>,
@@ -139,7 +142,6 @@ struct Worker {
     start: i64,
     events: Vec<Value>,
     failure_record: FailureRecord,
-    retried: bool,
     committing: bool,
     status: &'static str,
     output: Output,
@@ -155,6 +157,8 @@ struct Worker {
 }
 #[derive(Default, Clone)]
 struct Output {
+    /// The harness showed work of its own.
+    produced: bool,
     session: Option<String>,
     reply: Option<String>,
     error: Option<String>,
@@ -188,9 +192,12 @@ impl Worker {
             .unwrap_or(0)
     }
 
-    fn failed_route(&self) -> Option<&Value> {
-        (self.status == "failed" || self.failure_record == FailureRecord::Reported)
-            .then_some(&self.route)
+    fn parent(&self) -> &str {
+        if self.creator.is_empty() {
+            LEAD
+        } else {
+            &self.creator
+        }
     }
 
     fn harness(&self) -> &str {
@@ -235,12 +242,17 @@ impl Worker {
         json!({"path":self.cwd,"branch":self.branch,"base":self.base})
     }
     fn resolved(&self) -> Value {
-        json!({
+        let mut row = json!({
             "worker":self.id,"title":self.title,"status":self.state(),"task":self.task,"role":self.role,
             "harness":self.harness(),"model":self.model(),"effort":self.route["effort"],
             "effort_source":self.route["effort_source"],"access":{"full":self.full,"internet":true},
             "workspace":self.location()
-        })
+        });
+        if let Some((shared, note)) = &self.note {
+            row["workspace"]["shared"] = (*shared).into();
+            row["workspace"]["note"] = note.as_str().into();
+        }
+        row
     }
     fn status(&self) -> Value {
         let mut status = self.resolved();
@@ -299,7 +311,8 @@ impl Worker {
         };
         json!({"run_id":self.run,"agent_id":self.id,"role":self.role,"title":self.title,"family":family,"model":self.model(),
             "effort":self.route["effort"],"effort_source":self.route["effort_source"],
-            "access":self.full.then_some("full"),"first_ms":now_ms()})
+            "access":self.full.then_some("full"),"first_ms":now_ms(),
+            "parent_id":self.parent(),"task_id":self.task_id})
     }
 }
 impl Workers {
@@ -317,8 +330,7 @@ impl Workers {
     fn with<T>(&self, run: &str, id: &str, f: impl FnOnce(&mut Worker) -> T) -> Result<T> {
         let mut all = self.all.lock().unwrap();
         let w = all
-            .get_mut(id)
-            .filter(|w| w.run == run)
+            .get_mut(&(run.to_owned(), id.to_owned()))
             .with_context(|| format!("No worker \"{id}\" in this run."))?;
         Ok(f(w))
     }
@@ -362,6 +374,11 @@ impl Workers {
         self.with(run, id, |w| w.token.clone()).unwrap()
     }
     #[cfg(test)]
+    fn insert_test(&self, w: Worker) {
+        let key = (w.run.clone(), w.id.clone());
+        self.all.lock().unwrap().insert(key, w);
+    }
+    #[cfg(test)]
     pub(crate) fn mailbox_count(&self) -> usize {
         self.all
             .lock()
@@ -370,31 +387,69 @@ impl Workers {
             .filter(|w| w.inbox.is_some())
             .count()
     }
-    // Match only the latest worker. A later success or an active attempt
-    // must prevent climbing from an older failure with the same title.
-    fn previous(&self, run: &str, task: &str, title: &str) -> Option<Worker> {
-        self.all
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|w| {
-                w.run == run && w.task == task && (w.start_title == title || w.title == title)
-            })
-            .max_by_key(|w| w.number())
-            .filter(|w| !w.retried && !matches!(w.status, "working" | "waiting"))
-            .cloned()
+    /// Agents of a run, or of every run, that hold a slot because a process is working.
+    pub(crate) fn busy(&self, run: Option<&str>) -> usize {
+        let all = self.all.lock().unwrap();
+        all.values()
+            .filter(|w| run.is_none_or(|run| w.run == run))
+            .filter(|w| w.status == "working" && w.pid.is_some())
+            .count()
+    }
+    /// Agents that ended their turn to wait for child tasks.
+    pub(crate) fn owed(&self, run: &str, id: &str) -> Option<String> {
+        self.with(run, id, |w| w.owed.clone()).ok().flatten()
     }
 
-    pub(crate) fn tasks(&self, run: &str) -> Vec<Value> {
+    pub(crate) fn parked(&self) -> Vec<(String, String)> {
         let all = self.all.lock().unwrap();
-        let mut rows: Vec<_> = all.values().filter(|w| w.run == run).collect();
-        rows.sort_by_key(|w| w.number());
-        rows.into_iter().map(Worker::resolved).collect()
+        let mut parked: Vec<_> = all
+            .values()
+            .filter(|w| w.parked && w.pid.is_none() && w.status == "waiting")
+            .map(|w| (w.run.clone(), w.id.clone()))
+            .collect();
+        parked.sort();
+        parked
+    }
+    /// What a running agent's child tasks may inherit.
+    pub(crate) fn creator(&self, run: &str, id: &str) -> Result<Creator> {
+        self.with(run, id, |w| -> Result<_> {
+            ensure!(
+                w.status == "working" && w.pid.is_some(),
+                "Only a running worker can manage tasks."
+            );
+            Ok(Creator {
+                task: w.task_id.clone(),
+                cwd: w.cwd.clone(),
+                full: w.full,
+            })
+        })?
+    }
+    pub(crate) fn resolved_row(&self, run: &str, id: &str) -> Option<Value> {
+        self.with(run, id, |w| w.resolved()).ok()
+    }
+    /// The agent that queued this one's task, while it can still be reached.
+    pub(crate) fn open_creator(&self, run: &str, id: &str) -> Option<String> {
+        let creator = self.with(run, id, |w| w.creator.clone()).ok()?;
+        self.with(run, &creator, |w| {
+            matches!(w.status, "working" | "waiting").then(|| w.id.clone())
+        })
+        .ok()
+        .flatten()
+    }
+    pub(crate) fn open_question(&self, run: &str, id: &str) -> Option<i64> {
+        self.with(run, id, |w| w.question).ok().flatten()
+    }
+    pub(crate) fn child_of(&self, run: &str, id: &str, creator: &str) -> bool {
+        self.with(run, id, |w| w.creator == creator)
+            .unwrap_or(false)
+    }
+    pub(crate) fn task_of(&self, run: &str, id: &str) -> Option<String> {
+        self.with(run, id, |w| w.task_id.clone()).ok().flatten()
     }
     pub(crate) fn list(&self) -> Vec<Value> {
         let all = self.all.lock().unwrap();
         let mut rows: Vec<_> = all.values().collect();
-        rows.sort_by_key(|w| w.number());
+        rows.sort_by(|a, b| (&a.run, a.number()).cmp(&(&b.run, b.number())));
         rows.iter().map(|w|json!({"id":w.id,"run":w.run,"role":w.role,"harness":w.harness(),"model":w.model(),"status":w.state(),"pid":w.pid})).collect()
     }
     pub(crate) fn observe(&self, event: &Value) {
@@ -448,9 +503,6 @@ impl Daemon {
         if name == "worker_status" {
             return self.workers.with(run, id, |w| w.status());
         }
-        if name == "worker_start" {
-            return self.start_worker(run, args).await;
-        }
         if name == "worker_send" {
             return self.send_worker(run, args, false).await;
         }
@@ -459,15 +511,18 @@ impl Daemon {
         let w = self.workers.with(run, id, |w| w.clone())?;
         match name {
             "worker_stop" => {
-                if w.status == "waiting" {
-                    self.end_waiting(&w, "stopped", "Stopped while waiting for an answer.")
-                        .await?;
-                    return Ok(json!({"worker":id,"status":"stopped"}));
-                }
-                ensure!(w.status == "working", "{id} is already {}.", w.status);
-                w.cancel.cancel();
+                ensure!(
+                    matches!(w.status, "working" | "waiting"),
+                    "{id} is already {}.",
+                    w.status
+                );
                 drop(_guard);
-                w.done.cancelled().await;
+                match &w.task_id {
+                    Some(task) if self.task_open(run, task).await? => {
+                        self.cancel_task(run, LEAD, task).await?;
+                    }
+                    _ => self.halt_worker(run, id).await?,
+                }
                 Ok(json!({"worker":id,"status":"stopped"}))
             }
             "report_failure" => {
@@ -502,6 +557,7 @@ impl Daemon {
                 ensure!(!explanation.is_empty(), "Explain what went wrong.");
                 drop(_guard);
                 let report = self.capture(&w, "user", blame, kind, explanation).await?;
+                self.report_task(run, &w.id).await?;
                 // Hosted reports say "user" here, but only the driver can call this tool.
                 self.note(w.activity("orchestrator", "worker.failure_reported", "failed"))
                     .await;
@@ -510,85 +566,109 @@ impl Daemon {
             _ => bail!("No tool named {name}."),
         }
     }
-    async fn start_worker(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
-        let prompt = text(&args["prompt"]);
-        let title = text(&args["title"])
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        ensure!(
-            !prompt.trim().is_empty(),
-            "Give the worker its task as prompt."
-        );
-        ensure!(
-            !title.is_empty(),
-            "Give the worker a short plain-language title."
-        );
-        let task = text(&args["task"]);
-        ensure!(
-            args.get("specialist").is_none(),
-            "Choose a role with role, using roles_list."
-        );
-        let role = args
-            .get("role")
-            .map(|v| v.as_str().context("Choose a role from roles_list."))
-            .transpose()?
-            .unwrap_or(role_name(task)?);
-        let roles: Value = serde_json::from_str(include_str!("../../defaults/roles.default.json"))?;
-        let spec = roles["roles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["name"] == role)
-            .context("Unknown role. Call roles_list to see them.")?;
-        let size = args["size"].as_str().unwrap_or("medium");
-        let cwd = match args["cwd"].as_str() {
-            Some(s) => s.to_string(),
-            None => std::env::current_dir()?.to_string_lossy().to_string(),
+    async fn task_open(&self, run: &str, id: &str) -> Result<bool> {
+        let tasks = self.store.tasks(Some(run.into())).await?;
+        Ok(tasks.iter().any(|t| t.id == id && t.state.open()))
+    }
+
+    /// Stops one agent, whether it is working or waiting. Its task is settled by the caller.
+    pub(crate) async fn halt_worker(self: &Arc<Self>, run: &str, id: &str) -> Result<()> {
+        let done = {
+            let _guard = self.workers.changes.lock().await;
+            let Ok(w) = self.workers.with(run, id, |w| w.clone()) else {
+                return Ok(());
+            };
+            match w.status {
+                "waiting" => {
+                    self.end_waiting(&w, "stopped", "Stopped while waiting.")
+                        .await?;
+                    return Ok(());
+                }
+                "working" => w.cancel.cancel(),
+                _ => return Ok(()),
+            }
+            w.done
         };
-        let own = workspace::own(task, args)?;
-        let full = args
-            .get("full_access")
-            .map(|v| v.as_bool().context("full_access must be a boolean."))
-            .transpose()?
-            .unwrap_or(true);
-        disk::guard(&cwd).await?;
-        let model = args["model"].as_str();
-        let available = self.usage.available_for(model).await?;
-        let guard = self.workers.changes.lock().await;
-        ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
-        let mut past = self.sync.failures().await;
-        let previous = self.workers.previous(run, task, &title);
-        let effort = router::Effort::for_attempt(
-            args.get("effort")
-                .map(|v| v.as_str().context("Choose a named effort."))
-                .transpose()?,
-            previous.as_ref().and_then(Worker::failed_route),
+        done.cancelled().await;
+        Ok(())
+    }
+
+    /// Starts one agent for a ready task. Routing happens here, so live quotas apply.
+    pub(crate) async fn claim(self: &Arc<Self>, task: &Task) -> Result<Claim> {
+        let run = task.run.as_str();
+        let creator = self
+            .workers
+            .with(run, &task.created_by, |w| w.cwd.clone())
+            .ok();
+        let Some(cwd) = task.cwd.clone().or(creator) else {
+            return Ok(Claim::Failed(
+                "The directory of the agent that queued this task is gone.".into(),
+                None,
+            ));
+        };
+        // Checked again at the spawn. Asked here first, so a moved directory is not mistaken for
+        // a full disk.
+        if !task.full
+            && task.created_by != LEAD
+            && let Err(error) = workspace::pin(&cwd)
+        {
+            return Ok(Claim::Failed(error.to_string(), None));
+        }
+        let own = workspace::own(
+            &task.kind,
+            &match &task.workspace {
+                Some(workspace) => json!({"workspace":workspace}),
+                None => json!({}),
+            },
         )?;
+        if disk::guard(&cwd).await.is_err() {
+            return Ok(Claim::Refused(reason::DISK));
+        }
+        let model = task.model.as_deref();
+        let Ok(available) = self.usage.available_for(model).await else {
+            return Ok(Claim::Refused(reason::USAGE));
+        };
+        let previous = task
+            .extra
+            .previous
+            .as_ref()
+            .and_then(|id| self.workers.with(run, id, |w| w.clone()).ok());
+        let size = task.size.as_deref().unwrap_or("medium");
         let rewritten = previous
             .as_ref()
-            .is_some_and(|p| p.prompt.trim() != prompt.trim());
+            .is_some_and(|p| p.prompt.trim() != task.brief.trim());
+        let route = match &task.extra.route {
+            // A launch that produced nothing keeps its route.
+            Some(route) if task.extra.same_route => route.clone(),
+            _ => {
+                let mut past = self.sync.failures().await;
+                // Only a failed or reported attempt can be retried, so its route is one that
+                // failed.
+                let failed = task.extra.previous.as_ref().and(task.extra.route.as_ref());
+                let effort = router::Effort::for_attempt(task.effort.as_deref(), failed)?;
+                if let Some(p) = &previous
+                    && p.failure_record == FailureRecord::None
+                    && !rewritten
+                {
+                    past.push(p.failure(now_ms()))
+                }
+                match router::worker_route(
+                    &task.kind,
+                    size,
+                    &available,
+                    &past,
+                    model,
+                    effort,
+                    now_ms(),
+                ) {
+                    Ok(route) => route,
+                    Err(_) => return Ok(Claim::Refused(reason::NO_ROUTE)),
+                }
+            }
+        };
         if let Some(p) = &previous
             && p.failure_record == FailureRecord::None
-            && !rewritten
-        {
-            past.push(p.failure(now_ms()))
-        }
-        let route = router::worker_route(task, size, &available, &past, model, effort, now_ms())?;
-        let (kind, attempt) = match &previous {
-            Some(p) => ("worker.retried", p.attempt.clone()),
-            None => ("worker.started", None),
-        };
-        if let Some(p) = &previous {
-            self.workers.with(run, &p.id, |w| w.retried = true)?;
-        }
-        let mut claim = RetryClaim {
-            workers: &self.workers,
-            previous: previous.as_ref(),
-        };
-        drop(guard);
-        if let Some(p) = claim.previous
-            && p.failure_record == FailureRecord::None
+            && !task.extra.same_route
         {
             let brief = rewritten
                 && route["harness"] == p.route["harness"]
@@ -607,47 +687,112 @@ impl Daemon {
                     .await
             }
         }
-        let id = format!("w{}", self.workers.next.fetch_add(1, Ordering::Relaxed) + 1);
+        let picked = route.clone();
+        match self
+            .launch_task(task, cwd, own, route, available, previous)
+            .await
+        {
+            Ok(true) => Ok(Claim::Started),
+            Ok(false) => Ok(Claim::Gone),
+            Err(_) if self.stop.is_cancelled() => Ok(Claim::Gone),
+            Err(e) => Ok(Claim::Failed(e.to_string(), Some(picked))),
+        }
+    }
+
+    /// `false` when the task stopped being claimable while its agent was prepared.
+    async fn launch_task(
+        self: &Arc<Self>,
+        task: &Task,
+        cwd: String,
+        own: bool,
+        route: Value,
+        available: Value,
+        previous: Option<Worker>,
+    ) -> Result<bool> {
+        let run = task.run.as_str();
+        let role = match &task.role {
+            Some(role) => role.as_str(),
+            None => role_name(&task.kind)?,
+        };
+        let roles: Value = serde_json::from_str(include_str!("../../defaults/roles.default.json"))?;
+        let spec = roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == role)
+            .context("Unknown role. Call roles_list to see them.")?;
         let run_dir = workspace::run_dir(run)?;
         disk::guard(run_dir.to_str().context("Invalid run directory")?).await?;
+        self.store.count_start(run.into()).await?;
+        let id = self.next_worker_id(run, &cwd, &run_dir).await?;
         let place = workspace::Place::plan(&cwd, &run_dir, &id, own).await?;
-        let mut request = format!("{}\n\n{prompt}", text(&spec["preamble"]));
+        let mut request = format!("{}\n\n{}", text(&spec["preamble"]), task.brief);
         if let Some(note) = &place.note {
             request.push_str(&format!("\n\n{note}"));
         }
         let w = Worker {
             id,
+            note: place.note.clone().map(|note| (place.shared(), note)),
             run: run.into(),
-            start_title: title.clone(),
-            title,
-            task: task.into(),
-            size: size.into(),
+            title: task.title.clone(),
+            task: task.kind.clone(),
+            task_id: Some(task.id.clone()),
+            creator: task.created_by.clone(),
+            size: task.size.clone().unwrap_or_else(|| "medium".into()),
             role: role.into(),
-            prompt: prompt.into(),
-            full,
+            prompt: task.brief.clone(),
+            full: task.full,
             run_dir,
             branch: place.branch.clone(),
-            cwd: place.path.clone(),
-            attempt,
+            // A worker's restricted child keeps the directory that was checked when queued.
+            cwd: match !task.full && task.created_by != LEAD {
+                true => cwd.clone(),
+                false => place.path.clone(),
+            },
+            attempt: previous.as_ref().and_then(|p| p.attempt.clone()),
             route,
             available,
             base: place.base.clone(),
             status: "working",
             ..Default::default()
         };
-        let mut result = w.resolved();
-        if let Some(note) = &place.note {
-            result["workspace"]["shared"] = place.shared().into();
-            result["workspace"]["note"] = note.as_str().into();
-        }
+        let kind = match &previous {
+            Some(_) => "worker.retried",
+            None => "worker.started",
+        };
         let prepared = w.prepare(&request).await?;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         place.create(&cwd).await?;
-        if let Err(e) = self.start_prepared(w, prepared, kind).await {
-            return Err(place.rollback(&cwd, e).await);
+        match self.start_prepared(w, prepared, kind).await {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                place
+                    .rollback(&cwd, anyhow::anyhow!("The task changed."))
+                    .await;
+                Ok(false)
+            }
+            Err(e) => Err(place.rollback(&cwd, e).await),
         }
-        claim.previous = None;
-        Ok(result)
+    }
+
+    /// The next number of this run, past any directory or branch an earlier one left behind.
+    async fn next_worker_id(
+        &self,
+        run: &str,
+        cwd: &str,
+        run_dir: &std::path::Path,
+    ) -> Result<String> {
+        loop {
+            let id = format!("w{}", self.store.next_agent(run.into()).await?);
+            let branch = format!("refs/heads/fern/{run}/{id}");
+            if !run_dir.join(&id).try_exists()?
+                && failures::git(cwd, &["rev-parse", "--verify", "--quiet", &branch])
+                    .await
+                    .is_err()
+            {
+                return Ok(id);
+            }
+        }
     }
 
     async fn start_prepared(
@@ -655,7 +800,7 @@ impl Daemon {
         mut w: Worker,
         prepared: harness::Prepared,
         kind: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         w.repo = failures::inspect_git(&w.cwd).await.1;
         w.user = self.sync.sharing_user().await;
         if w.user.is_some() && w.base.is_none() {
@@ -664,8 +809,28 @@ impl Daemon {
         w.workspace = local::workspace_id(std::path::Path::new(&w.cwd)).ok();
         w.start = now_ms();
         let _guard = self.workers.changes.lock().await;
+        let tasks = self.store.tasks(Some(w.run.clone())).await?;
+        let Some(mut task) = tasks
+            .into_iter()
+            .find(|t| Some(&t.id) == w.task_id.as_ref() && t.state == State::Queued && !t.held)
+        else {
+            return Ok(false);
+        };
+        task.state = State::InProgress;
+        task.claimed_by = Some(w.id.clone());
+        task.attempt += 1;
+        task.claimed_ms = Some(now_ms());
+        task.reason = None;
+        task.extra.route = Some(w.route.clone());
+        task.extra.same_route = false;
+        task.extra.output = false;
+        // Only a worktree of its own has a branch somebody still has to merge.
+        let own = std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id);
+        task.extra.branch = w.branch.clone().filter(|_| own);
         let launch = self.launch_prepared(&w, prepared).await?;
-        self.activate(w, launch, kind, &[]).await
+        self.activate(w, launch, kind, &[]).await?;
+        self.save_tasks(vec![task]).await?;
+        Ok(true)
     }
 
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {
@@ -768,9 +933,26 @@ impl Daemon {
         if std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id) {
             self.watch_files(&w.run, &w.id, std::path::Path::new(&w.cwd))?;
         }
+        if w.full {
+            prepared.cmd.current_dir(&w.cwd);
+        } else {
+            // A restricted agent's directory is its sandbox. Start in the handle that was
+            // checked, so no link swapped in from here on can move it.
+            use std::os::fd::AsRawFd;
+            let dir = workspace::pin(&w.cwd)?;
+            prepared.cmd.env_remove("PWD");
+            // SAFETY: fchdir is async-signal-safe and the handle lives as long as the closure.
+            unsafe {
+                prepared
+                    .cmd
+                    .pre_exec(move || match libc::fchdir(dir.as_raw_fd()) {
+                        0 => Ok(()),
+                        _ => Err(std::io::Error::last_os_error()),
+                    })
+            };
+        }
         let child = prepared
             .cmd
-            .current_dir(&w.cwd)
             .process_group(0)
             .env("FERN_WORKER_TOKEN", &token)
             .stdin(Stdio::piped())
@@ -811,7 +993,9 @@ impl Daemon {
         w.status = "working";
         w.question = None;
         w.failure_record = FailureRecord::None;
-        w.retried = false;
+        w.parked = false;
+        w.owed = None;
+        w.blocked = false;
         w.done = CancellationToken::new();
         w.cancel = CancellationToken::new();
         let agent = w.agent();
@@ -824,7 +1008,8 @@ impl Daemon {
             w.cancel.clone(),
             w.done.clone(),
         );
-        let previous = self.workers.all.lock().unwrap().insert(id.clone(), w);
+        let key = (run.clone(), id.clone());
+        let previous = self.workers.all.lock().unwrap().insert(key.clone(), w);
         if let Err(e) = self
             .record(|i| {
                 let mut rows = i.worker_start(agent, source(&harness), now_ms());
@@ -840,9 +1025,9 @@ impl Daemon {
             signal_group(pid, libc::SIGKILL);
             let _ = child.wait().await;
             let mut all = self.workers.all.lock().unwrap();
-            all.remove(&id);
+            all.remove(&key);
             if let Some(old) = previous {
-                all.insert(id, old);
+                all.insert(key, old);
             }
             return Err(e);
         }
@@ -931,11 +1116,18 @@ impl Daemon {
                 && snapshot.output.session.is_some();
             let suspend = app.stop.is_cancelled()
                 && !cancel.is_cancelled()
-                && (snapshot.output.session.is_some() || !pending.is_empty());
+                && (snapshot.output.session.is_some()
+                    || !pending.is_empty()
+                    || snapshot.task_id.is_some());
+            // An agent stopped before it had a session never comes back to this attempt.
+            if suspend && snapshot.output.session.is_none() && pending.is_empty() {
+                app.note(closed.clone()).await;
+            }
             if (status == "idle" && waiting) || suspend {
                 let _ = app.workers.with(&run, &id, |w| w.status = "waiting");
                 if let Some(reply) = &snapshot.output.reply
                     && !reply.is_empty()
+                    && snapshot.parent() == LEAD
                     && app
                         .record(|_| Ok(vec![message(&run, &id, "lead", "note", reply)]))
                         .await
@@ -986,8 +1178,30 @@ impl Daemon {
                     reply.push_str(&format!("\n#{} {}", item.seq, item.text));
                 }
             }
-            let mut row = message(&run, &id, "lead", "done", &reply);
-            row["msg"]["status"] = final_status.into();
+            let settled = if app.stop.is_cancelled() && !cancel.is_cancelled() {
+                // The task stays in progress and the next daemon decides.
+                Default::default()
+            } else {
+                let session = snapshot.output.session.is_some();
+                let said = snapshot.output.reply.as_deref().or(reason.as_deref());
+                let said = said.unwrap_or_default();
+                let said = if session || snapshot.output.reply.is_some() {
+                    said
+                } else {
+                    ""
+                };
+                app.settle(&run, &id, final_status, said, session)
+                    .await
+                    .unwrap_or_else(|_| {
+                        eprintln!("fern: could not save the task result");
+                        Default::default()
+                    })
+            };
+            if let Some(open) = settled.park {
+                app.park(&run, &id, open).await;
+                return;
+            }
+            let row = (!settled.requeued).then(|| app.result_row(&snapshot, final_status, &reply));
             let sent = app
                 .record(|i| {
                     app.workers.with(&run, &id, |w| {
@@ -1000,15 +1214,19 @@ impl Daemon {
                     } else {
                         i.worker_end(&run, &id, source(&harness), error, now_ms())
                     };
-                    rows.push(row);
+                    rows.extend(row.clone());
                     Ok(rows)
                 })
                 .await;
-            if sent.is_err() {
-                eprintln!("fern: could not save worker completion");
+            match (sent, row) {
+                (Ok(Some(seq)), Some(row)) => app.hand_to_creator(&snapshot, row, seq).await,
+                (Err(_), _) => eprintln!("fern: could not save worker completion"),
+                _ => {}
             }
             app.cleanup_disconnected_run(&run);
             drop(_guard);
+            app.halt_orphans(&run, settled.orphans);
+            app.kick();
             if status != "idle" {
                 let why = snapshot.output.error.as_deref().unwrap_or("worker stopped");
                 let kind = match failure_code(why) {
@@ -1020,6 +1238,144 @@ impl Daemon {
                     .await;
             }
         });
+    }
+
+    /// The `done` message of an agent, addressed to whoever queued its task.
+    fn result_row(&self, w: &Worker, status: &str, reply: &str) -> Value {
+        let to = w.parent();
+        let mut row = message(&w.run, &w.id, to, "done", reply);
+        row["msg"]["status"] = status.into();
+        if to != LEAD {
+            row["msg"]["parent"] = true.into();
+            if let Ok(info) = self.workers.with(&w.run, to, |w| w.resume_info())
+                && self.workers.running(&w.run, to)
+            {
+                row["resume"] = json!([info]);
+            }
+        }
+        row
+    }
+
+    /// A creator that is still working reads the result now. One that waits gets it when resumed.
+    async fn hand_to_creator(&self, w: &Worker, row: Value, seq: i64) {
+        if row["resume"].is_null() {
+            return;
+        }
+        let mut msg = row["msg"].clone();
+        msg["seq"] = seq.into();
+        let item = Delivery::from_message(&msg);
+        let sent = self.workers.with(&w.run, w.parent(), |creator| {
+            creator
+                .inbox
+                .as_mut()
+                .context("Worker inbox closed.")?
+                .send(item)
+        });
+        if matches!(sent, Ok(Ok(_)))
+            && let Some(task) = &w.task_id
+            && self.mark_reported(&w.run, task).await.is_err()
+        {
+            eprintln!("fern: could not save the task result");
+        }
+    }
+
+    /// Leaves an agent waiting for its child tasks, without a process or a slot.
+    pub(crate) async fn park(&self, run: &str, id: &str, open: usize) {
+        let _ = self.workers.with(run, id, |w| {
+            w.status = "waiting";
+            w.parked = true;
+        });
+        let tasks = if open == 1 { "task" } else { "tasks" };
+        self.show_waiting(run, id, &format!("Waiting on {open} child {tasks}"))
+            .await;
+        self.kick();
+    }
+
+    pub(crate) fn halt_orphans(self: &Arc<Self>, run: &str, agents: Vec<String>) {
+        if agents.is_empty() {
+            return;
+        }
+        let (app, run) = (self.clone(), run.to_owned());
+        tokio::spawn(async move {
+            for agent in agents {
+                if app.halt_worker(&run, &agent).await.is_err() {
+                    eprintln!("fern: could not stop {agent}");
+                }
+            }
+        });
+    }
+
+    /// Why an agent can never be resumed, as opposed to not just now.
+    fn never_resumes(&self, w: &Worker) -> Result<()> {
+        ensure!(
+            w.output.session.is_some(),
+            "No session was established before the daemon exited."
+        );
+        let cwd = std::path::absolute(&w.cwd)?;
+        ensure!(cwd.is_dir(), "The workspace was removed.");
+        if !w.full {
+            workspace::pin(&w.cwd)?;
+        }
+        ensure!(
+            Some(local::workspace_id(&cwd)?) == w.workspace,
+            "The worker workspace changed."
+        );
+        ensure!(
+            harness::installed(w.harness()),
+            "{} is no longer installed.",
+            w.harness()
+        );
+        Ok(())
+    }
+
+    /// Starts a parked agent again, with the results of its child tasks or what it is owed. The
+    /// caller holds the changes lock. An agent that can never start fails here. One that cannot
+    /// just now stays parked, the Orchestrator hears once and `false` asks for another try.
+    pub(crate) async fn resume_worker(
+        self: &Arc<Self>,
+        run: &str,
+        id: &str,
+        prompt: &str,
+    ) -> Result<bool> {
+        let mut w = self.workers.with(run, id, |w| w.clone())?;
+        if !w.parked || w.pid.is_some() || w.status != "waiting" {
+            return Ok(false);
+        }
+        let batch = std::mem::take(&mut w.held);
+        let mut text = prompt.to_owned();
+        for item in &batch {
+            text.push_str("\n\n");
+            text.push_str(&item.text);
+        }
+        if let Err(why) = self.never_resumes(&w) {
+            let mut reason = format!("Could not resume. {why}");
+            for item in &batch {
+                reason.push_str(&format!("\nUndelivered #{} {}", item.seq, item.text));
+            }
+            self.end_waiting(&w, "failed", &reason).await?;
+            return Ok(false);
+        }
+        let launched = match self.launch(&w, text.trim()).await {
+            Ok(launch) => {
+                self.activate(w.clone(), launch, "worker.followed_up", &batch)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        match launched {
+            Ok(()) => Ok(true),
+            Err(e) if self.stop.is_cancelled() => Err(e),
+            Err(e) => {
+                if !w.blocked {
+                    let why = format!("{id} cannot resume yet. {e} Fern keeps trying.");
+                    let note = message(run, "fern", LEAD, "note", &why);
+                    self.record(|_| Ok(vec![note])).await?;
+                    self.workers.with(run, id, |w| w.blocked = true)?;
+                    self.show_waiting(run, id, &why).await;
+                }
+                Ok(false)
+            }
+        }
     }
 
     async fn resume_queued(self: &Arc<Self>, w: &Worker, pending: &[Delivery]) -> Result<()> {
@@ -1057,18 +1413,25 @@ impl Daemon {
             let mut lines = crate::wire::lines(stdout);
             while let Some(line) = lines.try_next().await? {
                 activity.notify_one();
-                let (session, note, ended, ack, retry) = self.workers.with(run, id, |w| {
-                    let previous = w.delivered_seq;
-                    let (session, note) = w.read_line(harness, &line);
-                    let ack = w.delivered_seq.filter(|seq| Some(*seq) != previous);
-                    let retry = harness == "codex"
-                        && !w.output.ended
-                        && w.output
-                            .error
-                            .take_if(|err| err.starts_with(RECONNECT))
-                            .is_some();
-                    (session, note, w.output.ended, ack, retry)
-                })?;
+                let (session, note, ended, ack, retry, began) =
+                    self.workers.with(run, id, |w| {
+                        let previous = w.delivered_seq;
+                        let produced = w.output.produced;
+                        let (session, note) = w.read_line(harness, &line);
+                        let ack = w.delivered_seq.filter(|seq| Some(*seq) != previous);
+                        let retry = harness == "codex"
+                            && !w.output.ended
+                            && w.output
+                                .error
+                                .take_if(|err| err.starts_with(RECONNECT))
+                                .is_some();
+                        // Work without a session cannot be resumed or safely started over.
+                        let began = !produced && w.output.produced && w.output.session.is_none();
+                        (session, note, w.output.ended, ack, retry, began)
+                    })?;
+                if began {
+                    self.mark_output(run, id).await?;
+                }
                 if retry {
                     reconnecting().await;
                 }
@@ -1292,6 +1655,11 @@ impl Worker {
         // Once sealed, later messages belong to a resume. A background
         // result still supersedes the earlier reply from this process.
         let sealed = self.output.ended;
+        self.output.produced |= match harness {
+            "claude" => m["type"] == "assistant",
+            "codex" => text(&m["type"]).starts_with("item."),
+            _ => m["event"] == "step_update",
+        };
         let session = self.output.read(harness, &m);
         if harness == "claude"
             && !sealed
@@ -1383,6 +1751,18 @@ impl Output {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_step_counts_as_work_from_agy() {
+        let mut w = Worker {
+            route: json!({"harness":"agy"}),
+            ..Default::default()
+        };
+        w.read_line("agy", r#"{"event":"something_else"}"#);
+        assert!(!w.output.produced);
+        w.read_line("agy", r#"{"event":"step_update"}"#);
+        assert!(w.output.produced);
+    }
+
     #[tokio::test]
     async fn local_worktrees_are_scoped_to_the_run() -> Result<()> {
         let app = Daemon::new(
@@ -1407,7 +1787,7 @@ mod tests {
                 prompt: "private".into(),
                 ..Default::default()
             };
-            app.workers.all.lock().unwrap().insert(id.into(), worker);
+            app.workers.insert_test(worker);
         }
         assert_eq!(
             local::request("worktrees", json!({"run":"r"})).await?,
@@ -1666,53 +2046,6 @@ mod tests {
     }
 
     #[test]
-    fn retry_identity_is_local_to_the_latest_matching_worker() {
-        let workers = Workers::default();
-        let mut failed = started("claude", "claude-sonnet-5-6", true);
-        failed.task = "implement".into();
-        failed.start_title = "First title".into();
-        failed.status = "failed";
-        workers
-            .all
-            .lock()
-            .unwrap()
-            .insert(failed.id.clone(), failed.clone());
-        for title in ["First title", "Edit"] {
-            assert!(
-                workers
-                    .previous("r", "implement", title)
-                    .unwrap()
-                    .failed_route()
-                    .is_some()
-            );
-        }
-        for (run, task, title) in [
-            ("other", "implement", "Edit"),
-            ("r", "review", "Edit"),
-            ("r", "implement", "edit"),
-        ] {
-            assert!(workers.previous(run, task, title).is_none());
-        }
-        let mut latest = failed;
-        latest.id = "w2".into();
-        for status in ["working", "waiting", "idle", "stopped"] {
-            latest.status = status;
-            workers
-                .all
-                .lock()
-                .unwrap()
-                .insert(latest.id.clone(), latest.clone());
-            assert!(
-                workers
-                    .previous("r", "implement", "Edit")
-                    .as_ref()
-                    .and_then(Worker::failed_route)
-                    .is_none()
-            );
-        }
-    }
-
-    #[test]
     fn role_catalog_and_avatar_match_the_start_schema() {
         let roles: Value =
             serde_json::from_str(include_str!("../../defaults/roles.default.json")).unwrap();
@@ -1721,8 +2054,8 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["name"] == "worker_start")
-            .unwrap()["inputSchema"]["properties"];
+            .find(|t| t["name"] == "task_queue")
+            .unwrap()["inputSchema"]["properties"]["tasks"]["items"]["properties"];
         assert!(schema.get("specialist").is_none());
         let names = roles["roles"]
             .as_array()

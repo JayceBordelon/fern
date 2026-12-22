@@ -1,11 +1,13 @@
 //! Restore sessions and inboxes once at startup. Persist the information needed
 //! to resume a session, never a prompt, access token or child environment.
 use super::*;
+use crate::tasks::Children;
 use std::collections::BTreeMap;
 
 impl Worker {
     pub(super) fn resume_info(&self) -> Value {
-        json!({"id":self.id,"title":self.title,"start_title":self.start_title,"task":self.task,"role":self.role,
+        json!({"id":self.id,"title":self.title,"task":self.task,"role":self.role,
+            "task_id":self.task_id,"creator":self.creator,
             "size":self.size,
             "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "attempt":self.attempt,"route":self.route,"session":self.output.session,
@@ -18,8 +20,9 @@ impl Worker {
             run: run.to_owned(),
             id: owned("id").context("Missing worker id")?,
             title: owned("title").unwrap_or_default(),
-            start_title: owned("start_title").unwrap_or_default(),
             task: owned("task").unwrap_or_default(),
+            task_id: owned("task_id"),
+            creator: owned("creator").unwrap_or_default(),
             role: owned("role").unwrap_or_default(),
             size: owned("size").unwrap_or_default(),
             cwd: owned("cwd").context("Missing worker directory")?,
@@ -47,15 +50,15 @@ impl Worker {
 
 impl Daemon {
     pub(crate) async fn initialize_workers(self: &Arc<Self>) -> Result<()> {
-        self.workers
-            .next
-            .store(self.store.worker_cursor().await?, Ordering::Relaxed);
         // The listeners are bound but no calls can race registration yet.
         // One broken inbox must not prevent other leads from connecting.
         for run in self.store.pending_runs().await? {
             if let Err(error) = self.recover_workers(&run).await {
                 eprintln!("fern: could not recover worker inboxes for {run}: {error}");
             }
+        }
+        if !self.store.tasks(None).await?.is_empty() {
+            self.recover_tasks().await?;
         }
         Ok(())
     }
@@ -108,19 +111,15 @@ impl Daemon {
                 worker.held = std::mem::take(&mut pending);
             }
             self.restore_task(worker.agent()).await;
-            self.workers.all.lock().unwrap().insert(id, worker.clone());
+            let key = (run.to_owned(), id);
+            self.workers.all.lock().unwrap().insert(key, worker.clone());
+            let working = self.restore_progress(&worker).await?;
             let resume = async {
-                ensure!(
-                    worker.output.session.is_some(),
-                    "No session was established before the daemon exited."
-                );
-                let cwd = std::path::absolute(&worker.cwd)?;
-                ensure!(
-                    Some(local::workspace_id(&cwd)?) == worker.workspace,
-                    "The worker workspace changed."
-                );
+                self.never_resumes(&worker)?;
                 if !pending.is_empty() {
-                    self.resume_queued(&worker, &pending).await?;
+                    self.resume_owed(&worker, pending.clone(), "").await?;
+                } else if working && worker.question.is_none() && worker.held.is_empty() {
+                    self.resume_interrupted(&worker).await?;
                 }
                 Ok::<_, anyhow::Error>(())
             }
@@ -132,6 +131,60 @@ impl Daemon {
                 }
                 self.end_waiting(&worker, "failed", &reason).await?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Daemon {
+    /// Shows the task's last progress again. `true` when the agent had not finished its task.
+    async fn restore_progress(&self, w: &Worker) -> Result<bool> {
+        let Some(id) = &w.task_id else {
+            return Ok(false);
+        };
+        let tasks = self.store.tasks(Some(w.run.clone())).await?;
+        let Some(task) = tasks
+            .iter()
+            .find(|t| &t.id == id && t.claimed_by.as_deref() == Some(&w.id))
+        else {
+            return Ok(false);
+        };
+        if let Some(progress) = &task.extra.progress {
+            self.restore_milestone(&w.run, &w.id, progress).await;
+        }
+        Ok(task.state == State::InProgress)
+    }
+
+    /// An agent that was working when the daemon stopped carries on in the same session. One that
+    /// was waiting for child tasks goes on waiting.
+    async fn resume_interrupted(self: &Arc<Self>, w: &Worker) -> Result<()> {
+        let tasks = self.store.tasks(Some(w.run.clone())).await?;
+        let children = Children::of(&tasks, &w.id);
+        if children.open > 0 || !children.news.is_empty() {
+            self.park(&w.run, &w.id, children.open).await;
+            return Ok(());
+        }
+        let prompt = include_str!("../../../prompts/resume-interrupted.txt");
+        self.resume_owed(w, Vec::new(), prompt.trim()).await
+    }
+
+    /// Resumes an agent with what the restart left it. If that cannot happen yet it stays parked
+    /// and the dispatcher tries again.
+    async fn resume_owed(
+        self: &Arc<Self>,
+        w: &Worker,
+        pending: Vec<Delivery>,
+        prompt: &str,
+    ) -> Result<()> {
+        let _guard = self.workers.changes.lock().await;
+        self.workers.with(&w.run, &w.id, |w| {
+            w.status = "waiting";
+            w.parked = true;
+            w.owed = Some(prompt.to_owned());
+            w.held.extend(pending);
+        })?;
+        if !self.resume_worker(&w.run, &w.id, prompt).await? {
+            self.kick();
         }
         Ok(())
     }

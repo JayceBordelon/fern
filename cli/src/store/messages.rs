@@ -25,7 +25,9 @@ pub(super) fn copy_for_lead(tx: &Transaction<'_>, msg: &Value, seq: i64) -> Resu
             [original],
         )?;
     }
-    if msg["from"] == "lead" || msg["to"] == "lead" {
+    // Only a parent's question is tracked, so it can escalate like any other.
+    let family = msg["parent"] == true;
+    if msg["from"] == "lead" || msg["to"] == "lead" || (family && msg["kind"] != "question") {
         return Ok(None);
     }
     let due = (msg["kind"] == "question").then(|| msg["ts_ms"].as_i64().unwrap() + 120_000);
@@ -33,6 +35,9 @@ pub(super) fn copy_for_lead(tx: &Transaction<'_>, msg: &Value, seq: i64) -> Resu
         "INSERT INTO peer_messages (seq,run_id,due_ms) VALUES (?1,?2,?3)",
         params![seq, msg["run"].as_str(), due],
     )?;
+    if family {
+        return Ok(None);
+    }
     let mut note = msg.clone();
     note["to"] = "lead".into();
     note["kind"] = "note".into();
@@ -135,6 +140,56 @@ pub(super) fn track(
     Ok(())
 }
 
+/// Referred questions that match `filter`, after setting or clearing the flag on each.
+fn flag(
+    db: &Connection,
+    filter: &str,
+    args: impl rusqlite::Params,
+    referred: bool,
+) -> Result<Vec<Value>> {
+    let change = if referred {
+        "json_set(message,'$.referred',json('true'))"
+    } else {
+        "json_remove(message,'$.referred')"
+    };
+    let mut stmt = db.prepare(&format!(
+        "UPDATE events SET message = {change}
+         WHERE message IS NOT NULL AND kind = 'question' AND {filter} RETURNING seq, message"
+    ))?;
+    let mut rows = stmt.query(args)?;
+    let mut changed = Vec::new();
+    while let Some(row) = rows.next()? {
+        let msg = decode(row.get(0)?, row.get_ref(1)?.as_str()?)?;
+        changed.push(json!({"msg":msg,"again":true}));
+    }
+    Ok(changed)
+}
+
+/// A question stops being referred to the user once someone answers its asker or the asker ends.
+pub(super) fn settle_referrals(tx: &Transaction<'_>, msg: &Value) -> Result<Vec<Value>> {
+    let asker = if msg["kind"] == "done" {
+        msg["from"].as_str()
+    } else if msg["from"] == "lead" || !msg["re"].is_null() {
+        // A broadcast answers nobody, and no asker is named "*".
+        msg["to"].as_str()
+    } else {
+        None
+    };
+    let Some(asker) = asker else {
+        return Ok(Vec::new());
+    };
+    flag(
+        tx,
+        // An escalated question and its copy to the Orchestrator are one question.
+        "run_id = ?1 AND agent_id = ?2 AND (?3 IS NULL OR seq = ?3
+           OR json_extract(message,'$.escalated_from') = ?3
+           OR seq = (SELECT json_extract(message,'$.escalated_from') FROM events WHERE seq = ?3))
+         AND json_extract(message,'$.referred')",
+        params![msg["run"].as_str(), asker, msg["re"].as_i64()],
+        false,
+    )
+}
+
 fn check_reply(tx: &Connection, run: &str, from: &str, to: &str, re: i64) -> Result<()> {
     ensure!(
         tx.prepare_cached(
@@ -176,6 +231,40 @@ pub(super) fn decode(seq: i64, body: &str) -> Result<Value> {
 }
 
 impl Store {
+    /// Marks the open question `open` of `agent` as referred to the user, together with its
+    /// escalation. `seq` may name either. Returns the rows to send again.
+    pub(crate) async fn refer_question(
+        &self,
+        run: String,
+        agent: String,
+        seq: i64,
+        open: i64,
+    ) -> Result<Vec<Value>> {
+        self.call(move |db| {
+            let original: Option<i64> = db
+                .conn
+                .query_row(
+                    "SELECT coalesce(json_extract(message,'$.escalated_from'), seq) FROM events
+                     WHERE seq = ?1 AND run_id = ?2 AND agent_id = ?3 AND kind = 'question'
+                       AND message IS NOT NULL",
+                    params![seq, run, agent],
+                    |r| r.get(0),
+                )
+                .ok();
+            ensure!(
+                original == Some(open),
+                "Question #{seq} is not an open question from {agent}."
+            );
+            flag(
+                &db.conn,
+                "run_id = ?1 AND (seq = ?2 OR json_extract(message,'$.escalated_from') = ?2)",
+                params![run, open],
+                true,
+            )
+        })
+        .await
+    }
+
     pub(crate) async fn validate_reply(&self, run: String, to: String, seq: i64) -> Result<()> {
         self.call(move |db| check_reply(&db.conn, &run, "lead", &to, seq))
             .await
@@ -192,7 +281,8 @@ impl Store {
             }
             let (total, recent): (i64, i64) = db.conn.query_row(
                 "SELECT count(*),count(*) FILTER (WHERE e.agent_id=?2 AND e.ts_ms>?3)
-                 FROM peer_messages p JOIN events e USING(seq) WHERE p.run_id=?1",
+                 FROM peer_messages p JOIN events e USING(seq) WHERE p.run_id=?1
+                 AND json_extract(e.message,'$.parent') IS NOT 1",
                 params![run, from, msg["ts_ms"].as_i64().unwrap() - 60_000],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
@@ -221,19 +311,6 @@ impl Store {
                 questions.push(decode(row.get(0)?, row.get_ref(1)?.as_str()?)?);
             }
             Ok(questions)
-        })
-        .await
-    }
-
-    pub(crate) async fn worker_cursor(&self) -> Result<u64> {
-        self.call(|db| {
-            Ok(db.conn.query_row(
-                "SELECT coalesce(max(cast(substr(agent_id, 2) AS INTEGER)), 0)
-             FROM (SELECT agent_id FROM agents UNION ALL SELECT agent_id FROM worker_inbox)
-             WHERE agent_id GLOB 'w[0-9]*'",
-                [],
-                |r| r.get(0),
-            )?)
         })
         .await
     }
@@ -291,6 +368,22 @@ impl Store {
 
     /// Process init can race an early send. Save its session for any such
     /// messages. Only an echo or a confirmed resume advances the FIFO.
+    /// Drops what would resume an agent that is never coming back.
+    pub(crate) async fn forget_session(&self, run: String, id: String) -> Result<()> {
+        self.call(move |db| {
+            let tx = db.conn.transaction()?;
+            for table in ["worker_sessions", "worker_inbox"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE run_id = ?1 AND agent_id = ?2"),
+                    params![run, id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) async fn worker_receipt(
         &self,
         run: String,

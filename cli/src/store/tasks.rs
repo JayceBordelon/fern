@@ -1,0 +1,380 @@
+//! The task queue. A task's `title`, `brief` and `result` stay on this machine: nothing here reaches
+//! telemetry, history export or sync. Ids count from 1 in each run and never go back.
+use super::*;
+use serde::{Deserialize, Serialize};
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE run_counters (run_id TEXT PRIMARY KEY, agent INTEGER NOT NULL DEFAULT 0,
+    task INTEGER NOT NULL DEFAULT 0, starts INTEGER NOT NULL DEFAULT 0,
+    extra INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE tasks (
+    run_id TEXT NOT NULL, task_id TEXT NOT NULL, parent_task_id TEXT, created_by TEXT NOT NULL,
+    title TEXT NOT NULL, brief TEXT NOT NULL, kind TEXT NOT NULL, size TEXT, role TEXT,
+    model TEXT, effort TEXT, full_access INTEGER NOT NULL, workspace TEXT, cwd TEXT,
+    after TEXT NOT NULL, held INTEGER NOT NULL, position INTEGER NOT NULL, state TEXT NOT NULL,
+    claimed_by TEXT, attempt INTEGER NOT NULL, reason TEXT, result TEXT,
+    created_ms INTEGER NOT NULL, claimed_ms INTEGER, finished_ms INTEGER,
+    updated_ms INTEGER NOT NULL, extra TEXT NOT NULL,
+    PRIMARY KEY (run_id, task_id));
+ALTER TABLE agents ADD COLUMN parent_id TEXT;
+ALTER TABLE agents ADD COLUMN task_id TEXT;
+";
+
+/// Continues each run after the highest worker number it has used. No row is renumbered.
+pub(super) const SEED: &str = "
+INSERT INTO run_counters (run_id, agent)
+SELECT run_id, max(CAST(substr(agent_id, 2) AS INTEGER)) FROM (
+    SELECT run_id, agent_id FROM agents UNION ALL SELECT run_id, agent_id FROM events
+    UNION ALL SELECT run_id, agent_id FROM worker_inbox
+    UNION ALL SELECT run_id, agent_id FROM worker_sessions
+    UNION ALL SELECT run_id, agent_id FROM ledger_agents)
+WHERE run_id IS NOT NULL AND agent_id GLOB 'w[0-9]*' AND substr(agent_id, 2) NOT GLOB '*[^0-9]*'
+GROUP BY run_id;
+";
+
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    #[default]
+    Queued,
+    InProgress,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Queued => "queued",
+            State::InProgress => "in_progress",
+            State::Done => "done",
+            State::Failed => "failed",
+            State::Cancelled => "cancelled",
+        }
+    }
+    fn parse(text: &str) -> Self {
+        match text {
+            "in_progress" => State::InProgress,
+            "done" => State::Done,
+            "failed" => State::Failed,
+            "cancelled" => State::Cancelled,
+            _ => State::Queued,
+        }
+    }
+    /// Waiting to start or running. Everything else is history.
+    pub fn open(self) -> bool {
+        matches!(self, State::Queued | State::InProgress)
+    }
+}
+
+/// Bookkeeping for the engine that no client sees.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Extra {
+    /// The `local::workspace_id` of the creator's directory, so workspace erasure finds the row.
+    pub workspace_id: Option<String>,
+    /// The route of the latest attempt.
+    pub route: Option<Value>,
+    /// The agent of the attempt a retry follows.
+    pub previous: Option<String>,
+    /// The next launch repeats `route` because the last one produced nothing.
+    pub same_route: bool,
+    /// A launch that produced nothing has already been queued again once.
+    pub requeued: bool,
+    /// The latest attempt produced output, so an interrupted one cannot just start over.
+    pub output: bool,
+    /// The branch of the latest attempt, when it writes on its own.
+    pub branch: Option<String>,
+    /// The creator has been told how this task stands.
+    pub reported: bool,
+    /// The driver reported the finished result with `report_failure`, so it may be retried.
+    pub failure_reported: bool,
+    /// What a running agent said with `task_done`, applied when its turn ends.
+    pub verdict: Option<(String, bool)>,
+    /// The latest milestone, so progress survives a restart.
+    pub progress: Option<Value>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Task {
+    pub run: String,
+    pub id: String,
+    pub parent: Option<String>,
+    /// `lead` or a worker id. It receives the result.
+    pub created_by: String,
+    pub title: String,
+    pub brief: String,
+    pub kind: String,
+    pub size: Option<String>,
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub full: bool,
+    pub workspace: Option<String>,
+    pub cwd: Option<String>,
+    pub after: Vec<String>,
+    pub held: bool,
+    pub position: i64,
+    pub state: State,
+    pub claimed_by: Option<String>,
+    pub attempt: i64,
+    pub reason: Option<String>,
+    pub result: Option<String>,
+    pub created_ms: i64,
+    pub claimed_ms: Option<i64>,
+    pub finished_ms: Option<i64>,
+    pub updated_ms: i64,
+    pub extra: Extra,
+}
+
+impl Task {
+    /// The whole row as clients see it. A stream of every run leaves out `brief` and `result`.
+    pub fn wire(&self) -> Value {
+        serde_json::json!({
+            "v":1,"run_id":self.run,"task_id":self.id,"parent_task_id":self.parent,
+            "created_by":self.created_by,"title":self.title,"brief":self.brief,"kind":self.kind,
+            "size":self.size,"role":self.role,"model":self.model,"effort":self.effort,
+            "state":self.state,"claimed_by":self.claimed_by,"held":self.held,"after":self.after,
+            "position":self.position,"attempt":self.attempt,"reason":self.reason,
+            "result":self.result,"created_ms":self.created_ms,"claimed_ms":self.claimed_ms,
+            "finished_ms":self.finished_ms
+        })
+    }
+
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let after: String = row.get("after")?;
+        let state: String = row.get("state")?;
+        let extra: String = row.get("extra")?;
+        Ok(Self {
+            run: row.get("run_id")?,
+            id: row.get("task_id")?,
+            parent: row.get("parent_task_id")?,
+            created_by: row.get("created_by")?,
+            title: row.get("title")?,
+            brief: row.get("brief")?,
+            kind: row.get("kind")?,
+            size: row.get("size")?,
+            role: row.get("role")?,
+            model: row.get("model")?,
+            effort: row.get("effort")?,
+            full: row.get("full_access")?,
+            workspace: row.get("workspace")?,
+            cwd: row.get("cwd")?,
+            after: serde_json::from_str(&after).unwrap_or_default(),
+            held: row.get("held")?,
+            position: row.get("position")?,
+            state: State::parse(&state),
+            claimed_by: row.get("claimed_by")?,
+            attempt: row.get("attempt")?,
+            reason: row.get("reason")?,
+            result: row.get("result")?,
+            created_ms: row.get("created_ms")?,
+            claimed_ms: row.get("claimed_ms")?,
+            finished_ms: row.get("finished_ms")?,
+            updated_ms: row.get("updated_ms")?,
+            extra: serde_json::from_str(&extra).unwrap_or_default(),
+        })
+    }
+}
+
+const UPSERT: &str = "INSERT OR REPLACE INTO tasks (run_id, task_id, parent_task_id, created_by,
+    title, brief, kind, size, role, model, effort, full_access, workspace, cwd, after, held,
+    position, state, claimed_by, attempt, reason, result, created_ms, claimed_ms, finished_ms,
+    updated_ms, extra) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
+    ?19,?20,?21,?22,?23,?24,?25,?26,?27)";
+
+fn save(tx: &Transaction<'_>, t: &Task) -> Result<()> {
+    tx.prepare_cached(UPSERT)?.execute(params![
+        t.run,
+        t.id,
+        t.parent,
+        t.created_by,
+        t.title,
+        t.brief,
+        t.kind,
+        t.size,
+        t.role,
+        t.model,
+        t.effort,
+        t.full,
+        t.workspace,
+        t.cwd,
+        serde_json::to_string(&t.after)?,
+        t.held,
+        t.position,
+        t.state.as_str(),
+        t.claimed_by,
+        t.attempt,
+        t.reason,
+        t.result,
+        t.created_ms,
+        t.claimed_ms,
+        t.finished_ms,
+        t.updated_ms,
+        serde_json::to_string(&t.extra)?,
+    ])?;
+    Ok(())
+}
+
+/// Drops finished rows after their month. An open task and its progress never expire.
+pub(super) fn prune(tx: &Transaction<'_>, cutoff: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM tasks WHERE updated_ms < ?1 AND state NOT IN ('queued','in_progress')",
+        [cutoff],
+    )?;
+    Ok(())
+}
+
+/// Workspace erasure removes the task text filed under it.
+pub(crate) fn erase(tx: &Transaction<'_>, workspace: &str, run: Option<&str>) -> Result<()> {
+    tx.execute(
+        "DELETE FROM tasks WHERE json_extract(extra,'$.workspace_id') = ?1
+         AND (?2 IS NULL OR run_id = ?2)",
+        params![workspace, run],
+    )?;
+    Ok(())
+}
+
+/// One counter of a run, raised by `by` and returned.
+fn bump(tx: &Connection, run: &str, column: &str, by: i64) -> Result<i64> {
+    let sql = format!(
+        "INSERT INTO run_counters (run_id, {column}) VALUES (?1, ?2)
+         ON CONFLICT (run_id) DO UPDATE SET {column} = {column} + ?2 RETURNING {column}"
+    );
+    Ok(tx.query_row(&sql, params![run, by], |row| row.get(0))?)
+}
+
+/// The agent starts a run has used, what `queue_extend` added and whether the driver was told.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Starts {
+    pub used: i64,
+    pub extra: i64,
+    pub told: bool,
+}
+
+impl Store {
+    /// The tasks of one run, or of every run, in run and queue order.
+    pub(crate) async fn tasks(&self, run: Option<String>) -> Result<Vec<Task>> {
+        self.call(move |db| {
+            let mut stmt = db.conn.prepare_cached(
+                "SELECT * FROM tasks WHERE ?1 IS NULL OR run_id = ?1
+                 ORDER BY run_id, position",
+            )?;
+            let rows = stmt.query_map([run], Task::read)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    pub(crate) async fn save_tasks(&self, tasks: Vec<Task>) -> Result<()> {
+        self.call(move |db| {
+            let tx = db.conn.transaction()?;
+            for task in &tasks {
+                save(&tx, task)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Allocates the next agent number of a run.
+    pub(crate) async fn next_agent(&self, run: String) -> Result<i64> {
+        self.call(move |db| bump(&db.conn, &run, "agent", 1)).await
+    }
+
+    /// Allocates `count` task numbers and returns the first.
+    pub(crate) async fn next_tasks(&self, run: String, count: i64) -> Result<i64> {
+        self.call(move |db| Ok(bump(&db.conn, &run, "task", count)? - count + 1))
+            .await
+    }
+
+    pub(crate) async fn starts(&self, run: String) -> Result<Starts> {
+        self.call(move |db| {
+            Ok(db
+                .conn
+                .query_row(
+                    "SELECT starts, extra, told FROM run_counters WHERE run_id = ?1",
+                    [run],
+                    |row| {
+                        Ok(Starts {
+                            used: row.get(0)?,
+                            extra: row.get(1)?,
+                            told: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or_default())
+        })
+        .await
+    }
+
+    pub(crate) async fn count_start(&self, run: String) -> Result<()> {
+        self.call(move |db| bump(&db.conn, &run, "starts", 1).map(drop))
+            .await
+    }
+
+    /// Records that the driver was told the run reached its start limit.
+    pub(crate) async fn mark_told(&self, run: String) -> Result<()> {
+        self.call(move |db| {
+            db.conn
+                .execute("UPDATE run_counters SET told = 1 WHERE run_id = ?1", [run])?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn extend_starts(&self, run: String, by: i64) -> Result<()> {
+        self.call(move |db| {
+            bump(&db.conn, &run, "extra", by)?;
+            db.conn
+                .execute("UPDATE run_counters SET told = 0 WHERE run_id = ?1", [run])?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tasks_and_counters_round_trip_and_only_finished_rows_expire() -> Result<()> {
+        let store = Store::open(":memory:".as_ref()).await?;
+        assert_eq!(store.next_agent("a".into()).await?, 1);
+        assert_eq!(store.next_agent("a".into()).await?, 2);
+        assert_eq!(store.next_agent("b".into()).await?, 1);
+        assert_eq!(store.next_tasks("a".into(), 3).await?, 1);
+        assert_eq!(store.next_tasks("a".into(), 1).await?, 4);
+        let old = |id: &str, state| Task {
+            run: "a".into(),
+            id: id.into(),
+            created_by: "lead".into(),
+            brief: "private".into(),
+            after: vec!["t1".into()],
+            position: id[1..].parse().unwrap(),
+            state,
+            updated_ms: 1,
+            ..Default::default()
+        };
+        store
+            .save_tasks(vec![old("t2", State::InProgress), old("t1", State::Done)])
+            .await?;
+        let rows = store.tasks(Some("a".into())).await?;
+        assert_eq!(
+            rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["t1", "t2"]
+        );
+        assert_eq!(rows[1].after, ["t1"]);
+        assert!(rows[1].state == State::InProgress);
+        store.prune(crate::now_ms(), Vec::new()).await?;
+        let left = store.tasks(None).await?;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, "t2");
+        assert_eq!(store.next_tasks("a".into(), 1).await?, 5);
+        store.close().await
+    }
+}

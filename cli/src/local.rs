@@ -159,6 +159,14 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
     let result = match area.as_str() {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
         Some("files") => app.store.files(request).await,
+        Some("tasks") => match request["run"].as_str() {
+            Some(run) => app
+                .store
+                .tasks(Some(run.into()))
+                .await
+                .map(|tasks| tasks.iter().map(|t| t.wire()).collect()),
+            None => Err(anyhow::anyhow!("Name a run.")),
+        },
         Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
         Some("ledger") => app.store.ledger(request).await,
         Some("memory") => app.store.memory(request).await,

@@ -21,9 +21,11 @@ esac
 IFS= read -r record || exit 2
 printf '%s\n' "$@" > args
 printf '%s\n' "$record" > input
+task=${record%%"Do your task yourself"*}
+# A lingering client never names a session, so a daemon stop always ends it for good.
+case "$task" in *linger*) exec /bin/sleep 30 ;; esac
 echo '{"event":"init","conversation_id":"c1"}'
-case "${record%%"Do the work yourself"*}" in
-  *linger*) exec /bin/sleep 30 ;;
+case "$task" in
   *reject*) echo '{"event":"result","result":{"status":"ERROR","error":"canary-51ce0b"}}'; exit 1 ;;
   *overstay*) echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'; exec /bin/sleep 30 ;;
 esac
@@ -79,9 +81,9 @@ async fn tool(base: &Lead<'_>, name: &str, args: Value) -> Value {
     serde_json::from_str(text(&reply["result"]["content"][0]["text"])).unwrap()
 }
 async fn start(base: &Lead<'_>, title: &str, task: &str, full: bool) -> Value {
-    let args = json!({"task":"implement","workspace":"shared","title":format!("{CANARY} {title}"),"prompt":format!("{CANARY} {task}"),
+    let args = json!({"kind":"implement","workspace":"shared","title":format!("{CANARY} {title}"),"prompt":format!("{CANARY} {task}"),
         "model":"gemini-4-neon","full_access":full});
-    tool(base, "worker_start", args).await["worker"].clone()
+    tool(base, "task_queue", json!({"tasks":[args]})).await["tasks"][0]["worker"].clone()
 }
 /// The status and reply of a worker once its attempt is over.
 async fn settled(base: &Lead<'_>, worker: &Value) -> (String, Value) {
@@ -94,6 +96,18 @@ async fn settled(base: &Lead<'_>, worker: &Value) -> (String, Value) {
     }
 }
 /// What the client last wrote down, in the directory it shares with this process.
+/// Polls with a bound, so a hang says what it waited for.
+async fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    let bound = async {
+        while !ready() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    if timeout(Duration::from_secs(15), bound).await.is_err() {
+        panic!("waited 15 s for {what}: {:?}", SAVED.lock().unwrap());
+    }
+}
+
 fn given(file: &str) -> String {
     fs::read_to_string(file).unwrap()
 }
@@ -155,22 +169,25 @@ async fn attempts() {
             settled(&lead, &failing).await,
             ("failed".into(), Value::Null)
         );
-        let retry = start(&lead, "fix", "linger", false).await;
+        let again = json!({"task":"t3","prompt":format!("{CANARY} linger")});
+        let retry = tool(&lead, "task_retry", again).await["claimed_by"].clone();
         let status = tool(&lead, "worker_status", json!({"worker":retry})).await;
         assert_eq!(status["effort"], "high");
         assert_eq!(status["effort_source"], "climbed");
-        while !fs::read_to_string("args").is_ok_and(|args| args.contains("--effort\nhigh\n")) {
-            sleep(Duration::from_millis(10)).await;
-        }
+        until("the retry to reach the harness at high effort", || {
+            fs::read_to_string("args").is_ok_and(|args| args.contains("--effort\nhigh\n"))
+        })
+        .await;
         tool(&lead, "worker_stop", json!({"worker":retry})).await;
         start(&lead, "wait", "linger", false).await;
         let stop = crate::client()
             .post(format!("{base}/stop"))
             .header("x-fern-stop", "1");
         assert_eq!(stop.send().await.unwrap().status(), 204);
-        while SAVED.lock().unwrap().last().unwrap()["source"] != "user" {
-            sleep(Duration::from_millis(10)).await;
-        }
+        until("the ledger line for the user's stop", || {
+            SAVED.lock().unwrap().last().unwrap()["source"] == "user"
+        })
+        .await;
     })
     .await
     .unwrap();

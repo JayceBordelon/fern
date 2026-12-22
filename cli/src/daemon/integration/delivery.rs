@@ -80,15 +80,23 @@ async fn tool(app: &App, name: &str, args: Value) -> Value {
 }
 
 async fn start(app: &App, model: &str, prompt: &str) -> String {
-    tool(
-        app,
-        "worker_start",
-        json!({"title":prompt,"prompt":prompt,"model":model,"task":"implement","workspace":"shared"}),
-    )
-    .await["worker"]
+    let task = json!({"title":prompt,"prompt":prompt,"model":model,"kind":"implement","workspace":"shared"});
+    queue_one(app, "r", &task).await.unwrap()["worker"]
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+/// Returns once a worker's stub has named its session.
+async fn session(app: &App, worker: &str) {
+    for _ in 0..1000 {
+        let status = tool(app, "worker_status", json!({"worker":worker})).await;
+        if !status["session"].is_null() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no session from {worker}: {:?}", app.workers.list());
 }
 
 async fn wait(app: &App) -> Vec<Value> {
@@ -132,21 +140,27 @@ async fn failed_workspace_start() -> Result<()> {
         "#!/bin/sh\necho yes > \"$HOME/checkout\"\n/bin/rm \"$HOME/claude\"\n",
     )?;
     fs::set_permissions(hook, fs::Permissions::from_mode(0o700))?;
-    let mut request = json!({"task":"implement","title":"Fix","prompt":"edit",
+    let mut request = json!({"kind":"implement","title":"Fix","prompt":"edit",
         "model":"claude-sonnet-5-6"});
-    let error = invoke(&app, Some("r"), None, "worker_start", &request)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("needs Claude Code"), "{error}");
+    let failed = queue_one(&app, "r", &request).await?;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("needs Claude Code"), "{error}");
     assert!(!fs::exists("checkout")?);
 
     request["model"] = "claude-sonnet-5-5".into();
-    let error = invoke(&app, Some("r"), None, "worker_start", &request)
-        .await
-        .unwrap_err();
-    assert!(fs::exists("checkout")?, "{error}");
+    // The first launch loses its client after checkout. The one retry keeps that route.
+    let lost = queue_one(&app, "r", &request).await?;
+    assert_eq!(lost["reason"], "Launch failed", "{lost}");
+    assert!(
+        lost["error"].as_str().unwrap().contains("not installed"),
+        "{lost}"
+    );
+    assert!(fs::exists("checkout")?, "{lost}");
     let run = crate::workspace::root()?.join("runs/r");
-    assert!(!run.join("w1").exists() && !run.join("w2").exists());
+    for n in 1..=8 {
+        assert!(!run.join(format!("w{n}")).exists());
+    }
     assert_eq!(git(".", &["worktree", "list"]).await?.lines().count(), 1);
     assert!(git(".", &["branch", "--list", "fern/*"]).await?.is_empty());
     app.store.close().await
@@ -158,33 +172,41 @@ async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
         return;
     }
     let app = fixture().await;
+    let _lead = app
+        .connect_lead("r", false, std::process::id() as i32)
+        .unwrap();
     let request = |prompt: &str| {
-        json!({"task":"implement","title":"Fix issue","workspace":"shared",
+        json!({"kind":"implement","title":"Fix issue","workspace":"shared",
         "model":"claude-sonnet-5-5","prompt":prompt})
+    };
+    let queue = |task: Value| {
+        let app = app.clone();
+        async move { queue_one(&app, "r", &task).await.unwrap() }
+    };
+    let retry = |args: Value| {
+        let app = app.clone();
+        async move {
+            tool(&app, "task_retry", args.clone()).await;
+            let list = tool(&app, "task_list", json!({})).await;
+            let rows = list["tasks"].as_array().unwrap();
+            rows.iter()
+                .find(|t| t["task"] == args["task"])
+                .unwrap()
+                .clone()
+        }
     };
     let check = |row: &Value, level: &str, source: &str| {
         assert_eq!(row["effort"], level, "{row}");
         assert_eq!(row["effort_source"], source, "{row}");
     };
-    let first = tool(&app, "worker_start", request("reject")).await;
+    let first = queue(request("reject")).await;
     check(&first, "medium", "default");
     assert_eq!(wait(&app).await[0]["status"], "failed");
 
-    // A worktree setup error must leave the previous failure available.
-    fs::create_dir_all("broken/.git").unwrap();
-    let mut invalid = request("revised");
-    invalid["workspace"] = "own".into();
-    invalid["cwd"] = "broken".into();
-    let error = invoke(&app, Some("r"), None, "worker_start", &invalid)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("initial commit"), "{error}");
-    let mut revised = request("revised");
-    revised["title"] = "  Fix   issue  ".into();
-    let second = tool(&app, "worker_start", revised).await;
+    let second = retry(json!({"task":"t1","prompt":"revised"})).await;
     check(&second, "high", "climbed");
     assert_eq!(wait(&app).await[0]["status"], "idle");
-    let id = &second["worker"];
+    let id = second["worker"].clone();
     tool(
         &app,
         "worker_send",
@@ -203,28 +225,29 @@ async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
         json!({"worker":id,"kind":"incomplete","blame":"worker","explanation":"missing check"}),
     )
     .await;
-    let third = tool(&app, "worker_start", request("complete the check")).await;
+    let third = retry(json!({"task":"t1","prompt":"complete the check"})).await;
     check(&third, "xhigh", "climbed");
     assert_eq!(wait(&app).await[0]["status"], "idle");
-    check(
-        tool(&app, "task_list", json!({})).await["tasks"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap(),
-        "xhigh",
-        "climbed",
-    );
+    tool(
+        &app,
+        "report_failure",
+        json!({"worker":third["worker"],"kind":"incomplete","blame":"worker","explanation":"still"}),
+    )
+    .await;
+    let error = invoke(&app, Some("r"), None, "task_retry", &json!({"task":"t1"}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("3 attempts"), "{error}");
 
-    let fresh = tool(&app, "worker_start", request("new work")).await;
+    let fresh = queue(request("new work")).await;
     check(&fresh, "medium", "default");
     assert_eq!(wait(&app).await[0]["status"], "idle");
     let mut low = request("reject at low");
     low["effort"] = "low".into();
-    check(&tool(&app, "worker_start", low).await, "low", "explicit");
+    check(&queue(low).await, "low", "explicit");
     assert_eq!(wait(&app).await[0]["status"], "failed");
     check(
-        &tool(&app, "worker_start", request("try again")).await,
+        &retry(json!({"task":"t3","prompt":"try again"})).await,
         "low",
         "explicit",
     );
@@ -243,7 +266,7 @@ async fn claude_delivery() {
     let other = start(&app, model, "interactive two").await;
     let tell = |who, args: Value| {
         let app = app.clone();
-        async move { invoke(&app, Some("r"), Some(who), "tell_lead", &args).await }
+        async move { invoke(&app, Some("r"), Some(who), "tell_parent", &args).await }
     };
     for args in [
         json!({"kind":"done","text":"done"}),
@@ -589,7 +612,7 @@ async fn restart_restores_claude_question_and_idle_session_without_replaying_wor
         &app,
         Some("r"),
         Some(&id),
-        "tell_lead",
+        "tell_parent",
         &json!({"kind":"question","text":"Proceed?"}),
     )
     .await
@@ -707,7 +730,7 @@ async fn restart_waiting_for_a_queued_answer() {
             &app,
             Some("r"),
             Some(id),
-            "tell_lead",
+            "tell_parent",
             &json!({"kind":"question","text":"Which file?"}),
         )
         .await
@@ -862,15 +885,10 @@ async fn low_disk() {
         return;
     }
     let app = fixture().await;
-    let args = json!({"task":"implement","workspace":"shared","title":"test","prompt":"test","model":"claude-sonnet-5-5"});
-    let err = invoke(&app, Some("r"), None, "worker_start", &args)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("GB free") && err.contains("999999 GB"),
-        "{err}"
-    );
+    let args = json!({"kind":"implement","workspace":"shared","title":"test","prompt":"test","model":"claude-sonnet-5-5"});
+    let row = queue_one(&app, "r", &args).await.unwrap();
+    assert_eq!(row["state"], "queued", "{row}");
+    assert_eq!(row["reason"], "Low disk space");
     assert!(app.workers.list().is_empty());
     app.store.close().await.unwrap();
 }
@@ -960,6 +978,9 @@ async fn soak_200_workers() {
     if !isolated_here("soak_200_workers") {
         return;
     }
+    fs::create_dir_all(crate::config_dir()).unwrap();
+    let limits = r#"{"limits":{"starts":1000,"open":500,"running":500,"running_total":500}}"#;
+    fs::write(crate::config_dir().join("config.json"), limits).unwrap();
     let app = fixture().await;
     let metrics = tokio::runtime::Handle::current().metrics();
     let counts = || {
@@ -983,8 +1004,12 @@ async fn soak_200_workers() {
     })
     .await
     .unwrap();
+    let tasks = app.store.tasks(Some("r".into())).await.unwrap();
+    assert_eq!(tasks.len(), 200);
+    assert!(tasks.iter().all(|t| !t.state.open()));
     let workers = app.workers.list();
     assert_eq!(workers.len(), 200);
+    assert!(workers.iter().all(|w| w["pid"].is_null()));
     assert!(
         workers
             .iter()
@@ -1179,6 +1204,8 @@ async fn broadcast_excludes_an_idle_worker_that_cannot_resume() {
     let idle = start(&app, model, "edit").await;
     assert_eq!(wait(&app).await[0]["status"], "idle");
     let active = start(&app, model, "linger active").await;
+    // The shell has to have opened the stub before it goes, or the lingering worker fails too.
+    session(&app, &active).await;
     fs::remove_file("claude").unwrap();
     let mut live = Viewer::open(&app, Some("r")).await;
     let sent = tool(&app, "worker_send", json!({"worker":"*","message":"all"})).await;

@@ -15,7 +15,7 @@ mod copy;
 const MARKER: &str = ".fern-run";
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
 
-fn config() -> Result<serde_json::Map<String, Value>> {
+pub(crate) fn config() -> Result<serde_json::Map<String, Value>> {
     match fs::read(config_dir().join("config.json")) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).context("Invalid config.json")?),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Default::default()),
@@ -135,6 +135,39 @@ pub(crate) fn own(task: &str, args: &Value) -> Result<bool> {
         Some(v) if v == "shared" => Ok(false),
         _ => bail!("Choose workspace own or shared."),
     }
+}
+
+/// Opens a directory and proves it is the one `dir` names, with no link anywhere on the way.
+/// A process that starts in the returned handle is there whatever is renamed afterwards.
+pub(crate) fn pin(dir: &str) -> Result<std::fs::File> {
+    let handle = std::fs::File::open(dir).context("The workspace was removed.")?;
+    ensure!(handle.metadata()?.is_dir(), "The workspace was removed.");
+    ensure!(
+        real_path(&handle)? == Path::new(dir),
+        "{dir} moved or became a link, so a restricted agent cannot run there."
+    );
+    Ok(handle)
+}
+
+/// Where an open file really is now.
+#[cfg(target_os = "macos")]
+fn real_path(file: &std::fs::File) -> Result<std::path::PathBuf> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStringExt};
+    let mut path = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes, ending in a zero, into the buffer.
+    let found = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) };
+    ensure!(found != -1, std::io::Error::last_os_error());
+    path.truncate(path.iter().position(|&b| b == 0).unwrap_or_default());
+    Ok(std::ffi::OsString::from_vec(path).into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn real_path(file: &std::fs::File) -> Result<std::path::PathBuf> {
+    use std::os::fd::AsRawFd;
+    Ok(std::fs::read_link(format!(
+        "/proc/self/fd/{}",
+        file.as_raw_fd()
+    ))?)
 }
 
 pub(crate) struct Place {

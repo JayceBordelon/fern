@@ -131,6 +131,16 @@ fn parse(name: &str, args: &Value) -> Result<(&'static str, Value)> {
 }
 
 impl Daemon {
+    /// Shows an agent as waiting after its process ended to wait for child tasks.
+    pub(crate) async fn show_waiting(&self, run: &str, who: &str, reason: &str) {
+        let message = json!({"worker_state":{"run_id":run,"agent_id":who,"state":"waiting",
+            "reason":reason,"ts_ms":now_ms()}});
+        let mut log = self.log.lock().await;
+        log.turns
+            .insert((run.into(), who.into()), Turn::State(message.clone()));
+        let _ = self.publish.send(Arc::new(message));
+    }
+
     /// Publishes what a running worker said or reported. Its run and id come from its connection,
     /// so no argument can name another worker.
     pub(crate) async fn signal(
@@ -511,7 +521,7 @@ mod tests {
             let lead = headers.contains(&("x-fern-run", "r1"))
                 && !headers.contains(&("x-fern-agent", "w1"));
             assert_eq!(names.iter().any(|n| n == "worker_wait"), lead);
-            for tool in ["say", "worker_state", "tell_lead", "tell_worker"] {
+            for tool in ["say", "worker_state", "tell_parent", "tell_worker"] {
                 assert_eq!(names.iter().any(|n| n == tool), shown, "{tool} {headers:?}");
             }
         }

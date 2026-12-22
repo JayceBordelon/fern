@@ -21,7 +21,9 @@ const COMMON_KEYS: [&str; 5] = [
 ];
 const MAIN: &str = "main";
 /// What a later record for a known agent can fill in. A field it omits or sets to null keeps its value.
-const LATER_FIELDS: [&str; 6] = [
+const LATER_FIELDS: [&str; 8] = [
+    "parent_id",
+    "task_id",
     "model",
     "effort",
     "effort_source",
@@ -84,6 +86,8 @@ struct SessionOwner {
 struct Pending {
     kind: String,
     title: String,
+    /// The agent that made the call, or `lead`.
+    parent: String,
     at: i64,
 }
 
@@ -937,7 +941,19 @@ impl Ingest {
             .collect()
     }
 
-    pub fn hook(&mut self, body: &Value, run: Option<&str>, recv: i64) -> Result<Vec<Value>> {
+    #[cfg(test)]
+    fn hook(&mut self, body: &Value, run: Option<&str>, recv: i64) -> Result<Vec<Value>> {
+        self.hook_from(body, run, None, recv)
+    }
+
+    /// `worker` names the Fern agent whose Claude process ran the hook. The Orchestrator has none.
+    pub fn hook_from(
+        &mut self,
+        body: &Value,
+        run: Option<&str>,
+        worker: Option<&str>,
+        recv: i64,
+    ) -> Result<Vec<Value>> {
         let session = body.get("session_id").and_then(Value::as_str);
         let name = body.get("hook_event_name").and_then(Value::as_str);
         let (Some(session), Some(name)) = (session, name) else {
@@ -950,7 +966,13 @@ impl Ingest {
                 .and_then(Value::as_str)
                 .is_some_and(|tool| tool == "Agent" || tool == "Task")
             {
-                self.note_pending(session, body.get("tool_input"), recv);
+                let parent = body
+                    .get("agent_id")
+                    .and_then(Value::as_str)
+                    .filter(|agent| !agent.is_empty())
+                    .or(worker)
+                    .unwrap_or("lead");
+                self.note_pending(session, body.get("tool_input"), parent, recv);
             }
             return Ok(out);
         }
@@ -971,7 +993,7 @@ impl Ingest {
                 session.to_owned(),
                 SessionOwner {
                     run: run_id.clone(),
-                    agent: MAIN.to_owned(),
+                    agent: worker.unwrap_or(MAIN).to_owned(),
                 },
             );
         }
@@ -979,21 +1001,24 @@ impl Ingest {
             .get("agent_id")
             .and_then(Value::as_str)
             .filter(|agent| !agent.is_empty());
-        self.run(&mut out, &run_id, Some("claude-code"), recv);
-        self.agent(
-            &mut out,
-            json!({
-                "run_id": run_id,
-                "agent_id": MAIN,
-                "role": null,
-                "title": null,
-                "family": "anthropic",
-                "model": null,
-                "effort": null,
-                "access": null,
-                "first_ms": recv,
-            }),
-        );
+        // A worker's own process is not the Orchestrator and leaves the run as it is.
+        if worker.is_none() {
+            self.run(&mut out, &run_id, Some("claude-code"), recv);
+            self.agent(
+                &mut out,
+                json!({
+                    "run_id": run_id,
+                    "agent_id": MAIN,
+                    "role": null,
+                    "title": null,
+                    "family": "anthropic",
+                    "model": null,
+                    "effort": null,
+                    "access": null,
+                    "first_ms": recv,
+                }),
+            );
+        }
         if name == "SessionStart" && body.get("source").and_then(Value::as_str) == Some("clear") {
             self.hook_event(&mut out, &run_id, session, name, "clear", MAIN, recv, None);
         } else if name == "SubagentStart" {
@@ -1004,6 +1029,8 @@ impl Ingest {
                     .filter(|role| !role.is_empty())
                     .map(str::to_owned);
                 let pending = self.take_pending(session, role.as_deref(), recv);
+                let (pending, parent) = pending.unzip();
+                let parent = parent.unwrap_or_else(|| worker.unwrap_or("lead").to_owned());
                 let title = clean_title(body.get("description")).or(pending);
                 self.agent(
                     &mut out,
@@ -1012,6 +1039,7 @@ impl Ingest {
                         "agent_id": subagent,
                         "role": role,
                         "title": title,
+                        "parent_id": parent,
                         "family": "anthropic",
                         "model": null,
                         "effort": null,
@@ -1047,7 +1075,7 @@ impl Ingest {
         Ok(out)
     }
 
-    fn note_pending(&mut self, session: &str, input: Option<&Value>, now: i64) {
+    fn note_pending(&mut self, session: &str, input: Option<&Value>, parent: &str, now: i64) {
         let Some(title) = input.and_then(|input| clean_title(input.get("description"))) else {
             return;
         };
@@ -1063,11 +1091,18 @@ impl Ingest {
         pending.push(Pending {
             kind,
             title,
+            parent: parent.to_owned(),
             at: now,
         });
     }
 
-    fn take_pending(&mut self, session: &str, role: Option<&str>, now: i64) -> Option<String> {
+    /// The title and parent noted by the call that spawned a subagent.
+    fn take_pending(
+        &mut self,
+        session: &str,
+        role: Option<&str>,
+        now: i64,
+    ) -> Option<(String, String)> {
         let entries = self.pending.get_mut(session)?;
         entries.retain(|entry| now.saturating_sub(entry.at) <= PENDING_TTL_MS);
         let wanted = role.unwrap_or(DEFAULT_SUBAGENT);
@@ -1075,7 +1110,10 @@ impl Ingest {
         if index.is_none() && role.is_none() && !entries.is_empty() {
             index = Some(0);
         }
-        let title = index.map(|index| entries.remove(index).title);
+        let title = index.map(|index| {
+            let entry = entries.remove(index);
+            (entry.title, entry.parent)
+        });
         if entries.is_empty() {
             self.pending.remove(session);
         }
@@ -1878,6 +1916,37 @@ mod tests {
         );
         assert!(ingest.logs(&side, "", 81).unwrap().is_empty());
         assert_eq!(ingest.driver_of("r1")["model"], "claude-opus-5-5");
+    }
+
+    #[test]
+    fn subagents_hang_from_whoever_spawned_them() {
+        let mut ingest = Ingest::new(HashMap::new());
+        let spawn = |agent: Option<&str>, title: &str| {
+            json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Task",
+                "agent_id":agent,"tool_input":{"description":title,"subagent_type":"Explore"}})
+        };
+        let start = |agent: &str| {
+            json!({"hook_event_name":"SubagentStart","session_id":"s","agent_id":agent,
+                "agent_type":"Explore"})
+        };
+        let parent_of = |ingest: &mut Ingest, worker: Option<&str>, call: Value, id: &str| {
+            ingest.hook_from(&call, Some("r"), worker, 1).unwrap();
+            let rows = ingest.hook_from(&start(id), Some("r"), worker, 2).unwrap();
+            // A worker's hooks never create the Orchestrator or change the run's harness.
+            if worker.is_some() {
+                assert!(rows.iter().all(|r| r.get("run").is_none()), "{rows:?}");
+                assert!(rows.iter().all(|r| r["agent"]["agent_id"] != MAIN));
+            }
+            let agent = rows.iter().find(|r| r["agent"]["agent_id"] == id);
+            agent.unwrap()["agent"]["parent_id"].clone()
+        };
+        let worker = Some("w3");
+        assert_eq!(parent_of(&mut ingest, worker, spawn(None, "a"), "a1"), "w3");
+        assert_eq!(
+            parent_of(&mut ingest, worker, spawn(Some("a1"), "b"), "a2"),
+            "a1"
+        );
+        assert_eq!(parent_of(&mut ingest, None, spawn(None, "c"), "a3"), "lead");
     }
 
     #[test]

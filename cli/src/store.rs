@@ -13,10 +13,11 @@ use tokio::sync::{mpsc, oneshot};
 
 mod files;
 mod messages;
+pub(crate) mod tasks;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 const QUEUE_DEPTH: usize = 64;
 const MEMORY_PATH: &str = ":memory:";
 
@@ -41,7 +42,7 @@ CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id);
 ";
 
 const UPSERT_RUN: &str = "INSERT INTO runs (run_id, harness, started_ms) VALUES (?1, ?2, ?3) ON CONFLICT (run_id) DO UPDATE SET harness = excluded.harness";
-const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), effort_source = COALESCE(excluded.effort_source, agents.effort_source), access = COALESCE(excluded.access, agents.access)";
+const UPSERT_AGENT: &str = "INSERT INTO agents (run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source, parent_id, task_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) ON CONFLICT (run_id, agent_id) DO UPDATE SET role = COALESCE(excluded.role, agents.role), title = COALESCE(excluded.title, agents.title), model = COALESCE(excluded.model, agents.model), effort = COALESCE(excluded.effort, agents.effort), effort_source = COALESCE(excluded.effort_source, agents.effort_source), access = COALESCE(excluded.access, agents.access), parent_id = COALESCE(excluded.parent_id, agents.parent_id), task_id = COALESCE(excluded.task_id, agents.task_id)";
 /// Also fills in what the ledger needs, with the model and workspace as they are at this point in the batch.
 /// An agent without a workspace of its own is filed with the driver.
 const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm, harness_version, error_code, estimated_usd, event_id, status, model, scope)
@@ -70,8 +71,8 @@ const EVENT_FIELDS: [&str; 16] = [
 ];
 const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY started_ms";
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
-const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source FROM agents";
-const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source FROM agents WHERE run_id = ?1";
+const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source, parent_id, task_id FROM agents";
+const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source, parent_id, task_id FROM agents WHERE run_id = ?1";
 // Only daemon telemetry, relative file changes and agent messages may be replayed over loopback.
 const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR (?3 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
 const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR (?4 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
@@ -342,11 +343,11 @@ impl Db {
                 messages::track(&tx, message, seq, recipients)?;
                 let copy = messages::copy_for_lead(&tx, message, seq)?;
                 message["seq"] = seq.into();
-                if let Some(copy) = copy {
-                    fresh.push(msg);
-                    fresh.push(copy);
-                    continue;
-                }
+                let cleared = messages::settle_referrals(&tx, message)?;
+                fresh.push(msg);
+                fresh.extend(copy);
+                fresh.extend(cleared);
+                continue;
             } else if let Some(event) = msg.get_mut("event") {
                 let Some(seq) = insert_event(&tx, event)? else {
                     continue;
@@ -414,17 +415,26 @@ impl Db {
         let cutoff = now - RETENTION_MS;
         let keep = serde_json::to_string(keep)?;
         let tx = self.conn.transaction()?;
+        // A run with open tasks keeps what resumes its agents and what they still wait on.
         tx.execute(
-            "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden'",
+            "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden' AND NOT (
+               run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
+               AND (seq IN (SELECT seq FROM worker_sessions)
+                 OR seq IN (SELECT seq FROM worker_inbox)
+                 OR seq IN (SELECT seq FROM peer_messages)
+                 OR (message IS NOT NULL AND (kind = 'question'
+                   OR (delivered_ms IS NULL AND json_extract(message,'$.to') = 'lead')))))",
             [cutoff],
         )?;
         crate::ledger::prune(&tx, now)?;
         crate::impact::prune(&tx, now)?;
+        tasks::prune(&tx, now - OUTBOX_RETENTION_MS)?;
         let expired = {
             let mut stmt = tx.prepare(
                 "DELETE FROM runs WHERE started_ms < ?1
                  AND run_id NOT IN (SELECT value FROM json_each(?2))
                  AND NOT EXISTS (SELECT 1 FROM events WHERE events.run_id = runs.run_id AND events.source = 'garden')
+                 AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.run_id = runs.run_id AND tasks.state IN ('queued','in_progress'))
                  RETURNING run_id",
             )?;
 
@@ -573,7 +583,7 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
             }
             tx.execute_batch("ALTER TABLE events ADD COLUMN estimated_usd REAL")?;
         }
-        9..=16 => {}
+        9..=17 => {}
         _ => upgrade(&tx)?,
     }
     if from < 10 {
@@ -603,7 +613,13 @@ fn migrate(conn: &mut Connection, from: i64) -> Result<()> {
     if from < 16 {
         tx.execute_batch("ALTER TABLE agents ADD COLUMN effort_source TEXT")?;
     }
-    tx.execute_batch(messages::WORKER_SESSIONS)?;
+    if from < 17 {
+        tx.execute_batch(messages::WORKER_SESSIONS)?;
+    }
+    if from < 18 {
+        tx.execute_batch(tasks::SCHEMA)?;
+        tx.execute_batch(tasks::SEED)?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -701,6 +717,8 @@ fn upsert_agent(tx: &Transaction<'_>, agent: &Value) -> Result<()> {
         field(agent, "access"),
         field(agent, "first_ms"),
         field(agent, "effort_source"),
+        field(agent, "parent_id"),
+        field(agent, "task_id"),
     ])?;
     Ok(())
 }
@@ -947,7 +965,7 @@ PRAGMA user_version = 7;
         }
         assert_eq!(
             column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("effort_source")
+            Some("task_id")
         );
         let conn = Connection::open(&path)?;
         let mode = conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?;
@@ -1009,6 +1027,10 @@ PRAGMA user_version = 7;
         store.close().await?;
         Connection::open(&path)?.execute_batch(
             "DROP TABLE worker_sessions;
+             DROP TABLE tasks;
+             DROP TABLE run_counters;
+             ALTER TABLE agents DROP COLUMN parent_id;
+             ALTER TABLE agents DROP COLUMN task_id;
              ALTER TABLE agents DROP COLUMN effort_source;
              PRAGMA user_version = 15;",
         )?;
@@ -1195,13 +1217,10 @@ PRAGMA user_version = 7;
                 "effort",
                 "access",
                 "first_ms",
-                "effort_source"
+                "effort_source",
+                "parent_id",
+                "task_id"
             ]
-        );
-        assert!(
-            !column_names_of(&path, "agents")?
-                .iter()
-                .any(|name| name == "parent_id")
         );
         let event_columns = column_names_of(&path, "events")?;
         for dropped in [
@@ -1307,7 +1326,7 @@ PRAGMA user_version = 7;
             json!({
                 "run_id": "r7", "agent_id": "w1", "role": "implementer", "title": "Wire the tool",
                 "family": "openai", "model": "gpt-6.3-astra", "effort": "xhigh", "access": "full",
-                "first_ms": 710, "effort_source": null
+                "first_ms": 710, "effort_source": null, "parent_id": null, "task_id": null
             })
         );
         assert_eq!(last, 4);
@@ -1338,7 +1357,7 @@ PRAGMA user_version = 7;
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
         assert_eq!(
             column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("effort_source")
+            Some("task_id")
         );
         // Opening the migrated database again changes nothing.
         let store = Store::open(&path).await?;
@@ -1425,6 +1444,46 @@ PRAGMA user_version = 7;
         let (_, agents, _) = store.replay_start(None).await?;
         assert_eq!(role_of(&agents, "r"), Some(json!("planner")));
         assert_eq!(role_of(&agents, "other"), Some(Value::Null));
+        store.close().await
+    }
+
+    /// A new database put back into the shape of v17.
+    const BACK_TO_V17: &str = "
+DROP TABLE tasks;
+DROP TABLE run_counters;
+ALTER TABLE agents DROP COLUMN parent_id;
+ALTER TABLE agents DROP COLUMN task_id;
+PRAGMA user_version = 17;
+";
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v18_continues_each_run_after_its_highest_worker() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        Store::open(&path).await?.close().await?;
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(BACK_TO_V17)?;
+        conn.execute_batch(
+            "INSERT INTO agents (run_id, agent_id, first_ms) VALUES ('old', 'w57', 1), ('old', 'w3', 1),
+                 ('old', 'main', 1), ('other', 'a1b2', 1);
+             INSERT INTO ledger_scopes (id, workspace_id, profile_id) VALUES (1, 'ws', 'local');
+             INSERT INTO ledger_agents (run_id, agent_id, scope) VALUES ('other', 'w9', 1);",
+        )?;
+        drop(conn);
+        let store = Store::open(&path).await?;
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
+        assert_eq!(store.next_agent("old".into()).await?, 58);
+        assert_eq!(store.next_agent("other".into()).await?, 10);
+        assert_eq!(store.next_agent("new".into()).await?, 1);
+        assert_eq!(store.next_tasks("old".into(), 1).await?, 1);
+        assert!(store.tasks(None).await?.is_empty());
+        let (_, agents, _) = store.replay_start(Some("old".into())).await?;
+        assert_eq!(agents.len(), 3);
+        assert!(
+            agents
+                .iter()
+                .all(|a| a["parent_id"].is_null() && a["task_id"].is_null())
+        );
         store.close().await
     }
 

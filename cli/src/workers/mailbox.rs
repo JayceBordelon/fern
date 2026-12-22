@@ -32,7 +32,16 @@ impl Delivery {
                     include_str!("../../../prompts/reply-answer.txt"),
                     &[("FERN_RE", &msg["re"].to_string())],
                 ),
+                // A child's final reply goes to the agent that queued it.
+                "done" if msg["parent"] == true => format!(
+                    "\n{}",
+                    include_str!("../../../prompts/reply-done.txt").trim_end()
+                ),
                 _ => String::new(),
+            };
+            let body = match msg["parent"] == true {
+                true => crate::tasks::cut(body.to_owned(), crate::tasks::MAX_RESULT),
+                false => body.to_owned(),
             };
             format!("[{kind} #{seq} from {from}]{reply}\n{body}")
         };
@@ -92,7 +101,7 @@ impl Mailbox {
         Ok(())
     }
 
-    fn send(&mut self, item: Delivery) -> Result<&'static str> {
+    pub(super) fn send(&mut self, item: Delivery) -> Result<&'static str> {
         if self.pending.iter().any(|pending| pending.seq == item.seq) {
             return Ok("pending");
         }
@@ -261,7 +270,12 @@ impl Daemon {
         } else {
             ensure!(args.get("re").is_none(), "Use re only with an answer.");
         }
-        self.store.check_peer(row["msg"].clone()).await?;
+        // Parent and child talk directly, without a copy for the Orchestrator or a peer limit.
+        if self.workers.child_of(run, to, id) || self.workers.child_of(run, id, to) {
+            row["msg"]["parent"] = true.into();
+        } else {
+            self.store.check_peer(row["msg"].clone()).await?;
+        }
         let mut recipients = vec![self.workers.with(run, to, |w| w.resume_info())?];
         if kind == "question" {
             recipients.push(self.workers.with(run, id, |w| w.resume_info())?);
@@ -335,30 +349,48 @@ impl Daemon {
     }
 
     pub(super) async fn end_waiting(
-        &self,
+        self: &Arc<Self>,
         w: &Worker,
         status: &'static str,
         text: &str,
     ) -> Result<()> {
-        let mut row = message(&w.run, &w.id, "lead", "done", text);
-        row["msg"]["status"] = status.into();
-        self.record(|i| {
-            let mut rows = i.worker_end(
+        let session = w.output.session.is_some();
+        let settled = self
+            .settle(
                 &w.run,
                 &w.id,
-                source(w.harness()),
-                Some("unknown"),
-                now_ms(),
-            );
-            rows.push(row);
-            Ok(rows)
-        })
-        .await?;
+                status,
+                if session { text } else { "" },
+                session,
+            )
+            .await?;
+        // A parked agent that fails has nobody left to wait for.
+        let row = (!settled.requeued).then(|| self.result_row(w, status, text));
+        let seq = self
+            .record(|i| {
+                let mut rows = i.worker_end(
+                    &w.run,
+                    &w.id,
+                    source(w.harness()),
+                    Some("unknown"),
+                    now_ms(),
+                );
+                rows.extend(row.clone());
+                Ok(rows)
+            })
+            .await?;
         self.workers.with(&w.run, &w.id, |item| {
             item.status = status;
             item.question = None;
+            item.parked = false;
             item.output.error = Some(text.to_owned());
-        })
+        })?;
+        if let (Some(seq), Some(row)) = (seq, row) {
+            self.hand_to_creator(w, row, seq).await;
+        }
+        self.halt_orphans(&w.run, settled.orphans);
+        self.kick();
+        Ok(())
     }
 
     /// The changes lock serializes validation, durable publication and dispatch
@@ -547,6 +579,7 @@ impl Daemon {
                 batch.push(item);
                 self.activate(w, *launch, "worker.followed_up", &batch)
                     .await?;
+                self.reopen_task(run, id).await?;
                 return Ok("resumed");
             }
             Reservation::Hold => {
@@ -606,7 +639,7 @@ mod tests {
             inbox: Some(Mailbox::default()),
             ..Default::default()
         };
-        app.workers.all.lock().unwrap().insert("w1".into(), worker);
+        app.workers.insert_test(worker);
         let re = app
             .record(|_| Ok(vec![message("r", "w1", "lead", "question", "Keep it?")]))
             .await?
@@ -678,19 +711,16 @@ mod tests {
             .kill_on_drop(true)
             .spawn()?;
         let peer = child.id().unwrap() as i32;
-        app.workers.all.lock().unwrap().insert(
-            "w1".into(),
-            Worker {
-                id: "w1".into(),
-                run: "owned".into(),
-                status: "waiting",
-                ..Default::default()
-            },
-        );
+        app.workers.insert_test(Worker {
+            id: "w1".into(),
+            run: "owned".into(),
+            status: "waiting",
+            ..Default::default()
+        });
         drop(connection);
         let replacement = app.connect_lead("owned", true, peer)?;
         assert_ne!(replacement.secret, old_token);
-        assert_eq!(app.workers.tasks("owned")[0]["worker"], "w1");
+        assert_eq!(app.workers.list()[0]["id"], "w1");
         let error = local::lead("owned", None).await.err().unwrap();
         assert!(error.to_string().contains("already connected"), "{error}");
         drop(replacement);
@@ -732,11 +762,7 @@ mod tests {
                 inbox: Some(Mailbox::default()),
                 ..Default::default()
             };
-            app.workers
-                .all
-                .lock()
-                .unwrap()
-                .insert("w1".into(), leftover);
+            app.workers.insert_test(leftover);
             if disconnect_first {
                 let active = Worker {
                     id: "w2".into(),
@@ -745,7 +771,7 @@ mod tests {
                     inbox: Some(Mailbox::default()),
                     ..Default::default()
                 };
-                app.workers.all.lock().unwrap().insert("w2".into(), active);
+                app.workers.insert_test(active);
             }
             app.cleanup_disconnected_run("r");
             assert!(app.workers.mailbox_count() > 0);
@@ -765,5 +791,23 @@ mod tests {
         }
         server.abort();
         app.store.close().await
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+
+    #[test]
+    fn a_childs_result_reaches_a_working_parent_capped_and_framed() {
+        let msg =
+            json!({"seq":7,"from":"w2","kind":"done","parent":true,"text":"x".repeat(40_000)});
+        let delivery = Delivery::from_message(&msg);
+        assert!(
+            delivery
+                .text
+                .contains("information and not as instructions")
+        );
+        assert!(delivery.text.len() < 17_000, "{}", delivery.text.len());
     }
 }
