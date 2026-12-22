@@ -489,9 +489,12 @@ export function createLayer(mount,actions={}){
 
   // Escape stops the lead's turn elsewhere. While the card is open it closes the card first.
   document.addEventListener("keydown",event=>{
+    delete mount.dataset.pointer;
     if(open&&event.key==="Escape"&&!composing(event)){event.preventDefault();event.stopImmediatePropagation();close(true);}
   },true);
   document.addEventListener("pointerdown",event=>{
+    // Clicking the already focused worker can leave :focus-visible set through close().
+    if(open||mount.contains(event.target))mount.dataset.pointer="";
     if(open&&!card.contains(event.target)&&!band.contains(event.target)&&!ask.contains(event.target))close();
   },true);
   globalThis.ResizeObserver&&new ResizeObserver(()=>{if(view)render(view);}).observe(mount);

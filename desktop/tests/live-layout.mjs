@@ -14,6 +14,18 @@ function checkLayout(Crew,createLayer,wide,tall){
   check(innerWidth===wide&&innerHeight===tall,"Unexpected viewport "+innerWidth+" by "+innerHeight);
   const mount=document.querySelector("#crew"), layer=createLayer(mount), crew=new Crew("test");
   const get=selector=>mount.querySelector(selector);
+  function checkFocus(button){
+    button.focus();
+    const label=button.closest(".crew-node")?.dataset.id||"roster worker";
+    check(button.matches(":focus-visible"),"Missing keyboard focus on "+label);
+    check([button,button.parentElement].every(node=>getComputedStyle(node).outlineStyle==="none"),"Rectangular worker outline on "+label);
+    const avatar=button.querySelector(".crew-avatar"), face=getComputedStyle(avatar);
+    check(face.borderRadius==="50%"&&face.outlineStyle==="solid","Missing avatar ring on "+label);
+    if(button.classList.contains("crew-hit")){
+      const edge=parseFloat(getComputedStyle(avatar,"::after").top);
+      check(parseFloat(face.outlineOffset)+edge>=2,"Focus touches the state ring on "+label);
+    }
+  }
   document.querySelector("#chat").classList.remove("empty");
   document.querySelector("#welcome").hidden=true;
   document.querySelector("#requests").style.height="130px";
@@ -25,6 +37,7 @@ function checkLayout(Crew,createLayer,wide,tall){
   start(1);
   crew.message({seq:20,from:"w1",to:"lead",kind:"question",text:"Which file? ".repeat(120)});
   layer.render(crew.view());
+  checkFocus(get('[data-id="w1"] button'));
   const reply=get(".crew-ask button");
   reply.focus();
   layer.render(crew.view());
@@ -44,11 +57,26 @@ function checkLayout(Crew,createLayer,wide,tall){
   layer.render(crew.view());
   check(get(".crew-reply textarea").getAttribute("aria-label").includes("w1"),"Ambiguous reply after another reviewer joins");
   layer.close();
+  const worker=get('[data-id="w2"] button');
+  checkFocus(worker);
+  // A mouse can toggle the card while the same worker keeps keyboard focus.
+  for(let click=0;click<2;click++){
+    worker.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"mouse"}));
+    worker.click();
+  }
+  check(document.activeElement===worker&&getComputedStyle(worker.querySelector(".crew-avatar")).outlineStyle==="none",
+    "Mouse dismissal left a keyboard ring");
+  worker.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Tab"}));
+  checkFocus(worker);
+  layer.show("lead");
+  checkFocus(get(".crew-row-link"));
+  layer.close();
   for(let i=3;i<=11;i++){
     start(i);
     if(i<10)continue;
     layer.render(crew.view());
     const first=get('[data-id="w1"]');
+    for(const button of mount.querySelectorAll(".crew-hit"))checkFocus(button);
     check(first?.innerText.includes("! full"),"Missing full access at "+i);
     check(first?.innerText.includes("w1")&&get('[data-id="w2"]').innerText.includes("w2"),"Missing worker IDs at "+i);
     check(mount.querySelectorAll(".crew-node:not(.crew-lead,.crew-more)").length===i,"Missing active workers at "+i);
