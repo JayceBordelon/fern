@@ -1,41 +1,100 @@
 ---
 title: Configuration
-description: Manage your default harness and model, local paths and worker roles.
+description: Where Fern keeps files, how to change limits, and the command line.
 ---
 
-Run `fern pref` to set, change or clear your default harness and model. Without a terminal, run `fern pref <harness> <model>`, `fern pref --clear` or `fern pref --share-failures on|off`. Fern saves the default and your [sharing setting](account.md#share-failures) in `preferences.json`.
+The app's [Settings](app.md#settings) cover the model, effort, appearance, folder and keeping the computer awake. Files and a few commands cover the rest.
 
-## Paths
+## Where things live
 
-The config directory holds `preferences.json` and the private `session.json`. The state directory holds `fern.db` and `daemon.log`.
+```text
+config folder
+├── preferences.json        default model of the fern command
+├── config.json             workspace, limits and keep awake
+└── session.json            your sign-in, private
+state folder
+├── fern.db                 conversation, tasks, messages, Event log, notes
+├── fern.db.broken-<n>      a damaged database, moved aside
+├── daemon.lock             locked by the running daemon
+├── daemon.log              daemon log
+├── stopped                 written by `fern stop`, gone once a daemon starts
+├── desktop-failures.json   app problems
+├── awake                   renewed while a closed Mac is kept awake
+└── ipc/                    private sockets
+workspace
+├── repos/<owner>/<repo>    checkouts Fern never prunes
+└── runs/<run>/
+    ├── <agent>/            a writer's worktree or copy
+    ├── <agent>.repo        the repository of a worktree, to bring it back
+    └── tmp/                shared temporary files
+```
 
-| OS | Config default | State default |
-| --- | --- | --- |
-| macOS | `~/Library/Application Support/fern` | `~/Library/Application Support/fern` |
+| System | Config folder | State folder |
+|---|---|---|
+| macOS | `~/Library/Application Support/fern` | the same folder |
 | Linux | `~/.config/fern` | `~/.local/state/fern` |
 
-Set `XDG_CONFIG_HOME` to use its `fern` subdirectory for config. On Linux, `XDG_STATE_HOME` works the same way for state. Set `FERN_HOME` to put both in one directory on a local disk.
-
-## Desktop executable
-
-Set `FERN_DESKTOP_BIN` to the path of the Desktop executable to choose which build `fern desktop` launches. On macOS point it at the executable inside the app bundle. With no override, Fern looks for an executable named `fern-desktop` beside the CLI and then on `PATH`.
+- `XDG_CONFIG_HOME` moves config to its `fern` subfolder. On Linux, `XDG_STATE_HOME` does the same for state.
+- `FERN_HOME` puts both in one folder. Keep it on a local disk.
+- A damaged `fern.db` moves to `fern.db.broken-<n>`, and Fern starts a new one. The old file holds your conversation, tasks, notes, failure records and Event log, and Fern deletes it after 30 days.
+- A locked database, or one with a newer schema version, stays where it is, and the daemon doesn't start.
+- [Keeping a closed Mac awake](app.md#keep-awake) adds a system service in `/Library/PrivilegedHelperTools/com.fern-agent.awake` and `/Library/LaunchDaemons/com.fern-agent.awake.plist`.
 
 ## Workspace
 
-Fern creates `~/Fern/workspace` on first use. Choose a different root with `fern config set workspace <path>`. The `FERN_WORKSPACE` environment variable takes precedence. Use `fern config get workspace` to see the active root.
+An agent that writes gets its own `git worktree` and branch under `~/Fern/workspace`, or a copy outside Git.
 
-Keep checkouts under `repos/<owner>/<repo>`. Fern never prunes this directory. Cargo builds in each checkout's own `target/`. The Orchestrator and workers share `runs/<run>/tmp` for temporary files. It survives daemon restarts and is removed when the Orchestrator disconnects and its workers have finished. Fern prunes managed runs after seven days and reports worktrees it kept because of outstanding changes or unmerged commits.
+- To move it, set `workspace` in `config.json`. `FERN_WORKSPACE` wins over it.
+- A finished agent's worktree folder is [removed after an hour](multi-model.md#worktree-cleanup) if nothing would be lost. Its branch stays.
+- A run with no activity for seven days is removed. Folders that still hold work stay, and the daemon logs them.
+- `runs/<run>/tmp` survives daemon restarts and goes once the Orchestrator has left and no agent folder is left.
+- Fern unsets `CARGO_TARGET_DIR` for agents, so each checkout builds into its own directory.
 
-## Free space for workers
-
-Fern checks the worker’s workspace volume before every start or resume. To change the default of 5 GB for Desktop or the CLI, put a whole number of decimal gigabytes in `config.json` in the config directory.
+## Limits
 
 ```json
-{"min_free_gb": 8}
+{"min_free_gb": 8, "limits": {"running": 4, "starts": 120}}
 ```
 
-The daemon rereads this local setting before each launch. A daemon started with `FERN_MIN_FREE_GB` uses that value first. Zero disables the minimum.
+| Key in `config.json` | Default | What it limits |
+|---|---|---|
+| `min_free_gb` | 5 | Free gigabytes (decimal) on the workspace volume before an agent starts or resumes. `0` turns it off, and `FERN_MIN_FREE_GB` wins |
+| `limits.depth` | 3 | Levels of nested tasks |
+| `limits.running` | 8 | Agents working at once in one run |
+| `limits.running_total` | 16 | Agents working at once across runs |
+| `limits.open` | 100 | Open tasks in one run |
+| `limits.children` | 8 | Open child tasks under one task |
+| `limits.starts` | 60 | Agent starts in one run per day, by local time. When you agree to more, `queue_extend` adds 60 for today |
+| `limits.attempts` | 3 | Attempts at one task |
 
-## Worker roles
+Queued tasks wait while space, slots or starts run out, and show why.
 
-Ask the Orchestrator to call `roles_list` to see the built-in roles. Fern adds the role's instructions to the worker's brief. To override the role chosen for the task type, pass `role` to [`worker_start`](multi-model.md#fern-tools).
+`config.json` also holds `awake` (`off`, `open` or `closed`, default `open`), which the [Keep awake](app.md#keep-awake) setting writes.
+
+## Command line
+
+The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` in the Mac app). **Settings > Advanced** already covers sign-in, status, failures and shutdown.
+
+| Command | What it does |
+|---|---|
+| `fern desktop` | Open the app in the current folder. `--no-orchestrator` leaves out the delegation prompt |
+| `fern` | Start a terminal session, after [sign-in](account.md#sign-in). `--new`, `--continue` or `--resume` skip the prompt, `--no-orchestrator` skips delegation and client flags go after `--` |
+| `fern pref` | See or change the default model, or `fern pref <harness> <model>` and `--clear` |
+| `fern pref --share-failures off` | Turn [failure sharing](learning.md#sharing-failure-reports) off. It is not available in this version |
+| `fern config set workspace <path>` | Move the workspace. `config get workspace` shows it |
+| `fern tasks --run <run>` | List a run's tasks as JSON lines |
+| `fern files --run <run>` | List file changes. Filter with `--agent w2`, continue with `--after <seq>` |
+| `fern history search` or `export` | Read this folder's Event log. `--after <seq>` starts later |
+| `fern memory list`, `recall` or `impact` | Read saved notes, or four weeks of note totals (`impact all` for every workspace) |
+| `fern status` | Account, daemon, runs, agents, plan limits, sync and provider sign-ins |
+| `fern failures` | Recent agent failures by model, and bad briefs by Orchestrator model |
+| `fern login`, `fern logout`, `fern stop` | Sign in or out, or stop every run and the daemon |
+| `fern models check` | Look for model IDs missing from the catalog |
+| `fern --version`, `fern --help` | Version and command list |
+
+- In an agent's shell, `fern tasks` leaves out the criteria, and `fern files`, `fern history` and `fern memory list` or `recall` are refused.
+- Set `FERN_DESKTOP_BIN` to pick which app build `fern desktop` opens. On macOS, point it at the binary inside the app bundle. Otherwise Fern looks beside `fern`, then on `PATH`.
+- Set `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to move the loopback ports from 4319 and 4318. Another `FERN_HOME` alone keeps the ports.
+- `fern stop` stops only the daemon of its own `FERN_HOME`. If another one has the port, it says so and exits with an error. A daemon before 1.1.0 can't tell and stops.
+- Set `FERN_CLAUDE_CHANNEL=1` before a terminal Claude Code session to have agent messages pushed to it.
+- Don't move `fern.db` while Fern runs, and use the same `FERN_HOME` for every client.

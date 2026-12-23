@@ -1,0 +1,87 @@
+---
+title: Privacy
+description: What leaves your computer, who gets it and how to stop it.
+---
+
+Last changed: 23 December 2026
+
+Fern is a free app that runs coding agents on your computer. This page says what leaves your computer, who gets it and how to stop it.
+
+**Who is responsible:** Jayce Bordelon, [bordelonjayce@gmail.com](mailto:bordelonjayce@gmail.com). "I" below means this person.
+
+## In short
+
+- Fern has no ads, no tracking and no analytics. I don't sell your data or train models with it.
+- You can chat in the desktop app without a Fern account.
+- Your conversations stay on your computer and with the model provider you use. I get no copy.
+- This version sends no reports about failed tasks.
+
+## Your conversations
+
+Fern keeps the text of your conversation in a database on your computer, for as long as the session exists. After `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days.
+
+This text is never uploaded to your Fern account, never synced and never part of a failure report.
+
+Your chats, files and tasks go straight from your computer to the model provider you use (Anthropic, OpenAI or Google), under your own account and their rules. Fern also asks each installed client for its sign-in and plan limits, so that client contacts its provider even while you chat with another one. While the window is closed, the Orchestrator can go on working on your own Claude, Codex or Antigravity plan. See [what leaves and what stays](account.md#what-leaves-your-computer).
+
+## If you sign in
+
+| What | Why | Kept |
+|---|---|---|
+| Email, name, picture and account ID from Google | To know the account is yours. Fern uses only the email and the ID. Google sends the rest with them | Until your account is deleted |
+| Sign-in times, IP address and browser details | To run and protect the sign-in | With your account. Supabase's logs can keep a copy longer. Write to me and I will tell you how long |
+| Your default model and sharing setting | To use the same settings on all your computers | Until your account is deleted |
+
+Fern never gets your Google password and cannot read your mail or files. It uses Google data only for what this page describes, following the Google API Services User Data Policy, including Limited Use.
+
+If Supabase holds a backup, your data stays in it until that backup expires.
+
+**Legal basis:** I need this to give you the account you asked for. For IP addresses and logs it is my legitimate interest in keeping Fern safe.
+
+## Failure reports
+
+Sharing failure reports is not available in this version. It sends none, and it deletes any that an earlier version left waiting on your computer. Reports saved from earlier versions are deleted after at most 180 days, or sooner if you ask.
+
+An earlier version with sharing on still tries to send reports. Update Fern to stop that.
+
+Fern still [learns from failures](learning.md#when-a-task-goes-wrong) on your own computer.
+
+## Who can see it
+
+- **Other Fern users:** no.
+- **Me:** I run the database, so I can technically open what is in it. I do so only to fix a fault, answer your request or follow the law.
+- **Supabase** stores accounts for me, under the data agreement in its terms. Write to me to learn the region.
+- **Google** handles the sign-in.
+- **Vercel** hosts this website and gets your IP address and browser details when you visit.
+- **GitHub** delivers downloads and gets your IP address when you download.
+- Anyone else only if the law requires it.
+
+## This website
+
+The site sets no cookies and loads no analytics. The docs remember your color theme and open menus in your browser. Your browser's "do not track" signal changes nothing, because nothing here tracks you across sites.
+
+Visitor data at Vercel and GitHub is used to deliver the site and downloads and keep them safe. That is my legitimate interest. They keep it as their own privacy pages say.
+
+## Data in other countries
+
+The companies above work in the United States and elsewhere. Laws there may protect you less than at home. Supabase's data agreement includes the European Commission's standard contract clauses. Write to me for a copy.
+
+## Your rights
+
+You can ask me for a copy of your data, to correct or delete it, to limit or object to its use, or to give it to you in a common file format. Write to the address at the top. I answer within one month and don't charge for it.
+
+Not happy? Tell me at the same address. I confirm complaints within 30 days. In the EU you can also complain to your data protection authority, in the UK to the Information Commission.
+
+Fern makes no decisions about you by computer alone.
+
+## Age
+
+Fern accounts are for people of 16 or older. If a younger person has an account, write to me and I will delete it.
+
+## If something goes wrong
+
+If your data leaks, I will tell you and the authorities as the law requires.
+
+## Changes
+
+I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Fern asks you first.

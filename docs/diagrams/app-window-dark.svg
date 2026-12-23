@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="293" viewBox="0 0 400 266" role="img">
+<title>The Fern Desktop window: agent tree, chat and viewer</title>
+<desc>The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. In the middle, the chat with the Orchestrator. On the right, the viewer with a diff.</desc>
+<rect width="400" height="266" rx="14" fill="#090e13"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+<path d="M0 215Q50 210 100 213T200 213T300 213T400 213V252a14 14 0 0 1-14 14H14a14 14 0 0 1-14-14Z" fill="#181a1a"/>
+<path d="M0 215Q50 210 100 213T200 213T300 213T400 213" stroke="#65573d" stroke-width="1.4"/>
+<rect x="8" y="8" width="384" height="206" rx="12" fill="#0a1b23" stroke="#36484c" stroke-width="1.2"/>
+<path d="M156 8.6V213.4H20a11.4 11.4 0 0 1-11.4-11.4V20a11.4 11.4 0 0 1 11.4-11.4Z" fill="#112d32"/>
+<path d="M18 40H146M292 40H391.4M292 8.6V213.4" stroke="#22343c" stroke-width="1.2"/>
+<g color="#7bd88f" transform="translate(16 14) scale(.32)"><path d="M24 53.5V21A12.5 12.5 0 0 1 36.5 8.5A8.5 8.5 0 0 1 45 17A5 5 0 0 1 40 21.2" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 31.5Q18.5 20.41 7.74 26.53Q13.24 37.62 24 31.5ZM24 31.5Q32.25 39.7 40.5 31.5Q32.25 23.3 24 31.5ZM24 41.5Q20.28 32.02 11.02 36.26Q14.74 45.74 24 41.5ZM24 50.5Q21.03 42.4 13.14 45.89Q16.11 53.99 24 50.5Z" fill="currentColor"/><circle cx="40" cy="21.2" r="4.4" fill="#C8A66B"/></g>
+<text x="38" y="29.5" fill="#f2f4f4" font-size="13.5" font-weight="600">Agents</text>
+<text x="92" y="29.5" fill="#a8b1ae" font-size="12.5">4</text>
+<path d="M25.5 66V175q0 7 7 7M25.5 88q0 7 7 7M25.5 132q0 7 7 7" stroke="#36484c" stroke-width="1.6"/>
+<circle cx="25.5" cy="59" r="10.5" fill="#1c3934" stroke="#7bd88f" stroke-width="2"/>
+<g color="#7bd88f" transform="translate(18.26 51.02) scale(0.26)"><path d="M24 53.5V21A12.5 12.5 0 0 1 36.5 8.5A8.5 8.5 0 0 1 45 17A5 5 0 0 1 40 21.2" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 31.5Q18.5 20.41 7.74 26.53Q13.24 37.62 24 31.5ZM24 31.5Q32.25 39.7 40.5 31.5Q32.25 23.3 24 31.5ZM24 41.5Q20.28 32.02 11.02 36.26Q14.74 45.74 24 41.5ZM24 50.5Q21.03 42.4 13.14 45.89Q16.11 53.99 24 50.5Z" fill="currentColor"/><circle cx="40" cy="21.2" r="4.4" fill="#C8A66B"/></g>
+<text x="41" y="57.5" fill="#f2f4f4" font-size="12.5" font-weight="600">Orchestrator</text>
+<text x="41" y="72.5" fill="#a8b1ae" font-size="12">Working</text>
+<g transform="translate(139 48) scale(.54)" stroke="#7bd88f" stroke-width="2.2"><path d="M12 21.5V6"/><path fill="#7bd88f" stroke="none" d="M12 7.5Q8.8 4.8 12 1.5 15.2 4.8 12 7.5ZM12 13Q10.6 7.3 4.6 7.6 6.3 13.3 12 13ZM12 13Q13.4 7.3 19.4 7.6 17.7 13.3 12 13ZM12 19Q10.3 12.7 3.2 13.3 5.3 19.3 12 19ZM12 19Q13.7 12.7 20.8 13.3 18.7 19.3 12 19Z"/></g>
+<circle cx="39" cy="95" r="8" fill="#232b45" stroke="#a582f5" stroke-width="2"/>
+<text x="52.5" y="93.5" fill="#f2f4f4" font-size="12.5" font-weight="600">Migration</text>
+<text x="52.5" y="108.5" fill="#a8b1ae" font-size="12">In progress</text>
+<text x="136.5" y="93.5" fill="#a8b1ae" font-size="12" text-anchor="end"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.28">w4</tspan></text>
+<g transform="translate(139 84) scale(.54)" stroke="#7bd88f" stroke-width="2.2"><path d="M6 21V11.5A7.5 7.5 0 0 1 13.5 4a5.2 5.2 0 0 1 5.2 5.2 4.2 4.2 0 0 1-4.2 4.2 3 3 0 0 1-3-3 1.9 1.9 0 0 1 1.9-1.8"/></g>
+<circle cx="39" cy="139" r="8" fill="#2e263f" stroke="#ea5fd2" stroke-width="2"/>
+<text x="52.5" y="137.5" fill="#f2f4f4" font-size="12.5" font-weight="600">Search</text>
+<text x="52.5" y="152.5" fill="#a8b1ae" font-size="12">Asked w4</text>
+<text x="136.5" y="137.5" fill="#a8b1ae" font-size="12" text-anchor="end"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.28">w6</tspan></text>
+<circle cx="39" cy="182" r="8" fill="#0a1b23" stroke="#a8b1ae" stroke-width="1.8" stroke-dasharray="3 3.28"/>
+<text x="52.5" y="180.5" fill="#f2f4f4" font-size="12.5" font-weight="600">E2E test</text>
+<text x="52.5" y="195.5" fill="#a8b1ae" font-size="12">After t4, t6</text>
+<text x="136.5" y="180.5" fill="#a8b1ae" font-size="12" text-anchor="end"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.28">t9</tspan></text>
+<path d="M37.6 130.4C32.6 124 32.2 117 35 111" stroke="#ea5fd2" stroke-width="1.7"/>
+<circle cx="37.6" cy="130.6" r="2.3" fill="#ea5fd2"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#ea5fd2" transform="translate(34 124) rotate(-20) scale(-0.75 0.75)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#ea5fd2" transform="translate(33.2 118.4) rotate(4) scale(0.75 0.75)"/>
+<path d="M0 0Q5.4 4.6 5 13Q0 8.6-5 13Q-5.4 4.6 0 0Z" fill="#ea5fd2" transform="translate(38.2 104) rotate(25) scale(0.62 0.62)"/>
+<text x="166" y="29.5" fill="#f2f4f4" font-size="12.5">orchid</text>
+<rect x="165" y="48" width="118" height="26" rx="11" fill="#23453b"/>
+<text x="224" y="65.3" fill="#f2f4f4" font-size="12.5" text-anchor="middle">Take issue #2318</text>
+<path d="M168 92H280M168 104H262" stroke="#36484c" stroke-width="4"/>
+<path d="M169.5 124.5l2.6 2.8 4.6-5.6" stroke="#7bd88f" stroke-width="1.8"/>
+<circle cx="173" cy="140" r="3" fill="#7bd88f"/><circle cx="173" cy="155" r="2.8" stroke="#a8b1ae" stroke-width="1.4"/>
+<path d="M184 125H236M184 140H252M184 155H226" stroke="#36484c" stroke-width="4"/>
+<rect x="166" y="177" width="117" height="26" rx="13" fill="none" stroke="#656d6d" stroke-width="1.2"/>
+<text x="177" y="194.2" fill="#a8b1ae" font-size="12">How can I help?</text>
+<text x="304" y="29.5" fill="#f2f4f4" font-size="12.5"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.75">cutover.ts</tspan></text>
+<path d="M314 56h46" stroke="#36484c" stroke-width="4"/>
+<path d="M314 72h60" stroke="#36484c" stroke-width="4"/>
+<rect x="292.6" y="80" width="98.8" height="16" rx="0" fill="#2a272f"/>
+<path d="M300 88h6" stroke="#e06c75" stroke-width="1.7"/>
+<path d="M314 88h52" stroke="#e06c75" stroke-width="4"/>
+<rect x="292.6" y="96" width="98.8" height="16" rx="0" fill="#1b3733"/>
+<path d="M300 104h6m-3-3v6" stroke="#7bd88f" stroke-width="1.7"/>
+<path d="M314 104h64" stroke="#7bd88f" stroke-width="4"/>
+<rect x="292.6" y="112" width="98.8" height="16" rx="0" fill="#1b3733"/>
+<path d="M300 120h6m-3-3v6" stroke="#7bd88f" stroke-width="1.7"/>
+<path d="M314 120h44" stroke="#7bd88f" stroke-width="4"/>
+<rect x="292.6" y="128" width="98.8" height="16" rx="0" fill="#1b3733"/>
+<path d="M300 136h6m-3-3v6" stroke="#7bd88f" stroke-width="1.7"/>
+<path d="M314 136h56" stroke="#7bd88f" stroke-width="4"/>
+<path d="M314 152h34" stroke="#36484c" stroke-width="4"/>
+<path d="M314 168h50" stroke="#36484c" stroke-width="4"/>
+<path d="M314 184h40" stroke="#36484c" stroke-width="4"/>
+<text x="82" y="236" fill="#f2f4f4" font-size="13.5" text-anchor="middle" font-weight="600">Agents</text>
+<text x="82" y="252" fill="#a8b1ae" font-size="12.5" text-anchor="middle">agent and task tree</text>
+<text x="224" y="236" fill="#f2f4f4" font-size="13.5" text-anchor="middle" font-weight="600">Chat</text>
+<text x="224" y="252" fill="#a8b1ae" font-size="12.5" text-anchor="middle">with the Orchestrator</text>
+<text x="342" y="236" fill="#f2f4f4" font-size="13.5" text-anchor="middle" font-weight="600">Viewer</text>
+<text x="342" y="252" fill="#a8b1ae" font-size="12.5" text-anchor="middle">diffs and files</text>
+</g>
+</svg>

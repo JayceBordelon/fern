@@ -1,0 +1,189 @@
+---
+title: The app
+description: The session, the agent sidebar, the viewer and Settings in Fern Desktop.
+---
+
+Fern Desktop is one window: agents on the left, the chat in the middle and files on the right.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/app-window-dark.svg">
+  <img src="diagrams/app-window-light.svg" alt="The app window. On the left, the agent tree: the Orchestrator, an agent in progress, an agent waiting for an answer from it, and a queued task with two open dependencies. In the middle, the chat with the Orchestrator. On the right, the viewer with a diff." width="440">
+</picture>
+
+## One session
+
+- Fern keeps one session open. The daemon runs the Orchestrator and saves the conversation on this computer, so closing the window stops nothing.
+- Opening Fern again shows the conversation. A second launch brings the open window forward.
+- The folder and the client are fixed from the first message. The model and effort can change between turns.
+- `/restart` opens an empty session with the same folder, client, model, effort and draft. Fern deletes the old conversation 30 days later.
+- `/restart` is refused while a turn or a handoff runs, a message waits or an agent or task is unfinished, and Fern says what to finish first. A task the Orchestrator claimed itself is cancelled instead. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
+- `/restart` also [removes the worktrees](multi-model.md#worktree-cleanup) of finished agents at once, unless something would be lost. It keeps the branches and says why a worktree stayed.
+- A daemon restart ends the running reply and unfinished agents, and the Orchestrator waits for your next message. See [what a restart does](messages.md#after-a-restart).
+- If the client no longer has its session, the next turn starts a new one, and the chat says that it does not know the earlier messages.
+- If the folder is gone, Fern asks you to restore it or run `/restart`.
+
+## Send and steer
+
+- **Enter** sends. During a reply, Codex and Claude Code can take a follow-up into the current turn. Otherwise it waits in order in the daemon, also with the window closed, and you can edit or cancel it.
+- **Cmd+Enter** (**Ctrl+Enter** on Linux) stops the reply and sends your message now.
+- **Escape** stops the reply. Waiting messages stay paused until you press **Resume**.
+- **Escape** does nothing while an approval or a question from the client is open. Answer it, or click **esc stop**. In the viewer or a menu, **Escape** closes that first.
+- **Restore prompt** brings a stopped or failed request back to the editor without sending it. Partial replies stay.
+- A failed turn that used no tokens is retried once. If it fails again, you get the client's error and your prompt back.
+- After 60 seconds without output, Fern offers to restart the client. It reopens the same session in a new process, and agents keep working.
+- A message that may or may not have arrived is marked **Delivery not confirmed**. Check the conversation before you choose **Send again**.
+
+## Read replies
+
+- Source links open in the viewer. Fern asks before opening a web link.
+- Lists, tables, checklists, JSON, diffs and display equations render. **Copy** keeps the original Markdown.
+- The progress line shows elapsed time, tools, phases and this turn's input (↑) and output (↓) tokens. Claude's input count leaves out cache reads and writes.
+- Fern compacts a Claude session near its context limit between turns, so that your next message does not wait. Codex compacts its own sessions, usually when a turn starts.
+- A turn that compacts shows **Compacting context**, which can take a minute or two. **Escape** then waits for the summary. Press it again to stop at once.
+
+## Attach images
+
+- Drop or paste an image, or type `/attach`. A message takes up to five images.
+- Fern shrinks large images to 5 MiB encoded and 1568 pixels on the long edge. A resized animation sends one still frame.
+- Shrink images over 8000 pixels on a side or 24 megapixels yourself.
+- HEIC becomes JPEG when the system supports it.
+- Antigravity can't take images.
+
+## Shortcuts
+
+| Action | macOS | Linux |
+|---|---|---|
+| Send or follow up | Enter | Enter |
+| New line | Shift+Enter | Shift+Enter |
+| Stop the reply and send now | Cmd+Enter | Ctrl+Enter |
+| Stop the reply, unless an approval or a question is open | Escape | Escape |
+| Settings | Cmd+, | Ctrl+, |
+| Show or hide the sidebar | Cmd+B | Ctrl+B |
+| Show or hide the viewer | Cmd+\ | Ctrl+\ |
+| Expand or restore the viewer | Cmd+Shift+\ | Ctrl+Shift+\ |
+| Reply to a waiting question, or jump to the message box | Cmd+J | Ctrl+J |
+| Expand or collapse tools and plans | Ctrl+O | Ctrl+O |
+| Recall an earlier prompt | ↑ | ↑ |
+
+Type `/` for `/attach`, `/model`, `/settings`, `/tools`, `/transcript` and `/restart`.
+
+## Approvals
+
+Fern shows the choices each client offers. A one-time decision ends with that request. A session decision lasts as long as the client says.
+
+| Client | What the chat handles |
+|---|---|
+| Codex | Questions, command and file edit approvals, permissions for one turn and MCP forms |
+| Claude Code | Questions with preset or custom answers, and tool decisions under your permission settings |
+| Antigravity | Step updates and replies. Approvals happen in its own client |
+
+- Codex and Claude commands with line breaks or tabs get a full, scrollable review and a one-time approval.
+- Fern declines commands over 64 KiB, lines over 4 KiB and characters you could not see or would take for a normal space, such as zero-width characters, no-break spaces and variation selectors, except the one that gives an emoji its color. Put long text in a file, such as `gh pr create --body-file NOTES.md`.
+- It also declines a command, a reason or a file name that looks sensitive: words such as `token` or `password`, URLs, and runs of 32 or more letters and digits. In a command it shows two of these for approval: `http://` addresses of `localhost`, `127.0.0.1` or `[::1]`, and the ID of the current run, which is in the folder of each of its agents. The folder of a request and the folders above a file can have any name.
+- The chat says why it declined. Split the command, or do that step in the client itself.
+- With Antigravity as Orchestrator, Fern's task and agent tools run without prompting. To see Antigravity's conversations and approvals, choose **Settings > Advanced > Open Agent View**.
+- Agent View does not list Fern's agents, so ask Antigravity for `task_list`.
+- **Permissions** in Settings lists session grants. **Clear session grants** restarts the client process and keeps the session and its agents.
+- Codex keeps session grants in its process, so they end with it.
+- Permanent rules and computer access stay in the client and your system settings. Fern can't install plugins or grant OS access.
+
+## Agent sidebar
+
+- The Orchestrator and its tasks form a tree. Each row shows the task, agent ID, role, model, progress and why it is waiting. Once an agent is done, its row also shows how many criteria pass.
+- Claude's own subagents (`s1`, `s2`) appear once they report starting. One cut off when its agent ends shows as stopped.
+- Select a row for effort, access, estimated cost, brief, result, messages and the rubric: each criterion with its basis, check, grade and evidence, and what changed or went back.
+- **Arrow keys**, **Home**, **End**, **Enter** and **Space** move and fold. **Escape** closes.
+- A message between agents shows as a frond drawn from the sender to the recipient.
+- The tree is read only. A turn that agents' messages started names them beside the model.
+- When the Orchestrator needs your decision on an agent's question, the chat offers **Reply in chat**. Your answer goes to the Orchestrator, which passes it on. See [how questions travel](messages.md#questions-and-answers).
+
+### Cost estimates
+
+- Costs are list price estimates from recorded input and output tokens. Your bill can differ.
+- They leave out the Orchestrator, Claude cache charges and plan credits.
+- An agent without usage, or on a model without a price, shows no estimate. Follow-ups add to its total.
+
+## Viewer
+
+The viewer on the right shows files and diffs, read only.
+
+| It opens | As |
+|---|---|
+| Code in about 70 languages, and JSON | Highlighted source |
+| Markdown, HTML, SVG, CSV, notebooks and minified JSON | A rendered view, with the source one switch away |
+| PDF, images, audio, video and fonts | The page, picture, player or type sample |
+| XLSX | Its first sheet |
+| DOCX, PPTX and ODT | Their text |
+| Zip and tar archives | A list of what's inside |
+| Anything else | A card with its type, size and first bytes |
+
+- The Orchestrator opens important files itself, one at a time: a critical change, a finished page or something you must judge. Ask it to open anything else.
+- It never replaces what you're reading. While you read a file, or type where the viewer would cover your message, it only offers the next one with **Show**.
+- Switch with **Diff** and **File**, or **Render** and **Source**. Back and forward return to earlier views.
+- Select an agent and choose **View changes** to see what it changed, grouped by author.
+- Expand an edit in chat for the file's current diff. Select a line to read the file, and **← Diff** to return. Removed lines open the original.
+
+Limits:
+
+- Text, office files and file lists show their first 2 MiB, and notebooks their first 16 MiB. A diff over 2 MiB shows a notice.
+- Media over 32 MiB gets the card. HEIC and TIFF show only where the system web view can draw them.
+- Tables stop at 2,000 rows and archive lists at 2,000 entries.
+- Private files, such as `.env` and keys, and links that leave the workspace show a notice.
+
+How changes are measured:
+
+- An agent with its own worktree is compared with its starting commit, including new commits and untracked files. Once its folder is removed, Fern compares its branch.
+- Edits in a shared folder show under the Orchestrator.
+- The Orchestrator's changes start at your first message, so your own earlier edits and untracked files stay out.
+- Fern keeps your uncommitted edits from that moment in `refs/fern/<run>` until `/restart`. If Git needs more than a second to record the starting point, your own changes can show too.
+
+## Settings
+
+| Setting | What it changes |
+|---|---|
+| Model, Reasoning effort | The Orchestrator's, from the next turn |
+| Appearance | System, Light or Dark |
+| Keep awake while agents work | See [Keep awake](#keep-awake) |
+| Dock icon (macOS) | The icon while Fern runs: System, Light or Dark |
+| Workspace | The session's folder, until the first message |
+| MCP servers | What each client reports, and which agents can use it |
+| Permissions | Session grants |
+| Personalization | [Saved notes and corrections](learning.md#what-you-prefer) |
+| Event log | Search, export or delete what Fern recorded in this workspace |
+| Advanced | Accounts, preferences, failures and stopping Fern |
+| Privacy, Terms | Open [Privacy](privacy.md) or Terms in your browser |
+
+### Keep awake
+
+Fern keeps the computer awake while the Orchestrator replies or an agent's process runs, also with the window closed. Waiting for you, or a queued task, does not count.
+
+| Option | Effect |
+|---|---|
+| Off | The computer sleeps as usual, and agents pause with it |
+| While the lid is open (default) | No idle sleep |
+| Also with the lid closed | No idle sleep, and no sleep when the lid closes |
+
+- A computer without a lid shows **Off** and **On**.
+- On a Mac, the lid closed option asks for an administrator password once and installs a small service. Choosing another option removes it.
+- With the lid closed, the computer may sleep at 20% battery or less, or on a Mac under serious heat. Settings says why.
+- Keep a closed computer on a hard surface, not in a bag.
+
+## MCP servers and handoffs
+
+**Settings > MCP servers** has one section per client, with its servers, their status and their tool counts.
+
+- Press **Check** to ask a client for its servers. Checks can start MCP servers, so check only trusted workspaces.
+- Antigravity does not report whether a plugin's server is connected, so it shows as **On, not tested**.
+- Add and sign in to servers with each client's own commands. Fern never copies a credential into an agent's prompt.
+- Of Fern's agents, only Antigravity agents and Claude Code agents with full access can use their client's servers.
+- When the Orchestrator can't reach a tool, it can propose a **handoff**: one call by a new session of Codex or Claude Code.
+- Review the tool, resource, recipient and arguments, then allow that client once or decline.
+- That client uses its own account and rules. If its rules allow something different without asking, Fern may notice too late.
+- Read the result before you send it to the Orchestrator, or dismiss it. It stays in the chat until then, also in a new window. It is only in memory, so `/restart` or a restart of the daemon removes it.
+
+## Advanced
+
+- **Open** runs Preferences, Status & accounts (with plan usage), Failure history, Sign in, Sign out or Command help in a terminal inside the window. **Back to chat** closes it.
+- **Stop Fern and all agents**, in the same list, stops the daemon, the Orchestrator and every agent. They stay stopped until you choose **Try again**, send a message or open the app again.
+- With Antigravity as Orchestrator, **Open Agent View** opens Antigravity's own list of conversations and approvals.
+- **Desktop failures** lists up to 100 grouped problems with client, stage, code, time and count, never messages or paths.

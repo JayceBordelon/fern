@@ -1,88 +1,210 @@
 ---
-title: Workers and routing
-description: Delegate tasks, choose models and report failures.
+title: Tasks and models
+description: How tasks run, when their work is accepted, who chooses each agent's model and what an agent can touch.
 ---
 
-Fern asks the main agent, called the Orchestrator, to start a worker early for substantive tasks and handle simple requests directly. To work alone, ask the Orchestrator to stay solo or pass `--no-orchestrator` to skip the prompt for this launch. Workers can use a different harness and cannot start or manage other Fern workers.
+The Orchestrator, the agent you chat with, can queue tasks. Each task gets its own agent on Claude Code, Codex or Antigravity. Its [built-in rules](learning.md#the-rules-it-starts-with) say how to split the work:
 
-New, continued and resumed sessions get the [same prompt](../prompts/driver.txt). Fern appends it to Claude Code's system prompt or Codex's developer instructions. Antigravity gets an `AGENTS.md` in a temporary workspace removed on exit. Fern leaves your project files and harness settings unchanged.
+- **One agent keeps** connected work, even a lot of it: steps that build on each other, change the same files or need the same understanding. If that is too big for one agent, one settles the interface first and others follow.
+- **It splits** work only into parts that can be done and checked alone, and runs them in parallel, usually 2 to 5.
+- **A second agent** on the same work needs a reason, such as an independent review.
+- **No task** is queued for a simple request or anything you ask it to do solo.
+- **Legwork**, such as much reading, searching or a long test run, can go to a small, fast model, from the Orchestrator or from an agent that can queue tasks.
 
-The Orchestrator assigns one writer per shared change and checks progress before reassigning it. It asks workers for evidence and any checks they could not run. Independent reviewers submit their findings before the Orchestrator shares their conclusions.
+`fern desktop --no-orchestrator` leaves the delegation prompt out of an empty session.
 
-Fern gives Codex up to 15 seconds to start and return the current developer instructions. If that request times out, Fern stops the launch so the existing instructions are preserved. Codex receives the combined developer instructions in a `-c` argument. Anyone who can inspect the process arguments can see those instructions.
+## Tasks
 
-Fern checks executable copies on `PATH`, in `~/.local/bin` and under nvm. The newest reported harness version wins, with search order breaking ties. Claude 5.6 models require Claude Code 2.1.354 or later. Fern checks versions in parallel and allows 15 seconds for a newly installed client to start. If a check times out, Fern names the copy whose version is unknown and stops the comparison. Try again after the client finishes starting.
+The Orchestrator queues up to 20 tasks at a time with `task_queue`. Each needs a title, a prompt, a kind and a [model](#model-choice). The Orchestrator's tasks also need the criteria that decide whether their work is accepted. The kinds are `explore`, `research`, `implement`, `implement_hard`, `review`, `long_horizon` and `quick`. Results go back to whoever queued the task.
 
-## Fern tools
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/task-lifecycle-dark.svg">
+  <img src="diagrams/task-lifecycle-light.svg" alt="The states of a task. It is queued until an agent claims it, then in progress. It ends done, failed or cancelled with task_cancel. A done task is accepted once every criterion passes. A follow-up with worker_send moves a done or failed task back to in progress, and task_retry moves a failed task, or a done one that failed a criterion or was reported with report_failure, back to queued. Both also take a task that a restart interrupted." width="440">
+</picture>
 
-| Tool | Use |
-| --- | --- |
-| `routing_guide` | The Orchestrator can read model recommendations by domain. Takes no arguments. |
-| `worker_start` | Give a task type, title and prompt. Fern returns the worker ID and resolved settings immediately. Questions and final replies arrive automatically with push delivery. |
-| `worker_status` | Check the latest reply, reply history, pending messages, last delivered sequence or error. |
-| `task_list` | List each worker’s model, effort, access, workspace, progress and estimated cost. |
-| `tell_worker` | Send a note, question or answer to a peer in the same run. The Orchestrator gets a copy. |
-| `worker_send` | Send a message to one worker or `*` for working, waiting and resumable idle workers. Pass the question’s sequence in `re` to answer it. Set `wake: false` to leave an idle worker asleep. |
-| `tell_lead` | Workers send notes and questions to the lead. |
-| `worker_wait` | Leads without push delivery wait up to 20 seconds for messages. |
-| `worker_stop` | Stop a running worker and its child processes. |
-| `milestones` | Start at zero with a total and the first label. Update the count and next label at each milestone. Set `title` to rename the task. |
-| `say` | A running worker can show a one-line status. |
-| `worker_state` | A running worker can report `waiting` with an optional reason, then return to `working`. |
-| `report_failure` | The Orchestrator records a worker failure and who is to blame. See [Failures](#failures). |
-| `commit` | A running worker commits its changes in its own worktree and returns the commit ID. |
+- A task stays in progress while its agent waits for an answer.
+- `worker_send` to an agent that is done, failed or interrupted by a restart reopens its task. `task_retry` queues a failed or interrupted task again, or a done one that failed a criterion or was reported with `report_failure`.
+- `task_cancel` or `worker_stop` also cancels everything queued beneath a task. `task_cancel` also gives up finished work that is not accepted.
+- A daemon restart cancels the tasks of the agents it interrupts, with the reason "Interrupted by a restart", and [nothing restarts them](messages.md#after-a-restart) by itself.
 
-### Roles and status
+### Why a task waits
 
-Use the optional `role` on `worker_start` to select the brief and avatar. The task still determines routing and the default workspace. Ask the Orchestrator to call `roles_list` for the full list with purposes.
+| A task shows | Meaning |
+|---|---|
+| Ready | Starts next |
+| After t1, t2 | Waits for those tasks |
+| After t1 is accepted | t1 is done, and this task waits until its work is accepted |
+| Not accepted yet | Done, but not every criterion [passes](#acceptance) yet |
+| Not accepted, attempts used up | A criterion failed and no attempt is left. The Orchestrator asks you how to go on |
+| Held for review | Waits for `task_release` |
+| Dependency failed, Dependency cancelled | Retry that task or cancel this one |
+| Paused | In the app, Fern restarted and you haven't written yet. In a terminal, the Orchestrator's client is closed |
+| Waiting for a free agent | The [running limit](config.md#limits) is reached |
+| Start limit reached | Today's [starts](config.md#limits) are used up. The Orchestrator asks you before `queue_extend` allows 60 more. The task also starts by itself the next day |
+| Low disk space | Below the [free space minimum](config.md#limits) |
+| Settings cannot be read | `config.json` or `FERN_MIN_FREE_GB` is invalid |
+| Usage lookup failed | Fern couldn't read your plan usage |
+| A model and why | The [model can't start](#model-choice) |
+| No model chosen | A task from an earlier version. `task_release` with a `model` starts it |
+| Launch failed | It produced nothing. Gets one more try with the same model and effort |
 
-- Find answers with `researcher`, `explorer`, `librarian` or `quick-lookup`.
-- Build with `implementer`, `implementer-hard`, `coder` or `long-horizon`.
-- Check quality with `reviewer`, `debugger`, `tester` or `profiler`.
-- Create with `designer`, `writer` or `animator`.
-- Plan and analyze with `planner`, `architect` or `analyst`.
-- Operate with `operator`.
+### Dependencies and child tasks
 
-Workers can call `say({"text":"I found the resize bug."})` independently of milestones. Keep it to one sentence of at most 44 characters. Use plain language that is safe for anyone watching. A new line replaces only that worker's previous status. Leave secrets, code and private inputs out. Neither tool accepts a target worker.
+- `after` waits until other tasks are accepted, and `hold` waits for `task_release`.
+- A task that depends on a writer with its own branch stays held until that branch is merged and the task released.
+- An agent can queue child tasks, [three levels](config.md#limits) deep by default. Its turn ends, and it resumes with their results once none of them can progress without it. A child that fails or whose model can't start resumes it at once.
+- An agent commits before it queues tasks that write. Without full access it can only queue read-only tasks.
 
-## Model selection
+## Acceptance
 
-The Orchestrator can call `routing_guide` to load [model recommendations](../prompts/routing-guide.json). They draw on external benchmarks, where models attempt a set of tasks and are scored against stated criteria. Fern does not grade each worker’s answer or use these scores for automatic routing. The Orchestrator should set `model` only when you name a model.
+The Orchestrator writes 1 to 16 criteria for each task it queues. A criterion has an area, one sentence that is true or false, a way to check it and its basis: words of the task, a file of the project or common practice. Fern refuses one that asks for something nobody said, such as a number found neither in the task nor in a file that the task or the criterion names.
 
-Omit `effort` in `worker_start` to use the selected model’s [catalog default](../cli/models.json). Claude Opus 5.6 and Sonnet 5.6 both start at `medium`. Task size defaults to `medium` and affects the quota requirement and cost estimate. Fern compares costs at each candidate’s resolved effort.
+When the agent is done:
 
-A retry is a new `worker_start` in the same run with the same task type and the latest matching worker’s original or current title. Fern ignores extra whitespace and preserves case. You can revise the prompt or change models. A follow-up with `worker_send` continues the existing worker at the same effort.
+1. The Orchestrator checks the work against each criterion and records pass, fail or unknown with evidence through `task_grade`.
+2. A fail counts once a second look confirms it. Unknown is not a pass.
+3. What fails goes back as an ordinary follow-up that says what is wrong, where, what is required and how to reproduce it. `worker_send` gives it to the same agent, `task_retry` to a new one.
+4. The task is accepted once every criterion passes. Only then do tasks that wait on it with `after` start.
 
-If the previous attempt failed or you used `report_failure` for an incomplete or incorrect result, Fern raises effort one level from that attempt, from `medium` to `high`, then `xhigh`, then `max`. The selected model’s highest supported level is the ceiling. A successful attempt without a failure report resets the next start to the model default.
+- A task has 3 attempts ([`limits.attempts`](config.md#limits)). After the last one the Orchestrator tells you what still fails and asks how to go on.
+- Any new turn of the agent makes earlier grades outdated.
+- `task_amend` corrects a criterion that turns out to be wrong. The old text and the reason stay visible.
 
-An explicit `effort` takes precedence. Fern keeps it across failed retries until you choose a different level. A named model that cannot honor it returns the supported choices. The start result and `task_list` show `effort` and `effort_source` (`explicit`, `default` or `climbed`), access and workspace. A retry at the ceiling still reports `climbed`.
+Who sees what:
 
-Fern starts with the cheapest eligible model. On later starts of the same task type, it skips models with recent worker failures and steps up by cost. If all eligible models have failed, Fern returns an error. Set `FERN_FAILURE_WINDOW_DAYS` before starting the daemon to change the default 14-day window.
+- Agents get only their task, and Fern doesn't tell them about criteria or grades. An agent with full access runs on the same computer, so this is no protection against one that goes looking.
+- You see the criteria, grades and evidence in the task's details in the app. Fern keeps them on your computer.
+- Child tasks that an agent queues have no criteria. The Orchestrator grades the parent's whole result.
+- A task the Orchestrator does itself shows "Not graded, done by the Orchestrator".
 
-Small, medium and large tasks require 5%, 15% and 40% quota left in every reported window. `implement_hard` and `long_horizon` need twice as much. A small `quick` task needs 1%. A recognized quota error blocks the pool until reset, or until the failure window ends if no reset is known.
+Accepted means that every written criterion passed. A fault that no criterion names can still get through.
 
-To override cost, failure history and minimum headroom, pass an exact [model ID](../cli/models.json) in `model`. It still needs to be enabled, signed in and below its quota limit.
+## Tools
 
-## Failures
+The Orchestrator has these for every task. An agent that may queue child tasks has them for its own:
 
-Fern records a failure when a running worker fails or is stopped. A retry in the same run with the same title and task type also counts if that turn has no failure yet. A message that resumes a worker does not count as a retry. Fern blames the Orchestrator for a recorded retry with a rewritten brief on the same model.
+| Tool | What it does |
+|---|---|
+| `task_queue` | Queue tasks. Returns each ID, state, position and reason, plus the agent and settings of those already started |
+| `task_list` | Show tasks with state, reason and parent, and each agent's model, effort, access, workspace, progress, estimated cost and open questions |
+| `task_release` | Start a held task, or change the kind, prompt, model or effort of one that hasn't started |
+| `task_retry` | Queue a task again that failed, was interrupted, failed a criterion or was reported with `report_failure`, optionally with another prompt, model or effort |
+| `task_cancel` | Cancel a task and every task queued beneath it, or give up finished work that is not accepted |
+| `task_claim`, `task_done` | Take a queued task and record a result. The Orchestrator can take only one that no agent has worked on, and that work isn't graded |
+| `worker_status` | Read an agent's latest reply and what it answers, history, open questions, pending and unanswered messages or error |
+| `routing_guide` | Read which models can start now, with price, efforts, quota left and what to avoid, and how benchmarks compare them. The Orchestrator also sees recent failures and how often work was accepted at the first grading |
 
-Before retrying a wrong, incomplete, broken, slow or costly result, the Orchestrator should call `report_failure` once if Fern has not already recorded it. Pass `worker`, `kind`, `explanation` and `blame`. Use `orchestrator` for a bad brief and `worker` for a worker error. Only worker blame affects model selection.
+Only the Orchestrator:
 
-Run `fern failures` to see recent counts by worker model and by driver model. Review [failure sharing](account.md#share-failures) before sending reports to your account.
+| Tool | What it does |
+|---|---|
+| `rubric_guide` | Read how to write criteria, with examples for each kind of work |
+| `task_grade` | Record pass, fail or unknown with evidence for each criterion. With only the task, it returns the criteria and the grading rules |
+| `task_amend` | Change, add or drop a criterion, with a reason |
+| `worker_send` | [Message](messages.md#send-a-message) one agent or `*`, or answer a question with `re` |
+| `worker_stop` | Stop a working or waiting agent and cancel its task tree |
+| `worker_wait` | Collect messages without push delivery |
+| `queue_extend` | Allow 60 more agent starts today, after you agree |
+| `refer_to_user` | Mark an agent's question as waiting on you |
+| `report_failure` | Record a [failure](learning.md#when-a-task-goes-wrong) with `worker`, `kind`, `explanation` and `blame` |
+| `handoff`, `show` | [Desktop only](messages.md#desktop-integration): propose a connector operation, open something in the viewer |
+
+Only agents:
+
+| Tool | What it does |
+|---|---|
+| `tell_parent`, `tell_worker` | [Send notes and questions](messages.md) |
+| `say` | Show a one-line status of at most 44 characters |
+| `worker_state` | Report `waiting` with a reason, then `working` |
+| `commit` | Commit changes in its own worktree |
+
+Every agent, the Orchestrator included, has `milestones` (report progress and set the task's title), `roles_list` and `task_done`.
+
+## Roles
+
+A task's optional `role` picks the agent's instructions and avatar. Without one, the task's kind picks the role.
+
+| Work | Roles |
+|---|---|
+| Find answers | `researcher`, `explorer`, `librarian`, `quick-lookup` |
+| Build | `implementer`, `implementer-hard`, `coder`, `long-horizon` |
+| Check quality | `reviewer`, `debugger`, `tester`, `profiler` |
+| Create | `designer`, `writer`, `animator` |
+| Plan and analyze | `planner`, `architect`, `analyst` |
+| Operate | `operator` |
+
+## Model choice
+
+Whoever queues a task names its model: the Orchestrator, or an agent for its child tasks. Fern never picks or replaces one.
+
+The Orchestrator's [prompt](../prompts/driver.txt) tells it to:
+
+- Read `routing_guide` before it first queues, and again when a task fails or a model is refused.
+- Take the model it is confident will do the task, and a stronger one when in doubt. Price and quota left only decide between models it trusts equally.
+- Take the lowest effort it is confident in. The model's default fits most work and `high` hard work.
+- Take `max` only if a mistake could lose data or go unnoticed, the cause is still unknown after somebody looked or a lower effort fell short.
+- Use a model or effort you name, and otherwise a preference in your notes.
+- Have an independent review done by another model than the one that did the work.
+
+Fern only checks that the model can start:
+
+- It is in the [catalog](../cli/models.json) and turned on.
+- Its client is signed in.
+- Its quota isn't used up.
+- It supports the effort.
+
+Otherwise `task_queue` refuses, says why and lists the models that can start. Nothing is queued.
+
+When a model can no longer start while its task waits:
+
+- The task shows why, for example `gpt-6.3-astra: quota used up until 2026-12-22 22:05`, and starts by itself once that ends.
+- Whoever queued it is told once and can name another model with `task_release`.
+- A plan limit error from an agent closes that quota until the reset time it reports, or for up to five hours without one.
+
+Effort:
+
+- Without `effort`, the model's catalog default applies.
+- A retry keeps the model and effort unless the caller names others.
+- An agent reports `effort_source` as `explicit` or `default`.
+
+The app shows who chose each agent's model. The comparisons in `routing_guide` come from [outside benchmarks](../prompts/routing-guide.json) and rank models in general, not on your task.
 
 ## Workspace access
 
-The Orchestrator's directory defaults to the terminal or chat workspace. An explicit `cwd` can point to another checkout. Relative paths resolve from the Orchestrator's directory.
+| Task kind | Works in |
+|---|---|
+| `implement`, `implement_hard`, `long_horizon` | Its own git worktree at `runs/<run>/<agent>` on `fern/<run>/<agent>`, from the commit checked out there when it starts |
+| Everything else | The directory of whoever queued it, with what is not committed |
 
-Writing tasks get their own worktree at `runs/<run>/<worker>` on branch `fern/<run>/<worker>`, based on the Orchestrator's HEAD. Other tasks use the Orchestrator's directory. Set `workspace` to `own` or `shared` to override the task default. The worker prompt and start result identify the path, branch and base commit.
+- `workspace: own` or `shared` overrides the default. The agent and the start result name the path, branch and base commit.
+- The Orchestrator works in the session's folder. A task's `cwd` can point elsewhere. Relative paths resolve from the queuer, and a sandboxed agent can't point outside its own folder.
+- Outside git, a writer gets a copy without links, special files, build or dependency folders, and results stay there to collect. Past 100 MiB or 10,000 entries it shares the original, and `workspace.note` says so.
+- `commit` returns the commit ID for whoever queued the task to merge.
 
-Outside Git, Fern copies the project into the worker directory and leaves results there for the Orchestrator to collect. Fern skips links, special files and common build and dependency directories. If the copy would exceed 100 MiB or 10,000 entries, the worker shares the original directory. The start result reports this in `workspace.shared` and `workspace.note`. Fern keeps and lists changed copies during pruning.
+### Worktree cleanup
 
-A running worker can use `commit` to stage its changes and return the commit ID for the Orchestrator to integrate.
+An hour after an agent finishes, and at once on `/restart`, its worktree folder goes if nothing would be lost. The branch stays, and a message to the agent brings the folder back.
 
-Workers run with full access by default. Set `full_access: false` to sandbox file access. Sandboxed Codex and Antigravity workers can use the network.
+A folder stays, and the task's `folder` field says why, while:
 
-**Sandboxed Claude has no general shell network access.** WebFetch and WebSearch remain available. For Bash commands such as `curl`, Fern preapproves up to 128 HTTP or HTTPS host and port pairs from URLs in the current launch text. Include every required URL, including redirect destinations, in the task or resume message. Repeat them on each resume. A mid-turn message cannot change a running sandbox.
+- it has uncommitted changes, changes hidden from `git status` or ignored files other than build output,
+- it holds an initialized submodule, a git lock or a commit on no branch,
+- a program works in it, the viewer shows it, an open task needs it, its task is not accepted yet or its agent has unread messages.
 
-The [Claude Code sandbox settings](https://code.claude.com/docs/en/settings-reference#sandbox-network-alloweddomains) support individual domains and subdomains. A bare wildcard does not grant general outbound access. The start result’s `access.internet` includes web tools.
+A folder kept for what it holds still loses what a build recreates: directories named `node_modules`, a link of that name, and directories holding a `CACHEDIR.TAG` file.
+
+### Sandbox
+
+Agents run with full access unless a task sets `full_access: false`.
+
+- A sandbox limits file access. Codex and Antigravity keep the network.
+- **Sandboxed Claude has no general shell network.** WebFetch and WebSearch work. Bash commands reach up to 128 HTTP or HTTPS host and port pairs named as URLs in the launch or resume message.
+- List redirect targets too, and repeat the URLs on every resume. A message sent mid-turn can't widen the sandbox. See [Claude's domain rules](https://code.claude.com/docs/en/settings-reference#sandbox-network-alloweddomains).
+
+## Client details
+
+- Every Orchestrator session gets the [same prompt](../prompts/driver.txt): Claude Code as appended system prompt, Codex as developer instructions, Antigravity as a temporary `AGENTS.md`. Fern Desktop adds instructions for its viewer. Your project files and client settings stay unchanged.
+- Codex receives its instructions in a `-c` argument, visible to anyone who can list processes. If Codex doesn't return its own instructions within 15 seconds, Fern stops the launch rather than lose them.
+- Fern picks the newest client version on `PATH`, in `~/.local/bin` and under nvm. Fern Desktop also looks in `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
+- A version check that times out after 15 seconds stops the launch, so try again.
+- Claude 5.6 models need Claude Code 2.1.354 or later.

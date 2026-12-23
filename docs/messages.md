@@ -1,58 +1,117 @@
 ---
-title: Worker messages and activity
-description: Follow progress, answer questions and inspect local activity.
+title: Agent messages and activity
+description: How agents report, ask and talk, and what a client receives.
 ---
+
+Agents report back, ask questions and talk to each other. The Fern daemon numbers, stores and delivers every message.
 
 ## Messages
 
-The Orchestrator can send a message to a worker by ID. A broadcast reaches working, waiting and resumable idle workers. Its `recipients` field lists the worker IDs that accepted the message at send time. Replay uses the same list. Messages are limited to 16 KiB of UTF-8. Use `worker_status` to see the latest reply, the full reply history, pending sequence numbers and the last delivered sequence.
+A message is a `note`, a `question`, an `answer` or a final result (`done`), with up to 16 KiB of UTF-8 text. Fern takes the sender from the connection's credentials, not from what the agent writes.
 
-Claude workers can receive a message during a turn. Delivery remains pending until Claude replays a top-level user text message with `isReplay: true` and no parent tool call. Subagent prompts and tool results cannot acknowledge mail. After input closes Fern keeps reading through background turns and uses the last result before exit. Ten minutes of silence after input closes marks the work incomplete. Codex and Antigravity workers finish the current turn first. Fern sends their replies to the Orchestrator and starts the next turn with the queued messages. By default a message wakes an idle worker. Set `wake: false` on `worker_send` to leave mail in an idle worker’s inbox until its next turn. This also works on broadcasts.
+| From | Tool | Reaches |
+|---|---|---|
+| Orchestrator | `worker_send` | One agent, or `*` for every working, waiting or idle agent |
+| Agent | `tell_parent` | Whoever queued its task: the Orchestrator or a parent agent |
+| Agent | `tell_worker` | Another agent in the same run |
 
-When a Codex or Antigravity worker asks a question, it ends the turn. The worker stays in the waiting state until an answer resumes the session. Fern confirms queued delivery when the harness reports that the resume started.
+- A task's final reply goes to whoever queued it, so child results reach the parent agent.
+- Once the parent agent has ended, a `tell_parent` message and every result after a child's first go to the Orchestrator.
+- An agent reads each message under a header such as `[note #12 from the Orchestrator]`, and an answer also names its question.
+- A result names what it answers: `replies_to` lists the messages the agent read since its last result, and `task` names its task the first time.
 
-At startup Fern restores idle sessions and open questions across runs, including Claude questions. Answer with `worker_send` and the original question’s `seq` in `re`. Only pending messages start a process automatically. Each broadcast recipient has its own delivery record. Fern keeps the session ID and workspace information locally. If the session is missing or the workspace changed, the Orchestrator receives a failure with the undelivered messages.
+### Send a message
 
-A worker can use `tell_worker` to send another worker in the same run a note, question or answer. An answer must set `re` to the sequence of a question addressed to that worker. Each worker can send ten messages per rolling minute, with a limit of 200 per run. The Orchestrator receives a note for each message. After two minutes without an answer, Fern sends the Orchestrator a question. Reply with `worker_send` using the sequence of that new question.
+- A message resumes an idle or waiting agent. `wake: false` holds it for the next turn, broadcasts included.
+- A message brings back an agent's removed worktree folder from its branch. If that fails, or the agent never started a session, the sender gets an error.
+- A broadcast returns each agent it reached, and the message lists them as `recipients` on the stream.
+- `worker_send` says when that agent still waits on a question.
+- An agent holds up to 32 unread messages. After that the sender gets an error until it reads one.
+- `worker_status` shows an agent's latest reply and what it answers, history, open questions, pending and unanswered numbers and last delivery.
 
-Without push delivery, the Orchestrator uses `worker_wait` to collect messages. A question or completion wakes the Orchestrator immediately and includes earlier notes in sequence order. Notes on their own arrive in bundles at most once every 30 seconds. A wait returns an empty list after at most 20 seconds. If a connection breaks before acknowledgement, a batch may repeat. Use the sequence numbers to identify repeats.
+### Copies and limits
 
-For a terminal Claude Code Orchestrator, set `FERN_CLAUDE_CHANNEL=1` before launching Fern to opt in to channel notifications. The relay starts polling only after the client declares channel support and completes initialization. Desktop receives messages directly over the run’s event stream. Only one consumer can receive a run’s Orchestrator inbox at a time.
+Messages between agents that aren't parent and child:
 
-Direct messages use `from` and `to` for the two participants. Only broadcasts have `recipients`. The Orchestrator’s note carries `copy_of` and `recipient` so a client watching the whole run can avoid drawing the same message twice. An escalation carries `escalated_from`.
+- Ten per agent in any minute, and 200 per run.
+- Fern copies each one to the Orchestrator as a note.
+
+## Questions and answers
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/question-life-dark.svg">
+  <img src="diagrams/question-life-light.svg" alt="The states of a question. While it is open, the asker is waiting. If another agent has not answered after two minutes, it escalates to the Orchestrator. The first answer closes it. If the asker ends first, it closes unanswered." width="440">
+</picture>
+
+- Only an answer with the question's number in `re` closes it. Notes and other messages leave it open.
+- The recipient answers with `re` set to that number: the Orchestrator through `worker_send`, an agent through `tell_worker` with kind `answer`. An answer can't go to `*` or take `wake: false`.
+- A question takes one answer. A second is refused and told who answered first.
+- An answer that never reaches the asker doesn't count, and the question opens again.
+- An agent can have several questions open.
+- A question to another agent, parent or child included, with no answer after two minutes also goes to the Orchestrator. It is the same question under a second number.
+- A question closes unanswered once its asker finishes its task or stops.
+- Only your decisions reach you: the Orchestrator marks the question with `refer_to_user`, asks in chat and passes your reply on.
+- A Claude Code agent is asked to keep its turn open while it waits, and Codex and Antigravity agents end theirs. A turn that ends with a question open leaves the agent waiting without a slot.
+
+## Delivery
+
+| Agent | Reads a message | Delivery confirmed when |
+|---|---|---|
+| Claude Code | During its turn | It replays the message as top-level user text (`isReplay: true`) |
+| Codex, Antigravity | At its next turn | The resumed turn starts |
+
+- After a Claude agent's input closes, Fern reads background turns and uses the last result. Ten silent minutes mark the work incomplete.
+- Questions and results reach the Orchestrator at once, with earlier notes in order. Notes alone arrive at most every 30 seconds.
+- The daemon delivers them as a turn of their own, or adds them to the running one.
+- One client at a time can receive a run's Orchestrator inbox.
+
+### After a restart
+
+A daemon restart ends every agent that hadn't finished, and nothing restarts one by itself.
+
+- Their tasks are cancelled as "Interrupted by a restart", and the app shows them as ended.
+- The Orchestrator gets a result for each agent it queued. A child agent's result usually waits for its parent.
+- A result has status `stopped`, what the agent had already reported and the messages it never read. The Orchestrator reads it after your next message.
+- An agent that had a session is marked `interrupted`. `worker_send` lets it go on, and `task_retry` gives its task to a new agent. Neither counts as an attempt or against its model.
+- Open questions close. A finished agent keeps its session and the messages held for it.
+- Queued tasks stay [paused](multi-model.md#why-a-task-waits).
 
 ## Desktop integration
 
-Fern trusts programs running as your operating system user, including full-access workers. The owner-only socket, relay credentials and worker ancestry checks prevent accidental mix-ups. Another process running as you can deliberately read environment tokens through tools such as `ps -E`. Use separate operating system accounts for mutually untrusted programs.
+For clients that act as the Orchestrator. Fern trusts your user account, so read [who can read your data](account.md#who-can-read-your-data).
 
-The Orchestrator harness starts one relay per run with `fern mcp --run <run> --worker-cwd <absolute-workspace>`. Use the daemon’s `FERN_HOME` and port settings. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset. The workspace argument marks the Orchestrator as Desktop and supplies the default worker directory. Once the relay disconnects, a new Orchestrator process can reconnect to the same run and reach its existing workers. A worker or its descendants cannot register as the Orchestrator for any run, even in another process group.
+### Relay
 
-Desktop sends user answers over the private socket with the `reply` operation and the fields `run`, `worker`, `message` and `re` (the question sequence). It must not open a second relay.
+- Start one per run: `fern mcp --run <run> --worker-cwd <absolute-workspace>`, with the daemon's `FERN_HOME` and ports. Leave `FERN_WORKER_TOKEN`, `--agent` and `--claude-channel` unset.
+- The workspace argument marks a Desktop Orchestrator and sets the default folder for agents.
+- Send plain JSON-RPC on stdin. The relay registers on the private socket and adds `X-Fern-Run` and `X-Fern-Token` to each request. Only `POST /mcp` needs them.
+- Closing it revokes the token. It registers again when a new daemon rejects the token, and never repeats a tool call after an unclear network failure.
+- A new Orchestrator process can reconnect to the same run and its agents. An agent or its child processes can't register as one.
+- Agent relays add `X-Fern-Agent` with their own token. The daemon drops any `X-Fern-Desktop` header from callers.
+- Without push delivery, `worker_wait` collects messages and returns within 20 seconds. A broken connection can repeat a batch, so match sequence numbers.
 
-Only `POST /mcp` requires relay authentication. Send ordinary JSON-RPC over the relay’s stdin. The relay registers on the private IPC socket and adds `X-Fern-Run` and `X-Fern-Token` to every HTTP request. Closing the registration revokes the token. An open Orchestrator relay registers again when a new daemon rejects its previous token. It never repeats a tool call after an ambiguous network failure. Worker relays use their own attempt token and add `X-Fern-Agent`. The daemon discards any caller-supplied `X-Fern-Desktop` header.
+### Event stream
 
-From the native client, use the loopback host with an explicit port and no `Origin` header. Read `GET /stream?run=<encoded-run>&to=lead&after=<seq>` without a token. Advance the cursor after injecting each message and deduplicate by `(msg.run, msg.seq)`. An Orchestrator subscription without a valid run returns HTTP 400. Another consumer of that run’s inbox receives HTTP 409 until the connection closes. Omit `to` for a separate activity viewer. Desktop owns its delivery cursor and does not call `worker_wait` or `fern/ack`.
+- Read `GET /stream?run=<run>&to=lead&after=<seq>` on the loopback host with an explicit port and no `Origin` header. It needs no token.
+- Advance the cursor after injecting each message and deduplicate on `(msg.run, msg.seq)`. A client with its own cursor doesn't call `worker_wait` or `fern/ack`.
+- An inbox read without a valid run returns 400, and a second reader gets 409. Leave out `to` to watch activity.
+- Without `to`, each task also arrives as `{"task":{…}}`. Its `rubric` holds the criteria, grades, changes and returns, and is `null` for a child task. A stream across all runs leaves out `brief`, `result`, `folder` and `rubric`.
+- Direct messages have `from` and `to`, and only broadcasts have `recipients`. Copies carry `copy_of` and `recipient`, and escalations `escalated_from`.
 
-Send `handoff` as a Desktop Orchestrator `tools/call` on the same relay. Supply `server`, `operation`, `resource`, an `arguments` object and an optional `recipient`. Keep credentials out of the call. A response of `asked` means the daemon validated the request. Desktop still presents the exact call for approval and handles execution locally.
+### Desktop tools
+
+- `handoff` takes `server`, `operation`, `resource`, `arguments` and an optional `recipient`. Never include credentials. `asked` means the request is valid, and the app still asks you before anything runs.
+- `show` opens a file, an agent's changes or a rendered result in the viewer.
 
 ## File changes
 
-Run `fern files --run <run>` to list file changes as JSON lines. Use `--agent w2` to filter by worker or `--after <seq>` to continue. Desktop receives live and replayed `file` records on `/stream?run=<run>`. An unfiltered stream includes live changes. Request `/stream?files=1` to include file history for all runs.
+The stream reports file changes as records like this, for one run with `run=<run>` and otherwise for all of them. `fern files --run <run>` prints the object inside `file`:
 
 ```json
 {"file":{"seq":81,"run_id":"r7","agent_id":"w2","path":"src/main.rs","kind":"change","ts_ms":1797886924322}}
 ```
 
-A path is relative to the worker's workspace root. The watcher reports `create`, `change` and `delete`. It stores paths and timing only. Use the worktree and its base commit for the actual diff. Shared-directory edits appear under `lead` because file events do not identify the author. Fern combines rapid writes to each path and skips common generated directories. In a Git checkout it also checks batches against Git’s ignore rules when Git is available.
-
-## Plan usage
-
-Run `fern status` to check the reported five-hour and weekly limits for each provider.
-
-## Local data
-
-Use `fern history search` in a workspace to inspect its local activity, or `fern history export` to print every metadata row. Add `--after <seq>` to start after a sequence number. Confirmed preferences are available with `fern memory list` and `fern memory recall`. The private Unix socket in the state directory connects these commands and Desktop Settings to the daemon’s SQLite writer. Set `FERN_HOME` consistently across clients to choose a different root. Do not move a database while Fern is running.
-
-Fern stores message text, including worker replies, in the local ledger for up to 30 days. History search and export include only metadata. Telemetry events expire after a day. One-line status updates go only to live subscribers. Harness providers may retain tool transcripts.
-
-See [what shared failure reports contain](account.md#share-failures).
+- A new stream replays earlier changes only with `files=1`. New ones arrive either way.
+- `kind` is `create`, `change` or `delete`. Only paths and timing are stored, so diff the worktree against its base commit.
+- Paths are relative to the agent's workspace. Edits in a shared folder show under `lead`.
+- Fern merges rapid writes, skips common generated folders and honors Git's ignore rules when Git is available.
