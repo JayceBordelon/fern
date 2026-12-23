@@ -518,6 +518,61 @@ fn local_api_fixture_sends_only_the_bearer_token() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn this_version_sends_no_reports_and_learns_from_failures_as_before() {
+    let _guard = ConfigGuard::clean();
+    let remote_pref = json!({
+        "document": { "version": 2, "harness": "codex", "model": "gpt-6-luna", "share_failures": true },
+        "updated_at": iso_ms(4_000_000_000_000),
+    });
+    let available = json!({ "claude": [], "codex": [] });
+    let route =
+        |past: &[Value]| crate::router::route("quick", "small", &available, past, None, TEST_NOW);
+    let first = route(&[]).unwrap()["model"].clone();
+    let failure = json!({ "model": first, "task": "quick", "at": TEST_NOW, "blame": "worker" });
+    let mut learned = Vec::new();
+    for sharing in [true, account::SHARING] {
+        let hosted = sample_failure(&failure_uuid("old", "w1"), &iso_ms(TEST_NOW));
+        let api = FakeApi::start(Some(remote_pref.clone()), vec![hosted], None).await;
+        let store = Store::open(":memory:".as_ref()).await.unwrap();
+        let clock = StdArc::new(AtomicI64::new(TEST_NOW));
+        let mut syncer = test_syncer(store.clone(), &api.url, &clock);
+        syncer.sharing = sharing;
+
+        // What a signed-in user of an earlier version with sharing on has on this computer.
+        write_session("u1", "at1", Some(json!(NOTICE_VERSION)));
+        write_pref(true, Some("claude"), Some("claude-opus-5-5")).await;
+        let report = sample_failure(&failure_uuid("r1", "w1"), &iso_ms(TEST_NOW));
+        if !sharing {
+            for user in ["u1", "signed-out"] {
+                store
+                    .enqueue_outbox(user, "waiting", &report.to_string(), TEST_NOW)
+                    .await
+                    .unwrap();
+            }
+            syncer.drop_reports().await;
+            for user in ["u1", "signed-out"] {
+                assert_eq!(store.outbox_count(user).await.unwrap(), 0, "{user}");
+            }
+            assert_eq!(syncer.sharing_user().await, None);
+            assert!(!syncer.queue_failure(report, "u1").await.unwrap());
+            assert_eq!(
+                syncer.pull().await.unwrap(),
+                json!({ "preferences": true, "failures": 0 })
+            );
+        }
+        syncer.note_failure(failure.clone(), "f1").await;
+        learned.push((syncer.failures().await, syncer.counts().await));
+        syncer.flush().await.unwrap();
+        syncer.stop().await.unwrap();
+        assert!(api.failure_requests().is_empty());
+        store.close().await.unwrap();
+    }
+    assert_eq!(learned[0], learned[1]);
+    assert_eq!(learned[1].0, [failure]);
+    assert_ne!(route(&learned[1].0).unwrap()["model"], first);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn sharing_opt_out_and_duplicate_accepted_zero_clear_outbox() {
     let _guard = ConfigGuard::clean();
     let api = FakeApi::start(None, vec![], None).await;
@@ -1138,7 +1193,7 @@ async fn auth_refresh_exponential_backoff_retry_after_and_403_handling() {
                     "403_sharing" => Some(
                         (
                             AxumStatus::FORBIDDEN,
-                            axum::Json(json!({ "error": "sharing_disabled" })),
+                            axum::Json(json!({ "error": "sharing_disabled", "detail": "share_failures is not enabled" })),
                         )
                             .into_response(),
                     ),
@@ -1322,7 +1377,15 @@ async fn auth_refresh_exponential_backoff_retry_after_and_403_handling() {
     );
 
     // 403 sharing_disabled blocks further uploads, clears outbox, and resets when preference changes.
+    // The closed database answers this way, and 1.0.2 has the same code here.
     *mode.lock().unwrap() = ("403_sharing", None);
+    for id in ["older", "oldest"] {
+        let row = sample_failure(&failure_uuid("r1", id), &iso_ms(TEST_NOW));
+        store
+            .enqueue_outbox("u1", id, &row.to_string(), TEST_NOW)
+            .await
+            .unwrap();
+    }
     let w5 = sample_failure(&failure_uuid("r1", "w5"), &iso_ms(TEST_NOW));
     assert!(syncer.queue_failure(w5, "u1").await.unwrap());
     syncer.flush().await.unwrap();

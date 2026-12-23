@@ -1,7 +1,7 @@
 //! Does recall lead to a better next step than no notes or every note, and what does it add to a request?
 //!
-//! Each case plays its requests through `Store::memory` on a new in-memory database and then asks for the
-//! same thing in a few ways. For each one a simple reader picks an action three times: with recall turned
+//! Each case plays its requests through `Store::memory` on a new database and then asks for the same
+//! thing in a few ways. For each one a simple reader picks an action three times: with recall turned
 //! off, with every note ever written and with what recall offers. The right action is written into the case
 //! and the reader never sees it.
 //!
@@ -184,10 +184,10 @@ const CASES: &str = r#"[
       {"op": "save", "text": "Use Mocha for unit tests."},
       {"op": "settings", "learning": true},
       {"op": "feedback", "kind": "correction", "session": "a", "text": "Use Vitest instead of Mocha."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "No, use Vitest, not Mocha."}
+      {"op": "feedback", "kind": "correction", "session": "a", "later": true, "text": "No, use Vitest, not Mocha."}
     ],
     "misses": ["Cover the date parser with a test", "Add a unit test for refunds"],
-    "gap": "Two chats contradict the note, yet it is offered as before until the user confirms the change.",
+    "gap": "The user contradicts the note on two days, yet it is offered as before until the user confirms the change.",
     "actions": [["test with Vitest", "vitest"], ["test with Mocha", "mocha"]],
     "right": "test with Vitest",
     "noise": 3
@@ -198,7 +198,7 @@ const CASES: &str = r#"[
       {"op": "save", "text": "Use Prettier for formatting."},
       {"op": "settings", "learning": true},
       {"op": "feedback", "kind": "correction", "session": "a", "text": "Use Biome for formatting, not Prettier."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Please use Biome for formatting, not Prettier."},
+      {"op": "feedback", "kind": "correction", "session": "a", "later": true, "text": "Please use Biome for formatting, not Prettier."},
       {"op": "confirm", "id": "s1", "resolve": "replace"}
     ],
     "asks": ["Format the upload module", "The docs need formatting"],
@@ -344,7 +344,7 @@ const CASES: &str = r#"[
 #[serde(deny_unknown_fields)]
 struct Case {
     name: String,
-    /// Requests sent in order. `in` moves one to another workspace.
+    /// Requests sent in order. `in` moves one to another workspace, `later` to the next day.
     events: Vec<Value>,
     /// Ways to ask that recall has to get right.
     #[serde(default)]
@@ -414,6 +414,7 @@ fn stance(note: &str, word: &str) -> i32 {
 async fn send(store: &Store, event: &Value) -> Result<Value> {
     let mut request = event.clone();
     request["profile_id"] = "local".into();
+    request.as_object_mut().unwrap().remove("later");
     request["workspace_id"] = if event["in"] == "other" { OTHER } else { HERE }.into();
     store.memory(request).await
 }
@@ -437,10 +438,19 @@ fn size(heading: &Value, notes: &[String]) -> usize {
 /// Three outcomes for each way to ask. The clock is the real one, but notes saved in the same millisecond
 /// rank by the order they were saved in, so a fast machine gets the same answers as a slow one.
 async fn play(case: &Case) -> Result<Vec<[Outcome; 3]>> {
-    let store = Store::open(Path::new(":memory:")).await?;
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("fern.db");
+    let store = Store::open(&path).await?;
     let pile = PILE.map(|text| json!({"op": "save", "text": text}));
     let mut written = Vec::new();
     for event in case.events.iter().chain(&pile) {
+        if event["later"] == true {
+            // Everything so far happened a day ago.
+            rusqlite::Connection::open(&path)?.execute_batch(
+                "UPDATE memory_notes SET at_ms = at_ms - 86400000;
+                UPDATE memory_quotes SET at_ms = at_ms - 86400000;",
+            )?;
+        }
         let reply = send(&store, event).await?;
         let done = reply["refused"].is_null() && reply["conflicts"].is_null();
         // Fern may turn down an unsafe note. Any other case would no longer test what it describes.

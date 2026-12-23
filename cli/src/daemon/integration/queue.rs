@@ -168,7 +168,7 @@ isolated_test!(claim_order_holds_and_dependencies, async {
 
 isolated_test!(open_children_and_start_limits, async {
     limits(json!({"open":3,"starts":2,"children":1,"depth":2}));
-    let app = open(":memory:").await;
+    let app = open("starts.db").await;
     let _lead = connect(&app, "r");
     queue(&app, "r", vec![task("hold-for-go parent")]).await;
     let child = |prompt: &str| json!({"tasks":[read_only(prompt)]});
@@ -201,9 +201,16 @@ isolated_test!(open_children_and_start_limits, async {
     let notes = inbox(&app, "r").await;
     let told = notes.iter().filter(|m| m["from"] == "fern").count();
     assert_eq!(told, 1, "{notes:?}");
-    let extended = lead(&app, "r", "queue_extend", json!({})).await.unwrap();
-    assert_eq!(extended["starts_left"], 60);
+    // It is tried again without any change, because the count begins again every day.
+    assert!(app.dispatch().await.unwrap());
+    rusqlite::Connection::open("starts.db")
+        .unwrap()
+        .execute_batch("UPDATE run_counters SET day = day - 1")
+        .unwrap();
+    app.dispatch().await.unwrap();
     until(&app, "r", "t3", "state", "in_progress").await;
+    let extended = lead(&app, "r", "queue_extend", json!({})).await.unwrap();
+    assert_eq!(extended["starts_left"], 61);
 });
 
 isolated_test!(ownership_and_cascading_cancel, async {
@@ -765,6 +772,18 @@ async fn notes(app: &App, run: &str) -> String {
     texts.join("\n")
 }
 
+/// Waits until the Orchestrator was told all of `parts`.
+async fn told(app: &App, run: &str, parts: &[&str]) {
+    for _ in 0..1000 {
+        let notes = notes(app, run).await;
+        if parts.iter().all(|part| notes.contains(part)) {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never told {parts:?}: {}", notes(app, run).await);
+}
+
 async fn session(app: &App, run: &str, id: &str) {
     for _ in 0..500 {
         let status = lead(app, run, "worker_status", json!({"worker":id}))
@@ -788,14 +807,13 @@ isolated_test!(writer_dependencies_are_held_until_released, async {
     let path = rows[0]["workspace"]["path"].as_str().unwrap();
     fs::write(format!("{path}/w1.go"), "").unwrap();
     until(&app, "r", "t1", "state", "done").await;
+    told(&app, "r", &["t2", "fern/r/w1"]).await;
     sleep(Duration::from_millis(300)).await;
     let held = row(&app, "r", "t2").await;
     assert_eq!(
         (&held["state"], &held["held"]),
         (&json!("queued"), &json!(true))
     );
-    let told = notes(&app, "r").await;
-    assert!(told.contains("t2") && told.contains("fern/r/w1"), "{told}");
     let released = lead(&app, "r", "task_release", json!({"task":"t2"}))
         .await
         .unwrap();
@@ -1022,9 +1040,7 @@ isolated_test!(the_creator_hears_that_dependents_are_blocked, async {
     after["after"] = json!(["#0"]);
     queue(&app, "r", vec![task("reject"), after]).await;
     until(&app, "r", "t1", "state", "failed").await;
-    sleep(Duration::from_millis(200)).await;
-    let told = notes(&app, "r").await;
-    assert!(told.contains("t2") && told.contains("t1 failed"), "{told}");
+    told(&app, "r", &["t2", "t1 failed"]).await;
 });
 
 isolated_test!(output_without_a_session_is_not_started_over, async {
@@ -1415,15 +1431,7 @@ isolated_test!(
 
         let app = open("stuck.db").await;
         let _lead = connect(&app, "r");
-        let mut told = String::new();
-        for _ in 0..300 {
-            told = notes(&app, "r").await;
-            if told.contains("cannot resume yet") {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-        assert!(told.contains("w1 cannot resume yet"), "{told}");
+        told(&app, "r", &["w1 cannot resume yet"]).await;
         app.kick();
         sleep(Duration::from_millis(300)).await;
         // Said once, however often it is tried.
@@ -1688,15 +1696,7 @@ isolated_test!(a_message_to_a_stuck_agent_keeps_its_restart_prompt, async {
 
     let app = open("owed.db").await;
     let _lead = connect(&app, "r");
-    let mut told = String::new();
-    for _ in 0..300 {
-        told = notes(&app, "r").await;
-        if told.contains("cannot resume yet") {
-            break;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
-    assert!(told.contains("cannot resume yet"), "{told}");
+    told(&app, "r", &["cannot resume yet"]).await;
     fs::write(&config, "{}").unwrap();
     let message = json!({"worker":"w1","message":"also this"});
     lead(&app, "r", "worker_send", message).await.unwrap();

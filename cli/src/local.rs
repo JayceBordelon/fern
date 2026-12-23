@@ -173,24 +173,12 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
         Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
         Some("ledger") => app.store.ledger(request).await,
         Some("memory") => app.store.memory(request).await,
-        Some("reply") => {
-            // A reply can resume an idle worker. Finish registering it even on IPC timeout.
-            let owner = app.clone();
-            tokio::spawn(async move {
-                let run = request["run"].as_str().unwrap_or_default();
-                owner.send_worker(run, &request, true).await
-            })
-            .await?
-        }
         _ => bail!("Unknown local request."),
     };
     // SQL errors and rejected payloads never cross into the webview.
     let reply = match result {
         Ok(data) => json!({"ok":true,"data":data}),
-        Err(error) => match error.downcast_ref::<Settled>() {
-            Some(why) => json!({"ok":false,"settled":why.0}),
-            None => json!({"ok":false}),
-        },
+        Err(_) => json!({"ok":false}),
     };
     write(io, &reply, MAX_REPLY).await?;
     Ok(None)
@@ -265,25 +253,10 @@ pub(crate) async fn lead(run: &str, worker_cwd: Option<&str>) -> Result<Registra
     .await?
 }
 
-/// Why a question takes no more answers. It holds only ids and numbers, so a person may read it.
-#[derive(Debug)]
-pub struct Settled(pub(crate) String);
-
-impl std::fmt::Display for Settled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Settled {}
-
 async fn exchange(path: &Path, value: &Value) -> Result<Value> {
     let mut io = connect(path).await?;
     write(&mut io, value, MAX_REQUEST).await?;
     let mut reply = read(&mut io, MAX_REPLY).await?;
-    if let Some(why) = reply["settled"].as_str() {
-        return Err(Settled(why.into()).into());
-    }
     ensure!(reply["ok"] == true, "Fern declined this local operation.");
     Ok(reply["data"].take())
 }

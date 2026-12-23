@@ -8,12 +8,13 @@ State a fact only in its home and link to it elsewhere.
 
 - `docs/index.md`: install, first run
 - `docs/app.md`: chat, sidebar, viewer, Settings
-- `docs/learning.md`: what Fern learns, failure sharing
+- `docs/learning.md`: what Fern learns
 - `docs/how-it-works.md`: architecture
 - `docs/messages.md`: messages, events, client protocol
 - `docs/multi-model.md`: tasks, roles, model choice, workspaces
 - `docs/config.md`: files, limits, command line
 - `docs/account.md`: sign-in, sync, stored data
+- `docs/privacy.md`, `docs/terms.md`: who gets which data, what users may expect. Keep them true with every change
 - `DESIGN.md`: colors, glyphs, motion, artwork
 - `prompts/README.md`: agent prompts, tool catalog, model guide
 - `defaults/README.md`: shipped defaults
@@ -75,7 +76,8 @@ Sign-in:
 ## Releases
 
 - Bump the version in `cli/Cargo.toml`, `desktop/src-tauri/Cargo.toml`, `tauri.conf.json` and both lockfiles (a test compares them), add a `CHANGELOG.md` section and squash-merge one release PR to `main`.
-- CI then tags `v<version>`, publishes four CLI tarballs (each only `bin/fern`), the Linux desktop archive and checksums, and updates `JayceBordelon/homebrew-fern`.
+- Required before merging it: on a Mac with Apple silicon, download both disk images from the pull request's last run with `gh run download <run> --pattern 'desktop-darwin-*'` and pass each to `./scripts/check-mac-app`. CI cannot start the Apple silicon app. It publishes right after the merge, so this is the last point where the check can stop a release.
+- CI then tags `v<version>`, publishes four CLI tarballs (each only `bin/fern`), the Linux desktop archive, both Mac disk images and checksums, and updates `JayceBordelon/homebrew-fern`.
 - A releasing push to `main` runs every test first, others only lint and build. Merge only PRs whose `ci-ok` passed on an up-to-date base.
 - Try formula edits in a scratch tap, never the real one (on macOS with an older Xcode, inside the `homebrew/brew` container).
 

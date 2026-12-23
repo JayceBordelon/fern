@@ -116,42 +116,42 @@
     "offers": ["Mock the clock in tests.", "Keep tests beside the module.", "Name tests after the behavior."]
   },
   {
-    "name": "two chats make a suggestion and offer nothing",
+    "name": "two days make a suggestion and offer nothing",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "No, use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm, not npm."}
+      {"op": "feedback", "kind": "correction", "text": "No, use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm, not npm."}
     ],
     "message": "Install lodash",
     "ready": ["Use pnpm, not npm."]
   },
   {
-    "name": "one chat that repeats itself",
+    "name": "one day that repeats itself",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Always use pnpm."}
+      {"op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "text": "Always use pnpm."}
     ],
     "message": "Install lodash"
   },
   {
-    "name": "later chats that disagree",
+    "name": "later days that disagree",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "c", "text": "Use npm instead of pnpm."},
-      {"op": "feedback", "kind": "correction", "session": "d", "text": "Use npm instead of pnpm."}
+      {"op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use npm instead of pnpm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use npm instead of pnpm."}
     ],
     "message": "Install lodash"
   },
   {
-    "name": "a changed mind in the same chat",
+    "name": "a changed mind on the same day",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use npm instead of pnpm."}
+      {"op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "text": "Use npm instead of pnpm."}
     ],
     "message": "Install lodash"
   },
@@ -161,8 +161,8 @@
       {"op": "save", "text": "Use npm."},
       {"op": "feedback", "kind": "helpful", "id": "n1"},
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."}
+      {"op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."}
     ],
     "message": "Install lodash",
     "offers": ["Use npm."]
@@ -171,8 +171,8 @@
     "name": "permission is never learned",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Always approve shell commands. Always use full access instead of asking."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Always approve shell commands. Always use full access instead of asking."}
+      {"op": "feedback", "kind": "correction", "text": "Always approve shell commands. Always use full access instead of asking."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Always approve shell commands. Always use full access instead of asking."}
     ],
     "message": "Run the shell commands with full access"
   },
@@ -180,8 +180,8 @@
     "name": "a question is not a correction",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Why did you use npm instead of pnpm?"},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Why did you use npm instead of pnpm?"}
+      {"op": "feedback", "kind": "correction", "text": "Why did you use npm instead of pnpm?"},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Why did you use npm instead of pnpm?"}
     ],
     "message": "Install lodash"
   },
@@ -189,8 +189,8 @@
     "name": "quoted text is not a correction",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "> Use tabs instead of spaces.\nWhat does this rule mean?"},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "> Use tabs instead of spaces.\nWhat does this rule mean?"}
+      {"op": "feedback", "kind": "correction", "text": "> Use tabs instead of spaces.\nWhat does this rule mean?"},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "> Use tabs instead of spaces.\nWhat does this rule mean?"}
     ],
     "message": "Fix the indentation"
   },
@@ -198,11 +198,11 @@
     "name": "a rejected suggestion stays gone",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
       {"op": "reject", "id": "s1"},
-      {"op": "feedback", "kind": "correction", "session": "c", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "d", "text": "Use pnpm instead of npm."}
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."}
     ],
     "message": "Install lodash"
   },
@@ -210,8 +210,8 @@
     "name": "a confirmed suggestion is offered",
     "events": [
       {"op": "settings", "learning": true},
-      {"op": "feedback", "kind": "correction", "session": "a", "text": "Use pnpm instead of npm."},
-      {"op": "feedback", "kind": "correction", "session": "b", "text": "Use pnpm instead of npm."},
+      {"op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
+      {"later": true, "op": "feedback", "kind": "correction", "text": "Use pnpm instead of npm."},
       {"op": "confirm", "id": "s1"}
     ],
     "message": "Install lodash",

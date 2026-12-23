@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f4f4">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090e13">
+<title>You're signed in to Fern</title>
+<style>
+/* tokens: signed-in.html and error.html share this block and a test keeps the two equal */
+:root {
+  color-scheme: light dark;
+  --ink: #090e13; --paper: #f2f4f4; --mist: #b1c9c5; --slate: #36484c;
+  --leaf: #7bd88f; --shoot: #b8f2c2; --moss: #2f6b3f; --ember: #e06c75; --crozier: #c8a66b;
+  --background: var(--ink); --midnight: #101e31; --sky: #0d202b; --dusk: #0a1b23;
+  --forest: #0b2225; --grove: #16433e;
+  --title: var(--paper); --detail: var(--mist); --track: var(--slate);
+  --frond: var(--leaf); --sprout: var(--shoot); --mint: #9ff2b1;
+  --word: var(--leaf); --danger: var(--ember);
+  --shadow: color-mix(in srgb, var(--ink) 56%, transparent);
+  --ui: -apple-system, BlinkMacSystemFont, "DejaVu Sans", sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --background: var(--paper);
+    --midnight: color-mix(in srgb, var(--paper) 94%, var(--mist));
+    --sky: color-mix(in srgb, var(--paper) 86%, var(--mist));
+    --dusk: color-mix(in srgb, var(--paper) 97%, var(--shoot));
+    --forest: color-mix(in srgb, var(--paper) 72%, var(--shoot));
+    --grove: color-mix(in srgb, var(--paper) 50%, var(--shoot));
+    --title: var(--ink); --detail: var(--slate);
+    --track: color-mix(in srgb, var(--paper) 70%, var(--mist));
+    --frond: var(--moss);
+    --sprout: color-mix(in srgb, var(--moss) 58%, var(--ink));
+    --mint: #245744;
+    --word: var(--ink);
+    --danger: color-mix(in srgb, var(--ember) 60%, var(--ink));
+    --shadow: color-mix(in srgb, var(--ink) 16%, transparent);
+  }
+}
+/* end tokens */
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: radial-gradient(ellipse at 30% 100%, var(--grove), transparent 58%),
+    linear-gradient(165deg, var(--midnight), var(--sky) 51%, var(--forest)) var(--background);
+  color: var(--detail);
+  font: 400 16px/1.55 var(--ui);
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--grove); color: var(--title); }
+h1, p, ol { margin: 0; }
+.shell { width: min(560px, 100%); display: grid; gap: 20px; }
+.brand { display: flex; padding-inline: 4px; }
+.wordmark { height: 30px; width: auto; display: block; }
+.wordmark .m { stroke: var(--frond); }
+.wordmark .leaf { fill: var(--frond); }
+.wordmark .bud { fill: var(--crozier); }
+.wordmark .w { stroke: var(--word); }
+.card {
+  display: grid;
+  gap: 28px;
+  padding: clamp(24px, 5vw, 36px);
+  border: 1px solid transparent;
+  border-radius: 21px;
+  background: var(--dusk);
+  box-shadow: 0 0 0 1px var(--track), 0 18px 50px var(--shadow);
+}
+section { display: grid; gap: 28px; }
+h1 {
+  font: 400 clamp(28px, 6vw, 34px)/1.15 Georgia, "DejaVu Serif", serif;
+  letter-spacing: -.03em;
+  color: var(--title);
+  text-wrap: balance;
+}
+.lead { font-size: 16px; text-wrap: pretty; }
+.head { display: flex; align-items: center; gap: 12px; }
+.icon { flex: none; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon.ok { color: var(--frond); }
+.note { font-size: 14px; line-height: 1.5; }
+a { color: var(--title); text-underline-offset: 3px; border-radius: 4px; }
+a:focus-visible { outline: 2px solid var(--sprout); outline-offset: 3px; }
+a:active { color: var(--mint); }
+@media (hover: hover) {
+  a:hover:not(:active) { color: var(--sprout); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .card { animation: appear .24s cubic-bezier(.4, 0, .2, 1); }
+  @keyframes appear { from { opacity: 0; transform: translateY(5px); } }
+}
+@media (prefers-contrast: more) {
+  .card { border-color: var(--detail); }
+}
+@media (forced-colors: active) {
+  .card { border-color: CanvasText; }
+  .wordmark .m, .wordmark .w { stroke: CanvasText; }
+  .wordmark .leaf, .wordmark .bud { fill: CanvasText; }
+}
+</style>
+</head>
+<body>
+<main class="shell">
+<header class="brand"><svg class="wordmark" viewBox="4 0 160 64" role="img" aria-label="fern"><title>fern</title><g><path class="m" d="M24 53.5V21A12.5 12.5 0 0 1 36.5 8.5A8.5 8.5 0 0 1 45 17A5 5 0 0 1 40 21.2" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path class="leaf" d="M24 31.5Q18.5 20.41 7.74 26.53Q13.24 37.62 24 31.5ZM24 31.5Q32.25 39.7 40.5 31.5Q32.25 23.3 24 31.5ZM24 41.5Q20.28 32.02 11.02 36.26Q14.74 45.74 24 41.5ZM24 50.5Q21.03 42.4 13.14 45.89Q16.11 53.99 24 50.5Z"/><circle class="bud" cx="40" cy="21.2" r="4.4"/></g><path class="w" d="M55.5 39.5H83.5A14 14 0 1 0 79.9 48.87M98.5 53.5V38.5A13 13 0 0 1 111.5 25.5H113.5M126.5 53.5V25.5M126.5 39.5A14 14 0 0 1 154.5 39.5V53.5" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg></header>
+<div class="card">
+<section aria-labelledby="done-title">
+<div class="head"><svg class="icon ok" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg><h1 id="done-title">You're signed in</h1></div>
+<p class="lead">Go back to Fern.</p>
+<p class="note"><a href="https://fern-agent.com/privacy" target="_blank" rel="noopener noreferrer">Privacy</a></p>
+</section>
+</div>
+</main>
+</body>
+</html>

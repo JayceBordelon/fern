@@ -43,7 +43,7 @@ const row=(...cells)=>{
 
 function keep(snapshot,harness){
   if(!Object.hasOwn(clients,harness))return;
-  const {state="ok",complete=true,checked_ms:at=Date.now(),workspace}=snapshot;
+  const {state="ok",complete=true,checked_ms:at=Date.now(),workspace,rosetta}=snapshot;
   // Servers can differ by folder, so never compare two workspaces.
   for(const [other,view] of seen)if(workspace && view.workspace && view.workspace!==workspace)seen.delete(other);
   const servers=new Map();
@@ -51,7 +51,8 @@ function keep(snapshot,harness){
     // Fern adds its own server to every chat itself.
     if(typeof server?.name==="string" && server.name!=="fern")servers.set(server.name,server);
   }
-  seen.set(harness,{state,complete,at,workspace,servers});
+  // Only a check looks at the program itself, so a later answer from a chat keeps what it found.
+  seen.set(harness,{state,complete,at,workspace,servers,rosetta:rosetta??seen.get(harness)?.rosetta});
 }
 
 function note(harness){
@@ -61,7 +62,7 @@ function note(harness){
   if(view.state!=="ok")return problems[view.state]||problems.failed;
   // The answer can come from a check or from a chat that opened.
   const time=new Date(view.at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
-  return "As of "+time+(view.complete?"":", some not shown");
+  return "As of "+time+(view.complete?"":", some not shown")+(view.rosetta?". Intel version":"");
 }
 
 // A label, and a tone when the client reported this server.
@@ -79,6 +80,10 @@ function cell(harness,name){
 }
 
 function outcome(harness){
+  const {rosetta}=seen.get(harness), name=clients[harness];
+  return answer(harness)+(rosetta?" This "+name+" is built for Intel, so macOS can warn about Fern when it starts. Install its Apple silicon version. The Intel one stops working in macOS 28.":"");
+}
+function answer(harness){
   const {state,servers}=seen.get(harness), name=clients[harness];
   if(state==="missing")return name+" was not found. Install it, then check again.";
   if(state==="timeout")return name+" did not answer in time. Try again.";

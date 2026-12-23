@@ -6,4 +6,4 @@
 |---|---|
 | `palette.json` | Every color, under the rules in [DESIGN.md](../../DESIGN.md) |
 | `help.txt` | The `fern --help` text |
-| `consent.html`, `error.html` | The browser pages for sign-in |
+| `signed-in.html`, `error.html` | The browser pages for sign-in |

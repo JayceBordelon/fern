@@ -594,12 +594,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
             assert_eq!(names, expected);
         }
     }
-    for (path, code) in [
-        ("usage", 400),
-        ("usage/refresh", 400),
-        ("auth/consent", 400),
-        ("stop", 404),
-    ] {
+    for (path, code) in [("usage", 400), ("usage/refresh", 400), ("stop", 404)] {
         let response = client()
             .post(format!("{base}/{path}"))
             .body("{}")

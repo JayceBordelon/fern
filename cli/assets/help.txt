@@ -15,7 +15,7 @@ fern {version}
   fern logout     sign out
   fern mcp --run <run> [--claude-channel]  relay tools to a terminal lead
 
-  without a terminal: fern pref <harness> <model>, fern pref --clear, fern pref --share-failures on|off
+  without a terminal: fern pref <harness> <model>, fern pref --clear, fern pref --share-failures off
   flags: --new, --continue, --resume, --no-orchestrator, --version, -- <harness args>
 
   FERN_HTTP_PORT and FERN_OTLP_PORT override the CLI loopback ports (4319 and 4318).

@@ -202,6 +202,17 @@ fn input(id: &str) -> String {
     fs::read_to_string(format!("{id}.input")).unwrap()
 }
 
+/// Waits until the client of `id` has read `text`.
+async fn read(id: &str, text: &str) {
+    for _ in 0..1000 {
+        if input(id).contains(text) {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{id} never read {text:?}: {}", input(id));
+}
+
 isolated_test!(a_note_leaves_a_question_open, async {
     let run = Run::open().await;
     let id = run.start(ASTRA, "task").await;
@@ -266,28 +277,31 @@ isolated_test!(two_questions_close_one_at_a_time_in_any_order, async {
     assert_eq!(run.done(&id, 1).await.len(), 1);
 });
 
-isolated_test!(a_question_takes_one_answer_from_whoever_is_first, async {
+isolated_test!(a_question_takes_one_answer, async {
     let run = Run::open().await;
     let id = run.start(SONNET, "quiet task").await;
     let question = run.ask(&id, "Which file?").await;
-    let args = json!({"worker":id,"message":"quiet answer","re":question});
-    let (lead, user) = tokio::join!(
-        run.app.send_worker("r", &args, false),
-        run.app.send_worker("r", &args, true)
-    );
-    let (sent, refused, who) = match (lead, user) {
-        (Ok(sent), Err(e)) => (sent, e, "the Orchestrator"),
-        (Err(e), Ok(sent)) => (sent, e, "the user"),
+    let answer = |worker: &str, re: i64| {
+        let args = json!({"worker":worker,"message":"quiet answer","re":re});
+        run.lead("worker_send", args)
+    };
+    for (worker, re, why) in [
+        ("*", question, "one worker"),
+        (&id, question + 1, "from this worker in this run"),
+        ("w2", question, "from this worker in this run"),
+    ] {
+        let refused = answer(worker, re).await.unwrap_err();
+        assert!(refused.to_string().contains(why), "{refused}");
+    }
+    let (sent, refused) = match tokio::join!(answer(&id, question), answer(&id, question)) {
+        (Ok(sent), Err(e)) | (Err(e), Ok(sent)) => (sent, e),
         both => panic!("{both:?}"),
     };
     let expected = format!(
-        "Question #{question} was already answered by {who} in #{}",
+        "Question #{question} was already answered by the Orchestrator in #{}",
         sent["seq"]
     );
     assert!(refused.to_string().contains(&expected), "{refused}");
-    let everyone = json!({"worker":"*","message":"all","re":question});
-    let refused = run.lead("worker_send", everyone).await.unwrap_err();
-    assert!(refused.to_string().contains("one worker"), "{refused}");
 });
 
 isolated_test!(an_escalated_question_is_still_one_question, async {
@@ -309,8 +323,7 @@ isolated_test!(an_escalated_question_is_still_one_question, async {
     run.end(&asker, "waiting").await;
     let answer = run.answer(&asker, copy, "main.rs").await.unwrap();
     // The asker only knows its question by the first number.
-    sleep(Duration::from_millis(200)).await;
-    assert!(input(&asker).contains(&format!("In reply to #{asked}.\nmain.rs")));
+    read(&asker, &format!("In reply to #{asked}.\nmain.rs")).await;
     let late = json!({"to":asker,"kind":"answer","re":asked,"text":"lib.rs"});
     let refused = run.worker(&peer, "tell_worker", late).await.unwrap_err();
     let expected = format!("already answered by the Orchestrator in #{}", answer["seq"]);
@@ -750,7 +763,7 @@ isolated_test!(what_an_agent_read_is_saved_when_it_is_cut_off, async {
         let guard = run.app.workers.changes.lock().await;
         let app = run.app.clone();
         let args = json!({"worker":id,"message":format!("read before the {how}")});
-        let sending = tokio::spawn(async move { app.send_worker("r", &args, false).await });
+        let sending = tokio::spawn(async move { app.send_worker("r", &args).await });
         // The message goes out, and the lock is ours again before the client has started.
         drop(guard);
         tokio::task::yield_now().await;

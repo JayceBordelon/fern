@@ -13,11 +13,16 @@ use tokio::{fs, io::AsyncWriteExt, process::Command, time::sleep};
 use url::Url;
 
 pub const NOTICE_VERSION: i64 = 4;
+/// Sharing failure reports is left out of this version. Nothing but this constant turns it on.
+pub const SHARING: bool = false;
+const PRIVACY_URL: &str = "https://fern-agent.com/privacy";
 #[cfg(not(test))]
 pub const SUPABASE_URL: &str = "https://wslkrrkrytprygitaksv.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY: &str = "sb_publishable_J2JvEhSMklJlMFRN8euUZA_L9DWzOuv";
 #[cfg(test)]
 pub const SUPABASE_URL: &str = "http://127.0.0.1:0";
+const SIGN_IN_NOTICE: &str =
+    "Google sends Fern your email, name and picture. For people of 16 or older.";
 const PREF_VERSION: i64 = 2;
 const EARLY_SECONDS: i64 = 60;
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -317,15 +322,6 @@ pub async fn load_pref(upgrade: bool) -> Result<Option<Value>> {
     parse_pref(&raw).map(Some)
 }
 
-/// The failure sharing choice saved on this machine. Anything else reads as off.
-pub async fn saved_share_failures() -> bool {
-    load_pref(false)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|pref| pref["share_failures"] == true)
-}
-
 pub async fn save_pref(pref: &Value) -> Result<()> {
     let clean = parse_pref(pref)?;
     prepare_config_dir().await?;
@@ -594,33 +590,24 @@ async fn start_daemon() -> Result<()> {
     Ok(())
 }
 
-fn parse_arrival(value: &Value) -> Result<(String, bool)> {
+fn parse_arrival(value: &Value) -> Result<String> {
     let object = value
         .as_object()
         .ok_or_else(|| anyhow!("fern: the Fern daemon returned a malformed sign-in."))?;
+    if object.contains_key("consent") {
+        bail!(
+            "fern: the running Fern daemon is older than this Fern. Run fern stop once its workers finish, then fern login."
+        );
+    }
     if object.len() == 1 && object.get("error").and_then(Value::as_str).is_some() {
         bail!("fern: Google sign-in did not finish. Run fern login to try again.");
     }
-    if object.len() != 2 {
-        bail!("fern: the Fern daemon returned a malformed sign-in.");
-    }
-    let code = object
+    object
         .get("code")
         .and_then(Value::as_str)
-        .filter(|code| !code.is_empty())
-        .ok_or_else(|| anyhow!("fern: the Fern daemon returned a malformed sign-in."))?;
-    let consent = object
-        .get("consent")
-        .and_then(Value::as_object)
-        .ok_or_else(|| anyhow!("fern: the running Fern daemon is older than this Fern and cannot record your choice. Run fern stop once its workers finish, then fern login."))?;
-    if consent.len() != 1 {
-        bail!("fern: the Fern daemon returned a malformed consent choice.");
-    }
-    let share_failures = consent
-        .get("share_failures")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| anyhow!("fern: the running Fern daemon is older than this Fern and cannot record your choice. Run fern stop once its workers finish, then fern login."))?;
-    Ok((code.to_owned(), share_failures))
+        .filter(|code| object.len() == 1 && !code.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("fern: the Fern daemon returned a malformed sign-in."))
 }
 
 async fn sign_in(
@@ -674,12 +661,13 @@ async fn sign_in(
         != Some(&NOTICE_VERSION.to_string())
     {
         bail!(
-            "fern: the running Fern daemon has a different consent notice. Restart it once its workers finish, then run fern login."
+            "fern: the running Fern daemon has a different data notice. Restart it once its workers finish, then run fern login."
         );
     }
 
     let url = authorize_url(host, &challenge, &state, daemon_url)?;
     println!("\n  fern sign in\n");
+    println!("  {SIGN_IN_NOTICE}\n  Privacy: {PRIVACY_URL}\n");
     println!("  Sign in with your Google account. Your browser is opening.");
     println!("  If it does not, open this link:\n  {url}\n");
     open(&url).await?;
@@ -691,7 +679,7 @@ async fn sign_in(
     }
     let arrival: Value = serde_json::from_str(text.trim())
         .map_err(|_| anyhow!("fern: the Fern daemon returned a malformed sign-in."))?;
-    let (code, share_failures) = parse_arrival(&arrival)?;
+    let code = parse_arrival(&arrival)?;
     let exchanged = exchange(host, &code, &verifier).await?;
 
     let local = load_pref(true).await.ok().flatten();
@@ -718,7 +706,7 @@ async fn sign_in(
         "version": PREF_VERSION,
         "harness": harness,
         "model": model,
-        "share_failures": share_failures,
+        "share_failures": false,
     }))?;
     put_remote_pref(host, &exchanged, &pref).await?;
     save_pref(&pref).await?;
@@ -730,10 +718,6 @@ async fn sign_in(
     save_session(&session).await?;
     let email = session.get("email").and_then(Value::as_str).unwrap_or("");
     println!("  Signed in as {email}");
-    println!(
-        "  Share failures {}. Change later with fern pref --share-failures on|off.",
-        if share_failures { "on" } else { "off" }
-    );
     Ok(session)
 }
 
@@ -787,22 +771,6 @@ pub async fn signed_in() -> Result<(Value, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test(flavor = "current_thread")]
-    async fn the_consent_page_opens_with_the_choice_saved_on_this_machine() -> Result<()> {
-        let pref = |share| json!({"version": PREF_VERSION, "harness": null, "model": null, "share_failures": share});
-        // Nobody has chosen yet.
-        assert!(!saved_share_failures().await);
-        save_pref(&pref(true)).await?;
-        assert!(saved_share_failures().await);
-        save_pref(&pref(false)).await?;
-        assert!(!saved_share_failures().await);
-        // A file from before the choice existed, or one that cannot be read, never starts on.
-        fs::write(pref_path(), br#"{"harness":"codex","model":"gpt-test"}"#).await?;
-        assert!(!saved_share_failures().await);
-        fs::write(pref_path(), b"not json").await?;
-        assert!(!saved_share_failures().await);
-        Ok(())
-    }
     #[tokio::test(flavor = "current_thread")]
     async fn local_session_preferences_and_pkce_round_trip() -> Result<()> {
         #[cfg(unix)]
@@ -920,21 +888,19 @@ mod tests {
                 .1,
             "google"
         );
-        assert_eq!(
-            parse_arrival(&json!({
-                "code": "fake-code",
-                "consent": { "share_failures": true },
-            }))?,
-            ("fake-code".to_owned(), true)
-        );
-        assert!(
-            parse_arrival(&json!({
-                "code": "fake-code",
-                "consent": { "share_failures": true },
-                "extra": true,
-            }))
-            .is_err()
-        );
+        assert_eq!(parse_arrival(&json!({"code":"fake"}))?, "fake");
+        for (arrival, reason) in [
+            (json!({"code":"fake","extra":true}), "malformed"),
+            (json!({"code":""}), "malformed"),
+            (json!({"error":"denied"}), "did not finish"),
+            (
+                json!({"code":"fake","consent":{"share_failures":true}}),
+                "older",
+            ),
+        ] {
+            let error = parse_arrival(&arrival).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
 
         let clean = json!({
             "version": PREF_VERSION,

@@ -397,7 +397,7 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         None
     };
     let plans = to.is_none() && params.contains_key("usage");
-    let files = to.is_none() && (run.is_some() || params.get("files").is_some_and(|v| v == "1"));
+    let files = to.is_none() && params.get("files").is_some_and(|v| v == "1");
     let mark = params.contains_key("snapshot");
     // Register the receiver and establish a high water mark under the same lock as writes.
     let log = app.log.lock().await;
@@ -906,19 +906,8 @@ async fn refresh_usage(State(app): State<App>, headers: HeaderMap) -> Response {
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
-async fn consent(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    let content = header(&headers, "content-type").and_then(|s| s.split(';').next());
-    if content.is_none_or(|s| !s.trim().eq_ignore_ascii_case("application/json")) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    app.callbacks
-        .consent(&body)
-        .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response())
-}
-// The page opens on the sharing choice saved on this machine, and off when there is none.
 async fn callback(State(app): State<App>, Query(q): Query<Params>) -> Response {
-    app.callbacks
-        .arrive(&q, crate::account::saved_share_failures().await)
+    app.callbacks.arrive(&q)
 }
 async fn health(State(app): State<App>) -> Response {
     reply(
@@ -964,12 +953,8 @@ pub(crate) fn routes(app: App) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), restored))
         .route("/health", get(health))
         .route_layer(axum::middleware::from_fn(require_native))
-        // Browser sign-in has its own state and consent checks.
+        // Browser sign-in has its own state check.
         .route("/auth/callback", get(callback))
-        .route(
-            "/auth/consent",
-            post(consent).layer(DefaultBodyLimit::max(1024)),
-        )
         .with_state(app)
 }
 
@@ -1086,6 +1071,7 @@ async fn serve(
     }
     let s = app.clone();
     let sync = tokio::spawn(async move {
+        s.sync.drop_reports().await;
         let _ = s.sync.pull().await;
         let mut flush = tokio::time::interval(Duration::from_secs(60));
         let mut refresh = tokio::time::interval(Duration::from_secs(300));

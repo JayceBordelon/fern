@@ -11,7 +11,7 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, MutexGuard, oneshot};
 
-use crate::account::{self, NOTICE_VERSION, SUPABASE_URL};
+use crate::account::{self, NOTICE_VERSION, SHARING, SUPABASE_URL};
 use crate::failures::to_router_failure;
 use crate::router::failure_cutoff;
 use crate::store::Store;
@@ -37,6 +37,8 @@ pub struct Syncer {
     snapshot_lock: Arc<Mutex<()>>,
     queue: Arc<Queue>,
     api_url: String,
+    /// Always `SHARING`, except in tests of the upload path that waits for the next version.
+    sharing: bool,
     flush_rows: i64,
     base_backoff_ms: i64,
     max_backoff_ms: i64,
@@ -115,6 +117,7 @@ impl Syncer {
             snapshot_lock: Default::default(),
             queue: Default::default(),
             api_url: SUPABASE_URL.trim_end_matches('/').to_owned(),
+            sharing: SHARING,
             flush_rows: FLUSH_ROWS,
             base_backoff_ms: BASE_BACKOFF_MS,
             max_backoff_ms: MAX_BACKOFF_MS,
@@ -142,6 +145,7 @@ impl Syncer {
             snapshot_lock: Default::default(),
             queue: Default::default(),
             api_url: api_url.into().trim_end_matches('/').to_owned(),
+            sharing: true,
             flush_rows: flush_rows.clamp(1, FLUSH_ROWS),
             base_backoff_ms,
             max_backoff_ms,
@@ -320,6 +324,15 @@ impl Syncer {
         .await
     }
 
+    /// Deletes the reports an earlier version left waiting, for every account on this computer.
+    pub async fn drop_reports(&self) {
+        if !self.sharing
+            && let Err(error) = self.store.drop_outbox().await
+        {
+            eprintln!("fern: could not delete waiting failure reports: {error}");
+        }
+    }
+
     pub async fn flush(&self) -> Result<()> {
         self.run_serialized(|| self.flush_outbox_locked(REQUEST_TIMEOUT, false))
             .await
@@ -373,7 +386,8 @@ impl Syncer {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let notice = session.as_ref().and_then(session_notice);
-        let share = user.is_some()
+        let share = self.sharing
+            && user.is_some()
             && notice == Some(NOTICE_VERSION as f64)
             && pref
                 .as_ref()
@@ -459,6 +473,9 @@ impl Syncer {
     }
 
     async fn load_failures_locked(&self) -> Result<usize> {
+        if !self.sharing {
+            return Ok(0);
+        }
         let Some(session) = account::load_session().await? else {
             return Ok(0);
         };

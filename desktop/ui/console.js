@@ -58,6 +58,7 @@ export async function setupConsole(info,chat) {
     const warning={stop:"This stops the daemon and all its workers across all runs.",logout:"This signs you out of Fern."}[mode.value];
     $("launch-warning").hidden=!warning;
     $("launch-warning").textContent=warning||"";
+    $("sign-in-note").hidden=mode.value!=="login";
     $("run").className=warning?"danger":"positive";
     $("run").textContent=warning ? "Confirm · "+mode.selectedOptions[0].text : session() ?
       (driver.value==="agy" && mode.value==="resume"?"Open Agent View":"Open "+chat.driverName()) : mode.selectedOptions[0].text;
@@ -67,6 +68,14 @@ export async function setupConsole(info,chat) {
   model.addEventListener("change",update);
   mode.onchange=update;
   $("agent-view").onclick=()=>{mode.value="resume";update();launch.requestSubmit();};
+  dialog.addEventListener("click",({target})=>{
+    const page=target.dataset?.page;
+    if(!page)return;
+    $("page-error").textContent="";
+    void invoke("open_page",{page}).catch(()=>{
+      $("page-error").textContent="Your browser did not open. Go to fern-agent.com/"+page+".";
+    });
+  });
   $("solo").value=info.solo?"yes":"no";
   $("solo").disabled=info.solo;
   $("settings").onclick=()=>{

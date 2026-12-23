@@ -484,12 +484,7 @@ impl Daemon {
 
     /// The changes lock serializes validation, durable publication and dispatch
     /// against other sends, stops and the transition to a new worker process.
-    pub(crate) async fn send_worker(
-        self: &Arc<Self>,
-        run: &str,
-        args: &Value,
-        user: bool,
-    ) -> Result<Value> {
+    pub(crate) async fn send_worker(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
         let _guard = self.workers.changes.lock().await;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let target = args["worker"].as_str().context("Name a worker or *.")?;
@@ -508,19 +503,15 @@ impl Daemon {
             })
             .transpose()?;
         ensure!(
-            target != "*" || (re.is_none() && !user),
+            target != "*" || re.is_none(),
             "Answer one worker's question, not everyone."
         );
-        ensure!(!user || re.is_some(), "Answer one worker's question.");
         ensure!(
             wake || re.is_none(),
             "An answer always wakes its worker. Leave out wake."
         );
         let kind = if re.is_some() { "answer" } else { "note" };
         let mut row = message(run, "lead", target, kind, text);
-        if user {
-            row["msg"]["by"] = "user".into();
-        }
         let mut answers = match re {
             Some(re) => Some(self.answer_to(run, LEAD, target, re, &mut row).await?),
             None => None,
@@ -722,82 +713,6 @@ mod tests {
         drop(input);
         assert_eq!(mailbox.send(delivery(1)).unwrap(), "queued");
         assert_eq!(mailbox.finish()[0].seq, 1);
-    }
-
-    #[tokio::test]
-    async fn desktop_replies_are_private_and_keep_the_question_and_author() -> Result<()> {
-        use crate::{daemon, local, store::Store};
-        let app = Daemon::new(
-            Store::open(":memory:".as_ref()).await?,
-            HashMap::new(),
-            None,
-        );
-        let listener = local::listen(&crate::state_dir())?;
-        let ipc = tokio::spawn(local::serve(listener, app.clone()));
-        let worker = Worker {
-            id: "w1".into(),
-            run: "r".into(),
-            cwd: ".".into(),
-            status: "working",
-            inbox: Some(Mailbox::default()),
-            ..Default::default()
-        };
-        app.workers.insert_test(worker);
-        let re = app
-            .record(|_| Ok(vec![message("r", "w1", "lead", "question", "Keep it?")]))
-            .await?
-            .unwrap();
-        let args = json!({"worker":"w1","message":"Yes","re":re});
-        let http = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}/mcp", http.local_addr()?);
-        let server = tokio::spawn(axum::serve(http, daemon::routes(app.clone())).into_future());
-        let denied = crate::client().post(url).header("x-fern-run","r")
-            .json(&json!({"id":1,"method":"tools/call","params":{"name":"worker_send","arguments":args}}))
-            .send().await?;
-        assert_eq!(denied.status(), 403);
-        server.abort();
-
-        let mut request = args;
-        request["run"] = "r".into();
-        for (field, value) in [
-            ("run", json!("other")),
-            ("worker", json!("*")),
-            ("re", Value::Null),
-            ("re", json!(re + 1)),
-        ] {
-            let mut bad = request.clone();
-            bad[field] = value;
-            assert!(local::request("reply", bad).await.is_err());
-        }
-        let reply = local::request("reply", request).await?;
-        let rows = app.store.worker_pending("r".into()).await?;
-        assert_eq!(rows.len(), 1);
-        let msg = &rows[0].1;
-        assert_eq!(msg["seq"], reply["seq"]);
-        assert_eq!(msg["by"], "user");
-        assert_eq!(msg["from"], "lead");
-        assert_eq!(msg["re"], re);
-        assert_eq!(msg["text"], "Yes");
-        assert_eq!(
-            app.workers.with("r", "w1", |w| w
-                .inbox
-                .as_ref()
-                .unwrap()
-                .pending()
-                .collect::<Vec<_>>())?,
-            [msg["seq"].as_i64().unwrap()]
-        );
-        // The person learns who answered first, and nothing about any other failure.
-        let mut again = json!({"run":"r","worker":"w1","message":"No","re":re});
-        let error = local::request("reply", again.clone()).await.unwrap_err();
-        let first = format!("already answered by the user in #{}", msg["seq"]);
-        assert!(error.to_string().contains(&first), "{error}");
-        assert!(error.is::<local::Settled>());
-        again["worker"] = "w2".into();
-        let error = local::request("reply", again).await.unwrap_err();
-        assert!(!error.is::<local::Settled>());
-        ipc.abort();
-        app.store.close().await
     }
 
     #[tokio::test]

@@ -193,3 +193,18 @@ test("Every client has its own check and setup steps",()=>{
   assert.ok(!ui.root.textContent.includes("`"));
   assert.match(ui.root.textContent,/never copies access/);
 });
+
+test("An Intel client on Apple silicon is named until the next check",async()=>{
+  const ui=setup(), check=ui.press("Codex");
+  ui.asked[0].resolve(codex([],{rosetta:true}));
+  await check;
+  assert.match(ui.status(),/This Codex is built for Intel, .* Install its Apple silicon version\./);
+  assert.match(ui.notes()[0],/Intel version$/);
+  // A chat reports servers without looking at the program.
+  observeConnections(codex([]));
+  assert.match(ui.notes()[0],/Intel version$/);
+  const again=ui.press("Codex");
+  ui.asked[1].resolve(codex([],{rosetta:false}));
+  await again;
+  assert.doesNotMatch(ui.notes()[0]+ui.status(),/Intel/);
+});

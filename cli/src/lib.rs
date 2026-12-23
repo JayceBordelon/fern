@@ -54,6 +54,14 @@ pub fn daemon_url() -> &'static str {
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
+/// The day a moment falls on where this computer is. Later days have higher numbers.
+pub(crate) fn local_day(ms: i64) -> i32 {
+    use chrono::{Datelike, TimeZone};
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or(0, |time| time.num_days_from_ce())
+}
 pub fn config_dir() -> PathBuf {
     dir("XDG_CONFIG_HOME", ".config")
 }
@@ -100,6 +108,7 @@ pub fn client() -> &'static reqwest::Client {
     })
 }
 
+pub mod chip;
 pub mod connections;
 pub mod impact;
 pub mod ledger;
