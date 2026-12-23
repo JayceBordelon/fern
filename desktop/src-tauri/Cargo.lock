@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "fern"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "fern-desktop"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "fern",
