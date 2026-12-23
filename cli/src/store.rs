@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 mod files;
 pub(crate) mod messages;
+pub(crate) mod session;
 pub(crate) mod tasks;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
@@ -114,6 +115,20 @@ impl Store {
             .await
             .map_err(|_| anyhow!("store: thread stopped before the database opened"))??;
         Ok(Self { jobs })
+    }
+
+    /// Opens the daemon's database. A damaged one is moved aside, and a new one takes its place.
+    /// Returns where the old one is then. Only for the daemon: its ports prove that no other daemon
+    /// has the file open.
+    pub async fn open_or_replace(path: &Path) -> Result<(Self, Option<PathBuf>)> {
+        let error = match Self::open(path).await {
+            Ok(store) => return Ok((store, None)),
+            Err(error) if damaged(&error) => error,
+            Err(error) => return Err(error),
+        };
+        let aside = set_aside(path)?;
+        eprintln!("fern: {error:#}. The database is now {}", aside.display());
+        Ok((Self::open(path).await?, Some(aside)))
     }
 
     async fn call<T, F>(&self, op: F) -> Result<T>
@@ -255,13 +270,21 @@ impl Store {
 /// Whether the database could not be used just now, because of a lock, a full disk or the like.
 pub(crate) fn unavailable(error: &anyhow::Error) -> bool {
     use rusqlite::ErrorCode::*;
-    let code = error
-        .chain()
-        .find_map(|e| e.downcast_ref::<rusqlite::Error>()?.sqlite_error_code());
     matches!(
-        code,
+        code(error),
         Some(DatabaseBusy | DatabaseLocked | DiskFull | SystemIoFailure | CannotOpen)
     )
+}
+
+/// Whether the file is no SQLite database or its content is broken, which no later try can change.
+fn damaged(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(code(error), Some(DatabaseCorrupt | NotADatabase))
+}
+
+fn code(error: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
+    let mut errors = error.chain();
+    errors.find_map(|e| e.downcast_ref::<rusqlite::Error>()?.sqlite_error_code())
 }
 
 fn closed() -> anyhow::Error {
@@ -304,6 +327,7 @@ impl Db {
         }
         conn.execute_batch(messages::INDEX)?;
         tasks::prepare(&mut conn)?;
+        session::prepare(&conn)?;
         crate::memory::init(&conn)?;
         crate::impact::init(&conn)?;
         Ok(Self {
@@ -463,6 +487,7 @@ impl Db {
         crate::ledger::prune(&tx, now)?;
         crate::impact::prune(&tx, now)?;
         tasks::prune(&tx, now - OUTBOX_RETENTION_MS)?;
+        session::prune(&tx, now - OUTBOX_RETENTION_MS)?;
         let expired = {
             let mut stmt = tx.prepare(
                 "DELETE FROM runs WHERE started_ms < ?1
@@ -485,6 +510,9 @@ impl Db {
         )?;
         tx.commit()?;
         self.compact()?;
+        if let Err(error) = forget_aside(&self.path, now - OUTBOX_RETENTION_MS) {
+            eprintln!("fern: could not delete an old database: {error}");
+        }
         Ok(expired)
     }
 
@@ -563,6 +591,46 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The files that SQLite keeps beside a database.
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+/// What comes after the name of a damaged database that was moved aside, before its number.
+const ASIDE: &str = ".broken-";
+
+/// Moves a database with its sidecars to the first free name.
+fn set_aside(path: &Path) -> Result<PathBuf> {
+    let aside = (1..)
+        .map(|n| sidecar(path, &format!("{ASIDE}{n}")))
+        .find(|aside| aside.symlink_metadata().is_err())
+        .context("store: no free name")?;
+    // The database goes last. SQLite would write an old log that is left behind into the new one.
+    for suffix in SIDECARS.into_iter().chain([""]) {
+        match fs::rename(sidecar(path, suffix), sidecar(&aside, suffix)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            moved => {
+                moved.with_context(|| format!("store: move {} aside", path.display()))?;
+            }
+        }
+    }
+    Ok(aside)
+}
+
+/// Deletes the databases that were moved aside before `cutoff`. They hold conversations.
+fn forget_aside(path: &Path, cutoff: i64) -> Result<()> {
+    let name = path.file_name().unwrap_or_default();
+    let prefix = format!("{}{ASIDE}", name.to_string_lossy());
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    for entry in fs::read_dir(dir.unwrap_or(".".as_ref()))? {
+        let entry = entry?;
+        // The move is the last change of the entry, not of its content.
+        if entry.file_name().to_string_lossy().starts_with(&prefix)
+            && entry.metadata()?.ctime() * 1000 < cutoff
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Keeps the database private to its owner. SQLite copies the mode of the database to new sidecars, so the
 /// file is created here first. Files that an older version left readable are tightened.
 fn protect(path: &Path) -> Result<()> {
@@ -583,7 +651,7 @@ fn protect(path: &Path) -> Result<()> {
     {
         return Err(error).with_context(|| format!("store: create {}", path.display()));
     }
-    for suffix in ["", "-wal", "-shm", "-journal"] {
+    for suffix in [""].into_iter().chain(SIDECARS) {
         let file = sidecar(path, suffix);
         let meta = match file.symlink_metadata() {
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -1544,6 +1612,65 @@ PRAGMA user_version = 17;
         assert_eq!(schema_version(&path)?, future);
         assert!(!dir.path().join("fern.db-wal").exists());
         Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_a_damaged_database_moves_aside_and_it_goes_after_30_days() -> Result<()> {
+        use rusqlite::ffi;
+        for (code, moves) in [
+            (ffi::SQLITE_NOTADB, true),
+            (ffi::SQLITE_CORRUPT, true),
+            (ffi::SQLITE_CORRUPT_INDEX, true),
+            (ffi::SQLITE_BUSY, false),
+            (ffi::SQLITE_LOCKED, false),
+            (ffi::SQLITE_CANTOPEN, false),
+            (ffi::SQLITE_IOERR, false),
+            (ffi::SQLITE_FULL, false),
+        ] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            let error = anyhow::Error::from(error).context("open");
+            assert_eq!(damaged(&error), moves, "{code}");
+        }
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let names = || -> Vec<String> {
+            let files = fs::read_dir(dir.path()).unwrap();
+            let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<_> = names.filter(|n| n.contains(ASIDE)).collect();
+            names.sort();
+            names
+        };
+        // A newer version can still read its own.
+        let newer = format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1);
+        Connection::open(&path)?.execute_batch(&newer)?;
+        assert!(Store::open_or_replace(&path).await.is_err());
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION + 1);
+        assert_eq!(names(), [""; 0]);
+
+        let garbage = "no database".repeat(1000);
+        fs::write(&path, &garbage)?;
+        fs::write(sidecar(&path, "-wal"), "its log")?;
+        assert_eq!(set_aside(&path)?, sidecar(&path, ".broken-1"));
+        fs::write(&path, &garbage)?;
+        let (store, aside) = Store::open_or_replace(&path).await?;
+        let aside = aside.expect("a new name");
+        assert_eq!(aside, sidecar(&path, ".broken-2"));
+        assert_eq!(fs::read_to_string(&aside)?, garbage);
+        store.close().await?;
+
+        let (store, aside) = Store::open_or_replace(&path).await?;
+        assert_eq!(aside, None);
+        let all = [
+            "fern.db.broken-1",
+            "fern.db.broken-1-wal",
+            "fern.db.broken-2",
+        ];
+        for (days, left) in [(29, &all[..]), (31, &[])] {
+            store.prune(crate::now_ms() + days * DAY, vec![]).await?;
+            assert_eq!(names(), left, "{days} days");
+        }
+        store.close().await
     }
 
     /// Turns a `V7` database into what v9 wrote, with the estimate it saved for the event.

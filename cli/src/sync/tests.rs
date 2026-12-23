@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
 use crate::failures::{catalog_model_id, failure_uuid};
-use crate::router::route;
+use crate::router::Facts;
 
 const TEST_NOW: i64 = 1_797_700_000_000;
 
@@ -86,7 +86,6 @@ fn sample_failure(id: &str, occurred_at: &str) -> Value {
         "model": "claude-haiku-5-5",
         "effort": "low",
         "role": "quick-lookup",
-        "size": "small",
         "task": "Look up the port",
         "task_type": "quick",
         "prompt": "H4sIAAAAAAAAA8vJz89WKMnPS8kHAHx4q5gKAAAA",
@@ -525,10 +524,8 @@ async fn this_version_sends_no_reports_and_learns_from_failures_as_before() {
         "updated_at": iso_ms(4_000_000_000_000),
     });
     let available = json!({ "claude": [], "codex": [] });
-    let route =
-        |past: &[Value]| crate::router::route("quick", "small", &available, past, None, TEST_NOW);
-    let first = route(&[]).unwrap()["model"].clone();
-    let failure = json!({ "model": first, "task": "quick", "at": TEST_NOW, "blame": "worker" });
+    let failure =
+        json!({ "model": "claude-haiku-5-5", "task": "quick", "at": TEST_NOW, "blame": "worker" });
     let mut learned = Vec::new();
     for sharing in [true, account::SHARING] {
         let hosted = sample_failure(&failure_uuid("old", "w1"), &iso_ms(TEST_NOW));
@@ -569,7 +566,9 @@ async fn this_version_sends_no_reports_and_learns_from_failures_as_before() {
     }
     assert_eq!(learned[0], learned[1]);
     assert_eq!(learned[1].0, [failure]);
-    assert_ne!(route(&learned[1].0).unwrap()["model"], first);
+    let facts = Facts::read(&available, &learned[1].0, TEST_NOW).unwrap();
+    let guide = facts.guide(&learned[1].0, TEST_NOW).unwrap();
+    assert!(guide.contains("failed quick 0m ago"), "{guide}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1096,14 +1095,12 @@ async fn pull_loads_failures_for_router_once_and_retains_active_quota_resets() {
 
     let failures = syncer.failures().await;
     let available = json!({ "claude": [], "codex": [] });
-    let pick = route("quick", "small", &available, &failures, None, TEST_NOW).unwrap();
-    assert_eq!(pick["model"], "gpt-6-luna");
-    assert!(
-        pick["reason"]
-            .as_str()
-            .unwrap()
-            .contains("skipped claude-haiku-5-5")
-    );
+    let facts = Facts::read(&available, &failures, TEST_NOW).unwrap();
+    let guide = facts.guide(&failures, TEST_NOW).unwrap();
+    let haiku = guide
+        .lines()
+        .find(|line| line.starts_with("claude-haiku-5-5 $"));
+    assert!(haiku.unwrap().contains("failed quick"), "{guide}");
     assert_eq!(
         syncer.counts().await,
         json!({

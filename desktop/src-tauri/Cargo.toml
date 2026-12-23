@@ -22,7 +22,6 @@ base64 = "0.22"
 flate2 = "1"
 libc = "0.2"
 fern = { path = "../../cli" }
-uuid = { version = "1", features=["v4"] }
 rfd = "0.15"
 rustix = { version = "1", features = ["fs"] }
 rusqlite = { version = "0.37", optional = true, features = ["bundled"] }
@@ -45,3 +44,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
+uuid = { version = "1", features=["v4"] }

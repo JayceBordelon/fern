@@ -31,6 +31,7 @@ function setup(t){
     getElementById:id=>nodes[id]??=element("div"),addEventListener(){},dispatchEvent(event){nodes.event=event;}};
   globalThis.ResizeObserver=class{observe(){}};
   globalThis.matchMedia=()=>({matches:true});
+  globalThis.cancelAnimationFrame=()=>{};
   const timeline=new Timeline({formatError:()=>assert.fail("markdown failed"),restore:value=>{nodes.restored=value;}});
   t.after(()=>timeline.clear());
   timeline.state("turn");timeline.begin("test","Astra","High");
@@ -114,7 +115,7 @@ test("Compaction before the first turn is named and explained, then clears",t=>{
   // Stop waits for the summary, because the next message would need it again.
   tl.state("stop",false,"Claude Code",true);
   assert.equal(nodes.operation.textContent,"Stopping once the context is compacted…");
-  assert.match(nodes.metrics.textContent,/Stop again to stop now/);
+  assert.match(nodes.metrics.textContent,/Stop again to interrupt now/);
   assert.equal(nodes.escape.hidden,false);
   tl.state("");tl.state("turn");
   assert.equal(nodes.operation.textContent,"Working…");

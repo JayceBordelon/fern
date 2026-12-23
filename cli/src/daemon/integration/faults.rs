@@ -318,6 +318,45 @@ isolated_test!(
     }
 );
 
+isolated_test!(mail_for_a_launch_that_came_to_nothing_is_reported, async {
+    script(
+        "claude",
+        r#"#!/bin/sh
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
+IFS= read -r record || exit 2
+if [ "$FERN_AGENT" = w1 ]; then
+  : > reading
+  while [ ! -f go ]; do /bin/sleep 0.02; done
+  exit 1
+fi
+echo '{"type":"system","subtype":"init","session_id":"s"}'
+printf '{"isReplay":true,%s\n' "${record#?}"
+echo '{"type":"result","result":"answered"}'
+"#,
+    );
+    let (app, _lead) = run("nothing.db").await;
+    queue(&app, "work").await.unwrap();
+    file("reading").await;
+    let mail = json!({"worker":"w1","message":"also this"});
+    invoke(&app, Some("r"), None, "worker_send", &mail)
+        .await
+        .unwrap();
+    fs::write("go", "").unwrap();
+    state(&app, "t1", "done").await;
+    let told = app.store.pending_messages("r".into(), now_ms()).await;
+    let told = told.unwrap().0;
+    assert_eq!(told.len(), 2, "{told:?}");
+    let text = told[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Undelivered") && text.contains("also this"),
+        "{text}"
+    );
+    assert_eq!(
+        (&told[0]["from"], &told[0]["kind"]),
+        (&json!("w1"), &json!("note"))
+    );
+});
+
 isolated_test!(a_locked_database_neither_ends_nor_strands_an_agent, async {
     // The agent goes on after its session was named, and finishes while nothing can be saved.
     claude("while [ ! -f go ]; do /bin/sleep 0.02; done\n: > finished");
@@ -404,44 +443,16 @@ isolated_test!(a_bug_in_following_an_agent_fails_its_task, async {
     state(&app, "t1", "failed").await;
     assert_eq!(app.workers.busy(None), 0);
     let pid = fs::read_to_string("w1.pids").unwrap();
+    let pid = pid.trim().parse().unwrap();
+    // It was killed, and stays visible until it is reaped.
     // SAFETY: signal 0 only asks whether the process still exists.
-    assert!(unsafe { libc::kill(pid.trim().parse().unwrap(), 0) } != 0);
-});
-
-isolated_test!(
-    an_agent_of_a_killed_daemon_ends_before_it_is_resumed,
-    async {
-        claude(WAIT);
-        let (app, _lead) = run("first.db").await;
-        queue(&app, "work").await.unwrap();
-        working(&app, "w1").await;
-        // What a killed daemon leaves behind: its ledger and a running client.
-        rusqlite::Connection::open("first.db")
-            .unwrap()
-            .execute_batch("VACUUM INTO 'second.db'")
-            .unwrap();
-        let old: i32 = fs::read_to_string("w1.pids")
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let next = open("second.db").await;
-        next.initialize_workers().await.unwrap();
-        // SAFETY: signal 0 only asks whether the process still exists. This daemon reaps it.
-        for _ in 0..200 {
-            if unsafe { libc::kill(old, 0) } != 0 {
-                break;
-            }
+    let gone = timeout(Duration::from_secs(5), async {
+        while unsafe { libc::kill(pid, 0) } == 0 {
             sleep(Duration::from_millis(10)).await;
         }
-        assert!(
-            unsafe { libc::kill(old, 0) } != 0,
-            "two clients in one session"
-        );
-        fs::write("w1.go", "").unwrap();
-        state(&next, "t1", "done").await;
-    }
-);
+    });
+    assert!(gone.await.is_ok());
+});
 
 isolated_test!(the_ledger_says_why_an_agent_ended, async {
     let (app, _lead) = run("why.db").await;

@@ -1,5 +1,6 @@
-//! The catalog is compiled in and every clock reading arrives as an
-//! argument, so routing is pure computation with no I/O and no blocking.
+//! What is true about each model now. Nothing here chooses one: whoever queues a task names its model,
+//! and this module refuses what cannot run. The catalog is compiled in and every clock reading arrives
+//! as an argument, so all of it is pure computation with no I/O and no blocking.
 
 use crate::connections;
 use anyhow::{Context, Result, anyhow, bail};
@@ -8,36 +9,21 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, OnceLock};
 
 const CATALOG_JSON: &str = include_str!("../models.json");
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const HOUR_MS: i64 = 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * HOUR_MS;
 const DEFAULT_WINDOW_DAYS: f64 = 14.0;
 // How long the tools a client reported count as current.
 const INVENTORY_MS: i64 = 5 * 60_000;
 
-const TASKS: [&str; 7] = [
-    "explore",
-    "research",
-    "implement",
-    "implement_hard",
-    "review",
-    "long_horizon",
-    "quick",
-];
-const SIZES: [&str; 3] = ["small", "medium", "large"];
-const HEADROOM: [f64; 3] = [5.0, 15.0, 40.0];
-// Representative input tokens per size, used only to compare prices.
-const INPUT_TOKENS: [f64; 3] = [8_000.0, 64_000.0, 300_000.0];
-// Representative output tokens for pricing, in ascending effort order.
-const LEVELS: [(&str, f64); 5] = [
-    ("low", 1_000.0),
-    ("medium", 2_000.0),
-    ("high", 4_000.0),
-    ("xhigh", 8_000.0),
-    ("max", 16_000.0),
-];
+// The shorter plan window. A quota error without a reset time says nothing about later than that.
+const UNREPORTED_MS: i64 = 5 * HOUR_MS;
+
+// In ascending order. Each model supports all of them up to its highest.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Deserialize)]
 struct Catalog {
@@ -85,8 +71,8 @@ fn parse_catalog(data: &str) -> Result<Catalog> {
                 entry.default_effort
             );
         }
-        for level in &entry.efforts {
-            output_budget(level).with_context(|| format!("Invalid effort on {}", entry.id))?;
+        if !EFFORTS.starts_with(&entry.efforts.iter().map(String::as_str).collect::<Vec<_>>()) {
+            bail!("List the efforts of {} from low up.", entry.id);
         }
     }
     Ok(catalog)
@@ -164,13 +150,19 @@ fn parse_window(value: &Value) -> Result<Window> {
     })
 }
 
-fn parse_availability(available: &Value) -> Result<HashMap<String, Vec<Window>>> {
+/// The windows of each pool, or why its client cannot be used.
+type Pools = HashMap<String, Result<Vec<Window>, String>>;
+
+fn parse_availability(available: &Value) -> Result<Pools> {
     let pools = available
         .as_object()
         .context("Availability must be an object of quota windows by pool.")?;
     pools
         .iter()
-        .map(|(pool, windows)| -> Result<(String, Vec<Window>)> {
+        .map(|(pool, windows)| {
+            if let Some(why) = windows.as_str() {
+                return Ok((pool.clone(), Err(why.to_owned())));
+            }
             let windows = windows.as_array().with_context(|| {
                 format!("Availability for {pool} must be a list of quota windows.")
             })?;
@@ -178,7 +170,7 @@ fn parse_availability(available: &Value) -> Result<HashMap<String, Vec<Window>>>
                 .iter()
                 .map(parse_window)
                 .collect::<Result<Vec<_>>>()?;
-            Ok((pool.clone(), windows))
+            Ok((pool.clone(), Ok(windows)))
         })
         .collect()
 }
@@ -198,7 +190,7 @@ fn reset_since(window: &Window, failed_at: i64, now: i64) -> bool {
     let span = if window.window == "week" {
         7 * DAY_MS
     } else {
-        5 * 3_600_000
+        5 * HOUR_MS
     };
     let start = end - span;
     (end > failed_at && end <= now) || (start > failed_at && start <= now)
@@ -209,6 +201,7 @@ struct Failure<'a> {
     task: &'a str,
     at: i64,
     blame: &'a str,
+    cause: Option<&'a str>,
     // None means no quotaUntil field, Some(None) means an unreported reset and Some(Some(ms)) a reported one.
     quota_until: Option<Option<i64>>,
 }
@@ -231,11 +224,12 @@ fn parse_failure(value: &Value) -> Result<Failure<'_>> {
             .and_then(Value::as_i64)
             .context("Failure at must be a millisecond timestamp.")?,
         blame: str_field(value, "blame")?,
+        cause: value.get("cause").and_then(Value::as_str),
         quota_until,
     })
 }
 
-fn window_days() -> Result<f64> {
+pub(crate) fn window_days() -> Result<f64> {
     let days = match std::env::var("FERN_FAILURE_WINDOW_DAYS") {
         Ok(text) => text.trim().parse::<f64>().unwrap_or(f64::NAN),
         Err(std::env::VarError::NotPresent) => DEFAULT_WINDOW_DAYS,
@@ -253,21 +247,13 @@ fn cutoff_at(now: i64, window_days: f64) -> i64 {
     now - (window_days * DAY_MS as f64).floor() as i64
 }
 
-/// Oldest failure time still counted. Panics when FERN_FAILURE_WINDOW_DAYS is invalid, which `route`
-/// reports as an error before it calls anything that would panic.
+/// Oldest failure time still counted. Panics when FERN_FAILURE_WINDOW_DAYS is invalid, so callers that
+/// can report an error ask `window_days` first.
 pub fn failure_cutoff(now: i64) -> i64 {
     cutoff_at(
         now,
         window_days().expect("FERN_FAILURE_WINDOW_DAYS must be positive."),
     )
-}
-
-fn output_budget(level: &str) -> Result<f64> {
-    LEVELS
-        .iter()
-        .find(|(name, _)| *name == level)
-        .map(|(_, budget)| *budget)
-        .ok_or_else(|| anyhow!("Unknown effort {level}."))
 }
 
 /// Time a provider limit resets, read from an error message or the freshest usage data for the model's pool.
@@ -288,7 +274,7 @@ pub fn quota_reset(model: &str, available: &Value, message: &str, now: i64) -> O
     if let Some(caps) = DELAY.captures(message) {
         let amount = caps[1].parse::<i64>().unwrap_or(i64::MAX);
         let unit_ms = match caps[2].chars().next().map(|unit| unit.to_ascii_lowercase()) {
-            Some('h') => 3_600_000,
+            Some('h') => HOUR_MS,
             Some('m') => 60_000,
             _ => 1_000,
         };
@@ -298,6 +284,8 @@ pub fn quota_reset(model: &str, available: &Value, message: &str, now: i64) -> O
     let windows = parse_availability(available).ok()?;
     windows
         .get(pool)?
+        .as_ref()
+        .ok()?
         .iter()
         .filter_map(|window| {
             let reset = parse_ms(window.resets_at.as_deref()?)?;
@@ -311,90 +299,296 @@ pub fn quota_reset(model: &str, available: &Value, message: &str, now: i64) -> O
         .map(|(_, reset)| reset)
 }
 
-/// A failure affects this attempt's effort independently of the model
-/// failure window, which is shared across tasks of the same type.
-#[derive(Clone, Copy)]
-pub(crate) enum Effort<'a> {
-    Default,
-    Explicit(&'a str),
-    Climb(usize),
+/// Local time, because the user and the Orchestrator talk about it.
+pub(crate) fn clock(ms: i64) -> String {
+    use chrono::TimeZone;
+    let time = chrono::Local.timestamp_millis_opt(ms).single();
+    time.map(|time| time.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
 }
 
-impl<'a> Effort<'a> {
-    pub(crate) fn for_attempt(
-        requested: Option<&'a str>,
-        failed: Option<&'a Value>,
-    ) -> Result<Self> {
-        if let Some(level) = requested {
-            return Ok(Self::Explicit(level));
-        }
-        let Some(previous) = failed else {
-            return Ok(Self::Default);
-        };
-        let level = previous["effort"]
-            .as_str()
-            .context("Missing previous effort.")?;
-        if previous["effort_source"] == "explicit" {
-            return Ok(Self::Explicit(level));
-        }
-        let index = LEVELS
+fn age(ms: i64) -> String {
+    match ms / HOUR_MS {
+        0 => format!("{}m ago", ms / 60_000),
+        hours @ ..48 => format!("{hours}h ago"),
+        hours => format!("{}d ago", hours / 24),
+    }
+}
+
+/// How much of one quota pool is left.
+enum Quota {
+    /// Percent left and the reset of each window still running. Empty when the client reports none.
+    Left(Vec<(String, f64, Option<i64>)>),
+    /// Used up, until this time if it is known.
+    UsedUp(Option<i64>),
+    /// Its client cannot be used, for this reason.
+    Closed(String),
+}
+
+impl Quota {
+    /// `errors` are the quota errors of agents on this pool: when, and until when if that was said.
+    fn read(windows: &[Window], errors: &[(i64, Option<i64>)], now: i64) -> Self {
+        let errors = errors.iter().filter(|(at, until)| match until {
+            Some(until) => *until > now,
+            None => now - at < UNREPORTED_MS && !windows.iter().any(|w| reset_since(w, *at, now)),
+        });
+        let running: Vec<_> = windows
             .iter()
-            .position(|(name, _)| *name == level)
-            .context("Unknown previous effort.")?;
-        Ok(Self::Climb((index + 1).min(LEVELS.len() - 1)))
-    }
-
-    fn resolve(self, entry: &'a Entry) -> Option<&'a str> {
-        let supports = |name: &str| entry.efforts.iter().any(|e| e == name);
-        match self {
-            Self::Default => Some(&entry.default_effort),
-            Self::Explicit(level) => supports(level).then_some(level),
-            Self::Climb(target) => LEVELS[..=target]
-                .iter()
-                .rev()
-                .find(|(name, _)| supports(name))
-                .map(|(name, _)| *name),
+            .filter_map(|window| {
+                let reset = match &window.resets_at {
+                    Some(text) => Some(parse_ms(text).filter(|reset| *reset > now)?),
+                    None => None,
+                };
+                Some((window.window.clone(), 100.0 - window.used, reset))
+            })
+            .collect();
+        let used_up: Vec<_> = running
+            .iter()
+            .filter(|(_, left, _)| *left <= 0.0)
+            .map(|(_, _, reset)| *reset)
+            .chain(errors.map(|(_, until)| *until))
+            .collect();
+        match used_up[..] {
+            [] => Self::Left(running),
+            _ => Self::UsedUp(used_up.into_iter().flatten().max()),
         }
     }
 
-    fn source(self) -> &'static str {
+    /// Why nothing that draws on this pool can start now.
+    fn refuses(&self) -> Option<String> {
         match self {
-            Self::Default => "default",
-            Self::Explicit(_) => "explicit",
-            Self::Climb(_) => "climbed",
+            Self::Left(_) => None,
+            Self::UsedUp(Some(until)) => Some(format!("quota used up until {}", clock(*until))),
+            Self::UsedUp(None) => Some("quota used up, reset time unknown".to_owned()),
+            Self::Closed(why) => Some(why.clone()),
+        }
+    }
+
+    fn left(&self) -> String {
+        let Self::Left(windows) = self else {
+            return String::new();
+        };
+        let windows: Vec<_> = windows
+            .iter()
+            .map(|(window, left, reset)| {
+                let reset = reset.map(|at| format!(" until {}", clock(at)));
+                format!(
+                    "{window} {}% left{}",
+                    left.ceil(),
+                    reset.unwrap_or_default()
+                )
+            })
+            .collect();
+        match windows[..] {
+            [] => "quota unknown".to_owned(),
+            _ => windows.join(", "),
         }
     }
 }
 
-pub fn route(
-    task: &str,
-    size: &str,
-    available: &Value,
-    failures: &[Value],
-    model: Option<&str>,
-    now: i64,
-) -> Result<Value> {
-    worker_route(task, size, available, failures, model, Effort::Default, now)
-}
+/// What is known about every model now: sign-in and quota. It never says which one to take.
+pub(crate) struct Facts(HashMap<String, Quota>);
 
-pub(crate) fn worker_route(
-    task: &str,
-    size: &str,
-    available: &Value,
-    failures: &[Value],
-    model: Option<&str>,
-    effort: Effort<'_>,
-    now: i64,
-) -> Result<Value> {
-    route_within(
-        window_days()?,
-        task,
-        size,
-        available,
-        failures,
-        (model, effort),
-        now,
-    )
+impl Facts {
+    /// `available` is what `Usage` reports, `failures` are the recorded ones.
+    pub(crate) fn read(available: &Value, failures: &[Value], now: i64) -> Result<Self> {
+        let mut errors: HashMap<&str, Vec<_>> = HashMap::new();
+        for raw in failures {
+            let failure = parse_failure(raw)?;
+            // A provider limit affects every model in its pool.
+            if let (Some(until), Some(pool)) = (failure.quota_until, quota_pool(failure.model))
+                && failure.blame == "worker"
+                && failure.at <= now
+            {
+                errors.entry(pool).or_default().push((failure.at, until));
+            }
+        }
+        let quota = |(pool, windows): (String, Result<Vec<Window>, String>)| {
+            let errors = errors.get(pool.as_str()).map_or(&[][..], Vec::as_slice);
+            let quota = match windows {
+                Ok(windows) => Quota::read(&windows, errors, now),
+                Err(why) => Quota::Closed(why),
+            };
+            (pool, quota)
+        };
+        let pools = parse_availability(available)?;
+        Ok(Self(pools.into_iter().map(quota).collect()))
+    }
+
+    /// Why nothing can start on this model now, whatever the effort.
+    fn refuses(&self, entry: &Entry) -> Option<String> {
+        if !entry.available {
+            return Some("turned off in Fern".to_owned());
+        }
+        match self.0.get(&entry.quota) {
+            Some(quota) => quota.refuses(),
+            None => Some("its client cannot be used".to_owned()),
+        }
+    }
+
+    /// The route for a model that somebody named, or why it cannot take work now.
+    pub(crate) fn check(&self, model: &str, effort: Option<&str>) -> Result<Value, String> {
+        let Some(entry) = catalog_entry(model) else {
+            return Err(format!("{model}: not in the catalog"));
+        };
+        if let Some(why) = self.refuses(entry) {
+            return Err(format!("{model}: {why}"));
+        }
+        if let Some(level) = effort
+            && !entry.efforts.iter().any(|supported| supported == level)
+        {
+            let supported = entry.efforts.join(", ");
+            return Err(format!("{model}: supports effort {supported}, not {level}"));
+        }
+        Ok(json!({
+            "harness": entry.harness,
+            "model": entry.id.strip_prefix("agy:").unwrap_or(&entry.id),
+            "effort": effort.unwrap_or(&entry.default_effort),
+            "effort_source": if effort.is_some() { "explicit" } else { "default" },
+        }))
+    }
+
+    /// The end of a refusal: what can take work now.
+    pub(crate) fn alternatives(&self) -> Result<String> {
+        let usable: Vec<_> = catalog()?
+            .routes
+            .iter()
+            .filter(|entry| self.refuses(entry).is_none())
+            .map(|entry| match entry.efforts.last() {
+                Some(top) if top != EFFORTS[4] => format!("{} (up to {top})", entry.id),
+                _ => entry.id.clone(),
+            })
+            .collect();
+        Ok(match usable[..] {
+            [] => format!("No model can take work now. {}", self.closed()?.join(" ")),
+            _ => format!("Models that can take work now: {}.", usable.join(", ")),
+        })
+    }
+
+    /// One line for each reason that keeps models from starting.
+    fn closed(&self) -> Result<Vec<String>> {
+        let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
+        for entry in &catalog()?.routes {
+            let Some(why) = self.refuses(entry) else {
+                continue;
+            };
+            match reasons.iter_mut().find(|(known, _)| *known == why) {
+                Some((_, models)) => models.push(&entry.id),
+                None => reasons.push((why, vec![&entry.id])),
+            }
+        }
+        let line = |(why, models): (String, Vec<&str>)| format!("{}: {why}.", models.join(", "));
+        Ok(reasons.into_iter().map(line).collect())
+    }
+
+    /// What `routing_guide` returns: each model that can start now with its price, efforts, quota and
+    /// recent failures, one line for those that cannot, then what outside benchmarks say.
+    pub(crate) fn guide(&self, failures: &[Value], now: i64) -> Result<String> {
+        let advice: Value = serde_json::from_str(include_str!("../../prompts/routing-guide.json"))?;
+        let days = window_days()?;
+        let mut failed: BTreeMap<(&str, &str), (usize, i64, &str)> = BTreeMap::new();
+        for raw in failures {
+            let failure = parse_failure(raw)?;
+            let recent = cutoff_at(now, days)..=now;
+            if failure.blame != "worker"
+                || failure.quota_until.is_some()
+                || !recent.contains(&failure.at)
+            {
+                continue;
+            }
+            let cause = failure.cause.unwrap_or("unknown");
+            let seen = failed.entry((failure.model, failure.task)).or_default();
+            seen.0 += 1;
+            if failure.at >= seen.1 {
+                (seen.1, seen.2) = (failure.at, cause);
+            }
+        }
+        let mut out = format!(
+            "Now {}. Each line: model, USD per million input/output tokens, default effort, highest effort, failures of the last {days} days. Efforts: {}.\n",
+            clock(now),
+            EFFORTS.join(", ")
+        );
+        let mut pool = "";
+        for entry in &catalog()?.routes {
+            if self.refuses(entry).is_some() {
+                continue;
+            }
+            if entry.quota != pool {
+                pool = &entry.quota;
+                let client = crate::commands::driver_name(&entry.harness);
+                let left = self.0.get(pool).map(Quota::left).unwrap_or_default();
+                out.push_str(&format!("\n{client}, {left}\n"));
+            }
+            let price = &entry.usd_per_million;
+            let long = entry.long.as_ref().map(|long| {
+                let above = long.above / 1000.0;
+                format!(" (over {above}k ${}/${})", long.input, long.output)
+            });
+            out.push_str(&format!(
+                "{} ${}/${}{}, {}, {}",
+                entry.id,
+                price.input,
+                price.output,
+                long.unwrap_or_default(),
+                entry.default_effort,
+                entry.efforts.last().context("No supported efforts")?
+            ));
+            let of_model = failed.range((entry.id.as_str(), "")..);
+            for ((_, task), (count, at, cause)) in
+                of_model.take_while(|((model, _), _)| *model == entry.id)
+            {
+                let times = if *count > 1 {
+                    format!(" {count} times, last")
+                } else {
+                    String::new()
+                };
+                let (age, cause) = (age(now - at), cause.replace('_', " "));
+                out.push_str(&format!(", failed {task}{times} {age} ({cause})"));
+            }
+            out.push('\n');
+        }
+        let closed = self.closed()?;
+        if !closed.is_empty() {
+            out.push_str(&format!("\nCannot start now\n{}\n", closed.join("\n")));
+        }
+        static LINK: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").expect("link pattern"));
+        let usable = |id: &str| catalog_entry(id).is_some_and(|e| self.refuses(e).is_none());
+        let text = |value: &Value| {
+            LINK.replace_all(value.as_str().unwrap_or(""), "$1")
+                .into_owned()
+        };
+        out.push_str(&format!(
+            "\nBenchmarks, as of {}. {}\n",
+            text(&advice["asOf"]),
+            text(&advice["guidance"])
+        ));
+        for row in advice["rows"].as_array().into_iter().flatten() {
+            let pick = |key: &str| row[key].as_str().filter(|id| usable(id));
+            let best: Vec<_> = ["first", "alternative"]
+                .into_iter()
+                .filter_map(pick)
+                .collect();
+            let mut line = text(&row["domain"]);
+            match (&best[..], pick("everyday")) {
+                ([], None) => continue,
+                ([], Some(everyday)) => line.push_str(&format!(": routine {everyday}.")),
+                (_, None) => line.push_str(&format!(": {}.", best.join(", "))),
+                (_, Some(everyday)) => {
+                    line.push_str(&format!(": {}, routine {everyday}.", best.join(", ")));
+                }
+            }
+            let note = text(&row["note"]);
+            out.push_str(format!("{line} {note}").trim_end());
+            out.push('\n');
+        }
+        for (model, note) in advice["otherUses"].as_object().into_iter().flatten() {
+            if usable(model) {
+                out.push_str(&format!("{model}: {}\n", text(note)));
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// One action a worker has to take through a client's own connection.
@@ -490,7 +684,7 @@ fn cleared(handoff: &Handoff<'_>, now: i64) -> Result<HashSet<&'static str>> {
         .collect();
     if clients.is_empty() {
         bail!(
-            "No approved client reports this tool for its workers. Check Settings > Connections."
+            "No approved client reports this tool for its Fern agents. Check Settings > MCP servers."
         );
     }
     Ok(clients)
@@ -524,253 +718,21 @@ fn reported(handoff: &Handoff<'_>, client: &str, action: &Action<'_>, now: i64) 
             .is_some_and(|tools| tools.iter().any(|tool| tool == action.operation))
 }
 
-/// As `route`, for a worker that has to act through a connected service. Clients that are not cleared
-/// for the action lose their quota pools first, so no price, failure or named model can bring one back.
+/// The route for a worker that has to act through a connected service. The client of the named model
+/// has to be cleared for the action.
 pub fn route_handoff(
     handoff: &Handoff<'_>,
-    task: &str,
-    size: &str,
+    model: &str,
     available: &Value,
     failures: &[Value],
-    model: Option<&str>,
     now: i64,
 ) -> Result<Value> {
     let clients = cleared(handoff, now)?;
-    if model
-        .and_then(catalog_entry)
-        .is_some_and(|entry| !clients.contains(entry.harness.as_str()))
-    {
+    if catalog_entry(model).is_some_and(|entry| !clients.contains(entry.harness.as_str())) {
         bail!("The client for that model is not approved and connected for this action.");
     }
-    let routes = &catalog()?.routes;
-    let mut pools = available
-        .as_object()
-        .cloned()
-        .context("Availability must be an object of quota windows by pool.")?;
-    pools.retain(|pool, _| {
-        routes
-            .iter()
-            .any(|entry| entry.quota == *pool && clients.contains(entry.harness.as_str()))
-    });
-    route(task, size, &Value::Object(pools), failures, model, now)
-}
-
-/// The checks of `route_within` that need no live usage, so a task is refused when it is queued.
-pub(crate) fn validate_worker(
-    task: &str,
-    size: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-) -> Result<()> {
-    check_request(task, size, model, effort)?;
-    if let Some(model) = model
-        && catalog_entry(model).is_none()
-    {
-        bail!(
-            "No available route for {size} {task} with model \"{model}\". Check availability, sign-in and quota."
-        );
-    }
-    Ok(())
-}
-
-/// Returns the position of `size`.
-fn check_request(
-    task: &str,
-    size: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-) -> Result<usize> {
-    if !TASKS.contains(&task) {
-        bail!("Choose a task type from {}.", TASKS.join(", "));
-    }
-    let size_index = SIZES
-        .iter()
-        .position(|name| *name == size)
-        .ok_or_else(|| anyhow!("Choose a size from {}.", SIZES.join(", ")))?;
-    if let (Some(entry), Some(level)) = (model.and_then(catalog_entry), effort)
-        && !entry.efforts.iter().any(|e| e == level)
-    {
-        bail!(
-            "{} does not support effort {level}. Supported efforts are {}. Try {} or choose a model supporting {level}.",
-            entry.id,
-            entry.efforts.join(", "),
-            entry.efforts.last().context("No supported efforts")?
-        );
-    }
-    if let Some(level) = effort {
-        output_budget(level)?;
-    }
-    Ok(size_index)
-}
-
-fn route_within(
-    window_days: f64,
-    task: &str,
-    size: &str,
-    available: &Value,
-    failures: &[Value],
-    (model, effort): (Option<&str>, Effort<'_>),
-    now: i64,
-) -> Result<Value> {
-    let explicit = match effort {
-        Effort::Explicit(level) => Some(level),
-        _ => None,
-    };
-    let size_index = check_request(task, size, model, explicit)?;
-    let multiplier = if task == "long_horizon" || task == "implement_hard" {
-        2.0
-    } else {
-        1.0
-    };
-    let headroom = if task == "quick" && size == "small" {
-        1.0
-    } else {
-        HEADROOM[size_index] * multiplier
-    };
-    let cutoff = cutoff_at(now, window_days);
-
-    let pools = parse_availability(available)?;
-    let mut latest: HashMap<&str, i64> = HashMap::new();
-    let mut exhausted: HashSet<&'static str> = HashSet::new();
-    for raw in failures {
-        let failure = parse_failure(raw)?;
-        if failure.blame != "worker" || failure.at > now {
-            continue;
-        }
-        if let Some(quota_until) = failure.quota_until {
-            // A provider limit affects every task in its pool, never the model's failure window.
-            let Some(pool) = quota_pool(failure.model) else {
-                continue;
-            };
-            match quota_until {
-                None => {
-                    let reset = pools.get(pool).is_some_and(|windows| {
-                        windows
-                            .iter()
-                            .any(|window| reset_since(window, failure.at, now))
-                    });
-                    if !reset && failure.at >= cutoff {
-                        exhausted.insert(pool);
-                    }
-                }
-                Some(until) if until > now => {
-                    exhausted.insert(pool);
-                }
-                Some(_) => {}
-            }
-            continue;
-        }
-        if failure.task != task || failure.at < cutoff {
-            continue;
-        }
-        latest
-            .entry(failure.model)
-            .and_modify(|at| *at = (*at).max(failure.at))
-            .or_insert(failure.at);
-    }
-
-    struct Candidate<'a> {
-        entry: &'a Entry,
-        effort: &'a str,
-        cost: f64,
-        quota: String,
-        failed_at: Option<i64>,
-    }
-
-    let mut candidates = Vec::new();
-    for entry in &catalog()?.routes {
-        if model.is_some_and(|wanted| entry.id.as_str() != wanted) || !entry.available {
-            continue;
-        }
-        if exhausted.contains(entry.quota.as_str()) {
-            continue;
-        }
-        let Some(windows) = pools.get(&entry.quota) else {
-            continue;
-        };
-        let live: Vec<&Window> = windows
-            .iter()
-            .filter(|window| match &window.resets_at {
-                None => true,
-                Some(text) => parse_ms(text).is_some_and(|reset| reset > now),
-            })
-            .collect();
-        let used = live
-            .iter()
-            .fold(0.0_f64, |most, window| most.max(window.used));
-        let left = 100.0 - used;
-        if left <= 0.0 || (model.is_none() && left < headroom) {
-            continue;
-        }
-        let Some(level) = effort.resolve(entry) else {
-            continue;
-        };
-        let budget = output_budget(level)?;
-        candidates.push(Candidate {
-            entry,
-            effort: level,
-            cost: token_cost(entry, INPUT_TOKENS[size_index], budget),
-            quota: if live.is_empty() {
-                "quota unknown".to_owned()
-            } else {
-                format!("{left}% left")
-            },
-            failed_at: latest.get(entry.id.as_str()).copied(),
-        });
-    }
-
-    candidates.sort_by(|a, b| a.cost.partial_cmp(&b.cost).unwrap_or(Ordering::Equal));
-    let Some(pick_at) = candidates
-        .iter()
-        .position(|candidate| model.is_some() || candidate.failed_at.is_none())
-    else {
-        let reason = match model {
-            Some(_) => "Check availability, sign-in and quota.".to_owned(),
-            None if !candidates.is_empty() => {
-                "Every eligible model failed this task recently.".to_owned()
-            }
-            None => format!("Check sign-in and the {headroom}% quota requirement."),
-        };
-        let subject = match model {
-            Some(wanted) => format!(" with model \"{wanted}\""),
-            None => String::new(),
-        };
-        bail!("No available route for {size} {task}{subject}. {reason}");
-    };
-
-    let pick = &candidates[pick_at];
-    let mut reason = vec![
-        pick.entry.id.clone(),
-        (if model.is_some() {
-            "User override"
-        } else {
-            "cheapest without a recent failure"
-        })
-        .to_owned(),
-        format!("~${:.3}", pick.cost),
-    ];
-    for other in &candidates[..pick_at] {
-        if let Some(failed_at) = other.failed_at {
-            let days_ago = (now - failed_at).div_euclid(DAY_MS);
-            reason.push(format!(
-                "skipped {} (failed {task} {days_ago}d ago)",
-                other.entry.id
-            ));
-        }
-    }
-    reason.push(pick.quota.clone());
-    let model_name = pick
-        .entry
-        .id
-        .strip_prefix("agy:")
-        .unwrap_or(pick.entry.id.as_str());
-    Ok(json!({
-        "harness": pick.entry.harness,
-        "model": model_name,
-        "effort": pick.effort,
-        "effort_source": effort.source(),
-        "reason": reason.join(", "),
-    }))
+    let facts = Facts::read(available, failures, now)?;
+    facts.check(model, None).map_err(|why| anyhow!("{why}."))
 }
 
 #[cfg(test)]
@@ -780,725 +742,371 @@ mod tests {
 
     const NOW: i64 = 30 * DAY_MS;
     const HAIKU: &str = "claude-haiku-5-5";
+    const HOSTED: &str = "agy:claude-opus-5-5";
+
+    fn stamp(ms: i64) -> String {
+        DateTime::<Utc>::from_timestamp_millis(ms)
+            .expect("timestamp in range")
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
+    }
 
     fn window(used: f64, span: &str) -> Value {
         json!({"plan": "ChatGPT", "window": span, "used": used, "resets_at": null})
     }
 
     fn resetting(used: f64, span: &str, resets_at: i64) -> Value {
-        let resets_at = DateTime::<Utc>::from_timestamp_millis(resets_at)
-            .expect("timestamp in range")
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
-        json!({"plan": "ChatGPT", "window": span, "used": used, "resets_at": resets_at})
-    }
-
-    fn pools(entries: &[(&str, Value)]) -> Value {
-        let mut map = serde_json::Map::new();
-        for (pool, windows) in entries {
-            map.insert(pool.to_string(), windows.clone());
-        }
-        Value::Object(map)
+        let mut window = window(used, span);
+        window["resets_at"] = stamp(resets_at).into();
+        window
     }
 
     fn all() -> Value {
-        pools(&[
-            ("claude", json!([])),
-            ("codex", json!([])),
-            ("gemini", json!([])),
-            ("3p", json!([])),
-        ])
-    }
-
-    #[test]
-    fn retries_step_from_the_last_effort_and_price_the_new_level() {
-        let mut prior = route_now("quick", "small", &all(), &[], Some("claude-opus-5-6")).unwrap();
-        for (level, cost) in [
-            ("high", "$0.056"),
-            ("xhigh", "$0.096"),
-            ("max", "$0.176"),
-            ("max", "$0.176"),
-        ] {
-            let effort = Effort::for_attempt(None, Some(&prior)).unwrap();
-            prior = worker_route(
-                "quick",
-                "small",
-                &all(),
-                &[],
-                Some("claude-sonnet-5-6"),
-                effort,
-                NOW,
-            )
-            .unwrap();
-            assert_eq!(prior["effort"], level);
-            assert_eq!(prior["effort_source"], "climbed");
-            assert!(text(&prior, "reason").contains(cost), "{prior}");
-        }
-        // Switching models changes the ceiling, even on a lower-capacity route.
-        for (model, cap) in [
-            ("gemini-4-neon", "xhigh"),
-            ("gemini-4-carbon", "high"),
-            ("agy:claude-opus-5-5", "high"),
-        ] {
-            let effort = Effort::for_attempt(None, Some(&prior)).unwrap();
-            let pick =
-                worker_route("quick", "small", &all(), &[], Some(model), effort, NOW).unwrap();
-            assert_eq!(pick["effort"], cap);
-            assert_eq!(pick["effort_source"], "climbed");
-        }
-    }
-
-    #[test]
-    fn a_retry_keeps_explicit_effort_or_requires_a_new_choice() {
-        let prior = json!({"effort":"max","effort_source":"explicit"});
-        let previous = Effort::for_attempt(None, Some(&prior)).unwrap();
-        let error = worker_route(
-            "review",
-            "medium",
-            &all(),
-            &[],
-            Some("gemini-4-carbon"),
-            previous,
-            NOW,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("low, medium, high"));
-        let changed = Effort::for_attempt(Some("low"), Some(&prior)).unwrap();
-        let pick = worker_route(
-            "review",
-            "medium",
-            &all(),
-            &[],
-            Some("gemini-4-carbon"),
-            changed,
-            NOW,
-        )
-        .unwrap();
-        assert_eq!(pick["effort"], "low");
-        assert_eq!(pick["effort_source"], "explicit");
-    }
-
-    #[test]
-    fn requested_effort_is_exact_or_explains_supported_levels() {
-        for (name, _) in LEVELS {
-            let pick = worker_route(
-                "quick",
-                "small",
-                &all(),
-                &[],
-                None,
-                Effort::Explicit(name),
-                NOW,
-            )
-            .unwrap();
-            assert_eq!(pick["effort"], name);
-            assert_eq!(pick["effort_source"], "explicit");
-        }
-        let err = worker_route(
-            "quick",
-            "small",
-            &all(),
-            &[],
-            Some("gemini-4-carbon"),
-            Effort::Explicit("max"),
-            NOW,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("low, medium, high") && err.contains("Try high"),
-            "{err}"
-        );
-        assert_eq!(
-            route_now("quick", "small", &all(), &[], None).unwrap()["effort_source"],
-            "default"
-        );
+        json!({"claude": [], "codex": [], "gemini": [], "3p": []})
     }
 
     fn failure(model: &str, task: &str, at: i64) -> Value {
-        json!({"model": model, "task": task, "at": at, "blame": "worker"})
+        json!({"model": model, "task": task, "at": at, "blame": "worker", "cause": "wrong"})
     }
 
-    fn with_quota(mut value: Value, until: Value) -> Value {
-        value["quotaUntil"] = until;
+    fn quota_error(at: i64, until: Option<i64>) -> Value {
+        let mut value = failure(HAIKU, "quick", at);
+        value["quotaUntil"] = json!(until);
         value
     }
 
-    fn route_now(
-        task: &str,
-        size: &str,
-        available: &Value,
-        failures: &[Value],
-        model: Option<&str>,
-    ) -> Result<Value> {
-        route_within(
-            DEFAULT_WINDOW_DAYS,
-            task,
-            size,
-            available,
-            failures,
-            (model, Effort::Default),
-            NOW,
-        )
-    }
-
-    fn text<'a>(route: &'a Value, key: &str) -> &'a str {
-        route[key].as_str().expect("route field is a string")
+    fn facts(available: &Value, failures: &[Value]) -> Facts {
+        Facts::read(available, failures, NOW).unwrap()
     }
 
     fn error_text(result: Result<Value>) -> String {
-        result.expect_err("expected a routing error").to_string()
+        result.expect_err("expected a refusal").to_string()
     }
 
     #[test]
-    fn cheapest_eligible_model_wins_and_catalog_order_breaks_price_ties() {
-        let quick = route_now("quick", "small", &all(), &[], None).unwrap();
-        assert_eq!(text(&quick, "harness"), "claude");
-        assert_eq!(text(&quick, "model"), HAIKU);
-        assert_eq!(text(&quick, "effort"), "medium");
-        let gemini = pools(&[("gemini", json!([]))]);
-        assert_eq!(
-            text(
-                &route_now("quick", "small", &gemini, &[], None).unwrap(),
-                "model"
+    fn a_model_starts_unless_its_client_or_quota_says_no() {
+        let soon = NOW + HOUR_MS;
+        let later = NOW + DAY_MS;
+        let until = |at| Some(format!("quota used up until {}", clock(at)));
+        let unknown = || Some("quota used up, reset time unknown".to_owned());
+        let signed_out = "Claude Code is not signed in";
+        let mut own_fault = quota_error(NOW, Some(soon));
+        own_fault["blame"] = "orchestrator".into();
+        let elsewhere = {
+            let mut error = quota_error(NOW, Some(soon));
+            error["model"] = "gpt-6-luna".into();
+            error
+        };
+        let mut failed = Vec::new();
+        for (name, windows, errors, refusal) in [
+            ("quota unknown", json!([]), vec![], None),
+            ("a sliver left", json!([window(99.9, "5h")]), vec![], None),
+            (
+                "exactly used up",
+                json!([window(100.0, "5h")]),
+                vec![],
+                unknown(),
             ),
-            "gemini-4-hydrogen"
-        );
-        let codex = pools(&[("codex", json!([]))]);
-        assert_eq!(
-            text(
-                &route_now("quick", "large", &codex, &[], None).unwrap(),
-                "model"
+            (
+                "used up until a reset",
+                json!([resetting(100.0, "5h", soon)]),
+                vec![],
+                until(soon),
             ),
-            "gpt-6-luna"
-        );
-        assert_eq!(
-            text(
-                &route_now("implement_hard", "large", &all(), &[], None).unwrap(),
-                "model"
+            (
+                "the reset has passed",
+                json!([resetting(100.0, "5h", NOW)]),
+                vec![],
+                None,
             ),
-            "gpt-6-luna"
-        );
-    }
-
-    #[test]
-    fn recent_worker_failure_skips_the_cheapest_model_for_that_task() {
-        let failures = [failure(HAIKU, "quick", NOW - 2 * DAY_MS)];
-        let pick = route_now("quick", "small", &all(), &failures, None).unwrap();
-        assert_eq!(text(&pick, "model"), "gpt-6-luna");
-        assert_eq!(
-            text(&pick, "reason"),
-            "gpt-6-luna, cheapest without a recent failure, ~$0.003, skipped claude-haiku-5-5 (failed quick 2d ago), quota unknown"
-        );
-        let other_task = [failure(HAIKU, "review", NOW - 2 * DAY_MS)];
-        assert_eq!(
-            text(
-                &route_now("quick", "small", &all(), &other_task, None).unwrap(),
-                "model"
+            (
+                "one of two windows used up",
+                json!([resetting(3.0, "5h", soon), resetting(100.0, "week", later)]),
+                vec![],
+                until(later),
             ),
-            HAIKU
-        );
-    }
-
-    #[test]
-    fn the_cheapest_model_returns_after_its_failure_ages_out() {
-        let at = NOW - 2 * DAY_MS;
-        let failures = [failure(HAIKU, "quick", at)];
-        let expiry = at + DEFAULT_WINDOW_DAYS as i64 * DAY_MS;
-        let window = DEFAULT_WINDOW_DAYS;
-        assert_eq!(
-            text(
-                &route_within(
-                    window,
-                    "quick",
-                    "small",
-                    &all(),
-                    &failures,
-                    (None, Effort::Default),
-                    expiry
-                )
-                .unwrap(),
-                "model"
+            (
+                "both used up",
+                json!([
+                    resetting(100.0, "5h", soon),
+                    resetting(100.0, "week", later)
+                ]),
+                vec![],
+                until(later),
             ),
-            "gpt-6-luna"
-        );
-        assert_eq!(
-            text(
-                &route_within(
-                    window,
-                    "quick",
-                    "small",
-                    &all(),
-                    &failures,
-                    (None, Effort::Default),
-                    expiry + 1
-                )
-                .unwrap(),
-                "model"
+            (
+                "signed out",
+                json!(signed_out),
+                vec![],
+                Some(signed_out.into()),
             ),
-            HAIKU
-        );
-    }
-
-    #[test]
-    fn an_orchestrator_failure_does_not_count_against_a_model() {
-        let mut orchestrator = failure(HAIKU, "quick", NOW - 2 * DAY_MS);
-        orchestrator["blame"] = json!("orchestrator");
-        assert_eq!(
-            text(
-                &route_now("quick", "small", &all(), &[orchestrator], None).unwrap(),
-                "model"
+            (
+                "an error that named its reset",
+                json!([]),
+                vec![quota_error(NOW, Some(soon))],
+                until(soon),
             ),
-            HAIKU
-        );
-    }
-
-    #[test]
-    fn no_automatic_route_reuses_a_model_still_in_its_failure_window() {
-        let failures = [
-            failure("gemini-4-hydrogen", "review", NOW - DAY_MS),
-            failure("gemini-4-hydrogen", "review", NOW - 10 * DAY_MS),
-            failure("gemini-4-carbon", "review", NOW - 2 * DAY_MS),
-            failure("gemini-helium", "review", NOW - 3 * DAY_MS),
-            failure("gemini-4-neon", "review", NOW - 4 * DAY_MS),
-        ];
-        let gemini = pools(&[("gemini", json!([]))]);
-        let message = error_text(route_now("review", "small", &gemini, &failures, None));
-        assert!(message.contains("Every eligible model failed"), "{message}");
-    }
-
-    #[test]
-    fn catalog_defaults_are_required_and_must_be_supported() {
-        let mut data: Value = serde_json::from_str(CATALOG_JSON).unwrap();
-        let entry = &mut data["routes"][0];
-        entry.as_object_mut().unwrap().remove("defaultEffort");
-        assert!(parse_catalog(&data.to_string()).is_err());
-        data["routes"][0]["defaultEffort"] = "unknown".into();
-        assert!(parse_catalog(&data.to_string()).is_err());
-        let routes = &catalog().unwrap().routes;
-        assert!(routes.iter().all(|r| r.efforts.contains(&r.default_effort)));
-        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
-            assert_eq!(catalog_entry(model).unwrap().default_effort, "medium");
-        }
-    }
-
-    #[test]
-    fn price_uses_the_selected_models_effort() {
-        let plans = all();
-        for (id, level, cost) in [
-            (HAIKU, "medium", "$0.002"),
-            ("gpt-6-luna", "high", "$0.003"),
-            ("gemini-helium", "high", "$0.042"),
+            (
+                "that reset has passed",
+                json!([]),
+                vec![quota_error(NOW - 1, Some(NOW))],
+                None,
+            ),
+            (
+                "an error without a reset",
+                json!([]),
+                vec![quota_error(NOW - UNREPORTED_MS + 1, None)],
+                unknown(),
+            ),
+            (
+                "an old error without a reset",
+                json!([]),
+                vec![quota_error(NOW - UNREPORTED_MS, None)],
+                None,
+            ),
+            (
+                "a new window since that error",
+                json!([resetting(5.0, "5h", NOW + 5 * HOUR_MS)]),
+                vec![quota_error(NOW - 1, None)],
+                None,
+            ),
+            (
+                "the same window as that error",
+                json!([resetting(5.0, "5h", soon)]),
+                vec![quota_error(NOW - 1, None)],
+                unknown(),
+            ),
+            ("blamed on the brief", json!([]), vec![own_fault], None),
+            (
+                "an error of another client",
+                json!([]),
+                vec![elsewhere],
+                None,
+            ),
         ] {
-            let route = route_now("quick", "small", &plans, &[], Some(id)).unwrap();
-            assert_eq!(route["effort"], level);
-            assert_eq!(route["effort_source"], "default");
-            assert!(text(&route, "reason").contains(cost), "{route}");
-        }
-    }
-
-    #[test]
-    fn either_exhausted_window_rules_out_the_pool() {
-        for span in ["5h", "week"] {
             let mut plans = all();
-            plans["claude"] = json!([window(3.0, "5h"), window(100.0, span)]);
-            assert_eq!(
-                text(
-                    &route_now("quick", "small", &plans, &[], None).unwrap(),
-                    "model"
-                ),
-                "gpt-6-luna"
-            );
-            let message = error_text(route_now("quick", "small", &plans, &[], Some(HAIKU)));
-            assert!(message.contains("No available route"), "{message}");
+            plans["claude"] = windows;
+            let result = facts(&plans, &errors).check(HAIKU, None);
+            let expected = refusal.map(|why| format!("{HAIKU}: {why}"));
+            if result.as_ref().err() != expected.as_ref() {
+                failed.push(format!("{name}: {result:?}"));
+            }
         }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[test]
+    fn only_a_model_in_the_catalog_with_a_supported_effort_gets_a_route() {
+        let route = |harness: &str, model: &str, effort: &str, source: &str| {
+            Ok(
+                json!({"harness": harness, "model": model, "effort": effort, "effort_source": source}),
+            )
+        };
+        let refused = |why: &str| Err(why.to_owned());
+        let mut failed = Vec::new();
+        for (model, effort, expected) in [
+            (HAIKU, None, route("claude", HAIKU, "medium", "default")),
+            (
+                "gpt-6-luna",
+                None,
+                route("codex", "gpt-6-luna", "high", "default"),
+            ),
+            (
+                "gpt-6-luna",
+                Some("max"),
+                route("codex", "gpt-6-luna", "max", "explicit"),
+            ),
+            // The hosted copy of a Claude model runs on Antigravity under its plain name.
+            (
+                HOSTED,
+                Some("high"),
+                route("agy", "claude-opus-5-5", "high", "explicit"),
+            ),
+            (
+                HOSTED,
+                Some("max"),
+                refused("agy:claude-opus-5-5: supports effort low, medium, high, not max"),
+            ),
+            ("gpt-7", None, refused("gpt-7: not in the catalog")),
+            (
+                "Claude-Haiku-5-5",
+                None,
+                refused("Claude-Haiku-5-5: not in the catalog"),
+            ),
+            ("", None, refused(": not in the catalog")),
+            (
+                "gemini-4-argon",
+                None,
+                refused("gemini-4-argon: turned off in Fern"),
+            ),
+        ] {
+            let result = facts(&all(), &[]).check(model, effort);
+            if result != expected {
+                failed.push(format!("{model} {effort:?}: {result:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+        // Nothing reported about a client is not the same as an unknown quota.
+        let none = facts(&json!({}), &[]);
+        assert!(none.check(HAIKU, None).is_err());
+    }
+
+    #[test]
+    fn a_refusal_lists_what_can_take_work_or_why_nothing_can() {
+        let plans = json!({"claude": "Claude Code is not installed", "codex": [window(100.0, "5h")],
+            "gemini": "Antigravity is not signed in", "3p": []});
+        assert_eq!(
+            facts(&plans, &[]).alternatives().unwrap(),
+            "Models that can take work now: agy:claude-opus-5-5 (up to high), agy:claude-sonnet-5-5 (up to high)."
+        );
+        let everything = facts(&all(), &[]).alternatives().unwrap();
+        assert!(
+            everything.contains(HAIKU) && !everything.contains("argon"),
+            "{everything}"
+        );
+        let mut plans = plans;
+        plans["3p"] = "Antigravity is not signed in".into();
+        let nothing = facts(&plans, &[]).alternatives().unwrap();
+        assert!(
+            nothing.starts_with("No model can take work now."),
+            "{nothing}"
+        );
+        for why in [
+            "is not installed",
+            "quota used up",
+            "Antigravity is not signed in",
+            "turned off",
+        ] {
+            assert!(nothing.contains(why), "{nothing}");
+        }
+    }
+
+    #[test]
+    fn the_guide_states_facts_for_each_usable_model_and_one_line_for_the_rest() {
         let mut plans = all();
-        plans["claude"] = json!([window(20.0, "5h"), window(82.0, "week")]);
-        let pick = route_now("quick", "small", &plans, &[], None).unwrap();
-        assert_eq!(text(&pick, "model"), HAIKU);
-        assert!(text(&pick, "reason").contains("18% left"));
-    }
-
-    #[test]
-    fn a_claude_pool_with_one_percent_left_is_skipped_for_long_or_large_work() {
-        let plans = pools(&[
-            ("claude", json!([window(20.0, "5h"), window(99.0, "week")])),
-            ("codex", json!([window(20.0, "5h")])),
+        plans["claude"] = json!([
+            resetting(20.0, "5h", NOW + HOUR_MS),
+            resetting(99.7, "week", NOW + DAY_MS)
         ]);
-        assert_eq!(
-            route_now("long_horizon", "large", &plans, &[], None).unwrap()["harness"],
-            "codex"
+        plans["gemini"] = "Antigravity is not signed in".into();
+        let mut brief = failure("gpt-6-luna", "review", NOW);
+        brief["blame"] = "orchestrator".into();
+        let mut no_cause = failure("claude-sonnet-5-6", "review", NOW - 3 * DAY_MS);
+        no_cause.as_object_mut().unwrap().remove("cause");
+        let failures = [
+            failure(HAIKU, "quick", NOW - 50 * HOUR_MS),
+            failure(HAIKU, "quick", NOW - 90_000),
+            failure(HAIKU, "review", NOW - 47 * HOUR_MS),
+            failure("gpt-6-luna", "quick", NOW - 15 * DAY_MS),
+            no_cause,
+            brief,
+        ];
+        let guide = facts(&plans, &failures).guide(&failures, NOW).unwrap();
+        let line = |start: &str| {
+            let mut lines = guide.lines().filter(|line| line.starts_with(start));
+            let line = lines.next().unwrap_or_else(|| panic!("{start}: {guide}"));
+            assert!(lines.next().is_none(), "{start} twice: {guide}");
+            line
+        };
+        let left = format!(
+            "Claude Code, 5h 80% left until {}, week 1% left until {}",
+            clock(NOW + HOUR_MS),
+            clock(NOW + DAY_MS)
         );
-        assert_eq!(
-            route_now("implement", "large", &plans, &[], None).unwrap()["harness"],
-            "codex"
+        for expected in [
+            left.as_str(),
+            "Codex, quota unknown",
+            "claude-haiku-5-5 $0.1/$0.5 (over 100k $0.5/$2.5), medium, max, failed quick 2 times, last 1m ago (wrong), failed review 47h ago (wrong)",
+            "claude-sonnet-5-6 $2/$10, medium, max, failed review 3d ago (unknown)",
+            "gpt-6-luna $0.1/$0.5 (over 272k $0.2/$0.75), high, max",
+            "gemini-4-argon: turned off in Fern.",
+        ] {
+            assert_eq!(line(expected), expected);
+        }
+        assert!(line("gemini-4-neon, ").ends_with(": Antigravity is not signed in."));
+        let priced = |id: &str| guide.contains(&format!("\n{id} $"));
+        assert!(
+            priced("gpt-6.3-astra") && !priced("gemini-4-neon"),
+            "{guide}"
+        );
+        // The advice names only models that can start now, and drops its sources.
+        let advice = guide.split("Benchmarks, as of").nth(1).unwrap();
+        for gone in ["gemini-4-neon.", "routine gemini", "http", "]("] {
+            assert!(!advice.contains(gone), "{gone}: {advice}");
+        }
+        assert!(
+            advice.contains("PR review: gpt-6.3-astra, routine claude-fable-5-2."),
+            "{advice}"
         );
     }
 
     #[test]
-    fn hard_and_long_tasks_require_double_the_headroom_at_the_same_size() {
-        let plans = pools(&[
-            ("claude", json!([window(85.0, "5h")])),
-            ("codex", json!([window(70.0, "5h")])),
-        ]);
-        assert_eq!(
-            route_now("implement", "medium", &plans, &[], None).unwrap()["harness"],
-            "claude"
-        );
-        assert_eq!(
-            route_now("implement_hard", "medium", &plans, &[], None).unwrap()["harness"],
-            "codex"
-        );
-        assert_eq!(
-            route_now("long_horizon", "medium", &plans, &[], None).unwrap()["harness"],
-            "codex"
-        );
+    fn every_model_is_in_the_guide_once_and_can_be_chosen_by_that_name() {
+        let facts = facts(&all(), &[]);
+        let guide = facts.guide(&[], NOW).unwrap();
+        for entry in catalog()
+            .unwrap()
+            .routes
+            .iter()
+            .filter(|entry| entry.available)
+        {
+            let start = format!("{} $", entry.id);
+            let lines = guide.lines().filter(|line| line.starts_with(&start));
+            assert_eq!(lines.count(), 1, "{}", entry.id);
+            for effort in &entry.efforts {
+                let route = facts.check(&entry.id, Some(effort)).unwrap();
+                assert_eq!(route["harness"], entry.harness, "{}", entry.id);
+            }
+        }
     }
 
     #[test]
-    fn a_claude_pool_with_one_percent_left_can_still_serve_a_small_quick_task() {
-        let plans = pools(&[
-            ("claude", json!([window(20.0, "5h"), window(99.0, "week")])),
-            ("codex", json!([window(99.5, "5h")])),
-        ]);
-        let pick = route_now("quick", "small", &plans, &[], None).unwrap();
-        assert_eq!(text(&pick, "model"), HAIKU);
-        assert!(text(&pick, "reason").contains("1% left"));
-    }
-
-    #[test]
-    fn low_headroom_rules_out_a_pool_even_when_no_other_pool_can_take_the_task() {
-        let plans = pools(&[
-            ("claude", json!([window(86.0, "5h")])),
-            ("gemini", json!([window(10.0, "5h"), window(90.0, "week")])),
-        ]);
-        let medium = error_text(route_now("implement", "medium", &plans, &[], None));
-        assert!(medium.contains("15%"), "{medium}");
-        let claude = pools(&[("claude", json!([window(20.0, "5h"), window(99.0, "week")]))]);
-        let large = error_text(route_now("long_horizon", "large", &claude, &[], None));
-        assert!(large.contains("80%"), "{large}");
-        let small = error_text(route_now("explore", "small", &claude, &[], None));
-        assert!(small.contains("5%"), "{small}");
-    }
-
-    #[test]
-    fn a_signed_in_pool_with_unknown_quota_has_headroom() {
-        let plans = pools(&[
-            ("claude", json!([window(20.0, "5h"), window(99.0, "week")])),
-            ("codex", json!([])),
-        ]);
-        let pick = route_now("long_horizon", "large", &plans, &[], None).unwrap();
-        assert_eq!(text(&pick, "harness"), "codex");
-        assert!(text(&pick, "reason").contains("cheapest without a recent failure"));
-        assert!(text(&pick, "reason").contains("quota unknown"));
-    }
-
-    #[test]
-    fn a_signed_out_pool_is_absent_and_no_eligible_route_is_an_error() {
-        let plans = pools(&[("codex", json!([])), ("gemini", json!([]))]);
-        assert_eq!(
-            route_now("quick", "small", &plans, &[], None).unwrap()["harness"],
-            "codex"
-        );
-        let message = error_text(route_now("explore", "medium", &json!({}), &[], None));
-        assert!(message.contains("No available route"), "{message}");
-        let full = pools(&[("codex", json!([window(100.0, "5h")]))]);
-        let message = error_text(route_now("research", "medium", &full, &[], None));
-        assert!(message.contains("No available route"), "{message}");
-    }
-
-    #[test]
-    fn the_new_claude_routes_are_selectable_by_exact_id() {
+    fn the_catalog_needs_a_supported_default_and_efforts_from_low_up() {
+        let original: Value = serde_json::from_str(CATALOG_JSON).unwrap();
+        for (field, value) in [
+            ("defaultEffort", json!(null)),
+            ("defaultEffort", json!("unknown")),
+            ("efforts", json!(["medium", "low"])),
+            ("efforts", json!(["low", "medium", "max"])),
+        ] {
+            let mut data = original.clone();
+            data["routes"][0][field] = value.clone();
+            assert!(parse_catalog(&data.to_string()).is_err(), "{field} {value}");
+        }
+        check_catalog().unwrap();
         assert!(driver_model("claude", "claude-opus-5-6"));
-        assert!(driver_model("claude", "claude-sonnet-5-6"));
-        let plans = pools(&[("claude", json!([window(20.0, "5h")]))]);
-        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
-            let pick = route_now("implement", "medium", &plans, &[], Some(model)).unwrap();
-            assert_eq!(
-                (text(&pick, "harness"), text(&pick, "model")),
-                ("claude", model)
-            );
-        }
+        assert!(!driver_model("codex", "claude-opus-5-6"));
+        assert!(!driver_model("agy", "gemini-4-argon"));
     }
 
     #[test]
-    fn an_override_wins_despite_price_recent_failure_and_low_headroom() {
-        let plans = pools(&[("claude", json!([window(20.0, "5h"), window(99.0, "week")]))]);
-        let opus = failure("claude-opus-5-5", "quick", NOW - 2 * DAY_MS);
-        let pick = route_now(
-            "quick",
-            "small",
-            &plans,
-            std::slice::from_ref(&opus),
-            Some("claude-opus-5-5"),
-        )
-        .unwrap();
-        assert_eq!(text(&pick, "model"), "claude-opus-5-5");
-        assert!(text(&pick, "reason").contains("User override"));
-
-        let codex = pools(&[("codex", json!([window(99.0, "5h")]))]);
-        let sol = route_now("implement_hard", "large", &codex, &[], Some("gpt-6.2-sol")).unwrap();
-        assert_eq!(
-            (
-                text(&sol, "harness"),
-                text(&sol, "model"),
-                text(&sol, "effort")
-            ),
-            ("codex", "gpt-6.2-sol", "medium")
-        );
-
-        let gemini = pools(&[("gemini", json!([window(99.0, "5h")]))]);
-        let neon = route_now("long_horizon", "large", &gemini, &[], Some("gemini-4-neon")).unwrap();
-        assert_eq!(
-            (
-                text(&neon, "harness"),
-                text(&neon, "model"),
-                text(&neon, "effort")
-            ),
-            ("agy", "gemini-4-neon", "medium")
-        );
-        assert!(text(&neon, "reason").contains("User override"));
-    }
-
-    #[test]
-    fn an_override_still_requires_availability_and_a_signed_in_pool() {
-        let signed_in = pools(&[("gemini", json!([window(100.0, "5h")])), ("3p", json!([]))]);
-        let sonnet = route_now(
-            "implement",
-            "medium",
-            &signed_in,
-            &[],
-            Some("agy:claude-sonnet-5-5"),
-        )
-        .unwrap();
-        assert_eq!(
-            (text(&sonnet, "harness"), text(&sonnet, "model")),
-            ("agy", "claude-sonnet-5-5")
-        );
-        let signed_out = pools(&[("gemini", json!([]))]);
-        let message = error_text(route_now(
-            "implement",
-            "medium",
-            &signed_out,
-            &[],
-            Some("agy:claude-sonnet-5-5"),
-        ));
-        assert!(message.contains("No available route"), "{message}");
-        for model in ["unknown", "gemini-4-argon"] {
-            let message = error_text(route_now("implement", "small", &all(), &[], Some(model)));
-            assert!(message.contains("No available route"), "{message}");
-        }
-    }
-
-    #[test]
-    fn every_task_and_size_picks_a_listed_effort_and_the_right_price_tier() {
-        let routes = &catalog().unwrap().routes;
-        let ids: HashSet<&str> = routes.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids.len(), 20);
-        for task in TASKS {
-            for size in SIZES {
-                let pick = route_now(task, size, &all(), &[], None).unwrap();
-                let entry = routes
-                    .iter()
-                    .find(|entry| {
-                        entry.harness == text(&pick, "harness")
-                            && entry.id.strip_prefix("agy:").unwrap_or(entry.id.as_str())
-                                == text(&pick, "model")
-                    })
-                    .expect("picked model is in the catalog");
-                assert!(
-                    entry
-                        .efforts
-                        .iter()
-                        .any(|effort| effort.as_str() == text(&pick, "effort"))
-                );
-            }
-        }
-        let sol = route_now("implement", "large", &all(), &[], Some("gpt-6.2-sol")).unwrap();
-        assert!(text(&sol, "reason").contains("$1.230"));
-    }
-
-    #[test]
-    fn every_route_uses_its_catalog_default_across_tasks_and_sizes() {
-        let routes = &catalog().unwrap().routes;
-        let only_3p = pools(&[("3p", json!([]))]);
-        let hard = route_now(
-            "implement_hard",
-            "large",
-            &only_3p,
-            &[],
-            Some("agy:claude-opus-5-5"),
-        )
-        .unwrap();
-        assert_eq!(
-            (
-                text(&hard, "harness"),
-                text(&hard, "model"),
-                text(&hard, "effort")
-            ),
-            ("agy", "claude-opus-5-5", "medium")
-        );
-        let horizon = route_now("long_horizon", "large", &only_3p, &[], None).unwrap();
-        assert_eq!(
-            (text(&horizon, "model"), text(&horizon, "effort")),
-            ("claude-sonnet-5-5", "medium")
-        );
-        assert!(
-            routes
-                .iter()
-                .filter(|entry| entry.harness == "agy")
-                .all(|entry| entry.efforts.iter().all(|effort| effort != "max"))
-        );
-        for entry in routes.iter().filter(|entry| entry.available) {
-            for task in TASKS {
-                for size in SIZES {
-                    let pick = route_now(task, size, &all(), &[], Some(entry.id.as_str())).unwrap();
-                    let effort = text(&pick, "effort");
-                    assert_eq!(effort, entry.default_effort);
-                    assert_eq!(pick["effort_source"], "default");
-                    assert!(entry.efforts.iter().any(|listed| listed.as_str() == effort));
-                    if entry.quota == "3p" {
-                        assert!(["low", "medium", "high"].contains(&effort));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_quota_error_uses_the_harness_reset_and_releases_only_its_own_pool() {
-        let model = "agy:claude-opus-5-5";
-        let reset = NOW + 60_000;
+    fn a_quota_error_says_when_it_ends_or_the_most_used_window_does() {
         let mut plans = all();
-        plans["3p"] = json!([resetting(75.0, "5h", reset + 60_000)]);
-        let delay = "Individual quota reached. Retry in 60 seconds";
-        assert_eq!(quota_reset(model, &plans, delay, NOW), Some(reset));
-        let stamped = format!(
-            "Quota reached. Resets at {}",
-            DateTime::<Utc>::from_timestamp_millis(reset)
-                .unwrap()
-                .to_rfc3339_opts(SecondsFormat::Millis, true)
-        );
-        assert_eq!(quota_reset(model, &plans, &stamped, NOW), Some(reset));
-
-        let exhausted = [with_quota(failure(model, "quick", NOW), json!(reset))];
-        assert!(
-            error_text(route_now(
-                "implement",
-                "small",
-                &plans,
-                &exhausted,
-                Some("agy:claude-sonnet-5-5")
-            ))
-            .contains("No available route")
-        );
-        assert_eq!(
-            text(
-                &route_within(
-                    DEFAULT_WINDOW_DAYS,
-                    "implement",
-                    "small",
-                    &plans,
-                    &exhausted,
-                    (Some("claude-opus-5-5"), Effort::Default),
-                    NOW
-                )
-                .unwrap(),
-                "harness"
+        plans["3p"] = json!([
+            resetting(20.0, "5h", NOW + 1_000),
+            resetting(90.0, "5h", NOW + 2_000),
+            resetting(90.0, "week", NOW + 3_000),
+        ]);
+        let stamped = format!("Quota reached. Resets at {}", stamp(NOW + 60_000));
+        for (model, message, expected) in [
+            (
+                HOSTED,
+                "Quota reached. Retry in 60 seconds",
+                Some(NOW + 60_000),
             ),
-            "claude"
-        );
-        assert_eq!(
-            text(
-                &route_within(
-                    DEFAULT_WINDOW_DAYS,
-                    "quick",
-                    "small",
-                    &plans,
-                    &exhausted,
-                    (Some(model), Effort::Default),
-                    reset
-                )
-                .unwrap(),
-                "harness"
-            ),
-            "agy"
-        );
+            (HOSTED, stamped.as_str(), Some(NOW + 60_000)),
+            (HOSTED, "rate limited", Some(NOW + 3_000)),
+            (HAIKU, "rate limited", None),
+            ("unknown-model", "rate limited", None),
+        ] {
+            let reset = quota_reset(model, &plans, message, NOW);
+            assert_eq!(reset, expected, "{model}: {message}");
+        }
     }
 
     #[test]
-    fn an_unreported_quota_stays_exhausted_until_a_reset_is_observed() {
-        let unreported = [with_quota(failure(HAIKU, "quick", NOW), json!(null))];
-        let claude = pools(&[("claude", json!([]))]);
-        assert!(route_now("review", "small", &claude, &unreported, None).is_err());
-
-        let reset = NOW + 60_000;
-        let until_reset = pools(&[("claude", json!([resetting(100.0, "5h", reset)]))]);
-        let pick = route_within(
-            DEFAULT_WINDOW_DAYS,
-            "quick",
-            "small",
-            &until_reset,
-            &unreported,
-            (None, Effort::Default),
-            reset,
-        )
-        .unwrap();
-        assert_eq!(text(&pick, "model"), HAIKU);
-
-        let next = pools(&[(
-            "claude",
-            json!([resetting(5.0, "5h", reset + 5 * 3_600_000)]),
-        )]);
-        let pick = route_within(
-            DEFAULT_WINDOW_DAYS,
-            "quick",
-            "small",
-            &next,
-            &unreported,
-            (None, Effort::Default),
-            reset + 1,
-        )
-        .unwrap();
-        assert_eq!(text(&pick, "model"), HAIKU);
-    }
-
-    #[test]
-    fn quota_reset_prefers_the_most_used_window_and_then_the_latest_reset() {
-        let plans = pools(&[(
-            "claude",
-            json!([
-                resetting(20.0, "5h", NOW + 1_000),
-                resetting(90.0, "5h", NOW + 2_000),
-                resetting(90.0, "week", NOW + 3_000),
-            ]),
-        )]);
-        assert_eq!(
-            quota_reset(HAIKU, &plans, "rate limited", NOW),
-            Some(NOW + 3_000)
-        );
-        assert_eq!(
-            quota_reset("unknown-model", &plans, "rate limited", NOW),
-            None
-        );
-    }
-
-    #[test]
-    fn invalid_task_size_and_failure_records_are_errors() {
-        let message = error_text(route("bogus", "small", &all(), &[], None, NOW));
-        assert_eq!(
-            message,
-            "Choose a task type from explore, research, implement, implement_hard, review, long_horizon, quick."
-        );
-        let message = error_text(route_now("quick", "huge", &all(), &[], None));
-        assert_eq!(message, "Choose a size from small, medium, large.");
-        let message = error_text(route_now(
-            "quick",
-            "small",
-            &all(),
-            &[json!({"model": HAIKU})],
-            None,
-        ));
-        assert!(message.contains("Expected a string task."), "{message}");
+    fn a_broken_failure_record_is_an_error() {
+        let error = Facts::read(&all(), &[json!({"model": HAIKU})], NOW).err();
+        assert_eq!(error.unwrap().to_string(), "Expected a string task.");
     }
 
     const PRIVATE: [&str; 3] = ["mail", "draft 7", "ana@example.org"];
@@ -1522,7 +1130,7 @@ mod tests {
         decisions: &[Value],
         inventories: &[Value],
         full: bool,
-        model: Option<&str>,
+        model: &str,
     ) -> Result<Value> {
         let handoff = Handoff {
             run: "r1",
@@ -1533,7 +1141,7 @@ mod tests {
             inventories,
             full,
         };
-        route_handoff(&handoff, "quick", "small", &all(), &[], model, NOW)
+        route_handoff(&handoff, model, &all(), &[], NOW)
     }
 
     fn refused(result: Result<Value>, reason: &str) {
@@ -1549,27 +1157,70 @@ mod tests {
     fn a_handoff_reaches_only_an_approved_client_whose_worker_has_the_tool() {
         let reports = ["codex", "claude", "agy"].map(inventory);
         let approvals = ["codex", "claude", "agy"].map(approval);
-        let pick = hand_off(&send(), &approvals, &reports, true, None).unwrap();
-        assert_eq!(text(&pick, "model"), HAIKU);
-        assert!(!PRIVATE.iter().any(|text| pick.to_string().contains(text)));
-        // A standard Claude Code worker has no server of yours, so approval alone cannot pick it.
-        let pick = hand_off(&send(), &approvals, &reports, false, None).unwrap();
-        assert_eq!(text(&pick, "harness"), "agy");
-        for (client, full) in [("codex", true), ("codex", false), ("claude", false)] {
-            let result = hand_off(&send(), &[approval(client)], &reports, full, None);
-            refused(result, "No approved client");
+        // A standard Claude Code worker has no server of yours, so approval alone does not clear it.
+        // A client that is signed in and connected stays out without its own approval.
+        let every: &[Value] = &approvals;
+        for (client, model, approved, full, refusal) in [
+            ("claude", HAIKU, every, true, None),
+            ("claude", HAIKU, every, false, Some("client for that model")),
+            ("agy", "gemini-4-neon", every, false, None),
+            ("agy", "gemini-4-neon", &every[2..], true, None),
+            (
+                "codex",
+                "gpt-6-luna",
+                every,
+                true,
+                Some("client for that model"),
+            ),
+            (
+                "claude",
+                HAIKU,
+                &every[2..],
+                true,
+                Some("client for that model"),
+            ),
+            (
+                "codex",
+                "gpt-6-luna",
+                &every[..1],
+                true,
+                Some("No approved client"),
+            ),
+            (
+                "codex",
+                "gpt-6-luna",
+                &every[..1],
+                false,
+                Some("No approved client"),
+            ),
+            (
+                "claude",
+                HAIKU,
+                &every[1..2],
+                false,
+                Some("No approved client"),
+            ),
+        ] {
+            let result = hand_off(&send(), approved, &reports, full, model);
+            let Some(refusal) = refusal else {
+                let pick = result.unwrap();
+                assert_eq!(pick["harness"], client);
+                assert!(!PRIVATE.iter().any(|text| pick.to_string().contains(text)));
+                continue;
+            };
+            refused(result, refusal);
         }
-        // Another client that is signed in, connected and cheaper stays out without its own approval.
-        let pick = hand_off(&send(), &[approval("agy")], &reports, true, None).unwrap();
-        assert_eq!(text(&pick, "harness"), "agy");
-        refused(hand_off(&send(), &[], &reports, true, None), "not approved");
+        refused(
+            hand_off(&send(), &[], &reports, true, HAIKU),
+            "not approved",
+        );
     }
 
     #[test]
     fn a_handoff_needs_an_exact_approval_from_this_chat() {
         let reports = [inventory("claude")];
         let check =
-            |action: &Value, decision: Value| hand_off(action, &[decision], &reports, true, None);
+            |action: &Value, decision: Value| hand_off(action, &[decision], &reports, true, HAIKU);
         assert!(check(&send(), approval("claude")).is_ok());
         for (field, value) in [
             ("run", json!("r2")),
@@ -1619,11 +1270,11 @@ mod tests {
             decision["action"] = action.clone();
             let decisions = [approval("claude"), decision];
             refused(
-                hand_off(&action, &decisions, &reports, true, None),
+                hand_off(&action, &decisions, &reports, true, HAIKU),
                 "Name one exact",
             );
             refused(
-                hand_off(&send(), &decisions, &reports, true, None),
+                hand_off(&send(), &decisions, &reports, true, HAIKU),
                 "incomplete",
             );
         }
@@ -1631,7 +1282,7 @@ mod tests {
             let mut action = send();
             action.as_object_mut().unwrap().remove(field);
             refused(
-                hand_off(&action, &[approval("claude")], &reports, true, None),
+                hand_off(&action, &[approval("claude")], &reports, true, HAIKU),
                 "Name one exact",
             );
         }
@@ -1639,7 +1290,7 @@ mod tests {
             let mut decision = approval("claude");
             decision.as_object_mut().unwrap().remove(field);
             refused(
-                hand_off(&send(), &[decision], &reports, true, None),
+                hand_off(&send(), &[decision], &reports, true, HAIKU),
                 "incomplete",
             );
         }
@@ -1665,7 +1316,7 @@ mod tests {
                 [approval("claude"), approval("agy"), denial],
             ] {
                 refused(
-                    hand_off(&send(), &decisions, &reports, true, None),
+                    hand_off(&send(), &decisions, &reports, true, HAIKU),
                     "declined",
                 );
             }
@@ -1673,13 +1324,13 @@ mod tests {
         // Declining one recipient leaves another, separately approved one alone.
         denial["action"]["recipient"] = json!("bo@example.org");
         let decisions = [denial, approval("claude")];
-        assert!(hand_off(&send(), &decisions, &reports, true, None).is_ok());
+        assert!(hand_off(&send(), &decisions, &reports, true, HAIKU).is_ok());
     }
 
     #[test]
     fn a_handoff_needs_a_current_report_for_this_chat_and_folder() {
         let check =
-            |reports: &[Value]| hand_off(&send(), &[approval("claude")], reports, true, None);
+            |reports: &[Value]| hand_off(&send(), &[approval("claude")], reports, true, HAIKU);
         let change = |path: &str, value: Value| {
             let mut report = inventory("claude");
             *report.pointer_mut(path).unwrap() = value;
@@ -1716,11 +1367,10 @@ mod tests {
     fn quota_and_a_named_model_cannot_move_a_handoff_to_another_client() {
         let reports = ["claude", "agy"].map(inventory);
         let approved = [approval("claude")];
-        let opus = Some("claude-opus-5-5");
-        let pick = hand_off(&send(), &approved, &reports, true, opus).unwrap();
-        assert_eq!(text(&pick, "model"), "claude-opus-5-5");
+        let pick = hand_off(&send(), &approved, &reports, true, "claude-opus-5-5").unwrap();
+        assert_eq!(pick["model"], "claude-opus-5-5");
         for model in ["gpt-6-luna", "gemini-4-neon", "agy:claude-opus-5-5"] {
-            let result = hand_off(&send(), &approved, &reports, true, Some(model));
+            let result = hand_off(&send(), &approved, &reports, true, model);
             refused(result, "client for that model");
         }
         let mut plans = all();
@@ -1735,8 +1385,8 @@ mod tests {
             inventories: &reports,
             full: true,
         };
-        let result = route_handoff(&handoff, "quick", "small", &plans, &[], None, NOW);
-        refused(result, "No available route");
+        let result = route_handoff(&handoff, HAIKU, &plans, &[], NOW);
+        refused(result, "quota used up");
         // Dropping a client's pools only works while no pool has two clients.
         let mut owners = HashMap::new();
         for entry in &catalog().unwrap().routes {

@@ -109,8 +109,6 @@ for (const [width,height] of [[580,480],[1024,700],[1440,900]]) {
     await measure("folded")
     assert.ok(await evaluate('document.querySelector(".node .badge") !== null'))
     assert.equal(await evaluate("document.getAnimations().length"),0)
-    assert.equal(await evaluate('$("recents").title'),"Finish this reply first")
-    assert.equal(await evaluate('$("compose").title'),"Finish this reply first")
     await evaluate('$("sidebar-toggle").click()')
     assert.equal(await evaluate('$("sidebar").offsetWidth'),52)
     assert.equal(await evaluate('$("sidebar-toggle").getAttribute("aria-expanded")'),"false")
@@ -119,7 +117,7 @@ for (const [width,height] of [[580,480],[1024,700],[1440,900]]) {
     assert.equal(await evaluate('$("question").hasAttribute("data-context")'),true)
     await evaluate('keypress($("message"),"Escape")')
     assert.equal(await evaluate('$("question").hasAttribute("data-context")'),false)
-    assert.equal(await evaluate('calls.some(c=>c.args?.action?.type === "stop")'),false)
+    assert.equal(await evaluate('daemon.calls.some(({op})=>op==="stop")'),false)
   })
 }
 
@@ -151,6 +149,20 @@ test("Pickup holds position and settlement waits for focus, a card and the point
   assert.equal(await evaluate("original.isConnected"),false)
   await evaluate('$("all-done").click()')
   assert.ok(await evaluate("original.isConnected && original.textContent.includes('Passed')"))
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
+test("With nothing running, the count gives the first queued task's reason as its row does",options,async t => {
+  const {evaluate} = await desktop(t,1024,700,false)
+  await evaluate("begin()")
+  const shown = steps => evaluate(steps+",frame().then(() => [$('models').textContent,"+
+    "document.querySelector('#tree .node[data-state=queued] .words')?.textContent])")
+  for (const [steps,reason] of [
+    ['task(1,{after:["t4"]}),task(2,{reason:"Agent limit reached"}),task(4,{state:"in_progress",claimed_by:"lead"})',"After t4"],
+    ['task(1,{state:"done"})',"Agent limit reached"],
+    ['row("queue",{paused:"Paused after 3 failures",running:0}),task(2)',"Paused"]
+  ]) assert.deepEqual(await shown(steps),[reason,"Queued · "+reason])
+  assert.equal((await shown('task(2,{state:"done"})'))[0],"No running agents")
   assert.deepEqual(await evaluate("errors"),[])
 })
 
@@ -205,10 +217,7 @@ test("Resize, persisted preferences, keyboard traversal and viewer expansion",op
 })
 
 test("Only a referred question adds chat context, preserved until cleared, relayed or resolved",options,async t => {
-  const {evaluate} = await desktop(t,1024,700,true,{model:"claude-opus-5-5",effort:"high"})
-  assert.equal(await evaluate('$("model").value'),"claude-opus-5-6")
-  assert.equal(await evaluate('$("effort").value'),"high")
-  assert.match(await evaluate('$("receipt").textContent'),/Opus 5.6/)
+  const {evaluate} = await desktop(t,1024,700,true)
   await evaluate("begin()")
   await evaluate('agent(1),task(1,{state:"in_progress",claimed_by:"w1"}),row("worker_state",{agent_id:"w1",state:"waiting",reason:"CI"}),frame()')
   assert.match(await evaluate('$("tree").textContent'),/Waiting on CI/)
@@ -224,9 +233,9 @@ test("Only a referred question adds chat context, preserved until cleared, relay
   await evaluate('$("message").value="Yes, exactly.",$("message").oninput(),$("question").querySelector("button").click()')
   assert.equal(await evaluate('$("message").value'),"Yes, exactly.")
   await evaluate('$("composer").requestSubmit(),frame()')
-  assert.match(await evaluate('calls.filter(c=>c.name==="chat_action").at(-1).args.action.text'),/> Use miles\?\n\nYes, exactly\.$/)
+  assert.match(await evaluate('daemon.calls.findLast(({op})=>op==="send").text'),/> Use miles\?\n\nYes, exactly\.$/)
   assert.equal(await evaluate('$("messages").textContent.includes("relayed")'),false)
-  await evaluate('chat("sent",{turn:"answer"}),mail({from:"lead",to:"w1",kind:"answer",re:q,text:"Yes"}),frame()')
+  await evaluate('mail({from:"lead",to:"w1",kind:"answer",re:q,text:"Yes"}),frame()')
   assert.equal(await evaluate('$("question").hidden'),true)
   assert.match(await evaluate('$("messages").textContent'),/relayed your answer to w1/)
   await evaluate('window.q=mail({from:"w1",to:"lead",kind:"question",text:"Use feet?",referred:true}),frame()')
@@ -287,13 +296,15 @@ test("An answer that comes too late says who was first and still reaches the Orc
 
 test("A long chat takes updates without restyling the page",options,async t => {
   const {evaluate,send} = await desktop(t,1200,800)
-  await evaluate("begin()")
   await evaluate(`(()=>{
-    chat("done",{status:"completed"})
-    const items = Array.from({length:2000},(_,i) => ({id:"m"+i,role:i%2 ? "assistant" : "user",text:"Message **"+i+"**\\n\\n- one\\n- two"}))
-    chat("ready",{thread:"00000000-0000-4000-a000-000000000001",run,items})
-    frame()
-    chat("sent",{turn:"t"})
+    for (let i = 0; i < 1000; i++) daemon.past([{type:"turn",id:"q"+i,text:"Message "+i},
+      {type:"item",item:{id:"a"+i,role:"assistant",text:"Message **"+i+"**\\n\\n- one\\n- two"}},{type:"done",status:"completed",ms:10}])
+    daemon.start = () => 0
+    daemon.show()
+    return until(() => document.querySelectorAll("#messages .user").length === 1000)
+  })()`)
+  await evaluate(`(()=>{
+    chat("turn",{id:"t",text:"Next"})
     document.body.offsetHeight
   })()`)
   assert.ok(await evaluate("document.querySelectorAll('#chat *').length") > 6000)
@@ -356,7 +367,7 @@ test("Chat routes workspace links and live requests to the viewer without replay
   await evaluate('chat("view_request",{replay:true,request:{path:"old.md"}})')
   assert.deepEqual(await evaluate("requests.map(({path,line,endLine})=>[path,line,endLine])"),
     [["src/main.rs",3,6],["out.html",2,5]])
-  assert.ok(await evaluate("requests.every(request=>request.run===run && request.key)"))
+  assert.ok(await evaluate("requests.every(request=>request.run===run)"))
   await evaluate('document.dispatchEvent(new CustomEvent("fern-link",{detail:{href:"https://example.com"}}))')
   assert.ok(await evaluate('$("reference").open'))
   assert.deepEqual(await evaluate("errors"),[])
@@ -417,6 +428,30 @@ test("An agent card names the recipients and offers only confirmed worktrees",op
   assert.deepEqual(await evaluate("errors"),[])
 })
 
+test("The card of a finished agent says when its worktree is gone and offers what is left",options,async t => {
+  const {evaluate} = await desktop(t,1024,700)
+  await evaluate("begin()")
+  for (const [n,folder,group,line,offered] of [
+    [1,"Uncommitted changes.",{removed:false,files:{a:"M"}},"Worktree kept. Uncommitted changes.",true],
+    [2,null,{removed:true,files:{a:"M"}},"Worktree removed, branch kept.",true],
+    [3,null,{removed:true,notice:"Worktree and branch removed."},"Worktree and branch removed.",false]
+  ]) {
+    const card = await evaluate(`(async()=>{
+      daemon.groups = [${JSON.stringify({author:"w"+n,...group})}]
+      agent(${n},{workspace:"own"})
+      task(${n},{claimed_by:"w${n}",state:"in_progress"})
+      await frame()
+      document.querySelector("[data-key=t${n}]").click()
+      task(${n},{claimed_by:"w${n}",state:"done",folder:${JSON.stringify(folder)}})
+      await until(() => $("card-body").textContent.includes(${JSON.stringify(line)}))
+      return {body:$("card-body").innerText,offered:!$("changes").hidden}
+    })()`)
+    assert.equal(card.offered,offered,line)
+    assert.equal(card.body.split("\n").filter(text => /removed|kept/.test(text)).length,1)
+  }
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
 test("The viewer button has its own icon and says whether it opens or closes",options,async t => {
   const expand = [...readFileSync(new URL("../ui/viewer.js",import.meta.url),"utf8").matchAll(/(?:expand|restore):"([^"]+)"/g)].map(([,path]) => path)
   assert.equal(expand.length,2)
@@ -426,7 +461,7 @@ test("The viewer button has its own icon and says whether it opens or closes",op
       const shape = id => Array.from($(id).querySelectorAll("svg")).filter(svg=>svg.getClientRects().length).map(svg=>svg.innerHTML)
       const svg = Array.from($("viewer-toggle").querySelectorAll("svg")).find(svg=>svg.getClientRects().length), style = getComputedStyle(svg)
       return {icon:shape("viewer-toggle"),side:shape("sidebar-toggle"),
-        size:style.width,stroke:style.strokeWidth,fill:style.fill,near:(({width,strokeWidth}) => [width,strokeWidth])(getComputedStyle($("recents").querySelector("svg"))),name:$("viewer-toggle").ariaLabel,title:$("viewer-toggle").title,open:$("viewer-toggle").ariaExpanded}
+        size:style.width,stroke:style.strokeWidth,fill:style.fill,near:(({width,strokeWidth}) => [width,strokeWidth])(getComputedStyle($("settings").querySelector("svg"))),name:$("viewer-toggle").ariaLabel,title:$("viewer-toggle").title,open:$("viewer-toggle").ariaExpanded}
     })()`)
     const closed = await look()
     await evaluate('$("viewer-toggle").click()')

@@ -32,8 +32,9 @@ State a fact only in its home and link to it elsewhere.
 ## Code
 
 - Keep the SQLite writer on its own thread, and every Fern database or Supabase write async.
-- Keep routing in `cli/src/router.rs` and the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
-- A launch that produces nothing is retried once, on the same route. Never add automatic route fallback.
+- Whoever queues a task chooses its model. `cli/src/router.rs` only checks facts: the model is in the catalog and turned on, its client is signed in, quota is left, the effort is supported. It never ranks or replaces a model.
+- Keep the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
+- A launch that produces nothing is retried once, on the same route. Never add an automatic fallback or a higher effort: a retry keeps both unless the caller names others.
 - Read `DESIGN.md` before changing anything drawn. Colors come only from `cli/assets/palette.json`.
 - Never edit `docs/diagrams/` by hand. They are generated (see `CONTRIBUTING.md`).
 
@@ -69,7 +70,7 @@ Sign-in:
 
 ## Checks
 
-- `./scripts/check` formats, lints, tests and packages. CI runs `scripts/ci <part>` in the `ci/Dockerfile` image.
+- `./scripts/check` formats, lints, tests and packages. `./scripts/check test NAME` runs one CLI test and `./scripts/check desktop NAME` one of the app. Use them instead of plain `cargo test`: the time limit and some tests need cargo nextest. CI runs `scripts/ci <part>` in the `ci/Dockerfile` image.
 - Linux-only checks run in GitHub CI, so Docker is optional (`./scripts/ci docker all`). macOS can't run in Docker.
 - Leave the root `deno.lock` uncommitted after local Deno tests.
 

@@ -97,7 +97,7 @@ function update(entry, item) {
   }
 }
 
-function models({all,running,queued}) {
+function models({all,running}) {
   const mount = $("models")
   mount.hidden = !all.length
   const groups = new Map(), versions = new Map()
@@ -122,17 +122,17 @@ function models({all,running,queued}) {
     }
     mount.append(maker)
   }
-  if (!running.length) mount.textContent = queued ? "Waiting for pickup" : "No running workers"
-  label(mount,summary(["Running Fern workers",...Array.from(versions,([name,n]) => name+" × "+n)]))
+  if (!running.length) mount.textContent = all.find(row => row.state === "queued")?.extra || "No running agents"
+  label(mount,summary(["Running Fern agents",...Array.from(versions,([name,n]) => name+" × "+n)]))
 }
 
-export function createTree({reply,changes,hasWorktree}) {
+export function createTree({reply,changes,worktree}) {
   const tree = $("tree"), scroll = $("tree-scroll"), jump = $("offscreen")
   const motion = matchMedia("(prefers-reduced-motion: reduce)")
   const cache = new Map(), hold = new Map(), timers = new Set(), announced = new Set()
   const edges = createEdges(tree,cache,later)
   const flights = createFlights({tree,cache,later,animated:() => !motion.matches})
-  const details = createDetails({cache,focus,changes,hasWorktree})
+  const details = createDetails({cache,focus,changes,worktree})
   let run, prefs, data, rows = [], current = "lead", question, glide, pointed = 0
   let geometry, scrollTop = 0, height = 0, heading
   function later(ms,fn) {
@@ -378,7 +378,7 @@ export function createTree({reply,changes,hasWorktree}) {
     }
     question = data.agents.get(view.question?.id)
     const notices = []
-    if (view.lead.own) for (const {id,question} of view.questions) {
+    for (const {id,question} of view.questions) {
       const row = data.agents.get(id)
       if (!row || !question.referred) continue
       row.userQuestion = true
@@ -514,5 +514,5 @@ export function createTree({reply,changes,hasWorktree}) {
     const row = data?.agents.get(id)
     if (row) return {title:row.title,family:row.family}
   }
-  return {render,reset,describe,close:details.close,show:id => details.show(data?.agents.get(id)?.key)}
+  return {render,reset,describe,close:details.close,show:id => details.show(data?.agents.get(id)?.key || data?.nodes.get(id)?.key)}
 }

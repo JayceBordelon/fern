@@ -84,4 +84,4 @@ Every control in the desktop window answers the same way.
 - [The brand exporter](assets/src/build_brand.py) draws the logo from the palette.
 - The fern is the letter f of the name: a curl for the hook, a pair of leaves for the crossbar. Never set another f beside it.
 - The app's small icons come from the same plant: a curled fiddlehead for a closed group, an unfurled frond for an open one, the mark for Fern itself.
-- [The diagram generator](docs-site/src/diagrams/build.mjs) draws the docs diagrams in light and dark. Keep each alt text in step with its drawing.
+- [The diagram generator](docs-site/src/diagrams/build.mjs) draws the docs diagrams in light and dark, with the shapes of the How it works animation. A waiting task is a seed, a working one a growing fern, a finished one a full frond. It holds each alt text and names the pages that differ.

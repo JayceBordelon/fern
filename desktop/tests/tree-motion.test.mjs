@@ -3,7 +3,6 @@ import {describe,test} from "node:test"
 import {chrome,desktop} from "./sidebar-page.mjs"
 
 const options = {skip:chrome ? false : "Set CHROME_BIN to run Chromium",timeout:30000}
-const wait = ms => new Promise(resolve => setTimeout(resolve,ms))
 const widths = [266,280,304,328,420]
 
 // Two siblings, one with a branch below it, then more siblings and a queue.
@@ -24,13 +23,7 @@ async function crew(t,{width = 1440,height = 900,reduce = false} = {}) {
     await page.evaluate('document.body.style.setProperty("--side","'+side+'px"),frame().then(frame)')
     assert.equal(await page.evaluate('$("sidebar").offsetWidth'),side)
   }
-  page.calm = async (kept = 0) => {
-    for (const _ of Array(100)) {
-      if (await page.count("#tree :is(.flight,.node.growing,.leaving,[inert])") === kept) return
-      await wait(50)
-    }
-    assert.fail("The sidebar never came to rest")
-  }
+  page.calm = () => page.until('!document.querySelector("#tree :is(.flight,.node.growing,.leaving,[inert])")')
   return page
 }
 
@@ -83,7 +76,8 @@ test("Peer messages grow directly between workers, clear of discs and text at ev
   for (const side of widths) {
     await page.side(side)
     for (const [from,to] of [["w1","w2"],["w5","w6"],["w1","w5"],["w1","w6"],["w2","w6"],["w4","w5"],["w3","w5"],["w1","w3"],["w4","w6"],["w1","w4"]]) {
-      await page.evaluate(`mail({from:"${from}",to:"${to}",kind:"note",text:"One"}),mail({from:"${to}",to:"${from}",kind:"note",text:"Two"}),frame().then(frame)`)
+      await page.evaluate(`mail({from:"${from}",to:"${to}",kind:"note",text:"One"}),mail({from:"${to}",to:"${from}",kind:"note",text:"Two"})`)
+      await page.until('document.querySelectorAll(".flight").length > 1')
       const {issues,lines} = await page.evaluate("("+peers+")()")
       const pair = lines.slice(-2)
       assert.deepEqual(issues,[],side+" "+from+" "+to)
@@ -174,8 +168,9 @@ test("A question and its reply both travel, and an update between them restarts 
   assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".flight")].map(n => n.dataset.from)'),["w5"])
   await page.evaluate('window.stem=document.querySelector(".stalk"),task(9,{state:"in_progress",claimed_by:"w9",parent_task_id:"t1"}),frame()')
   assert.ok(await page.evaluate('stem.isConnected && stem.getAnimations()[0].playState === "running"'))
-  await wait(800)
-  assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".flight.moving")].map(n => n.dataset.from).filter(id => id !== "lead")'),["w5","w6"])
+  // The new task brings its own message from the Orchestrator.
+  const pair = '[...document.querySelectorAll(".flight.moving")].map(n => n.dataset.from).filter(id => id !== "lead")'
+  assert.deepEqual(await page.until(pair+".length > 1",pair),["w5","w6"])
   // The answered frond first yields to the reply, then fades out.
   const levels = await page.evaluate(`new Promise(done => {
     const node = document.querySelector(".flight"), seen = []
@@ -243,11 +238,9 @@ test("Discs keep their place through every state and rings ease in and out",opti
     await page.evaluate(step+",frame()")
     assert.deepEqual(await logo(),spot,step)
   }
-  await page.evaluate('row("worker_state",{agent_id:"w6",state:"waiting",reason:"CI"}),frame()')
-  const face = 'getComputedStyle(document.querySelector("[data-key=t6] .face"),"::after")'
-  assert.ok(await page.evaluate("+"+face+".opacity") > 0,"the arc fades")
-  await wait(400)
-  assert.equal(await page.evaluate(face+".opacity"),"0")
+  const arc = '+getComputedStyle(document.querySelector("[data-key=t6] .face"),"::after").opacity'
+  assert.ok(await page.evaluate('row("worker_state",{agent_id:"w6",state:"waiting",reason:"CI"}),frame().then(() => '+arc+')') > 0,"the arc fades")
+  await page.until(arc+" === 0")
   assert.deepEqual(await page.evaluate("errors"),[])
 })
 
@@ -274,12 +267,11 @@ test("Finished rows settle with a resting pointer or focus on another row",optio
   const page = await crew(t)
   await page.evaluate('document.querySelector("[data-key=t1]").focus()')
   const {x,y} = await page.evaluate('document.querySelector("[data-key=t6]").getBoundingClientRect().toJSON()')
+  await page.evaluate('$("tree").addEventListener("pointermove",() => { window.moved = performance.now() })')
   await page.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:x+40,y:y+20})
   await page.evaluate('task(5,{state:"done",claimed_by:"w5",result:"Passed"}),frame()')
-  await wait(1900)
-  assert.equal(await page.count('[data-key=t5]'),1)
-  await wait(2200)
-  assert.equal(await page.count("[data-key=t5]"),0)
+  const held = await page.until('!document.querySelector("[data-key=t5]")',"performance.now()-moved")
+  assert.ok(held >= 2500,"the row left "+held+" ms after the pointer moved")
   assert.equal(await page.count("[data-key=history-lead]"),1)
   assert.equal(await page.evaluate("document.activeElement.dataset.key"),"t1")
   assert.deepEqual(await page.evaluate("errors"),[])

@@ -94,9 +94,9 @@ if (process.env.NODE_TEST_CONTEXT) describe("Interaction states",{concurrency:4}
     const page = await desktop(t,1440,900)
     await page.send("DOM.enable")
     await page.send("CSS.enable")
-    await page.evaluate("begin().then(() => { $('viewer-toggle').click(); $('recents').disabled = $('compose').disabled = false; return frame() })")
+    await page.evaluate("begin().then(() => { $('viewer-toggle').click(); return frame() })")
     const {root} = await page.send("DOM.getDocument",{depth:-1})
-    const buttons = ["#recents","#compose","#settings","#viewer-toggle","#sidebar-toggle",".viewer-bar [aria-label='Close viewer']"]
+    const buttons = ["#settings","#viewer-toggle","#sidebar-toggle",".viewer-bar [aria-label='Close viewer']"]
     for (const state of ["hover","active"]) {
       const looks = []
       for (const selector of buttons) {

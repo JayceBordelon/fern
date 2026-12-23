@@ -78,15 +78,6 @@
                 ],
                 "description": "The kind of work"
               },
-              "size": {
-                "type": "string",
-                "enum": [
-                  "small",
-                  "medium",
-                  "large"
-                ],
-                "description": "Expected scope of work, medium by default"
-              },
               "role": {
                 "type": "string",
                 "enum": [
@@ -114,11 +105,11 @@
               },
               "model": {
                 "type": "string",
-                "description": "Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus."
+                "description": "The model you are confident will do this task perfectly, an ID from routing_guide"
               },
               "effort": {
                 "type": "string",
-                "description": "Set an exact supported level. Omit it for the model's default. A retry after a failure raises it one level unless you set it.",
+                "description": "An exact supported level. Omit it for the model's default.",
                 "enum": [
                   "low",
                   "medium",
@@ -160,7 +151,8 @@
             "required": [
               "title",
               "prompt",
-              "kind"
+              "kind",
+              "model"
             ]
           }
         }
@@ -185,7 +177,7 @@
   },
   {
     "name": "task_release",
-    "description": "Start a held task. Tasks depending on a writer with its own branch are released once you have merged it. You can change its kind, size or prompt first.",
+    "description": "Start a held task, or change one that has not started. Tasks depending on a writer with its own branch are released once you have merged it. Name another model when the task cannot start on the one it has.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -207,19 +199,25 @@
           ],
           "description": "The kind of work"
         },
-        "size": {
-          "type": "string",
-          "enum": [
-            "small",
-            "medium",
-            "large"
-          ],
-          "description": "Expected scope of work, medium by default"
-        },
         "prompt": {
           "type": "string",
           "description": "The task, with one goal, clear boundaries and a check",
           "maxLength": 16384
+        },
+        "model": {
+          "type": "string",
+          "description": "Another model, an ID from routing_guide. Omit it to keep the one it has."
+        },
+        "effort": {
+          "type": "string",
+          "description": "An exact supported level. Omit it to keep the one it has.",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
         }
       },
       "required": [
@@ -229,7 +227,7 @@
   },
   {
     "name": "task_retry",
-    "description": "Put a failed task, or a done one you reported with report_failure, back in the queue for a new agent.",
+    "description": "Put a failed task, one that was interrupted by a restart, or a done one you reported with report_failure, back in the queue for a new agent.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -245,11 +243,11 @@
         },
         "model": {
           "type": "string",
-          "description": "Only if the user explicitly named a model. Use agy:claude-opus-5-5 for hosted Opus."
+          "description": "Another model, an ID from routing_guide. Omit it to keep the one of the last attempt."
         },
         "effort": {
           "type": "string",
-          "description": "Set an exact supported level. Omit it for the model's default. A retry after a failure raises it one level unless you set it.",
+          "description": "An exact supported level. Omit it to keep the one of the last attempt.",
           "enum": [
             "low",
             "medium",
@@ -377,7 +375,7 @@
   },
   {
     "name": "worker_send",
-    "description": "Message a working or waiting worker, or resume an idle one. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. Set re when answering a question. Only that closes it, and the reply names questions still open.",
+    "description": "Message a working or waiting worker, or resume an idle one or one that was interrupted by a restart. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. Set re when answering a question. Only that closes it, and the reply names questions still open.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -442,7 +440,7 @@
   },
   {
     "name": "report_failure",
-    "description": "Report a worker failure so Fern routes around weak models and tracks bad briefs. Call this when a finished worker produced a wrong, incomplete, broken, slow or costly result. Blame yourself honestly by setting blame to \"orchestrator\" when your brief was under-specified, missing context or misleading.",
+    "description": "Report a worker failure, so routing_guide shows it for that model and Fern tracks bad briefs. Call this when a finished worker produced a wrong, incomplete, broken, slow or costly result. Blame yourself honestly by setting blame to \"orchestrator\" when your brief was under-specified, missing context or misleading.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -487,7 +485,7 @@
   },
   {
     "name": "routing_guide",
-    "description": "Read optional model recommendations by domain. This does not start a worker or change routing.",
+    "description": "Read which models can start now, with price, efforts, quota left and recent failures, and how benchmarks compare them. Call it before you first queue, and again when a task fails or a model is refused.",
     "inputSchema": {
       "type": "object",
       "properties": {},

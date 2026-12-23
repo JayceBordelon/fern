@@ -120,15 +120,18 @@ pub use transport::ensure_daemon;
 pub mod callback;
 
 pub mod account;
+mod awake;
 pub mod commands;
 pub mod daemon;
 pub mod failures;
 pub mod handoff;
 pub mod harness;
 pub mod ingest;
+pub mod lead;
 mod process;
 mod prompts;
 pub mod router;
+mod session;
 pub mod store;
 pub mod sync;
 mod tasks;

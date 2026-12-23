@@ -977,6 +977,7 @@ fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf
         "mcp(fern/worker_state)".to_owned(),
         "mcp(fern/say)".to_owned(),
         "mcp(fern/roles_list)".to_owned(),
+        "mcp(fern/routing_guide)".to_owned(),
         "mcp(fern/task_queue)".to_owned(),
         "mcp(fern/task_list)".to_owned(),
         "mcp(fern/task_release)".to_owned(),
@@ -1911,6 +1912,7 @@ mod tests {
                 "mcp(fern/worker_state)",
                 "mcp(fern/say)",
                 "mcp(fern/roles_list)",
+                "mcp(fern/routing_guide)",
                 "mcp(fern/task_queue)",
                 "mcp(fern/task_list)",
                 "mcp(fern/task_release)",
@@ -2269,7 +2271,8 @@ mod tests {
                     }
                     for rule in [
                         "Assign one writer per shared change",
-                        "A failed task comes back to you. Read why, then task_retry or task_cancel",
+                        "A failed task comes back to you with its model, effort and cause",
+                        "You choose the model of every task",
                         "Ask workers for evidence and any checks they couldn't run",
                         "collect findings before sharing reviewers' conclusions",
                     ] {

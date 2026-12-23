@@ -14,6 +14,7 @@ use std::{
 use tauri::State;
 
 const MISSING: &str = "File removed or outside this workspace.";
+const REMOVED: &str = "The worktree with this file was removed.";
 const PRIVATE: &str = "Private file.";
 const DAMAGED: &str = "Could not read this archive.";
 const LARGE: &str = "Too large to preview.";
@@ -24,7 +25,6 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 pub struct Request {
     run: String,
-    key: Option<u64>,
     agent: Option<String>,
     path: String,
     view: Option<String>,
@@ -190,7 +190,7 @@ impl Request {
     // A relative path has exactly one root. An absolute link may identify a
     // registered worker, but never a different worker than the one requested.
     async fn resolve(&self, chat: &Chat) -> Result<File> {
-        let workspace = chat.workspace(&self.run, self.key).await?;
+        let workspace = chat.workspace(&self.run).await?;
         let path = self.path.clone();
         if path.is_empty() || path.len() > 8192 || path.contains('\0') || path.starts_with("//") {
             return Err(MISSING.into());
@@ -209,7 +209,7 @@ impl Request {
         if roots.is_empty() || (absolute && self.agent.is_none() && outside) {
             let trees = registered(&self.run).await?;
             for (id, tree) in trees.as_object().ok_or(MISSING)? {
-                if id == "lead" && workspace.is_some() {
+                if id == "lead" {
                     continue;
                 }
                 if id == agent || (absolute && self.agent.is_none()) {
@@ -221,14 +221,18 @@ impl Request {
             }
         }
         tokio::task::spawn_blocking(move || {
-            roots
+            let file = roots
                 .iter()
-                .find_map(|(id, root)| File::resolve(root, id, &path))
+                .find_map(|(id, root)| File::resolve(root, id, &path));
+            // Joining an absolute path to a root gives that path.
+            let gone = roots.iter().any(|(id, root)| {
+                id != "lead" && root.join(&path).starts_with(root) && !root.exists()
+            });
+            file.ok_or(if gone { REMOVED } else { MISSING })
         })
         .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| MISSING.into())
+        .map_err(|_| MISSING)?
+        .map_err(Into::into)
     }
 }
 
@@ -239,7 +243,7 @@ pub async fn view_load(
     request: Request,
 ) -> Result<Value> {
     if request.view.as_deref() == Some("diff") {
-        chat.workspace(&request.run, request.key).await?;
+        chat.workspace(&request.run).await?;
         // Deleted files have no destination on disk. Git verifies their names
         // against the registered checkout and reads the old blob by its base.
         let author = request.agent.as_deref().unwrap_or("lead");

@@ -1,11 +1,11 @@
-import {test} from "node:test"
+import {describe, test} from "node:test"
 import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
 import {createServer} from "node:http"
 import {browser, findChromium} from "./chromium.mjs"
 
 const chrome = findChromium()
-const options = {timeout:60000, skip:chrome ? false : "Set CHROME_BIN to exercise the viewer in Chromium."}
+const options = {timeout:30000, skip:chrome ? false : "Set CHROME_BIN to exercise the viewer in Chromium."}
 const ui = new URL("../ui/", import.meta.url)
 const read = name => JSON.parse(readFileSync(new URL(name, ui)))
 const csp = read("../src-tauri/tauri.conf.json").app.security.csp
@@ -55,6 +55,8 @@ async function page(t, width = 1024, height = 700) {
   await evaluate("(" + setup + ")(" + JSON.stringify(colors) + ")")
   return {run: (fn, arg) => evaluate("(" + fn + ")(" + JSON.stringify(arg) + ")"), shot, send}
 }
+
+describe("Viewer", {concurrency:4}, () => {
 
 test("Source selection, long lines, late reads, restart, focus and narrow layout", options, async t => {
   const {run} = await page(t)
@@ -120,11 +122,13 @@ test("HTML is sandboxed and SVG stays an image with no script, bridge or network
     const html = '<h1>Report</h1>' + script + '<img src="' + remote + '" onerror="parent.postMessage(1,\\x27*\\x27)">' +
       '<meta http-equiv="refresh" content="0;url=' + remote + '"><style>body{background:url(' + remote + ')}</style>'
     data.set("report.html", {kind:"html",text:html})
+    // A load event does not bubble, so catch it on the way down.
+    const loaded = new Promise(resolve => fixture.pane.addEventListener("load", resolve, {capture:true, once:true}))
     await viewer.open({path:"report.html"})
     const frame = $("iframe")
     check(frame.getAttribute("sandbox") === "" && frame.srcdoc.includes("Report"), "invalid HTML viewer")
     check(frame.srcdoc.includes("default-src 'none'"), "missing frame CSP")
-    await new Promise(resolve => setTimeout(resolve, 250))
+    await loaded
     check(!frame.contentDocument && !scripts, "accessed parent")
     check(!calls.some(([name]) => name === "view_reveal"), "opened automatically")
     $(".viewer-browser").click()
@@ -146,7 +150,7 @@ test("HTML is sandboxed and SVG stays an image with no script, bridge or network
 test("Live diffs stay on the visible hunk and preserve the current worktree on removal", options, async t => {
   const {run} = await page(t)
   await run(async () => {
-    const {viewer, $, check, data, groups, waitFor, pane} = fixture
+    const {viewer, $, check, data, groups, waitFor, pane, calls} = fixture
     const hunk = i => "@@ -" + i + " +"+ i +" @@\n-old " + i + "\n+new " + i + "\n"
     const text = Array.from({length:40}, (_, i) => hunk(i + 10)).join("")
     data.set("test.ts", {kind:"diff",text})
@@ -161,11 +165,15 @@ test("Live diffs stay on the visible hunk and preserve the current worktree on r
     check(before.includes("new 22"), "requested hunk")
     data.set("test.ts", {kind:"diff",text:hunk(1) + text})
     const file = {agent_id:"w3", path:"test.ts", run_id:"r", seq:1}
+    const loads = () => calls.filter(([name]) => name === "view_load").length, loaded = loads()
     viewer.file(file, false)
     viewer.file(file, true)
     viewer.file({...file, seq:2, run_id:"other"}, true)
-    await new Promise(resolve => setTimeout(resolve, 180))
-    check(!$(".fresh"), "replayed change")
+    // The viewer saves a scroll 120 ms later and loads a change after 100 ms, so a load would come first.
+    localStorage.clear()
+    pane.dispatchEvent(new Event("scroll"))
+    await waitFor(() => localStorage.length)
+    check(loads() === loaded, "replayed change")
     viewer.file({...file, seq:2}, true)
     await waitFor(() => $(".fresh"))
     check(before === at(), "visible hunk moved")
@@ -220,7 +228,7 @@ test("Markdown keeps relative links in the selected worktree and HTTPS in the co
     data.set("guide/a.rs", {kind:"source",text:"  let a = 1\n".repeat(20)})
     let web
     document.addEventListener("fern-link", event => { web = event.detail.href })
-    await viewer.open({run:"r",key:25,agent:"w1",path})
+    await viewer.open({run:"r",agent:"w1",path})
     const [external, folder, file] = document.querySelectorAll(".viewer-markdown .fern-link")
     external.click()
     check(web === "https://example.org", "bypassed web confirmation")
@@ -230,7 +238,7 @@ test("Markdown keeps relative links in the selected worktree and HTTPS in the co
     file.click()
     await waitFor(() => $(".at-line"))
     const request = calls.at(-1)[1].request
-    check(request.agent === "w1" && request.path === "guide/a.rs" && request.key === 25, "lost worktree or key")
+    check(request.agent === "w1" && request.path === "guide/a.rs", "lost worktree")
     check($(".viewer-status").textContent === "Lines 8 to 12", "lost link range")
     $('[aria-label="Back"]').click()
     await waitFor(() => $(".viewer-markdown"))
@@ -295,52 +303,52 @@ test("Files, diffs, Markdown and HTML wrap at every pane width in both themes", 
         await run(async ({width, theme}) => {
           document.documentElement.dataset.appearance = theme
           fixture.$("#viewer").style.width = width + "px"
-          await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 20)))
+          await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)))
         }, {width, theme})
         await shot("wrap-" + name + "-" + width + "-" + theme)
-      }
-      await run(name => {
-        const {pane, check, $} = fixture
-        const all = selector => [...pane.querySelectorAll(selector)]
-        check(pane.scrollWidth === pane.clientWidth, name + " scrolls sideways")
-        const boxes = range => [...range.getClientRects()].filter(rect => rect.width)
-        const rects = node => {
-          const range = document.createRange()
-          range.selectNodeContents(node)
-          return boxes(range)
-        }
-        for (const row of all(".source-line")) {
-          const text = rects(row.querySelector(".source-text"))
-          if (!text.length) continue
-          const gutter = row.querySelector(".line-numbers").getBoundingClientRect()
-          check(text.every(rect => rect.left >= gutter.right && rect.right <= pane.getBoundingClientRect().right + 1), "text outside its column")
-          for (const mark of row.querySelectorAll(".line-numbers > :not(:empty)")) {
-            const [box] = rects(mark)
-            check(!box || Math.abs(box.bottom - text[0].bottom) < 4, "number left the first row")
+        await run(name => {
+          const {pane, check, $} = fixture
+          const all = selector => [...pane.querySelectorAll(selector)]
+          check(pane.scrollWidth === pane.clientWidth, name + " scrolls sideways")
+          const boxes = range => [...range.getClientRects()].filter(rect => rect.width)
+          const rects = node => {
+            const range = document.createRange()
+            range.selectNodeContents(node)
+            return boxes(range)
           }
-          check(gutter.height === row.offsetHeight, "gutter does not fill the line")
-        }
-        // Words stay whole and only the unbroken string is split.
-        for (const node of all(".source-text, .hunk-head, td, th, pre")) {
-          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
-          while (walker.nextNode()) {
-            for (const {0:word, index} of walker.currentNode.data.matchAll(/[a-z]{2,}/gi)) {
-              if (word.length > 12) continue
-              const range = document.createRange()
-              range.setStart(walker.currentNode, index)
-              range.setEnd(walker.currentNode, index + word.length)
-              if (/[0-9]/.test(walker.currentNode.data[index - 1] + walker.currentNode.data[index + word.length])) continue
-              check(boxes(range).length === 1, "split the word " + word)
+          for (const row of all(".source-line")) {
+            const text = rects(row.querySelector(".source-text"))
+            if (!text.length) continue
+            const gutter = row.querySelector(".line-numbers").getBoundingClientRect()
+            check(text.every(rect => rect.left >= gutter.right && rect.right <= pane.getBoundingClientRect().right + 1), "text outside its column")
+            for (const mark of row.querySelectorAll(".line-numbers > :not(:empty)")) {
+              const [box] = rects(mark)
+              check(!box || Math.abs(box.bottom - text[0].bottom) < 4, "number left the first row")
+            }
+            check(gutter.height === row.offsetHeight, "gutter does not fill the line")
+          }
+          // Words stay whole and only the unbroken string is split.
+          for (const node of all(".source-text, .hunk-head, td, th, pre")) {
+            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+            while (walker.nextNode()) {
+              for (const {0:word, index} of walker.currentNode.data.matchAll(/[a-z]{2,}/gi)) {
+                if (word.length > 12) continue
+                const range = document.createRange()
+                range.setStart(walker.currentNode, index)
+                range.setEnd(walker.currentNode, index + word.length)
+                if (/[0-9]/.test(walker.currentNode.data[index - 1] + walker.currentNode.data[index + word.length])) continue
+                check(boxes(range).length === 1, "split the word " + word)
+              }
             }
           }
-        }
-        if (name === "markdown") check($("pre").scrollWidth === $("pre").clientWidth, "code block scrolls")
-        if (name === "tables") {
-          const [text, wide] = all(".table-scroll")
-          check(text.scrollWidth === text.clientWidth, "a table of text scrolls")
-          check(wide.scrollWidth > wide.clientWidth, "twelve columns were squeezed")
-        }
-      }, name)
+          if (name === "markdown") check($("pre").scrollWidth === $("pre").clientWidth, "code block scrolls")
+          if (name === "tables") {
+            const [text, wide] = all(".table-scroll")
+            check(text.scrollWidth === text.clientWidth, "a table of text scrolls")
+            check(wide.scrollWidth > wide.clientWidth, "twelve columns were squeezed")
+          }
+        }, name)
+      }
     }
   }
   await run(async () => {
@@ -381,10 +389,10 @@ test("The inline timeline diff still scrolls sideways", options, async t => {
   })
 })
 
-// Short lines, wrapped lines and wide glyphs, which no estimate gets right.
+// Short lines, wrapped lines and wide glyphs, which no estimate gets right. One sits just above the end.
 function mixedFile() {
   const {data, pane, check, $} = fixture
-  const line = i => i % 11 === 0 ? "// " + ("line " + i + " wraps ").repeat(3 + i % 29) : i % 17 === 0 ? "漢字".repeat(20 + i % 90) :
+  const line = i => i % 11 === 0 ? "// " + ("line " + i + " wraps ").repeat(3 + i % 29) : i % 17 === 6 ? "漢字".repeat(20 + i % 90) :
     i % 13 === 0 ? "" : "  const value" + i + " = " + i
   const lines = Array.from({length:3000}, (_, i) => line(i + 1))
   data.set("mixed.ts", {kind:"source", text:lines.join("\n")})
@@ -417,7 +425,7 @@ test("A large file with mixed line heights scrolls without jumps or gaps", optio
     const {viewer, check, pane, row, top, filled, frame, near, lines} = fixture
     await viewer.open({path:"mixed.ts"})
     check(pane.scrollWidth === pane.clientWidth, "a large file does not wrap")
-    for (const step of [1300, -1300]) {
+    for (const step of [2600, -2600]) {
       while (true) {
         const [line] = top(), before = row(line).getBoundingClientRect().bottom, at = pane.scrollTop
         pane.scrollTop += step
@@ -436,7 +444,8 @@ test("A large file with mixed line heights scrolls without jumps or gaps", optio
         check(row(3000) && fixture.visible(3000), "did not reach the end")
       } else check(top()[0] === 1 && pane.scrollTop <= 10, "did not reach the start")
     }
-    // End, Home and dragging the scrollbar land on lines that were never drawn.
+    // End, Home and dragging the scrollbar land on lines that were never drawn, so forget the walk.
+    await viewer.open({path:"mixed.ts"})
     pane.scrollTop = pane.scrollHeight
     await frame()
     await frame()
@@ -480,13 +489,16 @@ test("A large file keeps its place through links, marks, keys, resizes, history 
     await frame()
     same(place, "marking")
     row(target).querySelector(".line-numbers").focus({preventScroll:true})
-    for (let i = 0; i < 900; i++) {
+    // Walk past the last line that is drawn now, so the viewer has to draw more on the way.
+    const steps = +pane.querySelector(".source-line:last-child").dataset.line - target + 1
+    check(steps > 100 && target + steps < lines.length, "nothing left to draw after " + steps + " lines")
+    for (let i = 0; i < steps; i++) {
       document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true, cancelable:true}))
       if (i % 20 === 0) await frame()
     }
     await frame()
-    check($(".viewer-status").textContent === "Line " + (target + 900), "the keyboard stopped at " + $(".viewer-status").textContent)
-    check(document.activeElement.parentElement === row(target + 900) && visible(target + 900), "the keyboard lost its line")
+    check($(".viewer-status").textContent === "Line " + (target + steps), "the keyboard stopped at " + $(".viewer-status").textContent)
+    check(document.activeElement.parentElement === row(target + steps) && visible(target + steps), "the keyboard lost its line")
 
     pane.scrollTop += 137
     await frame()
@@ -528,10 +540,12 @@ test("A large file keeps its place through links, marks, keys, resizes, history 
     await frame()
     same(place, "a live edit")
     check(selection.toString() === chosen, "a live edit lost the selection")
+    row(from).querySelector(".line-numbers").focus({preventScroll:true})
     for (let i = 0; i < 25; i++) {
       pane.scrollTop -= 900
       await frame()
     }
+    check(pane.contains(document.activeElement), "scrolling away lost the keyboard")
     check(selection.toString() === chosen, "scrolling away lost the selection")
   })
 })
@@ -758,4 +772,6 @@ test("Colors in the middle of a long file follow the lines above", options, asyn
     await viewer.open({path:"long.py", line:7000})
     check($(".at-line .source-text > span > span").className === "tok-keyword", "string ran on")
   })
+})
+
 })

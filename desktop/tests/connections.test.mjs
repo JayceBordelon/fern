@@ -2,209 +2,242 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {initConnections,observeConnections} from "../ui/connections.js";
+import {chrome,desktop} from "./sidebar-page.mjs";
 
-const rust=readFileSync(new URL("../../cli/src/connections.rs",import.meta.url),"utf8");
-const AT=Date.UTC(2026,0,2,12,0);
+const styles=readFileSync(new URL("../ui/connections.css",import.meta.url),"utf8");
+const clients=["claude","codex","agy"];
 
 function element(tag){
   return {tag,children:[],dataset:{},className:"",
     append(...nodes){this.children.push(...nodes);},
+    prepend(...nodes){this.children.unshift(...nodes);},
     replaceChildren(...nodes){this.children=nodes;},
     setAttribute(name,value){this[name]=value;},
+    addEventListener(name,fn){this["on"+name]=fn;},
     all(match){return this.children.flatMap(node=>node.tag?[...match(node)?[node]:[],...node.all(match)]:[]);},
+    find(cls){return this.all(node=>node.className===cls)[0];},
     get textContent(){return this.children.map(node=>node.textContent??node).join("");},
     set textContent(text){this.children=text?[String(text)]:[];},
     set innerHTML(_){assert.fail("Client text must stay text");}
   };
 }
 
-// The refresh stand-in records each request and leaves the answer to the test.
+// Each request stays in flight until the test supplies that client's snapshot.
 function setup(){
-  globalThis.document={createElement:element};
+  const driver={value:"claude"}, prefs=element("dialog"), panel=element("details");
+  const nodes={"chat-driver":driver,preferences:prefs,"connections-panel":panel};
+  globalThis.document={createElement:element,getElementById:id=>nodes[id]};
   observeConnections();
   const root=element("div"), asked=[];
   initConnections(root,harness=>new Promise((resolve,reject)=>asked.push({harness,resolve,reject})));
-  const find=match=>root.all(match);
-  const button=name=>find(node=>node.tag==="button" && node.textContent.includes(name))[0];
-  return {root,asked,button,
-    press:name=>button(name).onclick(),
-    status:()=>find(node=>node.role==="status")[0].textContent,
-    notes:()=>find(node=>node.tag==="small").map(node=>node.textContent),
-    body:index=>find(node=>node.tag==="tbody")[index].children.slice(1),
-    rows(){return this.body(0).map(row=>row.children.map(cell=>cell.textContent));}
+  const section=key=>root.children.find(node=>node.dataset.client===key);
+  const button=key=>section(key).find("client-check");
+  const press=key=>button(key).onclick();
+  return {root,asked,section,button,press,
+    change(key){driver.value=key;prefs.onchange();},
+    rows:key=>section(key).all(node=>node.tag==="li"),
+    async check(key,snapshot){
+      const done=press(key), request=asked.at(-1);
+      assert.equal(request.harness,key);
+      if(snapshot instanceof Error)request.reject(snapshot);
+      else request.resolve(snapshot);
+      await done;
+    },
   };
 }
-const codex=(servers,more)=>({harness:"codex",state:"ok",complete:true,checked_ms:AT,servers,...more});
+const server=(name,status="connected",tools)=>({name,status,tools});
 
-test("Opening the panel asks no client, and a check needs one press",async()=>{
+test("The chat client opens first. Every client has its own setup, mark and agent access policy",()=>{
   const ui=setup();
-  assert.deepEqual(ui.asked,[]);
-  assert.deepEqual(ui.notes(),["Not checked","Not checked","Not checked"]);
-  assert.deepEqual(ui.rows(),[["Nothing reported yet."]]);
-  const first=ui.press("Claude Code"), node=ui.button("Claude Code");
-  await ui.press("Claude Code");
-  assert.deepEqual(ui.asked.map(request=>request.harness),["claude"]);
-  assert.equal(ui.notes()[1],"Checking…");
-  // The button keeps its place and its focus while the check runs.
-  assert.equal(node["aria-disabled"],"true");
-  assert.equal(node.disabled,undefined);
-  assert.equal(ui.button("Antigravity")["aria-disabled"],"false");
-  ui.asked[0].resolve({servers:[]});
-  await first;
-  assert.equal(ui.button("Claude Code"),node);
-  assert.equal(node.textContent,"Check Claude Code again");
-  assert.equal(node["aria-disabled"],"false");
-  assert.equal(ui.status(),"Claude Code lists 0 servers.");
-  assert.deepEqual(ui.rows(),[["No servers in the clients that answered."]]);
-});
-
-test("Clients are compared by exact name and only display fields are shown",async()=>{
-  const ui=setup();
-  observeConnections(codex([
-    {name:"linear",status:"auth",tools:[]},
-    {name:"fern",status:"connected",tools:["say"]},
-    {name:"GitHub",status:"connected",tools:["CANARY"]},
-    {name:"github",status:"connected",tools:["CANARY","CANARY"]},
-    {name:"slow",status:"configured",tools:[]},
-  ]));
-  const check=ui.press("Claude Code");
-  ui.asked[0].resolve({harness:"claude",state:"ok",complete:false,checked_ms:AT,error:"CANARY",servers:[
-    {name:"github",status:"approval",url:"CANARY",command:"CANARY"},
-    {name:"<b>notes</b>",status:"connected",env:{TOKEN:"CANARY"}},
-    {name:"odd",status:"constructor"},{name:{CANARY:1},status:"connected"},
-  ]});
-  await check;
-  const same=(a,b)=>assert.deepEqual([...a].sort(),[...b].sort());
-  same(ui.rows(),[
-    ["<b>notes</b>","Not set up","Connected","Not checked"],
-    ["github","Connected · 2 tools","Approval needed","Not checked"],
-    ["GitHub","Connected · 1 tool","Not listed","Not checked"],
-    ["linear","Sign-in needed","Not listed","Not checked"],
-    ["odd","Not set up","Unknown","Not checked"],
-    ["slow","No tools reported","Not listed","Not checked"],
-  ]);
-  assert.match(ui.notes()[0],/^As of [^,]+$/);
-  assert.match(ui.notes()[1],/^As of .+, some not shown$/);
-  assert.equal(ui.status(),"Claude Code lists 3 servers. 1 needs you. See Set up access.");
-  assert.ok(!ui.root.textContent.includes("CANARY"));
-  const approval=ui.root.all(node=>node.textContent==="Approval needed")[0];
-  assert.equal(approval.dataset.tone,"act");
-});
-
-test("A failed check never repeats the reason and replaces the old answer",async()=>{
-  const ui=setup();
-  const answer=async(settle,name="Antigravity")=>{
-    const check=ui.press(name);
-    settle(ui.asked.at(-1));
-    await check;
-  };
-  await answer(request=>request.resolve({state:"ok",complete:true,servers:[{name:"files",status:"configured"}]}));
-  assert.deepEqual(ui.rows(),[["files","Not checked","Not checked","On, not tested"]]);
-  for(const [settle,note,text] of [
-    [request=>request.reject(new Error("CANARY")),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
-    [request=>request.resolve(null),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
-    [request=>request.resolve({state:"CANARY",servers:[]}),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
-    [request=>request.resolve({state:"failed",servers:[],error:"CANARY"}),"No answer","Could not check Antigravity. Open Antigravity in this workspace to see why."],
-    [request=>request.resolve({state:"config",servers:[],error:"CANARY"}),"Bad settings file","Antigravity could not read its settings file ~/.gemini/config/mcp_config.json. Fix or remove it, then check again."],
-    [request=>request.resolve({state:"workspace",servers:[]}),"No workspace","Choose a workspace, then check again."],
-    [request=>request.resolve({state:"timeout",servers:[]}),"No answer in time","Antigravity did not answer in time. Try again."],
-    [request=>request.resolve({state:"missing",servers:[]}),"Not installed","Antigravity was not found. Install it, then check again."],
+  for(const [harness,logo,login,workers,access] of [
+    ["claude","claude",["/mcp"],"full","Only Fern agents with full access can use these servers."],
+    ["codex","openai",["codex mcp login <server-id>"],"none","Fern agents can't use these servers."],
+    ["agy","gemini",["/mcp","/plugin"],"all","Fern agents can use these servers."],
   ]){
-    await answer(settle);
-    assert.equal(ui.notes()[2],note);
-    assert.equal(ui.status(),text);
-    assert.deepEqual(ui.rows(),[["Nothing reported yet."]]);
-    assert.ok(!ui.root.textContent.includes("CANARY"));
+    ui.change(harness);
+    const sections=ui.root.children.slice(1), first=sections[0], toggle=first.find("client-toggle");
+    assert.deepEqual(sections.map(n=>n.dataset.client),[harness,...clients.filter(key=>key!==harness)]);
+    assert.deepEqual(sections.map(n=>n.find("client-servers").hidden),[false,true,true]);
+    assert.equal(toggle["aria-controls"],first.find("client-servers").id);
+    assert.ok(toggle.find("lab "+logo));
+    assert.equal(first.find("totals").textContent,"Not checked");
+    assert.deepEqual(first.all(n=>n.tag==="code").map(n=>n.textContent),[harness+" mcp add",...login]);
+    toggle.onclick();
+    assert.equal(toggle["aria-expanded"],"false");
+    observeConnections({harness,workers,servers:[server("docs")]});
+    assert.equal(first.find("workers").textContent,access);
+    assert.ok(first.find("client-servers").hidden);
   }
-  await answer(request=>request.resolve({state:"failed",servers:[]}),"Claude Code");
-  assert.equal(ui.status(),"Could not check Claude Code. Open Claude Code in this workspace to see why.");
-  await answer(request=>request.resolve({state:"failed",servers:[]}),"Codex");
-  assert.equal(ui.status(),"Could not check Codex. Open Codex in this workspace to see why.");
-  await answer(request=>request.resolve({state:"ok",complete:true,servers:[{name:"files",status:"configured"}]}));
-  assert.equal(ui.status(),"Antigravity lists 1 server.");
-  assert.deepEqual(ui.rows(),[["files","Not checked","Not checked","On, not tested"]]);
-  assert.deepEqual(ui.notes().slice(0,2),["No answer","No answer"]);
-  observeConnections(codex([{name:"files",status:"connected"}]));
-  assert.deepEqual(ui.rows(),[["files","Connected","Not checked","On, not tested"]]);
-  observeConnections(codex([],{state:"failed",complete:false}));
-  assert.equal(ui.notes()[0],"No answer");
+  assert.deepEqual(ui.asked,[]);
+  assert.match(ui.root.textContent,/server IDs, origins, status and tool counts/);
+  assert.match(ui.root.textContent,/on demand and can start MCP servers/);
+  assert.doesNotMatch(ui.root.textContent,/connections|Not set up|\x60/i);
 });
 
-test("A new chat or workspace drops every answer, including one still on its way",async()=>{
-  const ui=setup();
-  observeConnections(codex([{name:"before",status:"connected"}]));
-  const late=ui.press("Claude Code");
+test("Only the requesting client gets busy. A reset drops late replies without ending a newer check",async()=>{
+  const ui=setup(), button=ui.button("claude"), section=ui.section("claude");
+  const late=ui.press("claude");
+  await ui.press("claude");
+  assert.equal(ui.asked.length,1);
+  assert.equal(button["aria-disabled"],"true");
+  assert.equal(button.disabled,undefined);
+  assert.equal(ui.button("agy")["aria-disabled"],"false");
+  assert.equal(section.find("checked").textContent,"Checking…");
   observeConnections();
-  assert.deepEqual(ui.rows(),[["Nothing reported yet."]]);
-  assert.equal(ui.status(),"");
-  assert.equal(ui.notes()[1],"Not checked");
-  const next=ui.press("Claude Code");
-  assert.equal(ui.asked.length,2);
-  ui.asked[0].resolve({state:"ok",servers:[{name:"before",status:"connected"}]});
+  const next=ui.press("claude");
+  ui.asked[0].resolve({servers:[server("old")]});
   await late;
-  assert.equal(ui.notes()[1],"Checking…");
-  ui.asked[1].resolve({state:"ok",servers:[{name:"after",status:"connected"}],workspace:"ws-2"});
+  assert.equal(button["aria-disabled"],"true");
+  assert.deepEqual(ui.rows("claude"),[]);
+  ui.asked[1].resolve({servers:[],workspace:"new"});
   await next;
-  assert.deepEqual(ui.rows().map(row=>row[0]),["after"]);
-  // Two folders can hold different servers under one name.
-  const other=ui.press("Antigravity");
-  ui.asked[2].resolve({state:"ok",servers:[{name:"third",status:"disabled"}],workspace:"ws-3"});
-  await other;
-  assert.deepEqual(ui.rows(),[["third","Not checked","Not checked","Off"]]);
-  observeConnections({harness:"other",servers:[{name:"stranger",status:"connected"}]});
-  assert.deepEqual(ui.rows().map(row=>row[0]),["third"]);
+  assert.equal(ui.button("claude"),button);
+  assert.equal(button["aria-disabled"],"false");
+  assert.equal(button.textContent,"Check Claude Code");
+  assert.equal(section.all(n=>n.role==="status")[0].textContent,"Claude Code. No MCP servers.");
+  assert.match(section.textContent,/No MCP servers. Use claude mcp add/);
 });
 
-test("Worker access and status labels follow the Rust module",()=>{
+test("Only names, source, status and counts appear, with actionable rows first",async()=>{
   const ui=setup();
-  const table=[...rust.matchAll(/^ {4}\("(\w+)", (true|false), (true|false)\),$/gm)];
-  assert.deepEqual(table.map(([,name])=>name),["codex","claude","agy"]);
-  const [standard,full]=ui.body(1).map(row=>row.children.slice(1).map(cell=>cell.textContent));
-  table.forEach(([,name,plain,elevated],i)=>{
-    assert.equal(standard[i]==="Fern tools only",plain==="false",name);
-    assert.equal(full[i]==="Fern tools only",elevated==="false",name);
+  const claude=[
+    ["approval","act","project_docs","Project docs","Approval required",/approve the MCP server/],
+    ["auth","act","claude.ai Gmail","Gmail","Sign-in required",/\/mcp in Claude Code/,"claude.ai connector"],
+    ["unchecked","act","workspace","Workspace","Workspace untrusted",/trust prompt/],
+    ["failed","bad","unreachable","Unreachable","Failed to connect",/\/mcp/],
+    ["connected","on","plugin:slack:slack","Slack","Connected",null,"plugin"],
+    ["disabled","","archived","Archived","Disabled"],
+    ["denied","","personal","Personal","Rejected"],
+    ["constructor","","<b>notes</b>","<b>notes</b>","Unknown"],
+  ];
+  const data=claude.map(([status,,name])=>({...server(name,status),url:"CANARY",command:"CANARY",env:{TOKEN:"CANARY"}}));
+  await ui.check("claude",{servers:[...data.reverse(),server("fern"),{name:{CANARY:1}}]});
+  const rows=ui.rows("claude");
+  assert.equal(rows.length,claude.length);
+  assert.deepEqual(rows.map(n=>!!n.find("step")),[true,true,true,true,false,false,false,false]);
+  for(const [,tone,raw,label,status,step,source] of claude){
+    const item=rows.find(n=>n.find("server-name").children[0]===label);
+    assert.ok(item,raw);
+    if(raw!==label){
+      assert.equal(item.find("server-name").title,raw);
+      assert.equal(item.find("sr").textContent,"Server ID "+raw);
+    }
+    assert.equal(item.find("server-status").textContent,status);
+    assert.equal(item.find("server-status").dataset.tone,tone,raw+" should have the tone "+(tone||"none"));
+    if(tone)assert.ok(styles.includes("#connections [data-tone="+tone+"]"),tone+" has no style");
+    assert.equal(item.find("source")?.textContent,source);
+    if(step)assert.match(item.find("step").textContent,step);
+  }
+  assert.equal(ui.section("claude").find("totals").textContent,"1 connected · 4 require action");
+  await ui.check("codex",{servers:[server("codex_apps","connected",["CANARY"]),server("GitHub","auth"),server("github","configured")]});
+  await ui.check("agy",{servers:[server("github","configured"),{...server("maps","configured"),plugin:true}]});
+  assert.deepEqual(ui.rows("codex").map(n=>n.find("server-status").textContent),["Sign-in required","Connected","No tools reported"]);
+  assert.match(ui.rows("codex")[0].textContent,/codex mcp login/);
+  assert.equal(ui.rows("codex")[1].find("server-name").children[0],"Codex apps");
+  assert.equal(ui.rows("codex")[1].find("server-name").title,"codex_apps");
+  assert.equal(ui.rows("codex")[1].find("source").textContent,"built in");
+  assert.equal(ui.rows("codex")[1].find("tools").textContent,"1 tool");
+  assert.deepEqual(ui.rows("agy").map(n=>[n.find("source").textContent,n.find("server-status").textContent]),
+    [["user","On, not tested"],["plugin","On, not tested"]]);
+  assert.doesNotMatch(ui.root.textContent,/CANARY/);
+});
+
+test("A failed or incomplete check never claims an empty client or repeats the error",async()=>{
+  const ui=setup(), agy=ui.section("agy");
+  for(const [snapshot,label,fix] of [
+    [{complete:false,plugins_unavailable:true,servers:[server("files","configured")]},"Partial list",/Could not read Antigravity plugins.*agy plugin list --json/],
+    [{complete:false,servers:[]},"Partial list",/Some MCP servers may be missing/],
+    [new Error("CANARY"),"No response",/Open Antigravity/],
+    [null,"No response",/Open Antigravity/],
+    [{state:"constructor"},"No response",/Open Antigravity/],
+    [{state:"failed",error:"CANARY"},"No response",/Open Antigravity/],
+    [{state:"config",error:"CANARY"},"Invalid MCP config",/Fix the JSON in ~\/\.gemini\/config\/mcp_config\.json/],
+    [{state:"workspace"},"No workspace",/Choose a workspace/],
+    [{state:"timeout"},"Check timed out",/Retry the check/],
+    [{state:"missing"},"Not installed",/Install Antigravity/],
+  ]){
+    await ui.check("agy",snapshot);
+    assert.equal(agy.find("totals").textContent,label);
+    assert.match(agy.textContent,fix);
+    assert.equal(ui.rows("agy").length,snapshot?.servers?.length??0);
+    assert.doesNotMatch(agy.textContent,/No MCP servers|CANARY/);
+  }
+});
+
+test("A check keeps chat tool counts by exact name, only in this workspace and while connected",async()=>{
+  const ui=setup(), harness="claude", name="claude.ai Drive";
+  const report=tools=>observeConnections({harness,servers:[server(name,"connected",tools)]});
+  const check=(status="connected",workspace="one")=>ui.check(harness,{workspace,servers:[server(name,status),server("drive")]});
+  const counts=()=>ui.rows(harness).map(n=>n.find("tools")?.textContent);
+  report(["a","b"]);
+  await check();
+  assert.deepEqual(counts(),["2 tools",undefined]);
+  report([]);
+  await check();
+  assert.deepEqual(counts(),["0 tools",undefined]);
+  await check("disabled");
+  await check();
+  assert.deepEqual(counts(),[undefined,undefined]);
+  report(["a"]);
+  observeConnections({harness:"codex",workspace:"one",servers:[server(name)]});
+  await check("connected","two");
+  assert.deepEqual(counts(),[undefined,undefined]);
+  assert.deepEqual(ui.rows("codex"),[]);
+  observeConnections({harness:"other",servers:[server("unexpected")]});
+  assert.doesNotMatch(ui.root.textContent,/unexpected/);
+});
+
+test("A chat keeps the Intel hint until the next check of that program",async()=>{
+  const ui=setup();
+  await ui.check("codex",{servers:[],rosetta:true});
+  observeConnections({harness:"codex",servers:[]});
+  assert.match(ui.root.textContent,/built for Intel.*Apple silicon.*macOS 28/);
+  await ui.check("codex",{servers:[],rosetta:false});
+  assert.doesNotMatch(ui.root.textContent,/Intel/);
+});
+
+test("A refresh keeps focus and positions, including a long name in a narrow Settings window",
+  {skip:chrome?false:"Set CHROME_BIN to run Chromium"},async t=>{
+    const {send,evaluate}=await desktop(t,1100,820);
+    await evaluate(`{
+      const {core}=window.__TAURI__, invoke=core.invoke;
+      core.invoke=async (name,args)=>name==="discover_connections"?
+        new Promise(resolve=>{window.finish=resolve}):invoke(name,args);
+      $("settings").click();
+      $("connections-panel").open=true;
+      window.panel=$("connections");
+      window.positions=()=>Array.from(panel.querySelectorAll("button"),button=>{
+        const {x,y,width,height}=button.getBoundingClientRect();
+        return [x,y,width,height];
+      });
+    }
+    frame()`);
+    assert.equal(await evaluate('$("connections-panel").querySelector("summary").textContent'),"MCP servers");
+    for(const [width,count] of [[340,0],[1100,1],[340,40]]){
+      await send("Emulation.setDeviceMetricsOverride",{width,height:820,deviceScaleFactor:1,mobile:false});
+      const before=await evaluate(`(async()=>{
+        const {observeConnections}=await import("./connections.js");
+        window.check=panel.querySelector(".client-check");
+        window.snapshot={harness:$("chat-driver").value,complete:true,
+          servers:Array.from({length:${count}},(_,i)=>({name:i?"Server "+i:"X".repeat(80),
+            status:i===2?"auth":"connected",tools:["sample"]}))};
+        if(snapshot.servers.length)observeConnections(snapshot);
+        check.focus();
+        check.scrollIntoView({block:"center"});
+        await frame();
+        return positions();
+      })()`);
+      await evaluate("check.click();frame()");
+      assert.deepEqual(await evaluate("positions()"),before);
+      assert.equal(await evaluate('panel.querySelectorAll("li").length'),count);
+      await evaluate('finish(snapshot); frame()');
+      // New content can lengthen the list. The control used to load it stays put.
+      const after=await evaluate("positions()");
+      assert.deepEqual(after[1],before[1]);
+      if(count)assert.deepEqual(after,before);
+      assert.equal(await evaluate("document.activeElement===check"),true);
+      assert.deepEqual(await evaluate(`[$("preferences"),panel,...panel.querySelectorAll("li,.server-name,.client-head")]
+        .filter(node=>node.scrollWidth>node.clientWidth).map(node=>node.id||node.className)`),[]);
+    }
+    assert.deepEqual(await evaluate("errors"),[]);
   });
-  assert.match(full[1],/without prompts/);
-  const [,documented]=/- `status` is ([\s\S]+?) or `unknown`/.exec(rust);
-  const known=[...documented.matchAll(/`(\w+)`/g)].map(([,status])=>status);
-  assert.equal(known.length,8);
-  observeConnections({harness:"agy",servers:known.map(status=>({name:status,status}))});
-  assert.equal(ui.rows().length,known.length);
-  for(const [name,,,label] of ui.rows())assert.notEqual(label,"Unknown",name);
-});
-
-test("The stylesheet takes every color from the palette and styles each tone",()=>{
-  const css=readFileSync(new URL("../ui/connections.css",import.meta.url),"utf8").replace(/\/\*[^]*?\*\//g,"");
-  const {tones,desktop}=JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url)));
-  const known=[...Object.keys(tones),...Object.keys(desktop.colors),"mono","dot","edge"];
-  for(const [,name] of css.matchAll(/var\(--([\w-]+)/g))assert.ok(known.includes(name),name);
-  for(const [,body] of css.matchAll(/\{([^}]*)\}/g))assert.doesNotMatch(body,/#[\da-f]{3}|rgb|hsl/i);
-  const ui=setup();
-  observeConnections(codex(["connected","auth","failed"].map(status=>({name:status,status}))));
-  for(const {dataset} of ui.root.all(node=>node.dataset.tone))assert.ok(css.includes("[data-tone="+dataset.tone+"]"));
-});
-
-test("Every client has its own check and setup steps",()=>{
-  const ui=setup();
-  for(const name of ["Codex","Claude Code","Antigravity"])void ui.press(name);
-  assert.deepEqual(ui.asked.map(({harness})=>harness),["codex","claude","agy"]);
-  const commands=ui.root.all(node=>node.tag==="code").map(node=>node.textContent);
-  assert.deepEqual(commands,["codex mcp add","codex mcp login","claude mcp add","/mcp","agy mcp add","/mcp"]);
-  assert.ok(!ui.root.textContent.includes("`"));
-  assert.match(ui.root.textContent,/never copies access/);
-});
-
-test("An Intel client on Apple silicon is named until the next check",async()=>{
-  const ui=setup(), check=ui.press("Codex");
-  ui.asked[0].resolve(codex([],{rosetta:true}));
-  await check;
-  assert.match(ui.status(),/This Codex is built for Intel, .* Install its Apple silicon version\./);
-  assert.match(ui.notes()[0],/Intel version$/);
-  // A chat reports servers without looking at the program.
-  observeConnections(codex([]));
-  assert.match(ui.notes()[0],/Intel version$/);
-  const again=ui.press("Codex");
-  ui.asked[1].resolve(codex([],{rosetta:false}));
-  await again;
-  assert.doesNotMatch(ui.notes()[0]+ui.status(),/Intel/);
-});

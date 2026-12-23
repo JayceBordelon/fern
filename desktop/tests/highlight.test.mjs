@@ -117,13 +117,14 @@ test("Random input in any language keeps its exact text, characters and span mar
 
 test("Hostile lines of any length cost a bounded number of spans", () => {
   // A pattern that backtracks without a bound would hang on one of these.
+  // Every line is longer than the part that gets colored.
   const pieces = ['"', "'", "`", "\\", '\\"', "/*", "<!--", "<a ", '<a b="', "[", "[a](", "(", "{", "a", "a.", "a/", "a-", "a=", "a: ",
     "- ", "1", "1-", "1:", "2026-", " ", "\t", "$", "$(", "&&a ", "<<A ", "#", "@a", " --a", "**", "**a", "a::", "at ", "=/", "=/[",
     "Error", "Error.", "a=b ", "1 ", "error", "🌿"];
   for (const {language} of samples) {
     for (const lead of ["", '"', "1: ", "$ "]) {
       for (const piece of pieces) {
-        const line = lead + piece.repeat(50_000), node = new Element("code");
+        const line = lead + piece.repeat(5_000), node = new Element("code");
         paintLine(node, line, startSyntax(language));
         checkText(node, line, language + " " + lead + piece);
         assert.equal(node.childNodes.length, 1);

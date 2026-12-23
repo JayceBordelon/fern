@@ -52,7 +52,7 @@ desktop_check() {
     npm test --prefix desktop
     ./desktop/tests/linux-package.sh
   fi
-  (cd desktop/src-tauri && cargo test --locked --all-features "$@")
+  ./scripts/check desktop "$@"
 }
 
 desktop_package() {

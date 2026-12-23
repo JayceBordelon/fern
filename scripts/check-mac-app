@@ -97,8 +97,8 @@ curl -fs --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null "$health" |
 }
 [ "$(field fern)" = "$version" ] || fail "Expected engine $version, not $(field fern)"
 
-# A loaded page follows the run and so counts as a viewer of the engine.
-(isolated "$bin/fern-desktop" --workspace "$tmp/home" --attach r00000000000000000000000000000000) >"$tmp/window.log" 2>&1 &
+# A loaded page opens the session, follows its run and so counts as a viewer of the engine.
+(isolated "$bin/fern-desktop" --workspace "$tmp/home") >"$tmp/window.log" 2>&1 &
 app_window=$!
 tries=0
 until [ "$(field viewers)" -gt 0 ]; do

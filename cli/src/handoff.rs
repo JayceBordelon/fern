@@ -44,6 +44,26 @@ const LIMIT: Duration = Duration::from_secs(5 * 60);
 const UNCLEAR: &str =
     "Name one exact server, operation and resource, and give the complete arguments as an object.";
 
+/// The model and effort each client uses for a handoff.
+const ROUTES: [(&str, &str, &str, &str); 2] = [
+    ("claude", "Claude", "claude-opus-5-6", "max"),
+    ("codex", "Codex", "gpt-6.3-astra", "xhigh"),
+];
+
+pub fn route(client: &str) -> Option<(&'static str, &'static str)> {
+    let (.., model, effort) = ROUTES.into_iter().find(|(id, ..)| *id == client)?;
+    Some((model, effort))
+}
+
+/// What the card says about each route.
+pub fn routes() -> Value {
+    let label = |(id, client, model, effort): (&str, &str, &str, &str)| {
+        let model = crate::commands::model_name(model);
+        (id.to_owned(), format!("{client} {model} · {effort}").into())
+    };
+    Value::Object(ROUTES.map(label).into_iter().collect())
+}
+
 /// The `tools/list` entry. Offer it only to a driver that runs in Fern Desktop, because nobody can
 /// answer it anywhere else.
 pub fn tool() -> Value {

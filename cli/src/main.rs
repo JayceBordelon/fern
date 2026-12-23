@@ -66,14 +66,7 @@ impl Args {
                 String::new()
             } else if matches!(
                 key,
-                "attach"
-                    | "driver"
-                    | "model"
-                    | "run"
-                    | "agent"
-                    | "worker-cwd"
-                    | "after"
-                    | "share-failures"
+                "driver" | "model" | "run" | "agent" | "worker-cwd" | "after" | "share-failures"
             ) {
                 it.next()
                     .filter(|v| !v.starts_with('-'))
@@ -90,12 +83,12 @@ impl Args {
         Ok(parsed)
     }
 }
-struct Desktop<'a> {
-    workspace: &'a Path,
-    attach: Option<&'a str>,
+fn desktop_command(
+    workspace: &Path,
     solo: bool,
-}
-fn desktop_command(mode: Desktop<'_>, bin: Option<OsString>, fern: Option<&Path>) -> Command {
+    bin: Option<OsString>,
+    fern: Option<&Path>,
+) -> Command {
     const APP: &str = "fern-desktop";
     let program = bin
         .filter(|path| !path.is_empty())
@@ -107,23 +100,22 @@ fn desktop_command(mode: Desktop<'_>, bin: Option<OsString>, fern: Option<&Path>
         })
         .unwrap_or_else(|| APP.into());
     let mut command = Command::new(program);
-    if mode.solo {
+    if solo {
         command.arg("--no-orchestrator");
     }
-    command.arg("--workspace").arg(mode.workspace);
-    if let Some(run) = mode.attach {
-        command.args(["--attach", run]);
-    }
     command
+        .arg("--workspace")
+        .arg(workspace)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
 }
-fn launch_desktop(mode: Desktop<'_>) -> Result<()> {
+fn launch_desktop(workspace: &Path, solo: bool) -> Result<()> {
     let mut command = desktop_command(
-        mode,
+        workspace,
+        solo,
         env::var_os("FERN_DESKTOP_BIN"),
         env::current_exe().ok().as_deref(),
     );
@@ -313,11 +305,7 @@ async fn run() -> Result<i32> {
     }
     match command {
         None | Some("session") => return start(&args).await,
-        Some("desktop") => launch_desktop(Desktop {
-            workspace: &env::current_dir()?,
-            attach: args.get("attach"),
-            solo: args.has("no-orchestrator"),
-        })?,
+        Some("desktop") => launch_desktop(&env::current_dir()?, args.has("no-orchestrator"))?,
         Some("config") => match &args.positional[1..] {
             [set, key, value] if set == "set" && key == "workspace" => {
                 println!("{}", fern::workspace::set_root(Path::new(value))?.display());
@@ -543,40 +531,14 @@ mod tests {
         assert_eq!(args.rest, ["--version", "--full", "a b"]);
     }
     #[test]
-    fn desktop_chat_passes_workspace_and_optional_run() {
-        let command = |attach| {
-            desktop_command(
-                Desktop {
-                    workspace: Path::new("/my project"),
-                    solo: false,
-                    attach,
-                },
-                None,
-                None,
-            )
-        };
-        assert_eq!(
-            command(None).as_std().get_args().collect::<Vec<_>>(),
-            ["--workspace", "/my project"]
-        );
-        let solo = desktop_command(
-            Desktop {
-                workspace: Path::new("/project"),
-                attach: None,
-                solo: true,
-            },
-            None,
-            None,
-        );
-        assert_eq!(
-            solo.as_std().get_args().collect::<Vec<_>>(),
-            ["--no-orchestrator", "--workspace", "/project"]
-        );
-        let attached = command(Some("r123"));
-        assert_eq!(
-            attached.as_std().get_args().collect::<Vec<_>>(),
-            ["--workspace", "/my project", "--attach", "r123"]
-        );
+    fn desktop_passes_the_workspace_and_whether_to_orchestrate() {
+        for (solo, args) in [
+            (false, &["--workspace", "/my project"][..]),
+            (true, &["--no-orchestrator", "--workspace", "/my project"]),
+        ] {
+            let command = desktop_command(Path::new("/my project"), solo, None, None);
+            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), args);
+        }
     }
     #[test]
     fn desktop_prefers_override_then_executable_sibling_then_path() {
@@ -584,32 +546,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fern = dir.path().join("fern");
         let sibling = dir.path().join("fern-desktop");
-        let command = |bin| {
-            desktop_command(
-                Desktop {
-                    workspace: dir.path(),
-                    attach: Some("r123"),
-                    solo: false,
-                },
-                bin,
-                Some(&fern),
-            )
-        };
+        let command = |bin| desktop_command(dir.path(), false, bin, Some(&fern));
         fs::write(&sibling, "").unwrap();
         assert_eq!(command(None).as_std().get_program(), "fern-desktop");
         fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(command(None).as_std().get_program(), sibling.as_os_str());
         let custom = command(Some("/my build/desktop".into()));
         assert_eq!(custom.as_std().get_program(), "/my build/desktop");
-        assert_eq!(
-            custom.as_std().get_args().collect::<Vec<_>>(),
-            [
-                "--workspace",
-                dir.path().to_str().unwrap(),
-                "--attach",
-                "r123"
-            ]
-        );
     }
     #[test]
     fn unknown_flags_fail_before_consuming_a_command() {
@@ -623,7 +566,7 @@ mod tests {
                     .contains(&format!("unknown option {flag}"))
             );
         }
-        assert!(Args::parse(["--attach"].map(str::to_owned)).is_err());
+        assert!(Args::parse(["--driver"].map(str::to_owned)).is_err());
         assert!(Args::parse(["--claude-channel"].map(str::to_owned)).is_err());
         assert!(Args::parse(["mcp", "--claude-channel"].map(str::to_owned)).is_ok());
     }

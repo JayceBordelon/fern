@@ -1,5 +1,5 @@
 // Every screen of the window, in one order that a single page can walk through. Each function
-// runs in the page of sidebar-page.mjs and drives the real modules through the Tauri messages.
+// runs in the page of sidebar-page.mjs and drives the real modules through the scripted daemon.
 export const scenes = {
   // Install the replies the panels ask Rust for. Later scenes change `replies`.
   async empty() {
@@ -49,14 +49,6 @@ export const scenes = {
       const known = await invoke(name,args)
       return Object.hasOwn(window.replies,name) ? window.replies[name](args) : known
     }
-    window.until = async test => {
-      for (let i = 0; !test(); i++) {
-        if (i > 200) throw new Error("Timed out waiting for "+test)
-        await new Promise(resolve => setTimeout(resolve,10))
-      }
-      return frame()
-    }
-    window.say = text => { $("message").value = text; $("message").oninput() }
     window.named = (label,root = document) => Array.from(root.querySelectorAll("button"))
       .find(node => node.checkVisibility() && node.textContent.trim().startsWith(label))
     window.picture = png
@@ -64,9 +56,9 @@ export const scenes = {
     window.dismiss = () => { for (const node of document.querySelectorAll("dialog[open]")) node.close() }
     $("message").placeholder ||= "How can I help?"
   },
-  commands() { return (say("/"),until(() => !$("commands").hidden)) },
+  commands() { return (type("/"),until(() => !$("commands").hidden)) },
   async images() {
-    say("")
+    type("")
     const bytes = await (await fetch(picture())).blob()
     const data = new DataTransfer()
     for (const name of ["map.png","profile.png"]) data.items.add(new File([bytes],name,{type:"image/png"}))
@@ -93,7 +85,7 @@ export const scenes = {
     $("mode").value = "stop"
     $("mode").dispatchEvent(new Event("change",{bubbles:true}))
     named("Delete",$("learning")).click()
-    $("reconnect").hidden = $("agy-hint").hidden = $("routes").hidden = false
+    $("agy-hint").hidden = false
     $("icon-error").textContent = "Could not change the icon."
     $("page-error").textContent = "Your browser did not open."
   },
@@ -133,17 +125,14 @@ export const scenes = {
   },
   recall: async () => {
     dismiss()
-    say("Draw the trail profile")
+    type("Draw the trail profile")
     await until(() => !$("recall").hidden)
     $("recall").querySelector("details").open = true
     $("recall").querySelector("input").click()
   },
   async streaming() {
     $("composer").requestSubmit()
-    await until(() => calls.some(({name}) => name === "chat_open"))
-    chat("ready",{thread:"thread",run,items:[]})
-    chat("sent",{turn:"first"})
-    connection("live")
+    await until(() => document.querySelector(".note-receipt"))
     document.querySelector(".note-receipt").open = true
     chat("plan",{steps:[{step:"Read",status:"completed"},{step:"Draw",status:"inProgress"},{step:"Check",status:"pending"}]})
     for (const [id,status] of ["completed","failed","declined","interrupted","inProgress"].entries())
@@ -203,35 +192,58 @@ export const scenes = {
     for (const node of document.querySelectorAll("#messages details")) node.open = true
     chat("handoff",{request:7,state:"done",client:"codex",server:"linear",operation:"create_issue",status:"done"})
     chat("handoff",{request:8,state:"done",client:"codex",server:"mail",operation:"send",status:"failed"})
-    chat("interrupt_failed",{message:"Could not stop the reply."})
-    for (const text of ["Use kilometers","Label the axes","Check both themes"]) {
-      say(text)
-      $("composer").requestSubmit()
-    }
+    chat("notice",{message:"Could not stop the reply.",stopping:false})
+    for (const text of ["Use kilometers","Label the axes","Check both themes"]) await window.send(text)
     await until(() => document.querySelectorAll(".followups li").length === 3)
   },
   async waiting() {
     chat("notice",{message:"The client needs a decision.",approval:true})
-    chat("closed",{message:"The client disconnected."})
-    await until(() => named("Send again"))
-    $("outbox").querySelectorAll("li")[1].querySelector("button:nth-of-type(2)").click()
-    await frame()
+    chat("done",{status:"failed",message:"The client disconnected."})
+    daemon.items[0].status = "unconfirmed"
+    daemon.waiting("unconfirmed")
+    named("Edit",$("outbox").querySelectorAll("li")[1]).click()
+    await until(() => $("outbox").querySelector("textarea:not([hidden])"))
     const field = $("outbox").querySelector("textarea:not([hidden])")
     field.value = ""
     field.oninput()
   },
   async ended() {
-    for (let node; node = named("Cancel",$("outbox")) || named("Remove",$("outbox"));) node.click()
-    await frame()
+    for (let node; node = named("Cancel",$("outbox")) || named("Remove",$("outbox"));) {
+      node.click()
+      await frame()
+    }
     chat("notice",{message:"The client needs a decision.",approval:true})
     await until(() => {
       $("transcript").scrollTop = 0
       return !$("latest").hidden
     })
   },
+  // The client is silent during a turn, and then the session cannot go on.
+  async silent() {
+    chat("turn",{id:"silent",text:"How far is it?"})
+    chat("quiet",{seconds:64})
+    await until(() => !$("replace").hidden)
+  },
+  async trouble() {
+    chat("done",{status:"failed",message:"Claude Code exited."})
+    chat("trouble",{message:"Claude Code exits right after it starts.",offer:["replace","restart"]})
+    await frame()
+  },
+  async refused() {
+    chat("trouble",{message:null})
+    daemon.refuse.restart = {code:"agents",message:"Finish or cancel these first.",agents:[{id:"w1",title:"Draw the profile",state:"working"},{id:"t4",title:"Check it",state:"queued"}]}
+    await window.send("/restart")
+  },
+  async offline() {
+    daemon.refuse = {}
+    type("")
+    daemon.drop()
+    await frame()
+  },
   async crew() {
-    chat("ready",{thread:"thread",run,items:[]})
-    connection("live")
+    daemon.rows = []
+    daemon.back()
+    connection("connecting")
     const states = [["claude-sonnet-5-6","in_progress"],["gpt-6.3-astra","in_progress"],["agy:claude-opus-5-5","failed"],
       ["gemini-4-neon","done"],["claude-haiku-5-5","in_progress"],["claude-fable-5-2","stopped"],["other","in_progress"]]
     states.forEach(([model,state],i) => {
@@ -245,6 +257,7 @@ export const scenes = {
     for (let n = 10; n < 18; n++) task(n,{title:"Queued "+n})
     row("agent",{agent_id:"abc",parent_id:"w1",role:"explore",title:"Read heights"})
     row("event",{agent_id:"abc",kind:"agent_start"})
+    connection("live")
     row("queue",{running:4,paused:"Plan usage is at 95%"})
     mail({from:"lead",to:"w1",kind:"note",text:"Use the new axes."})
     mail({from:"w1",to:"w2",kind:"note",text:"The axes are ready."})
@@ -306,17 +319,12 @@ export const scenes = {
     document.dispatchEvent(new CustomEvent("fern-view",{detail:{run,agent:"w1",path:"docs/map.png",from:"lead"}}))
     await until(() => document.querySelector(".viewer-accept")?.checkVisibility())
   },
-  async recent() {
-    document.querySelector(".viewer-bar [aria-label='Close viewer']").click()
-    $("recents").click()
-    for (const node of $("recent-chats").querySelectorAll("details")) node.open = true
-  },
   console() {
+    document.querySelector(".viewer-bar [aria-label='Close viewer']").click()
     dismiss()
     // xterm.js draws the screen. Everything around it is Fern's.
     $("terminal").hidden = $("end-client").hidden = false
     $("transcript").hidden = $("dock").hidden = true
-    $("recents").disabled = $("compose").disabled = true
     $("terminal-note").textContent = "Interactive session · /project"
   }
 }

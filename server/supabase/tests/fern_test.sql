@@ -1,5 +1,5 @@
 begin;
-select plan(83);
+select plan(94);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-00000000000a', 'a@example.com'),
@@ -43,6 +43,7 @@ select ok(
   ),
   'failures has index on (user_id, occurred_at desc)'
 );
+select has_index('fern', 'failures', 'failures_occurred_at', 'occurred_at', 'the purge finds old failures by an index on occurred_at');
 
 create function pg_temp.act_as(who uuid) returns void language sql as $$
   select set_config('role', 'authenticated', true),
@@ -54,6 +55,7 @@ select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
 select throws_ok($$insert into fern.preferences (user_id, document) values (auth.uid(), '{"version":2,"share_failures":false}')$$, '42501', null, 'caller cannot supply preferences user_id');
 select throws_ok($$insert into fern.preferences (document, updated_at) values ('{"version":2,"share_failures":false}', now())$$, '42501', null, 'caller cannot supply preferences updated_at');
 select throws_ok($$insert into fern.preferences (document) values ('[]')$$, '23514', null, 'preferences must be an object');
+select throws_ok($$insert into fern.preferences (document) values ('"text"')$$, '23514', null, 'preferences cannot be a bare value');
 select throws_ok($$insert into fern.preferences (document) values ('{"version":1,"share_failures":false}')$$, '23514', null, 'preferences require version 2');
 select throws_ok($$insert into fern.preferences (document) values ('{"version":"2","share_failures":false}')$$, '23514', null, 'version must be a number');
 select throws_ok($$insert into fern.preferences (document) values ('{"share_failures":false}')$$, '23514', null, 'version is required');
@@ -63,11 +65,19 @@ select throws_ok($$insert into fern.preferences (document) values ('{"version":2
 select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"share_failures":false,"extra":1}')$$, '23514', null, 'unknown preferences keys are rejected');
 select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":"","model":"m","share_failures":false}')$$, '23514', null, 'empty harness is rejected');
 select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":"claude","model":"   ","share_failures":false}')$$, '23514', null, 'whitespace model is rejected');
-select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":123,"share_failures":false}')$$, '23514', null, 'non-string harness is rejected');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":"codex","share_failures":false}')$$, '23514', null, 'a harness without a model is rejected');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"model":"gpt-6-luna","share_failures":false}')$$, '23514', null, 'a model without a harness is rejected');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":"unknown","model":"gpt-6-luna","share_failures":false}')$$, '23514', null, 'an unknown harness is rejected');
+select throws_ok($$insert into fern.preferences (document) values ('{"version":2,"harness":"claude","model":123,"share_failures":false}')$$, '23514', null, 'a model that is not a string is rejected');
 
 select lives_ok($$insert into fern.preferences (document) values ('{"version":2,"share_failures":false}')$$, 'minimal preferences document is accepted');
 select lives_ok($$update fern.preferences set document = '{"version":2,"harness":null,"model":null,"share_failures":false}'$$, 'null harness and model are accepted');
-select throws_ok($$update fern.preferences set user_id = gen_random_uuid()$$, '42501', null, 'caller cannot change preferences user_id');
+select lives_ok(
+  format($$update fern.preferences set document = '{"version":2,"harness":"%s","model":"m","share_failures":false}'$$, harness),
+  harness || ' is accepted as the harness'
+) from unnest(array['claude', 'codex', 'agy']) as harness;
+-- A caller's own id would pass the policy, so this shows that the column is not granted.
+select throws_ok($$update fern.preferences set user_id = auth.uid()$$, '42501', null, 'caller cannot write preferences user_id');
 select throws_ok($$update fern.preferences set updated_at = now()$$, '42501', null, 'caller cannot forge preferences updated_at');
 
 reset role;
@@ -140,6 +150,10 @@ select throws_ok($$
   insert into fern.failures (occurred_at, output) values (now() + interval '6 minutes', '\x1f8b0800'::bytea)
 $$, '23514', null, 'a failure in the future is rejected');
 
+select throws_ok($$
+  insert into fern.failures (output) values ('\x1f8b0800'::bytea)
+$$, '23502', null, 'a failure without a date, which the purge would never find, is rejected');
+
 -- Repo xor output, SHA format, output size, doing array and enum constraints.
 select throws_ok($$
   insert into fern.failures (occurred_at) values (now())
@@ -176,6 +190,10 @@ select throws_ok($$
   insert into fern.failures (occurred_at, repo, base_sha, head_sha)
   values (now(), 'org/repo', 'g' || repeat('a', 39), repeat('b', 40))
 $$, '23514', null, 'non-hex SHA is rejected');
+select throws_ok($$
+  insert into fern.failures (occurred_at, repo, base_sha, head_sha)
+  values (now(), 'org/repo', repeat('a', 40), repeat('b', 39))
+$$, '23514', null, 'the format holds for head_sha too');
 select throws_ok($$
   insert into fern.failures (occurred_at, base_sha, output)
   values (now(), repeat('a', 40), '\x1f8b0800'::bytea)
@@ -236,19 +254,27 @@ select throws_ok($$
   insert into fern.failures (occurred_at, kind, output) values (now(), 'other', '\x1f8b0800'::bytea)
 $$, '23514', null, 'legacy other kind is rejected');
 select throws_ok($$
-  insert into fern.failures (occurred_at, kind, output) values (now(), 'custom', '\x1f8b0800'::bytea)
-$$, '23514', null, 'invalid kind value is rejected');
+  insert into fern.failures (occurred_at, task_type, output) values (now(), 'other', '\x1f8b0800'::bytea)
+$$, '23514', null, 'invalid task_type is rejected');
+select lives_ok($$
+  insert into fern.failures (occurred_at, task_type, output)
+  select now(), task_type, '\x1f8b0800'::bytea
+  from unnest(array['explore', 'research', 'implement', 'implement_hard', 'review', 'long_horizon', 'quick']) as task_type
+$$, 'every kind of work the router knows is accepted as task_type');
 
 -- Another user cannot read, update or delete user A's rows.
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000b');
 select is((select count(*)::int from fern.preferences), 0, 'user B sees no preferences of user A');
 select is((select count(*)::int from fern.failures), 0, 'user B sees no failures of user A');
-with changed as (update fern.preferences set document = '{"version":2,"share_failures":false}' returning user_id)
-select is((select count(*)::int from changed), 0, 'user B cannot update user A preferences');
-with removed as (delete from fern.preferences returning user_id)
-select is((select count(*)::int from removed), 0, 'user B cannot delete user A preferences');
-with removed as (delete from fern.failures returning id)
-select is((select count(*)::int from removed), 0, 'user B cannot delete user A failures');
+-- A filter or a returning clause would bring in the select policy and hide a hole in the others. So these
+-- commands have neither, and the owner of the tables counts what is left.
+select lives_ok($$update fern.preferences set document = '{"version":2,"share_failures":false}'$$, 'an update by user B finds no row of user A');
+delete from fern.preferences;
+delete from fern.failures;
+reset role;
+select is((select document->>'share_failures' from fern.preferences where user_id = '00000000-0000-4000-8000-00000000000a'), 'true', 'user B can neither update nor delete user A preferences');
+select is((select count(*)::int from fern.failures where user_id = '00000000-0000-4000-8000-00000000000a'), 13, 'user B cannot delete user A failures');
+select pg_temp.act_as('00000000-0000-4000-8000-00000000000b');
 select throws_ok($$
   insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
 $$, '42501', null, 'user A share_failures does not authorize user B');
@@ -260,14 +286,14 @@ select is((select count(*)::int from fern.failures), 1, 'user B sees only their 
 
 -- Turning share_failures off blocks new inserts while allowing reads and deletes of own rows.
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
-select is((select count(*)::int from fern.failures), 6, 'user A sees only their own six failures');
+select is((select count(*)::int from fern.failures), 13, 'user A sees only their own failures');
 update fern.preferences set document = '{"version":2,"harness":"claude","model":"claude-opus-5-5","share_failures":false}';
 select throws_ok($$
   insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
 $$, '42501', null, 'disabling share_failures blocks new failure inserts');
-select is((select count(*)::int from fern.failures), 6, 'user A can still read existing failures after disabling share_failures');
+select is((select count(*)::int from fern.failures), 13, 'user A can still read existing failures after disabling share_failures');
 delete from fern.failures where id = '10000000-0000-4000-8000-000000000003';
-select is((select count(*)::int from fern.failures), 5, 'user A can delete their own failure');
+select is((select count(*)::int from fern.failures), 12, 'user A can delete their own failure');
 delete from fern.preferences;
 select is((select count(*)::int from fern.preferences), 0, 'user A can delete their own preferences');
 

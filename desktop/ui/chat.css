@@ -36,6 +36,12 @@ button { transition:background-color .12s, border-color .12s, color .12s; }
 #chat .danger:hover { color:var(--background); background:color-mix(in srgb,var(--ember) 75%,var(--title)); }
 #chat .danger:enabled:active { color:var(--background); background:color-mix(in srgb,var(--ember) 88%,var(--background)); }
 #chat-error,#launch-warning { color:var(--warning); font-size:13px; margin-bottom:9px; max-height:14vh; overflow:auto; overflow-wrap:anywhere; }
+#blocked { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:10px; padding:4px; color:var(--warning); font-size:13px; }
+#blocked > span { flex-basis:100%; }
+#chat #blocked button { max-width:100%; min-height:28px; padding:3px 10px; border:1px solid var(--edge); color:var(--title); }
+#chat #blocked small { margin:0; color:var(--detail); font-size:12px; }
+#chat :is(#blocked button,#thinking #replace):hover { color:var(--sprout); background:var(--wash); }
+#chat :is(#blocked button,#thinking #replace):active { color:var(--mint); background:var(--grove); }
 #prompt-box { background:var(--forest); border:1px solid var(--glow); padding:13px 16px; border-radius:14px; margin-bottom:10px; max-height:38vh; overflow:auto; overflow-wrap:anywhere; }
 #prompt-box :is(p,small,pre) { margin:6px 0; color:var(--detail); white-space:pre-wrap; }
 #prompt-box strong { color:var(--sprout); }
@@ -46,8 +52,8 @@ dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em; color:var(--
 #chat dialog form[method=dialog]:not(.actions) { float:right; margin:-5px -5px 0 0; color:var(--detail); font-size:19px; }
 #chat dialog form[method=dialog]:not(.actions) button { padding:1px 9px; }
 #chat label { display:flex; flex-direction:column; gap:6px; color:var(--detail); font-size:13px; margin-top:10px; }
-#chat input:not([type=radio],[type=checkbox]), #chat #flags { padding:8px; margin:6px 0 9px; background:var(--background); border:1px solid var(--edge); border-radius:8px; }
-#chat :is(input:not([type=radio],[type=checkbox]),textarea,#flags):focus { border-color:var(--frond); outline:0; }
+#chat input:not([type=radio],[type=checkbox]) { padding:8px; margin:6px 0 9px; background:var(--background); border:1px solid var(--edge); border-radius:8px; }
+#chat :is(input:not([type=radio],[type=checkbox]),textarea):focus { border-color:var(--frond); outline:0; }
 #chat label:has(input:is([type=radio],[type=checkbox]):enabled):hover { color:var(--sprout); }
 #chat label:has(input:is([type=radio],[type=checkbox]):enabled):active { color:var(--mint); }
 #chat details { margin:14px 0; }
@@ -55,9 +61,6 @@ dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em; color:var(--
 #chat summary:hover { color:var(--sprout); background:var(--wash); }
 #chat summary:active { color:var(--mint); background:var(--grove); }
 #chat summary::marker { color:var(--green); }
-#chat-list { max-height:43vh; overflow:auto; margin:12px 0; }
-#chat-list button { flex-direction:column; gap:3px; width:100%; text-align:left; align-items:flex-start; overflow-wrap:anywhere; }
-#chat-list button small { margin:0; }
 #agy-hint { padding:8px; margin-top:9px; border-left:2px solid var(--glow); }
 #agy-hint button { color:var(--mint); }
 #terminal { flex:1; min-height:0; padding:6px 14px; display:flex; flex-direction:column; }
@@ -96,6 +99,8 @@ dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em; color:var(--
 #chat #commands button[aria-selected=true] { color:var(--title); background:var(--grove); box-shadow:inset 2px 0 var(--frond); }
 #chat #commands button:active { color:var(--title); background:var(--glow); }
 
+#awake-state { white-space:pre-line; }
+#awake-state:empty { display:none; }
 #reference p { overflow-wrap:anywhere; user-select:text; }
 #icon-error { font-size:13px; color:var(--ember); }
 #dock-icon { margin:14px 0 8px; padding:0; border:0; color:var(--detail); font-size:13px; }
@@ -123,6 +128,5 @@ dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em; color:var(--
   #dock-icon span { transition:background-color .15s,color .15s,border-color .15s; }
 }
 
-#chat #preferences[data-routing] > :not(h2, #route-model, #route-effort, #route-question, form[method=dialog], .picker-list) { display:none; }
-#chat #driver-state:empty { display:none; }
+#chat :is(#driver-state,#scope-hint):empty { display:none; }
 #chat:not(.empty) #dock { padding-bottom:22px; }

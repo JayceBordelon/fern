@@ -29,14 +29,16 @@ async function signIn(): Promise<string> {
   return (await session.json()).access_token
 }
 
-async function call(token: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    method,
-    headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+async function send(token: string, method: string, path: string, headers: Record<string, string>, body?: BodyInit) {
+  const res = await fetch(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${token}`, ...headers }, body })
   const text = await res.text()
-  return { status: res.status, headers: res.headers, body: text === '' ? null : JSON.parse(text) }
+  return { status: res.status, body: text === '' ? null : JSON.parse(text) }
+}
+
+function call(token: string, method: string, path: string, body?: unknown) {
+  return body === undefined
+    ? send(token, method, path, {})
+    : send(token, method, path, { 'content-type': 'application/json' }, JSON.stringify(body))
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -100,28 +102,56 @@ Deno.test('removed routes return 404', async () => {
   }
 })
 
-Deno.test('preferences round-trip per user and map check violations to 400', async () => {
+Deno.test('a body that is not plain JSON of a few KiB is refused', async () => {
+  const token = await signIn()
+  const json = 'application/json'
+  const document = { version: 2, share_failures: false }
+  // Valid JSON once a decoder replaces the odd byte, so only a strict one refuses it.
+  const latin1 = Uint8Array.from('{"version":2,"harness":"claude","model":"\xe9","share_failures":false}', (c) => c.charCodeAt(0))
+  const refused: Array<[string, Record<string, string>, BodyInit, number, string]> = [
+    ['another content type', { 'content-type': 'text/plain' }, JSON.stringify(document), 415, 'json_required'],
+    ['a compressed body', { 'content-type': json, 'content-encoding': 'gzip' }, fromBase64(await gzip(JSON.stringify(document))), 415, 'encoding_not_accepted'],
+    ['broken JSON', { 'content-type': json }, '{"version":2', 400, 'invalid'],
+    ['bytes that are not UTF-8', { 'content-type': json }, latin1, 400, 'invalid'],
+    ['more than 16 KiB', { 'content-type': json }, JSON.stringify({ ...document, extra: 'x'.repeat(16 * 1024) }), 413, 'too_large'],
+  ]
+  for (const [name, headers, body, status, error] of refused) {
+    const res = await send(token, 'PUT', '/preferences', headers, body)
+    assertEquals([res.status, res.body?.error], [status, error], name)
+  }
+})
+
+Deno.test('a parameter that a route does not know stops it before it changes anything', async () => {
+  const token = await signIn()
+  const document = { version: 2, share_failures: false }
+  await call(token, 'PUT', '/preferences', document)
+  const requests: Array<[string, string, unknown?]> = [
+    ['GET', '/preferences'],
+    ['PUT', '/preferences', { version: 2, share_failures: true }],
+    ['POST', '/failures', { occurred_at: new Date().toISOString(), output: 'H4sI' }],
+    ['DELETE', '/account'],
+  ]
+  for (const [method, path, body] of requests) {
+    const res = await call(token, method, `${path}?dry_run=1`, body)
+    assertEquals([res.status, res.body?.detail], [400, 'dry_run: unknown parameter'], `${method} ${path}`)
+  }
+  assertEquals((await call(token, 'GET', '/preferences')).body.document, document)
+})
+
+// Every constraint has its test in supabase/tests. One of each kind shows here how the API answers.
+Deno.test('preferences round-trip per user, and one that Postgres refuses is not stored', async () => {
   const a = await signIn()
   const b = await signIn()
 
-  assertEquals((await call(a, 'GET', '/preferences')).status, 404)
-
-  for (const bad of [
-    [], 'text', null,
-    { version: 1, share_failures: false },
-    { version: '2', share_failures: false },
-    { share_failures: false },
-    { version: 2 },
-    { version: 2, share_failures: 'true' },
-    { version: 2, share_failures: true, extra: 1 },
-    { version: 2, harness: 'codex', share_failures: false },
-    { version: 2, model: 'gpt-6-luna', share_failures: false },
-    { version: 2, harness: 'unknown', model: 'gpt-6-luna', share_failures: false },
-    { version: 2, harness: '', model: 'claude-opus-5-5', share_failures: false },
-    { version: 2, harness: 'claude', model: '  ', share_failures: false },
-  ]) {
-    assertEquals((await call(a, 'PUT', '/preferences', bad)).status, 400, JSON.stringify(bad))
+  const refused: Array<[string, unknown, string]> = [
+    ['a constraint', { version: 1, share_failures: false }, 'preferences_document_shape'],
+    ['a character Postgres cannot store', { version: 2, harness: 'claude', model: '\0', share_failures: false }, 'invalid input'],
+  ]
+  for (const [name, body, detail] of refused) {
+    const res = await call(a, 'PUT', '/preferences', body)
+    assertEquals([res.status, res.body], [400, { error: 'invalid', detail }], name)
   }
+  assertEquals((await call(a, 'GET', '/preferences')).status, 404)
 
   const firstDoc = { version: 2, harness: 'claude', model: 'claude-opus-5-5', share_failures: false }
   const saved = await call(a, 'PUT', '/preferences', firstDoc)
@@ -284,44 +314,42 @@ Deno.test('failures require share_failures, support single and batch writes, fil
 
   // Paginated export and invalid page param.
   assertEquals((await call(a, 'GET', '/export?page=1')).body, exp.body)
-  assertEquals((await call(a, 'GET', '/export?page=2')).body, { preferences: null, failures: [] })
   assertEquals((await call(a, 'GET', '/export?page=0')).status, 400)
 })
 
-Deno.test('failures map Postgres constraint violations and size limits to 400', async () => {
+Deno.test('a failure is refused with the reason, and one bad failure stops its whole batch', async () => {
   const a = await signIn()
   await call(a, 'PUT', '/preferences', { version: 2, share_failures: true })
   const now = new Date().toISOString()
-  const okOutput = toBase64(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]))
+  const output = 'H4sI'
 
-  const maxOutput = toBase64(new Uint8Array(65536))
-  assertEquals((await call(a, 'POST', '/failures', { occurred_at: now, output: maxOutput })).status, 202)
+  // The largest output fits. It is far over the limit of a preferences body.
+  assertEquals((await call(a, 'POST', '/failures', { occurred_at: now, output: toBase64(new Uint8Array(65536)) })).status, 202)
 
-  const tooBigOutput = toBase64(new Uint8Array(65537))
-  const refused: unknown[] = [
-    [],
-    { occurred_at: now },
-    { occurred_at: new Date(Date.now() + 86_400_000).toISOString(), output: okOutput },
-    { occurred_at: now, repo: 'org/repo', base_sha: SHA_A, head_sha: SHA_B, output: okOutput },
-    { occurred_at: now, repo: 'org/repo', base_sha: SHA_A },
-    { occurred_at: now, repo: 'org/repo', base_sha: 'a'.repeat(39), head_sha: SHA_B },
-    { occurred_at: now, repo: 'org/repo', base_sha: 'A'.repeat(40), head_sha: SHA_B },
-    { occurred_at: now, base_sha: SHA_A, output: okOutput },
-    { occurred_at: now, output: tooBigOutput },
-    { occurred_at: now, doing: { step: 1 }, output: okOutput },
-    { occurred_at: now, blame: 'user', output: okOutput },
-    { occurred_at: now, detected_by: 'other', output: okOutput },
-    { occurred_at: now, task_type: 'other', output: okOutput },
-    { occurred_at: now, kind: 'other', output: okOutput },
-    { occurred_at: now, id: 'not-a-uuid', output: okOutput },
-    { occurred_at: now, user_id: crypto.randomUUID(), output: okOutput },
-    [{ occurred_at: now, output: okOutput }, { occurred_at: now, blame: 'invalid', output: okOutput }],
+  const refused: Array<[string, unknown, string]> = [
+    ['a constraint', { occurred_at: now }, 'failures_repo_or_output'],
+    ['a size', { occurred_at: now, output: toBase64(new Uint8Array(65537)) }, 'failures_output_size'],
+    ['a value Postgres cannot read', { occurred_at: now, id: 'not-a-uuid', output }, 'invalid input'],
+    ['a field the API does not know', { occurred_at: now, user_id: crypto.randomUUID(), output }, 'failure.user_id: unknown field'],
+    ['a batch with one bad failure', [{ occurred_at: now, output }, { occurred_at: now, blame: 'invalid', output }], 'failures_blame_check'],
   ]
-  for (const body of refused) {
-    assertEquals((await call(a, 'POST', '/failures', body)).status, 400, JSON.stringify(body).slice(0, 120))
+  for (const [name, body, detail] of refused) {
+    const res = await call(a, 'POST', '/failures', body)
+    assertEquals([res.status, res.body], [400, { error: 'invalid', detail }], name)
   }
-  // Only the initial 65536-byte failure was stored. The invalid batch rolled back atomically.
   assertEquals((await call(a, 'GET', '/failures')).body.failures.length, 1)
+})
+
+Deno.test('the export hands out 100 failures per page, and preferences only with the first', async () => {
+  const a = await signIn()
+  await call(a, 'PUT', '/preferences', { version: 2, share_failures: true })
+  const failure = { occurred_at: new Date().toISOString(), output: 'H4sI' }
+  assertEquals((await call(a, 'POST', '/failures', Array(100).fill(failure))).body, { accepted: 100 })
+  assertEquals((await call(a, 'POST', '/failures', failure)).body, { accepted: 1 })
+
+  const pages = [1, 2, 3].map((page) => call(a, 'GET', `/export?page=${page}`))
+  const got = (await Promise.all(pages)).map(({ body }) => [body.preferences !== null, body.failures.length])
+  assertEquals(got, [[true, 100], [false, 1], [false, 0]])
 })
 
 Deno.test('posting failures purges entries older than 180 days', async () => {

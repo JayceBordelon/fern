@@ -220,64 +220,18 @@ mod tests {
         serde_json::from_str(CATALOG_JSON).unwrap()
     }
 
-    fn page(url: &str, html: &str) -> (String, HashSet<String>) {
-        (url.to_owned(), model_ids(url, html))
-    }
-
-    fn fixture_pages() -> Vec<(String, HashSet<String>)> {
-        vec![
-            page(
-                ANTHROPIC,
-                include_str!("../tests/fixtures/models/anthropic.html"),
-            ),
-            page(OPENAI, include_str!("../tests/fixtures/models/openai.html")),
-        ]
+    /// The new ids of these pages, as `fern models check` prints them.
+    fn report(catalog: &Value, pages: &[(&str, &str)]) -> String {
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(url, html)| (url.to_string(), model_ids(url, html)))
+            .collect();
+        render(&missing(catalog, &pages))
     }
 
     #[test]
-    fn reports_only_ids_the_catalog_lacks() {
-        let found = missing(&catalog(), &fixture_pages());
-        let ids: Vec<_> = found.keys().map(String::as_str).collect();
-        assert_eq!(ids, ["claude-fixture-9-0", "gpt-6.4-fixture"]);
-    }
-
-    #[test]
-    fn each_missing_id_lists_its_pages() {
-        let found = missing(&catalog(), &fixture_pages());
-        assert_eq!(found["claude-fixture-9-0"], [ANTHROPIC]);
-        assert_eq!(found["gpt-6.4-fixture"], [OPENAI]);
-    }
-
-    #[test]
-    fn product_names_and_partial_words_are_not_model_ids() {
-        for word in [
-            "claude-code",
-            "claude-desktop",
-            "myclaude-fixture-1",
-            "xgpt-5",
-            "claude-code-2.1.354",
-            "gpt-6.4_telemetry",
-            "gpt-6.4Beta",
-        ] {
-            assert!(model_ids(ANTHROPIC, word).is_empty(), "{word}");
-        }
-    }
-
-    #[test]
-    fn asset_paths_are_not_ids() {
-        for path in ["gpt-6.3-astra.svg", "/images/gpt-6.4", "gpt-6.4/logo.png"] {
-            assert!(model_ids(OPENAI, path).is_empty(), "{path}");
-        }
-    }
-
-    #[test]
-    fn quota_buckets_are_not_ids() {
-        assert!(model_ids(ANTIGRAVITY, "gemini-5h gemini-weekly").is_empty());
-    }
-
-    #[test]
-    fn only_visible_text_and_code_count() {
-        let html = r#"
+    fn a_page_gives_only_the_model_ids_a_reader_sees() {
+        let hidden = r#"
             <head><title>gpt-7</title></head>
             <a href="/gpt-8" title="a > gpt-9">gemini-helium</a>
             <!-- gpt-10 --> <style>.gpt-11 {}</style>
@@ -285,101 +239,166 @@ mod tests {
             <template>gpt-13</template><div hidden><div>gpt-14</div>gpt-15</div>
             <code><span>gpt&#45;6.</span><span>4-fixture</span></code>
         "#;
-        assert_eq!(
-            model_ids(OPENAI, html),
-            HashSet::from(["gemini-helium".into(), "gpt-6.4-fixture".into()])
-        );
-    }
-
-    #[test]
-    fn digitless_ids_are_checked_against_the_catalog() {
-        let pages = [page(ANTIGRAVITY, "gemini-helium and gemini-xenon.")];
-        assert_eq!(pages[0].1.len(), 2);
-        let found = missing(&catalog(), &pages);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found["gemini-xenon"], [ANTIGRAVITY]);
-    }
-
-    #[test]
-    fn a_known_id_on_an_antigravity_page_is_not_missing() {
-        let pages = [page(
-            ANTIGRAVITY,
-            "Use agy:claude-opus-5-5 or claude-opus-5-5-high and gemini-helium-xhigh.",
-        )];
-        assert_eq!(pages[0].1.len(), 2);
-        assert!(missing(&catalog(), &pages).is_empty());
-    }
-
-    #[test]
-    fn the_new_five_six_routes_are_only_known_on_claude() {
-        let pages = [
-            page(
-                ANTHROPIC,
-                "claude-opus-5-6 claude-sonnet-5-6 agy:claude-opus-5-6",
+        let cases: &[(&str, &str, &str, &[&str])] = &[
+            ("a product", ANTHROPIC, "claude-code", &[]),
+            ("another product", ANTHROPIC, "claude-desktop", &[]),
+            ("a product version", ANTHROPIC, "claude-code-2.1.354", &[]),
+            ("a longer first word", ANTHROPIC, "myclaude-fixture-1", &[]),
+            ("a letter in front", ANTHROPIC, "xgpt-5", &[]),
+            ("an underscore behind", ANTHROPIC, "gpt-6.4_telemetry", &[]),
+            ("a capital behind", ANTHROPIC, "gpt-6.4Beta", &[]),
+            ("a picture", OPENAI, "gpt-6.3-astra.svg", &[]),
+            ("the end of a path", OPENAI, "/images/gpt-6.4", &[]),
+            ("the start of a path", OPENAI, "gpt-6.4/logo.png", &[]),
+            ("a short quota", ANTIGRAVITY, "gemini-5h", &[]),
+            ("a weekly quota", ANTIGRAVITY, "gemini-weekly", &[]),
+            (
+                "text a browser hides, and an id split across spans",
+                OPENAI,
+                hidden,
+                &["gemini-helium", "gpt-6.4-fixture"],
             ),
-            page(
+            (
+                "ids without a number, one before a full stop",
                 ANTIGRAVITY,
-                "claude-opus-5-6 agy:claude-opus-5-6 claude-sonnet-5-6",
+                "gemini-helium and gemini-xenon.",
+                &["gemini-helium", "gemini-xenon"],
+            ),
+            (
+                "an effort behind a hosted id",
+                ANTIGRAVITY,
+                "Use agy:claude-opus-5-5 or claude-opus-5-5-high and gemini-helium-xhigh.",
+                &["agy:claude-opus-5-5", "gemini-helium"],
             ),
         ];
-        let found = missing(&catalog(), &pages);
-        assert_eq!(found.len(), 2);
-        assert_eq!(found["agy:claude-opus-5-6"], [ANTHROPIC, ANTIGRAVITY]);
-        assert_eq!(found["agy:claude-sonnet-5-6"], [ANTIGRAVITY]);
+        let mut failed = Vec::new();
+        for (name, url, html, wanted) in cases {
+            let found = model_ids(url, html);
+            if found != wanted.iter().map(|id| id.to_string()).collect() {
+                failed.push(format!("{name}: expected {wanted:?}, got {found:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "models.rs\n{}", failed.join("\n"));
     }
 
     #[test]
-    fn a_hosted_route_does_not_cover_the_native_route() {
-        let catalog = serde_json::json!({"routes":[{"id":"agy:claude-opus-5-5"}]});
-        let pages = [page(ANTHROPIC, "claude-opus-5-5")];
-        assert_eq!(missing(&catalog, &pages)["claude-opus-5-5"], [ANTHROPIC]);
-    }
-
-    #[test]
-    fn additions_to_a_known_model_table_are_reported_by_exact_route() {
-        let mut table = include_str!("../tests/fixtures/models/antigravity.md").to_owned();
-        let check = |text: &str| render(&missing(&catalog(), &[page(ANTIGRAVITY, text)]));
-        assert_eq!(check(&table), "");
-        table.push_str("| New Flash | `gemini-3.9-flash` |\n");
-        table.push_str("| New Opus | `claude-opus-5-6-<level>` |\n");
-        assert_eq!(
-            check(&table),
-            format!("agy:claude-opus-5-6\n  {ANTIGRAVITY}\ngemini-3.9-flash\n  {ANTIGRAVITY}\n")
+    fn only_ids_the_catalog_lacks_are_reported_each_with_its_pages() {
+        let catalog = catalog();
+        let hosted = serde_json::json!({"routes":[{"id":"agy:claude-opus-5-5"}]});
+        let anthropic = include_str!("../tests/fixtures/models/anthropic.html");
+        let openai = include_str!("../tests/fixtures/models/openai.html");
+        let table = include_str!("../tests/fixtures/models/antigravity.md");
+        let longer = format!(
+            "{table}| New Flash | `gemini-3.9-flash` |\n| New Opus | `claude-opus-5-6-<level>` |\n"
         );
+        type Pages<'a> = &'a [(&'a str, &'a str)];
+        type Missing<'a> = &'a [(&'a str, &'a [&'a str])];
+        let cases: &[(&str, &Value, Pages, Missing)] = &[
+            (
+                "one new id on each page",
+                &catalog,
+                &[(ANTHROPIC, anthropic), (OPENAI, openai)],
+                &[
+                    ("claude-fixture-9-0", &[ANTHROPIC]),
+                    ("gpt-6.4-fixture", &[OPENAI]),
+                ],
+            ),
+            (
+                "an id without a number",
+                &catalog,
+                &[(ANTIGRAVITY, "gemini-helium and gemini-xenon.")],
+                &[("gemini-xenon", &[ANTIGRAVITY])],
+            ),
+            (
+                "a hosted route and an effort",
+                &catalog,
+                &[(
+                    ANTIGRAVITY,
+                    "agy:claude-opus-5-5 claude-opus-5-5-high gemini-helium-xhigh",
+                )],
+                &[],
+            ),
+            (
+                "models that only Claude Code runs",
+                &catalog,
+                &[
+                    (
+                        ANTHROPIC,
+                        "claude-opus-5-6 claude-sonnet-5-6 agy:claude-opus-5-6",
+                    ),
+                    (
+                        ANTIGRAVITY,
+                        "claude-opus-5-6 agy:claude-opus-5-6 claude-sonnet-5-6",
+                    ),
+                ],
+                &[
+                    ("agy:claude-opus-5-6", &[ANTHROPIC, ANTIGRAVITY]),
+                    ("agy:claude-sonnet-5-6", &[ANTIGRAVITY]),
+                ],
+            ),
+            (
+                "a hosted route is not the native one",
+                &hosted,
+                &[(ANTHROPIC, "claude-opus-5-5")],
+                &[("claude-opus-5-5", &[ANTHROPIC])],
+            ),
+            (
+                "a table of known models",
+                &catalog,
+                &[(ANTIGRAVITY, table)],
+                &[],
+            ),
+            (
+                "two rows added to that table",
+                &catalog,
+                &[(ANTIGRAVITY, &longer)],
+                &[
+                    ("agy:claude-opus-5-6", &[ANTIGRAVITY]),
+                    ("gemini-3.9-flash", &[ANTIGRAVITY]),
+                ],
+            ),
+            (
+                "a new variant of a known id",
+                &catalog,
+                &[
+                    (ANTHROPIC, "claude-fable-5 claude-fable-5-3"),
+                    (OPENAI, "gpt-5.4 gpt-5.4-max"),
+                ],
+                &[
+                    ("claude-fable-5-3", &[ANTHROPIC]),
+                    ("gpt-5.4-max", &[OPENAI]),
+                ],
+            ),
+            (
+                "a page the catalog lists twice",
+                &catalog,
+                &[(OPENAI, "gpt-6.4-fixture"), (OPENAI, "gpt-6.4-fixture")],
+                &[("gpt-6.4-fixture", &[OPENAI])],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, catalog, pages, wanted) in cases {
+            let wanted: String = wanted
+                .iter()
+                .map(|(id, urls)| format!("{id}\n  {}\n", urls.join("\n  ")))
+                .collect();
+            let found = report(catalog, pages);
+            if found != wanted {
+                failed.push(format!("{name}: expected {wanted:?}, got {found:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "models.rs\n{}", failed.join("\n"));
     }
 
     #[test]
-    fn known_ids_have_reasons_and_never_hide_new_variants() {
+    fn known_ids_have_a_reason_and_no_route() {
         let catalog = catalog();
         for (id, reason) in catalog["sources"]["known"].as_object().unwrap() {
             assert!(MODEL_ID.is_match(id), "{id}");
             assert!(!reason.as_str().unwrap().trim().is_empty(), "{id}");
-            assert!(
-                !catalog["routes"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|r| r["id"] == *id),
-                "{id}"
-            );
+            let mut routes = catalog["routes"].as_array().unwrap().iter();
+            assert!(!routes.any(|route| route["id"] == *id), "{id}");
         }
-        let pages = [
-            page(ANTHROPIC, "claude-fable-5 claude-fable-5-3"),
-            page(OPENAI, "gpt-5.4 gpt-5.4-max"),
-        ];
-        let found = missing(&catalog, &pages);
-        assert_eq!(found.len(), 2);
-        assert_eq!(found["claude-fable-5-3"], [ANTHROPIC]);
-        assert_eq!(found["gpt-5.4-max"], [OPENAI]);
-    }
-
-    #[test]
-    fn render_names_each_id_and_its_pages() {
-        let found = missing(&catalog(), &fixture_pages());
-        assert_eq!(
-            render(&found),
-            format!("claude-fixture-9-0\n  {ANTHROPIC}\ngpt-6.4-fixture\n  {OPENAI}\n")
-        );
     }
 
     async fn serve(app: Router) -> String {

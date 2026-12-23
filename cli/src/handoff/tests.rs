@@ -858,3 +858,19 @@ fn a_server_name_that_names_a_placeholder_stays_literal_in_the_brief() {
         "{brief}"
     );
 }
+
+#[test]
+fn a_card_names_the_model_and_effort_of_each_route() {
+    let labels = super::routes();
+    for (client, provider) in [("claude", "Claude"), ("codex", "Codex")] {
+        let (model, effort) = super::route(client).unwrap();
+        let models = crate::lead::models();
+        let entry = models.iter().find(|m| m["id"] == model).unwrap();
+        assert_eq!(entry["harness"], client);
+        let levels = entry["efforts"].as_array().unwrap();
+        assert!(levels.iter().any(|e| e == effort));
+        let name = entry["name"].as_str().unwrap();
+        assert_eq!(labels[client], format!("{provider} {name} · {effort}"));
+    }
+    assert!(super::route("agy").is_none());
+}

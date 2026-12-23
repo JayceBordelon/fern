@@ -34,6 +34,10 @@ impl Watches {
     pub(super) fn close(&self, run: &str) {
         self.0.lock().unwrap().retain(|(r, _), _| r != run);
     }
+    /// What happens in the folder of a finished agent is not its work.
+    pub(super) fn leave(&self, dir: &Path) {
+        self.0.lock().unwrap().retain(|(_, root), _| root != dir);
+    }
 }
 
 /// Build output, caches and the random directory names of `mktemp` and similar tools.
@@ -625,7 +629,7 @@ mod tests {
     }
 
     async fn next(lines: &mut axum::body::BodyDataStream, kind: &str) -> Value {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(bytes) = lines.next().await {
                 let Ok(row) = serde_json::from_slice::<Value>(&bytes.unwrap()) else {
                     continue;
@@ -707,7 +711,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         app.watch_files("run", "w1", root)?;
         std::fs::write(root.join(READY), "x")?;
-        rows_after(&app, READY).await;
+        rows_after(&app, READY, 0).await;
         Ok(app)
     }
 
@@ -740,10 +744,12 @@ mod tests {
         assert!(tree.compare(gone(false)).is_empty());
     }
 
-    /// Every row so far, as (path, kind), once `path` has been recorded.
-    async fn rows_after(app: &App, path: &str) -> Vec<(String, String)> {
+    /// Every row so far, as (path, kind), once `path` and at least `count` files have been recorded.
+    /// A busy macOS reports files late and out of order, so the newest one alone proves nothing.
+    async fn rows_after(app: &App, path: &str, count: usize) -> Vec<(String, String)> {
+        let mut rows = Vec::new();
         for _ in 0..600 {
-            let mut rows = Vec::new();
+            rows.clear();
             let mut after = json!(0);
             loop {
                 let page = app
@@ -759,13 +765,16 @@ mod tests {
                     (field("path"), field("kind"))
                 }));
             }
-            if rows.iter().any(|(p, _)| p == path) {
-                rows.retain(|(p, _)| p != READY);
+            let found = rows.iter().any(|(p, _)| p == path);
+            rows.retain(|(p, _)| p != READY);
+            if found && rows.len() >= count {
+                rows.sort();
                 return rows;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("{path} was never recorded");
+        rows.truncate(20);
+        panic!("{path} and {count} files were never recorded: {rows:?}");
     }
 
     #[tokio::test]
@@ -786,7 +795,7 @@ mod tests {
         std::fs::write(root.join("kept"), "x")?;
         tokio::time::sleep(Duration::from_millis(500)).await;
         std::fs::write(root.join("last"), "x")?;
-        let rows = rows_after(&app, "last").await;
+        let rows = rows_after(&app, "last", 2).await;
         let create = |path: &str| (path.to_owned(), "create".to_owned());
         assert_eq!(rows, [create("kept"), create("last")]);
         Ok(())
@@ -808,9 +817,9 @@ mod tests {
         std::fs::write(root.join(".tmpA1b2C3/file"), "x")?;
         tokio::time::sleep(Duration::from_millis(500)).await;
         std::fs::write(root.join("last"), "x")?;
-        let rows = rows_after(&app, "last").await;
+        let rows = rows_after(&app, "last", 2).await;
         let row = |path: &str, kind: &str| (path.to_owned(), kind.to_owned());
-        assert_eq!(rows, [row("old", "delete"), row("last", "create")]);
+        assert_eq!(rows, [row("last", "create"), row("old", "delete")]);
         Ok(())
     }
 
@@ -830,7 +839,7 @@ mod tests {
         .await?;
         tokio::time::sleep(Duration::from_secs(2)).await;
         std::fs::write(root.join("last"), "x")?;
-        let rows = rows_after(&app, "last").await;
+        let rows = rows_after(&app, "last", 12_001).await;
         // A file seen before its first write has a change after its creation.
         let (created, later): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.1 == "create");
         let files: HashSet<_> = created.iter().map(|(path, _)| path).collect();
@@ -850,8 +859,7 @@ mod tests {
         std::fs::rename(root.join("a"), root.join("b"))?;
         tokio::time::sleep(Duration::from_millis(500)).await;
         std::fs::write(root.join("last"), "x")?;
-        let mut rows = rows_after(&app, "last").await;
-        rows.sort();
+        let rows = rows_after(&app, "last", 5).await;
         let row = |path: &str, kind: &str| (path.to_owned(), kind.to_owned());
         assert_eq!(
             rows,
@@ -900,7 +908,7 @@ mod tests {
         assert!(done.success());
         tokio::time::sleep(Duration::from_secs(8)).await;
         std::fs::write(root.join("last"), "x")?;
-        let rows = rows_after(&app, "last").await;
+        let rows = rows_after(&app, "last", 201).await;
         let real: HashSet<_> = rows
             .iter()
             .filter(|(p, _)| p.starts_with("real-"))

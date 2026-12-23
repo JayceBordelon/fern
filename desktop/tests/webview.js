@@ -64,6 +64,10 @@ const key=(key,opts={})=>document.dispatchEvent(new KeyboardEvent("keydown",{key
 const workers=()=>all("#tree .node[data-state]:not([data-key=lead])")
 const transcript=()=>$("messages").textContent;
 const idle=()=>$("composer").getAttribute("aria-busy")==="false";
+const ended=status=>{
+  const end=all(".turn-end").at(-1);
+  return end.dataset.status===status?end.parentElement.textContent:"";
+};
 const canSend=()=>$("composer").dataset.ready==="true";
 const enter=()=>$("message").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
 async function send(text){
@@ -80,8 +84,10 @@ async function send(text){
   try{await until("busy",()=>started||!idle());}finally{observer.disconnect();}
 }
 async function fresh(){
-  $("compose").click();
-  await until("chat cleared",()=>!transcript()&&!workers().length&&idle())
+  $("message").value="/restart";
+  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  enter();
+  await until("empty session",()=>$("chat").classList.contains("empty")&&!transcript()&&idle());
 }
 async function demo(model){
   if(model){
@@ -233,13 +239,22 @@ async function recallProbe(){
   check(totals.weeks[0].included===1&&totals.weeks[0].helpful===1&&totals.weeks[0].estimated_added_tokens<=300,"one rated inclusion in budget");
   await local({op:"reset",scope:"all"});
 }
-async function suite(){
+let transfer;
+async function sendImage(){
+  $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
+  await until("image ready",()=>!!$("attachments").querySelector("img")&&canSend());
+  enter();
+  await until("provider received image-only message",()=>idle()&&transcript().includes("Saw 1 image"));
+  check(!$("attachments").querySelector("img"),"sent image released");
+  check(!JSON.stringify(localStorage).includes("base64,"),"no image in local storage");
+}
+async function startup(){
   await until("composer initialization",()=>$("message")?.onkeydown);
   let frames=0;
   requestAnimationFrame(()=>{frames++;requestAnimationFrame(()=>frames++);});
   await until("visible animation frames",()=>!document.hidden&&frames===2);
   await until("idle tree",()=>!workers().length&&$("tree").textContent.includes("No tasks yet"))
-  check($("model").value==="claude-opus-5-6","new chats use Opus")
+  await until("a new session with Opus",()=>$("model").value==="claude-opus-5-6")
   $("settings").click();
   for(const id of ["connections-panel","learning-panel","permissions-panel","history-panel"]){
     check(visible($(id)),"settings includes "+id);
@@ -276,7 +291,7 @@ async function suite(){
   } else check($("dock-icon").hidden,"no Mac-only choices");
   $("preferences").close();
   await capture("composer");
-  check(!$("composer").querySelector("button,select"),"only the editor in a fresh chat");
+  check(!$("composer").querySelector("button,select"),"only the editor in an empty session");
   await checkComposer();
   $("message").value="choose a route";
   $("message").dispatchEvent(new Event("input",{bubbles:true}));
@@ -304,7 +319,7 @@ async function suite(){
   canvas.width=canvas.height=8;
   const brush=canvas.getContext("2d");brush.fillStyle="seagreen";brush.fillRect(0,0,8,8);
   const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
-  const transfer=new DataTransfer();
+  transfer=new DataTransfer();
   transfer.items.add(new File([blob],"fixture.png",{type:"image/png"}));
   const dropped=new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true});
   $("message").dispatchEvent(dropped);
@@ -316,16 +331,9 @@ async function suite(){
   check(!!remove,"attachment removal control");
   remove.click();
   await until("attachment removed",()=>!$("attachments").querySelector("img"));
-  async function sendImage(){
-    $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
-    await until("image ready",()=>!!$("attachments").querySelector("img")&&canSend());
-    enter();
-    await until("provider received image-only message",()=>idle()&&transcript().includes("Saw 1 image"));
-    check(!$("attachments").querySelector("img"),"sent image released");
-    check(!JSON.stringify(localStorage).includes("base64,"),"no image in local storage");
-  }
+}
+async function codex(){
   await sendImage();
-  check(JSON.parse(localStorage.getItem("fern.defaultRoute.v1")).model==="gpt-6.3-astra","explicit route saved for future chats");
   await recallProbe();
   await fresh();
   await demo(null);
@@ -335,6 +343,11 @@ async function suite(){
   check(all("#tree .node[data-state=done]").length===3,"all three workers in Finished")
   $("all-done").click()
   if(innerWidth<820)$("sidebar-toggle").click()
+  $("settings").click();$("history-panel").open=true;
+  const logged=()=>$("history-results").textContent;
+  await until("the turn in the Event log",()=>["message.sent","tool.started","tool.finished"].every(kind=>logged().includes(kind)));
+  check(!/slugify|src\/slug\.py/.test(logged()),"no text or path in the Event log");
+  $("history-panel").open=false;$("preferences").close();
   await send("connector");
   await until("exact connector request",()=>idle()&&$("handoffs").textContent.includes("get_issue"));
   await capture("handoff");
@@ -378,14 +391,6 @@ async function suite(){
   await until("hidden characters rejected",()=>idle()&&transcript().includes("Script decision cancel"));
   check(!visible(prompt)&&!$("chat-error").textContent.includes("unsafe"),"hidden command never displayed");
   await capture("blocked");
-  $("chat-error").querySelector("button").click();
-  check($("preferences").open&&$("advanced").open&&$("mode").value==="resume"&&$("terminal").hidden,"native review opens settings only");
-  await until("native review visible",()=>{
-    const area=$("preferences").getBoundingClientRect(), run=$("run").getBoundingClientRect();
-    return run.height>0&&run.top>=area.top&&run.bottom<=area.bottom+1;
-  });
-  await capture("native-settings");
-  $("preferences").close();
   await send("burst");
   await until("ten matching approvals",()=>$("prompt-box").textContent.includes("Allow all 10 once"));
   await capture("burst");
@@ -418,11 +423,13 @@ async function suite(){
   await capture("queued");
   document.querySelector('#outbox button[aria-label="Edit follow-up 1"]').click();
   const draft=document.querySelector("#outbox textarea");
+  await until("the daemon holds the message for editing",()=>visible(draft));
   check(visible(draft)&&draft.value==="retry"&&visible(prompt),"edit leaves approval pending");
   draft.value="keep my original queue";
   draft.dispatchEvent(new Event("input",{bubbles:true}));
   draft.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
-  check(draft.hidden&&$("outbox").textContent.includes("retry")&&!idle(),"cancel editing without stopping");
+  await until("canceled editing",()=>!visible(draft)&&$("outbox").textContent.includes("retry"));
+  check(!idle(),"cancel editing without stopping");
   check(visible($("prompt-box")),"queue does not interrupt the decision");
   document.querySelector("#prompt-box .positive").click();
   await until("queued turn started",()=>$("operation").textContent.includes("Retry")||$("operation").textContent.includes("retry"));
@@ -432,7 +439,7 @@ async function suite(){
   editor.value="Refine the example";
   editor.dispatchEvent(new Event("input",{bubbles:true}));
   editor.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
-  await until("acknowledged and included steer",()=>$("receipt").textContent.includes("Applied"));
+  await until("acknowledged and included steer",()=>$("outbox").hidden&&transcript().includes("Refine the example"));
   await capture("steered");
   check(!idle()&&transcript().split("Refine the example").length===2,"no interruption or duplicate steering");
   key("Escape");
@@ -445,25 +452,33 @@ async function suite(){
   await until("retry progress",()=>$("operation").textContent.includes("Retrying"));
   await until("retry failed",idle);
   await capture("retry");
-  check($("chat-error").textContent.includes("still busy"),"retry failure shown");
+  check(ended("failed").includes("still busy"),"retry failure shown");
   await send("fail");
   await until("failed",idle);
   await capture("failed");
-  check($("chat-error").textContent.includes("Fixture turn failed"),"failure shown");
+  check(ended("failed").includes("Fixture turn failed"),"failure shown");
   await send("malformed");
   await until("bad stream",idle);
   await capture("disconnected");
-  check(!$("chat-error").hidden&&$("message").value==="malformed","transport error keeps draft");
+  check(ended("failed").includes("Invalid Codex response"),"transport failure shown");
   $("settings").click();$("advanced").open=true;$("diagnostics").click();
   await until("persisted failure details",()=>$("error-list").textContent.includes("provider error"));
   check(!$("error-list").textContent.includes("Fixture turn failed"),"no raw message recorded");
   $("errors").close();$("preferences").close();
+  await send("json");
+  await until("a new client process",idle);
+  check(transcript().includes("12345678901234567890")&&!transcript().includes("Resumed fixture"),"the thread goes on without its history twice");
+  await send("hold");
+  await until("a reply to interrupt",()=>!idle()&&all(".assistant").at(-1).textContent.includes("Checking 🌿"));
+  $("replace").click();
+  await until("the stopped client",()=>idle()&&transcript().includes("Codex was stopped."));
+  await send("json");
+  await until("the next message starts the client again",idle);
+  check(ended("completed"),"a turn after the restart");
   await fresh();
-  $("recents").click();
-  document.querySelector("#chat-list button").click();
-  await until("resumed Codex thread",()=>idle()&&transcript().includes("Resumed fixture 🌿"));
-  check(!transcript().includes("wrong turn"),"clean resumed thread");
-  await fresh();await demo("claude-sonnet-5-5");
+}
+async function claude(){
+  await demo("claude-sonnet-5-5");
   await send("late-steer");
   await until("Claude final answer",()=>transcript().includes("First answer"));
   $("message").value="more";
@@ -473,7 +488,9 @@ async function suite(){
   check($("outbox").hidden&&all(".user").at(-1).textContent==="more","late Claude input opens its own turn");
   await sendImage();
   await recallProbe();
-  await fresh();await demo("gemini-4-neon");
+}
+async function antigravity(){
+  await demo("gemini-4-neon");
   await recallProbe();
   $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
   await until("image preview on unsupported client",()=>!!$("attachments").querySelector("img")&&canSend());
@@ -484,6 +501,14 @@ async function suite(){
   await fresh();
   check(innerWidth===results.size[0]&&innerHeight===results.size[1],"fixture kept its requested size");
   check(results.errors.length===0,"no page exceptions");
+}
+// The client is fixed after the first message, so each one gets its own session.
+async function suite(){
+  await startup();
+  await codex();
+  await claude();
+  await fresh();
+  await antigravity();
 }
 try{await suite();}catch(error){
   results.failure=String(error);

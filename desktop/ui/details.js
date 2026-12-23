@@ -4,11 +4,11 @@ const $ = id => document.getElementById(id)
 const kinds = {done:"Result",note:"Note",answer:"Answer",question:"Question",brief:"Brief"}
 const summary = values => values.filter(Boolean).join(" · ")
 
-export function createDetails({cache,focus,changes,hasWorktree}) {
+export function createDetails({cache,focus,changes,worktree}) {
   const card = $("card")
   let data, traffic, current, opener, checking
 
-  const actor = id => data.agents.get(id) || {role:"Worker",id}
+  const actor = id => data.agents.get(id) || {role:"Agent",id}
   function party(id) {
     return Array.isArray(id) ? element("span","",id.length+" agents") : person(actor(id))
   }
@@ -43,28 +43,29 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
     card.style.top = Math.max(8,Math.min(top-8,limit-card.offsetHeight))+"px"
     card.style.left = Math.min($("sidebar").offsetWidth+8,innerWidth-card.offsetWidth-8)+"px"
   }
-  // Agent snapshots can omit workspace information. Check only the open
-  // card, once per agent, and ignore a late response after a run change.
-  function worktree(row) {
-    const {agent,sub,workspace} = row
-    if (checking && checking.agent === agent) return
-    const request = checking = {agent}
-    $("changes").hidden = true
-    if (!agent || agent === "lead" || sub || workspace === "shared") return
-    if (workspace === "own") $("changes").hidden = false
-    else if (hasWorktree) hasWorktree(agent).then(found => {
-      if (request !== checking || !found) return
-      $("changes").hidden = false
-      place()
+  // Agent snapshots can omit workspace information, and Fern removes a finished agent's worktree.
+  // Check only the open card, once per agent and state, and ignore a late response.
+  function check(row) {
+    const {agent,sub,state,workspace} = row
+    if (checking?.agent === agent && checking.state === state) return
+    const request = checking = {agent,state}
+    const own = agent && agent !== "lead" && !sub && workspace !== "shared"
+    $("changes").hidden = !own || workspace !== "own"
+    if (own) worktree(agent).then(group => {
+      if (request !== checking) return
+      if (group?.removed) request.removed = group.files ? "Worktree removed, branch kept." : group.notice
+      $("changes").hidden = !(group?.files || workspace === "own" && !group?.removed)
+      refresh()
     }).catch(() => {})
   }
   function refresh() {
     const row = data.nodes.get(current)
     if (!row) return close()
-    const {title,key,id,role,model,via,agent,access,effort,source,brief,step,say,result,progress} = row
+    const {title,key,id,role,model,via,agent,access,choice,brief,step,say,result,progress} = row
     const offset = card.scrollTop
     label(card,title)
     card.dataset.family = row.family
+    check(row)
     const body = $("card-body")
     const meta = element("p","meta")
     const parent = row.parent
@@ -74,9 +75,10 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
     function paragraph(text) {
       if (text) body.append(element("p","",text))
     }
-    paragraph(summary([effort && effort+" effort"+(source ? " ("+source+")" : ""),access && access+" access",
+    paragraph(summary([...choice,access && access+" access",
       row.cost != null && "Est. $"+row.cost.toFixed(4)]))
     paragraph(summary([row.status,row.reason && !row.status.includes(row.reason) && row.reason,progress,step]))
+    paragraph(checking.removed || row.task?.folder && "Worktree kept. "+row.task.folder)
     paragraph(say)
     paragraph(brief)
     if (result) {
@@ -90,7 +92,6 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
       section.append(element("strong","",kind(msg)),routeLine(msg),element("p","",msg.text))
       body.append(section)
     }
-    worktree(row)
     $("changes").onclick = () => {
       close(true)
       changes(agent,title)

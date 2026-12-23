@@ -1,15 +1,18 @@
 // Git paths are literal, relative to the watched directory, even in a subdirectory.
 use super::{MAX_FILES, Result, Side};
 use rustix::fs::{Mode, OFlags, openat};
+use serde::Deserialize;
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
+    time::UNIX_EPOCH,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
 };
 
@@ -17,6 +20,8 @@ pub(super) const LIMIT: usize = 2 * 1024 * 1024;
 const LARGE: &str = "Too large to preview.";
 const BINARY: &str = "Binary file.";
 const UNAVAILABLE: &str = "Cannot read this checkout.";
+const REMOVED: &str = "Worktree and branch removed.";
+const PRIVATE: &str = "Private file.";
 const INVALID: &str = "Choose a changed file in this checkout.";
 const SPECIAL: &str = "Only regular files can be previewed.";
 
@@ -25,13 +30,20 @@ pub(super) struct Changes {
     pub files: BTreeMap<String, char>,
     pub more: usize,
 }
-type Original = Result<Option<Vec<u8>>>;
+pub(super) type Untracked = BTreeMap<String, Option<i64>>;
+
+/// A finished agent's worktree can be gone. Its branch in the repository holds what it did.
+struct Kept {
+    repo: PathBuf,
+    branch: String,
+}
 
 pub(super) struct Checkout {
     pub path: PathBuf,
     base: String,
-    // Dirty files at chat open, held only in memory. Clean files use the original commit.
-    before: BTreeMap<String, Original>,
+    kept: Option<Kept>,
+    // Files that Git did not track before the first message, and when each was modified.
+    untracked: Untracked,
 }
 
 // The enclosing command has one deadline for all its Git processes. Dropping
@@ -64,43 +76,22 @@ fn command(root: &Path, args: &[&str]) -> Command {
     cmd
 }
 
-async fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+async fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut child = command(root, args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
         .spawn()
         .map_err(|_| "Could not start Git.")?;
-    let send = async {
-        if let Some(data) = input {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(data)
-                .await
-                .map_err(|_| UNAVAILABLE)?;
-        }
-        Ok(())
-    };
     let mut out = Vec::new();
-    let read = async {
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .take(LIMIT as u64 + 1)
-            .read_to_end(&mut out)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        if out.len() > LIMIT {
-            return Err(LARGE);
-        }
-        Ok(())
-    };
-    tokio::try_join!(send, read)?;
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut out)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if out.len() > LIMIT {
+        return Err(LARGE);
+    }
     let status = child.wait().await.map_err(|_| UNAVAILABLE)?;
     if status.success() || (status.code() == Some(1) && args.contains(&"--no-index")) {
         Ok(out)
@@ -147,7 +138,7 @@ pub(super) fn private(path: &str) -> bool {
 // parent directory nor a file swapped out for a pipe may escape or stall a read.
 pub(super) fn open_file(root: &Path, path: &str) -> Result<Option<File>> {
     if private(path) {
-        return Err("Private file.");
+        return Err(PRIVATE);
     }
     let mut file = File::from(
         rustix::fs::open(
@@ -172,7 +163,7 @@ pub(super) fn open_file(root: &Path, path: &str) -> Result<Option<File>> {
     Ok(Some(file))
 }
 
-fn read_file(root: &Path, path: &str, limit: usize) -> Original {
+fn read_file(root: &Path, path: &str, limit: usize) -> Result<Option<Vec<u8>>> {
     let Some(file) = open_file(root, path)? else {
         return Ok(None);
     };
@@ -190,6 +181,13 @@ fn read_file(root: &Path, path: &str, limit: usize) -> Original {
     Ok(Some(out))
 }
 
+/// In milliseconds since 1970, of a link itself and not of its target.
+pub(super) fn modified(path: &Path) -> Option<i64> {
+    let at = path.symlink_metadata().ok()?.modified().ok()?;
+    let since = at.duration_since(UNIX_EPOCH).ok()?;
+    since.as_millis().try_into().ok()
+}
+
 fn text(bytes: Vec<u8>) -> Result<String> {
     if bytes.contains(&0) {
         return Err(BINARY);
@@ -198,48 +196,57 @@ fn text(bytes: Vec<u8>) -> Result<String> {
 }
 
 impl Checkout {
-    async fn read(&self, path: &str, limit: usize) -> Original {
+    async fn read(&self, path: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         let (root, path) = (self.path.clone(), path.to_owned());
         tokio::task::spawn_blocking(move || read_file(&root, &path, limit))
             .await
             .map_err(|_| UNAVAILABLE)?
     }
 
-    pub fn new(path: PathBuf, base: &str) -> Result<Self> {
+    /// `place` is what the daemon says about one checkout.
+    pub fn new(place: &Value) -> Result<Self> {
+        let field = |name: &str| place[name].as_str();
+        let base = field("base").unwrap_or_default();
         if !matches!(base.len(), 40 | 64) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("No Git base for this checkout.");
         }
         Ok(Self {
-            path,
+            path: field("path").ok_or(UNAVAILABLE)?.into(),
             base: base.into(),
-            before: BTreeMap::new(),
+            kept: field("repo")
+                .zip(field("branch"))
+                .map(|(repo, branch)| Kept {
+                    repo: repo.into(),
+                    branch: format!("refs/heads/{branch}"),
+                }),
+            // Only the session's own folder can hold files from before its first message.
+            untracked: Untracked::deserialize(&place["untracked"]).unwrap_or_default(),
         })
     }
 
-    pub async fn start(path: &Path) -> Result<Self> {
-        let sha = git(path, &["rev-parse", "--verify", "HEAD^{commit}"], None)
-            .await
-            .map_err(|_| "Choose a Git workspace with an initial commit.")?;
-        let mut tree = Self::new(path.into(), text(sha)?.trim())?;
-        let mut budget = 2 * 1024 * 1024;
-        for name in tree.paths(".").await?.files.into_keys() {
-            if name.ends_with('/') {
-                continue;
-            }
-            let original = tree.read(&name, LIMIT.min(budget)).await;
-            if let Ok(Some(bytes)) = &original {
-                budget -= bytes.len()
-            }
-            tree.before.insert(name, original);
-        }
-        Ok(tree)
+    pub fn removed(&self) -> bool {
+        self.kept.is_some()
     }
 
-    async fn paths(&self, scope: &str) -> Result<Changes> {
-        if tokio::fs::canonicalize(&self.path).await.as_ref().ok() != Some(&self.path) {
+    fn directory(&self) -> &Path {
+        self.kept.as_ref().map_or(&self.path, |kept| &kept.repo)
+    }
+
+    async fn blob(&self, revision: &str, path: &str) -> Result<Vec<u8>> {
+        // A repository has no current folder to start from.
+        let start = if self.removed() { "" } else { "./" };
+        let name = format!("{revision}:{start}{path}");
+        git(self.directory(), &["cat-file", "blob", &name]).await
+    }
+
+    pub async fn changes(&self, scope: &str) -> Result<Changes> {
+        if let Some(Kept { repo, branch }) = &self.kept {
+            let find = ["rev-parse", "--verify", "--quiet", branch];
+            git(repo, &find).await.map_err(|_| REMOVED)?;
+        } else if tokio::fs::canonicalize(&self.path).await.as_ref().ok() != Some(&self.path) {
             return Err(UNAVAILABLE);
         }
-        let diff = [
+        let mut diff = vec![
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -248,9 +255,9 @@ impl Checkout {
             "--name-status",
             "-z",
             &self.base,
-            "--",
-            scope,
         ];
+        diff.extend(self.kept.as_ref().map(|kept| kept.branch.as_str()));
+        diff.extend(["--", scope]);
         let new = [
             "ls-files",
             "--others",
@@ -262,8 +269,10 @@ impl Checkout {
         // A path listing can exceed the preview byte limit. Count the excess
         // records without keeping their names in memory.
         let mut changes = Changes::default();
-        for args in [diff.as_slice(), new.as_slice()] {
-            let mut child = command(&self.path, args)
+        let passes = [diff.as_slice(), new.as_slice()];
+        // A branch has no untracked files.
+        for args in &passes[..if self.removed() { 1 } else { 2 }] {
+            let mut child = command(self.directory(), args)
                 .spawn()
                 .map_err(|_| "Could not start Git.")?;
             let mut fields = BufReader::new(child.stdout.take().unwrap()).split(0);
@@ -283,8 +292,9 @@ impl Checkout {
                 if !safe(path.strip_suffix('/').unwrap_or(&path)) {
                     continue;
                 }
-                // Dirty files are compared separately against the in-memory snapshot.
-                if self.before.get(&path).is_some_and(Result::is_ok) {
+                // Adding or committing a file does not change it.
+                let earlier = self.untracked.get(&path);
+                if earlier.is_some_and(|at| *at == modified(&self.path.join(&path))) {
                     continue;
                 }
                 if changes.files.len() < MAX_FILES {
@@ -296,24 +306,6 @@ impl Checkout {
             if !child.wait().await.map_err(|_| UNAVAILABLE)?.success() {
                 return Err(UNAVAILABLE);
             }
-        }
-        Ok(changes)
-    }
-
-    pub async fn changes(&self, scope: &str) -> Result<Changes> {
-        let mut changes = self.paths(scope).await?;
-        for (path, start) in &self.before {
-            if scope != "." && scope != path {
-                continue;
-            }
-            let Ok(old) = start else { continue };
-            let kind = match (old, self.read(path, LIMIT).await) {
-                (old, Ok(ref now)) if old == now => continue,
-                (None, _) => 'A',
-                (_, Ok(None)) => 'D',
-                _ => 'M',
-            };
-            changes.files.insert(path.clone(), kind);
         }
         Ok(changes)
     }
@@ -334,24 +326,22 @@ impl Checkout {
             .files
             .get(path)
             .ok_or("No changes in this run.")?;
-        let current = self.read(path, LIMIT).await?.map(text).transpose()?;
-        if matches!(side, Side::File) {
-            return current.ok_or("File deleted.");
-        }
-        let old = match self.before.get(path) {
-            Some(data) => data.clone()?,
-            None if matches!(kind, 'A' | '?') => None,
-            None => Some(
-                git(
-                    &self.path,
-                    &["cat-file", "blob", &format!("{}:./{path}", self.base)],
-                    None,
-                )
-                .await?,
-            ),
+        let current = match &self.kept {
+            Some(_) if private(path) => return Err(PRIVATE),
+            Some(_) if kind == 'D' => None,
+            Some(kept) => Some(self.blob(&kept.branch, path).await?),
+            None => self.read(path, LIMIT).await?,
         }
         .map(text)
         .transpose()?;
+        if matches!(side, Side::File) {
+            return current.ok_or("File deleted.");
+        }
+        let old = if matches!(kind, 'A' | '?') {
+            None
+        } else {
+            Some(text(self.blob(&self.base, path).await?)?)
+        };
         if matches!(side, Side::Base) {
             return old.ok_or("New file.");
         }
@@ -365,23 +355,14 @@ impl Checkout {
             "--unified=3",
         ];
         let relative = format!("./{path}");
-        let mut input = None;
-        if self.before.contains_key(path) || kind == '?' {
-            input = old.as_deref().map(str::as_bytes);
-            args.extend([
-                "--no-index",
-                "--",
-                if input.is_some() { "-" } else { "/dev/null" },
-                if current.is_some() {
-                    &relative
-                } else {
-                    "/dev/null"
-                },
-            ]);
+        if kind == '?' {
+            args.extend(["--no-index", "--", "/dev/null", &relative]);
         } else {
-            args.extend([&self.base, "--", path]);
+            args.push(&self.base);
+            args.extend(self.kept.as_ref().map(|kept| kept.branch.as_str()));
+            args.extend(["--", path]);
         }
-        let patch = text(git(&self.path, &args, input).await?)?;
+        let patch = text(git(self.directory(), &args).await?)?;
         if patch.lines().any(|line| line.starts_with("Binary files ")) {
             return Err(BINARY);
         }

@@ -45,7 +45,12 @@ fn isolated_attempts() {
     fs::write(&client, STUB).unwrap();
     fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
     let output = std::process::Command::new(env::current_exe().unwrap())
-        .args(["--exact", "workers::lifecycle::attempts", "--nocapture"])
+        .args([
+            "--exact",
+            "workers::lifecycle::attempts",
+            "--ignored",
+            "--nocapture",
+        ])
         .current_dir(home.path())
         .env_clear()
         .env("PATH", home.path())
@@ -53,7 +58,6 @@ fn isolated_attempts() {
         .env("FERN_HOME", home.path())
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
-        .env("FERN_ISOLATED", "1")
         .output()
         .unwrap();
     let printed = format!(
@@ -113,10 +117,8 @@ fn given(file: &str) -> String {
 }
 
 #[tokio::test]
+#[ignore = "isolated_attempts starts it"]
 async fn attempts() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
     assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
     timeout(Duration::from_secs(30), async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -169,11 +171,11 @@ async fn attempts() {
             settled(&lead, &failing).await,
             ("failed".into(), Value::Null)
         );
-        let again = json!({"task":"t3","prompt":format!("{CANARY} linger")});
+        let again = json!({"task":"t3","prompt":format!("{CANARY} linger"),"effort":"high"});
         let retry = tool(&lead, "task_retry", again).await["claimed_by"].clone();
         let status = tool(&lead, "worker_status", json!({"worker":retry})).await;
         assert_eq!(status["effort"], "high");
-        assert_eq!(status["effort_source"], "climbed");
+        assert_eq!(status["effort_source"], "explicit");
         until("the retry to reach the harness at high effort", || {
             fs::read_to_string("args").is_ok_and(|args| args.contains("--effort\nhigh\n"))
         })

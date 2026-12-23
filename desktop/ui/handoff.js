@@ -34,7 +34,7 @@ function outcome({client,server,operation,status,reason,other,tools},text){
     case "busy":return "Too many requests were already waiting, so "+call+" did not run.";
     case "unreported":return tools?.length
       ?name+" does not list "+operation+" on "+server+", so nothing ran. It lists "+tools.join(", ")+"."
-      :name+" lists no connected server named "+server+", so nothing ran. Settings > Connections shows the names each client uses.";
+      :name+" lists no connected server named "+server+", so nothing ran. Settings > MCP servers shows the names each client uses.";
     case "strayed":return name+" started "+(other||"something else")+" instead, so Fern ended its session. The approved call did not run. Fern cannot undo what had already started.";
     case "skipped":return name+" finished without calling "+call+".";
     case "stopped":return "The handoff was stopped before "+call+" ran.";
@@ -117,7 +117,7 @@ export function createHandoffs({mount,answer,stop,deliver,error,text,changed=()=
       el("p",driver+" says it cannot reach this tool. "+name+" uses its own sign-in, in a new session in this workspace. "+entry.clients.map(c=>entry.routes[c]).join(" or ")+". Native rules may allow actions before Fern can stop them."),
       facts,
       el("pre",entry.arguments),
-      ...entry.repeat?[el("p","You declined this same call earlier in this chat.","repeat")]:[],
+      ...entry.repeat?[el("p","You declined this same call earlier in this session.","repeat")]:[],
       el("p",(known.length?known.map(nameOf).join(" and ")+" listed this tool earlier. Fern checks again before the call.":
         "Fern first checks that "+(only?name:"the client")+" lists this tool. If it does not, nothing runs.")+
         " This allows the exact call above, once. Fern ends the session if it starts anything else. You see the reply first and choose whether "+driver+" gets it.","scope")

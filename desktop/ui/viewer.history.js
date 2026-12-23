@@ -1,7 +1,6 @@
 import {pictured, rendered} from "./viewer.types.js"
 
-// Persist only navigation data. Neither file contents nor the transient chat
-// connection key belong in storage.
+// Persist only navigation data. File contents do not belong in storage.
 const limit = 20
 const modes = new Set(["file", "diff", "render"])
 

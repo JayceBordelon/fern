@@ -1,0 +1,48 @@
+// Only the offline test bundle contains this. Every launch gets its own Fern folder, ports and
+// home, so its daemon knows no signed-in client and no other session.
+const HOME: &str = "FERN_WEBVIEW_TEST";
+
+fn isolate() {
+    use std::{env, fs, net::TcpListener, os::unix::process::CommandExt, process::Command};
+    if env::var_os(HOME).is_some() {
+        return;
+    }
+    // The path of a socket has to stay short.
+    let home = std::path::PathBuf::from(format!("/tmp/fern-webview-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    let home = home.canonicalize().unwrap();
+    let site = home.join("site");
+    fs::create_dir(&site).unwrap();
+    let git = ["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
+    for args in [&["init", "-q"][..], &["commit", "-qm", "First", "--allow-empty"]] {
+        let git = Command::new("git").args(git).args(args).current_dir(&site).status();
+        assert!(git.unwrap().success());
+    }
+    let free = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [http, otlp] = free.map(|port| port.local_addr().unwrap().port().to_string());
+    let mut command = Command::new(env::current_exe().unwrap());
+    for (name, _) in env::vars_os() {
+        let text = name.to_string_lossy();
+        if ["FERN_", "OTEL_", "GIT_", "CLAUDE"].iter().any(|own| text.starts_with(own)) {
+            command.env_remove(name);
+        }
+    }
+    let error = command
+        .args(env::args_os().skip(1))
+        .arg("--workspace")
+        .arg(site)
+        .env(HOME, &home)
+        .env("HOME", &home)
+        .env("FERN_HOME", &home)
+        .env("FERN_WORKSPACE", home.join("workspace"))
+        .env("FERN_HTTP_PORT", http)
+        .env("FERN_OTLP_PORT", otlp)
+        .exec();
+    panic!("{error}");
+}
+
+fn clean_up() {
+    let fern = std::env::current_exe().unwrap().with_file_name("fern");
+    let _ = std::process::Command::new(fern).args(["daemon", "stop"]).status();
+    let _ = std::fs::remove_dir_all(std::env::var_os(HOME).unwrap());
+}

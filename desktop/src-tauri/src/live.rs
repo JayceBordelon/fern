@@ -1,9 +1,10 @@
-//! Follow one run on the local daemon for the chat's live layer: who works on what and
+//! Follow one run on the local daemon for the live part of the session: who works on what and
 //! in which state, and the protocol v1 messages between them.
+use fern::lead::MAX_ROW;
 use futures_util::TryStreamExt;
 use reqwest::{Client, StatusCode, redirect};
 use serde_json::{Value, json};
-use std::{ffi::OsString, io, time::Duration};
+use std::{io, time::Duration};
 use tokio::{io::AsyncRead, sync::Mutex, task::JoinHandle, time};
 use tokio_util::{
     codec::{FramedRead, LinesCodec},
@@ -14,8 +15,6 @@ fn daemon() -> &'static str {
     fern::daemon_url()
 }
 const TIMEOUT: Duration = Duration::from_secs(5);
-// The CLI bounds the whole JSON record, including the message, at 8 MiB.
-pub(crate) const MAX_ROW: usize = 8 * 1024 * 1024;
 
 fn valid_run(run: &str) -> bool {
     run.len() <= 128
@@ -26,17 +25,6 @@ fn valid_run(run: &str) -> bool {
         && run
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-}
-
-pub(crate) fn attachment(
-    args: impl Iterator<Item = OsString>,
-    fallback: Option<OsString>,
-) -> Option<String> {
-    args.skip_while(|arg| arg != "--attach")
-        .nth(1)
-        .or(fallback)
-        .and_then(|id| id.into_string().ok())
-        .filter(|id| valid_run(id))
 }
 
 /// `lead`, one worker such as `w2`, or `*` for every worker in the run.
@@ -251,31 +239,6 @@ async fn roster(
     after
 }
 
-/// Messages for the lead after `after`. Returns the last sequence number delivered.
-async fn mailbox(
-    run: &str,
-    mut after: i64,
-    request: impl Future<Output = reqwest::Result<reqwest::Response>>,
-    emit: impl Fn(&str, Value),
-) -> i64 {
-    if let Some(mut lines) = open(request).await {
-        let live = || emit("live-mail", json!({"run":run,"status":"live"}));
-        while let Some((line, replay)) = lines.next(&live).await {
-            let Some(msg) = parse_msg(&line, run) else {
-                continue;
-            };
-            // A reconnect replays from `after`, but never repeats what already arrived.
-            let seq = msg["seq"].as_i64().unwrap_or_default();
-            if seq <= after {
-                continue;
-            }
-            after = seq;
-            emit("live-mail", json!({"run":run,"replay":replay,"msg":msg}));
-        }
-    }
-    after
-}
-
 pub struct Live {
     http: Client,
     current: Mutex<Option<(String, JoinHandle<()>)>>,
@@ -305,26 +268,12 @@ impl Live {
         let http = self.http.clone();
         let followed = run.clone();
         self.replace(Some(followed), async move {
-            let people = async {
-                let mut after = 0;
-                loop {
-                    let url = format!("{}/stream?run={run}&after={after}&snapshot=1", daemon());
-                    after = roster(&run, after, http.get(&url).send(), &emit).await;
-                    time::sleep(Duration::from_secs(2)).await;
-                }
-            };
-            let mail = async {
-                let mut after = 0;
-                loop {
-                    let url = format!(
-                        "{}/stream?run={run}&to=lead&after={after}&snapshot=1",
-                        daemon()
-                    );
-                    after = mailbox(&run, after, http.get(&url).send(), &emit).await;
-                    time::sleep(Duration::from_secs(2)).await;
-                }
-            };
-            tokio::join!(people, mail);
+            let mut after = 0;
+            loop {
+                let url = format!("{}/stream?run={run}&after={after}&snapshot=1", daemon());
+                after = roster(&run, after, http.get(&url).send(), &emit).await;
+                time::sleep(Duration::from_secs(2)).await;
+            }
         })
         .await;
         Ok(())
@@ -362,15 +311,6 @@ mod tests {
     fn body(lines: &[&str]) -> reqwest::Response {
         let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         tauri::http::Response::new(reqwest::Body::from(text)).into()
-    }
-
-    #[test]
-    fn chat_attachment_is_a_plain_validated_string() {
-        use std::os::unix::ffi::OsStringExt;
-        let arg = |id: OsString| attachment(["--attach".into(), id].into_iter(), None);
-        assert_eq!(json!(arg("run-7".into())), "run-7");
-        assert!(arg("a/b".into()).is_none());
-        assert!(arg(OsString::from_vec(vec![255])).is_none());
     }
 
     #[test]
@@ -800,54 +740,6 @@ mod tests {
                 (json!(4), json!(false), Some(json!(true))),
                 (json!(4), json!(false), None),
             ]
-        );
-    }
-
-    #[test]
-    fn the_mailbox_marks_its_replay_and_resumes_after_the_last_message() {
-        let msg = |seq: i64, kind: &str| {
-            json!({"msg":{"v":1,"seq":seq,"run":"r","from":"w2","to":"lead","kind":kind,"text":"t","status":"idle"}})
-                .to_string()
-        };
-        let lines = [
-            "{\"snapshot\":\"begin\"}".to_owned(),
-            msg(4, "note"),
-            msg(6, "question"),
-            "{\"snapshot\":\"end\"}".to_owned(),
-            msg(6, "question"),
-            msg(5, "note"),
-            msg(9, "done"),
-        ];
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let events = RefCell::new(Vec::new());
-        let last = block_on(mailbox(
-            "r",
-            3,
-            future::ready(Ok(body(&lines))),
-            |name, data| {
-                events.borrow_mut().push(match name {
-                    "live-mail" if data["msg"].is_object() => {
-                        format!("{} {}", data["msg"]["seq"], data["replay"])
-                    }
-                    _ => data["status"].as_str().unwrap().to_owned(),
-                });
-            },
-        ));
-        assert_eq!(last, 9);
-        assert_eq!(events.into_inner(), ["4 true", "6 true", "live", "9 false"]);
-        // A failed handshake keeps the place for the next connection.
-        let refused = tauri::http::Response::builder()
-            .status(503)
-            .body(reqwest::Body::from(""))
-            .unwrap();
-        assert_eq!(
-            block_on(mailbox(
-                "r",
-                9,
-                future::ready(Ok(refused.into())),
-                |_, _| {}
-            )),
-            9
         );
     }
 

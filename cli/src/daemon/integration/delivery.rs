@@ -16,8 +16,7 @@ case "$1" in
 esac
 case "$*" in
   *"resume "*"thread"*|*"--conversation thread"*)
-    echo started >> "$FERN_AGENT.starts"
-    while [ -f delay-init ]; do /bin/sleep 0.02; done ;;
+    echo started >> "$FERN_AGENT.starts" ;;
 esac
 case "$0" in
   *codex)
@@ -172,8 +171,8 @@ async fn failed_workspace_start() -> Result<()> {
 }
 
 #[tokio::test]
-async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
-    if !isolated_here("retries_keep_explicit_effort_and_climb_after_failure_or_report") {
+async fn a_retry_keeps_the_effort_until_another_is_named() {
+    if !isolated_here("a_retry_keeps_the_effort_until_another_is_named") {
         return;
     }
     let app = fixture().await;
@@ -209,7 +208,7 @@ async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
     assert_eq!(wait(&app).await[0]["status"], "failed");
 
     let second = retry(json!({"task":"t1","prompt":"revised"})).await;
-    check(&second, "high", "climbed");
+    check(&second, "medium", "default");
     assert_eq!(wait(&app).await[0]["status"], "idle");
     let id = second["worker"].clone();
     tool(
@@ -221,8 +220,8 @@ async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
     assert_eq!(wait(&app).await[0]["text"], "corrected");
     check(
         &tool(&app, "worker_status", json!({"worker":id})).await,
-        "high",
-        "climbed",
+        "medium",
+        "default",
     );
     tool(
         &app,
@@ -230,8 +229,8 @@ async fn retries_keep_explicit_effort_and_climb_after_failure_or_report() {
         json!({"worker":id,"kind":"incomplete","blame":"worker","explanation":"missing check"}),
     )
     .await;
-    let third = retry(json!({"task":"t1","prompt":"complete the check"})).await;
-    check(&third, "xhigh", "climbed");
+    let third = retry(json!({"task":"t1","prompt":"complete the check","effort":"xhigh"})).await;
+    check(&third, "xhigh", "explicit");
     assert_eq!(wait(&app).await[0]["status"], "idle");
     tool(
         &app,
@@ -370,7 +369,8 @@ async fn claude_delivery() {
     start(&app, model, "reject").await;
     let failed = wait(&app).await;
     assert_eq!(failed[0]["status"], "failed");
-    assert_eq!(failed[0]["text"], "permission denied");
+    let text = format!("Failed on {model} at medium effort: permission denied");
+    assert_eq!(failed[0]["text"], text);
     assert_eq!(app.workers.mailbox_count(), 0);
     app.store.close().await.unwrap();
 }
@@ -599,8 +599,8 @@ async fn restart_peer_question_uses_echo_and_resumes_the_asker() {
 }
 
 #[tokio::test]
-async fn restart_restores_claude_question_and_idle_session_without_replaying_work() {
-    if !isolated_here("restart_restores_claude_question_and_idle_session_without_replaying_work") {
+async fn restart_keeps_finished_and_interrupted_sessions_without_replaying_work() {
+    if !isolated_here("restart_keeps_finished_and_interrupted_sessions_without_replaying_work") {
         return;
     }
     let app = reopen().await;
@@ -643,15 +643,18 @@ async fn restart_restores_claude_question_and_idle_session_without_replaying_wor
         tool(&app, "worker_status", json!({"worker":idle})).await["status"],
         "idle"
     );
+    let ended = &wait(&app).await[0];
+    assert_eq!(
+        (&ended["status"], &ended["interrupted"]),
+        (&json!("stopped"), &json!(true))
+    );
     let status = tool(&app, "worker_status", json!({"worker":id})).await;
-    assert_eq!(status["question"], question["seq"]);
-    assert_eq!(status["status"], "waiting");
-    let sent = tool(
-        &app,
-        "worker_send",
-        json!({"worker":id,"message":"yes","re":question["seq"]}),
-    )
-    .await;
+    assert_eq!(status["status"], "stopped");
+    assert!(status["question"].is_null());
+    let late = json!({"worker":id,"message":"yes","re":question["seq"]});
+    let refused = invoke(&app, Some("r"), None, "worker_send", &late).await;
+    assert!(refused.unwrap_err().to_string().contains("closed"));
+    let sent = tool(&app, "worker_send", json!({"worker":id,"message":"yes"})).await;
     assert_eq!(sent["delivery"], "resumed");
     assert_eq!(wait(&app).await[0]["text"], "corrected");
     app.store.close().await.unwrap();
@@ -735,8 +738,8 @@ async fn restart_keeps_idle_mail_asleep_until_woken() {
 }
 
 #[tokio::test]
-async fn restart_waiting_for_a_queued_answer() {
-    if !isolated_here("restart_waiting_for_a_queued_answer") {
+async fn queued_answers_resume_waiting_agents() {
+    if !isolated_here("queued_answers_resume_waiting_agents") {
         return;
     }
     let app = reopen().await;
@@ -762,7 +765,6 @@ async fn restart_waiting_for_a_queued_answer() {
     assert_eq!(questions.len(), 2);
     fs::write("release", "").unwrap();
     until(|| app.workers.list().iter().all(|w| w["pid"].is_null())).await;
-    app.shutdown_workers().await;
     let tasks = tool(&app, "task_list", json!({})).await;
     assert!(
         tasks["tasks"]
@@ -781,9 +783,6 @@ async fn restart_waiting_for_a_queued_answer() {
         rows.iter()
             .all(|m| m["kind"] == "note" && m["text"] == "initial")
     );
-    app.store.close().await.unwrap();
-
-    let app = reopen().await;
     assert_eq!(
         tool(&app, "worker_status", json!({"worker":a})).await["question"],
         questions[0]["seq"]
@@ -804,89 +803,6 @@ async fn restart_waiting_for_a_queued_answer() {
             .filter(|m| m["kind"] == "done" && m["text"] == "resumed")
             .count(),
         2
-    );
-    assert!(
-        app.store
-            .worker_pending("r".into())
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    app.store.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn restart_replays_only_unaccepted_messages_once_per_recipient() {
-    if !isolated_here("restart_replays_only_unaccepted_messages_once_per_recipient") {
-        return;
-    }
-    let app = reopen().await;
-    let a = start(&app, "gpt-6.3-astra", "codex task").await;
-    let b = start(&app, "gemini-4-neon", "agy task").await;
-    until(|| app.workers.list().len() == 2).await;
-    timeout(Duration::from_secs(5), async {
-        for id in [&a, &b] {
-            while tool(&app, "worker_status", json!({"worker":id})).await["session"].is_null() {
-                sleep(Duration::from_millis(10)).await;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    let sent = tool(
-        &app,
-        "worker_send",
-        json!({"worker":"*","message":"broadcast"}),
-    )
-    .await;
-    let next = tool(&app, "worker_send", json!({"worker":a,"message":"private"})).await;
-    assert_eq!(app.store.worker_pending("r".into()).await.unwrap().len(), 3);
-    app.shutdown_workers().await;
-    app.store.close().await.unwrap();
-
-    fs::write("delay-init", "").unwrap();
-    let app = reopen().await;
-    until(|| fs::exists("w1.starts").unwrap() && fs::exists("w2.starts").unwrap()).await;
-    assert!(!app.lead_connected("r"));
-    assert_eq!(app.store.worker_pending("r".into()).await.unwrap().len(), 3);
-    assert_eq!(
-        tool(&app, "worker_status", json!({"worker":a})).await["pending"],
-        json!([sent["seq"], next["seq"]])
-    );
-    fs::remove_file("delay-init").unwrap();
-    let mut messages = wait(&app).await;
-    if messages.len() == 1 {
-        messages.extend(wait(&app).await);
-    }
-    assert_eq!(messages.len(), 2);
-    assert!(messages.iter().all(|m| m["status"] == "idle"));
-    assert!(
-        fs::read_to_string("w1.resume")
-            .unwrap()
-            .starts_with(&format!(
-                "{}\n\n{}",
-                noted(&sent["seq"], "broadcast"),
-                noted(&next["seq"], "private")
-            ))
-    );
-    for (id, seq) in [(&a, &next["seq"]), (&b, &sent["seq"])] {
-        assert_eq!(
-            fs::read_to_string(format!("{id}.starts")).unwrap(),
-            "started\n"
-        );
-        assert_eq!(
-            tool(&app, "worker_status", json!({"worker":id})).await["delivered_seq"],
-            *seq
-        );
-    }
-    app.store.close().await.unwrap();
-    let app = reopen().await;
-    let restored = app.workers.list();
-    assert_eq!(restored.len(), 2);
-    assert!(
-        restored
-            .iter()
-            .all(|w| w["status"] == "idle" && w["pid"].is_null())
     );
     assert!(
         app.store

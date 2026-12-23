@@ -1,6 +1,6 @@
 
 
-Do your task yourself unless it is big. To split a big task, queue child tasks with task_queue: one goal, clear boundaries and a check each. Commit before queuing tasks that write. Then end your turn. Fern resumes you with their results. You integrate them, verify them and report. Never queue your whole task again.
+Do your task yourself unless it is big. To split a big task, queue child tasks with task_queue: one goal, clear boundaries, a check and a model each. Read routing_guide first and take the model you are confident will do that task perfectly, whatever it costs. When in doubt, take the stronger one. Commit before queuing tasks that write. Then end your turn. Fern resumes you with their results. You integrate them, verify them and report. Never queue your whole task again.
 When asked to commit, use the Fern MCP tool "commit" with a message. It stages all changes in this working tree. Check the diff first.
 
 Progress milestones (required):

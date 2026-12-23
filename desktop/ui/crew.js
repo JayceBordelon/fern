@@ -11,6 +11,7 @@ const cut=(text,max)=>text.length<=max?text:text.slice(0,max).replace(/[\ud800-\
 const safeText=value=>typeof value==="string"?value.replace(unsafe," "):"";
 export const clean=(value,max=MAX_TEXT)=>cut(safeText(value).trim(),max);
 export const line=(value,max=160)=>cut(clean(value,max*4).replace(/\s+/g," "),max);
+export const effortNames={low:"Low",medium:"Medium",high:"High",xhigh:"Extra high",max:"Max"}
 export function modelName(model){
   const id=line(model,64);
   if(!id)return "";
@@ -59,10 +60,8 @@ function finishAttempt(w,state,seq,replay,initialRoster){
 }
 
 export class Crew {
-  constructor(run="",{onMessage,onClose,onReopen}={}){
+  constructor(run="",{onMessage}={}){
     this.onMessage=onMessage
-    this.onClose=onClose
-    this.onReopen=onReopen
     this.run=run;
     this.workers=new Map();
     this.tasks=new Map()
@@ -80,7 +79,7 @@ export class Crew {
     let w=this.workers.get(id);
     if(!w){
       const number=/^w(\d{1,9})$/.exec(id);
-      w={id,alias:/^w\d+$/.test(id)?id:"s"+(++this.subagents),name:"Worker",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
+      w={id,alias:/^w\d+$/.test(id)?id:"s"+(++this.subagents),name:"Agent",title:"",model:"",effort:"",full:false,state:null,say:"",reason:"",
         step:"",progress:null,cost:null,unpriced:false,questions:new Map(),answers:new Map(),note:null,reply:null,end:null,
         get question(){return this.questions.values().next().value??null;},
         history:[],seq:-1,changed:0,order:number?Number(number[1]):1e9+this.joined++};
@@ -206,13 +205,11 @@ export class Crew {
     return true;
   }
 
-  // Both numbers refer to one question. Keep its place when it passes up
-  // to the Orchestrator, whose mailbox knows only the second number.
+  // Both numbers refer to one question. Keep its place when it passes up to the Orchestrator.
   close(w,id){
     const question=w.questions.get(id)
     if(!question)return
     w.questions.delete(id)
-    if(!question.peer)this.onClose?.(question.seq)
     if(!w.question&&w.state==="waiting")w.state="working"
     return question
   }
@@ -249,9 +246,6 @@ export class Crew {
       // A rejection can arrive after the question has left the recent history.
       w.answers.set(id,{question,replies:new Set()})
       w.changed=Math.max(w.changed,at)
-    }else if(msg.from==="lead"){
-      // The roster can have the answer before the mailbox has the question.
-      this.onClose?.(msg.re)
     }
     w.answers.get(id)?.replies.add(msg.seq)
     this.markAnswer(w,id,true)
@@ -288,9 +282,6 @@ export class Crew {
       w.state="waiting"
       w.reason=""
     }
-    // On replay the answer may already be rejected in the first row we see.
-    const q=w.questions.get(id)
-    if(q&&!q.peer)this.onReopen?.(q.seq,{...q,from:to,to:"lead"})
   }
 
   // Claude sends no end for helpers cut off with their worker. Its process has
@@ -414,7 +405,7 @@ export class Crew {
 
   describe(id){
     const w=this.workers.get(id);
-    return [w?.alias??id,w?.name!=="Worker"&&w?.name,modelName(w?.model)].filter(Boolean).join(" · ");
+    return [w?.alias??id,w?.name!=="Agent"&&w?.name,modelName(w?.model)].filter(Boolean).join(" · ");
   }
 
   view(connection="live",liveThrough=Math.max(this.received,this.sent)){

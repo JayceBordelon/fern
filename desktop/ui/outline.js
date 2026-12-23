@@ -1,12 +1,20 @@
 import {clean, family, line, modelName, roleName} from "./crew.js"
 
-export const closed = row => ["done","cancelled","stopped"].includes(row.state)
+const over = ["done","cancelled","stopped","ended"]
+export const closed = row => over.includes(row.state)
 export const busy = row => row.state === "working" || row.state === "starting"
 
 function identity(row, model, harness) {
   row.family = model ? family(model) : "pending"
-  row.model = modelName(model) || "No route yet"
+  row.model = modelName(model) || "No model chosen"
   row.via = model?.startsWith("agy:") || (harness === "agy" && row.family !== "gemini")
+}
+
+// Tasks from Fern 1.0.2 and earlier name nobody, and can show an effort that Fern raised itself.
+function choice(by, effort, source) {
+  const why = {default:"the model's default",climbed:"raised after a failure"}[source]
+  return [by && "Model chosen by " + (by === "lead" ? "the Orchestrator" : by),
+    effort && effort + " effort" + (why ? " (" + why + ")" : "")]
 }
 
 function queuedReason(task, tasks, paused) {
@@ -37,7 +45,7 @@ function status(row, children) {
 export function outline(view) {
   const {lead, tasks, queue, workers, connection} = view
   const root = {key:"lead", agent:"lead", role:"Orchestrator", title:"Orchestrator",
-    state:lead.state, effort:lead.effort, children:[]}
+    state:lead.state, choice:choice(null,lead.effort), children:[]}
   identity(root,lead.model,lead.harness)
   const nodes = new Map([[root.key,root]])
   const agents = new Map([[root.agent,root]])
@@ -50,13 +58,15 @@ export function outline(view) {
     const sub = !task && worker.alias.startsWith("s")
     const id = self ? task.task_id : agent && (worker?.alias || agent)
     const key = task?.task_id || worker.id
-    const role = self ? root.role : worker?.name && worker.name !== "Worker" ? worker.name :
-      roleName({role:task?.role || task?.kind},sub ? "Subagent" : "Worker")
+    const role = self ? root.role : worker?.name && worker.name !== "Agent" ? worker.name :
+      roleName({role:task?.role || task?.kind},sub ? "Subagent" : "Agent")
     let state = task?.state || worker.state || "starting"
     if (state === "in_progress") {
       state = self ? "working" : ["waiting","offline","working"].includes(worker?.state) ? worker.state : "starting"
       if (connection === "disconnected") state = "offline"
     }
+    // Nobody cancelled it.
+    if (state === "cancelled" && task.reason === "Interrupted by a restart") state = "ended"
     const questions = worker?.question && !closed({state}) && state !== "failed" ? [...worker.questions.values()] : []
     const asked = questions[0] && (questions[0].peer || "lead")
     if (asked) state = "waiting"
@@ -66,7 +76,7 @@ export function outline(view) {
       questionCount:questions.length,questionText:questions.map(q => q.text).join(" · "),
       brief:clean(task?.brief,16384),result,progress:worker?.progress?.join("/"),
       reason:state === "queued" ? queuedReason(task,tasks,paused) : line(task?.reason || worker?.reason),
-      say:worker?.say, step:worker?.step, cost:worker?.cost, effort:worker?.effort || task?.effort, source:worker?.effortSource,
+      say:worker?.say, step:worker?.step, cost:worker?.cost, choice:choice(task?.chosen_by,worker?.effort || task?.effort,worker?.effortSource),
       access:worker?.access ?? (task?.full_access == null ? "" : task.full_access ? "full" : "limited"),
       workspace:worker?.workspace || task?.workspace,
       position:task?.position ?? worker?.order ?? 0}
@@ -129,7 +139,7 @@ export function branches(root, {folded,history,extra}, hold = new Set()) {
       if (past.includes(child)) {
         if (!counted) {
           const results = past.flatMap(t => [t,...t.nested])
-          const summary = ["done","cancelled","stopped"].flatMap(state => {
+          const summary = over.flatMap(state => {
             const count = results.filter(t => t.state === state).length
             return count ? [count+" "+state] : []
           })

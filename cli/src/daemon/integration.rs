@@ -1,7 +1,7 @@
-//! Launch the test in a clean subprocess so PATH can never resolve a real harness.
+//! Daemon tests in a private folder with a clean environment, so PATH can never resolve a real harness.
 use super::*;
 use crate::client;
-use std::{env, fs, os::unix::fs::PermissionsExt};
+use std::{env, ffi::OsString, fs, os::unix::fs::PermissionsExt};
 
 /// A stand-in for the claude executable. Only the text before the worker note picks what it does,
 /// so editing the note can never trigger a case.
@@ -119,8 +119,8 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
     assert!(!run(false, "edit").contains("slept"));
     assert!(!run(true, "correction").contains("slept"));
 }
-/// Runs one test of this module in a clean subprocess and returns what it printed.
-fn isolated(test: &str) -> String {
+/// A private folder with the fixture clients of one test, and the whole environment it may see.
+fn private_home(test: &str) -> (tempfile::TempDir, Vec<(&'static str, OsString)>) {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("claude");
     fs::write(&bin, STUB).unwrap();
@@ -132,7 +132,7 @@ fn isolated(test: &str) -> String {
             .unwrap();
         std::os::unix::fs::symlink(git, home.path().join("git")).unwrap();
     }
-    if test.ends_with("queued_turns")
+    if test.contains("::queued_")
         || test.ends_with("codex_reconnect")
         || test.ends_with("resume_disk_guard")
         || test.contains("restart_")
@@ -143,22 +143,28 @@ fn isolated(test: &str) -> String {
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
-    let mut command = std::process::Command::new(env::current_exe().unwrap());
-    command
-        .args(["--exact", test, "--nocapture"])
+    let mut vars = ["PATH", "HOME", "FERN_HOME"]
+        .map(|name| (name, home.path().into()))
+        .to_vec();
+    // Temporary directories are made where this process makes them.
+    vars.push(("TMPDIR", env::temp_dir().into()));
+    vars.push(("FIXTURE_BIN", env::current_exe().unwrap().into()));
+    vars.push(("FERN_ISOLATED", "1".into()));
+    if test.ends_with("low_disk") {
+        vars.push(("FERN_MIN_FREE_GB", "999999".into()));
+    }
+    (home, vars)
+}
+/// Runs one test in a second process, for a caller that checks what it prints.
+fn isolated(test: &str) -> String {
+    let (home, vars) = private_home(test);
+    let output = std::process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", test, "--include-ignored", "--nocapture"])
         .current_dir(home.path())
         .env_clear()
-        .env("PATH", home.path())
-        .env("HOME", home.path())
-        .env("FERN_HOME", home.path())
-        // The subprocess makes temporary directories where this process does.
-        .env("TMPDIR", env::temp_dir())
-        .env("FIXTURE_BIN", env::current_exe().unwrap())
-        .env("FERN_ISOLATED", "1");
-    if test.ends_with("low_disk") {
-        command.env("FERN_MIN_FREE_GB", "999999");
-    }
-    let output = command.output().unwrap();
+        .envs(vars)
+        .output()
+        .unwrap();
     let printed = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -168,18 +174,37 @@ fn isolated(test: &str) -> String {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     printed
 }
-#[test]
-fn isolated_worker_lifecycle() {
-    isolated("daemon::integration::loopback");
+/// Moves this process into the private folder of its test.
+fn isolate(test: &str) -> tempfile::TempDir {
+    let alone = env::var("NEXTEST_EXECUTION_MODE").is_ok_and(|mode| mode == "process-per-test");
+    assert!(
+        alone,
+        "Run cargo nextest. {test} needs a process of its own."
+    );
+    let (home, vars) = private_home(test);
+    env::set_current_dir(home.path()).unwrap();
+    // SAFETY: the main thread only waits for this test, which has started no thread yet.
+    unsafe {
+        env::vars_os().for_each(|(name, _)| env::remove_var(name));
+        vars.iter()
+            .for_each(|(name, value)| env::set_var(name, value));
+    }
+    home
+}
+/// A daemon test in its own private folder, in the process that cargo nextest gives it.
+macro_rules! isolated_test {
+    ($name:ident, $body:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            let _home = isolate(concat!(module_path!(), "::", stringify!($name)));
+            $body.await;
+        }
+    };
 }
 #[test]
 fn isolated_worker_signals() {
     // Neither the daemon nor the test may print a word a worker said.
     assert!(!isolated("daemon::integration::signals").contains(CANARY));
-}
-#[test]
-fn isolated_crew_list() {
-    isolated("daemon::integration::crew_list");
 }
 
 /// Queues one task as the Orchestrator and returns what `task_queue` said about it. Nothing new
@@ -194,12 +219,8 @@ async fn queue_one(app: &App, run: &str, task: &Value) -> Result<Value> {
     Ok(reply?["tasks"][0].clone())
 }
 
-/// Run three fixture processes through the tools and participant stream.
-#[tokio::test]
-async fn crew_list() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
+// Run three fixture processes through the tools and participant stream.
+isolated_test!(crew_list, async {
     let app = Daemon::new(
         Store::open(":memory:".as_ref()).await.unwrap(),
         HashMap::new(),
@@ -260,7 +281,7 @@ async fn crew_list() {
         .await
         .unwrap();
     }
-}
+});
 async fn rpc_at(base: &str, token: &str, name: &str, args: Value) -> Value {
     let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1").header("x-fern-token",token)
         .json(&json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":args}}))
@@ -277,11 +298,7 @@ async fn status_at(base: &str, token: &str, id: &str) -> Value {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-#[tokio::test]
-async fn loopback() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
+isolated_test!(loopback, async {
     assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
     tokio::time::timeout(Duration::from_secs(12),async{
         let http=TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -407,7 +424,7 @@ async fn loopback() {
         assert_eq!(stop().send().await.unwrap().status(),204);
         server.await.unwrap().unwrap();
     }).await.unwrap();
-}
+});
 
 async fn check_protocol(app: &App, base: &str, token: &str) {
     let desktop = app
@@ -525,6 +542,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                     "commit",
                     "milestones",
                     "roles_list",
+                    "routing_guide",
                     "say",
                     "task_cancel",
                     "task_claim",
@@ -696,10 +714,8 @@ async fn invoke(
 /// Real workers on a stub harness say and report through the tool call path while viewers watch.
 /// Nothing needs a socket, so the only processes are the stub workers.
 #[tokio::test]
+#[ignore = "isolated_worker_signals starts it"]
 async fn signals() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
     assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
     tokio::time::timeout(Duration::from_secs(30), async {
         let app = Daemon::new(
@@ -874,6 +890,7 @@ async fn signals() {
     .unwrap();
 }
 
+mod choice;
 mod delivery;
 mod faults;
 mod queue;

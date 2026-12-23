@@ -1,0 +1,230 @@
+// Runs site/install against release folders on this disk. HOME, PATH and the temporary folder are private to each test and
+// nothing reaches the network. The files are placed by the tools of this system, so macOS and Linux each test
+// their own branch. Run it with: node --test packaging/tests/*.test.mjs
+import assert from "node:assert/strict"
+import {execFileSync, spawnSync} from "node:child_process"
+import {createHash} from "node:crypto"
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {test} from "node:test"
+
+const SCRIPT = readFileSync(new URL("../../site/install",import.meta.url),"utf8")
+const RELEASES = "https://github.com/JayceBordelon/fern/releases"
+const ASSET = `fern-${process.platform}-${process.arch}.tar.gz`
+const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+const which = tool => execFileSync("/bin/sh",["-c","command -v "+tool],{encoding:"utf8",env:{PATH:SYSTEM_PATH}}).trim()
+
+// A computer of its own: tools that come first on the PATH, a home and a release folder.
+function computer(t) {
+  const root = mkdtempSync(join(tmpdir(),"fern-install-"))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  const at = (...parts) => join(root,...parts)
+  for (const dir of ["tools","home","tmp","release"]) mkdirSync(at(dir))
+  const tool = (name,body,dir = "tools") => {
+    mkdirSync(at(dir),{recursive:true})
+    writeFileSync(at(dir,name),"#!/bin/sh\n"+body+"\n",{mode:0o755})
+  }
+  // LATEST is where GitHub sends a request for the latest release. Only files are ever downloaded.
+  tool("curl",`case "$*" in
+    */releases/latest) [ -n "$LATEST" ] && printf %s "$LATEST" ;;
+    *file://*) exec ${which("curl")} "$@" ;;
+    *) exit 22 ;;
+  esac`)
+  // On macOS mktemp does not follow TMPDIR.
+  tool("mktemp",`exec ${which("mktemp")} "$@" "$HOME/../tmp/XXXXXX"`)
+  return {
+    at, tool,
+    bin: at("home/.local/bin"),
+    // The archive has the layout of scripts/package. The program in it prints its version.
+    release(version,{file = "bin/fern", mode = 0o755} = {}) {
+      rmSync(at("package"),{recursive:true,force:true})
+      mkdirSync(at("package/bin"),{recursive:true})
+      writeFileSync(at("package",file),`#!/bin/sh\necho ${version}\n`,{mode})
+      execFileSync("tar",["-czf",at("release",ASSET),"-C",at("package"),file],{env:{...process.env,COPYFILE_DISABLE:"1"}})
+      const sum = createHash("sha256").update(readFileSync(at("release",ASSET))).digest("hex")
+      writeFileSync(at("release/SHA256SUMS"),`${"0".repeat(64)}  Fern-Desktop-x64.dmg\n${sum}  ${ASSET}\n`)
+    },
+    // The script arrives on stdin, as from curl | sh.
+    install(version,{path = [], ...env} = {}) {
+      const {status,stdout,stderr} = spawnSync("/bin/sh",[],{input:SCRIPT,encoding:"utf8",env:{
+        PATH:[at("tools"),...path,SYSTEM_PATH].join(":"),HOME:at("home"),SHELL:"/bin/zsh",
+        FERN_VERSION:version,FERN_DOWNLOAD_URL:"file://"+at("release"),...env}})
+      return {status,output:stdout+stderr}
+    },
+    // Installs a version whose program then says "old", so that no other copy passes for it.
+    installOld(version) {
+      this.release(version)
+      this.install(version)
+      writeFileSync(at("home/.fern/versions",version,"bin/fern"),"#!/bin/sh\necho old\n")
+    },
+    // What a new terminal answers to fern.
+    fern: () => spawnSync(at("home/.local/bin/fern"),{encoding:"utf8"}).stdout?.trim(),
+    versions: () => readdirSync(at("home/.fern/versions")).sort(),
+  }
+}
+
+test("the script picks the program for the computer, or says why there is none",t => {
+  const mac = computer(t)
+  mac.tool("uname",'[ "$1" = -s ] && echo "$SYSTEM" || echo "$MACHINE"')
+  mac.tool("sysctl",'[ "$2" = sysctl.proc_translated ] && [ -n "$TRANSLATED" ] && echo "$TRANSLATED" || exit 1')
+  mac.tool("ldd",'echo "$LIBC" >&2')
+  const download = name => `could not download ${RELEASES}/download/v9.9.9/fern-${name}.tar.gz`
+  // What uname, sysctl.proc_translated and ldd answer. An Intel Mac does not know that sysctl name.
+  for (const [name,SYSTEM,MACHINE,TRANSLATED,LIBC,answer] of [
+    ["Apple silicon","Darwin","arm64","0","",download("darwin-arm64")],
+    ["Rosetta terminal","Darwin","x86_64","1","",download("darwin-arm64")],
+    ["Intel Mac","Darwin","x86_64","","",download("darwin-x64")],
+    ["Linux arm64","Linux","aarch64","","ldd (GNU libc) 2.41",download("linux-arm64")],
+    ["Linux x64","Linux","x86_64","","ldd (GNU libc) 2.41",download("linux-x64")],
+    ["Alpine","Linux","x86_64","","musl libc (x86_64)","musl libc"],
+    ["another system","FreeBSD","x86_64","","","FreeBSD is not supported"],
+    ["another processor","Linux","riscv64","","","riscv64 is not supported"],
+  ]) {
+    // Without a download folder the script asks GitHub, where the curl of this test finds nothing.
+    const {status,output} = mac.install("9.9.9",{FERN_DOWNLOAD_URL:"",SYSTEM,MACHINE,TRANSLATED,LIBC})
+    assert.equal(status,1,name)
+    assert(output.includes("fern install: "+answer),`${name}: expected "${answer}", got "${output}"`)
+  }
+})
+
+test("the script installs the release that was asked for, or the latest one",t => {
+  const mac = computer(t)
+  for (const [name,FERN_VERSION,LATEST,answer] of [
+    ["the latest","",RELEASES+"/tag/v3.2.1","Downloading fern 3.2.1 "],
+    ["a version","1.0.1",RELEASES+"/tag/v3.2.1","Downloading fern 1.0.1 "],
+    ["a tag","v1.0.1","","Downloading fern 1.0.1 "],
+    ["no release yet","",RELEASES,"could not find a Fern release"],
+    ["no network","","","could not reach GitHub"],
+  ]) {
+    const {output} = mac.install(FERN_VERSION,{LATEST})
+    assert(output.includes(answer),`${name}: expected "${answer}", got "${output}"`)
+  }
+})
+
+test("a missing tool is named",t => {
+  const mac = computer(t)
+  const {status,output} = mac.install("1.0.0",{PATH:mac.at("home")})
+  assert.deepEqual([status,output],[1,"fern install: curl is required.\n"])
+})
+
+test("a good release ends as a fern command in ~/.local/bin",t => {
+  const mac = computer(t)
+  mac.release("1.0.0")
+  const {status,output} = mac.install("1.0.0")
+  assert.equal(status,0,output)
+  assert.equal(mac.fern(),"1.0.0")
+  assert.equal(readlinkSync(mac.at("home/.fern/current")),"versions/1.0.0")
+  assert.deepEqual(readdirSync(mac.at("tmp")),[],"the download is removed")
+})
+
+test("an update replaces the version in place, and fern works after every step",t => {
+  const mac = computer(t)
+  mac.release("1.0.0")
+  mac.install("1.0.0")
+  // An update that was cut off left this behind.
+  mkdirSync(mac.at("home/.fern/versions/2.0.0.new/bin"),{recursive:true})
+  writeFileSync(mac.at("home/.fern/versions/2.0.0.new/old"),"")
+  for (const name of ["rm","mv","ln"]) {
+    mac.tool(name,`${which(name)} "$@" || exit
+      [ -x "$HOME/.local/bin/fern" ] || echo "${name} $*" >> "$HOME/gone"`)
+  }
+  mac.release("2.0.0")
+  const {status,output} = mac.install("2.0.0")
+  assert.equal(status,0,output)
+  assert.equal(mac.fern(),"2.0.0")
+  assert.equal(existsSync(mac.at("home/gone")) ? readFileSync(mac.at("home/gone"),"utf8") : "","","fern was missing after")
+  assert.deepEqual(mac.versions(),["1.0.0","2.0.0"])
+  assert.deepEqual(readdirSync(mac.at("home/.fern/versions/2.0.0")),["bin"])
+  assert.deepEqual(readdirSync(mac.at("home/.fern")).sort(),["current","versions"])
+})
+
+test("installing the same version again repairs it",t => {
+  const mac = computer(t)
+  mac.release("1.0.0")
+  mac.install("1.0.0")
+  writeFileSync(mac.at("home/.fern/versions/1.0.0/bin/fern"),"broken")
+  const {status,output} = mac.install("1.0.0")
+  assert.equal(status,0,output)
+  assert.equal(mac.fern(),"1.0.0")
+  assert.deepEqual(mac.versions(),["1.0.0"])
+})
+
+test("a release that cannot be trusted or used leaves the installed version alone",t => {
+  const mac = computer(t)
+  mac.installOld("1.0.0")
+  const sums = mac.at("release/SHA256SUMS")
+  for (const [name,version,options,spoil,answer] of [
+    ["a wrong checksum","2.0.0",{},() => writeFileSync(sums,`${"0".repeat(64)}  ${ASSET}\n`),"does not match SHA256SUMS"],
+    ["no checksum for this archive","2.0.0",{},() => writeFileSync(sums,`${"0".repeat(64)}  Fern-Desktop-x64.dmg\n`),"does not match SHA256SUMS"],
+    ["no SHA256SUMS","2.0.0",{},() => rmSync(sums),"could not download file://"+sums],
+    ["an archive without bin/fern","2.0.0",{file:"fern"},() => {},"holds no bin/fern"],
+    ["an archive without bin/fern, of the installed version","1.0.0",{file:"fern"},() => {},"holds no bin/fern"],
+    ["a program that cannot run","2.0.0",{mode:0o644},() => {},"holds no bin/fern"],
+  ]) {
+    mac.release(version,options)
+    spoil()
+    const {status,output} = mac.install(version)
+    assert.equal(status,1,name+": "+output)
+    assert(output.includes(answer),`${name}: expected "${answer}", got "${output}"`)
+    assert.equal(mac.fern(),"old",name)
+    assert.deepEqual(mac.versions(),["1.0.0"],name)
+    assert.deepEqual(readdirSync(mac.at("tmp")),[],name+" left its download")
+  }
+})
+
+test("a stopped script puts the installed version back and leaves no part of the new one",t => {
+  const mac = computer(t)
+  mac.installOld("1.0.0")
+  mac.release("1.0.0")
+  // The tool does its work, then the signal reaches the script. dash runs no EXIT trap for a signal alone.
+  for (const [name,tool,signal,status] of [
+    ["Ctrl+C while unpacking","tar","INT",130],
+    ["a closed terminal while unpacking","tar","HUP",129],
+    ["a kill while unpacking","tar","TERM",143],
+    ["Ctrl+C after the old folder moved aside","mv","INT",130],
+  ]) {
+    mac.tool(tool,`${which(tool)} "$@" && kill -${signal} $PPID`)
+    const run = mac.install("1.0.0")
+    rmSync(mac.at("tools",tool))
+    assert.equal(run.status,status,name+": "+run.output)
+    assert.equal(mac.fern(),"old",name)
+    assert.deepEqual(mac.versions(),["1.0.0"],name)
+    assert.deepEqual(readdirSync(mac.at("tmp")),[],name+" left its download")
+  }
+})
+
+test("the installed version comes back when the new one cannot take its place",t => {
+  const mac = computer(t)
+  mac.installOld("1.0.0")
+  // What a script leaves behind when it is killed at once, after it moved the new version in.
+  mkdirSync(mac.at("home/.fern/versions/1.0.0.old"))
+  mac.release("1.0.0")
+  mac.tool("mv",`case "$1" in */versions/*.new) exit 1 ;; esac
+    exec ${which("mv")} "$@"`)
+  const {status,output} = mac.install("1.0.0")
+  assert.equal(status,1,output)
+  assert.equal(mac.fern(),"old")
+  assert.deepEqual(mac.versions(),["1.0.0"])
+})
+
+test("the last lines say what keeps fern from starting in a terminal",t => {
+  const mac = computer(t)
+  mac.release("1.0.0")
+  mac.tool("fern","echo another","other")
+  const other = mac.at("other"), missing = "is not on your PATH"
+  const bash = process.platform === "darwin" ? "~/.bash_profile" : "~/.bashrc"
+  for (const [name,path,SHELL,holds,lacks] of [
+    ["fern is found",[mac.bin,other],"/bin/zsh","Run fern to start","your PATH"],
+    ["another fern comes first",[other,mac.bin],"/bin/zsh","first on your PATH: "+other+"/fern",missing],
+    ["zsh",[],"/bin/zsh",">> ~/.zshrc",other],
+    ["bash",[],"/bin/bash",">> "+bash,other],
+    ["fish",[],"/usr/bin/fish","fish_add_path ~/.local/bin",">>"],
+    ["no known shell",[],"",">> ~/.profile",other],
+  ]) {
+    const {status,output} = mac.install("1.0.0",{path,SHELL})
+    assert.equal(status,0,name+": "+output)
+    assert(output.includes(holds),`${name}: expected "${holds}", got "${output}"`)
+    assert(!output.includes(lacks),`${name}: did not expect "${lacks}", got "${output}"`)
+  }
+})

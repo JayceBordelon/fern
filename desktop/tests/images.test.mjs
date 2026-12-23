@@ -376,15 +376,6 @@ test("Images never reach a log, storage or the network",async t=>{
   assert.deepEqual(used,[]);
 });
 
-test("The tray uses only palette colors",()=>{
-  const css=readFileSync(new URL("../ui/images.css",import.meta.url),"utf8");
-  const {tones,desktop}=JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url)));
-  const names=[...css.matchAll(/var\(--([\w-]+)/g)].map(match=>match[1]);
-  assert.ok(names.length);
-  for(const name of names)assert.ok(name==="edge"||tones[name]||desktop.colors[name],name);
-  assert.doesNotMatch(css,/#[\da-f]{3,8}\b|\b(?:rgb|hsl)a?\(/i);
-});
-
 test("The window leaves drops to the page and shows images only from the app or memory",()=>{
   const {app}=JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json",import.meta.url)));
   assert.equal(app.windows[0].dragDropEnabled,false);

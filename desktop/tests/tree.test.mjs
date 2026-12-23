@@ -5,7 +5,6 @@ import {Crew} from "../ui/crew.js"
 import {outline,branches,route} from "../ui/outline.js"
 import {branchPreferences,columns} from "../ui/layout.js"
 import {createTree} from "../ui/tree.js"
-import {defaultFor} from "../ui/routes.js"
 import {viewerLink} from "../ui/markdown.js"
 import {fakeDom} from "./fake-dom.mjs"
 
@@ -98,7 +97,7 @@ test("One element and avatar survive pickup, late data, result, retry and a foll
   }
   const queued = task(1,{state:"queued",claimed_by:null,role:"writer"})
   const initial = update(queued), face = initial.find("face")
-  assert.match(initial.textContent,/No route yet/)
+  assert.match(initial.textContent,/No model chosen/)
   for (const [row,state] of [
     [task(1),"starting"],[agent(1),"starting"],
     [{event:{run_id:run,agent_id:"w1",kind:"agent_start"}},"working"],
@@ -111,6 +110,19 @@ test("One element and avatar survive pickup, late data, result, retry and a foll
     assert.equal(current.find("face"),face)
     assert.equal(current.dataset.state,state)
     assert.equal(node("tree").all("node").length,2)
+  }
+})
+
+test("An agent says who chose its model, and what set its effort only when that is known",() => {
+  for (const [chosen_by,source,expected] of [
+    ["lead","explicit",["Model chosen by the Orchestrator","high effort"]],
+    ["w2","default",["Model chosen by w2","high effort (the model's default)"]],
+    [null,"climbed",["high effort (raised after a failure)"]],
+    [undefined,undefined,["high effort"]]]) {
+    const crew = new Crew(run)
+    crew.row(task(1,{chosen_by}))
+    crew.row(agent(1,{effort:"high",effort_source:source}))
+    assert.deepEqual(outline(view(crew)).nodes.get("t1").choice.filter(Boolean),expected)
   }
 })
 
@@ -147,9 +159,12 @@ test("Persist branch and queue disclosures separately per run, including hidden 
   crew.row(task(8,{...child,state:"done",result:"Passed"}))
   crew.row(task(9,{...child,state:"cancelled"}))
   crew.row(task(12,{parent_task_id:"t8",state:"stopped"}))
-  assert.equal(rows().find(r => r.type === "history").title,"1 done · 1 cancelled · 1 stopped")
+  crew.row(task(10,{...child,state:"cancelled",reason:"Interrupted by a restart"}))
+  assert.equal(rows().find(r => r.type === "history").title,"1 done · 1 cancelled · 1 stopped · 1 ended")
   prefs.history.add("t1")
   assert.equal(rows().find(r => r.key === "t8").result,"Passed")
+  const ended = rows().find(r => r.key === "t10")
+  assert.equal(ended.status+" · "+ended.extra,"Ended · Interrupted by a restart")
 })
 
 test("An unsettled descendant keeps finished parents in place and the queue explains pauses",() => {
@@ -198,17 +213,6 @@ test("Columns reserve chat and treat temporary sizes and the sheet as transient"
   assert.ok(columns(580,prefs,{},true).overlay)
   assert.equal(columns(1440,prefs,open).side,405)
   assert.equal(columns(1440,prefs,open).view,555)
-})
-
-test("New and legacy fallback defaults use Opus once, retaining efforts and explicit later choices",() => {
-  const {routes} = JSON.parse(readFileSync(new URL("../../cli/models.json",import.meta.url)))
-  assert.equal(defaultFor(routes,null).model,"claude-opus-5-6")
-  for (const model of ["claude-opus-5-5","gpt-6.3-astra"]) {
-    assert.deepEqual(defaultFor(routes,{model,effort:"high"}),{model:"claude-opus-5-6",effort:"high",revised:true})
-    assert.equal(defaultFor(routes,{model,effort:"high",revised:true}).model,model)
-  }
-  assert.equal(defaultFor(routes,{model:"claude-sonnet-5-5",effort:"medium"}).model,"claude-sonnet-5-6")
-  assert.equal(defaultFor(routes,{model:"agy:claude-opus-5-5",effort:"high"}).model,"agy:claude-opus-5-5")
 })
 
 test("Workspace references use the viewer's decoded paths and source coordinates",() => {

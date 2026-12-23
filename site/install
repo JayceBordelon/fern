@@ -1,4 +1,5 @@
 #!/bin/sh
+# This is the terminal version. The steps for the Fern app are at https://fern-agent.com/llms.txt
 # Installs fern: curl -fsSL https://fern-agent.com/install | sh
 # FERN_VERSION=1.0.1 pins this release. Omit it to install the latest release.
 set -eu
@@ -47,8 +48,31 @@ esac
 asset="fern-$os-$arch.tar.gz"
 # FERN_DOWNLOAD_URL stands in for the release's download folder, for testing a local build.
 base=${FERN_DOWNLOAD_URL:-https://github.com/$REPO/releases/download/v$version}
+
+exists() {
+  [ -e "$1" ] || [ -L "$1" ]
+}
+# Keeps one copy of this version: the new one once it is in place, until then the old one.
+settle() {
+  if exists "$dest"; then
+    rm -rf "$dest.old"
+  elif exists "$dest.old"; then
+    mv "$dest.old" "$dest"
+  fi
+  rm -rf "$dest.new"
+}
+cleanup() {
+  trap '' HUP INT TERM
+  [ -z "$dest" ] || settle
+  rm -rf "$tmp"
+}
+dest=
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap cleanup EXIT
+# In dash and BusyBox a signal alone does not run the EXIT trap.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 printf 'Downloading fern %s for %s-%s\n' "$version" "$os" "$arch"
 curl -fsSL "$base/$asset" -o "$tmp/$asset" || fail "could not download $base/$asset"
@@ -62,14 +86,17 @@ else
 fi
 [ -n "$expected" ] && [ "$expected" = "$actual" ] || fail "the checksum of $asset does not match SHA256SUMS."
 
-dest="$ROOT/versions/$version"
 mkdir -p "$ROOT/versions"
-rm -rf "$dest.new"
+dest="$ROOT/versions/$version"
+settle
 mkdir "$dest.new"
 tar -xzf "$tmp/$asset" -C "$dest.new"
 [ -x "$dest.new/bin/fern" ] || fail "$asset holds no bin/fern."
-rm -rf "$dest"
+if exists "$dest"; then
+  mv "$dest" "$dest.old"
+fi
 mv "$dest.new" "$dest"
+settle
 
 # Point current at the new version in one rename, so a running fern never sees it missing.
 ln -sfn "versions/$version" "$ROOT/current.new"

@@ -14,7 +14,7 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 | `driver.txt` | As system prompt or developer instructions. Its first paragraph is also the MCP server instructions | `harness.rs`, `daemon.rs` |
 | `driver-desktop.txt` | After the prompt and the MCP instructions, in the app only | `harness.rs`, `daemon.rs` |
 | `driver-push.txt`, `driver-wait.txt` | In the MCP instructions after that paragraph, by delivery mode | `daemon.rs` |
-| `routing-guide.json` | When it calls `routing_guide`. Advice only | `daemon.rs` |
+| `routing-guide.json` | Under the live model facts, when it calls `routing_guide` | `router.rs` |
 
 ## Workers
 
@@ -36,7 +36,6 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 | `nudge-no-answer.txt` | To the Orchestrator after two minutes without an answer | `workers/mailbox.rs` |
 | `reply-done.txt` | Above a child's result, to a parent still working | `workers/mailbox.rs` |
 | `child-results.txt` | When resuming an agent that waited for child tasks | `tasks.rs` |
-| `resume-interrupted.txt` | When resuming after the daemon stopped | `workers/recovery.rs` |
 
 ## Tools
 

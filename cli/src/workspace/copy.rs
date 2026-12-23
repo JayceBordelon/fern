@@ -166,7 +166,8 @@ pub(super) fn remove_unchanged(path: &Path) -> Result<()> {
         fs::read(&baseline)? == fingerprint(path, &paths)?,
         "changed copy"
     );
-    fs::remove_dir_all(path)?;
+    let garbage = super::garbage(path);
+    fs::rename(path, &garbage)?;
     fs::remove_file(baseline)?;
-    Ok(())
+    Ok(fs::remove_dir_all(garbage)?)
 }

@@ -87,6 +87,8 @@ impl Daemon {
             .and_then(|l| l.checkout.clone())
         {
             trees.insert("lead".into(), tree);
+        } else if let Some(tree) = self.session.checkout(run) {
+            trees.insert("lead".into(), tree);
         }
         trees.into()
     }

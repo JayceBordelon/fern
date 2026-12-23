@@ -1,5 +1,5 @@
 import {leafToggle,mark} from "./marks.js"
-import {family} from "./crew.js"
+import {effortNames,family,modelName} from "./crew.js"
 import {renderMarkdown, copyCode} from "./markdown.js";
 import {Stream} from "./stream.js";
 import {cleanTerminal, formatOutput} from "./outputs.js";
@@ -14,7 +14,7 @@ const el=(tag, value="", cls="")=>{
 };
 const $=id=>document.getElementById(id);
 const compacting="This can take a minute or two.";
-const stopLater="The summary is kept, so your next message starts right away. Stop again to stop now.";
+const stopLater="Stop waits for the compaction, so its summary is kept. Stop again to interrupt now.";
 const phases={thinking:"Thinking",writing:"Writing",planning:"Planning",compacting:"Compacting context",retrying:"Retrying"};
 const outcomes={inProgress:"Running",completed:"Succeeded",failed:"Failed",declined:"Declined",
   interrupted:"Interrupted",unknown:"No result reported"};
@@ -140,7 +140,7 @@ function callDetails(row,{command,target,tool}){
   const listed=extra.some(([,value])=>value===target || value.startsWith(target+"\n"));
   const fields=[["Command",command],["Target",listed || target===command || target===tool?"":target],
     ...extra.map(([label,value])=>[label,value,"argument/"+label]),
-    ["Result",report],["Sources",sources],["Worker",worker],["Model",model],["Error",error],
+    ["Result",report],["Sources",sources],["Agent",worker],["Model",model],["Error",error],
     ["Tool",tool],["Duration",elapsed],["Exit code",exitCode]];
   const current=new Set();
   let next=null;
@@ -188,12 +188,24 @@ function copyButton(value){
   return button;
 }
 
-// One conversation at a time. Playback never reanimates a resumed transcript.
+// How long drawing older turns may take from one frame, and how much is ready above the window.
+const SLICE=8, AHEAD=3;
+export const imageCount=n=>n+(n===1?" image":" images");
+// A turn with all its rows. A note between two turns belongs to the one before it.
+function split(rows){
+  const turns=[];
+  for(const row of rows){
+    if(row.type==="turn"||!turns.length)turns.push([]);
+    turns.at(-1).push(row);
+  }
+  return turns;
+}
+
+// The same code draws a stored row and a live event. Playback never animates.
 export class Timeline {
-  constructor({formatError,restore}) {
-    this.formatError=formatError;this.restore=restore;
-    this.items=new Map();
-    this.stream=new Stream({paint:(id,value)=>this.paint(id,value)});
+  constructor({formatError,restore,cause=()=>{},older=()=>{}}) {
+    this.formatError=formatError;this.restore=restore;this.cause=cause;this.older=older;
+    this.stream=this.streams();
     this.log=$("transcript");this.root=$("messages");
     this.sticky=true;
     this.log.onscroll=()=>{
@@ -201,6 +213,7 @@ export class Timeline {
       if(this.sticky && this.log.scrollTop===this.followedTop)return;
       this.sticky=this.log.scrollHeight-this.log.clientHeight-this.log.scrollTop<56;
       $("latest").hidden=this.sticky;
+      this.reach();
     };
     $("latest").onclick=()=>{this.sticky=true;this.scroll();$("message").focus({preventScroll:true});};
     this.observer=new ResizeObserver(()=>this.scroll());
@@ -222,11 +235,91 @@ export class Timeline {
       $("latest").hidden=true;
     }
   }
+  streams(){return new Stream({paint:(id,value)=>this.paint(id,value)});}
   clear(){
-    this.stream.clear();this.items.clear();
-    this.root.replaceChildren();this.sticky=true;
-    this.turn=null;this.lastGroup=null;this.sequence=0;this.active=new Map();this.early="";
+    this.stream.clear();this.sticky=true;
+    // A screen reader hears what arrives, not what was already there.
+    this.past=el("div","","past");this.past.setAttribute("aria-live","off");
+    this.root.replaceChildren(this.past);
+    cancelAnimationFrame(this.drawing);this.drawing=null;this.waitingTurns=[];this.more=this.asked=false;
+    this.playback={target:null,items:new Map(),stream:this.streams(),turn:null,lastGroup:null,active:new Map(),start:0,playing:true};
+    Object.assign(this,{target:this.root,items:new Map(),turn:null,lastGroup:null,active:new Map(),playing:false});
+    this.sequence=0;this.early="";
     this.state("");
+  }
+  // Show a stored conversation. The newest turns are there at once, the rest follows in slices.
+  open(rows,more){
+    this.clear();
+    this.more=more;
+    this.waitingTurns=split(rows);
+    const last=this.waitingTurns.at(-1);
+    const running=last?.[0].type==="turn"&&!last.some(row=>row.type==="done")?this.waitingTurns.pop():[];
+    this.playing=true;
+    for(const row of running)this.draw(row);
+    this.playing=false;
+    while(this.waitingTurns.length&&this.root.offsetHeight<this.log.clientHeight){
+      const {length}=this.waitingTurns;
+      this.pull(()=>this.waitingTurns.length===length);
+    }
+    this.scroll();
+    this.reach();
+  }
+  // Older turns, for the space above the ones on screen.
+  prepend(rows,more){
+    this.waitingTurns.unshift(...split(rows));this.more=more;this.asked=false;
+    this.reach();
+  }
+  // Ask for older turns before the reader gets to the top.
+  reach(){
+    if(this.waitingTurns.length)this.drawing??=requestAnimationFrame(()=>{
+      const end=performance.now()+SLICE;
+      this.drawing=null;
+      this.pull(()=>performance.now()<end);
+      this.reach();
+    });
+    else if(this.more&&!this.asked&&this.log.scrollTop<this.log.clientHeight*AHEAD){this.asked=true;this.older();}
+  }
+  // Draw turns off screen while `go` allows it, newest first, and put each complete one on top.
+  pull(go){
+    const {log,playback}=this, below=log.scrollHeight-log.scrollTop, ready=el("div");
+    const live=Object.fromEntries(Object.keys(playback).map(name=>[name,this[name]]));
+    Object.assign(this,playback);
+    while(this.waitingTurns.length&&go()){
+      const turn=this.waitingTurns.at(-1);
+      this.target??=el("div");
+      // A long turn takes several slices.
+      do this.draw(turn.shift());while(turn.length&&go());
+      if(turn.length)break;
+      this.waitingTurns.pop();
+      ready.prepend(...this.target.childNodes);
+      this.target=null;this.items.clear();
+    }
+    for(const name of Object.keys(playback))playback[name]=this[name];
+    Object.assign(this,live);
+    if(!ready.firstChild)return;
+    this.past.prepend(...ready.childNodes);
+    // What the reader looks at stays where it is.
+    if(this.sticky)this.scroll();
+    else log.scrollTop=log.scrollHeight-below;
+  }
+  draw(row){
+    switch(row.type){
+      case "turn":{
+        const own=row.from==="user", text=own?row.text||imageCount(row.images):"";
+        if(own)this.put({id:"user-"+row.id,role:"user",text});
+        this.begin(own?row.text:"",modelName(row.model),
+          [effortNames[row.effort],row.from==="background"&&"after background work"].filter(Boolean).join(" · "));
+        this.start=performance.now()-Math.max(0,Date.now()-(row.at_ms??Date.now()));
+        if(row.cause?.length)this.cause(this.turn.identity,row.cause);
+        break;
+      }
+      case "said":this.put({id:"said-"+row.id,role:"user",text:row.text||imageCount(row.images)});break;
+      case "item":this.put(row.item);break;
+      case "delta":this.put({id:row.id,text:row.text,role:"assistant"},true);break;
+      case "done":this.finish(row.status,row.message,row.ms);break;
+      case "note":this.lastGroup=null;this.target.append(el("div",row.text,"turn-end"));break;
+      default:this.update(row);
+    }
   }
   state(phase,waiting=false,driver="",later=false){
     this.later=later;
@@ -243,29 +336,31 @@ export class Timeline {
     }
     if(waiting)this.stream.flush();
     if(!this.timer){
-      this.start=performance.now();
+      if(!this.turn)this.start=performance.now();
       // WebKit can suspend both frame callbacks and resize delivery in a covered window.
       this.timer=setInterval(()=>{this.tick();this.scroll();},250);
     }
     this.tick();
   }
   tick(){
+    if(this.playing)return;
     this.stream.flushIfStalled();
     const turn=this.turn;
     const step=turn?turn.phase:this.early;
     const count=this.active.size, tool=this.active.values().next().value;
     const label=this.phase==="stop"?this.later?"Stopping once the context is compacted":"Stopping":this.waiting?"Waiting for your answer":
-      this.phase==="opening"?"Connecting to "+this.driver:
-      step==="retrying"?"Retrying":count?tool.verb+(count>1?" +"+(count-1):""):
+      this.phase==="replace"?"Restarting "+this.driver:
+      step==="connecting"?"Connecting to "+this.driver:step==="retrying"?"Retrying":count?tool.verb+(count>1?" +"+(count-1):""):
       phases[step]||"Working";
     set($("operation"),label+"…");
     set($("elapsed"),duration(performance.now()-this.start));
     const why=this.phase==="stop"?this.later?stopLater:"":step==="compacting"?compacting:step==="retrying"?turn?turn.why:this.why:"";
     const quiet=this.quiet!=null&&this.phase==="turn"&&!this.waiting&&!count&&
       "No update from "+this.driver+" for "+duration(performance.now()-this.quiet);
+    $("replace").hidden=!quiet;
     set($("metrics"),why||[quiet,turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
     $("thinking").classList.toggle("waiting",this.waiting && this.phase!=="stop");
-    $("escape").hidden=this.phase==="stop"&&!this.later;
+    $("escape").hidden=this.phase!=="turn"&&!this.later;
   }
   begin(prompt,model,effort){
     this.stream.clear();this.lastGroup=null;this.active.clear();
@@ -273,7 +368,7 @@ export class Timeline {
     identity.append(mark(family(model)),model)
     identity.title=this.driver;
     identity.append(el("span",effort));
-    this.root.append(identity);
+    this.target.append(identity);
     this.turn={prefix:++this.sequence+"/",model,prompt,identity,answers:[],groups:[],phase:""};
     this.tick();
   }
@@ -300,7 +395,7 @@ export class Timeline {
   plan(steps){
     const turn=this.turn;
     if(!turn.plan){
-      turn.plan=disclosure(this.root,"plan");
+      turn.plan=disclosure(this.target,"plan");
       this.lastGroup=null;
     }
     const {node,caption,body,manual}=turn.plan;
@@ -318,7 +413,7 @@ export class Timeline {
   tool(row,item){
     if(!row.node){
       if(!this.lastGroup){
-        const group=disclosure(this.root,"tools");
+        const group=disclosure(this.target,"tools");
         group.sample=[];group.total=0;group.bad=0;group.done=0;this.lastGroup=group;this.turn?.groups.push(group);
       }
       row.group=this.lastGroup;row.group.total++;
@@ -358,13 +453,13 @@ export class Timeline {
     const failed=value=>Number(value==="failed"||value==="declined"||value==="interrupted");
     group.bad+=failed(state)-failed(row.status);
     group.done+=Number(state==="completed")-Number(row.status==="completed");
-    if(this.turn && row.status!==state && !matchMedia("(prefers-reduced-motion: reduce)").matches){
+    if(this.turn && !this.playing && row.status!==state && !matchMedia("(prefers-reduced-motion: reduce)").matches){
       const arriving=!row.status;
       const target=arriving?row.node:row.result;
       target.animate([{opacity:0,transform:arriving?"translateY(5px)":"translateY(2px)"},{opacity:1,transform:"none"}],
         {duration:arriving?230:175,easing:"cubic-bezier(.2,.75,.25,1)"});
     }
-    if(this.turn && row.status==="inProgress" && state!=="inProgress"){
+    if(this.turn && !this.playing && row.status==="inProgress" && state!=="inProgress"){
       const elapsed=performance.now()-row.start;
       if(elapsed>=1000)row.elapsed=duration(elapsed);
     }
@@ -419,7 +514,7 @@ export class Timeline {
         this.lastGroup=null;
         row.node=el("article","",item.role);
         row.node.setAttribute("aria-label",item.role==="user"?"You":this.turn?.model||"Fern");
-        this.root.append(row.node);
+        this.target.append(row.node);
         if(item.role==="assistant")this.turn?.answers.push(row);
       }
     }
@@ -446,7 +541,7 @@ export class Timeline {
       if(!row.reported){row.reported=true;this.formatError();}
     }
   }
-  finish(status,reason){
+  finish(status,reason,ms=performance.now()-this.start){
     this.stream.flush();this.stream.clear();
     const turn=this.turn;
     if(!turn)return;
@@ -459,7 +554,6 @@ export class Timeline {
         group.node.open=false;
     }
     const footer=el("div","","turn-end");
-    const ms=performance.now()-this.start;
     const elapsed=ms<1000?"<1s":duration(ms);
     footer.dataset.status=status;
     const result=failed?"Failed after "+elapsed:stopped?"Stopped after "+elapsed:"Worked for "+elapsed;
@@ -467,10 +561,10 @@ export class Timeline {
     metadata.title="↑ input tokens · ↓ output tokens";
     footer.append(metadata);
     if(turn.answers.length)footer.append(copyButton(()=>turn.answers.map(r=>r.body).join("\n\n")));
-    if(failed||stopped)footer.append(actionButton("Restore prompt",()=>this.restore(turn.prompt)));
-    if(failed&&reason)footer.append(el("div",reason,"turn-error"));
+    if((failed||stopped)&&turn.prompt)footer.append(actionButton("Restore prompt",()=>this.restore(turn.prompt)));
+    if(reason)footer.append(el("div",reason,"turn-error"));
     turn.identity.classList.add("settled");
-    this.root.append(footer);
+    this.target.append(footer);
     for(const step of turn.plan?.body.children||[]){
       if(step.dataset.status==="inProgress")step.dataset.status="pending";
     }

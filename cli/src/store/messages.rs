@@ -142,10 +142,11 @@ pub(super) fn track(
         )?;
     }
     // Terminal failures and explicit stops report undelivered messages to
-    // the lead. They must never cause a silent retry after a restart.
+    // the lead. They must never cause a silent retry after a restart. An
+    // agent that the restart itself ended can still be woken by a message.
     if msg["kind"] == "done" {
         stop_escalation(tx, Some(run), msg["from"].as_str())?;
-        if msg["status"] != "idle" {
+        if msg["status"] != "idle" && msg["interrupted"] != true {
             tx.execute(
                 "DELETE FROM worker_sessions WHERE run_id = ?1 AND agent_id = ?2",
                 params![run, msg["from"].as_str()],
@@ -461,19 +462,6 @@ impl Store {
             stop_escalation(&tx, Some(&run), Some(&agent))?;
             tx.commit()?;
             Ok(closed)
-        })
-        .await
-    }
-
-    /// Notes that an agent ended its turn to wait, so a restart does not wake it.
-    pub(crate) async fn rest(&self, run: String, id: String) -> Result<()> {
-        self.call(move |db| {
-            db.conn.execute(
-                "UPDATE worker_sessions SET resume = json_set(resume,'$.resting',json('true'))
-                 WHERE run_id = ?1 AND agent_id = ?2",
-                params![run, id],
-            )?;
-            Ok(())
         })
         .await
     }

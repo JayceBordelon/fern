@@ -87,43 +87,59 @@ mod tests {
     }
 
     #[test]
-    fn a_value_naming_another_placeholder_stays_literal() {
-        let template = "Server: FERN_SERVER\nTool: FERN_TOOL\nArguments:\nFERN_ARGUMENTS";
-        let out = fill(
-            template,
-            &[
-                ("FERN_SERVER", "FERN_TOOL"),
-                ("FERN_TOOL", "FERN_ARGUMENTS"),
-                ("FERN_ARGUMENTS", "{\"path\":\"FERN_SERVER\"}"),
-            ],
-        );
-        assert_eq!(
-            out,
-            "Server: FERN_TOOL\nTool: FERN_ARGUMENTS\nArguments:\n{\"path\":\"FERN_SERVER\"}"
-        );
-    }
-
-    #[test]
-    fn a_short_name_listed_first_does_not_cut_a_longer_one() {
-        let template = "To FERN_TO. Tool FERN_TOOL.";
-        let out = fill(template, &[("FERN_TO", "w2"), ("FERN_TOOL", "read")]);
-        assert_eq!(out, "To w2. Tool read.");
-        let reversed = fill(template, &[("FERN_TOOL", "read"), ("FERN_TO", "w2")]);
-        assert_eq!(reversed, "To w2. Tool read.");
-    }
-
-    #[test]
-    fn every_placeholder_in_each_template_is_filled() {
-        for (template, expected) in TEMPLATES {
+    fn each_placeholder_gets_its_own_value_and_nothing_else_changes() {
+        let longer = "To FERN_TO. Tool FERN_TOOL.";
+        type Values<'a> = &'a [(&'a str, &'a str)];
+        let cases: &[(&str, &str, Values, &str)] = &[
+            (
+                "a value that names another placeholder stays literal",
+                "FERN_SERVER\nFERN_TOOL\nFERN_ARGUMENTS",
+                &[
+                    ("FERN_SERVER", "FERN_TOOL"),
+                    ("FERN_TOOL", "FERN_ARGUMENTS"),
+                    ("FERN_ARGUMENTS", "{\"path\":\"FERN_SERVER\"}"),
+                ],
+                "FERN_TOOL\nFERN_ARGUMENTS\n{\"path\":\"FERN_SERVER\"}",
+            ),
+            (
+                "a short name listed first does not cut a longer one",
+                longer,
+                &[("FERN_TO", "w2"), ("FERN_TOOL", "read")],
+                "To w2. Tool read.",
+            ),
+            (
+                "a long name listed first does not hide a shorter one",
+                longer,
+                &[("FERN_TOOL", "read"), ("FERN_TO", "w2")],
+                "To w2. Tool read.",
+            ),
+            (
+                "a word without a value stays as written",
+                "Set FERN_HOME for FERN_TO.",
+                &[("FERN_TO", "w2")],
+                "Set FERN_HOME for w2.",
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, template, values, wanted) in cases {
+            let filled = fill(template, values);
+            if filled != *wanted {
+                failed.push(format!("{name}: expected {wanted:?}, got {filled:?}"));
+            }
+        }
+        for (template, names) in TEMPLATES {
             let mut found = placeholders(template);
             found.sort_unstable();
             found.dedup();
-            let mut wanted = expected.to_vec();
+            let mut wanted = names.to_vec();
             wanted.sort_unstable();
-            assert_eq!(found, wanted, "{template:.40}");
-            let values: Vec<(&str, &str)> = expected.iter().map(|name| (*name, "x")).collect();
-            let out = fill(template, &values);
-            assert!(!out.contains("FERN_"), "{out:.80}");
+            let values: Vec<_> = names.iter().map(|name| (*name, "x")).collect();
+            if found != wanted || fill(template, &values).contains("FERN_") {
+                failed.push(format!(
+                    "{template:.40}: expected {wanted:?}, got {found:?}"
+                ));
+            }
         }
+        assert!(failed.is_empty(), "prompts.rs\n{}", failed.join("\n"));
     }
 }

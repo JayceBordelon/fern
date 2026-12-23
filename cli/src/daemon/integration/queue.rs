@@ -18,13 +18,13 @@ macro_rules! isolated_test {
     };
 }
 
-fn limits(limits: Value) {
+pub(super) fn limits(limits: Value) {
     fs::create_dir_all(crate::config_dir()).unwrap();
     let config = json!({ "limits": limits }).to_string();
     fs::write(crate::config_dir().join("config.json"), config).unwrap();
 }
 
-async fn open(database: &str) -> App {
+pub(super) async fn open(database: &str) -> App {
     let app = Daemon::new(
         Store::open(database.as_ref()).await.unwrap(),
         HashMap::new(),
@@ -34,38 +34,44 @@ async fn open(database: &str) -> App {
     app
 }
 
-fn connect(app: &App, run: &str) -> Arc<Connection> {
+pub(super) fn connect(app: &App, run: &str) -> Arc<Connection> {
     app.connect_lead(run, true, std::process::id() as i32)
         .unwrap()
 }
 
-fn task(prompt: &str) -> Value {
+pub(super) fn task(prompt: &str) -> Value {
     json!({"title":prompt,"prompt":prompt,"kind":"implement","workspace":"shared",
         "model":"claude-sonnet-5-5"})
 }
 
-fn read_only(prompt: &str) -> Value {
+pub(super) fn read_only(prompt: &str) -> Value {
     let mut task = task(prompt);
     task["kind"] = "explore".into();
     task
 }
 
-async fn lead(app: &App, run: &str, name: &str, args: Value) -> Result<Value> {
+pub(super) async fn lead(app: &App, run: &str, name: &str, args: Value) -> Result<Value> {
     invoke(app, Some(run), None, name, &args).await
 }
 
-async fn worker(app: &App, run: &str, id: &str, name: &str, args: Value) -> Result<Value> {
+pub(super) async fn worker(
+    app: &App,
+    run: &str,
+    id: &str,
+    name: &str,
+    args: Value,
+) -> Result<Value> {
     invoke(app, Some(run), Some(id), name, &args).await
 }
 
-async fn queue(app: &App, run: &str, tasks: Vec<Value>) -> Vec<Value> {
+pub(super) async fn queue(app: &App, run: &str, tasks: Vec<Value>) -> Vec<Value> {
     let reply = lead(app, run, "task_queue", json!({ "tasks": tasks }))
         .await
         .unwrap();
     reply["tasks"].as_array().unwrap().clone()
 }
 
-async fn row(app: &App, run: &str, id: &str) -> Value {
+pub(super) async fn row(app: &App, run: &str, id: &str) -> Value {
     let list = lead(app, run, "task_list", json!({})).await.unwrap();
     let rows = list["tasks"].as_array().unwrap();
     rows.iter()
@@ -75,7 +81,7 @@ async fn row(app: &App, run: &str, id: &str) -> Value {
 }
 
 /// Waits until a task reads as expected.
-async fn until(app: &App, run: &str, id: &str, field: &str, expected: &str) -> Value {
+pub(super) async fn until(app: &App, run: &str, id: &str, field: &str, expected: &str) -> Value {
     for _ in 0..800 {
         let row = row(app, run, id).await;
         if row[field] == expected {
@@ -89,11 +95,11 @@ async fn until(app: &App, run: &str, id: &str, field: &str, expected: &str) -> V
     );
 }
 
-fn go(worker: &str) {
+pub(super) fn go(worker: &str) {
     fs::write(format!("{worker}.go"), "").unwrap();
 }
 
-async fn inbox(app: &App, run: &str) -> Vec<Value> {
+pub(super) async fn inbox(app: &App, run: &str) -> Vec<Value> {
     app.store
         .pending_messages(run.into(), now_ms() + 60_000)
         .await
@@ -222,8 +228,9 @@ isolated_test!(ownership_and_cascading_cancel, async {
         vec![task("hold-for-go parent"), task("hold-for-go other")],
     )
     .await;
-    let children = json!({"tasks":[read_only("hold-for-go child"), {
-        "title":"later","prompt":"later","kind":"explore","hold":true}]});
+    let mut later = read_only("later");
+    later["hold"] = true.into();
+    let children = json!({"tasks":[read_only("hold-for-go child"), later]});
     worker(&app, "r", "w1", "task_queue", children)
         .await
         .unwrap();
@@ -320,7 +327,7 @@ isolated_test!(a_parent_waits_and_resumes_with_both_results, async {
 });
 
 isolated_test!(
-    a_failed_child_goes_to_the_parent_and_a_retry_climbs,
+    a_failed_child_goes_to_the_parent_and_a_retry_keeps_its_model,
     async {
         let app = open(":memory:").await;
         let _lead = connect(&app, "r");
@@ -336,8 +343,12 @@ isolated_test!(
         assert_eq!(retried["claimed_by"], "w3");
         let retried = row(&app, "r", "t2").await;
         assert_eq!(
-            (&retried["effort"], &retried["effort_source"]),
-            (&json!("high"), &json!("climbed"))
+            (
+                &retried["model"],
+                &retried["effort"],
+                &retried["effort_source"]
+            ),
+            (&failed["model"], &json!("medium"), &json!("default"))
         );
         assert_eq!(retried["attempt"], 2);
     }
@@ -374,9 +385,9 @@ isolated_test!(
             .await
             .unwrap_err();
         assert!(error.to_string().contains("read-only"), "{error}");
-        let outside =
-            json!({"tasks":[{"title":"look","prompt":"look","kind":"explore","cwd":"/"}]});
-        let error = worker(&app, "r", reader, "task_queue", outside)
+        let mut outside = read_only("look");
+        outside["cwd"] = "/".into();
+        let error = worker(&app, "r", reader, "task_queue", child(outside))
             .await
             .unwrap_err();
         assert!(
@@ -408,50 +419,84 @@ isolated_test!(
     }
 );
 
-isolated_test!(
-    a_restart_keeps_the_queue_and_resumes_working_agents,
-    async {
-        limits(json!({"running":1}));
-        let app = open("queue.db").await;
-        let connection = connect(&app, "r");
-        queue(
-            &app,
-            "r",
-            vec![task("hold-for-go one"), task("hold-for-go two")],
-        )
-        .await;
-        timeout(Duration::from_secs(5), async {
-            while lead(&app, "r", "worker_status", json!({"worker":"w1"}))
-                .await
-                .unwrap()["session"]
-                .is_null()
-            {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
+isolated_test!(a_restart_ends_what_was_working_and_keeps_the_queue, async {
+    // The client of `w2` never gets as far as naming a session.
+    stub(&STUB.replace(
+            "echo '{\"type\":\"system\",\"subtype\":\"init\"",
+            "[ \"$FERN_AGENT\" = w2 ] && exec /bin/sleep 30\necho '{\"type\":\"system\",\"subtype\":\"init\"",
+        ));
+    limits(json!({"running":4}));
+    let app = open("queue.db").await;
+    let connection = connect(&app, "r");
+    let mut after = task("after the parent");
+    after["after"] = json!(["#0"]);
+    let tasks = vec![
+        task("hold-for-go parent"),
+        after,
+        task("mute"),
+        task("hold-for-go apart"),
+    ];
+    queue(&app, "r", tasks).await;
+    let mut second = read_only("second child");
+    second["after"] = json!(["#0"]);
+    let children = json!({"tasks":[read_only("hold-for-go child"), second]});
+    worker(&app, "r", "w1", "task_queue", children)
         .await
         .unwrap();
-        app.shutdown_workers().await;
-        drop(connection);
-        app.store.close().await.unwrap();
-
-        // No Orchestrator is connected. The working agent carries on and nothing new starts.
-        let app = open("queue.db").await;
-        until(&app, "r", "t1", "state", "done").await;
-        let resumed = fs::read_to_string("w1.resumed").unwrap();
-        assert!(
-            resumed.contains("Fern restarted while you were working."),
-            "{resumed}"
-        );
-        let waiting = row(&app, "r", "t2").await;
-        assert_eq!(
-            (&waiting["state"], &waiting["reason"]),
-            (&json!("queued"), &json!("Paused"))
-        );
-        let _lead = connect(&app, "r");
-        until(&app, "r", "t2", "state", "in_progress").await;
+    queue(&app, "r", vec![task("hold-for-go later")]).await;
+    for id in ["w1", "w3", "w4"] {
+        session(&app, "r", id).await;
     }
-);
+    app.shutdown_workers().await;
+    drop(connection);
+    app.store.close().await.unwrap();
+
+    // A second restart finds nothing left to do.
+    let app = open("queue.db").await;
+    app.store.close().await.unwrap();
+    let app = open("queue.db").await;
+    for (id, state, reason) in [
+        ("t1", "cancelled", "Interrupted by a restart"),
+        ("t2", "queued", "Dependency cancelled"),
+        ("t3", "cancelled", "Interrupted by a restart"),
+        ("t4", "cancelled", "Interrupted by a restart"),
+        ("t5", "cancelled", "Interrupted by a restart"),
+        ("t6", "cancelled", "Interrupted by a restart"),
+        ("t7", "queued", "Paused"),
+    ] {
+        let task = until(&app, "r", id, "reason", reason).await;
+        assert_eq!(task["state"], state, "{task}");
+    }
+    assert!(!fs::exists("w1.resumed").unwrap());
+    let told = notes(&app, "r").await;
+    assert_eq!(told.matches("Interrupted by a restart.").count(), 3);
+    let blocked = "\"after the parent\" cannot start because t1 was interrupted by a restart.";
+    assert!(told.contains(blocked), "{told}");
+
+    // The queue goes on with an Orchestrator, and only it starts the others again.
+    let _lead = connect(&app, "r");
+    until(&app, "r", "t7", "state", "in_progress").await;
+    let message = json!({"worker":"w2","message":"Go on."});
+    assert!(lead(&app, "r", "worker_send", message).await.is_err());
+    for id in ["t3", "t4"] {
+        lead(&app, "r", "task_retry", json!({"task":id}))
+            .await
+            .unwrap();
+        let again = until(&app, "r", id, "state", "in_progress").await;
+        assert_eq!(
+            (&again["attempt"], &again["effort"]),
+            (&json!(1), &json!("medium")),
+            "a restart counts neither as an attempt nor against the model"
+        );
+    }
+    assert_eq!(app.sync.failures().await, Vec::<Value>::new());
+    let message = json!({"worker":"w1","message":"Go on."});
+    lead(&app, "r", "worker_send", message).await.unwrap();
+    until(&app, "r", "t1", "state", "done").await;
+    let resumed = fs::read_to_string("w1.resumed").unwrap();
+    let child = "\\\"hold-for-go child\\\" was interrupted by a restart";
+    assert!(resumed.contains(child), "{resumed}");
+});
 
 isolated_test!(
     a_new_orchestrator_takes_over_the_agents_of_one_that_left,
@@ -633,8 +678,13 @@ isolated_test!(two_runs_keep_their_own_workers_and_tasks, async {
     app.store.close().await.unwrap();
 
     let app = open("runs.db").await;
-    until(&app, "a", "t1", "state", "done").await;
-    assert_eq!(row(&app, "b", "t1").await["state"], "cancelled");
+    for (run, reason) in [("a", "Interrupted by a restart"), ("b", "Cancelled")] {
+        let task = row(&app, run, "t1").await;
+        assert_eq!(
+            (&task["state"], &task["reason"]),
+            (&json!("cancelled"), &json!(reason))
+        );
+    }
 });
 
 isolated_test!(queueing_tools_stop_at_the_depth_limit, async {
@@ -656,13 +706,152 @@ isolated_test!(queueing_tools_stop_at_the_depth_limit, async {
         let reply: Value = serde_json::from_slice(&body).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
         let has = |name: &str| tools.iter().any(|t| t["name"] == name);
-        for name in ["task_queue", "task_retry", "task_cancel", "worker_status"] {
+        for name in [
+            "task_queue",
+            "task_retry",
+            "task_cancel",
+            "worker_status",
+            "routing_guide",
+        ] {
             assert_eq!(has(name), offered, "{id} {name}");
         }
         assert!(has("task_done") && has("tell_parent"));
         assert!(!has("queue_extend") && !has("refer_to_user") && !has("worker_stop"));
     }
+    let guide = |id: &'static str| worker(&app, "r", id, "routing_guide", json!({}));
+    assert!(guide("w1").await.is_ok());
+    let error = guide("w2").await.unwrap_err().to_string();
+    assert!(
+        error.contains("Only an agent that can queue tasks"),
+        "{error}"
+    );
 });
+
+isolated_test!(
+    a_finished_agents_folder_goes_and_a_message_brings_it_back,
+    async {
+        const HOUR: i64 = 3_600_000;
+        repo().await;
+        fs::write(".git/info/exclude", "*\n").unwrap();
+        let app = open("folders.db").await;
+        let _lead = connect(&app, "r");
+        queue(&app, "r", vec![writer("one"), writer("hold-for-go two")]).await;
+        until(&app, "r", "t1", "state", "done").await;
+        soon("the end of w1", || app.workers.busy(Some("r")) == 1).await;
+        let folder = |id: &str| crate::workspace::run_dir("r").unwrap().join(id);
+        let (one, two) = (folder("w1"), folder("w2"));
+        let reason = async |id: &str| {
+            let tasks = app.store.tasks(Some("r".into())).await.unwrap();
+            tasks.iter().find(|t| t.id == id).unwrap().wire()["folder"].clone()
+        };
+        let send = async |text: &str, wake: bool| {
+            let args = json!({"worker":"w1","message":text,"wake":wake});
+            lead(&app, "r", "worker_send", args).await.unwrap()
+        };
+
+        // Too early, open in the viewer, and seen by a daemon that does not know the agent.
+        app.clean_finished(now_ms() + HOUR - 60_000).await.unwrap();
+        let session = tokio::spawn(crate::session::run(app.clone()));
+        let chat = json!({"op":"adopt","run":"r","thread":uuid::Uuid::nil(),
+            "workspace":env::current_dir().unwrap(),"driver":"claude","model":"claude-opus-5-6",
+            "effort":"high","read":{"seq":0,"gaps":[],"answered":[]}});
+        assert!(app.session.call(chat).await.unwrap().is_ok());
+        let window = app.session.open(json!({"op":"open"})).await.unwrap();
+        let viewing = json!({"op":"viewing","agent":"w1"});
+        assert!(app.session.call(viewing).await.unwrap().is_ok());
+        app.clean_finished(now_ms() + HOUR).await.unwrap();
+        let other = open(":memory:").await;
+        other.clean_finished(now_ms() + 99 * HOUR).await.unwrap();
+        assert!(one.exists() && two.exists());
+
+        // The viewer closes with the window.
+        drop(window);
+        while one.exists() {
+            app.clean_finished(now_ms() + HOUR).await.unwrap();
+        }
+        assert!(two.exists());
+        session.abort();
+        assert_eq!(
+            fs::read_dir(folder("."))
+                .unwrap()
+                .flatten()
+                .filter(|e| { e.file_name().to_string_lossy().starts_with(".") })
+                .count(),
+            1,
+            "only the marker of the run"
+        );
+        let branch = ["rev-parse", "--verify", "refs/heads/fern/r/w1"];
+        crate::failures::git(".", &branch).await.unwrap();
+        // The app finds the branch there.
+        let repository = |id: &str| app.workers.worktrees("r")[id]["repo"].clone();
+        assert_eq!(repository("w1"), json!(fs::canonicalize(".git").unwrap()));
+        assert!(repository("w2").is_null());
+
+        // An unread message brings it back and keeps it, and the next one starts the client there.
+        assert_eq!(send("for later", false).await["delivery"], "queued");
+        app.clean_finished(now_ms() + 2 * HOUR).await.unwrap();
+        assert!(one.join(".git").exists() && repository("w1").is_null());
+        assert_eq!(send("now", true).await["delivery"], "resumed");
+        soon("both messages", || {
+            let read = fs::read_to_string(one.join("w1.resumed")).unwrap_or_default();
+            read.contains("for later") && read.contains("now")
+        })
+        .await;
+        until(&app, "r", "t1", "state", "done").await;
+        soon("the end of w1", || app.workers.busy_in(&one).is_none()).await;
+
+        // What the client wrote there is ignored, so the folder stays and says why.
+        let kept = app.clean_folders("r").await;
+        assert_eq!(kept.removed, 0);
+        let ignored = "Ignored files that are not build output: w1.resumed.";
+        assert_eq!(kept.kept[0], ("w1".into(), ignored.into()));
+        assert!(
+            kept.kept[1].1.contains("w2 is not finished"),
+            "{:?}",
+            kept.kept
+        );
+        assert_eq!(reason("t1").await, ignored);
+        assert!(reason("t2").await.is_null());
+        fs::write(two.join("w2.go"), "").unwrap();
+        until(&app, "r", "t2", "state", "done").await;
+        soon("the end of w2", || app.workers.busy_in(&two).is_none()).await;
+        for file in [one.join("w1.resumed"), two.join("w2.go")] {
+            fs::remove_file(file).unwrap();
+        }
+        // A folder that stayed is looked at once an hour.
+        app.clean_finished(now_ms() + 2 * HOUR).await.unwrap();
+        assert!(!one.exists() && !two.exists() && reason("t1").await.is_null());
+
+        // The next daemon brings it back too, and knows it as the agent's own workspace.
+        app.shutdown_workers().await;
+        drop(_lead);
+        app.store.close().await.unwrap();
+        let app = open("folders.db").await;
+        let _lead = connect(&app, "r");
+        let args = json!({"worker":"w1","message":"again"});
+        lead(&app, "r", "worker_send", args).await.unwrap();
+        until(&app, "r", "t1", "state", "done").await;
+        let saved: String = rusqlite::Connection::open("folders.db")
+            .unwrap()
+            .query_row(
+                "SELECT json_extract(resume,'$.workspace') FROM worker_sessions
+                 WHERE agent_id = 'w1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, crate::local::workspace_id(&one).unwrap());
+
+        // A task that is queued for a folder brings it back too.
+        let mut review = read_only("review");
+        review["cwd"] = json!(two);
+        queue(&app, "r", vec![review]).await;
+        until(&app, "r", "t3", "state", "done").await;
+        soon("the end of w3", || app.workers.busy_in(&two).is_none()).await;
+        assert_eq!(app.clean_folders("r").await.removed, 1);
+        app.shutdown_workers().await;
+    }
+);
 
 isolated_test!(an_agent_without_its_folder_takes_no_message, async {
     repo().await;
@@ -705,9 +894,12 @@ echo '{"type":"result","result":"done"}'
         assert!(!read.contains("one more thing"), "{read}");
     };
 
-    // Gone before the message, and gone under a process that still runs.
+    // Gone with its branch before the message, and gone under a process that still runs.
     for id in ["w1", "w3"] {
         fs::remove_dir_all(folder(id)).unwrap();
+        crate::failures::git(".", &["update-ref", "-d", "refs/heads/fern/r/w1"])
+            .await
+            .unwrap();
         refused(id, send(id).await.unwrap());
     }
     assert!(!Path::new("launched").exists());
@@ -766,7 +958,7 @@ async fn soon(what: &str, mut ready: impl FnMut() -> bool) {
     panic!("waited 30 s for {what}");
 }
 
-async fn notes(app: &App, run: &str) -> String {
+pub(super) async fn notes(app: &App, run: &str) -> String {
     let rows = inbox(app, run).await;
     let texts: Vec<_> = rows.iter().filter_map(|r| r["text"].as_str()).collect();
     texts.join("\n")
@@ -890,7 +1082,8 @@ isolated_test!(a_child_that_cannot_launch_wakes_its_parent, async {
     let _lead = connect(&app, "r");
     queue(&app, "r", vec![task("hold-for-go parent")]).await;
     fs::write("notadir", "x").unwrap();
-    let child = json!({"tasks":[{"title":"c","prompt":"c","kind":"explore","cwd":"notadir"}]});
+    let child = json!({"tasks":[{"title":"c","prompt":"c","kind":"explore","cwd":"notadir",
+        "model":"claude-sonnet-5-5"}]});
     worker(&app, "r", "w1", "task_queue", child).await.unwrap();
     go("w1");
     until(&app, "r", "t2", "state", "failed").await;
@@ -933,7 +1126,7 @@ isolated_test!(a_restricted_child_cannot_be_moved_by_a_symlink, async {
     parent["full_access"] = false.into();
     queue(&app, "r", vec![parent]).await;
     fs::create_dir("sub").unwrap();
-    let held = json!({"tasks":[{"title":"c","prompt":"hold-for-go c","kind":"explore",
+    let held = json!({"tasks":[{"title":"c","prompt":"hold-for-go c","kind":"explore","model":"claude-sonnet-5-5",
         "cwd":"sub","hold":true}]});
     worker(&app, "r", "w1", "task_queue", held).await.unwrap();
     fs::remove_dir("sub").unwrap();
@@ -1062,7 +1255,8 @@ isolated_test!(a_retrying_writer_needs_a_commit_too, async {
     let app = open(":memory:").await;
     let _lead = connect(&app, "r");
     let rows = queue(&app, "r", vec![writer("hold-for-go parent")]).await;
-    let child = json!({"tasks":[{"title":"c","prompt":"reject","kind":"implement"}]});
+    let child = json!({"tasks":[{"title":"c","prompt":"reject","kind":"implement",
+        "model":"claude-sonnet-5-5"}]});
     worker(&app, "r", "w1", "task_queue", child).await.unwrap();
     until(&app, "r", "t2", "state", "failed").await;
     let path = rows[0]["workspace"]["path"].as_str().unwrap();
@@ -1086,7 +1280,12 @@ isolated_test!(a_parent_that_cannot_resume_yet_keeps_waiting, async {
     fs::write(&config, r#"{"min_free_gb":999999}"#).unwrap();
     go("w2");
     until(&app, "r", "t2", "state", "done").await;
+    told(&app, "r", &["w1 cannot resume yet"]).await;
+    app.kick();
     sleep(Duration::from_millis(300)).await;
+    // Said once, however often it is tried.
+    let told = notes(&app, "r").await;
+    assert_eq!(told.matches("cannot resume yet").count(), 1, "{told}");
     let parent = row(&app, "r", "t1").await;
     assert_eq!(parent["state"], "in_progress", "{parent}");
     assert_eq!(parent["status"], "waiting", "{parent}");
@@ -1150,8 +1349,8 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
     repo().await;
     let app = open("apart.db").await;
     let leads = (connect(&app, "a"), connect(&app, "b"));
-    let mut paths = Vec::new();
-    for run in ["a", "b"] {
+    let mut paths = [String::new(), String::new()];
+    for (run, path) in ["a", "b"].into_iter().zip(&mut paths) {
         let tasks = vec![writer("hold-for-go own"), read_only("linger peer")];
         let rows = queue(&app, run, tasks).await;
         assert_eq!(
@@ -1159,7 +1358,7 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
             (&json!("t1"), &json!("w1"))
         );
         assert_eq!(rows[0]["workspace"]["branch"], format!("fern/{run}/w1"));
-        paths.push(rows[0]["workspace"]["path"].as_str().unwrap().to_owned());
+        *path = rows[0]["workspace"]["path"].as_str().unwrap().to_owned();
         session(&app, run, "w1").await;
     }
     assert_ne!(paths[0], paths[1]);
@@ -1210,14 +1409,12 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
     app.store.close().await.unwrap();
 
     let app = open("apart.db").await;
-    for (run, path) in ["a", "b"].into_iter().zip(&paths) {
-        let resumed = Path::new(path).join("w1.resumed");
-        soon("both runs to resume", || resumed.exists()).await;
-        until(&app, run, "t1", "state", "done").await;
-        lead(&app, run, "worker_stop", json!({"worker":"w2"}))
-            .await
-            .ok();
-    }
+    let message = json!({"worker":"w1","message":"Go on."});
+    lead(&app, "a", "worker_send", message).await.unwrap();
+    until(&app, "a", "t1", "state", "done").await;
+    assert_eq!(row(&app, "b", "t1").await["state"], "cancelled");
+    let resumed = paths.map(|path| Path::new(&path).join("w1.resumed").exists());
+    assert_eq!(resumed, [true, false]);
 });
 
 isolated_test!(
@@ -1278,7 +1475,8 @@ async fn restricted(app: &App) -> tempfile::TempDir {
 }
 
 fn child_in_sub(prompt: &str) -> Value {
-    json!({"tasks":[{"title":prompt,"prompt":prompt,"kind":"explore","cwd":"sub"}]})
+    json!({"tasks":[{"title":prompt,"prompt":prompt,"kind":"explore","cwd":"sub",
+        "model":"claude-sonnet-5-5"}]})
 }
 
 /// Moves `sub` aside and puts a link to `outside` in its place.
@@ -1309,7 +1507,8 @@ isolated_test!(
         let outside = restricted(&app).await;
         std::os::unix::fs::symlink(outside.path(), "link").unwrap();
         let held: Vec<_> = (0..20)
-        .map(|n| json!({"title":format!("c{n}"),"prompt":"c","kind":"explore","cwd":"sub","hold":true}))
+        .map(|n| json!({"title":format!("c{n}"),"prompt":"c","kind":"explore","cwd":"sub","hold":true,
+            "model":"claude-sonnet-5-5"}))
         .collect();
         worker(&app, "r", "w1", "task_queue", json!({ "tasks": held }))
             .await
@@ -1370,28 +1569,6 @@ isolated_test!(
 );
 
 isolated_test!(
-    a_restart_never_resumes_a_restricted_child_through_a_link,
-    async {
-        let app = open("link.db").await;
-        let connection = connect(&app, "r");
-        let outside = restricted(&app).await;
-        worker(&app, "r", "w1", "task_queue", child_in_sub("hold-for-go c"))
-            .await
-            .unwrap();
-        session(&app, "r", "w2").await;
-        app.shutdown_workers().await;
-        drop(connection);
-        app.store.close().await.unwrap();
-        swap_for_link(&outside);
-        let app = open("link.db").await;
-        let _lead = connect(&app, "r");
-        until(&app, "r", "t2", "state", "failed").await;
-        sleep(Duration::from_millis(300)).await;
-        untouched(&outside);
-    }
-);
-
-isolated_test!(
     child_results_never_resume_a_restricted_agent_through_a_link,
     async {
         let app = open(":memory:").await;
@@ -1412,39 +1589,6 @@ isolated_test!(
         until(&app, "r", "t2", "state", "failed").await;
         sleep(Duration::from_millis(300)).await;
         untouched(&outside);
-    }
-);
-
-isolated_test!(
-    an_agent_that_cannot_resume_after_a_restart_is_tried_again,
-    async {
-        let app = open("stuck.db").await;
-        let connection = connect(&app, "r");
-        queue(&app, "r", vec![task("hold-for-go one")]).await;
-        session(&app, "r", "w1").await;
-        app.shutdown_workers().await;
-        drop(connection);
-        app.store.close().await.unwrap();
-        limits(json!({}));
-        let config = crate::config_dir().join("config.json");
-        fs::write(&config, r#"{"min_free_gb":999999}"#).unwrap();
-
-        let app = open("stuck.db").await;
-        let _lead = connect(&app, "r");
-        told(&app, "r", &["w1 cannot resume yet"]).await;
-        app.kick();
-        sleep(Duration::from_millis(300)).await;
-        // Said once, however often it is tried.
-        let told = notes(&app, "r").await;
-        assert_eq!(told.matches("cannot resume yet").count(), 1, "{told}");
-        fs::write(&config, "{}").unwrap();
-        app.kick();
-        until(&app, "r", "t1", "state", "done").await;
-        assert!(
-            fs::read_to_string("w1.resumed")
-                .unwrap()
-                .contains("Fern restarted")
-        );
     }
 );
 
@@ -1534,33 +1678,6 @@ isolated_test!(
         assert!(told.contains("t3") && told.contains("t2 failed"), "{told}");
     }
 );
-
-isolated_test!(a_task_lost_in_a_restart_explains_its_dependents, async {
-    let app = open("lost.db").await;
-    let connection = connect(&app, "r");
-    let mut second = task("second");
-    second["after"] = json!(["#0"]);
-    queue(&app, "r", vec![task("hold-for-go lost"), second]).await;
-    session(&app, "r", "w1").await;
-    app.shutdown_workers().await;
-    drop(connection);
-    app.store.close().await.unwrap();
-    // The record of the agent is gone, and it had done work.
-    let db = rusqlite::Connection::open("lost.db").unwrap();
-    db.execute("DELETE FROM worker_sessions", []).unwrap();
-    db.execute(
-        "UPDATE tasks SET extra = json_set(extra,'$.output',json('true')) WHERE task_id = 't1'",
-        [],
-    )
-    .unwrap();
-    drop(db);
-    let app = open("lost.db").await;
-    let _lead = connect(&app, "r");
-    until(&app, "r", "t1", "state", "failed").await;
-    assert_eq!(row(&app, "r", "t2").await["reason"], "Dependency failed");
-    let told = notes(&app, "r").await;
-    assert!(told.contains("t2") && told.contains("t1 failed"), "{told}");
-});
 
 isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
     repo().await;
@@ -1662,47 +1779,19 @@ isolated_test!(every_run_hears_what_a_restart_blocked, async {
     app.shutdown_workers().await;
     drop(leads);
     app.store.close().await.unwrap();
-    // The records of both agents are gone, and they had done work.
+    // The records of both agents are gone.
     let db = rusqlite::Connection::open("lost2.db").unwrap();
     db.execute("DELETE FROM worker_sessions", []).unwrap();
-    db.execute(
-        "UPDATE tasks SET extra = json_set(extra,'$.output',json('true')) WHERE task_id = 't1'",
-        [],
-    )
-    .unwrap();
     drop(db);
     let app = open("lost2.db").await;
     for run in ["r", "s"] {
-        until(&app, run, "t1", "state", "failed").await;
+        assert_eq!(row(&app, run, "t1").await["state"], "cancelled");
         let told = notes(&app, run).await;
-        assert!(
-            told.contains("t2") && told.contains("t1 failed"),
-            "{run}: {told}"
-        );
+        for text in [
+            "Task t1 \"hold-for-go lost\" was interrupted by a restart.",
+            "Task t2 \"second\" cannot start because t1 was interrupted by a restart.",
+        ] {
+            assert!(told.contains(text), "{run}: {told}");
+        }
     }
-});
-
-isolated_test!(a_message_to_a_stuck_agent_keeps_its_restart_prompt, async {
-    let app = open("owed.db").await;
-    let connection = connect(&app, "r");
-    queue(&app, "r", vec![task("hold-for-go one")]).await;
-    session(&app, "r", "w1").await;
-    app.shutdown_workers().await;
-    drop(connection);
-    app.store.close().await.unwrap();
-    limits(json!({}));
-    let config = crate::config_dir().join("config.json");
-    fs::write(&config, r#"{"min_free_gb":999999}"#).unwrap();
-
-    let app = open("owed.db").await;
-    let _lead = connect(&app, "r");
-    told(&app, "r", &["cannot resume yet"]).await;
-    fs::write(&config, "{}").unwrap();
-    let message = json!({"worker":"w1","message":"also this"});
-    lead(&app, "r", "worker_send", message).await.unwrap();
-    soon("the agent to resume", || fs::exists("w1.resumed").unwrap()).await;
-    until(&app, "r", "t1", "state", "done").await;
-    let resumed = fs::read_to_string("w1.resumed").unwrap();
-    assert!(resumed.contains("Fern restarted"), "{resumed}");
-    assert!(resumed.contains("also this"), "{resumed}");
 });

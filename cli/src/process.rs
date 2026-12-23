@@ -89,6 +89,62 @@ fn children(parent: i32) -> Vec<i32> {
         .collect()
 }
 
+/// Fern runs Git in the folders of agents, for a moment and only to read.
+fn own_git(pid: i32, name: &str) -> bool {
+    name == "git" && info(pid).is_some_and(|(parent, _)| parent == std::process::id() as i32)
+}
+
+/// The name of a program whose current directory is in `dir`, such as a terminal's shell. Programs
+/// of other users cannot be asked.
+#[cfg(target_os = "macos")]
+pub(crate) fn working_in(dir: &std::path::Path) -> Option<String> {
+    use std::{ffi::CStr, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    // SAFETY: without a buffer the call only counts the processes.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    // More can start in the meantime.
+    let mut pids = vec![0i32; count.max(0) as usize + 256];
+    let size = size_of_val(pids.as_slice()) as i32;
+    // SAFETY: the buffer is writable for size bytes. The return value counts PIDs.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(count.max(0) as usize);
+    pids.into_iter().find_map(|pid| {
+        let mut row = MaybeUninit::<libc::proc_vnodepathinfo>::uninit();
+        let size = size_of::<libc::proc_vnodepathinfo>() as i32;
+        let flavor = libc::PROC_PIDVNODEPATHINFO;
+        // SAFETY: PROC_PIDVNODEPATHINFO fills exactly this structure on success.
+        let read = unsafe { libc::proc_pidinfo(pid, flavor, 0, row.as_mut_ptr().cast(), size) };
+        if read != size {
+            return None;
+        }
+        // SAFETY: the kernel returned the complete structure, and its path ends in a zero.
+        let cwd =
+            unsafe { CStr::from_ptr(row.assume_init_ref().pvi_cdir.vip_path.as_ptr().cast()) };
+        if !std::path::Path::new(std::ffi::OsStr::from_bytes(cwd.to_bytes())).starts_with(dir) {
+            return None;
+        }
+        let mut name = [0u8; 256];
+        // SAFETY: the buffer is writable for its length. The return value counts bytes.
+        let read = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+        let name = String::from_utf8_lossy(&name[..read.max(0) as usize]).into_owned();
+        (!own_git(pid, &name)).then_some(name)
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn working_in(dir: &std::path::Path) -> Option<String> {
+    let processes = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    processes.map(|entry| entry.path()).find_map(|process| {
+        let pid = process.file_name()?.to_str()?.parse().ok()?;
+        let cwd = std::fs::read_link(process.join("cwd")).ok()?;
+        if !cwd.starts_with(dir) {
+            return None;
+        }
+        let name = std::fs::read_to_string(process.join("comm")).unwrap_or_default();
+        let name = name.trim().to_owned();
+        (!own_git(pid, &name)).then_some(name)
+    })
+}
+
 /// What names one process for good: its pid and the time it started.
 pub(crate) fn identity(pid: i32) -> Option<[i64; 2]> {
     Some([pid.into(), info(pid)?.1 as i64])

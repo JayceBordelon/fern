@@ -47,6 +47,7 @@ pub(crate) mod messages;
 mod relay;
 pub(crate) use relay::Connection;
 mod files;
+pub(crate) mod folders;
 mod signals;
 mod task_list;
 use crate::{store::tasks::Task, tasks::LEAD};
@@ -75,9 +76,12 @@ pub(crate) struct Daemon {
     pub(crate) workers: Workers,
     pub(crate) usage: Usage,
     pub(crate) sync: Syncer,
+    pub(crate) session: crate::session::Gate,
+    pub(crate) awake: crate::awake::Awake,
     requests: AtomicUsize,
     relays: relay::Relays,
     files: files::Watches,
+    folders: folders::Folders,
     note: Option<String>,
     pub(crate) stop: CancellationToken,
 }
@@ -102,10 +106,13 @@ impl Daemon {
             workers: Workers::default(),
             usage: Usage::default(),
             sync: Syncer::new(store.clone()),
+            session: Default::default(),
+            awake: Default::default(),
             store,
             requests: AtomicUsize::new(0),
             relays: relay::Relays::default(),
             files: files::Watches::default(),
+            folders: folders::Folders::new(),
             note,
             stop: CancellationToken::new(),
         });
@@ -205,6 +212,7 @@ impl Daemon {
                 self.workers.observe(event);
                 log.turn(event);
             }
+            self.session.ring(&m);
             let _ = self.publish.send(Arc::new(m));
         }
         drop(log);
@@ -285,6 +293,7 @@ impl Daemon {
                 matches!(w["status"].as_str(), Some("working" | "waiting")) || !w["pid"].is_null()
             })
             .filter_map(|w| w["run"].as_str().map(String::from))
+            .chain(self.session.run())
             .collect();
         let mut log = self.log.lock().await;
         let now = now_ms();
@@ -297,14 +306,15 @@ impl Daemon {
         log.turns.retain(|(id, _), _| !expired.contains(id));
         drop(log);
         let root = crate::workspace::root()?;
-        for retained in crate::workspace::prune(&root, std::time::SystemTime::now(), |run| {
+        let active = |run: &str| {
             self.lead_connected(run)
+                || self.session.run().as_deref() == Some(run)
                 || self.workers.list().iter().any(|w| {
                     w["run"] == run && matches!(w["status"].as_str(), Some("waiting" | "working"))
                 })
-        })
-        .await?
-        {
+        };
+        let now = std::time::SystemTime::now();
+        for retained in crate::workspace::prune(&root, now, active, self).await? {
             eprintln!("fern: kept {retained}");
         }
         Ok(())
@@ -359,6 +369,7 @@ fn drop_text(row: &mut Value) {
     if let Some(task) = row.get_mut("task").and_then(Value::as_object_mut) {
         task.remove("brief");
         task.remove("result");
+        task.remove("folder");
     }
 }
 
@@ -690,10 +701,10 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     Some("task_done") => run.is_some(),
                     Some(
                         "task_queue" | "task_list" | "task_release" | "task_retry" | "task_cancel"
-                        | "task_claim" | "worker_status",
+                        | "task_claim" | "worker_status" | "routing_guide",
                     ) => run.is_some() && (agent.is_none() || below_depth),
                     Some("worker_wait") => agent.is_none() && run.is_some() && !push,
-                    Some("routing_guide" | "report_failure" | "queue_extend" | "refer_to_user") => {
+                    Some("report_failure" | "queue_extend" | "refer_to_user") => {
                         agent.is_none() && run.is_some()
                     }
                     _ => agent.is_none(),
@@ -848,21 +859,25 @@ async fn call(
         );
         return app.worker_call(run, name, args).await;
     }
+    if name == "routing_guide" {
+        ensure!(
+            args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
+            "{name} takes no arguments."
+        );
+        if let Some(who) = agent {
+            ensure!(
+                app.workers.running(run, who) && app.below_depth(run, who).await,
+                "Only an agent that can queue tasks can use {name}."
+            );
+        }
+        return app.routing_guide().await.map(Value::String);
+    }
     ensure!(agent.is_none(), "Only the Orchestrator can use {name}.");
     if name == "refer_to_user" {
         return app.refer_to_user(run, args).await;
     }
     if name == "worker_wait" {
         return app.worker_wait(run, args).await;
-    }
-    if name == "routing_guide" {
-        ensure!(
-            args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
-            "{name} takes no arguments."
-        );
-        return Ok(serde_json::from_str(include_str!(
-            "../../prompts/routing-guide.json"
-        ))?);
     }
     app.worker_call(run, name, args).await
 }
@@ -873,6 +888,7 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
     if let Some(wanted) = header(&headers, "x-fern-if-idle")
         && (wanted != VERSION
             || app.requests.load(SeqCst) != 0
+            || app.session.busy.load(SeqCst)
             || app
                 .workers
                 .list()
@@ -1013,8 +1029,9 @@ pub async fn run() -> Result<()> {
                 Some("Codex model lookup timed out, so Codex fill is not shown".into()),
             )
         });
-    let store = Store::open(&crate::state_dir().join("fern.db")).await?;
+    let (store, aside) = Store::open_or_replace(&home.join("fern.db")).await?;
     let app = Daemon::new(store, catalog, note);
+    app.session.replaced(aside);
     let restoring = app.restoring.clone().write_owned().await;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
@@ -1083,14 +1100,26 @@ async fn serve(
             }
         }
     });
+    let s = app.clone();
+    let session = tokio::spawn(async move {
+        if let Err(e) = crate::session::run(s).await {
+            eprintln!("fern: the session could not start: {e:#}")
+        }
+    });
+    let awake = tokio::spawn(crate::awake::run(app.clone()));
     // Git can take a minute to check an old worktree. Questions and a stop must not wait for it.
     let s = app.clone();
     let sweep = tokio::spawn(async move {
-        let mut hourly = tokio::time::interval(Duration::from_secs(3600));
-        loop {
-            hourly.tick().await;
-            if let Err(e) = s.sweep().await {
+        let mut ticks = tokio::time::interval(Duration::from_secs(600));
+        for n in 0u64.. {
+            ticks.tick().await;
+            if n % 6 == 0
+                && let Err(e) = s.sweep().await
+            {
                 eprintln!("fern: pruning failed: {e}")
+            }
+            if let Err(e) = s.clean_finished(now_ms()).await {
+                eprintln!("fern: could not clean up agents' folders: {e}")
             }
         }
     });
@@ -1101,10 +1130,12 @@ async fn serve(
             _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
         }
     }
-    for task in [sync, sweep] {
+    for task in [sync, sweep, awake] {
         task.abort();
         let _ = task.await;
     }
+    // It ends its client and stores what the turn had so far.
+    let _ = session.await;
     app.usage.stop().await;
     app.shutdown_workers().await;
     let _ = tokio::time::timeout(Duration::from_millis(400), async {

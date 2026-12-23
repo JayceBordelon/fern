@@ -3,7 +3,7 @@
 //! workers' changes lock. Only `Daemon::dispatch` starts queued work.
 use crate::{
     daemon::{Daemon, messages::message},
-    now_ms, router,
+    failures, now_ms, router,
     store::tasks::{State, Task},
     workers::Claim,
     workspace,
@@ -27,7 +27,8 @@ const MAX_BRIEF: usize = 16 * 1024;
 /// What `queue_extend` adds after the user agrees in chat.
 const EXTENSION: i64 = 60;
 
-/// Why a task waits or ended. Only these public strings, and task ids, ever reach a reason.
+/// Why a task waits or ended. Only these public strings, task ids and what `router::Facts` says about
+/// a model ever reach a reason.
 pub(crate) mod reason {
     pub const READY: &str = "Ready";
     pub const PAUSED: &str = "Paused";
@@ -39,7 +40,7 @@ pub(crate) mod reason {
     pub const DISK: &str = "Low disk space";
     pub const SETTINGS: &str = "Settings cannot be read";
     pub const USAGE: &str = "Usage lookup failed";
-    pub const NO_ROUTE: &str = "No route available";
+    pub const NO_MODEL: &str = "No model chosen";
     pub const LAUNCH_FAILED: &str = "Launch failed";
     pub const WORKER_FAILED: &str = "Worker failed";
     pub const REPORTED_FAILED: &str = "Could not finish";
@@ -141,6 +142,9 @@ fn waits_on(tasks: &[Task], task: &Task) -> Option<String> {
     (!open.is_empty()).then(|| format!("After {}", open.join(", ")))
 }
 
+/// What the dispatcher could not start in one pass, why, and whether its model is the reason.
+type Refused = HashMap<(String, String), (String, bool)>;
+
 /// Whether an open task can only move once `parent` acts on it.
 fn stuck(tasks: &[Task], task: &Task, parent: &str, seen: &mut HashSet<String>) -> bool {
     if !seen.insert(task.id.clone()) {
@@ -167,7 +171,8 @@ pub(crate) struct Children {
     /// Ids it has not been told about: finished, or waiting on it.
     pub news: Vec<String>,
     pub open: usize,
-    failed: bool,
+    /// One failed or needs another model.
+    urgent: bool,
     progressing: bool,
 }
 
@@ -176,7 +181,7 @@ impl Children {
         let mut out = Children {
             news: Vec::new(),
             open: 0,
-            failed: false,
+            urgent: false,
             progressing: false,
         };
         for task in tasks.iter().filter(|t| t.created_by == agent) {
@@ -185,17 +190,19 @@ impl Children {
                 out.open += 1;
                 out.progressing |= !blocked;
             }
-            if !task.extra.reported && (blocked || !task.state.open()) {
-                out.failed |= task.state == State::Failed;
+            // It starts by itself once its model can, so this is news but no deadlock.
+            let no_model = task.state == State::Queued && task.extra.blocked;
+            if !task.extra.reported && (blocked || no_model || !task.state.open()) {
+                out.urgent |= task.state == State::Failed || no_model;
                 out.news.push(task.id.clone());
             }
         }
         out
     }
 
-    /// A failure reports at once. Everything else waits until no child can move on its own.
+    /// What is urgent reports at once. Everything else waits until no child can move on its own.
     pub fn resume(&self) -> bool {
-        !self.news.is_empty() && (self.failed || !self.progressing)
+        !self.news.is_empty() && (self.urgent || !self.progressing)
     }
 
     /// Nothing will ever wake this agent again.
@@ -217,7 +224,9 @@ pub(crate) fn news(tasks: &[Task], ids: &[String]) -> String {
             let state = match t.state {
                 State::Queued => format!(
                     "is queued and needs you: {}",
-                    waits_on(tasks, t).unwrap_or_default()
+                    waits_on(tasks, t)
+                        .or_else(|| t.reason.clone())
+                        .unwrap_or_default()
                 ),
                 State::InProgress => "is claimed by you and still open".into(),
                 State::Done => match &t.extra.branch {
@@ -225,10 +234,11 @@ pub(crate) fn news(tasks: &[Task], ids: &[String]) -> String {
                     None => "is done".into(),
                 },
                 State::Failed => format!(
-                    "failed: {}",
+                    "failed{}: {}",
+                    ran_on(t.extra.route.as_ref()),
                     t.reason.as_deref().unwrap_or(reason::WORKER_FAILED)
                 ),
-                State::Cancelled => "was cancelled".into(),
+                State::Cancelled => t.cancelled().into(),
             };
             let result = t
                 .result
@@ -239,6 +249,16 @@ pub(crate) fn news(tasks: &[Task], ids: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The model and effort of an attempt, for whoever has to choose the next one.
+pub(crate) fn ran_on(route: Option<&Value>) -> String {
+    let Some(route) = route else {
+        return String::new();
+    };
+    let field = |key: &str| route[key].as_str().unwrap_or_default();
+    let model = failures::catalog_model_id(field("harness"), field("model"));
+    format!(" on {model} at {} effort", field("effort"))
 }
 
 pub(crate) const MAX_RESULT: usize = 16 * 1024;
@@ -261,7 +281,7 @@ fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
         let how = match (done.state, &done.extra.branch) {
             (State::Done, Some(_)) => None,
             (State::Failed, _) => Some((reason::DEPENDENCY_FAILED, "failed")),
-            (State::Cancelled, _) => Some((reason::DEPENDENCY_CANCELLED, "was cancelled")),
+            (State::Cancelled, _) => Some((reason::DEPENDENCY_CANCELLED, done.cancelled())),
             _ => continue,
         };
         for task in tasks {
@@ -313,12 +333,29 @@ pub(crate) struct Settled {
     pub notes: Vec<Value>,
 }
 
+impl Settled {
+    /// The reply of an agent. One whose task failed opens with what the next choice depends on: the
+    /// model, the effort and the cause.
+    pub fn explain(&self, task: Option<&str>, error: Option<&str>, reply: String) -> String {
+        let mut own = self.rows.iter().filter(|t| Some(t.id.as_str()) == task);
+        let Some(task) = own.find(|t| t.state == State::Failed) else {
+            return reply;
+        };
+        let cause = error.or(task.reason.as_deref()).unwrap_or_default();
+        let head = format!("Failed{}: {cause}", ran_on(task.extra.route.as_ref()));
+        match reply.strip_prefix(cause) {
+            Some(rest) => head + rest,
+            None if reply.is_empty() => head,
+            None => format!("{head}\n\n{reply}"),
+        }
+    }
+}
+
 /// What one item of `task_queue` asks for, checked before anything is stored.
 struct Item {
     title: String,
     prompt: String,
     kind: String,
-    size: Option<String>,
     role: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -329,11 +366,10 @@ struct Item {
     hold: bool,
 }
 
-const ITEM_FIELDS: [&str; 12] = [
+const ITEM_FIELDS: [&str; 11] = [
     "title",
     "prompt",
     "kind",
-    "size",
     "role",
     "model",
     "effort",
@@ -363,6 +399,16 @@ fn brief(value: &str) -> Result<&str> {
     ensure!(value.len() <= MAX_BRIEF, "Keep the prompt under 16 KiB.");
     ensure!(!value.contains('\0'), "Give the worker its task as prompt.");
     Ok(value)
+}
+
+fn known_kind(kind: &str) -> Result<()> {
+    let kinds = failures::TASKS;
+    ensure!(
+        kinds.contains(&kind),
+        "Choose a task type from {}.",
+        kinds.join(", ")
+    );
+    Ok(())
 }
 
 fn only_fields(args: &Value, fields: &[&str]) -> Result<()> {
@@ -403,14 +449,13 @@ impl Item {
         let kind = args["kind"]
             .as_str()
             .context("Choose a known worker task.")?;
-        let size = optional(args, "size")?;
+        known_kind(kind)?;
         let role = optional(args, "role")?;
         if let Some(role) = role {
             role_exists(role)?;
         }
         let model = optional(args, "model")?;
         let effort = optional(args, "effort")?;
-        router::validate_worker(kind, size.unwrap_or("medium"), model, effort)?;
         let workspace = optional(args, "workspace")?;
         workspace::own(kind, args)?;
         let flag = |key: &str| {
@@ -449,7 +494,6 @@ impl Item {
             title,
             prompt,
             kind: kind.into(),
-            size: size.map(Into::into),
             role: role.map(Into::into),
             model: model.map(Into::into),
             effort: effort.map(Into::into),
@@ -488,13 +532,56 @@ impl Creator {
             workspace != Some("shared"),
             "Tasks you queue that write use their own workspace, not yours."
         );
-        let dirty = crate::failures::git(&self.cwd, &["status", "--porcelain"]).await;
+        let dirty = failures::git(&self.cwd, &["status", "--porcelain"]).await;
         ensure!(
             dirty.map(|out| out.is_empty()).unwrap_or(true),
             "Commit your changes before queuing tasks that write, so they start from them."
         );
         Ok(())
     }
+}
+
+/// Refuses models that cannot start now, all of them at once, and names those that can.
+fn startable<'a>(
+    facts: &router::Facts,
+    outcome: &str,
+    choices: impl Iterator<Item = (&'a String, Option<&'a str>, Option<&'a str>)>,
+) -> Result<()> {
+    let refused: Vec<_> = choices
+        .filter_map(|(title, model, effort)| {
+            let why = match model {
+                Some(model) => facts.check(model, effort).err()?,
+                None => "name its model".into(),
+            };
+            Some(format!("\"{title}\": {why}."))
+        })
+        .collect();
+    ensure!(
+        refused.is_empty(),
+        "{outcome} {} {} Choose again. routing_guide compares them.",
+        refused.join(" "),
+        facts.alternatives()?
+    );
+    Ok(())
+}
+
+/// Gives a waiting task the model and effort that `caller` named. What is not named stays.
+fn choose(
+    task: &mut Task,
+    caller: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    facts: &router::Facts,
+) -> Result<()> {
+    if model.is_some() {
+        task.extra.chosen_by = Some(caller.into());
+    }
+    task.model = model.map(Into::into).or(task.model.take());
+    task.effort = effort.map(Into::into).or(task.effort.take());
+    let choice = (&task.title, task.model.as_deref(), task.effort.as_deref());
+    startable(facts, "Nothing changed.", std::iter::once(choice))?;
+    task.extra.blocked = false;
+    Ok(())
 }
 
 /// `true` when the caller may act on the task. The Orchestrator manages every task.
@@ -545,6 +632,18 @@ impl Daemon {
             }
             _ => bail!("No tool named {name}."),
         }
+    }
+
+    /// What is true about every model now.
+    pub(crate) async fn facts(&self) -> Result<router::Facts> {
+        router::window_days()?;
+        let available = self.usage.recent().await?;
+        router::Facts::read(&available, &self.sync.failures().await, now_ms())
+    }
+
+    pub(crate) async fn routing_guide(&self) -> Result<String> {
+        let facts = self.facts().await?;
+        facts.guide(&self.sync.failures().await, now_ms())
     }
 
     /// Starts what a stored change made ready. The change stands, so trouble here must not make its
@@ -606,32 +705,32 @@ impl Daemon {
         Ok(())
     }
 
-    /// Tasks left in progress with no agent to finish them, after a restart.
+    /// Ends the tasks that a restart left in progress without an agent to end them.
     pub(crate) async fn recover_tasks(&self) -> Result<()> {
         let _guard = self.workers.changes.lock().await;
         let tasks = self.store.tasks(None).await?;
-        let mut lost = Vec::new();
-        for task in tasks.iter().filter(|t| t.state == State::InProgress) {
-            let Some(agent) = task.claimed_by.as_deref().filter(|&a| a != LEAD) else {
-                continue;
-            };
-            if self.workers.task_of(&task.run, agent).is_some() {
-                continue;
+        let mut lost: Vec<Task> = Vec::new();
+        let mut notes = Vec::new();
+        for run in tasks.chunk_by(|a, b| a.run == b.run) {
+            for task in run.iter().filter(|t| t.state == State::InProgress) {
+                let agent = task.claimed_by.as_deref().unwrap_or_default();
+                if agent == LEAD || self.workers.task_of(&task.run, agent).is_some() {
+                    continue;
+                }
+                for row in self.cancel_rows(run, &task.id, reason::INTERRUPTED) {
+                    if lost.iter().any(|t| t.run == row.run && t.id == row.id) {
+                        continue;
+                    }
+                    if row.created_by == LEAD {
+                        let (id, title) = (&row.id, &row.title);
+                        let text = format!("Task {id} \"{title}\" {}.", row.cancelled());
+                        notes.push(message(&row.run, "fern", LEAD, "note", &text));
+                    }
+                    lost.push(row);
+                }
             }
-            let mut task = task.clone();
-            if task.extra.requeued || task.extra.output {
-                task.state = State::Failed;
-                task.finished_ms = Some(now_ms());
-            } else {
-                task.state = State::Queued;
-                task.extra.requeued = true;
-                task.claimed_by = None;
-                task.attempt -= 1;
-            }
-            task.reason = Some(reason::INTERRUPTED.into());
-            lost.push(task);
         }
-        let notes = dependents(&tasks, &mut lost);
+        notes.extend(dependents(&tasks, &mut lost));
         self.save_with(lost, notes).await?;
         self.kick();
         Ok(())
@@ -691,10 +790,7 @@ impl Daemon {
             .filter(|items| (1..=MAX_BATCH).contains(&items.len()))
             .context("Queue 1 to 20 tasks in tasks.")?;
         let lead_cwd = std::env::current_dir()?.to_string_lossy().into_owned();
-        // A named model has to be usable now, so the caller learns why when it is not.
-        for model in items.iter().filter_map(|item| item["model"].as_str()) {
-            self.usage.available_for(Some(model)).await?;
-        }
+        let facts = self.facts().await?;
         let ids = {
             let _guard = self.workers.changes.lock().await;
             ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
@@ -740,6 +836,10 @@ impl Daemon {
                 }
                 parsed.push(item);
             }
+            let choices = parsed
+                .iter()
+                .map(|item| (&item.title, item.model.as_deref(), item.effort.as_deref()));
+            startable(&facts, "Nothing was queued.", choices)?;
             let first = self
                 .store
                 .next_tasks(run.into(), parsed.len() as i64)
@@ -787,7 +887,6 @@ impl Daemon {
                     title: item.title,
                     brief: item.prompt,
                     kind: item.kind,
-                    size: item.size,
                     role: item.role,
                     model: item.model,
                     effort: item.effort,
@@ -807,6 +906,7 @@ impl Daemon {
                     created_ms: now,
                     ..Default::default()
                 };
+                task.extra.chosen_by = Some(caller.into());
                 // A child is filed with the task above it, so erasing the workspace finds it.
                 task.extra.workspace_id = match parent.as_deref().and_then(|p| find(&tasks, p)) {
                     Some(parent) => parent.extra.workspace_id.clone(),
@@ -870,6 +970,7 @@ impl Daemon {
         let mut rows = Vec::new();
         for task in tasks.iter().filter(|t| shown.contains(&t.id)) {
             let mut row = json!({"task":task.id,"title":task.title,"kind":task.kind,
+                "model":task.model,"effort":task.effort,
                 "state":task.state,"position":task.position,"created_by":task.created_by,
                 "parent_task_id":task.parent,"after":task.after,"held":task.held,
                 "attempt":task.attempt,"reason":task.reason,"claimed_by":task.claimed_by});
@@ -894,35 +995,44 @@ impl Daemon {
         caller: &str,
         args: &Value,
     ) -> Result<Value> {
-        only_fields(args, &["task", "kind", "size", "prompt"])?;
+        only_fields(args, &["task", "kind", "prompt", "model", "effort"])?;
+        let (model, effort) = (optional(args, "model")?, optional(args, "effort")?);
+        let change = model.is_some() || effort.is_some();
+        let facts = self.facts().await?;
         let id = {
+            // Not while a pass may be starting this task on the model it had.
+            let _pass = self.dispatching.lock().await;
             let _guard = self.workers.changes.lock().await;
             let tasks = self.store.tasks(Some(run.into())).await?;
             let mut task = owned(&tasks, caller, &args["task"])?.clone();
             ensure!(
-                task.state == State::Queued && task.held,
-                "{} is not a held task.",
+                task.state == State::Queued,
+                "{} is {} and cannot be changed.",
+                task.id,
+                task.state.as_str().replace('_', " ")
+            );
+            ensure!(
+                task.held || change,
+                "{} is not held. Name a model or an effort to change it while it waits.",
                 task.id
             );
             if let Some(kind) = optional(args, "kind")? {
+                known_kind(kind)?;
                 task.kind = kind.into();
-            }
-            if let Some(size) = optional(args, "size")? {
-                task.size = Some(size.into());
             }
             if let Some(prompt) = optional(args, "prompt")? {
                 task.brief = brief(prompt)?.into();
             }
-            router::validate_worker(
-                &task.kind,
-                task.size.as_deref().unwrap_or("medium"),
-                task.model.as_deref(),
-                task.effort.as_deref(),
-            )?;
+            choose(&mut task, caller, model, effort, &facts)?;
             if let Some(creator) = self.creator(run, &task.created_by).await.ok().flatten() {
                 creator
                     .allows(&task.kind, task.workspace.as_deref())
                     .await?;
+            }
+            if change {
+                // The one repeat of a launch was for the route it had.
+                task.extra.same_route = false;
+                task.extra.requeued = false;
             }
             task.held = false;
             task.extra.reported = false;
@@ -946,16 +1056,24 @@ impl Daemon {
 
     async fn task_retry(self: &Arc<Self>, run: &str, caller: &str, args: &Value) -> Result<Value> {
         only_fields(args, &["task", "prompt", "model", "effort"])?;
+        let (model, effort) = (optional(args, "model")?, optional(args, "effort")?);
+        let facts = self.facts().await?;
         let id = {
             let _guard = self.workers.changes.lock().await;
             let tasks = self.store.tasks(Some(run.into())).await?;
             let mut task = owned(&tasks, caller, &args["task"])?.clone();
             let limits = limits();
+            let interrupted = task.interrupted();
             ensure!(
                 task.state == State::Failed
+                    || interrupted
                     || (task.state == State::Done && task.extra.failure_reported),
-                "Retry a failed task. Call report_failure first to retry one that is done."
+                "Retry a failed or interrupted task. Call report_failure first to retry one that is done."
             );
+            if interrupted && task.claimed_by.is_some() {
+                // The restart cut this attempt off.
+                task.attempt -= 1;
+            }
             ensure!(
                 task.attempt < limits.attempts,
                 "{} has used its {} attempts.",
@@ -977,18 +1095,18 @@ impl Daemon {
             if let Some(prompt) = optional(args, "prompt")? {
                 task.brief = brief(prompt)?.into();
             }
-            if let Some(model) = optional(args, "model")? {
-                task.model = Some(model.into());
+            // Up to 1.0.2 the route of an attempt was not what its task asked for.
+            if let Some(route) = &task.extra.route {
+                let field = |key: &str| route[key].as_str().unwrap_or_default();
+                if task.model.is_none() {
+                    let model = failures::catalog_model_id(field("harness"), field("model"));
+                    task.model = Some(model);
+                }
+                if task.effort.is_none() && field("effort_source") == "climbed" {
+                    task.effort = Some(field("effort").into());
+                }
             }
-            if let Some(effort) = optional(args, "effort")? {
-                task.effort = Some(effort.into());
-            }
-            router::validate_worker(
-                &task.kind,
-                task.size.as_deref().unwrap_or("medium"),
-                task.model.as_deref(),
-                task.effort.as_deref(),
-            )?;
+            choose(&mut task, caller, model, effort, &facts)?;
             if let Some(creator) = self.creator(run, caller).await? {
                 creator
                     .allows(&task.kind, task.workspace.as_deref())
@@ -1001,6 +1119,7 @@ impl Daemon {
             task.extra.requeued = false;
             task.extra.same_route = false;
             task.extra.verdict = None;
+            task.extra.folder = None;
             task.extra.progress = None;
             task.state = State::Queued;
             task.held = false;
@@ -1177,7 +1296,7 @@ impl Daemon {
             return Ok(false);
         }
         let deferred = self.resume_parents().await?;
-        let mut refused = HashMap::new();
+        let mut refused = Refused::new();
         loop {
             let next = {
                 let _guard = self.workers.changes.lock().await;
@@ -1199,7 +1318,10 @@ impl Daemon {
             match claim {
                 Claim::Started | Claim::Gone => {}
                 Claim::Refused(why) => {
-                    refused.insert(key, why);
+                    refused.insert(key, (why.to_owned(), false));
+                }
+                Claim::Blocked(why) => {
+                    refused.insert(key, (why, true));
                 }
                 Claim::Failed(why, route) => self.launch_failed(&task, &why, route).await?,
             }
@@ -1211,10 +1333,7 @@ impl Daemon {
     }
 
     /// The first queued task that may start now.
-    async fn next_ready(
-        &self,
-        refused: &HashMap<(String, String), &'static str>,
-    ) -> Result<Option<Task>> {
+    async fn next_ready(&self, refused: &Refused) -> Result<Option<Task>> {
         let tasks = self.store.tasks(None).await?;
         let limits = limits();
         for run in tasks.chunk_by(|a, b| a.run == b.run) {
@@ -1249,25 +1368,29 @@ impl Daemon {
         Ok(None)
     }
 
-    /// Records why each queued task still waits. Returns whether one waits for more agent starts.
-    async fn refresh_reasons(
-        &self,
-        refused: &HashMap<(String, String), &'static str>,
-    ) -> Result<bool> {
+    /// Records why each queued task still waits. Whoever queued one whose model cannot start hears
+    /// it once. Returns whether one waits for more agent starts.
+    async fn refresh_reasons(&self, refused: &Refused) -> Result<bool> {
         let _guard = self.workers.changes.lock().await;
         let tasks = self.store.tasks(None).await?;
         let limits = limits();
         let mut changed = Vec::new();
+        let mut notes = Vec::new();
         let mut limited = false;
         for run in tasks.chunk_by(|a, b| a.run == b.run) {
             let id = &run[0].run;
             let starts = self.starts_left(id).await?;
+            let mut stuck = Vec::new();
             for task in run.iter().filter(|t| t.state == State::Queued) {
+                let no_model = refused
+                    .get(&(task.run.clone(), task.id.clone()))
+                    .is_some_and(|(_, no_model)| *no_model);
                 let why = waits_on(run, task).unwrap_or_else(|| {
                     if !self.lead_connected(id) {
                         reason::PAUSED.into()
-                    } else if let Some(why) = refused.get(&(task.run.clone(), task.id.clone())) {
-                        (*why).into()
+                    } else if let Some((why, _)) = refused.get(&(task.run.clone(), task.id.clone()))
+                    {
+                        why.clone()
                     } else if starts == 0 {
                         reason::STARTS.into()
                     } else if self.workers.busy(Some(id)) >= limits.running
@@ -1276,20 +1399,43 @@ impl Daemon {
                         reason::BUSY.into()
                     } else {
                         match task.reason.as_deref() {
-                            Some(why @ (reason::LAUNCH_FAILED | reason::INTERRUPTED)) => why.into(),
+                            Some(why @ reason::LAUNCH_FAILED) => why.into(),
                             _ => reason::READY.into(),
                         }
                     }
                 });
                 limited |= why == reason::STARTS;
-                if task.reason.as_deref() != Some(&why) {
-                    let mut task = task.clone();
+                let mut task = task.clone();
+                let tell = no_model && !task.extra.blocked;
+                if tell {
+                    task.extra.blocked = true;
+                    // A worker hears with its other children, the Orchestrator through its inbox.
+                    task.extra.reported = task.created_by == LEAD;
+                    if task.created_by == LEAD {
+                        stuck.push(format!("{} \"{}\": {why}.", task.id, task.title));
+                    } else {
+                        self.kick();
+                    }
+                }
+                // It can start again before anybody heard that it could not.
+                let unheard = !no_model && task.extra.blocked && !task.extra.reported;
+                if unheard {
+                    task.extra.blocked = false;
+                }
+                if tell || unheard || task.reason.as_deref() != Some(&why) {
                     task.reason = Some(why);
                     changed.push(task);
                 }
             }
+            if !stuck.is_empty() {
+                let text = format!(
+                    "Queued tasks cannot start on their model. {} Each starts by itself once its model can. To use another one now, call task_release with model.",
+                    stuck.join(" ")
+                );
+                notes.push(message(id, "fern", LEAD, "note", &text));
+            }
         }
-        self.save_tasks(changed).await?;
+        self.save_with(changed, notes).await?;
         Ok(limited)
     }
 
@@ -1301,12 +1447,6 @@ impl Daemon {
             let _guard = self.workers.changes.lock().await;
             if self.stop.is_cancelled() {
                 break;
-            }
-            if let Some(prompt) = self.workers.owed(&run, &agent) {
-                deferred |= !self
-                    .resume_worker(&run, &agent, &prompt, Vec::new())
-                    .await?;
-                continue;
             }
             let tasks = self.store.tasks(Some(run.clone())).await?;
             let children = Children::of(&tasks, &agent);
@@ -1333,7 +1473,7 @@ impl Daemon {
     }
 
     /// Works out what the end of an agent means for its task. The caller holds the changes lock.
-    /// `status` is `idle`, `failed` or `stopped`.
+    /// `status` is `idle`, `failed`, `stopped` or, after a restart, `interrupted`.
     pub(crate) async fn settle(
         &self,
         run: &str,
@@ -1374,6 +1514,11 @@ impl Daemon {
                 None => (State::Done, None, result),
             },
             "stopped" => (State::Cancelled, Some(reason::STOPPED), result),
+            "interrupted" => (
+                State::Cancelled,
+                Some(reason::INTERRUPTED),
+                verdict.map(|(summary, _)| summary),
+            ),
             _ if !session && reply.is_empty() && !task.extra.output => {
                 settled.requeued = !task.extra.requeued;
                 if settled.requeued {
@@ -1400,7 +1545,11 @@ impl Daemon {
         if matches!(state, State::Failed | State::Cancelled) {
             for child in tasks.iter().filter(|t| t.parent.as_deref() == Some(&id)) {
                 if child.state.open() {
-                    rows.extend(self.cancel_rows(&tasks, &child.id, reason::CANCELLED));
+                    let why = match status {
+                        "interrupted" => reason::INTERRUPTED,
+                        _ => reason::CANCELLED,
+                    };
+                    rows.extend(self.cancel_rows(&tasks, &child.id, why));
                 }
             }
             settled.orphans = rows.iter().filter_map(|t| self.agent_of(t)).collect();
@@ -1440,7 +1589,7 @@ impl Daemon {
         Ok(())
     }
 
-    /// A follow-up to a finished agent puts its task back in progress.
+    /// A follow-up to a finished or interrupted agent puts its task back in progress.
     pub(crate) async fn reopened(&self, run: &str, agent: &str) -> Result<Vec<Task>> {
         let Some(id) = self.workers.task_of(run, agent) else {
             return Ok(Vec::new());
@@ -1448,7 +1597,7 @@ impl Daemon {
         let mut tasks = self.store.tasks(Some(run.into())).await?;
         tasks.retain(|t| {
             t.id == id
-                && matches!(t.state, State::Done | State::Failed)
+                && (matches!(t.state, State::Done | State::Failed) || t.interrupted())
                 && t.claimed_by.as_deref() == Some(agent)
         });
         for task in &mut tasks {
@@ -1456,6 +1605,7 @@ impl Daemon {
             task.reason = None;
             task.result = None;
             task.finished_ms = None;
+            task.extra.folder = None;
             task.extra.reported = false;
         }
         Ok(tasks)
@@ -1485,8 +1635,12 @@ impl Daemon {
         let mut notes = Vec::new();
         if next.state == State::Failed && next.created_by == LEAD {
             let mut note = message(&next.run, "fern", LEAD, "note", "");
-            note["msg"]["text"] =
-                format!("Task {} \"{}\" could not start. {why}", next.id, next.title).into();
+            let on = ran_on(next.extra.route.as_ref());
+            note["msg"]["text"] = format!(
+                "Task {} \"{}\" could not start{on}. {why}",
+                next.id, next.title
+            )
+            .into();
             notes.push(note);
         }
         let mut rows = vec![next];

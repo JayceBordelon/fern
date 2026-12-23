@@ -1,9 +1,8 @@
 //! Only Fern launches here. The interactive harness owns its terminal and permissions.
-use crate::{paths::Tools, pty::Console};
+use crate::{paths::find, pty::Console};
 use serde::Deserialize;
-use std::{env, path::PathBuf, process::Command};
+use std::{path::PathBuf, process::Command};
 use tauri::{Emitter, State, WebviewWindow};
-use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,23 +15,19 @@ pub struct Launch {
     driver: String,
     model: String,
     effort: String,
-    solo: bool,
-    args: Vec<String>,
 }
 
 impl Launch {
-    fn arguments(&self, run: &str) -> Result<Vec<String>, String> {
-        let mode = self.mode.as_str();
-        match mode {
-            "pref" | "failures" | "status" | "login" | "logout" | "stop" | "help" => {
+    fn arguments(&self) -> Result<Vec<String>, String> {
+        match self.mode.as_str() {
+            mode @ ("pref" | "failures" | "status" | "login" | "logout" | "stop" | "help") => {
                 return Ok(vec![mode.to_owned()]);
             }
-            "new" | "continue" | "resume" => {}
+            "agents" if self.driver == "agy" => {}
             _ => return Err("Unknown Fern action.".into()),
         }
-        let harness = self.driver.as_str();
-        if !crate::chat::models().iter().any(|m| {
-            m["harness"] == harness
+        if !fern::lead::models().iter().any(|m| {
+            m["harness"] == "agy"
                 && m["id"] == self.model
                 && m["efforts"]
                     .as_array()
@@ -40,35 +35,14 @@ impl Launch {
         }) {
             return Err("Choose a model and effort for this harness.".into());
         }
-        if self.args.len() > 100 || self.args.iter().map(String::len).sum::<usize>() > 16384 {
-            return Err("Too many harness arguments.".into());
-        }
-        let mut args: Vec<String> = [
-            "session",
-            "--driver",
-            harness,
-            "--model",
-            &self.model,
-            "--run",
-            run,
-        ]
-        .map(str::to_owned)
-        .into();
-        args.push(format!("--{mode}"));
-        if self.solo || env::args_os().any(|v| v == "--no-orchestrator") {
-            args.push("--no-orchestrator".into());
-        }
-        args.push("--".into());
-        if harness == "codex" {
-            args.extend([
-                "-c".into(),
-                format!("model_reasoning_effort=\"{}\"", self.effort),
-            ]);
-        } else {
-            args.extend(["--effort".into(), self.effort.clone()]);
-        }
-        args.extend(self.args.iter().cloned());
-        Ok(args)
+        // Antigravity opens its Agent View in place of a list of sessions.
+        let args = ["session", "--driver", "agy", "--model", &self.model];
+        let rest = ["--resume", "--", "--effort", &self.effort];
+        Ok([&args[..], &rest]
+            .concat()
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 }
 
@@ -77,15 +51,14 @@ pub async fn console_open(
     window: WebviewWindow,
     state: State<'_, Console>,
     options: Launch,
-) -> Result<Option<String>, String> {
-    let tools = Tools::find()?;
+) -> Result<(), String> {
+    let tools = find()?;
     if !options.workspace.is_absolute() || !options.workspace.is_dir() {
         return Err("Choose an existing workspace folder.".into());
     }
-    let run = format!("r{}", Uuid::new_v4().simple());
-    let args = options.arguments(&run)?;
-    let follow = args[0] == "session";
-    let path = if follow {
+    let args = options.arguments()?;
+    let client = args[0] == "session";
+    let path = if client {
         tools
             .harness(&options.driver, &options.model, &options.workspace)
             .await?
@@ -105,7 +78,7 @@ pub async fn console_open(
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .env("PATH", path);
-    let driver = if follow {
+    let driver = if client {
         options.driver
     } else {
         "fern".to_owned()
@@ -129,7 +102,7 @@ pub async fn console_open(
         crate::diagnostics::record(&driver, "console", "launch_failed").await;
         return Err(reason);
     }
-    Ok(follow.then_some(run))
+    Ok(())
 }
 #[tauri::command]
 pub async fn console_input(
@@ -157,41 +130,33 @@ pub async fn console_close(state: State<'_, Console>, key: u64) -> Result<(), St
 mod tests {
     use super::*;
     #[test]
-    fn console_preserves_session_flags_and_enforces_routes() {
-        let mut session = Launch {
-            key: 42,
-            workspace: "/".into(),
-            cols: 80,
-            rows: 24,
-            mode: "resume".into(),
-            driver: "agy".into(),
-            model: "agy:claude-opus-5-5".into(),
-            effort: "high".into(),
-            solo: true,
-            args: vec!["two words".into()],
+    fn the_terminal_runs_only_known_actions_and_agent_view_on_a_known_route() {
+        let launch = |mode: &str, driver: &str, effort: &str| {
+            Launch {
+                key: 42,
+                workspace: "/".into(),
+                cols: 80,
+                rows: 24,
+                mode: mode.into(),
+                driver: driver.into(),
+                model: "agy:claude-opus-5-5".into(),
+                effort: effort.into(),
+            }
+            .arguments()
         };
-        let args = session.arguments("run").unwrap();
-        assert_eq!(args[0], "session");
-        assert!(args.contains(&"--resume".into()) && args.contains(&"--no-orchestrator".into()));
-        assert_eq!(
-            &args[args.len() - 4..],
-            ["--", "--effort", "high", "two words"]
-        );
-        session.effort = "xhigh".into();
-        assert!(session.arguments("run").is_err());
-        session.driver = "codex".into();
-        session.model = "gpt-6.3-astra".into();
-        assert!(
-            session
-                .arguments("run")
-                .unwrap()
-                .contains(&"model_reasoning_effort=\"xhigh\"".into())
-        );
-        session.mode = "status".into();
-        assert_eq!(session.arguments("run").unwrap(), ["status"]);
-        for mode in ["sh", "garden"] {
-            session.mode = mode.into();
-            assert!(session.arguments("run").is_err(), "{mode}");
+        let view = "session --driver agy --model agy:claude-opus-5-5 --resume -- --effort high";
+        assert_eq!(launch("agents", "agy", "high").unwrap().join(" "), view);
+        assert_eq!(launch("status", "agy", "high").unwrap(), ["status"]);
+        for (mode, driver, effort) in [
+            ("agents", "agy", "xhigh"),
+            ("agents", "codex", "high"),
+            ("resume", "agy", "high"),
+            ("sh", "agy", "high"),
+        ] {
+            assert!(
+                launch(mode, driver, effort).is_err(),
+                "{mode} {driver} {effort}"
+            );
         }
     }
 }

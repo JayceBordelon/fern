@@ -80,6 +80,17 @@ export async function browser(t, chrome, html, width, height, reduce) {
   await evaluate('new Promise(resolve=>document.readyState==="complete"?resolve():addEventListener("load",()=>resolve()))')
   return {
     evaluate, send,
+    // Look on every frame until the condition holds, and read a value in that same frame.
+    async until(condition, value = condition, limit = 10000) {
+      const [met,seen] = await evaluate(`(async()=>{
+        for (const end=performance.now()+${limit};;await new Promise(requestAnimationFrame)) {
+          const met = !!(${condition})
+          if (met || performance.now()>end) return [met,${value}]
+        }
+      })()`)
+      if (!met) throw new Error(`Still not true after ${limit} ms: ${condition}\n${value} is ${JSON.stringify(seen)}`)
+      return seen
+    },
     async shot(name) {
       const dir = process.env.FERN_CODE_SHOTS
       if (!dir) return

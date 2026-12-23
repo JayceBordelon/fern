@@ -4,7 +4,7 @@ use crate::{
     daemon::{Connection, Daemon},
     state_dir,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{UnixListener, UnixStream},
     sync::Semaphore,
     time::timeout,
@@ -25,6 +25,8 @@ pub const PROTOCOL: u64 = 1;
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// A session request can carry images, and an answer a long turn.
+const MAX_SESSION: usize = 64 * 1024 * 1024;
 
 pub fn workspace_id(path: &Path) -> Result<String> {
     ensure!(path.is_absolute() && path.is_dir(), "Choose a workspace.");
@@ -75,14 +77,14 @@ pub(crate) fn listen(home: &Path) -> Result<UnixListener> {
     Ok(socket)
 }
 
-async fn read(stream: &mut UnixStream, limit: usize) -> Result<Value> {
+async fn read(stream: &mut (impl AsyncRead + Unpin), limit: usize) -> Result<Value> {
     let len = stream.read_u32().await? as usize;
     ensure!(len <= limit, "Local message is too large.");
     let mut bytes = vec![0; len];
     stream.read_exact(&mut bytes).await?;
     Ok(serde_json::from_slice(&bytes)?)
 }
-async fn write(stream: &mut UnixStream, value: &Value, limit: usize) -> Result<()> {
+async fn write(stream: &mut (impl AsyncWrite + Unpin), value: &Value, limit: usize) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     ensure!(bytes.len() <= limit, "Local message is too large.");
     stream.write_u32(bytes.len() as u32).await?;
@@ -121,7 +123,14 @@ fn peer_pid(io: &UnixStream) -> Result<i32> {
         .ok_or_else(|| anyhow::anyhow!("Could not identify the local Orchestrator process."))
 }
 
-async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<Connection>>> {
+/// What stays of a connection after its first request.
+enum Peer {
+    Done,
+    Lead { _connection: Arc<Connection> },
+    Session,
+}
+
+async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
     let peer = io.peer_cred()?;
     // SAFETY: geteuid reads the effective process user without dereferencing pointers.
     ensure!(
@@ -145,7 +154,7 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
             Ok(lead) => lead,
             Err(error) => {
                 write(io, &json!({"error":error.to_string()}), MAX_REPLY).await?;
-                return Ok(None);
+                return Ok(Peer::Done);
             }
         };
         if let Some(cwd) = request["cwd"].as_str() {
@@ -157,7 +166,10 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
             MAX_REPLY,
         )
         .await?;
-        return Ok(Some(lead));
+        return Ok(Peer::Lead { _connection: lead });
+    }
+    if area == "session" {
+        return Ok(Peer::Session);
     }
     let result = match area.as_str() {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
@@ -173,6 +185,7 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
         Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
         Some("ledger") => app.store.ledger(request).await,
         Some("memory") => app.store.memory(request).await,
+        Some("awake") => crate::awake::request(app, request).await,
         _ => bail!("Unknown local request."),
     };
     // SQL errors and rejected payloads never cross into the webview.
@@ -181,7 +194,30 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Option<Arc<
         Err(_) => json!({"ok":false}),
     };
     write(io, &reply, MAX_REPLY).await?;
-    Ok(None)
+    Ok(Peer::Done)
+}
+
+/// Answers one request of the app, or sends it what happens until its window closes.
+async fn serve_session(app: &Daemon, mut io: UnixStream) -> Result<()> {
+    let body = timeout(TIMEOUT, read(&mut io, MAX_SESSION)).await??;
+    if body["op"] != "open" {
+        let reply = match app.session.call(body).await.context("stopping")? {
+            Ok(data) => json!({"ok":true,"data":data}),
+            Err(fault) => json!({"ok":false,"error":fault.wire()}),
+        };
+        return write(&mut io, &reply, MAX_SESSION).await;
+    }
+    let mut frames = app.session.open(body).await.context("stopping")?;
+    let (mut closed, mut out) = io.into_split();
+    loop {
+        tokio::select! {
+            frame = frames.recv() => match frame {
+                Some(frame) => write(&mut out, &frame, MAX_SESSION).await?,
+                None => return Ok(()),
+            },
+            _ = closed.read_u8() => return Ok(()),
+        }
+    }
 }
 
 pub(crate) async fn serve(listener: UnixListener, app: Arc<Daemon>) -> Result<()> {
@@ -197,11 +233,15 @@ pub(crate) async fn serve(listener: UnixListener, app: Arc<Daemon>) -> Result<()
         tokio::spawn(async move {
             let connection = timeout(TIMEOUT, serve_one(&app, &mut io)).await;
             drop(permit);
-            if let Ok(Ok(Some(_lead))) = connection {
-                tokio::select! {
+            match connection {
+                Ok(Ok(Peer::Lead { _connection })) => tokio::select! {
                     _ = io.read_u8() => {},
                     _ = app.stop.cancelled() => {},
+                },
+                Ok(Ok(Peer::Session)) => {
+                    let _ = serve_session(&app, io).await;
                 }
+                _ => {}
             }
         });
     }
@@ -270,6 +310,52 @@ pub async fn ready() -> bool {
     request("health", json!({}))
         .await
         .is_ok_and(|v| v["protocol"] == PROTOCOL && v["fern"] == VERSION)
+}
+
+/// The app's end of the session.
+pub struct Session {
+    socket: PathBuf,
+}
+
+/// What happens in the session, for one window. Dropping it closes the window.
+pub struct Frames(UnixStream);
+
+impl Frames {
+    /// None once the daemon has gone away.
+    pub async fn next(&mut self) -> Option<Value> {
+        read(&mut self.0, MAX_SESSION).await.ok()
+    }
+}
+
+impl Session {
+    pub fn new(home: &Path) -> Self {
+        Self {
+            socket: path_for(home),
+        }
+    }
+
+    async fn ask(&self, body: &Value) -> Result<UnixStream> {
+        let mut io = connect(&self.socket).await?;
+        let area = json!({"area":"session","v":PROTOCOL});
+        write(&mut io, &area, MAX_REQUEST).await?;
+        write(&mut io, body, MAX_SESSION).await?;
+        Ok(io)
+    }
+
+    pub async fn open(&self, body: &Value) -> Result<Frames> {
+        Ok(Frames(self.ask(body).await?))
+    }
+
+    /// Returns the daemon's answer. `offline` means that nobody gave one, so the request can be
+    /// repeated. Every other code is a refusal.
+    pub async fn call(&self, body: &Value) -> std::result::Result<Value, Value> {
+        let answer = async { read(&mut self.ask(body).await?, MAX_SESSION).await };
+        match timeout(Duration::from_secs(60), answer).await {
+            Ok(Ok(mut reply)) if reply["ok"] == true => Ok(reply["data"].take()),
+            Ok(Ok(mut reply)) => Err(reply["error"].take()),
+            _ => Err(json!({"code":"offline","message":"The daemon did not answer."})),
+        }
+    }
 }
 
 #[cfg(test)]
