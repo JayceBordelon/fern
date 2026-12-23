@@ -1,28 +1,38 @@
 #!/bin/sh
-# Build a locally signed preview. No installer, network service or Developer ID.
+# Build an ad hoc signed app. No installer, network service or Developer ID.
+# FERN_PACKAGE_TRIPLE names the Mac CPU to build for, by default this one.
 set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { echo "Requires macOS" >&2; exit 1; }
 name="Fern Desktop"
 identifier=$(plutil -extract identifier raw -o - src-tauri/tauri.conf.json)
-set -- --locked --manifest-path src-tauri/Cargo.toml -j 2
+jobs=${CARGO_BUILD_JOBS:-2}
+triple=${FERN_PACKAGE_TRIPLE:-}
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+# The page uses regular expression lookbehind, which the system webview has from macOS 13.3.
+minimum=13.3
+export TAURI_CONFIG="{\"bundle\":{\"macOS\":{\"minimumSystemVersion\":\"$minimum\"}}}"
+set -- --locked --release -j "$jobs"
+[ -z "$triple" ] || set -- "$@" --target "$triple"
+out=${triple:+$triple/}release
+features=
 if [ "${FERN_PREVIEW_LEDGER:-0}" = 1 ]; then
   name="$name Preview"
   identifier="$identifier.preview"
-  set -- "$@" --features preview-ledger
+  features=preview-ledger
 fi
 app="${FERN_DESKTOP_DIST:-$PWD/dist}/$name.app"
 bin="$app/Contents/MacOS"
 assets="$app/Contents/Resources"
 mkdir -p "$bin" "$assets"
 cli_target="${CARGO_TARGET_DIR:-$PWD/../target}"
-cargo build --locked --manifest-path ../Cargo.toml --release --bin fern -j 2
-cp "$cli_target/release/fern" "$bin/fern.new"
+cargo build "$@" --manifest-path ../Cargo.toml --bin fern
+cp "$cli_target/$out/fern" "$bin/fern.new"
 mv "$bin/fern.new" "$bin/fern"
 codesign --force --sign - --timestamp=none "$bin/fern"
 export CARGO_TARGET_DIR="${FERN_DESKTOP_TARGET_DIR:-$PWD/src-tauri/target}"
-cargo build --release "$@"
-cp "$CARGO_TARGET_DIR/release/fern-desktop" "$bin/fern-desktop.new"
+cargo build "$@" --manifest-path src-tauri/Cargo.toml --features "$features"
+cp "$CARGO_TARGET_DIR/$out/fern-desktop" "$bin/fern-desktop.new"
 mv "$bin/fern-desktop.new" "$bin/fern-desktop"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -47,6 +57,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>Fern.icns</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
+<key>LSMinimumSystemVersion</key><string>$minimum</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

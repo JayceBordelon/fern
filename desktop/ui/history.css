@@ -10,6 +10,13 @@
 
 #receipt { display:block; font-size:12px; color:var(--secondary); padding:0 6px 6px; }
 #receipt[hidden] { display:none; }
+#translated { margin:10px 6px 0; font-size:12px; color:var(--secondary); text-align:center; }
+#chat:not(.empty) #translated { display:none; }
+#translated button {
+  display:inline; min-height:0; padding:0; border-radius:3px; font:inherit;
+  color:var(--mint); text-decoration:underline 1px var(--green); text-underline-offset:.17em;
+}
+#translated button:is(:hover,:focus-visible) { color:var(--sprout); text-decoration-color:currentColor; }
 #requests { max-height:43vh; overflow-y:auto; }
 /* Keep one queued row and its controls in view during a decision. */
 #chat #requests:has(#prompt-box:not([hidden])):has(.followups:not([hidden])) { max-height:calc(30vh + 116px); }

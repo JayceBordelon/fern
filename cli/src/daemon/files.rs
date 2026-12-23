@@ -578,7 +578,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn global_replay_skips_files_unless_requested_and_keeps_later_messages() -> Result<()> {
+    async fn a_replay_skips_files_unless_requested_and_keeps_later_messages() -> Result<()> {
         let app = Daemon::new(
             Store::open(":memory:".as_ref()).await?,
             HashMap::new(),
@@ -592,8 +592,11 @@ mod tests {
             .collect();
         rows.push(messages::message("r", "w1", "lead", "note", "done"));
         app.record(|_| Ok(rows)).await?;
-        for files in [false, true] {
+        for (run, files) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut query = Params::from([("snapshot".into(), "1".into())]);
+            if run {
+                query.insert("run".into(), "r".into());
+            }
             if files {
                 query.insert("files".into(), "1".into());
             }
@@ -650,7 +653,7 @@ mod tests {
         std::fs::create_dir(root.join(".git"))?;
         let name = root.join("src/file.txt");
         app.watch_files("run", "w2", root)?;
-        let query = Params::from([("run".into(), "run".into())]);
+        let query = Params::from([("run".into(), "run".into()), ("files".into(), "1".into())]);
         let mut live = stream(State(app.clone()), Query(query.clone()))
             .await
             .unwrap()

@@ -1,5 +1,5 @@
 begin;
-select plan(81);
+select plan(83);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-00000000000a', 'a@example.com'),
@@ -76,6 +76,25 @@ select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
 update fern.preferences set document = '{"version":2,"harness":"claude","model":"claude-opus-5-5","share_failures":false}';
 select is((select updated_at from fern.preferences), now(), 'updating preferences bumps updated_at');
 
+-- This release refuses every report, also from a client whose user has sharing on.
+update fern.preferences set document = document || '{"share_failures":true}';
+select throws_ok($$
+  insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
+$$, '42501', null, 'failure insert blocked even when share_failures is true');
+update fern.preferences set document = document || '{"share_failures":false}';
+
+-- The rest tests what waits for the next version, so open the policy again inside this transaction.
+reset role;
+alter policy share_insert on fern.failures with check (
+  user_id = (select auth.uid())
+  and (select exists (
+    select 1 from fern.preferences p
+    where p.user_id = (select auth.uid())
+      and p.document->>'share_failures' = 'true'
+  ))
+);
+select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
+
 -- Failure inserts require share_failures = true in preferences.
 select throws_ok($$
   insert into fern.failures (occurred_at, output) values (now(), '\x1f8b0800'::bytea)
@@ -115,6 +134,11 @@ select lives_ok($$
 $$, 'output failure without repo or SHAs is accepted');
 
 select throws_ok($$update fern.failures set explanation = 'edited'$$, '42501', null, 'failures cannot be updated');
+
+-- A date in the future would outlive the purge. A few minutes of clock drift pass.
+select throws_ok($$
+  insert into fern.failures (occurred_at, output) values (now() + interval '6 minutes', '\x1f8b0800'::bytea)
+$$, '23514', null, 'a failure in the future is rejected');
 
 -- Repo xor output, SHA format, output size, doing array and enum constraints.
 select throws_ok($$
@@ -188,8 +212,8 @@ select throws_ok($$
 $$, '23514', null, 'string doing is rejected');
 select lives_ok($$
   insert into fern.failures (occurred_at, doing, blame, detected_by, kind, output)
-  values (now(), '[]'::jsonb, null, 'retry', 'incomplete', '\x1f8b0800'::bytea)
-$$, 'empty doing array and valid retry/incomplete enums are accepted');
+  values (now() + interval '4 minutes', '[]'::jsonb, null, 'retry', 'incomplete', '\x1f8b0800'::bytea)
+$$, 'empty doing array, valid retry/incomplete enums and a clock 4 minutes ahead are accepted');
 select lives_ok($$
   insert into fern.failures (occurred_at, blame, detected_by, kind, output)
   values (now(), 'worker', 'user', 'broke_something', '\x1f8b0800'::bytea)

@@ -330,7 +330,7 @@
   },
   {
     "name": "queue_extend",
-    "description": "Allow 60 more agent starts in this run. Call it only after the user agrees in chat.",
+    "description": "Allow 60 more agent starts today. Call it only after the user agrees in chat.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

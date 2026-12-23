@@ -20,7 +20,7 @@ The base URL is `https://<project-ref>.supabase.co/functions/v1/api`. Every rout
 |---|---|
 | `GET /v1/preferences` | Returns `{document, updated_at}`, or 404 |
 | `PUT /v1/preferences` | Stores `preferences.json` and returns `{document, updated_at}` |
-| `POST /v1/failures` | Takes one failure or 1 to 100, skips duplicate IDs and returns 202 `{accepted}`. 403 unless sharing is on |
+| `POST /v1/failures` | Always 403 `sharing_disabled` in this release. See [Privacy](#privacy) |
 | `GET /v1/failures?since=ISO` | Returns `{failures}` for the router, newest first, without `prompt` and `output` |
 | `GET /v1/export` | Returns `{preferences, failures}`. `?page=1` pages failures by 100 |
 | `DELETE /v1/account` | Deletes the user and every row, 204 |
@@ -60,9 +60,11 @@ Each row has either repo work or output, never both.
 
 ## Privacy
 
-- Row level security lets users read and delete only their own rows, write only their own preferences and add only their own failures.
-- Failures are accepted only while `share_failures` is `true`. Turning it off stops new rows. Stored ones can still be read, exported and deleted.
-- Failures older than 180 days are deleted in batches of 1,000 until none are left, on every `POST /v1/failures` and daily at 03:17 UTC.
+- Row level security lets users read and delete only their own rows and write only their own preferences.
+- Nobody can add failures. `20261222130000_close_failures.sql` set the policy `share_insert` to `false` and deleted the stored ones. Released clients drop their queue on the 403.
+- To accept failures again, add a migration that alters `share_insert`. The condition it had needs a user's `share_failures` to be `true`, and the tests put it back to cover the closed path. Deleted failures don't come back.
+- A failure dated more than five minutes ahead is refused, so none outlives its 180 days.
+- Failures older than 180 days are deleted in batches of 1,000 until none are left, daily at 03:17 UTC and after every accepted `POST /v1/failures`.
 - The daily run is the pg_cron job `fern-purge-old-failures`. `20261222120000_purge_failures_daily.sql` schedules it by name, so applying it again keeps one job.
 - `GET /v1/export` returns everything stored, without `user_id`.
 

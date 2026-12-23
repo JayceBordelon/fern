@@ -226,6 +226,12 @@ impl Store {
         self.call(move |db| db.clear_outbox(&user, through)).await
     }
 
+    /// Deletes the waiting reports of every user.
+    pub async fn drop_outbox(&self) -> Result<()> {
+        self.call(|db| Ok(db.conn.execute_batch("DELETE FROM outbox")?))
+            .await
+    }
+
     pub async fn outbox_count(&self, user: &str) -> Result<i64> {
         let user = user.to_owned();
         self.call(move |db| db.outbox_count(&user)).await
@@ -297,6 +303,7 @@ impl Db {
             migrate(&mut conn, version)?;
         }
         conn.execute_batch(messages::INDEX)?;
+        tasks::prepare(&mut conn)?;
         crate::memory::init(&conn)?;
         crate::impact::init(&conn)?;
         Ok(Self {

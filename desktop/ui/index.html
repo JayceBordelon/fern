@@ -27,6 +27,7 @@
   <script type="module" src="./picker.js"></script>
   <script type="module" src="./app.js"></script>
   <script type="module" src="./chat.js"></script>
+  <script type="module" src="./translated.js"></script>
 </head>
 <body>
   <aside id="sidebar" aria-label="Agents">
@@ -111,6 +112,7 @@
         <div id="attachments"></div>
         <textarea id="message" aria-label="Message Fern" aria-description="Enter to send. Shift Enter for a new line. Escape stops a response. Drop or paste images." placeholder="How can I help?" rows="1" maxlength="131072" aria-autocomplete="list" aria-controls="commands"></textarea>
       </form>
+      <p id="translated" hidden><span>This is the Intel version of Fern.</span> <button type="button">Get the one for Apple silicon</button></p>
     </div>
     <dialog id="erase-history" aria-labelledby="erase-title">
       <h2 id="erase-title">Delete this workspace’s activity?</h2>
@@ -187,9 +189,12 @@
           </details>
         </div>
         <p id="launch-warning" hidden></p>
+        <p id="sign-in-note" hidden>Google sends Fern your email, name and picture. For people of 16 or older. <button type="button" role="link" data-page="privacy">Privacy</button></p>
         <button id="run" class="positive">Open session</button>
       </form>
       </details>
+      <p class="policies"><button type="button" role="link" data-page="privacy">Privacy</button> <button type="button" role="link" data-page="terms">Terms</button></p>
+      <p id="page-error" role="alert"></p>
       <form method="dialog" class="actions"><button class="positive" id="settings-done">Done</button></form>
     </dialog>
     <dialog id="errors" aria-labelledby="error-title">

@@ -8,7 +8,9 @@
 //! - `status` is `connected`, `configured` (listed but not tested), `auth`, `approval`, `denied`,
 //!   `disabled`, `unchecked` (the client does not trust the folder), `failed` or `unknown`.
 //! - `tools` holds bare tool names. It is absent when the client did not report them.
-use crate::{harness, local, now_ms};
+//!
+//! A check also sets `rosetta` when the client is an Intel program on a Mac with Apple silicon.
+use crate::{chip, harness, local, now_ms};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{env, ffi::OsStr, path::Path, process::Stdio, time::Duration};
@@ -79,7 +81,8 @@ async fn check(
     );
     let workspace = local::workspace_id(cwd)?;
     let root = cwd.canonicalize()?;
-    let (state, list) = match harness::desktop_harness(harness, "", exe, path, &root).await {
+    let client = harness::desktop_harness(harness, "", exe, path, &root).await;
+    let (state, list) = match &client {
         Err(_) => ("missing", Listing::default()),
         Ok(client) => match timeout(limit, ask(&client.exe, &client.path, &root)).await {
             Err(_) => ("timeout", Listing::default()),
@@ -90,6 +93,9 @@ async fn check(
     };
     let mut view = snapshot(harness, state, list);
     view["workspace"] = workspace.into();
+    view["rosetta"] = client
+        .is_ok_and(|client| chip::needs_rosetta(&client.exe, &client.path))
+        .into();
     Ok(view)
 }
 

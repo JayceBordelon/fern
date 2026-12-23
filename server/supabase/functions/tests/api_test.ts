@@ -1,5 +1,6 @@
 // Runs against the local stack with the api function served. See server/README.md.
 import { assert, assertEquals } from 'jsr:@std/assert@^1'
+import pg from 'npm:pg@^8'
 
 const env = (name: string) => {
   const value = Deno.env.get(name)
@@ -61,6 +62,14 @@ async function gzip(text: string): Promise<string> {
 async function gunzip(b64: string): Promise<string> {
   const stream = new Blob([fromBase64(b64)]).stream().pipeThrough(new DecompressionStream('gzip'))
   return await new Response(stream).text()
+}
+
+// Sets who may add failures. It changes only the local stack.
+async function shareInsert(condition: string) {
+  const db = new pg.Client(env('DB_URL'))
+  await db.connect()
+  await db.query(`alter policy share_insert on fern.failures with check (${condition})`)
+  await db.end()
 }
 
 const SHA_A = 'a'.repeat(40)
@@ -133,7 +142,23 @@ Deno.test('preferences round-trip per user and map check violations to 400', asy
   assert(Date.parse(updated.body.updated_at) >= Date.parse(saved.body.updated_at))
 })
 
+Deno.test('this release refuses every failure, also with share_failures on', async () => {
+  const a = await signIn()
+  const failure = { occurred_at: new Date().toISOString(), output: 'H4sI' }
+  for (const share_failures of [false, true]) {
+    await call(a, 'PUT', '/preferences', { version: 2, share_failures })
+    for (const body of [failure, [failure, failure]]) {
+      const res = await call(a, 'POST', '/failures', body)
+      assertEquals([res.status, res.body.error], [403, 'sharing_disabled'])
+    }
+  }
+  assertEquals((await call(a, 'GET', '/failures')).body, { failures: [] })
+})
+
+// The tests below cover what waits for the next version, so they open the policy. The last one closes it.
 Deno.test('failures require share_failures, support single and batch writes, filter by since and omit bytes on GET', async () => {
+  await shareInsert(`user_id = (select auth.uid()) and (select exists (select 1 from fern.preferences p
+    where p.user_id = (select auth.uid()) and p.document->>'share_failures' = 'true'))`)
   const a = await signIn()
   const b = await signIn()
   const promptB64 = await gzip('Implement the parser for preferences and failures.')
@@ -276,6 +301,7 @@ Deno.test('failures map Postgres constraint violations and size limits to 400', 
   const refused: unknown[] = [
     [],
     { occurred_at: now },
+    { occurred_at: new Date(Date.now() + 86_400_000).toISOString(), output: okOutput },
     { occurred_at: now, repo: 'org/repo', base_sha: SHA_A, head_sha: SHA_B, output: okOutput },
     { occurred_at: now, repo: 'org/repo', base_sha: SHA_A },
     { occurred_at: now, repo: 'org/repo', base_sha: 'a'.repeat(39), head_sha: SHA_B },
@@ -328,4 +354,5 @@ Deno.test('deleting the account removes preferences and failures', async () => {
   assertEquals((await call(a, 'DELETE', '/account')).status, 204)
   assertEquals((await call(a, 'GET', '/export')).body, { preferences: null, failures: [] })
   assertEquals((await call(a, 'GET', '/preferences')).status, 404)
+  await shareInsert('false')
 })

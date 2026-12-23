@@ -1,5 +1,6 @@
 #!/bin/sh
 # Package an existing signed bundle without changing it or installing anything.
+# FERN_PACKAGE_TRIPLE names the CPU of a bundle built for the other Mac.
 set -eu
 
 fail() {
@@ -20,14 +21,14 @@ case "$source_app" in
 esac
 [ -d "$source_app" ] || fail "Missing app: $source_app"
 
-arch=$(uname -m)
+arch=${FERN_PACKAGE_TRIPLE:-$(uname -m)}
 # A shell running under Rosetta reports x86_64 on Apple Silicon.
 if [ "$arch" = x86_64 ] && [ "$(sysctl -in sysctl.proc_translated)" = 1 ]; then
   arch=arm64
 fi
 case "$arch" in
-  arm64) suffix=arm64 ;;
-  x86_64) suffix=x64 ;;
+  arm64 | aarch64-apple-darwin) arch=arm64 suffix=arm64 ;;
+  x86_64 | x86_64-apple-darwin) arch=x86_64 suffix=x64 ;;
   *) fail "Unsupported architecture: $arch" ;;
 esac
 dmg="Fern-Desktop-$suffix.dmg"

@@ -5,8 +5,9 @@ use rusqlite::Row;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Separate chats that must say the same thing before Fern suggests it.
-const CHATS: usize = 2;
+/// Different days on which the user must say the same thing before Fern suggests it. One chat can go
+/// on for weeks, so chats say nothing about how often it was said.
+const DAYS: usize = 2;
 
 /// One sentence in which the user corrected a reply, with the chat it came from.
 pub(super) struct Quote {
@@ -34,6 +35,9 @@ impl Quote {
             claim,
         }))
     }
+    pub(super) fn day(&self) -> i32 {
+        crate::local_day(self.at)
+    }
     pub(super) fn show(&self) -> Value {
         json!({"quote": self.text, "session": self.session, "at": self.at})
     }
@@ -46,7 +50,7 @@ pub(super) struct Suggestion<'a> {
     against: Vec<&'a Quote>,
     /// Notes in use that ask for the opposite.
     conflicts: Vec<&'a Note>,
-    chats: usize,
+    days: usize,
     pub ready: bool,
 }
 
@@ -80,30 +84,30 @@ impl<'a> Suggestion<'a> {
             .iter()
             .filter(|note| note.enabled && note.opposes(claim))
             .collect();
-        // One chat is one source, and only its latest word counts.
+        // One day is one source, and only its latest word counts.
         let mut latest = BTreeMap::new();
         for (side, agrees) in [(&quotes, true), (&against, false)] {
             for quote in side {
                 let word = (quote.at, quote.id, agrees);
-                let last = latest.entry(quote.session.as_str()).or_insert(word);
+                let last = latest.entry(quote.day()).or_insert(word);
                 *last = word.max(*last);
             }
         }
-        let chats = latest.values().filter(|(_, _, agrees)| *agrees).count();
+        let days = latest.values().filter(|(_, _, agrees)| *agrees).count();
         // A saved note is the user's word too, and rating it helpful says it again.
         let saved: usize = conflicts
             .iter()
             .map(|note| 1 + usize::from(note.helpful == Some(true)))
             .sum();
-        let doubts = latest.len() - chats + saved;
+        let doubts = latest.len() - days + saved;
         let oldest = quotes.iter().map(|quote| quote.id).min();
         Self {
             id: format!("s{}", oldest.unwrap_or_default()),
             quotes,
             against,
             conflicts,
-            chats,
-            ready: chats >= CHATS && chats > doubts,
+            days,
+            ready: days >= DAYS && days > doubts,
         }
     }
 
@@ -135,7 +139,7 @@ impl<'a> Suggestion<'a> {
             "scope": "workspace",
             "stage": self.stage(),
             "ready": self.ready,
-            "chats": self.chats,
+            "days": self.days,
             "for": quotes(&self.quotes),
             "against": quotes(&self.against),
             "conflicts": conflicts,

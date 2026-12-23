@@ -83,6 +83,13 @@ dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em; color:var(--
 #chat #diagnostics { border:1px solid var(--edge); }
 #advanced { padding-top:9px; border-top:1px solid var(--line); }
 #preferences h2 { color:var(--title); }
+#preferences .policies { margin:10px 0; }
+#page-error { font-size:13px; color:var(--ember); }
+#page-error:empty { display:none; }
+#chat #preferences [data-page] { display:inline-flex; min-height:24px; padding:2px 4px; margin-left:-4px; border-radius:5px; color:var(--title); font-size:13px; text-decoration:underline; text-underline-offset:3px; }
+#chat #preferences [data-page] + [data-page] { margin-left:8px; }
+#chat #preferences [data-page]:hover { color:var(--sprout); background:var(--wash); }
+#chat #preferences [data-page]:active { color:var(--mint); }
 #chat #commands { margin-bottom:8px; background:var(--dusk); padding:6px; border:1px solid var(--track); border-radius:14px; max-height:27vh; overflow:auto; }
 #chat #commands button { width:100%; justify-content:flex-start; color:var(--detail); padding:9px 12px; font-size:13px; }
 #chat #commands strong { min-width:108px; text-align:left; font:500 13px/1.5 var(--mono); }

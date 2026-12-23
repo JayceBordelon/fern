@@ -10,6 +10,7 @@ mod paths;
 #[cfg(feature = "preview-ledger")]
 mod prices;
 mod pty;
+mod translated;
 
 use live::Live;
 use tauri::{Emitter, State, WebviewWindow, WebviewWindowBuilder, webview::NewWindowResponse};
@@ -118,6 +119,8 @@ fn main() {
             recent_failures,
             dock::dock_icon,
             render_failed,
+            translated::translated,
+            translated::download_native,
             follow,
             code::viewer::view_load,
             code::viewer::view_reveal,
@@ -130,6 +133,7 @@ fn main() {
             chat::chat_close,
             chat::chat_info,
             chat::chat_open,
+            chat::reference::open_page,
             chat::reference::open_reference,
             chat::choose_workspace
         ])

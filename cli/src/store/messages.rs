@@ -1,7 +1,6 @@
 //! Agent messages share the ledger cursor and deletion rules. Their text is
 //! local to messaging and never part of telemetry, history export or sync.
 use super::*;
-use crate::local::Settled;
 use anyhow::bail;
 use serde_json::json;
 
@@ -269,10 +268,10 @@ fn open_question(db: &Connection, run: &str, from: &str, to: &str, re: i64) -> R
         })
         .optional()?;
     if let Some((seq, answer)) = first {
-        bail!(Settled(format!(
+        bail!(
             "Question #{re} was already answered by {} in #{seq}.",
             sender(&answer)
-        )));
+        );
     }
     let closed: bool = db
         .prepare_cached(
@@ -285,14 +284,12 @@ fn open_question(db: &Connection, run: &str, from: &str, to: &str, re: i64) -> R
         .query_row(params![run, asked, to], |r| r.get(0))?;
     ensure!(
         !closed,
-        Settled(format!(
-            "Question #{re} is closed because {to} finished or stopped. Send a message without re."
-        ))
+        "Question #{re} is closed because {to} finished or stopped. Send a message without re."
     );
     Ok(Question { re: number, asked })
 }
 
-/// Who a message is from, in words.
+/// Who a message is from, in words. Older ledgers hold answers the user sent.
 pub(crate) fn sender(msg: &Value) -> &str {
     match msg["from"].as_str().unwrap_or_default() {
         "lead" if msg["by"] == "user" => "the user",

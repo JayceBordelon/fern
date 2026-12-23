@@ -20,6 +20,16 @@ ALTER TABLE agents ADD COLUMN parent_id TEXT;
 ALTER TABLE agents ADD COLUMN task_id TEXT;
 ";
 
+/// The day the start counts belong to. An older Fern refuses a newer schema version but ignores a
+/// column it does not know, so this is added at every open that misses it.
+pub(super) fn prepare(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    if !has_column(&tx, "run_counters", "day")? {
+        tx.execute_batch("ALTER TABLE run_counters ADD COLUMN day INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(tx.commit()?)
+}
+
 /// Continues each run after the highest worker number it has used. No row is renumbered.
 pub(super) const SEED: &str = "
 INSERT INTO run_counters (run_id, agent)
@@ -245,7 +255,18 @@ fn bump(tx: &Connection, run: &str, column: &str, by: i64) -> Result<i64> {
     Ok(tx.query_row(&sql, params![run, by], |row| row.get(0))?)
 }
 
-/// The agent starts a run has used, what `queue_extend` added and whether the driver was told.
+/// A run can go on for weeks, so its start limit begins again every day.
+fn new_day(conn: &Connection, run: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO run_counters (run_id, day) VALUES (?1, ?2)
+         ON CONFLICT (run_id) DO UPDATE SET day = ?2, starts = 0, extra = 0, told = 0
+         WHERE day != ?2",
+        params![run, crate::local_day(crate::now_ms())],
+    )?;
+    Ok(())
+}
+
+/// The agent starts a run has used today, what `queue_extend` added and whether the driver was told.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Starts {
     pub used: i64,
@@ -288,8 +309,8 @@ impl Store {
             Ok(db
                 .conn
                 .query_row(
-                    "SELECT starts, extra, told FROM run_counters WHERE run_id = ?1",
-                    [run],
+                    "SELECT starts, extra, told FROM run_counters WHERE run_id = ?1 AND day = ?2",
+                    params![run, crate::local_day(crate::now_ms())],
                     |row| {
                         Ok(Starts {
                             used: row.get(0)?,
@@ -305,13 +326,17 @@ impl Store {
     }
 
     pub(crate) async fn count_start(&self, run: String) -> Result<()> {
-        self.call(move |db| bump(&db.conn, &run, "starts", 1).map(drop))
-            .await
+        self.call(move |db| {
+            new_day(&db.conn, &run)?;
+            bump(&db.conn, &run, "starts", 1).map(drop)
+        })
+        .await
     }
 
     /// Records that the driver was told the run reached its start limit.
     pub(crate) async fn mark_told(&self, run: String) -> Result<()> {
         self.call(move |db| {
+            new_day(&db.conn, &run)?;
             db.conn
                 .execute("UPDATE run_counters SET told = 1 WHERE run_id = ?1", [run])?;
             Ok(())
@@ -321,6 +346,7 @@ impl Store {
 
     pub(crate) async fn extend_starts(&self, run: String, by: i64) -> Result<()> {
         self.call(move |db| {
+            new_day(&db.conn, &run)?;
             bump(&db.conn, &run, "extra", by)?;
             db.conn
                 .execute("UPDATE run_counters SET told = 0 WHERE run_id = ?1", [run])?;

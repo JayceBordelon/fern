@@ -1204,9 +1204,10 @@ impl Daemon {
                 Claim::Failed(why, route) => self.launch_failed(&task, &why, route).await?,
             }
         }
-        self.refresh_reasons(&refused).await?;
-        // What was refused is worth another try later without any change.
-        Ok(deferred || !refused.is_empty())
+        let limited = self.refresh_reasons(&refused).await?;
+        // What was refused is worth another try later without any change, and the start limit
+        // begins again at midnight.
+        Ok(deferred || limited || !refused.is_empty())
     }
 
     /// The first queued task that may start now.
@@ -1239,7 +1240,7 @@ impl Daemon {
                     "fern",
                     LEAD,
                     "note",
-                    "This run reached its limit of agent starts, so queued tasks are waiting. Ask the user in chat, and only if they agree call queue_extend.",
+                    "This run reached today's limit of agent starts, so queued tasks are waiting. Ask the user in chat, and only if they agree call queue_extend.",
                 );
                 self.record(|_| Ok(vec![note])).await?;
                 self.store.mark_told(id.clone()).await?;
@@ -1248,15 +1249,16 @@ impl Daemon {
         Ok(None)
     }
 
-    /// Records why each queued task still waits.
+    /// Records why each queued task still waits. Returns whether one waits for more agent starts.
     async fn refresh_reasons(
         &self,
         refused: &HashMap<(String, String), &'static str>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let _guard = self.workers.changes.lock().await;
         let tasks = self.store.tasks(None).await?;
         let limits = limits();
         let mut changed = Vec::new();
+        let mut limited = false;
         for run in tasks.chunk_by(|a, b| a.run == b.run) {
             let id = &run[0].run;
             let starts = self.starts_left(id).await?;
@@ -1279,6 +1281,7 @@ impl Daemon {
                         }
                     }
                 });
+                limited |= why == reason::STARTS;
                 if task.reason.as_deref() != Some(&why) {
                     let mut task = task.clone();
                     task.reason = Some(why);
@@ -1286,7 +1289,8 @@ impl Daemon {
                 }
             }
         }
-        self.save_tasks(changed).await
+        self.save_tasks(changed).await?;
+        Ok(limited)
     }
 
     /// Resumes each agent that ended its turn to wait for children and now has something to hear.

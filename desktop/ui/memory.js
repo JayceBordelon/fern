@@ -47,7 +47,7 @@ export function initMemory(root,request){
   const status=el("p","","memory-status"), question=el("div","","memory-question");
   const panel=el("div"), lists=el("div");
   const recall=check("Recall notes as I write","Fern shows the ones that fit. Only notes you check are sent.");
-  const learning=check("Learn from my corrections","Keeps up to 200 correction sentences per workspace. Two chats can suggest a note. Turning this off stops collection. Use Reset to erase past corrections.");
+  const learning=check("Learn from my corrections","Keeps up to 200 correction sentences per workspace. What you say on two days can become a suggestion. Turning this off stops collection. Use Reset to erase past corrections.");
   const form=el("form"), title=el("label"), name=el("span"), draft=el("textarea");
   const reach=el("label","Use it in"), scope=el("select"), always=check("Offer it even when no words match","Fern still picks at most three notes for a message.");
   const save=el("button","","positive"), cancel=button("Cancel",()=>fill()), bar=el("div","","actions");
@@ -154,9 +154,9 @@ export function initMemory(root,request){
     return node;
   }
   function suggestionRow(item){
-    const {id,ready,chats,scope,stage}=item;
+    const {id,ready,days,scope,stage}=item;
     const never=["Never suggest",()=>act({op:"reject",id},"Fern won’t suggest this again here.")];
-    return row(item,joined(["Said in "+count(chats,"chat"),places[scope],only(stage)]),
+    return row(item,joined(["Said on "+count(days,"day"),places[scope],only(stage)]),
       ready?[["Save as note",()=>settle({op:"confirm",id}),"positive"],never]:
         [["Forget",()=>act({op:"forget",id},"Deleted.")],never]);
   }

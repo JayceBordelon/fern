@@ -31,8 +31,8 @@ export const scenes = {
         body.op === "list" ? {recall:true,learning:true,items:[
           {...note,id:"a",text:"Use pnpm instead of npm.",always:true,helpful:true,for:[{quote:"No, use pnpm.",at:day}]},
           {...note,id:"b",text:"Write short commits.",enabled:false,source:learned,conflicts:[{text:"Write long commits."}]}],
-          suggestions:[{...note,id:"c",text:"Prefer tables.",ready:true,chats:2,for:[{quote:"A table please.",at:day}]},
-            {...note,id:"d",text:"Skip emoji.",ready:false,chats:1}]} : {}
+          suggestions:[{...note,id:"c",text:"Prefer tables.",ready:true,days:2,for:[{quote:"A table please.",at:day}]},
+            {...note,id:"d",text:"Skip emoji.",ready:false,days:1}]} : {}
     }
     window.documents = (path,view) => view === "diff" ? {kind:"diff",text:window.replies.code_preview()} :
       /png$/.test(path) ? {kind:"image",data:png()} : /html$/.test(path) ? {kind:"html",text:"<h1>Report</h1>"} :
@@ -95,11 +95,12 @@ export const scenes = {
     named("Delete",$("learning")).click()
     $("reconnect").hidden = $("agy-hint").hidden = $("routes").hidden = false
     $("icon-error").textContent = "Could not change the icon."
+    $("page-error").textContent = "Your browser did not open."
   },
   async editing() {
     named("Cancel",document.querySelector(".memory-question")).click()
     named("Edit",$("learning")).click()
-    $("mode").value = "new"
+    $("mode").value = "login"
     $("mode").dispatchEvent(new Event("change",{bubbles:true}))
     $("dock-icon").disabled = true
     // The state a required choice leaves behind.
