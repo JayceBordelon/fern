@@ -66,6 +66,9 @@
   width:max-content; min-width:100%; font:400 13px/var(--row-height,22px) var(--mono);
   font-variant-ligatures:none; tab-size:4; white-space:pre; user-select:text
 }
+/* The viewer wraps to its pane. The inline timeline scrolls sideways. */
+#viewer .source-body { width:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+#viewer .source-text { flex:1; min-width:0 }
 .hunk-head,.line-note { padding:2px 14px; font-size:12px }
 .hunk-head { background:color-mix(in srgb,var(--detail) 6%,transparent); margin-bottom:5px }
 .source-hunk + .source-hunk { margin-top:14px }
@@ -109,6 +112,11 @@
   display:inline; color:var(--mint); font:inherit; text-decoration:underline 1px var(--green);
   text-underline-offset:.17em; text-align:inherit; overflow-wrap:anywhere
 }
+.viewer-markdown .codeblock pre { white-space:pre-wrap }
+/* The longest word sets the narrowest column. A table scrolls only when those do not fit. */
+.viewer-markdown table :is(th,td,code,.fern-link) { overflow-wrap:break-word }
+.viewer-markdown table .long-word { overflow-wrap:anywhere }
+.viewer-markdown :is(th,td):has(.long-word) { min-width:14ch }
 .viewer-document.html { padding:0 }
 .viewer-frame { display:block; width:100%; height:100%; border:0; color-scheme:light; background:var(--snowdrop) }
 .viewer-document.art { display:flex; padding:18px; background:color-mix(in srgb,var(--line) 27%,var(--background)) }

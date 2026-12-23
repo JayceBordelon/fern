@@ -101,6 +101,25 @@ test("Actual phases survive tools, waiting for a decision, and plan text",t=>{
   assert.match(nodes.messages.textContent,/↑ 11.*↓ 0/);
   assert.equal(nodes.messages.querySelectorAll("details")[0].open,false);
 });
+test("Compaction before the first turn is named and explained, then clears",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  tl.finish("completed");tl.state("");tl.state("turn");
+  assert.equal(nodes.operation.textContent,"Working…");
+  tl.update({type:"progress",phase:"compacting"});
+  assert.equal(nodes.operation.textContent,"Compacting context…");
+  assert.match(nodes.metrics.textContent,/minute or two.*starts it over/);
+  tl.state("stop");
+  assert.equal(nodes.operation.textContent,"Stopping…");
+  assert.equal(nodes.metrics.textContent,"");
+  tl.state("");tl.state("turn");
+  assert.equal(nodes.operation.textContent,"Working…");
+  tl.begin("test","Astra","High");
+  tl.update({type:"progress",phase:"compacting"});
+  assert.match(nodes.metrics.textContent,/minute or two/);
+  tl.update({type:"progress",phase:""});
+  assert.equal(nodes.operation.textContent,"Working…");
+  assert.equal(nodes.metrics.textContent,"");
+});
 test("A long lead turn shows each step as it arrives, and a finished response stops thinking",t=>{
   const {timeline:tl,nodes}=setup(t);
   // The events the Claude decoder emits for the long fixture turn, in order.

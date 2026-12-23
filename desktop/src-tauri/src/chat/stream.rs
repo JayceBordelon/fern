@@ -6,6 +6,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 
 const START_TIMEOUT: &str = "Timed out waiting for the harness to start.";
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
+const START_LIMIT: Duration = Duration::from_secs(90);
+// Claude repeats its compaction status about every 30 seconds.
+const COMPACT_LIMIT: Duration = Duration::from_secs(300);
 
 /// Each harness leads its own process group. The tools in it can outlive the harness,
 /// so Stop and failures end the whole group.
@@ -250,6 +253,17 @@ async fn send_control(input: &mut (impl AsyncWrite + Unpin), reply: Value) -> Re
         .map_err(|_| "The approval channel closed.".into())
 }
 
+// How long to wait for the next row while Claude compacts, or once it has finished.
+fn compaction(driver: &str, row: &Value) -> Option<Duration> {
+    if driver != "claude" || row["type"] != "system" || row["subtype"] != "status" {
+        return None;
+    }
+    if row["status"] == "compacting" {
+        return Some(COMPACT_LIMIT);
+    }
+    row["compact_result"].is_string().then_some(START_LIMIT)
+}
+
 async fn request_interrupt(input: &mut ChildStdin) -> Result<String> {
     let id = Uuid::new_v4().to_string();
     let request =
@@ -430,7 +444,7 @@ pub(super) async fn drive(
             let lines = FramedRead::new(output, LinesCodec::new_with_max_length(32 * 1024 * 1024));
             (child, group, stderr, input, lines)
         };
-        let timeout = time::Instant::now() + Duration::from_secs(90);
+        let timeout = time::Instant::now() + START_LIMIT;
         let mut awaiting = message.is_some();
         let mut interrupt = None;
         if let Some(message) = message {
@@ -476,7 +490,7 @@ pub(super) async fn drive(
             emit(
                 json!({"type":"interrupt_failed","message":"Claude could not interrupt this turn. Your draft is still in the composer."}),
             );
-            time::Instant::now() + Duration::from_secs(90)
+            time::Instant::now() + START_LIMIT
         };
         let mut deadline = if interrupt.is_some() {
             time::Instant::now() + INTERRUPT_TIMEOUT
@@ -504,6 +518,11 @@ pub(super) async fn drive(
                         break json!({"type":"done","status":"failed","message":"The harness returned malformed JSON."});
                     };
                     started=true;
+                    // Claude compacts a long chat before it echoes the new input. That can outlast
+                    // the start limit, so each status it sends restarts the wait.
+                    if awaiting && interrupt.is_none() && let Some(limit)=compaction(driver,&row) {
+                        deadline=time::Instant::now()+limit;
+                    }
                     // A task can finish between writing stdin and Claude consuming it.
                     // Keep its output in its own turn until the real replay arrives.
                     if reused && awaiting && !background && background_row(&row,false) {
@@ -602,7 +621,7 @@ pub(super) async fn drive(
                                 turn=Uuid::new_v4().simple().to_string();
                                 awaiting=true;
                                 background=false;
-                                deadline=time::Instant::now()+Duration::from_secs(90);
+                                deadline=time::Instant::now()+START_LIMIT;
                                 claude=claude::Decoder::default();
                                 progress=progress::Progress::default();
                                 continue;
@@ -734,7 +753,7 @@ mod tests {
             let (mut input, _reader) = duplex(1);
             let (tx, mut rx) = mpsc::channel(1);
             let msg = user_message("claude", "x".repeat(LIMIT).into());
-            let deadline = time::Instant::now() + Duration::from_secs(90);
+            let deadline = time::Instant::now() + START_LIMIT;
             let send = send_initial(&mut input, msg, &mut rx, deadline, &emit);
             tokio::pin!(send);
             assert!(futures_util::poll!(&mut send).is_pending());
@@ -744,6 +763,21 @@ mod tests {
                 drop(tx);
             }
             assert_eq!(futures_util::poll!(&mut send), Poll::Ready(Ok(expected)));
+        }
+    }
+
+    #[test]
+    fn compaction_extends_the_start_limit_only_while_it_reports() {
+        let status = |status: Value| json!({"type":"system","subtype":"status","status":status});
+        let compacting = status("compacting".into());
+        assert_eq!(compaction("claude", &compacting), Some(COMPACT_LIMIT));
+        assert_eq!(compaction("agy", &compacting), None);
+        assert_eq!(compaction("claude", &status("requesting".into())), None);
+        assert_eq!(compaction("claude", &status(Value::Null)), None);
+        for result in ["success", "failed"] {
+            let mut done = status(Value::Null);
+            done["compact_result"] = result.into();
+            assert_eq!(compaction("claude", &done), Some(START_LIMIT));
         }
     }
 

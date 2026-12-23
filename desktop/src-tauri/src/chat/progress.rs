@@ -121,6 +121,7 @@ impl Progress {
             "system" if row["subtype"] == "status" && row["status"] == "compacting" => {
                 self.phase("compacting")
             }
+            "system" if row["subtype"] == "status" && self.phase == "compacting" => self.phase(""),
             "stream_event" => match event["type"].as_str()? {
                 "content_block_start" => match event["content_block"]["type"].as_str()? {
                     "thinking" | "redacted_thinking" => self.phase("thinking"),
@@ -302,6 +303,11 @@ mod tests {
         let retry = json!({"type":"system","subtype":"api_retry","error":"private"});
         assert_eq!(p.push("claude", &retry), [phase("retrying")]);
         let compact = json!({"type":"system","subtype":"status","status":"compacting"});
+        assert_eq!(p.push("claude", &compact), [phase("compacting")]);
+        assert!(p.push("claude", &compact).is_empty());
+        let compacted =
+            json!({"type":"system","subtype":"status","status":null,"compact_result":"success"});
+        assert_eq!(p.push("claude", &compacted), [phase("")]);
         assert_eq!(p.push("claude", &compact), [phase("compacting")]);
         // Once a response stops, the turn may wait for minutes. It is not thinking then.
         let stop = stream(json!({"type":"message_stop"}));

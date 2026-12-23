@@ -51,7 +51,7 @@ function receipt(value,id=null){
 }
 let recall,selection=null,reviewing=false;
 let historyPanel, memory, handoffs, queue, attachments, activeTurn="", inFlightImages=[], steering=null;
-let sendAfterStop=null, submission=null, recovered=null, composingDraft=false;
+let early=0, sendAfterStop=null, submission=null, recovered=null, composingDraft=false;
 async function local(area,body){
   if(!workspace)throw new Error("Choose a workspace first.");
   const scope=workspace, currentKey=key;
@@ -61,7 +61,7 @@ async function local(area,body){
 }
 function canSend(){
   return !reviewing&&!composingDraft&&!attachments?.busy()&&!!model.value&&!sendAfterStop&&phase!=="opening"&&
-    (pending===null||fromQueue)&&(!!message.value.trim()||!!attachments?.values().length);
+    (pending===null||fromQueue||submission?.shown)&&(!!message.value.trim()||!!attachments?.values().length);
 }
 function updateCompose(){
   $("composer").setAttribute("aria-busy",String(!!phase));
@@ -157,7 +157,7 @@ function render(){
   const rect=before && busy ? $("composer").getBoundingClientRect() : null;
   $("subject").textContent=title;
   const pinned=!!run||!!thread;
-  message.readOnly=!!sendAfterStop||pending!==null&&!fromQueue;
+  message.readOnly=!!sendAfterStop||pending!==null&&!fromQueue&&!submission?.shown;
   const hint=driver.value==="agy"?"Approvals in the interactive client":toolStatus;
   $("driver-state").textContent=hint;
   $("scope-hint").textContent=pinned?"This conversation stays with "+driverName()+".":"The model and effort you choose here become your default for new chats.";
@@ -251,7 +251,7 @@ function restoreFailed(){
   message.oninput();
 }
 function finish(status,reason){
-  if(status==="failed"&&submission?.retried&&!submission.sent)
+  if(status==="failed"&&submission?.retried&&!submission.sent&&!submission.shown)
     timeline.begin(source==="worker"?"":submission.prompt||"Image",current()?.name||driverName(),effortName());
   timeline.finish(status,reason);
   if(submission?.retried){
@@ -263,14 +263,18 @@ function finish(status,reason){
   }
   submission=null;
 }
+// A message shown during compaction has left the composer before Claude confirmed it.
+const unsentEarly=()=>submission?.shown&&!submission.sent?submission:null;
 function fail(reason){
   sendAfterStop=null;
   queue?.failed("Check the conversation before sending again.");
   activeTurn="";unconfirmed();
+  const unsent=unsentEarly();
   finish("failed",reason);phase="";
-  if(pending && !fromQueue && !message.value)message.value=pending;
+  if(pending && !fromQueue && !unsent && !message.value)message.value=pending;
   fromQueue=false;selection=null;
   pending=null;inFlightImages=[];
+  if(unsent){recovered=unsent;restoreFailed();}
   hidePrompts();error(reason);autosize();render();
 }
 async function send(retry=false){
@@ -281,6 +285,21 @@ async function send(retry=false){
   try{
     await action(current.request);
   } catch(reason){if(current===submission)fail(reason);}
+}
+// Move the message from the composer to the conversation and open its turn.
+function present(id,begin=true){
+  // Workers' messages start the turn without speaking for the person. The live layer shows them.
+  const worker=source==="worker", display=pending||"Image";
+  if(!items.size&&!worker)title=pending.replace(/\s+/g," ").trim().slice(0,64)||"Image";
+  if(!worker)timeline.put({id:"user-"+id,role:"user",text:display});
+  if(begin)timeline.begin(worker?"":display,current()?.name||driverName(),effortName());
+  if(pending&&!worker)keys.remember(pending);
+  if(fromQueue)return;
+  if(message.value===submission?.draft){
+    message.value=""
+    autosize()
+  }
+  if(inFlightImages.length)attachments.clear();
 }
 function receive(m){
   if(m.key!==key)return;
@@ -368,12 +387,8 @@ function receive(m){
       }
       queue.delivered(m.turn);
       if(pending!==null){
-        // Workers' messages start the turn without speaking for the person. The live layer shows them.
-        const worker=source==="worker";
-        receipt(fromQueue&&!worker?"Follow-up delivered":"");
-        const display=pending||"Image";
-        if(!items.size&&!worker)title=pending.replace(/\s+/g," ").trim().slice(0,64)||"Image";
-        if(!worker)timeline.put({id:"user-"+m.turn,role:"user",text:display});
+        receipt(fromQueue&&source!=="worker"?"Follow-up delivered":"");
+        if(!submission?.shown)present(m.turn,!included);
         recall.delivered(selection);selection=null;
         const owner=key;
         if(source==="user"&&pending&&pending.length<=12000)void local("memory",{
@@ -381,19 +396,19 @@ function receive(m){
         }).then(result=>{
           if(result.recorded>0&&owner===key)receipt("Saved a correction locally. Review it in Personalization.");
         }).catch(()=>{});
-        if(!included)timeline.begin(worker?"":display,current()?.name||driverName(),effortName());
-        if(pending&&!worker)keys.remember(pending);
-        if(!fromQueue && message.value===submission?.draft){
-          message.value=""
-          autosize()
-        }
-        if(!fromQueue&&inFlightImages.length)attachments.clear();
         fromQueue=false;
         inFlightImages=[];pending=null;remember();restoreFailed();
       }
       break;
     }
-    case "progress":case "usage":case "plan":timeline.update(m);return;
+    case "progress":
+      // Claude compacts a long chat before it confirms the message, which can take over a minute.
+      // Show the message now and free the composer for a follow-up.
+      if(m.phase==="compacting"&&pending!==null&&!fromQueue&&submission&&!activeTurn&&!submission.shown){
+        submission.shown=true;present("early-"+(++early));render();
+      }
+      timeline.update(m);return;
+    case "usage":case "plan":timeline.update(m);return;
     case "item":timeline.put(m.item);return;
     case "delta":timeline.put({id:m.id,text:m.text,role:"assistant"},true);return;
     case "handoff":handoffs.receive(m);break;
@@ -433,7 +448,7 @@ function receive(m){
       if(retry)return retryEmpty(m.message);
       queue.disconnect();
       fail(m.message);break;
-    case "done":
+    case "done":{
       if(m.continuing){
         activeTurn="";hidePrompts();
         if(pending!==null)timeline.finish(m.status,m.message);
@@ -459,7 +474,9 @@ function receive(m){
       fromQueue=false;selection=null;
       if(message.value&&!queued&&!reviewing&&!sendAfterStop)recall.draft(message.value);
       hidePrompts();phase="";pending=null;inFlightImages=[];
+      const unsent=unsentEarly();
       finish(m.status,m.message);
+      if(unsent&&!sendAfterStop&&!message.value){recovered=unsent;restoreFailed();}
       if(sendAfterStop){
         const next=sendAfterStop;sendAfterStop=null;
         busyState();
@@ -468,6 +485,7 @@ function receive(m){
       }
       if(m.message || m.status==="failed")error(m.message||"Turn failed.");
       break;
+    }
   }
   render();
 }

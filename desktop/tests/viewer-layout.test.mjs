@@ -51,9 +51,9 @@ async function page(t, width = 1024, height = 700) {
     '<style>main{flex:1} #viewer{width:360px} [data-wide=true] #viewer{width:calc(100% - 412px)}</style>' +
     '</head><body><main><button id="viewer-toggle">Viewer</button><button id="opener">File</button></main>' +
     '<section id="viewer" tabindex="-1" hidden></section></body></html>'
-  const {evaluate, shot} = await browser(t, chrome, html, width, height, true)
+  const {evaluate, shot, send} = await browser(t, chrome, html, width, height, true)
   await evaluate("(" + setup + ")(" + JSON.stringify(colors) + ")")
-  return {run: (fn, arg) => evaluate("(" + fn + ")(" + JSON.stringify(arg) + ")"), shot}
+  return {run: (fn, arg) => evaluate("(" + fn + ")(" + JSON.stringify(arg) + ")"), shot, send}
 }
 
 test("Source selection, long lines, late reads, restart, focus and narrow layout", options, async t => {
@@ -73,10 +73,8 @@ test("Source selection, long lines, late reads, restart, focus and narrow layout
     check($(".at-line").offsetTop - pane.scrollTop < pane.clientHeight, "selection not visible")
     check($(".source-text").textContent.startsWith("  const"), "lost indentation")
     check($(".viewer-status").textContent === "Lines 140 to 144", "initial selection")
-    check(pane.scrollWidth > pane.clientWidth && $("#viewer").scrollWidth === 360 - 1, "line overflow")
+    check(pane.scrollWidth === pane.clientWidth && $("#viewer").scrollWidth === 360 - 1, "line overflow")
     check(getComputedStyle($(".source-line")).lineHeight === "20px", "narrow line height")
-    pane.scrollLeft = 120
-    check($(".line-numbers").getBoundingClientRect().left === pane.getBoundingClientRect().left, "gutter moved")
     $('[data-line="142"] .line-numbers').click()
     $('[data-line="149"] .line-numbers').dispatchEvent(new MouseEvent("click",{bubbles:true, shiftKey:true}))
     check($(".viewer-status").textContent === "Lines 142 to 149", "shift selection")
@@ -87,7 +85,7 @@ test("Source selection, long lines, late reads, restart, focus and narrow layout
     await viewer.reset("other")
     check($("#viewer").hidden, "new chat")
     await viewer.reset("r")
-    check(pane.scrollTop === top && pane.scrollLeft === 120 && $(".viewer-status").textContent === "Lines 142 to 149", "restore")
+    check(pane.scrollTop === top && $(".viewer-status").textContent === "Lines 142 to 149", "restore")
     await viewer.open({path:"missing.ts"})
     check($(".code-notice") && $('[aria-label="Show in folder"],[aria-label="Reveal in Finder"]').hidden, "invalid destination")
     const back = $('[aria-label="Back"]')
@@ -263,5 +261,337 @@ test("Long sources bring the requested lines into view and live edits retain sel
     await new Promise(resolve => requestAnimationFrame(resolve))
     check(top === pane.scrollTop && $(".viewer-status").textContent === "Lines 9700 to 9704", "range or scroll moved")
     check(selection.toString() === "  let a = 1", "native selection lost")
+  })
+})
+
+// Everything the viewer can wrap, with the few things it cannot.
+function longContent() {
+  const {data, groups} = fixture
+  const words = "wrap these words at the edge of the pane and never in the middle of one ".repeat(3).trim()
+  const solid = "0123456789abcdef".repeat(12)
+  const code = ["const short = 1", "\t\tif (deep) return \"" + words + "\"", "const hash = \"" + solid + "\"", "", "// " + words, "end()"]
+  data.set("long.ts", {kind:"source", text:code.join("\n") + "\n"})
+  data.set("long.diff.ts", {kind:"diff", text:"@@ -1,4 +1,5 @@ function " + words + "\n const kept = 1\n-\tconst before = \"" + words +
+    "\"\n+\tconst after = \"" + words + "\"\n+const hash = \"" + solid + "\"\n end()\n\\ No newline at end of file\n"})
+  groups.push({author:"lead", files:{"long.diff.ts":"M"}})
+  data.set("long.md", {kind:"markdown", text:"Some text with `" + solid + "`.\n\n```ts\n" + code.join("\n") + "\n```\n"})
+  data.set("tables.md", {kind:"markdown", text:"| Option | Description |\n| --- | --- |\n| `requirement` | " + words + " |\n| path | src/" + solid + ".rs |\n\n" +
+    "|" + " Heading |".repeat(12) + "\n|" + " --- |".repeat(12) + "\n|" + " content |".repeat(12) + "\n"})
+  data.set("long.html", {kind:"html", text:"<h1>Report</h1><pre>" + code.join("\n") + "</pre>" +
+    "<style>@layer page { .keep { white-space:pre; overflow:auto } }</style><pre class=\"keep\">" + words + "</pre>"})
+  return {code, words}
+}
+
+test("Files, diffs, Markdown and HTML wrap at every pane width in both themes", options, async t => {
+  const {run, shot} = await page(t)
+  await run(longContent)
+  const widths = [300, 360, 800]
+  for (const [name, request] of Object.entries({
+    file:{path:"long.ts", line:2}, diff:{path:"long.diff.ts", view:"diff"}, markdown:{path:"long.md"}, tables:{path:"tables.md"}, html:{path:"long.html"}
+  })) {
+    await run(async request => { await fixture.viewer.open(request) }, request)
+    for (const width of widths) {
+      for (const theme of ["dark", "light"]) {
+        await run(async ({width, theme}) => {
+          document.documentElement.dataset.appearance = theme
+          fixture.$("#viewer").style.width = width + "px"
+          await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 20)))
+        }, {width, theme})
+        await shot("wrap-" + name + "-" + width + "-" + theme)
+      }
+      await run(name => {
+        const {pane, check, $} = fixture
+        const all = selector => [...pane.querySelectorAll(selector)]
+        check(pane.scrollWidth === pane.clientWidth, name + " scrolls sideways")
+        const boxes = range => [...range.getClientRects()].filter(rect => rect.width)
+        const rects = node => {
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          return boxes(range)
+        }
+        for (const row of all(".source-line")) {
+          const text = rects(row.querySelector(".source-text"))
+          if (!text.length) continue
+          const gutter = row.querySelector(".line-numbers").getBoundingClientRect()
+          check(text.every(rect => rect.left >= gutter.right && rect.right <= pane.getBoundingClientRect().right + 1), "text outside its column")
+          for (const mark of row.querySelectorAll(".line-numbers > :not(:empty)")) {
+            const [box] = rects(mark)
+            check(!box || Math.abs(box.bottom - text[0].bottom) < 4, "number left the first row")
+          }
+          check(gutter.height === row.offsetHeight, "gutter does not fill the line")
+        }
+        // Words stay whole and only the unbroken string is split.
+        for (const node of all(".source-text, .hunk-head, td, th, pre")) {
+          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+          while (walker.nextNode()) {
+            for (const {0:word, index} of walker.currentNode.data.matchAll(/[a-z]{2,}/gi)) {
+              if (word.length > 12) continue
+              const range = document.createRange()
+              range.setStart(walker.currentNode, index)
+              range.setEnd(walker.currentNode, index + word.length)
+              if (/[0-9]/.test(walker.currentNode.data[index - 1] + walker.currentNode.data[index + word.length])) continue
+              check(boxes(range).length === 1, "split the word " + word)
+            }
+          }
+        }
+        if (name === "markdown") check($("pre").scrollWidth === $("pre").clientWidth, "code block scrolls")
+        if (name === "tables") {
+          const [text, wide] = all(".table-scroll")
+          check(text.scrollWidth === text.clientWidth, "a table of text scrolls")
+          check(wide.scrollWidth > wide.clientWidth, "twelve columns were squeezed")
+        }
+      }, name)
+    }
+  }
+  await run(async () => {
+    const {viewer, $, check, pane, data} = fixture
+    $("#viewer").style.width = "300px"
+    for (const [path, selector] of [["long.ts", ".source-body"], ["long.md", ".codeblock code"]]) {
+      await viewer.open({path, view:path === "long.ts" ? "file" : undefined})
+      getSelection().selectAllChildren($(selector))
+      // The browser leaves out blank rows. Every other line stays one line.
+      const lines = text => text.split("\n").filter(Boolean).join("\n")
+      check(lines(getSelection().toString()) === lines(data.get("long.ts").text), "copying " + path + " changed its lines")
+    }
+    await viewer.open({path:"long.html"})
+    // The real frame is opaque, so read the same document in one that is not.
+    const copy = document.createElement("iframe")
+    copy.srcdoc = $(".viewer-frame").srcdoc
+    copy.style.width = "300px"
+    await new Promise(resolve => { copy.onload = resolve; pane.append(copy) })
+    const [first, keep] = copy.contentDocument.querySelectorAll("pre")
+    check(first.scrollWidth === first.clientWidth, "HTML pre scrolls")
+    check(keep.scrollWidth > keep.clientWidth, "the page lost its own white-space")
+  })
+})
+
+test("The inline timeline diff still scrolls sideways", options, async t => {
+  const {run} = await page(t)
+  await run(longContent)
+  await run(async () => {
+    const {createReader} = await import("./diff.js")
+    const {check, data} = fixture
+    const reader = createReader(async () => data.get("long.diff.ts").text)
+    reader.node.style.width = "300px"
+    document.querySelector("main").append(reader.node)
+    await reader.show({path:"long.diff.ts"})
+    const scroll = reader.node.querySelector(".source-scroll")
+    check(scroll.scrollWidth > scroll.clientWidth, "the chat wrapped")
+    check([...scroll.querySelectorAll(".source-line")].every(row => row.offsetHeight === 22), "the chat changed its line height")
+  })
+})
+
+// Short lines, wrapped lines and wide glyphs, which no estimate gets right.
+function mixedFile() {
+  const {data, pane, check, $} = fixture
+  const line = i => i % 11 === 0 ? "// " + ("line " + i + " wraps ").repeat(3 + i % 29) : i % 17 === 0 ? "漢字".repeat(20 + i % 90) :
+    i % 13 === 0 ? "" : "  const value" + i + " = " + i
+  const lines = Array.from({length:3000}, (_, i) => line(i + 1))
+  data.set("mixed.ts", {kind:"source", text:lines.join("\n")})
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)))
+  const row = n => pane.querySelector('[data-line="' + n + '"]')
+  const edge = () => pane.getBoundingClientRect().top + pane.clientTop
+  // The line at the top edge and how far it has moved past that edge.
+  function top() {
+    const found = [...pane.querySelectorAll(".source-line")].find(row => row.getBoundingClientRect().bottom > edge())
+    return [+found.dataset.line, edge() - found.getBoundingClientRect().top]
+  }
+  function filled() {
+    const {left, top, height} = pane.getBoundingClientRect()
+    for (let y = 12; y < height - 12; y += 30) {
+      check(document.elementFromPoint(left + 60, top + y)?.closest(".source-line"), "blank at " + y + " of " + pane.scrollTop)
+    }
+  }
+  const visible = n => {
+    const {top, bottom} = row(n).getBoundingClientRect(), box = pane.getBoundingClientRect()
+    return top >= box.top - 1 && bottom <= box.bottom + 1
+  }
+  const near = (a, b) => a[0] === b[0] && Math.abs(a[1] - b[1]) <= 1
+  Object.assign(fixture, {lines, frame, row, top, filled, visible, near})
+}
+
+test("A large file with mixed line heights scrolls without jumps or gaps", options, async t => {
+  const {run} = await page(t)
+  await run(mixedFile)
+  await run(async () => {
+    const {viewer, check, pane, row, top, filled, frame, near, lines} = fixture
+    await viewer.open({path:"mixed.ts"})
+    check(pane.scrollWidth === pane.clientWidth, "a large file does not wrap")
+    for (const step of [1300, -1300]) {
+      while (true) {
+        const [line] = top(), before = row(line).getBoundingClientRect().bottom, at = pane.scrollTop
+        pane.scrollTop += step
+        // The browser clamps the last step.
+        const moved = pane.scrollTop - at
+        await frame()
+        filled()
+        check(row(line), "dropped a line next to the viewport")
+        const jump = row(line).getBoundingClientRect().bottom + moved - before
+        // At either end the estimates become exact and the content meets the edge.
+        if (moved === step) check(Math.abs(jump) <= 1, "jumped " + jump + " px at line " + line)
+        else break
+      }
+      check(pane.querySelectorAll(".source-line").length < 2500, "drew the whole file")
+      if (step > 0) {
+        check(row(3000) && fixture.visible(3000), "did not reach the end")
+      } else check(top()[0] === 1 && pane.scrollTop <= 10, "did not reach the start")
+    }
+    // End, Home and dragging the scrollbar land on lines that were never drawn.
+    pane.scrollTop = pane.scrollHeight
+    await frame()
+    await frame()
+    filled()
+    check(fixture.visible(3000), "End stopped short")
+    for (const part of [.7, .2, .5]) {
+      pane.scrollTop = pane.scrollHeight * part
+      await frame()
+      filled()
+      check(Math.abs(top()[0] / lines.length - part) < .05, "scrollbar landed on line " + top()[0])
+    }
+    // Every drawn line has the height that the padding around it assumes.
+    const expected = pane.scrollHeight
+    pane.scrollTop = 0
+    await frame()
+    check(pane.scrollTop === 0 && row(1) && expected > lines.length * 20, "Home")
+  })
+})
+
+test("A large file keeps its place through links, marks, keys, resizes, history and live edits", options, async t => {
+  const {run} = await page(t)
+  await run(mixedFile)
+  await run(async () => {
+    const {viewer, $, check, data, pane, row, top, filled, frame, near, visible, waitFor, lines} = fixture
+    const same = (place, what) => {
+      check(near(top(), place), what + " moved from " + place + " to " + top())
+      filled()
+    }
+    for (const [line, endLine] of [[2985, 2992], [1501, 1504], [3000, 3000], [12, 14]]) {
+      await viewer.open({path:"mixed.ts", line, endLine})
+      await frame()
+      filled()
+      for (let n = line; n <= endLine; n++) check(visible(n) && row(n).matches(".at-line"), "line " + n + " is not in view")
+    }
+    await viewer.open({path:"mixed.ts", line:1600})
+    await frame()
+    let place = top()
+    // Marking a line changes the padding of a narrow pane.
+    const target = place[0] + 6
+    row(target).querySelector(".line-numbers").click()
+    await frame()
+    same(place, "marking")
+    row(target).querySelector(".line-numbers").focus({preventScroll:true})
+    for (let i = 0; i < 900; i++) {
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true, cancelable:true}))
+      if (i % 20 === 0) await frame()
+    }
+    await frame()
+    check($(".viewer-status").textContent === "Line " + (target + 900), "the keyboard stopped at " + $(".viewer-status").textContent)
+    check(document.activeElement.parentElement === row(target + 900) && visible(target + 900), "the keyboard lost its line")
+
+    pane.scrollTop += 137
+    await frame()
+    place = top()
+    for (const width of [300, 520, 800, 360]) {
+      $("#viewer").style.width = width + "px"
+      await frame()
+      await frame()
+      check(top()[0] === place[0], "resizing to " + width + " moved to line " + top()[0])
+      filled()
+    }
+    same(place, "resizing back")
+
+    await viewer.open({path:"missing.ts"})
+    $('[aria-label="Back"]').click()
+    await waitFor(() => $(".source-line"))
+    same(place, "going back")
+    $("#viewer").style.width = "700px"
+    await frame()
+    await viewer.reset("other")
+    $("#viewer").style.width = "300px"
+    await viewer.reset("r")
+    check(top()[0] === place[0], "restoring at another width moved to line " + top()[0])
+    $("#viewer").style.width = "360px"
+    await frame()
+    await frame()
+    same(place, "restoring")
+
+    // A selection survives a refresh and the redraws that scrolling causes.
+    const text = n => row(n).querySelector(".source-text"), selection = getSelection()
+    const from = place[0] + 2, to = from + 3
+    selection.setBaseAndExtent(text(from), 0, text(to), text(to).childNodes.length)
+    const chosen = selection.toString()
+    check(chosen === lines.slice(from - 1, to).join("\n"), "copying added line breaks")
+    data.set("mixed.ts", {kind:"source", text:[lines[0] + " edited", ...lines.slice(1)].join("\n")})
+    const calls = fixture.calls.length
+    viewer.file({run_id:"r", agent_id:"lead", path:"mixed.ts", seq:1}, true)
+    await waitFor(() => fixture.calls.length > calls)
+    await frame()
+    same(place, "a live edit")
+    check(selection.toString() === chosen, "a live edit lost the selection")
+    for (let i = 0; i < 25; i++) {
+      pane.scrollTop -= 900
+      await frame()
+    }
+    check(selection.toString() === chosen, "scrolling away lost the selection")
+  })
+})
+
+test("Diffs and Markdown keep the same text in view when the pane changes width", options, async t => {
+  const {run} = await page(t)
+  await run(async () => {
+    const {viewer, $, check, data, groups, pane, waitFor} = fixture
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)))
+    const long = i => ("change " + i + " ").repeat(1 + i % 40).trim()
+    data.set("a.ts", {kind:"diff", text:Array.from({length:60}, (_, i) =>
+      "@@ -" + (i * 9 + 1) + ",2 +" + (i * 9 + 1) + ",2 @@\n kept\n-old " + long(i) + "\n+new " + long(i) + "\n").join("")})
+    groups.push({author:"lead", files:{"a.ts":"M"}})
+    data.set("a.md", {kind:"markdown", text:Array.from({length:90}, (_, i) => "Paragraph " + i + " " + long(i)).join("\n\n")})
+    for (const [request, selector] of [[{path:"a.ts", view:"diff"}, ".source-line"], [{path:"a.md"}, ".viewer-markdown > p"]]) {
+      await viewer.open(request)
+      const first = () => [...pane.querySelectorAll(selector)].find(node => node.getBoundingClientRect().bottom > pane.getBoundingClientRect().top + 1).textContent
+      pane.scrollTop = pane.scrollHeight / 2
+      await frame()
+      const text = first(), top = pane.scrollTop
+      for (const width of [300, 800]) {
+        $("#viewer").style.width = width + "px"
+        await frame()
+        await frame()
+        check(first() === text, request.path + " moved at " + width)
+        // Reopen at a width other than the one that was saved.
+        await viewer.reset("other")
+        $("#viewer").style.width = "450px"
+        await viewer.reset("r")
+        await waitFor(() => pane.querySelector(selector))
+        check(first() === text, request.path + " was restored elsewhere")
+      }
+      $("#viewer").style.width = "360px"
+      await frame()
+      await frame()
+      check(Math.abs(pane.scrollTop - top) <= 1, request.path + " drifted")
+    }
+  })
+})
+
+test("One line of two MiB opens, scrolls and resizes without a freeze", options, async t => {
+  const {run} = await page(t)
+  await run(async () => {
+    const {viewer, $, check, data, pane} = fixture
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)))
+    for (const text of ["x".repeat(2 ** 21), "function f(a,b){return a+b} ".repeat(2 ** 21 / 28)]) {
+      data.set("min.js", {kind:"source", text})
+      const start = performance.now()
+      await viewer.open({path:"min.js"})
+      check(pane.scrollWidth === pane.clientWidth && pane.scrollHeight > 500000, "did not wrap")
+      pane.scrollTop = pane.scrollHeight / 2
+      await frame()
+      const part = pane.scrollTop / pane.scrollHeight
+      $("#viewer").style.width = "700px"
+      await frame()
+      await frame()
+      check(Math.abs(pane.scrollTop / pane.scrollHeight - part) < .001, "lost the place within the line")
+      $("#viewer").style.width = "360px"
+      // About a fifth of a second on a laptop. Leave room for a busy CI machine.
+      check(performance.now() - start < 5000, "froze for " + (performance.now() - start) + " ms")
+    }
   })
 })
