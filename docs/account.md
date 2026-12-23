@@ -1,24 +1,52 @@
 ---
 title: Account and data
-description: Sign in, choose what to share and check sync.
+description: Signing in, what leaves your computer and what stays.
 ---
 
-On first launch, sign in with Google in your browser. Run `fern login` to retry a timed-out sign-in. If the daemon has an older data notice, let its workers finish and [stop it](../README.md#flags-and-commands) before retrying.
+The app chats without a Fern account. Signing in syncs the `fern` command's default model. The [Privacy](privacy.md) page says who gets what.
 
-A saved session with the current notice works offline. Fern tries to renew it near expiry. Sign in again if the server rejects the session or the notice changes.
+## Sign in
 
-## Share failures
+1. Open **Settings > Advanced**, set **Open** to **Sign in** and select **Sign in**. In a terminal, run `fern login`.
+2. Sign in with Google in your browser. You have five minutes. Google sends Fern your email, name and picture.
+3. Go back to Fern once the page says you're signed in.
 
-Notice 4 offers one optional setting, **Share failures**. It starts off. Turn it on or off with `fern pref --share-failures on|off`. The command needs a sign-in on the current notice, so run `fern login` first if it asks.
+- **Open Agent View** (Antigravity) under Advanced asks you to sign in too.
+- A saved sign-in works offline. Fern renews it near expiry, and asks again if the server rejects it or the data notice changes.
+- If an older daemon refuses the sign-in, let agents finish, stop Fern and try again.
+- The daemon loads newer settings when it starts and when you sign in. A change uploads when you save it, and one saved offline uploads with your next change or sign-in.
+- **Sign out** is under Advanced, or run `fern logout`.
+- The app can't copy or delete your account data. [Ask for it](privacy.md#your-rights) instead.
 
-New failures inform [routing](multi-model.md#model-selection) while the daemon runs. Turn sharing on to make new reports available to other sessions and machines on your account.
+## What leaves your computer
 
-Reports can contain private data. They include the task title, type, brief, what went wrong, blame, model, harness, effort, role, size and recent tool activity. In a Git worktree with a usable origin and an initial commit, Fern includes the repository location without login details and the starting and ending commit IDs. The ending ID can refer to a local snapshot of tracked changes. In other cases Fern includes output or an error and may include text file changes.
+| Goes to | What | When |
+|---|---|---|
+| Your model provider, through its own client | Prompts, attachments and the code agents read | Every message and task |
+| The provider of each installed client, through that client | Your sign-in with it, to read its state and plan limits | When Fern checks which models can start, and with `fern status` |
+| Your Fern account | Default model and sharing setting | While signed in |
 
-Turning sharing off blocks new uploads. Existing reports stay on your account. The app has no control to export or delete them yet. The [server API](../server/README.md#api) has routes for both. Fern purges reports older than 180 days during uploads.
+Fern never uploads your conversation, Event log, saved notes, corrections or ratings. This version uploads no [failure reports](learning.md#sharing-failure-reports) either.
 
-## Sync
+## What stays on your computer
 
-Fern loads newer preferences from your account at launch or sign-in. Default changes can sync while online. Shared failure reports upload in the background. Unsent reports expire after 30 days.
+| Data | Kept |
+|---|---|
+| Your conversation | As long as the session, and 30 days after `/restart` |
+| Details of tool calls | 30 days |
+| Messages between agents, including their replies | 30 days |
+| Finished task briefs and results, with their criteria and grades | 30 days, longer while a queued task depends on them |
+| [Failure records](learning.md#when-a-task-goes-wrong): model, kind of task, cause, fault, time and the ID of the signed-in account, never message text | 14 days by default, longer until a plan limit resets |
+| Event log, searchable and exportable in **Settings > Event log** | 30 days |
+| Telemetry events | 1 day, longer for what resumes an agent while its session is open or has open tasks |
+| [Saved notes and corrections](learning.md#what-you-prefer) | Until you delete or reset them |
+| A damaged database that Fern [set aside](config.md#where-things-live) | 30 days |
+| One-line status updates | Not stored |
 
-Open the Sync section of [`fern status`](../README.md#flags-and-commands) to see the last upload, pending reports and the most recent error.
+The Event log, its search and its export hold metadata only, never message text or images. Providers keep their own transcripts.
+
+## Who can read your data
+
+Fern trusts every program running as your user, including full-access agents. Private sockets, per-connection tokens and process checks stop accidental mix-ups, not a hostile program, which can read tokens with tools such as `ps -E`.
+
+Other accounts on this computer can read tasks and agents' messages over Fern's local ports and stop Fern, so don't run it on a computer you share with people you don't trust.

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="288" viewBox="0 0 400 262" role="img">
+<title>How Fern uses failures and corrections</title>
+<desc>How Fern learns. When a task fails or is retried, Fern records the cause, the model or the prompt. The Orchestrator sees it the next time it picks a model. When you make the same correction on two days, Fern suggests a note. Once saved, Fern recalls it as you type.</desc>
+<rect width="400" height="262" rx="14" fill="#f7fbf8"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+<path d="M0 129Q50 124 100 127T200 127T300 127T400 127V248a14 14 0 0 1-14 14H14a14 14 0 0 1-14-14Z" fill="#f0eee3"/>
+<path d="M0 129Q50 124 100 127T200 127T300 127T400 127" stroke="#e0d2b4" stroke-width="1.4"/>
+<path d="M96 157q-4 6 -2 12M197 157q4 6 2 12M299.5 157q-4 6 -2 12" stroke="#a7d2b1" stroke-width="1.7"/>
+<path d="M24 152Q83 148 142 151T260 152T378 152" stroke="#a7d2b1" stroke-width="13"/>
+<text x="97" y="20" fill="#090e13" font-size="13.5" text-anchor="middle" font-weight="600">This time</text>
+<text x="297" y="20" fill="#090e13" font-size="13.5" text-anchor="middle" font-weight="600">Next time</text>
+<path d="M197 14v0M197 20v0M197 26v0M197 32v0M197 38v0M197 44v0M197 50v0M197 56v0M197 62v0M197 68v0M197 74v0M197 80v0M197 86v0M197 92v0M197 98v0M197 104v0M197 110v0M197 116v0" stroke="#a2b6b3" stroke-width="1.6"/>
+<path d="M28 152C27 98 28 44 46 44S64 66 63 82" stroke="#8a464e" stroke-width="3.4"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#8a464e" transform="translate(28 106) rotate(-77) scale(0.95 0.95)"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#8a464e" transform="translate(28.4 96) rotate(-283) scale(-0.95 0.95)"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#8a464e" transform="translate(30 78) rotate(-83) scale(0.85 0.85)"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#8a464e" transform="translate(35 53) rotate(-275) scale(-0.8 0.8)"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#8a464e" transform="translate(42 45) rotate(-93) scale(0.7 0.7)"/>
+<circle cx="61" cy="86" r="15" fill="#d4dce2" stroke="#405b8e" stroke-width="2"/>
+<text x="61" y="90.2" fill="#405b8e" font-size="11.4" text-anchor="middle" font-weight="700">w10</text>
+<circle cx="73.6" cy="73.4" r="7.2" fill="#8a464e" stroke="#f7fbf8" stroke-width="2"/>
+<text x="73.6" y="77.3" fill="#f7fbf8" font-size="11" text-anchor="middle" font-weight="800">!</text>
+<path d="M145 152V88M249 152V88" stroke="#4e815c" stroke-width="3.4"/>
+<path d="M120 36h60a11 11 0 0 1 11 11v18a11 11 0 0 1-11 11H157l-6 6-6-6H120a11 11 0 0 1-11-11v-18a11 11 0 0 1 11-11Z" fill="#f0f4f2" stroke="#8d8470" stroke-width="1.5"/>
+<path d="M114 44h60a11 11 0 0 1 11 11v20a11 11 0 0 1-11 11H151l-6 6-6-6H114a11 11 0 0 1-11-11v-20a11 11 0 0 1 11-11Z" fill="#f0f4f2" stroke="#8d8470" stroke-width="1.5"/>
+<text x="144" y="61.5" fill="#090e13" font-size="12.5" text-anchor="middle"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.75">use pnpm,</tspan></text>
+<text x="144" y="76.5" fill="#090e13" font-size="12.5" text-anchor="middle"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.75">not npm</tspan></text>
+<rect x="203" y="42" width="92" height="46" rx="11" fill="#f0f4f2" stroke="#a2b6b3" stroke-width="1.2"/>
+<rect x="211" y="49" width="12" height="12" rx="3" fill="#2f6b3f"/>
+<path d="M214 55.2l2.2 2.3 4-4.6" stroke="#f7fbf8" stroke-width="1.7"/>
+<text x="228.5" y="59.4" fill="#090e13" font-size="12.5"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.75">use pnpm</tspan></text>
+<rect x="210" y="67.5" width="78" height="14" rx="7" fill="none" stroke="#7f8888" stroke-width="1.2"/>
+<path d="M218 71.5v6" stroke="#2f6b3f" stroke-width="1.5"/>
+<path d="M320 152L320 62A23 23 0 0 1 343 39A21 21 0 0 1 364 60A18 18 0 0 1 346 78" stroke="#4e815c" stroke-width="3.4"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#4e815c" transform="translate(320 115) scale(1.08 1.08)"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#4e815c" transform="translate(320 97) scale(0.91 0.91)"/>
+<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#4e815c" transform="translate(320 79) scale(0.74 0.74)"/>
+<circle cx="343.5" cy="61" r="15" fill="#d9dae3" stroke="#635196" stroke-width="2"/>
+<text x="343.5" y="65.2" fill="#635196" font-size="11.4" text-anchor="middle" font-weight="700">w13</text>
+<text x="52" y="178" fill="#090e13" font-size="13.5" text-anchor="middle" font-weight="600">A task fails</text>
+<text x="52" y="194" fill="#4b5758" font-size="12.5" text-anchor="middle">or is retried</text>
+<text x="145" y="178" fill="#090e13" font-size="13.5" text-anchor="middle" font-weight="600">You correct it</text>
+<text x="145" y="194" fill="#4b5758" font-size="12.5" text-anchor="middle">on two days</text>
+<text x="249" y="178" fill="#090e13" font-size="13.5" text-anchor="middle" font-weight="600">Recall note</text>
+<text x="249" y="194" fill="#4b5758" font-size="12.5" text-anchor="middle">as you type</text>
+<text x="344" y="178" fill="#090e13" font-size="13.5" text-anchor="middle" font-weight="600">Next pick</text>
+<text x="344" y="194" fill="#4b5758" font-size="12.5" text-anchor="middle">by Orchestrator</text>
+<path d="M145 202L145 215.75A7.25 7.25 0 0 0 152.25 223L159.5 223M234.5 223L243 223A6 6 0 0 0 249 217L249 211" stroke="#67583e" stroke-width="2.6"/>
+<text x="197" y="227.2" fill="#4b5758" font-size="12.5" text-anchor="middle">saved note</text>
+<path d="M0 0Q5.4 4.6 5 13Q0 8.6-5 13Q-5.4 4.6 0 0Z" fill="#67583e" transform="translate(249 202) scale(1 1)"/>
+<path d="M52 202L52 237A10 10 0 0 0 62 247L123.9 247M272.1 247L334 247A10 10 0 0 0 344 237L344 211" stroke="#9a8256" stroke-width="2.6"/>
+<text x="198" y="251.2" fill="#4b5758" font-size="12.5" text-anchor="middle">cause: model or prompt</text>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(52 223.5) rotate(180) scale(-1.25 1.25)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(68.95 247) rotate(90) scale(1.25 1.25)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(89.95 247) rotate(90) scale(-1.25 1.25)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(110.95 247) rotate(90) scale(1.25 1.25)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(285.05 247) rotate(90) scale(-1.25 1.25)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(306.05 247) rotate(90) scale(1.25 1.25)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(327.05 247) rotate(90) scale(-1.25 1.25)"/>
+<path d="M0 0Q-.6-6.7 6.7-7.2Q7.3-.5 0 0Z" fill="#9a8256" transform="translate(344 232.5) scale(1.25 1.25)"/>
+<path d="M0 0Q5.4 4.6 5 13Q0 8.6-5 13Q-5.4 4.6 0 0Z" fill="#9a8256" transform="translate(344 202) scale(1 1)"/>
+</g>
+</svg>
