@@ -2,6 +2,7 @@
 """Deterministic, offline stdio stand-in for the three chat transports."""
 import json
 import os
+import re
 import select
 import subprocess
 import sys
@@ -11,6 +12,9 @@ from pathlib import Path
 driver = Path(sys.argv[0]).name
 if sys.argv[1:] == ["--version"]:
     print("2.1.354 (Claude Code)" if driver == "claude" else "2.1.354")
+    sys.exit(0)
+if sys.argv[1:2] == ["auth"]:
+    print('{"loggedIn":true}')
     sys.exit(0)
 thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0000-4000-a000-000000000002",
           "agy": "00000000-0000-4000-a000-000000000003"}[driver]
@@ -49,6 +53,8 @@ class Lines:
         return b"\n" in self.rest or bool(select.select([0], [], [], max(0, seconds))[0])
 
 sys.stdin = Lines()
+# A test that makes this pipe ends each wait itself, with a word on the pipe. Nothing then sleeps.
+gate = os.open("gate", os.O_RDWR) if Path("gate").exists() else None
 review = None
 total_usage = {}
 
@@ -75,6 +81,7 @@ PROPOSAL = dict(server="fixture", operation="get_issue", resource="abc", argumen
 SERVER = "fern"
 HANDOFF = f"mcp__{SERVER}__handoff"
 SHOW = f"mcp__{SERVER}__show"
+RECORDED = Path(__file__).resolve().with_name("agy-tools.jsonl")
 VIEW = dict(agent="w2", path="src/main.rs", view="file", line=5, end_line=9)
 
 def selected(value):
@@ -130,8 +137,13 @@ now_ms = 1800000000000
 
 def pause(ms):
     global now_ms
-    time.sleep(ms / 1000)
+    if gate is None:
+        time.sleep(ms / 1000)
     now_ms += ms
+
+def told():
+    """The next word of the test, once it comes."""
+    return os.read(gate, 64).decode().strip()
 
 def chunks(text):
     for i in range(0, len(text), 9):
@@ -278,6 +290,49 @@ def agy_demo():
     message(5, ANSWER, 896, 160)
     send(dict(event="result", result=dict(status="SUCCESS", conversation_id=thread, response=ANSWER)))
 
+# An Orchestrator and its agent, who use Fern's own tools as a real client does.
+JOB = "Change the greeting in greeting.txt. Ask for the name first."
+
+class Fern:
+    """The relay to Fern's tools, started from what Fern put into the arguments."""
+    def __init__(self):
+        if driver == "codex":
+            own = dict(arg.split("=", 1) for arg in sys.argv if arg.startswith("mcp_servers.fern."))
+            command, args = (json.loads(own["mcp_servers.fern."+key]) for key in ("command", "args"))
+        else:
+            server = json.loads(sys.argv[sys.argv.index("--mcp-config")+1])["mcpServers"]["fern"]
+            command, args = server["command"], server["args"]
+        self.relay = subprocess.Popen([command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def __call__(self, name, **arguments):
+        call = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=arguments))
+        print(json.dumps(call), file=self.relay.stdin, flush=True)
+        result = json.loads(self.relay.stdout.readline())["result"]
+        assert not result.get("isError"), result
+fern = None
+
+def lead(value):
+    """What the Orchestrator does with a message, and what it says then. None if it is not for a crew."""
+    global fern
+    wrote = re.search(r"^(w\d+) · .* · (question|done).* · #(\d+)", value, re.M)
+    reply = re.match(r"> .* (w\d+) asks \(#(\d+)\)\n(?:> .*\n)+\n(.*)", value)
+    if not (value == "crew" or wrote or reply):
+        return None
+    fern = fern or Fern()
+    if value == "crew":
+        named = {"id": "C1", "area": "correctness", "pass": "The greeting names the person.",
+                 "check": "Read greeting.txt.", "basis": dict(kind="task", text="Change the greeting")}
+        fern("task_queue", tasks=[dict(title="Fix the greeting", prompt=JOB, kind="implement",
+                                       model="claude-sonnet-5-6", workspace="own", criteria=[named])])
+        return "An agent fixes the greeting."
+    if reply:
+        fern("worker_send", worker=reply[1], re=int(reply[2]), message=reply[3])
+        return "The agent has your answer."
+    if wrote[2] == "question":
+        fern("refer_to_user", agent=wrote[1], seq=int(wrote[3]))
+        return "The agent needs a name from you."
+    fern("task_grade", task="t1", grades=[dict(id="C1", result="pass", evidence="greeting.txt names Ada")])
+    return "The greeting is fixed."
+
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
@@ -290,6 +345,8 @@ for line in sys.stdin:
             reply({"userAgent":"fixture"})
         elif method == "config/read":
             reply({"config":{}})
+        elif method == "account/rateLimits/read":
+            send({"id":rid,"error":{"code":-32600,"message":"no limits"}})
         elif method == "thread/resume" and Path("lost").exists():
             Path("lost").unlink()
             send({"id":rid,"error":{"code":-32600,"message":f"no rollout found for thread id {p['threadId']}"}})
@@ -301,6 +358,9 @@ for line in sys.stdin:
                 reply({"data":[{"name":"cua_repl","tools":{"js":{}}}],"nextCursor":None})
             else:
                 reply({"data":[{"name":SERVER,"tools":{"task_list":{}}}],"nextCursor":"2"})
+        elif method == "account/read":
+            reply(dict(account=dict(type="chatgpt") if value == "revoked" else None,
+                       requiresOpenaiAuth=value != "custom"))
         elif method == "turn/steer":
             if live and p["expectedTurnId"] == str(turn):
                 if read(p["input"]) == "late":
@@ -324,9 +384,18 @@ for line in sys.stdin:
             if value == "crash":
                 crash()
             if value == "diagnostic":
-                print("Model unavailable API_KEY=PRIVATE", file=sys.stderr, flush=True)
+                # Colors can stand anywhere, and the last one is cut off.
+                print("\x1b[31mModel\x1b[0m unavailable API_\x1b[2mKEY=PRI\x1b[0mVATE\x1b[3", file=sys.stderr, flush=True)
                 codex_usage(0, 0)
                 event("turn/completed",turn=codex_turn("failed"))
+                continue
+            if value in ("signed-out", "revoked", "custom"):
+                # Codex 0.179.0 reports the error twice and logs each attempt in color.
+                print("\x1b[31mERROR\x1b[0m failed to connect to Responses WebSocket", file=sys.stderr, flush=True)
+                error = dict(message="unexpected status 401 Unauthorized",
+                             codexErrorInfo=dict(httpConnectionFailed=dict(httpStatusCode=401)))
+                event("error", turnId=str(turn), willRetry=False, error=error)
+                event("turn/completed", turn=codex_turn("failed", error))
                 continue
             if value in ("demo", "Check how slugify handles repeated spaces and run the tests."):
                 codex_demo()
@@ -371,6 +440,12 @@ for line in sys.stdin:
                 done(selected(value))
             elif value.startswith("Saw "):
                 done(value)
+            elif value == "Use uv instead of pip.":
+                done("I will use uv.")
+            elif value.startswith("Handoff update from Fern: "):
+                done("Read the handoff update.")
+            elif (said := lead(value)) is not None:
+                done(said)
             elif value == "burst":
                 waiting = set()
                 for n in range(10):
@@ -425,6 +500,18 @@ for line in sys.stdin:
                 complete(review, status="declined")
                 review = None
             event("turn/completed",turn={"id":str(turn),"status":"interrupted"})
+    elif driver == "claude" and "--no-session-persistence" in sys.argv:
+        # The person allowed one call that another client asked for.
+        call = dict(type="tool_use", id="call", name="mcp__fixture__get_issue", input=PROPOSAL["arguments"])
+        send(dict(type="system", subtype="init", session_id=thread, tools=[call["name"]],
+                  mcp_servers=[dict(name="fixture", status="connected")]))
+        send(dict(type="control_request", request_id="call", request=dict(
+            subtype="can_use_tool", tool_name=call["name"], input=call["input"])))
+        assert json.loads(sys.stdin.readline())["response"]["response"]["behavior"] == "allow"
+        send(dict(type="assistant", message=dict(content=[call])))
+        send(dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="call", content="open")])))
+        send(dict(type="result", subtype="success", is_error=False, result="Issue abc is open."))
+        break
     elif driver == "claude":
         assert "--replay-user-messages" in sys.argv
         assert request["message"]["role"] == "user"
@@ -523,6 +610,15 @@ for line in sys.stdin:
             notification()
             finish("Background answer")
         full = not Path("usage").exists() or int(Path("usage").read_text()) >= 967000
+        if value == "/compact" and Path("nothing").exists():
+            # Claude Code 2.1.354 ends a compaction with nothing to do without any status.
+            told()
+            send(dict(type="system",subtype="init",session_id=thread,user_message_uuids=[request["uuid"]]))
+            send(dict(type="assistant",session_id=thread,message=dict(id="c",model="<synthetic>",role="assistant",
+                      content=[dict(type="text",text="Error: No messages to compact")])))
+            replay(dict(request,message=dict(role="user",content="<command-name>/compact</command-name>")))
+            local("compact", "Error: No messages to compact")
+            continue
         if value.startswith("packed") and full or value == "/compact" and Path("usage").exists():
             # Claude Code 2.1.354 names the message, then compacts for a minute or more. An interrupt
             # discards the summary. Messages that arrive meanwhile join the turn, unless withdrawn.
@@ -537,8 +633,19 @@ for line in sys.stdin:
             with open("compactions","a") as log:
                 log.write("started\n")
             status(status="compacting")
-            waited, stopped, until = [], False, time.time() + (4 if "slow" in value or Path("slow").exists() else 0.4)
-            while time.time() < until and sys.stdin.waiting(until-time.time()):
+            waited, stopped, word, until = [], False, "", time.time() + 0.4
+            def compacting():
+                """Whether a line comes before the end. It ends on a word, "message" with the next message."""
+                global word
+                if gate is None:
+                    return time.time() < until and sys.stdin.waiting(until-time.time())
+                while not sys.stdin.waiting(0):
+                    if word and (word != "message" or waited):
+                        return False
+                    if gate in select.select([0, gate], [], [])[0]:
+                        word = told()
+                return True
+            while compacting():
                 row = json.loads(sys.stdin.readline())
                 ask = row.get("request",{})
                 if row["type"] == "user":
@@ -553,6 +660,10 @@ for line in sys.stdin:
                               subtype="success",response=dict(still_queued=[]))))
                     stopped = True
                     break
+            if word == "crash":
+                # Claude repeats this status while it compacts.
+                status(status="compacting")
+                os._exit(17)
             def interrupted():
                 send(dict(type="user",session_id=thread,message=dict(role="user",content=[
                     dict(type="text",text="[Request interrupted by user]")])))
@@ -596,7 +707,7 @@ for line in sys.stdin:
                 named.append(row["uuid"])
                 status(status="requesting",user_message_uuids=named)
             # An interrupt can land between the summary and the answer.
-            if sys.stdin.waiting(0.05):
+            if word == "interrupt" or gate is None and sys.stdin.waiting(0.05):
                 row = json.loads(sys.stdin.readline())
                 assert row["request"]["subtype"] == "interrupt"
                 send(dict(type="control_response",response=dict(request_id=row["request_id"],
@@ -608,9 +719,11 @@ for line in sys.stdin:
             send(dict(type="result",session_id=thread,subtype="success",result=text,is_error=False,
                       num_turns=1,user_message_uuids=named,usage=dict(input_tokens=10,output_tokens=5)))
             continue
-        if value == "fill":
+        if value.startswith("fill"):
             # The reply that takes the chat over the limit where the next message compacts.
             Path("usage").write_text("990000")
+            if value == "fill nothing":
+                Path("nothing").touch()
         if value.startswith("compact"):
             # Claude compacts a long chat before it echoes the input.
             send({"type":"system","subtype":"init","session_id":thread})
@@ -632,6 +745,18 @@ for line in sys.stdin:
             break
         reached = {"mcp_servers":[{"name":SERVER,"status":"connected"}]} if value == "approve" else {}
         send({"type":"system","subtype":"init","session_id":thread,**reached})
+        if JOB in value:
+            fern = Fern()
+            Path("greeting.txt").write_text("Good morning\n")
+            fern("tell_parent", kind="question", text="Which name goes into the greeting?")
+            finish("I wait for the name.")
+            continue
+        if "The name is Ada." in value:
+            fern = fern or Fern()
+            Path("greeting.txt").write_text("Good morning, Ada\n")
+            fern("task_done", summary="The greeting names Ada.")
+            finish("Done.")
+            continue
         if value == "behind":
             finish("User answer")
             continue
@@ -686,6 +811,13 @@ for line in sys.stdin:
                 assert reply["response"] == dict(behavior="allow", updatedInput=args)
             finish("Sent")
             break
+        if value in ("signed-out", "expired"):
+            text = "Not logged in · Please run /login" if value == "signed-out" else "Login expired · Please run /login"
+            send(dict(type="assistant", error="authentication_failed", isApiErrorMessage=True,
+                      message=dict(model="<synthetic>", content=[dict(type="text", text=text)])))
+            send(dict(type="result", subtype="success", is_error=True, session_id=thread, result=text,
+                      usage=dict(input_tokens=0, output_tokens=0)))
+            continue
         if value == "api-failure":
             send(dict(type="assistant", error="invalid_request", isApiErrorMessage=True,
                       message=dict(content=[dict(type="text", text="Model retired. API_KEY=PRIVATE")])))
@@ -735,7 +867,7 @@ for line in sys.stdin:
             if value == "queued-interrupt":
                 replay(extra)
                 send({"type":"system","subtype":"init","session_id":thread})
-                time.sleep(11)
+                told()
                 finish("Queued answer")
             replacement = json.loads(sys.stdin.readline())
             assert replacement["type"] == "user" and read(replacement["message"]["content"]) == "instead"
@@ -814,7 +946,7 @@ for line in sys.stdin:
             send({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1",
                   "content":[{"type":"text","text":json.dumps({"worker":"w1","status":"working"})}]}]},
                   "session_id":thread,"parent_tool_use_id":None})
-            time.sleep(1.2)
+            told()
             stream(type="message_start",message={"id":"m2","model":"claude-opus-5-5"})
             stream(type="content_block_delta",index=0,delta={"type":"text_delta","text":"The worker finished."})
             send({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"The worker finished."}]},
@@ -847,7 +979,7 @@ for line in sys.stdin:
         for part in ("Claude ","**fixture**"," 🌿"):
             send({"type":"stream_event","event":{"type":"content_block_delta","index":0,
                 "delta":{"type":"text_delta","text":part}}})
-            time.sleep(.08)
+            pause(80)
         finish("Claude **fixture** 🌿")
         continue
     else:
@@ -855,21 +987,29 @@ for line in sys.stdin:
         if request["message"]["content"] == "refused":
             send({"event":"error","error":{"message":"No session"}})
             break
+        if request["message"]["content"] in ("signed-out", "no-answer"):
+            # Antigravity 1.6.1 gives the reason only in its error output. A server can say the same.
+            who = "Error" if request["message"]["content"] == "signed-out" else "github"
+            print(f"{who}: authentication required. Run 'antigravity' to log in, then retry.", file=sys.stderr, flush=True)
+            send({"event":"result","result":{"conversation_id":"","status":"ERROR","response":"",
+                  "error":"authentication failed or timed out"}})
+            sys.exit(1)
         if request["message"]["content"] == "instead":
             assert sys.argv[sys.argv.index("--conversation")+1] == thread
+        if "--conversation" in sys.argv and Path("lost").exists():
+            # Antigravity 1.6.1 says so only in its error output.
+            Path("lost").unlink()
+            print(f'error: conversation "{thread}" not found', file=sys.stderr, flush=True)
+            sys.exit(1)
         send({"event":"init","conversation_id":thread})
         if request["message"]["content"] == "crash":
             crash()
-        if request["message"]["content"] == "show":
-            for _ in range(2):
-                send(dict(event="step_update", step_update=dict(step_index=1, step_type="tool",
-                     conversation_id=thread, state="DONE", tool_info=dict(name=SHOW, parameters=json.dumps(VIEW)))))
-            send(dict(event="result", result=dict(status="SUCCESS", conversation_id=thread, response="Shown")))
-            break
-        if request["message"]["content"] == "connector":
-            send({"event":"step_update","step_update":{"step_index":1,"step_type":"tool",
-                  "conversation_id":thread,"state":"DONE","tool_info":{"name":HANDOFF,"parameters":PROPOSAL}}})
-            send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Waiting for your decision."}})
+        if request["message"]["content"] in ("show", "connector"):
+            # What agy 1.6.1 sent for a call of show, one of handoff and a subagent that calls show.
+            # Only ids, paths and the resource are changed.
+            _, *steps, result = RECORDED.read_text().splitlines()
+            for line in steps * (2 if request["message"]["content"] == "show" else 1) + [result]:
+                print(line, flush=True)
             break
         if request["message"]["content"] == "demo":
             agy_demo()
@@ -889,6 +1029,6 @@ for line in sys.stdin:
         for state,part in (("ACTIVE","Antigravity "),("ACTIVE","**fixture**"),("DONE"," 🌿")):
             send({"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response",
                 "conversation_id":thread,"text_delta":part,"state":state}})
-            time.sleep(.08)
+            pause(80)
         send({"event":"result","result":{"status":"SUCCESS","conversation_id":thread,"response":"Antigravity **fixture** 🌿"}})
         break

@@ -214,6 +214,7 @@ export const scenes = {
     }
     chat("notice",{message:"The client needs a decision.",approval:true})
     await until(() => {
+      $("transcript").dispatchEvent(new WheelEvent("wheel",{deltaY:-300}))
       $("transcript").scrollTop = 0
       return !$("latest").hidden
     })
@@ -246,10 +247,18 @@ export const scenes = {
     connection("connecting")
     const states = [["claude-sonnet-5-6","in_progress"],["gpt-6.3-astra","in_progress"],["agy:claude-opus-5-5","failed"],
       ["gemini-4-neon","done"],["claude-haiku-5-5","in_progress"],["claude-fable-5-2","stopped"],["other","in_progress"]]
+    const follow_up = "Keep axis labels separate at 320px. Check the narrow layout."
+    const rubric = {state:"open",passed:0,total:1,changes:[],
+      returns:[{agent:"w1",failed:[{id:"C1",evidence:"Overlap at 320px.",follow_up}]}],
+      criteria:[{id:"C1",area:"interface",pass:"Axis labels fit.",basis:{kind:"project",text:"DESIGN.md"},
+        check:"Measure at 320px.",result:"fail",confirmed:{by:"w3",evidence:"The labels touch at 320px."},follow_up,
+        evidence:"Labels overlap by 8px.",by:"lead",stale:true}]}
+    const recheck = {...rubric,state:"accepted",returns:[],criteria:[{...rubric.criteria[0],stale:false,confirmed:null,follow_up:null}]}
     states.forEach(([model,state],i) => {
       const n = i+1
       agent(n,{model,effort:"high",access:"full",workspace:"own"})
       task(n,{state,model,claimed_by:"w"+n,title:"Draw the profile "+n,brief:"Draw it.",result:state === "done" ? "Drawn." : "",
+        rubric:n === 1 ? rubric : n === 4 ? recheck : null,
         parent_task_id:n === 2 || n === 5 ? "t1" : null,created_by:n === 2 || n === 5 ? "w1" : "lead"})
       row("milestone",{agent_id:"w"+n,done:2,total:5,label:"Check spacing"})
     })

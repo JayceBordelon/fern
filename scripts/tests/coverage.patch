@@ -24,6 +24,17 @@ index 27e3c4a..07fe47e 100644
          .env("PATH", home.path())
          .env("HOME", home.path())
          .env("FERN_HOME", home.path())
+diff --git a/cli/tests/daemon.rs b/cli/tests/daemon.rs
+--- a/cli/tests/daemon.rs
++++ b/cli/tests/daemon.rs
+@@ -109,6 +109,7 @@
+         command
+             .args(args)
+             .env_clear()
++            .envs(["LLVM_PROFILE_FILE", "FERN_BREAK"].map(|name| (name, env::var_os(name).unwrap_or_default())))
+             .env(
+                 "PATH",
+                 format!("{}:/usr/bin:/bin", self.dir.path().display()),
 diff --git a/cli/tests/harness_versions.rs b/cli/tests/harness_versions.rs
 index f779b8a..b6c1ee9 100644
 --- a/cli/tests/harness_versions.rs

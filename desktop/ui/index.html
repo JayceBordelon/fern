@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./picker.css">
   <link rel="stylesheet" href="./layout.css">
   <link rel="stylesheet" href="./tree.css">
+  <link rel="stylesheet" href="./rubric.css">
   <link rel="stylesheet" href="./viewer.css">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./followups.css">
@@ -96,9 +97,9 @@
       <button id="latest" hidden aria-label="Jump to latest message" title="Jump to latest message">
         <svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
       </button>
+      <div id="handoffs" hidden></div>
       <div id="requests">
       <div id="prompt-box" hidden></div>
-      <div id="handoffs" hidden></div>
       <div id="chat-error" role="alert" hidden></div>
       <div id="blocked" role="alert" hidden></div>
       <div id="commands" role="listbox" aria-label="Commands" hidden></div>
@@ -115,7 +116,7 @@
     </div>
     <dialog id="erase-history" aria-labelledby="erase-title">
       <h2 id="erase-title">Delete this workspace’s events?</h2>
-      <p>This removes local events for this workspace, including events outside the search results. It cannot remove history kept by provider clients.</p>
+      <p>This deletes every event of this workspace from the Event log, including those outside the search results, and the tasks and agent messages of its earlier sessions. The current session keeps its tasks, agents and messages. Conversations and the history kept by provider clients also stay.</p>
       <form method="dialog" class="actions"><button value="cancel">Cancel</button><button value="erase" class="danger">Delete workspace events</button></form>
     </dialog>
     <dialog id="preferences" aria-labelledby="prefs-title">

@@ -740,11 +740,12 @@ fn format_failures(counts: &Value) -> String {
         }
         lines
     }
-    let days = counts.get("days").and_then(Value::as_u64).unwrap_or(0);
+    let days = counts.get("days").and_then(Value::as_f64).unwrap_or(0.0);
+    let unit = if days == 1.0 { "day" } else { "days" };
     let mut lines = vec![format!(
         "\n  {} failures  {}",
         bold(&accent("fern")),
-        dim(&format!("past {days} days"))
+        dim(&format!("past {days} {unit}"))
     )];
     lines.extend(group("Worker models", counts.get("workers")));
     lines.extend(group(
@@ -1864,12 +1865,22 @@ mod tests {
 
     #[test]
     fn failure_counts_are_separated_and_sorted() {
-        let text = format_failures(&json!({
-            "days": 7,
-            "workers": {"z": 1, "a": 3, "b": 3},
-            "drivers": {"gpt-6-luna": 2}
-        }));
-        assert!(text.contains("past 7 days"));
+        let counts = |days: f64| {
+            format_failures(&json!({
+                "days": days,
+                "workers": {"z": 1, "a": 3, "b": 3},
+                "drivers": {"gpt-6-luna": 2}
+            }))
+        };
+        for (days, period) in [
+            (14.0, "past 14 days\n"),
+            (1.0, "past 1 day\n"),
+            (0.5, "past 0.5 days\n"),
+        ] {
+            let text = counts(days);
+            assert!(text.contains(period), "{days}: {text}");
+        }
+        let text = counts(14.0);
         assert!(text.contains("Worker models\n  3  a\n  3  b\n  1  z"));
         assert!(text.contains("Driver models with bad briefs\n  2  gpt-6-luna"));
     }

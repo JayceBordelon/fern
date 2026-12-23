@@ -3,6 +3,7 @@ use crate::{
     VERSION,
     daemon::{Connection, Daemon},
     state_dir,
+    store::tasks::Task,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -67,7 +68,7 @@ pub(crate) fn listen(home: &Path) -> Result<UnixListener> {
         .mode(0o700)
         .create(dir)?;
     check_owner(dir, false)?;
-    // Both daemon ports have already been bound exclusively.
+    // The daemon holds the lock of this home, so whoever left this socket is gone.
     if path.symlink_metadata().is_ok() {
         check_owner(&path, true)?;
         fs::remove_file(&path)?;
@@ -108,10 +109,7 @@ fn peer_pid(io: &UnixStream) -> Result<i32> {
             &mut len,
         )
     };
-    ensure!(
-        rc == 0 && pid > 0,
-        "Could not identify the local Orchestrator process."
-    );
+    ensure!(rc == 0 && pid > 0, "Could not identify the local process.");
     Ok(pid)
 }
 
@@ -120,14 +118,19 @@ fn peer_pid(io: &UnixStream) -> Result<i32> {
     // Tokio obtains SO_PEERCRED on Linux.
     io.peer_cred()?
         .pid()
-        .ok_or_else(|| anyhow::anyhow!("Could not identify the local Orchestrator process."))
+        .ok_or_else(|| anyhow::anyhow!("Could not identify the local process."))
 }
 
 /// What stays of a connection after its first request.
 enum Peer {
     Done,
-    Lead { _connection: Arc<Connection> },
-    Session,
+    Lead {
+        _connection: Arc<Connection>,
+    },
+    /// An agent asks for the session, so it gets an error in place of the conversation.
+    Session {
+        agent: bool,
+    },
 }
 
 async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
@@ -168,18 +171,30 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
         .await?;
         return Ok(Peer::Lead { _connection: lead });
     }
+    // An agent can ask whether Fern runs and which tasks there are, but not for their criteria.
+    let open = area == "health" || area == "tasks" && request["agent"] == true;
+    let agent = !open
+        && peer_pid(io)
+            .and_then(|pid| app.workers.runs(pid))
+            .unwrap_or(true);
     if area == "session" {
-        return Ok(Peer::Session);
+        return Ok(Peer::Session { agent });
+    }
+    if agent {
+        write(io, &json!({"ok":false}), MAX_REPLY).await?;
+        return Ok(Peer::Done);
     }
     let result = match area.as_str() {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
         Some("files") => app.store.files(request).await,
         Some("tasks") => match request["run"].as_str() {
-            Some(run) => app
-                .store
-                .tasks(Some(run.into()))
-                .await
-                .map(|tasks| tasks.iter().map(|t| t.wire()).collect()),
+            Some(run) => app.store.tasks(Some(run.into())).await.map(|tasks| {
+                let row = match request["agent"] == true {
+                    true => Task::plain,
+                    false => Task::wire,
+                };
+                tasks.iter().map(row).collect()
+            }),
             None => Err(anyhow::anyhow!("Name a run.")),
         },
         Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
@@ -198,8 +213,16 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
 }
 
 /// Answers one request of the app, or sends it what happens until its window closes.
-async fn serve_session(app: &Daemon, mut io: UnixStream) -> Result<()> {
+async fn serve_session(app: &Daemon, mut io: UnixStream, agent: bool) -> Result<()> {
     let body = timeout(TIMEOUT, read(&mut io, MAX_SESSION)).await??;
+    if agent {
+        let message = "An agent cannot open the conversation with the Orchestrator.";
+        let reply = match body["op"] == "open" {
+            true => json!({"type":"trouble","message":message,"offer":[]}),
+            false => json!({"ok":false,"error":{"code":"agent","message":message}}),
+        };
+        return write(&mut io, &reply, MAX_SESSION).await;
+    }
     if body["op"] != "open" {
         let reply = match app.session.call(body).await.context("stopping")? {
             Ok(data) => json!({"ok":true,"data":data}),
@@ -238,8 +261,8 @@ pub(crate) async fn serve(listener: UnixListener, app: Arc<Daemon>) -> Result<()
                     _ = io.read_u8() => {},
                     _ = app.stop.cancelled() => {},
                 },
-                Ok(Ok(Peer::Session)) => {
-                    let _ = serve_session(&app, io).await;
+                Ok(Ok(Peer::Session { agent })) => {
+                    let _ = serve_session(&app, io, agent).await;
                 }
                 _ => {}
             }

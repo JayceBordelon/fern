@@ -105,16 +105,21 @@ pub(crate) async fn ensure_service(tools: &Tools) -> Result<bool> {
     fern::transport::ensure_desktop_daemon(&tools.fern, &tools.path)
         .await
         .map_err(|_| {
-            "Could not start the matching Fern engine. Check the daemon version and FERN_HOME."
-                .into()
+            if fern::transport::stopped() {
+                "Fern is stopped.".into()
+            } else {
+                "Could not start the matching Fern engine. Check the daemon version and FERN_HOME."
+                    .into()
+            }
         })
 }
 
-pub(crate) async fn wait_for_service(tools: &Tools, emit: &(impl Fn(Value) + Sync)) -> Result<()> {
+/// `waits` runs once if the daemon needs longer.
+pub(crate) async fn wait_for_service(tools: &Tools, waits: &(impl Fn() + Sync)) -> Result<()> {
     let mut waiting = false;
     while !ensure_service(tools).await? {
         if !waiting {
-            emit(json!({"type":"daemon_wait"}));
+            waits();
             waiting = true;
         }
         time::sleep(Duration::from_secs(1)).await;

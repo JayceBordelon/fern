@@ -1,12 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use fern::{
-    VERSION, account, client, commands, daemon, daemon_url, ensure_daemon, harness, transport,
+    VERSION, account, args::Args, client, commands, daemon, daemon_url, ensure_daemon, harness,
+    println, transport,
 };
 use serde_json::json;
 use std::{
     env,
     ffi::OsString,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     os::unix::{
         fs::PermissionsExt,
         process::{CommandExt, ExitStatusExt},
@@ -20,69 +21,6 @@ use tokio::process::Command;
 mod models;
 
 const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help.txt"));
-// Flags that take no value. Other supported options take the next argument.
-const BOOLEAN: [&str; 8] = [
-    "claude-channel",
-    "no-orchestrator",
-    "new",
-    "continue",
-    "resume",
-    "help",
-    "version",
-    "clear",
-];
-#[derive(Default)]
-struct Args {
-    positional: Vec<String>,
-    rest: Vec<String>,
-    flags: std::collections::HashMap<String, String>,
-}
-impl Args {
-    fn has(&self, key: &str) -> bool {
-        self.flags.contains_key(key)
-    }
-    fn get(&self, key: &str) -> Option<&str> {
-        self.flags.get(key).map(String::as_str)
-    }
-    fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
-        let mut parsed = Self::default();
-        let mut it = args.into_iter();
-        while let Some(arg) = it.next() {
-            if arg == "--" {
-                parsed.rest = it.collect();
-                break;
-            }
-            let key = match arg.as_str() {
-                "-v" => "version",
-                "-h" => "help",
-                s if s.starts_with("--") => &s[2..],
-                s if s.starts_with('-') && s != "-" => bail!("unknown option {s}."),
-                _ => {
-                    parsed.positional.push(arg);
-                    continue;
-                }
-            };
-            let value = if BOOLEAN.contains(&key) {
-                String::new()
-            } else if matches!(
-                key,
-                "driver" | "model" | "run" | "agent" | "worker-cwd" | "after" | "share-failures"
-            ) {
-                it.next()
-                    .filter(|v| !v.starts_with('-'))
-                    .with_context(|| format!("--{key} needs a value"))?
-            } else {
-                bail!("unknown option --{key}. Put harness flags after --.");
-            };
-            parsed.flags.insert(key.into(), value);
-        }
-        ensure!(
-            !parsed.has("claude-channel") || parsed.positional.first().is_some_and(|s| s == "mcp"),
-            "--claude-channel is only for fern mcp. Set FERN_CLAUDE_CHANNEL=1 for a terminal Claude Orchestrator."
-        );
-        Ok(parsed)
-    }
-}
 fn desktop_command(
     workspace: &Path,
     solo: bool,
@@ -134,24 +72,9 @@ async fn pull() {
         .send()
         .await;
 }
-fn desktop_driver(args: &Args) -> Result<(String, String, String)> {
-    let harness = args.get("driver").context("Missing harness")?;
-    let model = args.get("model").context("Missing model")?;
-    ensure!(
-        fern::router::driver_model(harness, model),
-        "Unavailable model for this harness"
-    );
-    let run = args.get("run").context("Missing run")?;
-    ensure!(
-        run.len() == 33 && run.starts_with('r') && run[1..].bytes().all(|v| v.is_ascii_hexdigit()),
-        "Invalid run"
-    );
-    Ok((harness.to_owned(), model.to_owned(), run.to_owned()))
-}
-
 async fn start(args: &Args) -> Result<i32> {
     let desktop = if args.positional.first().is_some_and(|s| s == "session") {
-        Some(desktop_driver(args)?)
+        Some(args.session()?)
     } else {
         None
     };
@@ -349,10 +272,16 @@ async fn run() -> Result<i32> {
         Some("tasks") => {
             let run = args.get("run").context("Use fern tasks --run <run>")?;
             ensure_daemon().await?;
-            let rows = fern::local::request("tasks", json!({"run":run})).await?;
+            let agent = std::env::var_os("FERN_AGENT").is_some();
+            let rows = fern::local::request("tasks", json!({"run":run,"agent":agent})).await?;
             for row in rows.as_array().context("Invalid task list")? {
                 println!("{row}");
             }
+        }
+        Some(name @ ("status" | "stop" | "logout"))
+            if args.positional.len() > 1 || !args.flags.is_empty() || !args.rest.is_empty() =>
+        {
+            bail!("Use fern {name}.")
         }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
@@ -477,7 +406,9 @@ fn exit_code(result: Result<i32>) -> std::process::ExitCode {
         Ok(code) => std::process::ExitCode::from(code as u8),
         Err(err) => {
             let message = format!("{err:#}");
-            eprintln!(
+            // Nobody may read the errors either.
+            let _ = writeln!(
+                io::stderr(),
                 "fern: {}",
                 message.strip_prefix("fern: ").unwrap_or(&message)
             );
@@ -488,31 +419,6 @@ fn exit_code(result: Result<i32>) -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn desktop_routes_are_catalog_scoped() {
-        for (driver, model, ok) in [
-            ("codex", "gpt-6.3-astra", true),
-            ("claude", "claude-opus-5-5", true),
-            ("agy", "agy:claude-opus-5-5", true),
-            ("claude", "gpt-6.3-astra", false),
-            ("agy", "gemini-4-argon", false),
-        ] {
-            let args = Args::parse(
-                [
-                    "session",
-                    "--driver",
-                    driver,
-                    "--model",
-                    model,
-                    "--run",
-                    "r00000000000000000000000000000000",
-                ]
-                .map(str::to_owned),
-            )
-            .unwrap();
-            assert_eq!(desktop_driver(&args).is_ok(), ok);
-        }
-    }
     #[test]
     fn preserve_harness_flags_and_explicit_session() {
         let args = Args::parse(
@@ -569,6 +475,11 @@ mod tests {
         assert!(Args::parse(["--driver"].map(str::to_owned)).is_err());
         assert!(Args::parse(["--claude-channel"].map(str::to_owned)).is_err());
         assert!(Args::parse(["mcp", "--claude-channel"].map(str::to_owned)).is_ok());
+        let words = HELP.split(|c: char| c != '-' && !c.is_ascii_alphanumeric());
+        for flag in words.filter(|word| word.len() > 2 && word.starts_with("--")) {
+            let known = Args::parse(["mcp", flag, "value"].map(str::to_owned));
+            assert!(known.is_ok(), "fern --help offers {flag}");
+        }
     }
     #[test]
     fn short_flags_and_bare_dashes_preserve_positionals() {

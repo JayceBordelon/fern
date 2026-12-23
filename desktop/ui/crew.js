@@ -107,7 +107,9 @@ export class Crew {
         this.closeAll(owner)
       }
       if(agent && agent!==creator && old?.state!==item.state){
-        if(item.state==="in_progress" && !replay){
+        // A message that wakes a finished agent does not hand its task out again.
+        const handed=old?.claimed_by!==agent || old.state==="queued"
+        if(item.state==="in_progress" && handed && !replay){
           this.record({from:creator,to:agent,kind:"brief",text:clean(item.brief,16384)||line(item.title)})
         }
         if(item.state==="done" && !replay && !this.worker(agent).reply){

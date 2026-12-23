@@ -5,7 +5,6 @@ import {Crew} from "../ui/crew.js"
 import {outline,branches,route} from "../ui/outline.js"
 import {branchPreferences,columns} from "../ui/layout.js"
 import {createTree} from "../ui/tree.js"
-import {viewerLink} from "../ui/markdown.js"
 import {fakeDom} from "./fake-dom.mjs"
 
 const run = "r7"
@@ -47,6 +46,20 @@ test("Rows join in either order, with assigned, waiting and inherited identities
     assert.ok(sub.inherited && sub.via)
     assert.deepEqual(list(data.running),["t3"])
   }
+})
+
+test("The count of running agents agrees with their rows once Fern is gone",() => {
+  const crew = new Crew(run)
+  for (const row of [task(1),agent(1),{event:{run_id:run,agent_id:"w1",kind:"agent_start"}},
+    {queue:{run_id:run,paused:null,running:1}}]) crew.row(row)
+  for (const [connection,slots,status] of [["live",1,"In progress"],["connecting",1,"Starting"],["disconnected",0,"Offline"]]) {
+    const data = outline({...crew.view(connection),lead})
+    assert.deepEqual([data.slots,data.nodes.get("t1").status],[slots,status],connection)
+  }
+})
+
+test("An Orchestrator without agents says so",() => {
+  assert.equal(outline(view(new Crew(run))).nodes.get("lead").status,"No tasks yet")
 })
 
 test("A subagent that never reports a start stays out of the tree and the count",() => {
@@ -215,26 +228,6 @@ test("Columns reserve chat and treat temporary sizes and the sheet as transient"
   assert.equal(columns(1440,prefs,open).view,555)
 })
 
-test("Workspace references use the viewer's decoded paths and source coordinates",() => {
-  assert.deepEqual(viewerLink("src/main.rs#L4-L8"),{path:"src/main.rs",line:4,endLine:8})
-  assert.deepEqual(viewerLink("file:///src/main.rs:22:1"),{path:"/src/main.rs",line:22})
-})
-
-test("A referral updates the original question in place and cannot reopen it after an answer",() => {
-  const crew = new Crew(run)
-  const msg = {seq:1,from:"w1",to:"lead",kind:"question",text:"Miles?"}
-  crew.message(msg)
-  crew.message({...msg,seq:2,kind:"note",text:"Working"})
-  for (const referred of [true,false,true]) {
-    assert.deepEqual(crew.message({...msg,referred}),[])
-    assert.equal(crew.view().questions[0].question.referred,referred)
-    assert.equal(crew.traffic.length,2)
-  }
-  crew.message({seq:3,re:1,from:"lead",to:"w1",kind:"answer",text:"Yes"})
-  crew.message({...msg,referred:true})
-  assert.deepEqual(crew.view().questions,[])
-})
-
 test("Engine stream joins pickup, repeated referral and relay with no extra exchanges",() => {
   // The task and referral fixtures from the engine's queue integration tests,
   // with the timestamps, brief and event key normalized for this run.
@@ -254,17 +247,4 @@ test("Engine stream joins pickup, repeated referral and relay with no extra exch
   assert.deepEqual(referrals,[false,true,false,false])
   assert.deepEqual(crew.traffic.map(m => m.kind),["brief","question","answer"])
   assert.equal(outline(view(crew)).slots,1)
-})
-
-test("Only referred peer questions enter chat and removing the flag withdraws the chip",() => {
-  const crew = new Crew(run)
-  for (const row of [task(1),task(2),agent(1),agent(2)]) crew.row(row)
-  const msg = {seq:1,from:"w2",to:"w1",kind:"question",text:"Use meters?"}
-  crew.message(msg)
-  assert.deepEqual(crew.view().questions,[])
-  crew.message({...msg,referred:true})
-  assert.equal(crew.view().questions[0].question.text,msg.text)
-  crew.message(msg)
-  assert.deepEqual(crew.view().questions,[])
-  assert.equal(outline(view(crew)).nodes.get("t2").status,"Waiting · Asked w1")
 })

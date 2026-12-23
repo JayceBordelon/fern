@@ -53,13 +53,13 @@ done
 Each run uses a new Fern home, a throwaway Git repository and two private ports. Keep the window visible: WebKit stops painting a minimized one. The test:
 
 1. Sends a turn without tools.
-2. Has the Orchestrator queue two workers. One asks the other a question, then asks you one.
-3. Answers through **Reply**, and the Orchestrator relays it.
+2. Has the Orchestrator queue two agents. One asks the other a question, then asks you one.
+3. Answers through **Reply in chat**, and the Orchestrator relays it.
 4. Checks both worktrees, peer copies without extra fronds, finished entries with effort labels, the waiting state, and that the daemon and Claude processes were reused.
 
 With motion on, it freezes a real peer frond for light and dark screenshots. Keep the run folder private: it holds the stream, DOM, screenshots and `report.json`.
 
-Add `--first-tool`, with a fresh output folder, to check only that the Orchestrator's first call is `task_queue`, with no search before it, and that the isolated engine refuses it.
+Add `--first-tool`, with a fresh output folder, to check only that the Orchestrator's first call is `task_queue`, with no search before it, and that the isolated daemon refuses it.
 
 ### Smoke test
 
@@ -67,14 +67,14 @@ Add `--first-tool`, with a fresh output folder, to check only that the Orchestra
 
 ## Webview fixture
 
-It builds the app and its daemon with Python clients and a synthetic roster. Each launch gets its own Fern home and ports, and interactive clients never start. It needs cached crates.
+It builds the app and its daemon with Python clients. Each launch gets its own Fern home, folder and ports, and no real client starts. It needs cached crates.
 
 - Set up the [build prerequisites](../README.md#local-builds) first and run from the repository root.
 - The [standard checks](../README.md#checks) cover Node, Rust and Linux staging.
 
 ### Automated run
 
-Run one instance at a time, in the foreground, at both window sizes. It prints a summary and exits nonzero on failure.
+Run one instance at a time, at both window sizes. On macOS the window stays beside the screen and takes no focus, so you can keep working. It prints a summary and exits nonzero on failure.
 
 macOS:
 
@@ -94,11 +94,24 @@ dbus-run-session -- xvfb-run -a "$exe" --narrow
 
 On macOS, `--visual` also saves snapshots of the synthetic webview in the app's sibling `visual` folder. Snapshot pauses skew timings, so measure frame intervals without them, and compare only runs on the same hardware, build profile and window size.
 
+One run walks through these journeys, each surface once and all three clients where they differ:
+
+| Journey | Steps |
+|---|---|
+| First message | Settings, themes, models, images, the folder of a second launch, first replies |
+| Crew | One real agent of the daemon in its own worktree: its question, the reply through the Orchestrator, the open diff in the viewer, the kept worktree |
+| Interrupted | Follow-up, Stop, retry, provider error, `/restart` refused and accepted, the window closed and opened during a turn |
+| Permission | Approve, decline, ten at once, a handoff declined and then allowed |
+| What Fern keeps | Correction, note, recall, Event log, export, erase |
+| Terminal | Open Preferences, press a key, resize, end the session |
+
+The three agents of `demo` are synthetic, so their timings stay comparable. The export goes to a fixed file, because the system dialog can't be pressed. Agent View is left out: it asks for a sign-in first.
+
 ### Manual walkthrough
 
 On macOS, build without `--self-test`, open **Fern Chat Benchmark** at the printed path and send only synthetic prompts.
 
-1. With Codex, send `demo`. Look for Thinking, two plan steps, overlapping read and command calls, one answer, one code block and one table. Check the three workers and the timing line, wait for the workers to leave, then send `/restart` and repeat.
+1. With Codex, send `demo`. Look for Thinking, two plan steps, overlapping read and command calls, one answer, one code block and one table. Check the three agents and the timing line, wait for them to leave, then send `/restart` and repeat.
 2. Send `demo` with Claude Code and Antigravity, with `/restart` before each. Check the title, token counts, tool details and Markdown.
 3. With Codex, send `review` twice, declining once and allowing once. Look for **Awaiting decision** and a visible declined command. Send `hold`, press Escape and restore the draft.
 4. Send `retry`, `fail` and `malformed`. Check **Settings > Advanced > Desktop failures**, then recovery with the next message.

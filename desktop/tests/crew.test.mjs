@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {Crew,family,modelName} from "../ui/crew.js"
+import {outline} from "../ui/outline.js"
 
 const fixture=JSON.parse(readFileSync(new URL("./live-fixture.json",import.meta.url)));
 const run=fixture.run;
@@ -300,6 +301,29 @@ test("A restart keeps all unanswered questions, including a second peer question
   assert.deepEqual([...w.questions.keys()],[3,9])
 })
 
+test("A referral comes and goes on the original question and cannot reopen it after an answer",()=>{
+  // A question to the Orchestrator is open either way. One to a peer is only while it is referred.
+  for(const [to,open,status] of [["lead",[1],"Waiting · Asked Orchestrator"],["w2",[],"Waiting · Asked w2"]]){
+    const crew=new Crew(run)
+    const question=msg(1,"w1",to,"question","Miles?")
+    const shown=()=>crew.view().questions.map(({question:q})=>q.seq)
+    crew.row({agent:{run_id:run,agent_id:"w1"}})
+    crew.message(question)
+    crew.message(msg(2,"w1","lead","note","Working"))
+    assert.deepEqual(shown(),open,to)
+    assert.equal(outline({...crew.view(),lead:{state:"working"}}).nodes.get("w1").status,status)
+    for(const referred of [true,false,true]){
+      assert.deepEqual(crew.message({...question,referred}),[])
+      assert.equal(crew.worker("w1").question.referred,referred)
+      assert.deepEqual(shown(),referred?[1]:open,to)
+      assert.equal(crew.traffic.length,2)
+    }
+    crew.message(msg(3,to,"w1","answer","Yes",{re:1}))
+    crew.message({...question,referred:true})
+    assert.deepEqual(shown(),[],to)
+  }
+})
+
 test("Answering either number settles the peer question and its escalation only",()=>{
   for(const [from,re] of [["w2",1],["lead",3]]){
     const crew=new Crew(run)
@@ -361,6 +385,16 @@ test("A first result confirms one task delivery and later replies keep their own
   assert.equal(crew.traffic[0].task,"t1")
   assert.equal(crew.traffic[2].task,undefined)
   assert.deepEqual(crew.worker("w1").reply.replies_to,[3])
+})
+
+test("A task travels to its agent once, again after a retry, and not when a message wakes the agent",()=>{
+  const crew=new Crew(run)
+  const steps=[["queued",null,0],["in_progress","w1",1],["done","w1",1],["in_progress","w1",1],["failed","w1",1],
+    ["queued","w1",1],["in_progress","w1",2],["queued",null,2],["in_progress","w2",3]]
+  for(const [state,claimed_by,briefs] of steps){
+    crew.row({task:{run_id:run,task_id:"t1",state,claimed_by,created_by:"lead",brief:"Fix it"}})
+    assert.equal(crew.traffic.filter(m=>m.kind==="brief").length,briefs,`${state} ${claimed_by}`)
+  }
 })
 
 test("A live rejection restores the question and referral after the answer cleared both copies",()=>{

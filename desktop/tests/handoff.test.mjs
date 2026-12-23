@@ -26,6 +26,7 @@ function element(tag){
 
 function setup(){
   globalThis.document={createElement:element,activeElement:null};
+  globalThis.ResizeObserver=class{observe(){} disconnect(){}};
   const mount=element("div"), ui={mount,answers:[],stops:[],told:[],errors:[],clock:0,renders:0,
     answer:async()=>{},stop:async()=>{},deliver:()=>"queued"};
   ui.cards=createHandoffs({mount,text:handoffText,now:()=>ui.clock,error:reason=>ui.errors.push(reason),changed:()=>{ui.renders++;},

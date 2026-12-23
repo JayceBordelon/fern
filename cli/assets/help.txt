@@ -1,7 +1,7 @@
 fern {version}
 
   fern            start your default, or pick a harness and model
-  fern desktop    open chat in this directory [--attach <run>]
+  fern desktop    open chat in this directory
   fern models check  check the catalog for missing model IDs
   fern pref       see and change your default
   fern config set workspace <path>  choose the workspace root

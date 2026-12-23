@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -117,7 +117,7 @@ pub(crate) fn prepare_caches(path: &Path) -> Result<()> {
 }
 
 fn managed(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+    is_dir(path)
         && path.file_name().and_then(|v| v.to_str()).is_some_and(|id| {
             valid_run(id)
                 && path
@@ -338,6 +338,16 @@ impl Place {
     }
 }
 
+/// Whether something has this name, be it a link that leads nowhere.
+fn present(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Whether this is a directory and not a link to one.
+fn is_dir(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
 fn is_worker(name: &str) -> bool {
     name.strip_prefix('w')
         .is_some_and(|n| n.parse::<u64>().is_ok())
@@ -364,7 +374,7 @@ pub(crate) fn disconnect(path: &Path, shutting_down: bool) -> Result<()> {
             return Ok(());
         }
         let tmp = path.join("tmp");
-        if tmp.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        if is_dir(&tmp) {
             let old = path.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
             fs::rename(tmp, &old)?;
             tokio::task::spawn_blocking(move || fs::remove_dir_all(old));
@@ -376,11 +386,20 @@ pub(crate) fn disconnect(path: &Path, shutting_down: bool) -> Result<()> {
 /// The first line of the file that build tools put in a folder they can make again.
 const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 
-/// Whether a build makes this ignored path again.
+/// Whether a build makes this ignored path again. It makes folders, and the tag in them is a file.
+/// Agents link the `node_modules` of another checkout, and only that link goes.
 fn build_output(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "node_modules")
-        || fs::read(path.join("CACHEDIR.TAG"))
-            .is_ok_and(|tag| tag.starts_with(CACHE_TAG.as_bytes()))
+    let tagged = || {
+        let mut start = [0; CACHE_TAG.len()];
+        copy::open_file(&path.join("CACHEDIR.TAG"))
+            .is_ok_and(|mut tag| tag.read_exact(&mut start).is_ok())
+            && start == CACHE_TAG.as_bytes()
+    };
+    let link = || path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    match path.ends_with("node_modules") {
+        true => is_dir(path) || link(),
+        false => is_dir(path) && tagged(),
+    }
 }
 
 /// Only expire directories with our marker. If a folder has to stay, leave it and report it instead
@@ -420,14 +439,14 @@ pub(crate) async fn prune(
                 continue;
             }
             if let Some(id) = name.strip_suffix(".copy").filter(|id| is_worker(id)) {
-                if !path.join(id).is_dir() && child.path().try_exists()? {
+                if !is_dir(&path.join(id)) && present(&child.path()) {
                     retain = true;
                 }
                 continue;
             }
             let worker = is_worker(&name);
             if !child.file_type().await?.is_dir()
-                || !(worker || name == "tmp" || name.starts_with(".tmp-"))
+                || !(worker || name == "tmp" || folder::is_garbage(&child.path()))
             {
                 retain = true;
                 continue;
@@ -435,7 +454,7 @@ pub(crate) async fn prune(
             if worker {
                 let dir = child.path();
                 let label = dir.display().to_string();
-                let removed = if !dir.with_extension("copy").exists() {
+                let removed = if !present(&dir.with_extension("copy")) {
                     match fs::remove_dir(&dir) {
                         // It was empty.
                         Ok(()) => Ok(()),
@@ -509,7 +528,9 @@ mod tests {
                     dirs.push(entry.path());
                 } else {
                     let name = entry.path().strip_prefix(dir)?.to_owned();
-                    files.insert(name, fs::read(entry.path())?);
+                    let link = fs::read_link(entry.path());
+                    let link = link.map(|to| to.into_os_string().into_encoded_bytes());
+                    files.insert(name, link.or_else(|_| fs::read(entry.path()))?);
                 }
             }
         }
@@ -641,6 +662,11 @@ mod tests {
         let lead = root.join("repos");
         let cwd = lead.to_str().unwrap();
         git(cwd, &["init", "-b", "main"]).await?;
+        // Without a commit there is nothing to start a worktree at. Sharing the folder works.
+        let refused = Place::plan(cwd, &dir, "w1", true).await.err().unwrap();
+        assert!(refused.to_string().contains("initial commit"), "{refused}");
+        let shared = Place::plan(cwd, &dir, "w1", false).await?;
+        assert_eq!((shared.path.as_str(), shared.base), (cwd, None));
         let commit = [
             "-c",
             "user.email=test@example.org",
@@ -677,7 +703,7 @@ mod tests {
         git(elsewhere, &commit).await?;
 
         // What each agent left behind, and why its folder stays, if it does.
-        let cases: [(&[&str], &str); 21] = [
+        let cases: [(&[&str], &str); 24] = [
             (&["commit --allow-empty -m unmerged"], ""),
             (&["checkout --detach main"], ""),
             (&["> new"], "Uncommitted changes"),
@@ -685,6 +711,12 @@ mod tests {
             (&["> new", "add new"], "Uncommitted changes"),
             (&["> dist/review.html"], "not build output: dist/."),
             (&["> target/report.html"], "not build output: target/."),
+            (&["> node_modules"], "not build output: node_modules."),
+            (&["link node_modules"], ""),
+            (
+                &["> dist/review.html", "link dist/CACHEDIR.TAG"],
+                "not build output: dist/.",
+            ),
             (
                 &["checkout --detach", "commit --allow-empty -m lost"],
                 "detached at a commit",
@@ -763,6 +795,16 @@ mod tests {
                     let file = folder.join(file);
                     fs::create_dir_all(file.parent().unwrap())?;
                     fs::write(file, "the only copy")?;
+                } else if let Some(link) = step.strip_prefix("link ") {
+                    let to = root.join("linked").join(link);
+                    if link == "node_modules" {
+                        fs::create_dir_all(&to)?;
+                        fs::write(to.join("left-pad.js"), "the only copy")?;
+                    } else {
+                        fs::create_dir_all(to.parent().unwrap())?;
+                        fs::write(&to, CACHE_TAG)?;
+                    }
+                    std::os::unix::fs::symlink(to, folder.join(link))?;
                 } else if let Some(line) = step.strip_prefix("run ") {
                     let (program, args) = line.split_once(' ').unwrap();
                     let mut program = Command::new(program);
@@ -783,8 +825,12 @@ mod tests {
                     ("target/CACHEDIR.TAG", CACHE_TAG),
                     ("target/debug/app", ""),
                 ] {
-                    // That case has a target that only looks like build output.
-                    if file.starts_with("node") || !folder.join("target/report.html").exists() {
+                    // Two cases have something there that only looks like build output.
+                    let taken = match file.starts_with("node") {
+                        true => folder.join("node_modules").exists(),
+                        false => folder.join("target/report.html").exists(),
+                    };
+                    if !taken {
                         let file = folder.join(file);
                         fs::create_dir_all(file.parent().unwrap())?;
                         fs::write(file, text)?;
@@ -819,8 +865,9 @@ mod tests {
                     "{steps:?}"
                 );
                 for (file, text) in &left[n] {
-                    let build =
-                        file.starts_with("node_modules") || file.starts_with("target/debug");
+                    let build = ["node_modules/left-pad.js", "target/debug/app"]
+                        .iter()
+                        .any(|build| file == Path::new(build));
                     assert!(
                         there.get(file) == Some(text) || build || file.ends_with("CACHEDIR.TAG"),
                         "{steps:?} lost {file:?}"
@@ -841,6 +888,8 @@ mod tests {
             );
             assert_eq!(head.await?, branch);
         }
+        let linked = root.join("linked/node_modules/left-pad.js");
+        assert_eq!(fs::read_to_string(linked)?, "the only copy");
         let log = git(cwd, &["log", "--format=%s", "fern/test/w1"]).await?;
         assert!(log.contains("unmerged"));
         assert!(git(cwd, &["worktree", "list"]).await?.contains("test/w3"));
@@ -939,7 +988,7 @@ mod tests {
         // The daemon died while a folder was set aside, and in the middle of a deletion.
         let aside = run_dir("needed")?.join("w1");
         fs::rename(&aside, folder::old(&aside))?;
-        let half = run_dir("quiet")?.join(".tmp-half");
+        let half = run_dir("quiet")?.join(format!(".tmp-{}", uuid::Uuid::nil()));
         fs::create_dir_all(half.join("locked"))?;
         fs::write(half.join("locked/file"), "")?;
         permit(&half.join("locked"), 0o500)?;
@@ -953,6 +1002,62 @@ mod tests {
         permit(&half.join("locked"), 0o700)?;
         delete(folders(&root()?)?.1).await?;
         assert!(folders(&root()?)?.1.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_leaves_what_others_put_under_its_names() -> Result<()> {
+        let original = root()?.join("original");
+        fs::write(&original, "the only copy")?;
+        // What somebody put beside the worktree `w1`, and whether that keeps the worktree.
+        let cases = [
+            ("link", "w1.repo", true),
+            ("file", "w1.repo", true),
+            ("file", "w2.repo", false),
+            ("folder", "w2.repo", false),
+            ("dangling", "w1.copy", true),
+            ("file", ".old-w2", false),
+            ("link", ".old-w2", false),
+            ("folder", ".tmp-notes", false),
+        ];
+        let mut made = Vec::new();
+        for (n, (kind, name, keeps)) in cases.into_iter().enumerate() {
+            let (dir, _) = worktree(&format!("other{n}")).await?;
+            let path = dir.with_file_name(name);
+            if name == "w1.repo" {
+                fs::remove_file(&path)?;
+            }
+            match kind {
+                "link" => std::os::unix::fs::symlink(&original, &path)?,
+                "dangling" => std::os::unix::fs::symlink("nowhere", &path)?,
+                "file" => fs::write(&path, "the only copy")?,
+                _ => {
+                    fs::create_dir(&path)?;
+                    fs::write(path.join("notes"), "the only copy")?;
+                }
+            }
+            let kind = path.symlink_metadata()?.file_type();
+            made.push((dir, path, kind, keeps));
+        }
+        let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
+        prune(&root()?, future, |_| false, &Nobody::default()).await?;
+        delete(folders(&root()?)?.1).await?;
+        assert_eq!(fs::read_to_string(&original)?, "the only copy");
+        for (dir, path, kind, keeps) in made {
+            let name = path.display();
+            let there = path.symlink_metadata().map(|m| m.file_type());
+            assert_eq!(there.ok(), Some(kind), "{name}");
+            let file = if kind.is_dir() {
+                path.join("notes")
+            } else {
+                path.clone()
+            };
+            if file.exists() {
+                assert_eq!(fs::read_to_string(file)?, "the only copy", "{name}");
+            }
+            assert_eq!(dir.exists(), keeps, "{name}");
+            assert!(managed(dir.parent().unwrap()), "{name}");
+        }
         Ok(())
     }
 

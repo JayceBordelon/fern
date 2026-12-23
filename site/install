@@ -35,6 +35,11 @@ if [ "$os" = linux ] && ldd --version 2>&1 | grep -qi musl; then
   fail "musl libc (Alpine and the like) is not supported yet. Fern needs glibc."
 fi
 
+# On Linux the app lives in the same folder and starts only its own fern, never a link.
+if [ -e "$BIN/fern-desktop" ]; then
+  fail "Fern Desktop in $BIN already brings fern, so nothing was changed. To update both, install the app again: https://fern-agent.com/docs/#upgrade"
+fi
+
 if [ -n "${FERN_VERSION:-}" ]; then
   version=${FERN_VERSION#v}
 else
@@ -49,24 +54,11 @@ asset="fern-$os-$arch.tar.gz"
 # FERN_DOWNLOAD_URL stands in for the release's download folder, for testing a local build.
 base=${FERN_DOWNLOAD_URL:-https://github.com/$REPO/releases/download/v$version}
 
-exists() {
-  [ -e "$1" ] || [ -L "$1" ]
-}
-# Keeps one copy of this version: the new one once it is in place, until then the old one.
-settle() {
-  if exists "$dest"; then
-    rm -rf "$dest.old"
-  elif exists "$dest.old"; then
-    mv "$dest.old" "$dest"
-  fi
-  rm -rf "$dest.new"
-}
+dest="$ROOT/versions/$version"
 cleanup() {
   trap '' HUP INT TERM
-  [ -z "$dest" ] || settle
-  rm -rf "$tmp"
+  rm -rf "$tmp" "$dest.new"
 }
-dest=
 tmp=$(mktemp -d)
 trap cleanup EXIT
 # In dash and BusyBox a signal alone does not run the EXIT trap.
@@ -87,16 +79,17 @@ fi
 [ -n "$expected" ] && [ "$expected" = "$actual" ] || fail "the checksum of $asset does not match SHA256SUMS."
 
 mkdir -p "$ROOT/versions"
-dest="$ROOT/versions/$version"
-settle
+rm -rf "$dest.new"
 mkdir "$dest.new"
 tar -xzf "$tmp/$asset" -C "$dest.new"
 [ -x "$dest.new/bin/fern" ] || fail "$asset holds no bin/fern."
-if exists "$dest"; then
-  mv "$dest" "$dest.old"
+# The program is the whole archive. If this version is installed, one rename replaces it, so fern is never missing.
+if [ -d "$dest/bin" ]; then
+  mv -f "$dest.new/bin/fern" "$dest/bin/fern"
+else
+  rm -rf "$dest"
+  mv "$dest.new" "$dest"
 fi
-mv "$dest.new" "$dest"
-settle
 
 # Point current at the new version in one rename, so a running fern never sees it missing.
 ln -sfn "versions/$version" "$ROOT/current.new"
@@ -106,7 +99,8 @@ else
   mv -fT "$ROOT/current.new" "$ROOT/current"
 fi
 mkdir -p "$BIN"
-ln -sfn "$ROOT/current/bin/fern" "$BIN/fern"
+# On macOS ln removes the old link first, so a link that is right stays.
+[ "$(readlink "$BIN/fern" || true)" = "$ROOT/current/bin/fern" ] || ln -sfn "$ROOT/current/bin/fern" "$BIN/fern"
 
 printf 'Installed fern %s in %s\n' "$version" "$dest"
 case ":$PATH:" in

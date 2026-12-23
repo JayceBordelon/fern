@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
+    os::unix::process::ExitStatusExt,
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
@@ -37,6 +38,29 @@ fn check(home: &Home, rows: &[Row]) {
             failed.push(format!(
                 "{name}: fern {}\n  expected exit code {code} and {wanted:?}\n  got {ended:?}, output {output:?}, errors {errors:?}",
                 args.join(" ")
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "commands.rs\n{}", failed.join("\n"));
+}
+
+/// An output that its reader has already closed, as `head` does after its last line.
+fn closed() -> Stdio {
+    std::io::pipe().unwrap().1.into()
+}
+
+/// Runs each command with such an output. It must end by SIGPIPE, like other Unix programs.
+fn check_unread(home: &Home, commands: &[&[&str]]) {
+    let mut failed = Vec::new();
+    for args in commands {
+        let child = home.spawn(args, [Stdio::null(), closed(), Stdio::piped()]);
+        let ended = child.wait_with_output().unwrap();
+        let errors = String::from_utf8(ended.stderr).unwrap();
+        if ended.status.signal() != Some(libc::SIGPIPE) || !errors.is_empty() {
+            failed.push(format!(
+                "fern {}: expected SIGPIPE, got {}, errors {errors:?}",
+                args.join(" "),
+                ended.status
             ));
         }
     }
@@ -294,6 +318,23 @@ fn arguments_a_command_cannot_use_are_refused_before_anything_happens() {
         ("no such part", &["history", "delete"], "", 1, &[AREA]),
         ("no such part", &["memory", "reset"], "", 1, &[AREA]),
         ("no run", &["hook"], "", 1, &["fern hook --run <run>"]),
+        ("a word", &["status", "x"], "", 1, &["Use fern status."]),
+        ("a word", &["stop", "x"], "", 1, &["Use fern stop."]),
+        ("a word", &["logout", "x"], "", 1, &["Use fern logout."]),
+        (
+            "an option of another command",
+            &["stop", "--run", "r"],
+            "",
+            1,
+            &["Use fern stop."],
+        ),
+        (
+            "a word behind the options",
+            &["stop", "--", "x"],
+            "",
+            1,
+            &["Use fern stop."],
+        ),
         (
             "input that is no JSON",
             &["statusline"],
@@ -376,7 +417,7 @@ fn a_saved_sign_in_is_used_shown_and_removed_without_a_network() {
 }
 
 #[test]
-fn the_first_command_that_needs_a_daemon_starts_it_and_stop_ends_it() {
+fn every_action_of_the_apps_terminal_starts_with_the_daemon_it_needs() {
     let home = Home::new();
     // The daemon leaves the process group of this test. `stop` is what ends it.
     struct Stop<'a>(&'a Home);
@@ -389,29 +430,103 @@ fn the_first_command_that_needs_a_daemon_starts_it_and_stop_ends_it() {
     }
     let _stop = Stop(&home);
     let version = format!("running  v{}", env!("CARGO_PKG_VERSION"));
-    check(
+    let rows: &[Row] = &[
+        (
+            "no failures yet, and the first command that needs a daemon",
+            &["failures"],
+            "",
+            0,
+            &[
+                "past 14 days\n",
+                "Worker models",
+                "none",
+                "bad briefs",
+                "none",
+            ],
+        ),
+        (
+            "the daemon it started",
+            &["status"],
+            "",
+            0,
+            &[&version, "workers  none", "none reported", "local db"],
+        ),
+        (
+            "the preferences without a terminal",
+            &["pref"],
+            "",
+            0,
+            &["Not set", "Set it without a terminal"],
+        ),
+        ("the help", &["help"], "", 0, &["fern status"]),
+        // The browser opens only from a terminal.
+        ("a sign-in", &["login"], "", 1, &["fern: sign in first."]),
+        ("its end", &["logout"], "", 0, &["Not signed in."]),
+        (
+            "the end of the daemon",
+            &["stop"],
+            "",
+            0,
+            &["  Stopped daemon, 0 agents and 0 viewers.\n"],
+        ),
+    ];
+    check(&home, rows);
+    assert!(TcpStream::connect(("127.0.0.1", home.ports[0])).is_err());
+    let mut tried: Vec<_> = rows.iter().map(|row| row.1[0]).collect();
+    let mut offered = fern::args::TERMINAL.to_vec();
+    tried.sort_unstable();
+    offered.sort_unstable();
+    assert_eq!(tried, offered);
+}
+
+#[test]
+fn a_command_whose_output_nobody_reads_ends_without_a_word() {
+    let home = Home::new();
+    let session = json!({"access_token":"a","refresh_token":"r","user_id":"u",
+        "email":"fern@example.org","expires_at":4_102_444_800_i64,
+        "notice_version":fern::account::NOTICE_VERSION});
+    fs::write(home.path("session.json"), session.to_string()).unwrap();
+    // Before a daemon runs, because it would use the sign-in for a request.
+    check_unread(&home, &[&["login"], &["logout"]]);
+    assert!(!home.path("session.json").exists());
+    // These serve somebody else than the reader of their output, so they go on without one.
+    let quiet = [Stdio::null(), closed(), Stdio::null()];
+    let _daemon = Daemon(home.spawn(&["daemon"], quiet));
+    until("the daemon", || answers(&home).then_some(()));
+    let pipes = || [Stdio::piped(), closed(), Stdio::piped()];
+    let milestone = json!({"tool_name":"mcp__fern__milestones","agent_id":"a1","tool_input":{}});
+    let mut hook = home.spawn(&["hook", "--run", "r1"], pipes());
+    writeln!(hook.stdin.take().unwrap(), "{milestone}").unwrap();
+    let ended = hook.wait_with_output().unwrap();
+    let errors = String::from_utf8(ended.stderr).unwrap();
+    assert_eq!((ended.status.code(), errors.as_str()), (Some(0), ""));
+    let mut relay = Daemon(home.spawn(&["mcp", "--run", "r1"], pipes()));
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+    writeln!(relay.0.stdin.as_mut().unwrap(), "{ping}").unwrap();
+    // It has asked the daemon before it finds nobody to give the reply to.
+    let mut said = String::new();
+    let errors = relay.0.stderr.take().unwrap();
+    BufReader::new(errors).read_line(&mut said).unwrap();
+    assert!(said.starts_with("fern: Broken pipe"), "{said}");
+    drop(relay.0.stdin.take());
+    assert_eq!(relay.0.wait().unwrap().code(), Some(1));
+    check_unread(
         &home,
         &[
-            (
-                "no failures yet",
-                &["failures"],
-                "",
-                0,
-                &["Worker models", "none", "bad briefs", "none"],
-            ),
-            (
-                "the daemon it started",
-                &["status"],
-                "",
-                0,
-                &[&version, "workers  none", "none reported", "local db"],
-            ),
+            &["help"],
+            &["--version"],
+            &["config", "get", "workspace"],
+            &["pref"],
+            &["status"],
+            &["failures"],
+            &["memory"],
+            &["memory", "impact"],
+            &["stop"],
         ],
     );
-    let stopped = home.run(&["stop"], "");
-    let said = "  Stopped daemon, 0 workers and 0 viewers.\n";
-    assert_eq!(stopped, (Some(0), said.to_owned(), String::new()));
-    assert!(TcpStream::connect(("127.0.0.1", home.ports[0])).is_err());
+    // An error has nobody to read it either.
+    let mut refused = home.spawn(&["x"], [Stdio::null(), closed(), closed()]);
+    assert_eq!(refused.wait().unwrap().code(), Some(1));
 }
 
 #[test]
@@ -465,6 +580,7 @@ async fn files_prints_every_page_of_the_run_and_agent_it_is_asked_for() {
         let found = paths(args);
         assert_eq!(found, wanted, "commands.rs, fern files: {name}");
     }
+    check_unread(&home, &[&["files", "--run", "r1"]]);
 }
 
 #[tokio::test]
@@ -487,6 +603,7 @@ async fn tasks_prints_the_queue_of_one_run() {
     assert_eq!(rows[0]["title"], "Read the parser");
     assert_eq!(rows[0]["state"], "queued");
     assert!(lines(&home, &["tasks", "--run", "r3"]).is_empty());
+    check_unread(&home, &[&["tasks", "--run", "r1"]]);
 }
 
 #[tokio::test]
@@ -533,6 +650,7 @@ async fn history_prints_what_happened_in_this_folder() {
     let found = page(&home, &["history", "search", "session", "closed"]);
     let found = found["items"].as_array().unwrap();
     assert_eq!(ids(found), ["e7"], "commands.rs, two words");
+    check_unread(&home, &[&["history"], &["history", "export"]]);
 }
 
 #[tokio::test]
@@ -741,6 +859,13 @@ fn the_local_routes_take_records_only_from_this_computer_and_within_a_limit() {
         ("hook without a session", http, &[json], b"{}".into(), 400),
         ("hook that is cut off", http, &[json], b"{\"a".into(), 400),
         (
+            "hook at the limit",
+            http,
+            &[json],
+            padded(hook("largest"), 8 * MIB, b' '),
+            200,
+        ),
+        (
             "hook over the limit",
             http,
             &[json],
@@ -789,9 +914,9 @@ fn the_local_routes_take_records_only_from_this_computer_and_within_a_limit() {
     }
     let mut known: Vec<_> = runs(&home).iter().map(|run| run["run"].clone()).collect();
     known.sort_by_key(|run| run.to_string());
-    if known != ["hook", "telemetry", "zipped"] {
+    if known != ["hook", "largest", "telemetry", "zipped"] {
         failed.push(format!(
-            "recorded: expected the three taken ones, got {known:?}"
+            "recorded: expected the four taken ones, got {known:?}"
         ));
     }
     assert!(failed.is_empty(), "commands.rs\n{}", failed.join("\n"));

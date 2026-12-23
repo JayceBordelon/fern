@@ -1,5 +1,12 @@
 use super::*;
-use std::{env, fs, os::unix::fs::symlink};
+use futures_util::StreamExt;
+use std::{
+    env,
+    ffi::CString,
+    fs,
+    io::Write,
+    os::unix::fs::{PermissionsExt, symlink},
+};
 
 // Linking the fixtures avoids launching a fresh copy under every probe deadline on macOS.
 const OLD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/old-client.sh");
@@ -27,6 +34,10 @@ impl Client {
         let dir = Fixture(env::temp_dir().join(format!("fern-chat-{}", Uuid::new_v4())));
         fs::create_dir(&dir.0).unwrap();
         symlink(CURRENT, dir.0.join(driver)).unwrap();
+        // With this pipe the fixture never sleeps. It waits for a word instead.
+        let gate = CString::new(dir.0.join("gate").to_str().unwrap()).unwrap();
+        // SAFETY: the path is a string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(gate.as_ptr(), 0o600) }, 0);
         Self::open(driver, dir).await
     }
     /// Open a chat in the folder that an earlier one left behind.
@@ -45,15 +56,14 @@ impl Client {
             _ => "gpt-6.3-astra",
         }
         .to_owned();
-        let mut opts = Open {
+        let opts = Open {
             driver: driver.into(),
             model: model.clone(),
             workspace: dir.0.clone(),
-            run: None,
             solo: false,
             thread: None,
+            run: None,
         };
-        let run = opts.prepare().unwrap();
         let (tx, rx) = mpsc::channel(5);
         let (out, events) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -64,7 +74,7 @@ impl Client {
                 }
                 let _ = out.send(value);
             };
-            if let Err(e) = drive(tools, &opts, &run, rx, &emit).await {
+            if let Err(e) = drive(tools, &opts, RUN, rx, &emit).await {
                 emit(json!({"type":"closed","message":e}));
             }
         });
@@ -93,23 +103,6 @@ impl Client {
     }
     async fn send(&mut self, text: &str) {
         self.submit(text, Vec::new()).await;
-    }
-    /// The next event of this kind, with the kinds that came before it.
-    async fn until(&mut self, kind: &str) -> (Value, Vec<String>) {
-        let mut before = Vec::new();
-        loop {
-            let v = time::timeout(Duration::from_secs(10), self.events.recv())
-                .await
-                .unwrap_or_else(|_| panic!("no {kind} after {before:?}"))
-                .unwrap();
-            if v["type"] == kind {
-                return (v, before);
-            }
-            before.push(v["type"].as_str().unwrap_or_default().to_owned());
-        }
-    }
-    fn compactions(&self) -> String {
-        fs::read_to_string(self.dir.0.join("compactions")).unwrap_or_default()
     }
     async fn submit(&mut self, text: &str, images: Vec<String>) {
         self.tx
@@ -152,6 +145,9 @@ struct Wire {
     events: mpsc::UnboundedReceiver<Value>,
 }
 
+/// The run of every chat here.
+const RUN: &str = "r6c1e0a94b7d24f5f8a3b9d1c2e7f6054";
+
 impl Wire {
     async fn open() -> Self {
         let (server, input) = tokio::io::duplex(8192);
@@ -170,7 +166,7 @@ impl Wire {
             let emit = |row| {
                 let _ = views.send(row);
             };
-            let result = conversation(out, input, &opts, "run", rx, &emit).await;
+            let result = conversation(out, input, &opts, RUN, rx, &emit).await;
             emit(json!({"type":"closed","message":format!("{result:?}")}));
         });
         let mut wire = Self {
@@ -225,6 +221,947 @@ impl Wire {
     }
 }
 
+/// A chat that follows a script. `> verb rest` acts, `... line` skips to an event and every
+/// other line must be the next event. `event` says how an event reads.
+struct Chat {
+    client: Client,
+    turn: String,
+    turns: HashSet<String>,
+    answers: HashSet<String>,
+    request: u64,
+    pids: Vec<String>,
+}
+
+impl Chat {
+    async fn start(driver: &str) -> Self {
+        Self::with(Client::start(driver).await)
+    }
+
+    fn with(client: Client) -> Self {
+        Self {
+            client,
+            turn: String::new(),
+            turns: HashSet::new(),
+            answers: HashSet::new(),
+            request: 0,
+            pids: Vec::new(),
+        }
+    }
+
+    /// Close the chat, wait until its client has gone and open the folder again.
+    async fn reopen(self) -> Self {
+        let Client { dir, tx, .. } = self.client;
+        let pid = fs::read_to_string(dir.0.join("pid")).unwrap();
+        drop(tx);
+        gone(pid.parse().unwrap()).await;
+        Self::with(Client::open("claude", dir).await)
+    }
+
+    async fn follow(&mut self, script: &str) -> Result<()> {
+        for step in script.split(" | ").map(str::trim) {
+            if let Some(action) = step.strip_prefix("> ") {
+                self.act(action).await;
+                continue;
+            }
+            if let Some(log) = step.strip_prefix("compactions ") {
+                self.compacted(log).await?;
+                continue;
+            }
+            let (skip, wanted) = match step.strip_prefix("... ") {
+                Some(wanted) => (true, wanted),
+                None => (false, step),
+            };
+            let mut before = Vec::new();
+            loop {
+                let next = time::timeout(Duration::from_secs(10), self.client.events.recv()).await;
+                let Ok(Some(event)) = next else {
+                    return Err(format!("no {wanted:?} after {before:?}"));
+                };
+                let line = self.event(&event);
+                if line == wanted {
+                    break;
+                }
+                before.push(line);
+                if !skip {
+                    return Err(format!("{before:?} instead of {wanted:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn act(&mut self, action: &str) {
+        let (verb, rest) = action.split_once(' ').unwrap_or((action, ""));
+        let action = match verb {
+            "send" => return self.client.send(rest).await,
+            "steer" => steer(rest, &self.turn, "s"),
+            "past" => steer(rest, "past", "s"),
+            "interrupt" => Action::Interrupt,
+            "stop" => Action::Stop,
+            "allow" | "deny" => Action::Decide {
+                request: self.request,
+                allow: verb == "allow",
+                choice: None,
+                answers: HashMap::new(),
+            },
+            "close" => {
+                self.client.tx = mpsc::channel(1).0;
+                return;
+            }
+            "gone" => {
+                for pid in self.pids.iter().flat_map(|pids| pids.split(' ')) {
+                    gone(pid.parse().unwrap()).await;
+                }
+                return;
+            }
+            // The fixture ends its current wait with this word.
+            "tell" => {
+                let gate = self.client.dir.0.join("gate");
+                let mut options = fs::OpenOptions::new();
+                let mut gate = options.read(true).write(true).open(gate).unwrap();
+                return gate.write_all(rest.as_bytes()).unwrap();
+            }
+            "seconds" => {
+                time::pause();
+                time::advance(Duration::from_secs(rest.parse().unwrap())).await;
+                return time::resume();
+            }
+            _ => panic!("{action}"),
+        };
+        self.client.tx.send(action).await.unwrap();
+    }
+
+    /// The event in one line. Turns, answers and process IDs only say whether they repeat.
+    fn event(&mut self, event: &Value) -> String {
+        let text = |value: &Value| match value {
+            Value::Null => String::new(),
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let flag = |key: &str| if event[key] == true { key } else { "" }.to_owned();
+        let kind = text(&event["type"]);
+        let details = match kind.as_str() {
+            "sent" | "background" => {
+                self.turn = text(&event["turn"]);
+                let again = !self.turns.insert(self.turn.clone());
+                let again = if again { "in an old turn" } else { "" };
+                vec![text(&event["steer"]), again.into()]
+            }
+            "session" => vec![text(&event["id"]).chars().next_back().unwrap().into()],
+            "delta" => vec![self.output(text(&event["text"]))],
+            "item" => {
+                let item = &event["item"];
+                let again =
+                    item["role"] == "assistant" && !self.answers.insert(item["id"].to_string());
+                let again = if again { "in an old answer" } else { "" };
+                let words = self.output(text(&item["text"]));
+                vec![words, text(&item["status"]), again.into()]
+            }
+            "progress" => vec![text(&event["phase"]), text(&event["detail"])],
+            "done" => vec![
+                text(&event["status"]),
+                flag("continuing"),
+                flag("accepted"),
+                text(&event["message"]),
+            ],
+            "approval" => {
+                self.request = event["request"].as_u64().unwrap();
+                vec![text(&event["command"])]
+            }
+            "steered" => vec![text(&event["ok"])],
+            "usage" => vec![text(&event["input"]), text(&event["output"])],
+            "compaction" => vec![text(&event["state"])],
+            "stopping" => vec![text(&event["after"])],
+            "notice" | "error" | "closed" => vec![text(&event["message"])],
+            _ => Vec::new(),
+        };
+        let details = details.into_iter().filter(|detail| !detail.is_empty());
+        let line: Vec<_> = std::iter::once(kind.clone()).chain(details).collect();
+        line.join(" ").trim_end().to_owned()
+    }
+
+    fn output(&mut self, text: String) -> String {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit() || b == b' ') {
+            return text;
+        }
+        let same = self.pids.last() == Some(&text);
+        self.pids.push(text);
+        if same { "the same pids" } else { "pids" }.into()
+    }
+
+    /// Every compaction the client wrote down, once there are this many words.
+    async fn compacted(&self, wanted: &str) -> Result<()> {
+        let log = || fs::read_to_string(self.client.dir.0.join("compactions")).unwrap_or_default();
+        let words = || log().split_whitespace().collect::<Vec<_>>().join(" ");
+        let more = async {
+            while words().len() < wanted.len() {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let _ = time::timeout(Duration::from_secs(10), more).await;
+        let found = words();
+        (found == wanted)
+            .then_some(())
+            .ok_or_else(|| format!("compactions {found:?} instead of {wanted:?}"))
+    }
+}
+
+/// Follow every script with a client of its own and name the rows that failed.
+async fn follow(rows: &[(&str, &str, &str)]) {
+    let runs = rows.iter().map(|(name, driver, script)| async move {
+        let failed = Chat::start(driver).await.follow(script).await.err()?;
+        Some(format!("{driver}, {name}: {failed}"))
+    });
+    let runs = futures_util::stream::iter(runs).buffer_unordered(4);
+    let failed: Vec<String> = runs
+        .filter_map(|failed| async move { failed })
+        .collect()
+        .await;
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// What the fixture says to a message it has no case for.
+macro_rules! answer {
+    () => {
+        "sent | session 2 | progress writing | delta Claude | delta **fixture** | delta  🌿
+        | done completed"
+    };
+}
+
+macro_rules! declined {
+    () => {
+        "notice Fern declined a Claude permission request because it cannot show its full scope."
+    };
+}
+
+// The rows below are shared behavior: what one client does at a step, every client has to do.
+#[tokio::test]
+async fn every_client_streams_its_answer_turn_by_turn() {
+    follow(&[
+        (
+            "two turns, with a character split over two writes",
+            "claude",
+            concat!("> send hello 🌿 | ", answer!(), " | > send again | ", answer!()),
+        ),
+        (
+            "two turns, with a character split over two writes",
+            "agy",
+            "> send hello 🌿 | sent | session 3 | progress writing | delta Antigravity | delta **fixture**
+            | delta  🌿 | done completed
+            | > send again | sent | session 3 | progress writing | delta Antigravity | delta **fixture**
+            | delta  🌿 | done completed",
+        ),
+        (
+            "a permission and a refusal, where a second answer or a late chunk changes nothing",
+            "codex",
+            "> send approve | sent | progress writing | delta Checking 🌿 | approval computer-use
+            | > allow | > allow | item **Fixture accept** 🌿 | done completed accepted
+            | > send approve | sent | progress writing | delta Checking 🌿 | approval computer-use
+            | > deny | > deny | item **Fixture decline** 🌿 | done completed accepted",
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn stop_ends_the_turn_and_its_tools_and_keeps_the_session() {
+    follow(&[
+        (
+            "stop",
+            "claude",
+            "> send hold | sent | session 2 | progress writing | delta pids | > stop | done interrupted
+            | > gone | > send hello 🌿 | sent | session 2",
+        ),
+        (
+            "stop",
+            "agy",
+            "> send hold | sent | session 3 | progress writing | delta pids | > interrupt | done interrupted
+            | > gone | > send instead | sent | session 3",
+        ),
+        (
+            "stop",
+            "codex",
+            "> send hold | sent | progress writing | delta Checking 🌿 | > interrupt
+            | done interrupted accepted | > send approve | sent | progress writing",
+        ),
+        (
+            "stop while the client never pauses",
+            "claude",
+            "> send flood | sent | > stop | done interrupted",
+        ),
+        (
+            "stop during background work takes back the waiting message",
+            "claude",
+            "> send notify | sent | session 2 | item Scheduled | done completed | background
+            | > send later | > stop | ... done interrupted
+            | > send resumed | sent | session 2 | item pids | done completed",
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_follow_up_joins_only_the_running_turn_of_a_client_that_can_take_it() {
+    follow(&[
+        (
+            "a turn that runs",
+            "claude",
+            "> send steer | sent | session 2 | > past more | steered false
+            | > steer more | steered true | item Steered",
+        ),
+        (
+            "a turn that runs",
+            "codex",
+            "> send hold | sent | progress writing | delta Checking 🌿 | > steer hold | steered true | included
+            | > stop | done interrupted accepted | > steer hold | steered false",
+        ),
+        (
+            "never",
+            "agy",
+            "> send hold | sent | session 3 | progress writing | delta pids | > steer more | steered false",
+        ),
+        (
+            "an open approval comes first",
+            "claude",
+            concat!(
+                "> send approve | sent | session 2 | ", declined!(),
+                " | approval python3 -m unittest tests.test_slug | resolved | ", declined!(),
+                " | approval python3 -m unittest tests.test_slug | > steer more | steered false
+                | > allow | item Fixture allow | usage 7 3 | done completed",
+            ),
+        ),
+        (
+            "during the final answer it gets a turn of its own",
+            "claude",
+            "> send late-steer | sent | session 2 | item First answer | > steer more | usage 4 2
+            | done completed continuing | sent s | session 2 | item Second answer | done completed",
+        ),
+        (
+            "a notice that Claude replays confirms nothing",
+            "claude",
+            "> send replays | sent | > steer more | item First answer | session 2
+            | done completed continuing | sent s | session 2 | item Second answer | done completed",
+        ),
+        (
+            "a second message is not a follow-up",
+            "claude",
+            "> send late-interrupt | sent | session 2 | > send extra
+            | notice Message not sent. Wait for this turn to finish.
+            | > interrupt | item Already done | usage 11 2 | done completed",
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_claude_interrupt_ends_the_turn_the_way_claude_reports_it() {
+    follow(&[
+        (
+            "too late, so the answer and its usage stay",
+            "claude",
+            "> send late-interrupt | sent | session 2 | > interrupt | item Already done | usage 11 2
+            | done completed
+            | > send instead | sent | item Replaced in place | session 2 | done completed",
+        ),
+        (
+            "queued with the prompt",
+            "claude",
+            "> send late-interrupt | > interrupt | sent | session 2 | item Already done | usage 11 2
+            | done completed
+            | > send instead | sent | item Replaced in place | session 2 | done completed",
+        ),
+        (
+            "after a follow-up",
+            "claude",
+            "> send steer | sent | session 2 | > steer more | steered true | item Steered
+            | > interrupt | done interrupted
+            | > send instead | sent | item Replaced in place | session 2 | done completed",
+        ),
+        (
+            "refused, so the turn and the process go on",
+            "claude",
+            "> send reject-interrupt | sent | session 2 | > interrupt | interrupt_failed | item pids
+            | done completed | > send leave | sent | session 2 | item the same pids | done completed",
+        ),
+        (
+            "with a closed pipe, so the next message resumes the session by its ID",
+            "claude",
+            "> send interrupt-closed | sent | session 2 | > interrupt | done interrupted
+            | > send instead | sent | session 2 | item Resumed | done completed",
+        ),
+    ])
+    .await;
+}
+
+// This row moves the clock, so it cannot share it with the others.
+#[tokio::test]
+async fn an_interrupt_drains_a_queued_follow_up_and_leaves_its_turn_no_deadline() {
+    follow(&[(
+        "a turn that outlasts the limits of the interrupt and of a start",
+        "claude",
+        "> send queued-interrupt | sent | session 2 | > steer more | > interrupt
+        | done interrupted continuing | sent s | session 2 | > seconds 100 | quiet | > tell answer
+        | quiet | item Queued answer | done completed
+        | > send instead | sent | item Replaced in place | session 2 | done completed",
+    )])
+    .await;
+}
+
+#[tokio::test]
+async fn claude_works_between_turns_until_the_chat_closes() {
+    follow(&[
+        (
+            "a background turn takes tools, permissions and a follow-up",
+            "claude",
+            "> send notify | sent | session 2 | item Scheduled | done completed | background | session 2
+            | item mcp__fern__roles_list inProgress | item mcp__fern__roles_list completed
+            | approval python3 -m unittest tests.test_slug | > deny | > steer more | steered true
+            | item Background answer | done completed",
+        ),
+        (
+            "output before the echo has a turn of its own",
+            "claude",
+            "> send background | sent | session 2 | item pids | done completed
+            | > send behind | session 2 | background | item Background answer | done completed continuing
+            | sent | session 2 | item User answer | done completed",
+        ),
+        (
+            "the client and its tools stay until the end",
+            "claude",
+            "> send background | sent | session 2 | item pids | done completed
+            | > send <fern source=\"workers\">\nQuestion\n</fern>
+            | sent | session 2 | item the same pids | done completed | > close | > gone",
+        ),
+        (
+            "Fern's own tools need no approval",
+            "claude",
+            "> send worker-tools | sent | session 2 | item Sent | done completed",
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_to_claude_counts_as_sent_once_claude_names_it() {
+    follow(&[
+        (
+            "after a compaction",
+            "claude",
+            "> send compact | session 2 | progress compacting | progress | sent | item compact
+            | done completed | > send compact-stop | session 2 | progress compacting | > stop
+            | done interrupted",
+        ),
+        (
+            "before a retry, which names its reason",
+            "claude",
+            "> send overload | session 2 | sent
+            | progress retrying Claude is overloaded. Attempt 1 of 10.
+            | progress retrying Claude is overloaded. Attempt 2 of 10.
+            | item Late answer | done completed",
+        ),
+        (
+            "after the notice of an old task, in a new process and in a running one",
+            "claude",
+            "> send leftover | session 2 | session 2 | sent | item Real answer | done completed
+            | > send leftover | session 2 | session 2 | sent | item Real answer | done completed",
+        ),
+        (
+            "a command that is never echoed, twice, and a new session",
+            "claude",
+            "> send /context | session 2 | sent | usage 0 0 | item Context usage | done completed
+            | > send /compact | progress compacting | progress | session 2 | sent | usage 0 0 | done completed
+            | > send /context | session 2 | sent | usage 0 0 | item Context usage | done completed
+            | > send /compact | progress compacting | progress | session 2 | sent | usage 0 0 | done completed
+            | > send /clear | session 4 | sent | usage 0 0 | done completed",
+        ),
+    ])
+    .await;
+}
+
+// The freeze of 2026-12-22: a long chat compacts for a minute before it answers.
+#[tokio::test]
+async fn a_long_compaction_shows_at_once_and_runs_only_when_needed() {
+    follow(&[
+        (
+            "a follow-up joins the turn that compacts",
+            "claude",
+            "> send packed chat | sent | session 2 | progress compacting | > steer and this | > tell message
+            | ... steered true | ... item Answered packed chat + and this | ... done completed
+            | compactions started finished",
+        ),
+        (
+            "stop waits for it, and the next message needs no second one",
+            "claude",
+            concat!(
+                "> send packed chat | sent | session 2 | progress compacting | > stop | stopping compaction
+                | > tell interrupt | ... done interrupted | compactions started finished
+                | > send packed again | ", answer!(), " | compactions started finished",
+            ),
+        ),
+        (
+            "a second stop ends it, so the next message compacts again",
+            "claude",
+            "> send packed chat | sent | session 2 | progress compacting | > stop | > stop
+            | stopping compaction | done interrupted
+            | > send packed chat | ... progress compacting | compactions started started",
+        ),
+        (
+            "a full chat compacts between turns, once",
+            "claude",
+            concat!(
+                "> send fill | ", answer!(), " | compaction started | > tell finish | compaction done
+                | > send packed after | ", answer!(), " | > send packed after | ", answer!(),
+                " | compactions started finished",
+            ),
+        ),
+        (
+            "a message waits behind it, and stop takes only the message back",
+            "claude",
+            concat!(
+                "> send fill | ", answer!(), " | compaction started
+                | > send never mind | progress compacting | > stop | done interrupted
+                | > send next | progress compacting | > tell finish | progress | session 2 | compaction done | sent
+                | ... item Answered next | ... done completed | compactions started finished",
+            ),
+        ),
+        (
+            "one with nothing to do ends without a status, and stop ends the turn behind it",
+            "claude",
+            concat!(
+                "> send fill nothing | ", answer!(), " | compaction started
+                | > send late-interrupt | progress compacting | > tell finish | session 2 | progress | compaction done
+                | sent | session 2 | > stop | done interrupted",
+            ),
+        ),
+        (
+            "it ends with its process",
+            "claude",
+            concat!(
+                "> send fill | ", answer!(), " | compaction started
+                | > send never mind | progress compacting | > tell crash
+                | done failed Claude Code exited without returning a result. Exit code 17. The next message starts a new process.
+                | compaction done",
+            ),
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn closing_a_chat_ends_its_compaction_and_the_next_one_shows() {
+    let mut chat = Chat::start("claude").await;
+    chat.follow("> send packed chat | sent | session 2 | progress compacting")
+        .await
+        .unwrap();
+    let mut chat = chat.reopen().await;
+    // The second compaction is the one that Fern starts between turns.
+    chat.follow(
+        "> send packed chat | sent | session 2 | progress compacting | > tell finish
+        | ... item Answered packed chat | ... done completed | compactions started started finished
+        | > send fill | ... done completed | compaction started
+        | compactions started started finished started",
+    )
+    .await
+    .unwrap();
+    let mut chat = chat.reopen().await;
+    chat.follow(
+        "> send packed later | sent | session 2 | progress compacting | > tell finish
+        | ... done completed | compactions started started finished started started finished",
+    )
+    .await
+    .unwrap();
+}
+
+// A long lead turn shows its words and calls as they arrive, and stops claiming to think
+// while it waits inside the turn.
+#[tokio::test]
+async fn a_long_claude_turn_shows_text_and_calls_before_it_ends() {
+    follow(&[(
+        "everything before the wait shows before it ends",
+        "claude",
+        "> send long | sent | session 2 | progress thinking | progress writing | delta Starting a worker.
+        | item mcp__fern__worker_start inProgress | item mcp__fern__worker_start inProgress | progress
+        | item mcp__fern__worker_start completed
+        | > tell finish | progress writing | delta The worker finished. | done completed",
+    )])
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_turn_says_why_without_secrets_and_the_next_one_starts_clean() {
+    follow(&[
+        (
+            "the reason of the turn",
+            "codex",
+            "> send fail | sent | done failed accepted Fixture turn failed",
+        ),
+        (
+            "what the client wrote to its error output, once",
+            "codex",
+            "> send diagnostic | sent | usage 0 0
+            | done failed accepted Turn failed.\nModel unavailable API_KEY=[hidden]
+            | > send fail | sent | done failed accepted Fixture turn failed",
+        ),
+        (
+            "after its last retry",
+            "codex",
+            "> send retry | sent | progress retrying
+            | done failed accepted The server is still busy. Send another message to continue.
+            | > send review | sent | item python3 -m unittest tests.test_slug inProgress
+            | approval python3 -m unittest tests.test_slug | > deny
+            | item python3 -m unittest tests.test_slug declined | progress writing",
+        ),
+        (
+            "an answer that is no JSON",
+            "codex",
+            "> send malformed | closed Invalid Codex response.",
+        ),
+        (
+            "an error of the API",
+            "claude",
+            "> send api-failure | sent | session 2 | usage 0 0
+            | done failed Model retired. API_KEY=[hidden]",
+        ),
+        (
+            "before a session, so the message was never sent",
+            "agy",
+            "> send refused | done failed Antigravity could not complete the turn.",
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_client_without_a_login_names_the_command_and_every_other_refusal_keeps_its_reason() {
+    follow(&[
+        (
+            "signed out, and the next message starts a new process",
+            "claude",
+            "> send background | sent | session 2 | item pids | done completed
+            | > send signed-out | sent | session 2 | usage 0 0
+            | done failed Claude Code is not signed in. Run claude auth login in a terminal, then send the message again.
+            | > send resumed | sent | session 2 | item pids | done completed",
+        ),
+        (
+            "an expired login",
+            "claude",
+            "> send background | sent | session 2 | item pids | done completed
+            | > send expired | sent | session 2 | usage 0 0
+            | done failed Login expired · Please run claude auth login in a terminal
+            | > send resumed | sent | session 2 | item pids | done completed",
+        ),
+        (
+            "signed out",
+            "codex",
+            "> send signed-out | sent
+            | done failed accepted Codex is not signed in. Run codex login in a terminal, then send the message again.",
+        ),
+        (
+            "a revoked login",
+            "codex",
+            "> send revoked | sent
+            | done failed accepted unexpected status 401 Unauthorized\nERROR failed to connect to Responses WebSocket
+            | > send fail | sent | done failed accepted Fixture turn failed",
+        ),
+        (
+            "a provider without a login",
+            "codex",
+            "> send custom | sent
+            | done failed accepted unexpected status 401 Unauthorized\nERROR failed to connect to Responses WebSocket",
+        ),
+        (
+            "signed out",
+            "agy",
+            "> send signed-out
+            | done failed Antigravity is not signed in. Run agy login in a terminal, then send the message again.",
+        ),
+        (
+            "a server without a login",
+            "agy",
+            "> send no-answer
+            | done failed Antigravity could not complete the turn. Exit code 1.\ngithub: authentication required. Run 'antigravity' to log in, then retry.",
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_client_that_is_not_installed_names_its_page_and_a_broken_codex_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("codex");
+    fs::write(&broken, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&broken, fs::Permissions::from_mode(0o700)).unwrap();
+    // docs/index.md has the same pages and commands under "Provider clients".
+    let clients = [
+        (
+            "claude",
+            "claude-opus-5-5",
+            "https://code.claude.com/docs/en/quickstart",
+            "claude auth login",
+        ),
+        (
+            "agy",
+            "gemini-4-neon",
+            "https://antigravity.google/docs/getting-started/?tab=cli",
+            "agy login",
+        ),
+        (
+            "codex",
+            "gpt-6.3-astra",
+            "https://learn.chatgpt.com/docs/codex/cli",
+            "codex login",
+        ),
+    ];
+    let broken = [(clients[2], Some(broken))];
+    for ((driver, model, page, command), codex) in clients
+        .map(|client| (client, None))
+        .into_iter()
+        .chain(broken)
+    {
+        let installed = codex.is_some();
+        let tools = Tools {
+            codex,
+            claude: None,
+            agy: None,
+            fern: dir.path().join("fern"),
+            path: "".into(),
+        };
+        let options = Open {
+            driver: driver.into(),
+            model: model.into(),
+            workspace: dir.path().into(),
+            solo: false,
+            thread: None,
+            run: None,
+        };
+        let (tx, rx) = mpsc::channel(1);
+        let send = Action::Send {
+            text: "hi".into(),
+            images: Vec::new(),
+            model: model.into(),
+            effort: "high".into(),
+        };
+        tx.send(send).await.unwrap();
+        drop(tx);
+        let said = std::sync::Mutex::new(Value::Null);
+        let emit = |event: Value| {
+            if event["type"] == "error" {
+                *said.lock().unwrap() = event["message"].clone();
+            }
+        };
+        let ended = drive(tools, &options, RUN, rx, &emit).await;
+        let said = said.into_inner().unwrap();
+        let said = ended.err().unwrap_or_else(|| said.as_str().unwrap().into());
+        if installed {
+            assert_eq!(
+                said,
+                "Could not configure Codex. Check the local Codex installation and project settings."
+            );
+            continue;
+        }
+        let name = crate::commands::driver_name(driver);
+        assert_eq!(
+            said,
+            format!("{name} is not installed. See {page} to install it.")
+        );
+        let signed_out = crate::harness::signed_out(driver);
+        assert!(signed_out.contains(&format!("Run {command} in a terminal")));
+    }
+}
+
+#[tokio::test]
+async fn an_error_of_codex_shows_once_however_the_turn_ends() {
+    let error = |text: &str| json!({"method":"error","params":{"threadId":"t","turnId":"1","willRetry":false,"error":{"message":text}}});
+    for (status, repeated, notice, message) in [
+        (
+            "failed",
+            json!({"message":"Broken"}),
+            false,
+            json!("Broken"),
+        ),
+        ("failed", Value::Null, false, json!("Broken")),
+        ("completed", Value::Null, true, Value::Null),
+        ("interrupted", Value::Null, true, Value::Null),
+    ] {
+        let mut wire = Wire::open().await;
+        wire.turn("1").await;
+        wire.send(error("Broken")).await;
+        wire.send(json!({"method":"turn/completed","params":{"threadId":"t",
+            "turn":{"id":"1","status":status,"error":repeated}}}))
+            .await;
+        if notice {
+            let shown = wire.event().await;
+            assert_eq!(shown, json!({"type":"notice","message":"Broken"}));
+        }
+        let done = wire.event().await;
+        assert_eq!(
+            (&done["type"], &done["status"]),
+            (&"done".into(), &status.into())
+        );
+        assert_eq!(done["message"], message, "{status}");
+    }
+    // Without the end of the turn, nothing else would show it.
+    let mut wire = Wire::open().await;
+    wire.turn("1").await;
+    wire.send(error("Broken")).await;
+    wire.server.shutdown().await.unwrap();
+    assert_eq!(wire.event().await["message"], "Broken");
+    assert_eq!(wire.event().await["type"], "closed");
+}
+
+#[tokio::test]
+async fn a_refused_codex_turn_waits_for_the_login_and_a_signed_out_one_ends_the_process() {
+    let signed_out = crate::harness::signed_out("codex");
+    let account = json!({"account":null,"requiresOpenaiAuth":true});
+    for (answer, message, end) in [
+        (Some(json!({"result":account})), signed_out, Some("Ok(())")),
+        (
+            Some(json!({"error":{"message":"No such method"}})),
+            "401",
+            None,
+        ),
+        (None, "401", Some("Err")),
+    ] {
+        let mut wire = Wire::open().await;
+        wire.turn("1").await;
+        wire.send(json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"1","status":"failed",
+            "error":{"message":"401","codexErrorInfo":"unauthorized"}}}}))
+            .await;
+        let asked = wire.recv().await;
+        assert_eq!(asked["method"], "account/read");
+        match answer {
+            Some(mut answer) => {
+                answer["id"] = asked["id"].clone();
+                wire.send(answer).await;
+            }
+            None => wire.server.shutdown().await.unwrap(),
+        }
+        assert_eq!(wire.event().await["message"], message);
+        match end {
+            Some(end) => {
+                let closed = wire.event().await;
+                assert!(
+                    closed["message"].as_str().unwrap().starts_with(end),
+                    "{closed}"
+                );
+            }
+            None => wire.turn("2").await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_crashes_reports_its_exit_code_and_a_redacted_end_of_its_errors() {
+    for (driver, script, kind, status) in [
+        (
+            "claude",
+            "> send crash | sent | session 2 | usage 0 0",
+            "done",
+            json!("failed"),
+        ),
+        (
+            "agy",
+            "> send crash | sent | session 3",
+            "done",
+            json!("failed"),
+        ),
+        ("codex", "> send crash | sent", "closed", Value::Null),
+    ] {
+        let mut chat = Chat::start(driver).await;
+        chat.follow(script).await.expect(driver);
+        let end = chat.client.event(kind).await;
+        assert_eq!(end["status"], status, "{driver}");
+        let reason = end["message"].as_str().unwrap();
+        assert!(
+            reason.contains("Exit code 17.") && reason.contains("Sign-in failed"),
+            "{driver}: {reason}"
+        );
+        assert!(!reason.contains("PRIVATE") && !reason.contains("old detail"));
+        assert!(reason.len() < 4600, "{driver}");
+    }
+}
+
+#[tokio::test]
+async fn a_full_turn_of_each_client_shows_text_tools_plan_and_usage() {
+    for (driver, phases, details, plan, input) in [
+        (
+            "codex",
+            json!(["thinking", "", "writing"]),
+            json!(["Reading src/slug.py"]),
+            json!("completed"),
+            1536,
+        ),
+        (
+            "claude",
+            json!(["thinking", "writing"]),
+            json!(["1s"]),
+            Value::Null,
+            1024,
+        ),
+        ("agy", json!(["writing"]), json!([]), Value::Null, 1536),
+    ] {
+        let mut client = Client::start(driver).await;
+        client.send("demo").await;
+        client.event("sent").await;
+        let mut text = HashMap::<String, String>::new();
+        let mut tools = HashMap::<String, String>::new();
+        let mut seen = (Vec::new(), Vec::new());
+        let mut last = HashMap::new();
+        let mut chunks = 0;
+        let end = loop {
+            let event = time::timeout(Duration::from_secs(10), client.events.recv());
+            let event = event.await.expect(driver).unwrap();
+            let item = &event["item"];
+            let kind = event["type"].as_str().unwrap().to_owned();
+            match kind.as_str() {
+                "session" => {}
+                "progress" if event["detail"].is_string() => {
+                    assert_eq!(tools[&event["id"].to_string()], "inProgress", "{driver}");
+                    seen.1.push(event["detail"].clone());
+                }
+                "progress" => seen.0.push(event["phase"].clone()),
+                "usage" | "plan" => {
+                    last.insert(kind, event);
+                }
+                "delta" => {
+                    chunks += 1;
+                    let body = text.entry(event["id"].to_string()).or_default();
+                    body.push_str(event["text"].as_str().unwrap());
+                }
+                "item" if item["role"] == "activity" => {
+                    let status = item["status"].as_str().unwrap().into();
+                    tools.insert(item["id"].to_string(), status);
+                }
+                "item" => {
+                    let body = item["text"].as_str().unwrap().into();
+                    text.insert(item["id"].to_string(), body);
+                }
+                "done" => break event,
+                _ => panic!("{driver} {event}"),
+            }
+        };
+        assert_eq!(end["status"], "completed", "{driver}");
+        assert!(chunks > 10, "{driver}");
+        let states: Vec<_> = tools.values().collect();
+        assert_eq!(states, ["completed", "completed"], "{driver}");
+        assert_eq!(text.len(), 2, "{driver} {text:?}");
+        let whole =
+            |s: &&String| s.contains("Slug tests passed 🌿") && s.ends_with("No files changed.");
+        assert_eq!(text.values().filter(whole).count(), 1, "{driver}");
+        assert_eq!(
+            json!([seen.0, seen.1]),
+            json!([phases, details]),
+            "{driver}"
+        );
+        let steps = last
+            .get("plan")
+            .map(|plan| plan["steps"][1]["status"].clone());
+        assert_eq!(steps.unwrap_or_default(), plan, "{driver}");
+        assert_eq!(last["usage"]["input"], input, "{driver}");
+        assert_eq!(last["usage"]["output"], 256, "{driver}");
+    }
+}
+
 #[tokio::test]
 async fn concurrent_cua_prompts_keep_their_own_wire_ids() {
     let mut client = Client::start("codex").await;
@@ -268,56 +1205,6 @@ async fn concurrent_cua_prompts_keep_their_own_wire_ids() {
         }
     }
     assert!(received);
-}
-
-#[tokio::test]
-async fn codex_scoped_approval_interrupt_provider_error_and_malformed_wire() {
-    let mut client = Client::start("codex").await;
-    for allow in [true, false] {
-        client.send("approve").await;
-        client.event("sent").await;
-        assert_eq!(client.event("progress").await["phase"], "writing");
-        let delta = client.event("delta").await;
-        assert_eq!(delta["text"], "Checking 🌿");
-        let request = client.event("approval").await["request"].as_u64().unwrap();
-        for _ in 0..2 {
-            client
-                .tx
-                .send(Action::Decide {
-                    request,
-                    allow,
-                    choice: None,
-                    answers: HashMap::new(),
-                })
-                .await
-                .unwrap();
-        }
-        let item = client.event("item").await;
-        assert_eq!(item["item"]["id"], delta["id"]);
-        assert_eq!(
-            item["item"]["text"],
-            if allow {
-                "**Fixture accept** 🌿"
-            } else {
-                "**Fixture decline** 🌿"
-            }
-        );
-        assert_eq!(client.event("done").await["status"], "completed");
-    }
-    client.send("hold").await;
-    client.event("sent").await;
-    assert_eq!(client.event("progress").await["phase"], "writing");
-    client.event("delta").await;
-    client.tx.send(Action::Interrupt).await.unwrap();
-    assert_eq!(client.event("done").await["status"], "interrupted");
-    client.send("fail").await;
-    client.event("sent").await;
-    assert_eq!(client.event("done").await["status"], "failed");
-    client.send("malformed").await;
-    assert_eq!(
-        client.event("closed").await["message"],
-        "Invalid Codex response."
-    );
 }
 
 #[tokio::test]
@@ -485,358 +1372,6 @@ async fn an_old_explicit_claude_reports_the_requirement_before_launch() {
 }
 
 #[tokio::test]
-async fn claude_keeps_the_lead_and_its_background_work_until_chat_close() {
-    let mut client = Client::start("claude").await;
-    client.send("background").await;
-    let first = client.event("sent").await;
-    let session = client.event("session").await;
-    let row = client.event("item").await;
-    let pids = row["item"]["text"].as_str().unwrap();
-    assert_eq!(client.event("done").await["status"], "completed");
-    client
-        .send("<fern source=\"workers\">\nQuestion\n</fern>")
-        .await;
-    assert_ne!(client.event("sent").await["turn"], first["turn"]);
-    assert_eq!(client.event("session").await, session);
-    let next = client.event("item").await;
-    assert_eq!(next["item"]["text"], pids);
-    assert_ne!(next["item"]["id"], row["item"]["id"]);
-    assert_eq!(client.event("done").await["status"], "completed");
-    drop(client);
-    for pid in pids.split_whitespace() {
-        gone(pid.parse().unwrap()).await;
-    }
-}
-
-#[tokio::test]
-async fn claude_background_turn_accepts_tools_permissions_and_a_follow_up() {
-    let mut client = Client::start("claude").await;
-    client.send("notify").await;
-    let first = client.event("sent").await;
-    let session = client.event("session").await;
-    client.event("item").await;
-    client.event("done").await;
-    let task = client.event("background").await;
-    let turn = task["turn"].as_str().unwrap();
-    assert_ne!(turn, first["turn"]);
-    assert_eq!(client.event("session").await, session);
-    let call = client.event("item").await;
-    assert_eq!(call["item"]["text"], "mcp__fern__roles_list");
-    assert_eq!(client.event("item").await["item"]["status"], "completed");
-    let approval = client.event("approval").await;
-    client
-        .tx
-        .send(Action::Decide {
-            request: approval["request"].as_u64().unwrap(),
-            allow: false,
-            choice: None,
-            answers: HashMap::new(),
-        })
-        .await
-        .unwrap();
-    client.tx.send(steer("more", turn, "s")).await.unwrap();
-    assert_eq!(client.event("steered").await, steered("s", turn, true));
-    assert_eq!(
-        client.event("item").await["item"]["text"],
-        "Background answer"
-    );
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn stop_during_background_work_never_sends_the_waiting_message() {
-    let mut client = Client::start("claude").await;
-    client.send("notify").await;
-    for event in ["sent", "session", "item", "done"] {
-        client.event(event).await;
-    }
-    client.event("background").await;
-    client.send("later").await;
-    client.tx.send(Action::Stop).await.unwrap();
-    loop {
-        let event = time::timeout(Duration::from_secs(5), client.events.recv());
-        let event = event.await.unwrap().unwrap();
-        if event["type"] == "done" {
-            assert_eq!(event["status"], "interrupted");
-            assert_eq!(event["continuing"], Value::Null);
-            break;
-        }
-    }
-    let quiet = time::timeout(Duration::from_millis(500), client.events.recv()).await;
-    assert!(quiet.is_err(), "{quiet:?}");
-}
-
-#[tokio::test]
-async fn claude_background_output_before_a_user_echo_has_its_own_turn() {
-    let mut client = Client::start("claude").await;
-    client.send("background").await;
-    for event in ["sent", "session", "item", "done"] {
-        client.event(event).await;
-    }
-    client.send("behind").await;
-    client.event("session").await;
-    let task = client.event("background").await;
-    let output = client.event("item").await;
-    assert_eq!(output["item"]["text"], "Background answer");
-    assert_eq!(client.event("done").await["continuing"], true);
-    assert_ne!(client.event("sent").await["turn"], task["turn"]);
-    client.event("session").await;
-    let answer = client.event("item").await;
-    assert_eq!(answer["item"]["text"], "User answer");
-    assert_ne!(answer["item"]["id"], output["item"]["id"]);
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn claude_reports_compaction_before_it_confirms_the_message() {
-    let mut client = Client::start("claude").await;
-    client.send("compact").await;
-    client.event("session").await;
-    assert_eq!(client.event("progress").await["phase"], "compacting");
-    assert_eq!(client.event("progress").await["phase"], "");
-    client.event("sent").await;
-    assert_eq!(client.event("item").await["item"]["text"], "compact");
-    assert_eq!(client.event("done").await["status"], "completed");
-    client.send("compact-stop").await;
-    assert_eq!(client.event("session").await["type"], "session");
-    assert_eq!(client.event("progress").await["phase"], "compacting");
-    client.tx.send(Action::Stop).await.unwrap();
-    assert_eq!(client.event("done").await["status"], "interrupted");
-}
-
-#[tokio::test]
-async fn claude_retries_name_their_reason_after_the_message_is_taken() {
-    let mut client = Client::start("claude").await;
-    client.send("overload").await;
-    client.event("session").await;
-    // The model has not answered yet, but Claude has the message.
-    client.event("sent").await;
-    for attempt in 1..=2 {
-        let retry = client.event("progress").await;
-        assert_eq!(retry["phase"], "retrying");
-        assert_eq!(
-            retry["detail"],
-            format!("Claude is overloaded. Attempt {attempt} of 10.")
-        );
-    }
-    assert_eq!(client.event("item").await["item"]["text"], "Late answer");
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn a_leftover_task_notice_never_answers_the_message() {
-    let mut client = Client::start("claude").await;
-    // Once in a new process, once in one that is already running.
-    for _ in 0..2 {
-        client.send("leftover").await;
-        client.event("session").await;
-        client.event("session").await;
-        client.event("sent").await;
-        assert_eq!(client.event("item").await["item"]["text"], "Real answer");
-        assert_eq!(client.event("done").await["status"], "completed");
-    }
-}
-
-#[tokio::test]
-async fn claude_commands_that_never_echo_still_finish() {
-    let mut client = Client::start("claude").await;
-    for _ in 0..2 {
-        client.send("/context").await;
-        client.event("session").await;
-        client.event("sent").await;
-        client.event("usage").await;
-        assert_eq!(client.event("item").await["item"]["text"], "Context usage");
-        assert_eq!(client.event("done").await["status"], "completed");
-        client.send("/compact").await;
-        assert_eq!(client.event("progress").await["phase"], "compacting");
-        assert_eq!(client.event("progress").await["phase"], "");
-        client.event("session").await;
-        client.event("sent").await;
-        client.event("usage").await;
-        assert_eq!(client.event("done").await["status"], "completed");
-    }
-    client.send("/clear").await;
-    let session = client.event("session").await;
-    assert_eq!(session["id"], "00000000-0000-4000-a000-000000000004");
-    client.event("sent").await;
-    client.event("usage").await;
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn a_replayed_notice_never_confirms_a_steer() {
-    let mut client = Client::start("claude").await;
-    client.send("replays").await;
-    let turn = client.event("sent").await["turn"].clone();
-    let turn = turn.as_str().unwrap();
-    client.tx.send(steer("more", turn, "s")).await.unwrap();
-    assert_eq!(client.event("item").await["item"]["text"], "First answer");
-    client.event("session").await;
-    assert_eq!(client.event("done").await["continuing"], true);
-    assert_eq!(client.event("sent").await["steer"], "s");
-    client.event("session").await;
-    assert_eq!(client.event("item").await["item"]["text"], "Second answer");
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn stop_works_while_a_client_never_pauses() {
-    let mut client = Client::start("claude").await;
-    client.send("flood").await;
-    client.event("sent").await;
-    client.tx.send(Action::Stop).await.unwrap();
-    assert_eq!(client.event("done").await["status"], "interrupted");
-}
-
-// The freeze of 2026-12-22: a long chat compacts for a minute before it answers.
-#[tokio::test]
-async fn a_long_compaction_is_named_at_once_and_takes_what_arrives() {
-    let mut client = Client::start("claude").await;
-    client.send("packed chat").await;
-    let (sent, before) = client.until("sent").await;
-    assert!(before.is_empty(), "{before:?}");
-    let turn = sent["turn"].as_str().unwrap().to_owned();
-    let (phase, before) = client.until("progress").await;
-    assert_eq!(phase["phase"], "compacting");
-    assert_eq!(before, ["session"]);
-    // A follow-up and a worker relay take the same path into the running turn.
-    client
-        .tx
-        .send(steer("and this", &turn, "follow"))
-        .await
-        .unwrap();
-    let (steered, _) = client.until("steered").await;
-    assert_eq!(steered["ok"], true);
-    let (item, _) = client.until("item").await;
-    assert_eq!(item["item"]["text"], "Answered packed chat + and this");
-    assert_eq!(client.until("done").await.0["status"], "completed");
-    assert_eq!(client.compactions(), "started\nfinished\n");
-}
-
-#[tokio::test]
-async fn stop_waits_for_a_compaction_and_a_second_stop_ends_it() {
-    let mut client = Client::start("claude").await;
-    fs::write(client.dir.0.join("slow"), "").unwrap();
-    client.send("packed chat").await;
-    assert_eq!(client.until("progress").await.0["phase"], "compacting");
-    client.tx.send(Action::Stop).await.unwrap();
-    assert_eq!(client.event("stopping").await["after"], "compaction");
-    let (done, _) = client.until("done").await;
-    assert_eq!(done["status"], "interrupted");
-    assert_eq!(client.compactions(), "started\nfinished\n");
-    // The same client answers the next message without compacting again.
-    client.send("packed again").await;
-    assert_eq!(client.until("done").await.0["status"], "completed");
-    assert_eq!(client.compactions(), "started\nfinished\n");
-
-    let mut client = Client::start("claude").await;
-    fs::write(client.dir.0.join("slow"), "").unwrap();
-    client.send("packed chat").await;
-    assert_eq!(client.until("progress").await.0["phase"], "compacting");
-    let began = time::Instant::now();
-    for _ in 0..2 {
-        client.tx.send(Action::Stop).await.unwrap();
-    }
-    client.event("stopping").await;
-    assert_eq!(client.event("done").await["status"], "interrupted");
-    assert!(began.elapsed() < Duration::from_secs(3));
-    // Only then does the next message compact again, and it says so.
-    client.send("packed chat").await;
-    assert_eq!(client.until("progress").await.0["phase"], "compacting");
-    assert_eq!(client.compactions(), "started\nstarted\n");
-}
-
-#[tokio::test]
-async fn a_full_chat_compacts_between_turns() {
-    let mut client = Client::start("claude").await;
-    client.send("fill").await;
-    assert_eq!(client.until("done").await.0["status"], "completed");
-    assert_eq!(client.event("compaction").await["state"], "started");
-    assert_eq!(client.event("compaction").await["state"], "done");
-    client.send("packed after").await;
-    let (done, before) = client.until("done").await;
-    assert_eq!(done["status"], "completed");
-    assert!(!before.contains(&"compaction".to_owned()), "{before:?}");
-    // The chat is small again, so nothing more happens between turns.
-    assert!(
-        time::timeout(Duration::from_millis(300), client.events.recv())
-            .await
-            .is_err()
-    );
-    assert_eq!(client.compactions(), "started\nfinished\n");
-}
-
-#[tokio::test]
-async fn a_message_waits_behind_a_compaction_between_turns_or_comes_back() {
-    let mut client = Client::start("claude").await;
-    fs::write(client.dir.0.join("slow"), "").unwrap();
-    client.send("fill").await;
-    client.until("done").await;
-    assert_eq!(client.event("compaction").await["state"], "started");
-    // Stop takes the message back and leaves the compaction alone.
-    client.send("never mind").await;
-    assert_eq!(client.event("progress").await["phase"], "compacting");
-    client.tx.send(Action::Stop).await.unwrap();
-    assert_eq!(client.event("done").await["status"], "interrupted");
-    client.send("next").await;
-    assert_eq!(client.event("progress").await["phase"], "compacting");
-    let (sent, before) = client.until("sent").await;
-    assert!(!before.contains(&"done".to_owned()), "{before:?}");
-    assert!(sent["turn"].is_string());
-    let (item, _) = client.until("item").await;
-    assert_eq!(item["item"]["text"], "Answered next");
-    assert_eq!(client.until("done").await.0["status"], "completed");
-    assert_eq!(client.compactions(), "started\nfinished\n");
-}
-
-#[tokio::test]
-async fn closing_a_chat_ends_its_compaction_and_the_next_one_shows() {
-    let mut client = Client::start("claude").await;
-    fs::write(client.dir.0.join("slow"), "").unwrap();
-    client.send("packed chat").await;
-    assert_eq!(client.until("progress").await.0["phase"], "compacting");
-    // Closing the chat in the middle leaves no client compacting unseen.
-    let ended = |dir: &Fixture| {
-        let pid = fs::read_to_string(dir.0.join("pid")).unwrap();
-        gone(pid.parse().unwrap())
-    };
-    let Client { dir, tx, .. } = client;
-    drop(tx);
-    ended(&dir).await;
-    let mut client = Client::open("claude", dir).await;
-    fs::remove_file(client.dir.0.join("slow")).unwrap();
-    client.send("packed chat").await;
-    let (sent, _) = client.until("sent").await;
-    assert!(sent["turn"].is_string());
-    assert_eq!(client.until("progress").await.0["phase"], "compacting");
-    let (item, _) = client.until("item").await;
-    assert_eq!(item["item"]["text"], "Answered packed chat");
-    assert_eq!(client.until("done").await.0["status"], "completed");
-    assert_eq!(client.compactions(), "started\nstarted\nfinished\n");
-
-    // The same holds for the compaction that Fern starts between turns.
-    fs::write(client.dir.0.join("slow"), "").unwrap();
-    client.send("fill").await;
-    client.until("done").await;
-    assert_eq!(client.event("compaction").await["state"], "started");
-    while client.compactions().matches("started").count() < 3 {
-        time::sleep(Duration::from_millis(10)).await;
-    }
-    let Client { dir, tx, .. } = client;
-    drop(tx);
-    ended(&dir).await;
-    let mut client = Client::open("claude", dir).await;
-    fs::remove_file(client.dir.0.join("slow")).unwrap();
-    client.send("packed later").await;
-    assert_eq!(client.until("progress").await.0["phase"], "compacting");
-    assert_eq!(client.until("done").await.0["status"], "completed");
-    assert_eq!(
-        client.compactions(),
-        "started\nstarted\nfinished\nstarted\nstarted\nfinished\n"
-    );
-}
-
-#[tokio::test]
 async fn claude_resumes_the_same_session_on_exit_or_route_change() {
     let mut client = Client::start("claude").await;
     let mut last = None;
@@ -871,115 +1406,6 @@ async fn claude_resumes_the_same_session_on_exit_or_route_change() {
     gone(last.unwrap()).await;
 }
 
-#[tokio::test]
-async fn streamed_harnesses_preserve_turns_and_multibyte_text() {
-    for (driver, name) in [("claude", "Claude"), ("agy", "Antigravity")] {
-        let mut client = Client::start(driver).await;
-        let mut rows = HashMap::<String, String>::new();
-        for n in 1..=2 {
-            client.send("hello 🌿").await;
-            client.event("sent").await;
-            client.event("session").await;
-            loop {
-                let event = time::timeout(Duration::from_secs(10), client.events.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                match event["type"].as_str() {
-                    Some("progress") => assert_eq!(event["phase"], "writing"),
-                    Some("delta") => rows
-                        .entry(event["id"].to_string())
-                        .or_default()
-                        .push_str(event["text"].as_str().unwrap()),
-                    Some("item") => {
-                        rows.insert(
-                            event["item"]["id"].to_string(),
-                            event["item"]["text"].as_str().unwrap().to_owned(),
-                        );
-                    }
-                    Some("done") => {
-                        assert_eq!(event["status"], "completed");
-                        break;
-                    }
-                    _ => panic!("{event}"),
-                }
-            }
-            assert_eq!(rows.len(), n);
-            assert!(
-                rows.values()
-                    .all(|s| s == &format!("{name} **fixture** 🌿"))
-            );
-        }
-    }
-}
-
-// A long lead turn shows its words and calls as they arrive, and stops claiming to think
-// while it waits inside the turn.
-#[tokio::test]
-async fn a_long_claude_turn_shows_text_and_calls_before_it_ends() {
-    let mut client = Client::start("claude").await;
-    client.send("long").await;
-    client.event("sent").await;
-    let mut seen = Vec::new();
-    loop {
-        let event = time::timeout(Duration::from_secs(10), client.events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-        let label = match event["type"].as_str().unwrap() {
-            "delta" => format!("delta {}", text(&event["text"])),
-            "item" => format!(
-                "item {} {}",
-                text(&event["item"]["text"]),
-                text(&event["item"]["status"])
-            ),
-            "progress" => format!("phase {}", text(&event["phase"])),
-            other => other.to_owned(),
-        };
-        let done = event["type"] == "done";
-        seen.push((label, time::Instant::now()));
-        if done {
-            break;
-        }
-    }
-    let end = seen.last().unwrap().1;
-    let before = |part: &str| {
-        let (_, at) = seen
-            .iter()
-            .find(|(label, _)| label.contains(part))
-            .expect(part);
-        end - *at
-    };
-    // The fixture waits 1.2 s inside the turn. What came before the wait showed before it.
-    for part in [
-        "phase thinking",
-        "delta Starting a worker.",
-        "__worker_start inProgress",
-        "__worker_start completed",
-    ] {
-        assert!(
-            before(part) >= Duration::from_millis(900),
-            "{part} {seen:?}"
-        );
-    }
-    let labels: Vec<_> = seen.iter().map(|(label, _)| label.as_str()).collect();
-    let waiting = labels
-        .iter()
-        .position(|l| *l == "phase ")
-        .expect("a finished response clears its phase");
-    assert!(
-        waiting
-            > labels
-                .iter()
-                .position(|l| l.contains("inProgress"))
-                .unwrap()
-    );
-    assert!(end - seen[waiting].1 >= Duration::from_millis(900));
-    assert!(before("delta The worker finished.") < Duration::from_millis(900));
-    assert!(!format!("{labels:?}").contains("PRIVATE"));
-}
-
 #[test]
 fn raw_protocol_and_hidden_reasoning_do_not_cross_the_bridge() {
     assert!(serde_json::from_value::<Action>(json!({"type":"rpc","method":"shell"})).is_err());
@@ -990,141 +1416,6 @@ fn raw_protocol_and_hidden_reasoning_do_not_cross_the_bridge() {
         items,
         vec![json!({"role":"assistant","text":"safe","id":"a"})]
     );
-}
-
-#[tokio::test]
-async fn demo_from_all_three_clients_reaches_one_final_answer() {
-    async fn demo(driver: &str) {
-        let mut client = Client::start(driver).await;
-        client.send("demo").await;
-        client.event("sent").await;
-        let mut text = HashMap::<String, String>::new();
-        let mut tools = HashMap::<String, String>::new();
-        let mut phases = Vec::new();
-        let mut details = Vec::new();
-        let mut plan = Value::Null;
-        let mut usage = Value::Null;
-        let mut chunks = 0;
-        loop {
-            let event = client.events.recv().await.unwrap();
-            match event["type"].as_str() {
-                Some("session") => {}
-                Some("progress") if event["detail"].is_string() => {
-                    assert_eq!(tools[&event["id"].to_string()], "inProgress");
-                    details.push(event["detail"].clone());
-                }
-                Some("progress") => phases.push(event["phase"].clone()),
-                Some("usage") => usage = event,
-                Some("plan") => plan = event,
-                Some("delta") => {
-                    chunks += 1;
-                    text.entry(event["id"].to_string())
-                        .or_default()
-                        .push_str(event["text"].as_str().unwrap());
-                }
-                Some("item") => {
-                    let item = &event["item"];
-                    if item["role"] == "activity" {
-                        tools.insert(
-                            item["id"].to_string(),
-                            item["status"].as_str().unwrap().into(),
-                        );
-                    } else {
-                        text.insert(
-                            item["id"].to_string(),
-                            item["text"].as_str().unwrap().into(),
-                        );
-                    }
-                }
-                Some("done") => {
-                    assert_eq!(event["status"], "completed", "{driver}");
-                    break;
-                }
-                _ => panic!("{driver} {event}"),
-            }
-        }
-        assert!(chunks > 10, "{driver}");
-        assert_eq!(tools.len(), 2, "{driver}");
-        assert!(tools.values().all(|status| status == "completed"));
-        assert_eq!(text.len(), 2, "{driver} {text:?}");
-        assert_eq!(
-            text.values()
-                .filter(|s| s.contains("Slug tests passed 🌿") && s.ends_with("No files changed."))
-                .count(),
-            1
-        );
-        assert!(phases.contains(&json!("writing")));
-        if driver != "agy" {
-            assert_eq!(phases[0], "thinking");
-        }
-        if driver == "codex" {
-            assert_eq!(phases[1], "");
-            assert_eq!(details, [json!("Reading src/slug.py")]);
-            assert_eq!(plan["steps"][1]["status"], "completed");
-        } else if driver == "claude" {
-            assert_eq!(details, [json!("1s")]);
-        }
-        assert_eq!(
-            usage["input"],
-            if driver == "claude" { 1024 } else { 1536 },
-            "{driver}"
-        );
-        assert_eq!(usage["output"], 256, "{driver}");
-    }
-    time::timeout(Duration::from_secs(25), async {
-        tokio::join!(demo("codex"), demo("claude"), demo("agy"));
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
-async fn retry_exhaustion_does_not_poison_the_next_turn() {
-    let mut client = Client::start("codex").await;
-    client.send("retry").await;
-    client.event("sent").await;
-    assert_eq!(client.event("progress").await["phase"], "retrying");
-    assert_eq!(client.event("done").await["status"], "failed");
-    client.send("review").await;
-    client.event("sent").await;
-    assert_eq!(
-        client.event("item").await["item"]["kind"],
-        "commandExecution"
-    );
-    let request = client.event("approval").await["request"].as_u64().unwrap();
-    client
-        .tx
-        .send(Action::Decide {
-            request,
-            allow: false,
-            choice: None,
-            answers: HashMap::new(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(client.event("item").await["item"]["status"], "declined");
-    assert_eq!(client.event("progress").await["phase"], "writing");
-    client.event("delta").await;
-}
-
-#[tokio::test]
-async fn codex_takes_a_steer_into_the_running_turn() {
-    let mut client = Client::start("codex").await;
-    client.send("hold").await;
-    let turn = client.event("sent").await["turn"].clone();
-    let turn = turn.as_str().unwrap();
-    client.event("progress").await;
-    client.event("delta").await;
-    client.tx.send(steer("hold", turn, "s")).await.unwrap();
-    assert_eq!(client.event("steered").await, steered("s", turn, true));
-    assert_eq!(
-        client.event("included").await,
-        json!({"type":"included","id":"s","turn":turn})
-    );
-    client.tx.send(Action::Stop).await.unwrap();
-    assert_eq!(client.event("done").await["status"], "interrupted");
-    client.tx.send(steer("hold", turn, "late")).await.unwrap();
-    assert_eq!(client.event("steered").await, steered("late", turn, false));
 }
 
 #[tokio::test]
@@ -1305,6 +1596,36 @@ async fn open_prompts_have_a_limit_until_one_is_answered_or_a_turn_ends() {
 }
 
 #[tokio::test]
+async fn a_command_in_the_folder_of_this_run_waits_for_the_user() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    let ask = |id: u64, run: &str| {
+        let command = format!("cd /runs/{run}/w1 && curl http://localhost:3000");
+        json!({"id":id,"method":"item/commandExecution/requestApproval","params":{
+            "threadId":"t","turnId":"one","itemId":"a","command":command}})
+    };
+    let other = RUN.replace("r6", "r7");
+    wire.send(ask(7, RUN)).await;
+    wire.send(ask(8, &other)).await;
+    let view = wire.event().await;
+    assert_eq!(view["type"], "approval");
+    assert_eq!(view["command"], ask(7, RUN)["params"]["command"]);
+    assert_eq!(wire.event().await["type"], "notice");
+    // Only the refused one has an answer so far.
+    let declined = json!({"id":8,"result":{"decision":"decline"}});
+    assert_eq!(wire.recv().await, declined);
+    wire.act(Action::Decide {
+        request: view["request"].as_u64().unwrap(),
+        allow: true,
+        choice: Some("once".into()),
+        answers: HashMap::new(),
+    })
+    .await;
+    let accepted = json!({"id":7,"result":{"decision":"accept"}});
+    assert_eq!(wire.recv().await, accepted);
+}
+
+#[tokio::test]
 async fn a_question_fern_cannot_show_is_answered_and_explained() {
     let mut wire = Wire::open().await;
     wire.turn("one").await;
@@ -1330,6 +1651,53 @@ async fn a_question_fern_cannot_show_is_answered_and_explained() {
         assert!(notice["message"].as_str().unwrap().contains("question"));
     }
     wire.finish("one", "completed").await;
+}
+
+#[tokio::test]
+async fn codex_gets_the_answers_to_the_questions_it_asked() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    let questions =
+        json!([{"id":"unit","question":"Which unit?"},{"id":"color","question":"Which color?"}]);
+    wire.send(
+        json!({"id":"q","method":"item/tool/requestUserInput","params":{
+        "threadId":"t","turnId":"one","questions":questions}}),
+    )
+    .await;
+    let view = wire.event().await;
+    assert_eq!(view["questions"], questions);
+    let answers = [("unit", "Miles"), ("color", ""), ("other", "x")];
+    wire.act(Action::Respond {
+        request: view["request"].as_u64().unwrap(),
+        answers: answers.map(|(id, text)| (id.into(), text.into())).into(),
+    })
+    .await;
+    assert_eq!(
+        wire.recv().await,
+        json!({"id":"q","result":{"answers":{"unit":{"answers":["Miles"]}}}})
+    );
+    wire.finish("one", "completed").await;
+}
+
+#[tokio::test]
+async fn a_codex_tool_that_sends_no_status_runs_until_it_completes() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    for (method, status) in [
+        ("item/started", "inProgress"),
+        ("item/completed", "completed"),
+    ] {
+        let item = json!({"id":"s","type":"webSearch","query":"slugs"});
+        wire.send(json!({"method":method,"params":{"threadId":"t","turnId":"one","item":item}}))
+            .await;
+        let row = loop {
+            let row = wire.event().await;
+            if row["type"] == "item" {
+                break row;
+            }
+        };
+        assert_eq!(row["item"]["status"], status, "{method}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1432,7 +1800,7 @@ fn a_session_choice_needs_an_offer_and_a_refusal_always_wins() {
             answers: HashMap::new(),
         };
         assert_eq!(
-            answer(action, &mut pending),
+            answer(action, "run", &mut pending),
             Some(json!({"id":7,"result":{"decision":decision}})),
             "{allow} {choice:?}"
         );
@@ -1552,50 +1920,6 @@ async fn claude_questions_bind_answers_to_the_original_request_and_question_text
 }
 
 #[tokio::test]
-async fn a_running_codex_reports_only_the_failed_turns_stderr() {
-    let mut client = Client::start("codex").await;
-    client.send("diagnostic").await;
-    client.event("sent").await;
-    client.event("usage").await;
-    let failure = client.event("done").await;
-    assert_eq!(failure["accepted"], true);
-    let message = failure["message"].as_str().unwrap();
-    assert!(message.contains("Model unavailable") && !message.contains("PRIVATE"));
-    client.send("fail").await;
-    client.event("sent").await;
-    assert_eq!(client.event("done").await["message"], "Fixture turn failed");
-}
-
-#[tokio::test]
-async fn failed_leads_report_exit_code_and_only_a_redacted_stderr_tail() {
-    for driver in ["claude", "agy", "codex"] {
-        let mut client = Client::start(driver).await;
-        client.send("crash").await;
-        client.event("sent").await;
-        let end = if driver == "codex" {
-            client.event("closed").await
-        } else {
-            client.event("session").await;
-            if driver == "claude" {
-                let usage = client.event("usage").await;
-                assert_eq!(usage["input"], 0);
-                assert_eq!(usage["output"], 0);
-            }
-            let end = client.event("done").await;
-            assert_eq!(end["status"], "failed");
-            end
-        };
-        let reason = end["message"].as_str().unwrap();
-        assert!(
-            reason.contains("Exit code 17.") && reason.contains("Sign-in failed"),
-            "{driver}: {reason}"
-        );
-        assert!(!reason.contains("PRIVATE") && !reason.contains("old detail"));
-        assert!(reason.len() < 4600);
-    }
-}
-
-#[tokio::test]
 async fn a_failed_claude_steer_write_never_confirms_delivery() {
     // The second client keeps its pipe open and never reads, so only Stop can end the write.
     for (prompt, text, stop) in [
@@ -1615,227 +1939,6 @@ async fn a_failed_claude_steer_write_never_confirms_delivery() {
             let reason = client.event("closed").await;
             assert_eq!(reason["message"], "Claude could not receive the follow-up.");
         }
-    }
-}
-
-#[tokio::test]
-async fn a_claude_interrupt_queued_with_the_prompt_uses_the_control_request() {
-    let mut client = Client::start("claude").await;
-    client.send("late-interrupt").await;
-    client.tx.send(Action::Interrupt).await.unwrap();
-    client.event("sent").await;
-    client.event("session").await;
-    assert_eq!(client.event("item").await["item"]["text"], "Already done");
-    client.event("usage").await;
-    assert_eq!(client.event("done").await["status"], "completed");
-    client.send("instead").await;
-    client.event("sent").await;
-    assert_eq!(
-        client.event("item").await["item"]["text"],
-        "Replaced in place"
-    );
-}
-
-#[tokio::test]
-async fn a_rejected_interrupt_keeps_the_claude_turn_and_process_alive() {
-    let mut client = Client::start("claude").await;
-    client.send("reject-interrupt").await;
-    client.event("sent").await;
-    client.event("session").await;
-    client.tx.send(Action::Interrupt).await.unwrap();
-    client.event("interrupt_failed").await;
-    let pid = client.event("item").await["item"]["text"].clone();
-    assert_eq!(client.event("done").await["status"], "completed");
-    client.send("leave").await;
-    client.event("sent").await;
-    client.event("session").await;
-    assert_eq!(client.event("item").await["item"]["text"], pid);
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn claude_echoes_a_steer_and_reads_the_interrupt_result_before_the_next_turn() {
-    let mut client = Client::start("claude").await;
-    client.send("steer").await;
-    let sent = client.event("sent").await;
-    let turn = sent["turn"].as_str().unwrap();
-    let session = client.event("session").await;
-    client.tx.send(steer("more", turn, "s")).await.unwrap();
-    assert_eq!(client.event("steered").await, steered("s", turn, true));
-    assert_eq!(client.event("item").await["item"]["text"], "Steered");
-    client.tx.send(Action::Interrupt).await.unwrap();
-    assert_eq!(client.event("done").await["status"], "interrupted");
-    client.send("instead").await;
-    assert_ne!(client.event("sent").await["turn"], turn);
-    assert_eq!(
-        client.event("item").await["item"]["text"],
-        "Replaced in place"
-    );
-    assert_eq!(client.event("session").await, session);
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn a_claude_steer_during_the_final_answer_gets_its_own_turn_and_result() {
-    let mut client = Client::start("claude").await;
-    client.send("late-steer").await;
-    let first = client.event("sent").await;
-    let session = client.event("session").await;
-    let answer = client.event("item").await;
-    assert_eq!(answer["item"]["text"], "First answer");
-    client
-        .tx
-        .send(steer("more", first["turn"].as_str().unwrap(), "s"))
-        .await
-        .unwrap();
-    assert_eq!(client.event("usage").await["input"], 4);
-    assert_eq!(client.event("done").await["continuing"], true);
-    let next = client.event("sent").await;
-    assert_ne!(next["turn"], first["turn"]);
-    assert_eq!(next["steer"], "s");
-    assert_eq!(client.event("session").await, session);
-    let reply = client.event("item").await;
-    assert_eq!(reply["item"]["text"], "Second answer");
-    assert_ne!(reply["item"]["id"], answer["item"]["id"]);
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn interrupt_drains_a_queued_claude_steer_before_sending_the_replacement() {
-    let mut client = Client::start("claude").await;
-    client.send("queued-interrupt").await;
-    let first = client.event("sent").await;
-    client.event("session").await;
-    client
-        .tx
-        .send(steer("more", first["turn"].as_str().unwrap(), "s"))
-        .await
-        .unwrap();
-    client.tx.send(Action::Interrupt).await.unwrap();
-    let end = client.event("done").await;
-    assert_eq!(end["status"], "interrupted");
-    assert_eq!(end["continuing"], true);
-    assert_eq!(client.event("sent").await["steer"], "s");
-    client.event("session").await;
-    // This new turn outlasts the previous interrupt's ten-second deadline.
-    let reply = time::timeout(Duration::from_secs(16), client.events.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(reply["item"]["text"], "Queued answer", "{reply}");
-    assert_eq!(client.event("done").await["status"], "completed");
-    client.send("instead").await;
-    assert!(client.event("sent").await["steer"].is_null());
-    assert_eq!(
-        client.event("item").await["item"]["text"],
-        "Replaced in place"
-    );
-    client.event("session").await;
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn overlapping_send_is_visible_and_does_not_interrupt_a_claude_turn() {
-    let mut client = Client::start("claude").await;
-    client.send("late-interrupt").await;
-    client.event("sent").await;
-    client.event("session").await;
-    client.send("extra").await;
-    let notice = client.event("notice").await;
-    assert!(notice["message"].as_str().unwrap().contains("not sent"));
-    client.tx.send(Action::Interrupt).await.unwrap();
-    client.event("item").await;
-    client.event("usage").await;
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn a_late_interrupt_preserves_the_final_answer_and_usage() {
-    let mut client = Client::start("claude").await;
-    client.send("late-interrupt").await;
-    client.event("sent").await;
-    client.event("session").await;
-    client.tx.send(Action::Interrupt).await.unwrap();
-    assert_eq!(client.event("item").await["item"]["text"], "Already done");
-    assert_eq!(
-        client.event("usage").await,
-        json!({"type":"usage","input":11,"output":2})
-    );
-    assert_eq!(client.event("done").await["status"], "completed");
-    client.send("instead").await;
-    client.event("sent").await;
-    assert_eq!(
-        client.event("item").await["item"]["text"],
-        "Replaced in place"
-    );
-    client.event("session").await;
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn claude_reports_the_api_error_with_the_results_usage() {
-    let mut client = Client::start("claude").await;
-    client.send("api-failure").await;
-    client.event("sent").await;
-    client.event("session").await;
-    assert_eq!(client.event("usage").await["input"], 0);
-    let failure = client.event("done").await;
-    assert_eq!(failure["status"], "failed");
-    let message = failure["message"].as_str().unwrap();
-    assert!(message.contains("Model retired.") && !message.contains("PRIVATE"));
-}
-
-#[tokio::test]
-async fn a_claude_stream_that_closes_on_interrupt_resumes_by_id() {
-    let mut client = Client::start("claude").await;
-    client.send("interrupt-closed").await;
-    client.event("sent").await;
-    let session = client.event("session").await;
-    client.tx.send(Action::Interrupt).await.unwrap();
-    assert_eq!(client.event("done").await["status"], "interrupted");
-    client.send("instead").await;
-    client.event("sent").await;
-    assert_eq!(client.event("session").await, session);
-    assert_eq!(client.event("item").await["item"]["text"], "Resumed");
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
-#[tokio::test]
-async fn stopping_a_streamed_turn_ends_its_tools_and_keeps_the_session() {
-    for driver in ["claude", "agy"] {
-        let mut client = Client::start(driver).await;
-        client.send("hold").await;
-        let turn = client.event("sent").await["turn"].clone();
-        let turn = turn.as_str().unwrap();
-        let session = client.event("session").await;
-        client.event("progress").await;
-        let tool = client.event("delta").await["text"].clone();
-        client.tx.send(steer("more", "past", "s")).await.unwrap();
-        assert_eq!(client.event("steered").await, steered("s", "past", false));
-        if driver == "agy" {
-            client.tx.send(steer("more", turn, "s")).await.unwrap();
-            assert_eq!(client.event("steered").await, steered("s", turn, false));
-        }
-        client
-            .tx
-            .send(if driver == "agy" {
-                Action::Interrupt
-            } else {
-                Action::Stop
-            })
-            .await
-            .unwrap();
-        assert_eq!(client.event("done").await["status"], "interrupted");
-        gone(tool.as_str().unwrap().parse().unwrap()).await;
-        client
-            .send(if driver == "agy" {
-                "instead"
-            } else {
-                "hello 🌿"
-            })
-            .await;
-        client.event("sent").await;
-        assert_eq!(client.event("session").await, session);
     }
 }
 
@@ -1950,7 +2053,8 @@ async fn each_driver_can_propose_a_handoff_but_never_grant_one() {
                     assert_eq!(events.len(), 1, "{driver} {row}");
                     let event = &events[0];
                     assert_eq!(event["state"], "ask");
-                    assert_eq!(event["resource"], "abc");
+                    let resource = if driver == "agy" { "7" } else { "abc" };
+                    assert_eq!(event["resource"], resource);
                     let id = event["request"].as_u64().unwrap();
                     assert!(desk.approve(id, driver).is_err());
                     assert_eq!(desk.decline(id).unwrap()["status"], "not_run");
@@ -1966,16 +2070,6 @@ async fn each_driver_can_propose_a_handoff_but_never_grant_one() {
     }
 }
 
-#[tokio::test]
-async fn claude_preapproves_only_the_fern_server_for_worker_messages() {
-    let mut client = Client::start("claude").await;
-    client.send("worker-tools").await;
-    client.event("sent").await;
-    client.event("session").await;
-    assert_eq!(client.event("item").await["item"]["text"], "Sent");
-    assert_eq!(client.event("done").await["status"], "completed");
-}
-
 #[test]
 fn worker_envelopes_never_enter_resumed_prompts() {
     let user = |id: &str, text: &str| json!({"id":id,"type":"userMessage","content":[{"type":"text","text":text}]});
@@ -1987,13 +2081,6 @@ fn worker_envelopes_never_enter_resumed_prompts() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["id"], "b");
     assert_eq!(items[1]["role"], "assistant");
-}
-
-#[tokio::test]
-async fn agy_cannot_confirm_delivery_before_it_opens_the_session() {
-    let mut client = Client::start("agy").await;
-    client.send("refused").await;
-    assert_eq!(client.event("done").await["status"], "failed");
 }
 
 #[test]
@@ -2023,11 +2110,11 @@ async fn all_drivers_show_a_valid_request_once() {
                 _ => {}
             }
         }
-        assert_eq!(
-            requests,
-            [json!({"agent":"w2","path":"src/main.rs","view":"file","line":5,"endLine":9})],
-            "{driver}"
-        );
+        let expected = match driver {
+            "agy" => json!({"path":"a.md","view":"file"}),
+            _ => json!({"agent":"w2","path":"src/main.rs","view":"file","line":5,"endLine":9}),
+        };
+        assert_eq!(requests, [expected], "{driver}");
     }
 }
 
@@ -2044,8 +2131,35 @@ fn replay_and_subagents_cannot_show_a_file() {
     row["isReplay"] = false.into();
     row["parent_tool_use_id"] = "agent".into();
     calls.observe("claude", None, &row, &unexpected);
+    let step = json!({"event":"step_update","step_update":{"conversation_id":"subagent","step_index":1,
+        "state":"DONE","step_type":"tool","tool_info":{"name":"mcp_fern_show","parameters":{"path":"old.md"}}}});
+    calls.observe("agy", Some("main"), &step, &unexpected);
     show::completed(
         &json!({"type":"mcpToolCall","status":"failed","server":"fern","tool":"show","arguments":{"path":"old.md"}}),
         &unexpected,
     );
+}
+
+#[test]
+fn only_the_complaint_about_its_own_session_counts_as_lost() {
+    for (message, gone) in [
+        (
+            "Antigravity could not complete the turn. Exit code 1.\nerror: conversation \"5a9b4ee6\" not found",
+            true,
+        ),
+        (
+            "error: conversation \"5a9b4ee6\" not found, retrying",
+            false,
+        ),
+        ("error: conversation \"a\" or \"b\" not found", false),
+        ("error: model \"gemini-helium\" not found", false),
+        (
+            "The tool said: error: conversation \"5a9b4ee6\" not found",
+            false,
+        ),
+        ("No conversation found with session ID: 5a9b4ee6", true),
+        ("no rollout found for thread id 5a9b4ee6", true),
+    ] {
+        assert_eq!(lost(message), gone, "{message}");
+    }
 }

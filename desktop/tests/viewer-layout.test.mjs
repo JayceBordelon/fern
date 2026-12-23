@@ -88,6 +88,14 @@ test("Source selection, long lines, late reads, restart, focus and narrow layout
     check($("#viewer").hidden, "new chat")
     await viewer.reset("r")
     check(pane.scrollTop === top && $(".viewer-status").textContent === "Lines 142 to 149", "restore")
+    // If the app ends before this file is on screen, the next start leaves it closed.
+    const source = data.get("main.ts"), reading = () => JSON.parse(localStorage.getItem("fern.viewer.v1.r")).reading
+    data.set("main.ts", new Promise(done => { resolve = done }))
+    const again = viewer.reset("r")
+    check(reading(), "no mark while a file is read")
+    resolve(source)
+    await again
+    check(!reading(), "a mark although the file is on screen")
     await viewer.open({path:"missing.ts"})
     check($(".code-notice") && $('[aria-label="Show in folder"],[aria-label="Reveal in Finder"]').hidden, "invalid destination")
     const back = $('[aria-label="Back"]')
@@ -182,6 +190,12 @@ test("Live diffs stay on the visible hunk and preserve the current worktree on r
     viewer.file({...file, seq:3}, true)
     await waitFor(() => $(".viewer-document .code-notice"))
     check($(".viewer-name").textContent === "test.ts", "jumped to another file")
+    // An agent whose changes nobody could read is in the list as well.
+    groups.push({author:"w4", files:{}, notice:"Git took too long."})
+    viewer.file({...file, seq:4}, true)
+    const listed = () => $(".viewer-files").innerText.replace(/\s+/g, " ")
+    await waitFor(() => listed().includes("w4"))
+    check(/w4 Git took too long\.$/.test(listed()), listed())
     groups.length = 0
     await viewer.open({agent:"w8", view:"diff"})
     check($(".viewer-name").textContent.includes("w8") && $(".code-notice").textContent === "No changes yet", "empty state")
@@ -662,7 +676,10 @@ test("Each file type gets a preview, and a damaged one gets a card", options, as
     check(all("li")[1].textContent === "src/<i>.rs1.2 KB" && status() === "First 2 of 5,000 items · 4 KB", status())
     data.set("a.docx", {kind:"document", text:"One\n<b>Two</b>", size:9})
     await viewer.open({path:"a.docx"})
-    check(all("p")[1].textContent === "<b>Two</b>", "document")
+    check(all("p")[1].textContent === "<b>Two</b>" && status() === "Text only", "document")
+    data.set("cut.docx", {kind:"document", text:"One\nTwo", clipped:true, size:9})
+    await viewer.open({path:"cut.docx"})
+    check(status() === "Text only · first 7 bytes", status())
 
     data.set("a.woff2", {...card, kind:"font", data:"data:font/woff2;base64," + font})
     await viewer.open({path:"a.woff2"})

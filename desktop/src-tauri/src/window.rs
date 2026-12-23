@@ -3,7 +3,7 @@ use rustix::fs::{FlockOperation, flock};
 use std::{
     ffi::OsStr,
     fs::{self, DirBuilder, File},
-    io::{self, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::Shutdown,
     os::unix::{
         ffi::OsStrExt,
@@ -41,8 +41,12 @@ pub fn claim(home: &Path, workspace: Option<&Path>) -> Result<Option<Only>, Stri
             return Ok(Some(only));
         }
         if let Ok(window) = UnixStream::connect(&socket) {
-            hand_over(window, workspace).map_err(|_| SILENT)?;
-            return Ok(None);
+            match hand_over(window, workspace) {
+                Ok(()) => return Ok(None),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+                // It ended before it answered. The window can be free now.
+                Err(_) => {}
+            }
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -115,6 +119,19 @@ mod tests {
         assert_eq!(launches.recv().unwrap(), Some("/my orchid".into()));
         assert!(claim(home.path(), None).unwrap().is_none());
         assert_eq!(launches.recv().unwrap(), None);
+    }
+
+    #[test]
+    fn a_launch_gets_the_window_of_a_process_that_ends_before_it_answers() {
+        let home = tempfile::tempdir().unwrap();
+        let first = claim(home.path(), None).unwrap().unwrap();
+        let next = thread::spawn({
+            let home = home.path().to_owned();
+            move || claim(&home, None).map(|only| only.is_some())
+        });
+        let launch = first.launches.accept().unwrap();
+        drop((launch, first));
+        assert_eq!(next.join().unwrap(), Ok(true));
     }
 
     #[test]

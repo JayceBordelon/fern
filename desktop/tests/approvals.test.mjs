@@ -296,3 +296,22 @@ test("Skipping unanswered Claude questions keeps the answers already chosen",asy
   assert.deepEqual(sent[0],{type:"respond",request:8,answers:{1:"Lint"}});
   assert.match(thread.textContent,/Which branch\?Skipped.*What to run\?Lint/);
 });
+
+test("An answered question shows the answer that was sent, whichever word about its end comes first",async()=>{
+  for(const [failure,shown] of [[null,/Which branch\?Next$/],[{code:"offline"},/Which branch\?Next$/],[{code:"gone"},/Which branch\?Closed$/]]){
+    const ui=setup(), {thread,prompts}=ui;
+    prompts.add({...questions,questions:questions.questions.slice(0,1)});
+    const [form]=thread.children;
+    form.all(n=>n.type==="radio")[1].checked=true;
+    let answered;
+    ui.reply=()=>new Promise((resolve,reject)=>{answered=()=>failure?reject(failure):resolve();});
+    form.onsubmit({preventDefault(){}});
+    // The daemon tells every window before it answers this one.
+    prompts.remove(8);assert.equal(prompts.size,0);
+    // The number can already belong to another question.
+    prompts.add(questions);
+    answered();await tick();
+    assert.match(form.textContent,shown);
+    assert.equal(prompts.size,1);assert.deepEqual(ui.errors,[]);
+  }
+});

@@ -10,6 +10,8 @@ const HOUR: i64 = 3_600_000;
 pub(super) struct Folders {
     /// The run and the agent whose folder the viewer shows.
     shown: std::sync::Mutex<Option<(String, String)>>,
+    /// The runs that a `/restart` closed. Their Orchestrator can still be connected for a moment.
+    closed: std::sync::Mutex<HashSet<String>>,
     /// When each folder that stayed was last looked at. Held while one folder is cleaned up.
     looked: Mutex<HashMap<PathBuf, i64>>,
     /// An agent this daemon knows nothing about ended before it.
@@ -20,6 +22,7 @@ impl Folders {
     pub(super) fn new() -> Self {
         Self {
             shown: std::sync::Mutex::default(),
+            closed: std::sync::Mutex::default(),
             looked: Mutex::default(),
             since: now_ms(),
         }
@@ -34,8 +37,10 @@ pub(crate) struct Kept {
     pub kept: Vec<(String, String)>,
 }
 
-/// An open task that still needs the folder `dir` of the agent `id`.
-fn needed<'a>(tasks: &'a [Task], run: &str, id: &str, dir: &Path) -> Option<&'a Task> {
+/// A task that still needs the folder `dir` of the agent `id`: an open one, or its own while the
+/// Orchestrator is there to grade the work, which `lead` says. After a `/restart` the branch keeps the
+/// work and a message brings the folder back.
+fn needed<'a>(tasks: &'a [Task], run: &str, id: &str, dir: &Path, lead: bool) -> Option<&'a Task> {
     let is = |who: &Option<String>| who.as_deref() == Some(id);
     let own: Vec<_> = tasks
         .iter()
@@ -45,18 +50,21 @@ fn needed<'a>(tasks: &'a [Task], run: &str, id: &str, dir: &Path) -> Option<&'a 
         let cwd = Path::new(cwd);
         cwd.starts_with(dir) || cwd.canonicalize().is_ok_and(|cwd| cwd.starts_with(dir))
     };
-    tasks.iter().filter(|t| t.state.open()).find(|t| {
-        let waits = |own: &&Task| {
-            t.after.contains(&own.id)
-                || t.parent.as_ref() == Some(&own.id)
-                || own.parent.as_ref() == Some(&t.id) && !own.extra.reported
-        };
-        t.cwd.as_ref().is_some_and(inside)
-            || t.run == run
-                && (is(&t.claimed_by)
-                    || is(&t.extra.previous)
-                    || t.created_by == id
-                    || own.iter().any(waits))
+    let undecided = own.iter().copied().find(|own| lead && own.undecided());
+    undecided.or_else(|| {
+        tasks.iter().filter(|t| t.state.open()).find(|t| {
+            let waits = |own: &&Task| {
+                t.after.contains(&own.id)
+                    || t.parent.as_ref() == Some(&own.id)
+                    || own.parent.as_ref() == Some(&t.id) && !own.extra.reported
+            };
+            t.cwd.as_ref().is_some_and(inside)
+                || t.run == run
+                    && (is(&t.claimed_by)
+                        || is(&t.extra.previous)
+                        || t.created_by == id
+                        || own.iter().any(waits))
+        })
     })
 }
 
@@ -80,8 +88,13 @@ impl Crew for Daemon {
         );
         let tasks = self.store.tasks(None).await;
         let tasks = tasks.context("The task queue could not be read.")?;
-        if let Some(task) = needed(&tasks, run, id, dir) {
-            anyhow::bail!("Task {} is still open and depends on it.", task.id);
+        let lead = self.led(run) && !self.folders.closed.lock().unwrap().contains(run);
+        if let Some(task) = needed(&tasks, run, id, dir, lead) {
+            let why = match task.undecided() {
+                true => "is not accepted yet",
+                false => "is still open and depends on it",
+            };
+            anyhow::bail!("Task {} {why}.", task.id);
         }
         Ok(guard)
     }
@@ -92,6 +105,12 @@ impl Daemon {
     pub(crate) fn view_folder(&self, folder: Option<(&str, &str)>) {
         *self.folders.shown.lock().unwrap() =
             folder.map(|(run, agent)| (run.to_owned(), agent.to_owned()));
+    }
+
+    /// After a `/restart` nobody looks at the folders of this run or grades its work.
+    pub(crate) fn leave_folders(&self, run: &str) {
+        self.view_folder(None);
+        self.folders.closed.lock().unwrap().insert(run.to_owned());
     }
 
     /// Cleans up one folder and keeps the reason if it stays. Returns what is left to delete.
@@ -261,13 +280,26 @@ mod tests {
             let mut other = task("t2", "lead", Some("w2"));
             change(&mut other);
             let mut tasks = vec![reported(own.clone()), other];
-            assert_eq!(needed(&tasks, "r", "w1", dir).is_some(), needs, "{name}");
+            assert_eq!(
+                needed(&tasks, "r", "w1", dir, true).is_some(),
+                needs,
+                "{name}"
+            );
             tasks[1].state = Stage::Cancelled;
-            assert!(needed(&tasks, "r", "w1", dir).is_none(), "{name}, closed");
+            assert!(
+                needed(&tasks, "r", "w1", dir, true).is_none(),
+                "{name}, closed"
+            );
         }
         // Its parent needs it until the result was delivered.
         let parent = task("t9", "lead", Some("w9"));
-        assert!(needed(&[own.clone(), parent.clone()], "r", "w1", dir).is_some());
-        assert!(needed(&[reported(own), parent], "r", "w1", dir).is_none());
+        assert!(needed(&[own.clone(), parent.clone()], "r", "w1", dir, true).is_some());
+        assert!(needed(&[reported(own.clone()), parent], "r", "w1", dir, true).is_none());
+
+        // Work that is not accepted keeps it while the Orchestrator is there.
+        let mut mine = reported(own);
+        mine.extra.rubric = Some(crate::rubric::Rubric::one());
+        let needs = |lead| needed(std::slice::from_ref(&mine), "r", "w1", dir, lead).is_some();
+        assert!(needs(true) && !needs(false));
     }
 }

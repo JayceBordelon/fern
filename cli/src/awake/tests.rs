@@ -10,13 +10,27 @@ fn agents(agents: usize) -> Work {
     Work { agents, ..NONE }
 }
 
-/// A Mac with an open lid, on its charger, whose service has turned sleep off.
+/// A Mac with an open lid, whose service has turned sleep off.
 fn ready() -> Power {
     Power {
         closed: Some(false),
         sleepless: true,
         ..Power::default()
     }
+}
+
+const SHUT: (&str, &str) = ("  \"AppleClamshellState\" = Yes\n", "Yes");
+
+fn mac((lid, causes): (&str, &str), off: &str, source: &str, charge: u8, level: u8) -> Power {
+    let state = match source {
+        "AC" => "charging; (no estimate)",
+        _ => "discharging; 1:39 remaining",
+    };
+    Power::mac(&format!(
+        "  \"SleepDisabled\" = {off}\n  \"AppleClamshellCausesSleep\" = {causes}\n{lid}\
+        Now drawing from '{source} Power'\n -InternalBattery-0 (id=36634723)\t{charge}%; {state} present: true\n\
+        com.apple.system.thermalpressurelevel {level}\n"
+    ))
 }
 
 fn service(dir: &Path) -> Service {
@@ -40,62 +54,59 @@ fn age(service: &Service) -> Option<u64> {
 
 #[test]
 fn the_power_report_of_each_system_is_understood() {
-    let mac = |(lid, causes): (&str, &str), off: &str, source: &str, level: u8| {
-        Power::mac(&format!(
-            "  \"SleepDisabled\" = {off}\n  \"AppleClamshellCausesSleep\" = {causes}\n{lid}\
-            Now drawing from '{source} Power'\n -InternalBattery-0 (id=36634723)\t20%; discharging; 1:39 remaining\n\
-            com.apple.system.thermalpressurelevel {level}\n"
-        ))
-    };
-    let shut = ("  \"AppleClamshellState\" = Yes\n", "Yes");
     let open = ("  \"AppleClamshellState\" = No\n", "Yes");
-    let power = |closed, battery, hot, sleepless| Power {
+    let power = |closed, battery, charger, hot, sleepless| Power {
         closed,
         battery,
+        charger,
         hot,
         sleepless,
     };
     for (name, seen, expected) in [
         (
             "closed beside another display",
-            mac((shut.0, "No"), "No", "AC", 0),
-            power(Some(false), None, false, false),
+            mac((SHUT.0, "No"), "No", "AC", 8, 0),
+            power(Some(false), Some(8), true, false, false),
         ),
         (
             "closed on battery",
-            mac(shut, "Yes", "Battery", 0),
-            power(Some(true), Some(20), false, true),
+            mac(SHUT, "Yes", "Battery", 20, 0),
+            power(Some(true), Some(20), false, false, true),
         ),
         (
             "open on a charger",
-            mac(open, "No", "AC", 1),
-            power(Some(false), None, false, false),
+            mac(open, "No", "AC", 8, 1),
+            power(Some(false), Some(8), true, false, false),
         ),
         (
             "serious heat",
-            mac(open, "No", "AC", 2),
-            power(Some(false), None, true, false),
+            mac(open, "No", "AC", 8, 2),
+            power(Some(false), Some(8), true, true, false),
         ),
         (
             "no lid",
-            mac(("", ""), "No", "AC", 0),
-            power(None, None, false, false),
+            mac(("", ""), "No", "AC", 8, 0),
+            power(None, Some(8), true, false, false),
         ),
-        ("no answer", Power::mac(""), power(None, None, false, false)),
+        (
+            "no answer",
+            Power::mac(""),
+            power(None, None, true, false, false),
+        ),
         (
             "Linux, closed on battery",
             Power::linux("state:      closed\nDischarging\n7\n"),
-            power(Some(true), Some(7), false, false),
+            power(Some(true), Some(7), false, false, false),
         ),
         (
             "Linux on a charger",
-            Power::linux("state:      open\nCharging\n7\n"),
-            power(Some(false), None, false, false),
+            Power::linux("state:      open\nCharging\n8\n"),
+            power(Some(false), Some(8), true, false, false),
         ),
         (
             "Linux without a lid",
             Power::linux(""),
-            power(None, None, false, false),
+            power(None, None, true, false, false),
         ),
     ] {
         assert_eq!(seen, expected, "{name}");
@@ -139,6 +150,66 @@ async fn the_computer_stays_awake_exactly_while_something_works() {
     };
     let battery = |n| Some(n);
     use Mode::{Closed, Off, Open};
+    // macOS says "charging" for every number here. Only the next one shows whether that is true.
+    let weak = |charge| mac(SHUT, "Yes", "AC", charge, 0);
+    let awake = "Awake, also with the lid closed";
+    let weak_charger = [
+        ("a weak charger", weak(22), Closed, awake, false),
+        (
+            "falling, but over the limit",
+            weak(21),
+            Closed,
+            awake,
+            false,
+        ),
+        (
+            "falling to the limit",
+            weak(20),
+            Off,
+            "Not kept awake: battery at 20 percent.",
+            true,
+        ),
+        (
+            "the same number",
+            weak(20),
+            Off,
+            "Not kept awake: battery at 20 percent.",
+            false,
+        ),
+        (
+            "falling on",
+            weak(8),
+            Off,
+            "Not kept awake: battery at 8 percent.",
+            false,
+        ),
+        ("rising", weak(9), Closed, awake, false),
+        (
+            "the same number after a rise",
+            weak(9),
+            Closed,
+            awake,
+            false,
+        ),
+        (
+            "no charger",
+            mac(SHUT, "Yes", "Battery", 9, 0),
+            Off,
+            "Not kept awake: battery at 9 percent.",
+            true,
+        ),
+        ("connected again", weak(9), Closed, awake, false),
+        (
+            "falling again",
+            weak(8),
+            Off,
+            "Not kept awake: battery at 8 percent.",
+            true,
+        ),
+        ("full", weak(100), Closed, awake, false),
+        ("still full", weak(100), Closed, awake, false),
+    ]
+    .map(|(name, power, held, state, noted)| (name, Closed, agents(1), power, held, state, noted));
     let mut failed = Vec::new();
     for (name, mode, work, power, held, state, noted) in [
         (
@@ -273,7 +344,8 @@ async fn the_computer_stays_awake_exactly_while_something_works() {
             Closed,
             agents(1),
             Power {
-                battery: None,
+                battery: battery(20),
+                charger: true,
                 ..shut()
             },
             Closed,
@@ -313,7 +385,10 @@ async fn the_computer_stays_awake_exactly_while_something_works() {
             "Awake: 1 agent working.",
             false,
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(weak_charger)
+    {
         let (said, note) = keeper.step(mode, work, async || power).await;
         let now = keeper.holder.as_ref().map_or(Off, |holder| holder.mode);
         let leased = MAC && age(&keeper.service).is_some_and(|age| age < 60);
@@ -329,7 +404,7 @@ async fn the_computer_stays_awake_exactly_while_something_works() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
     // The display went dark each time the lid was closed, and not at every look after that.
-    let dimmed = "displaysleepnow\n".repeat(if MAC { 2 } else { 0 });
+    let dimmed = "displaysleepnow\n".repeat(if MAC { 3 } else { 0 });
     while fs::read_to_string(&dark).unwrap_or_default() != dimmed {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

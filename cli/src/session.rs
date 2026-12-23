@@ -17,7 +17,7 @@ use crate::{
 use queue::Flight;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -90,6 +90,9 @@ pub(crate) struct Gate {
     pub(crate) busy: AtomicBool,
     /// The turn waits for the user's approval or answer.
     pub(crate) asking: AtomicBool,
+    /// The run of the session once the user wrote since the daemon started. Its client can start at
+    /// any time.
+    awake: Mutex<Option<String>>,
     /// Rings when an agent wrote to the Orchestrator of the session.
     mail: Notify,
     /// The agents that the last end of the daemon interrupted, each with its run.
@@ -107,6 +110,7 @@ impl Default for Gate {
         Self {
             busy: AtomicBool::new(false),
             asking: AtomicBool::new(false),
+            awake: Mutex::default(),
             mail: Notify::new(),
             ended: Mutex::default(),
             aside: Mutex::default(),
@@ -121,6 +125,10 @@ impl Gate {
     /// The run of the open session, which no cleanup may remove.
     pub(crate) fn run(&self) -> Option<String> {
         Some(self.open.lock().unwrap().as_ref()?.run.clone())
+    }
+
+    pub(crate) fn awake(&self, run: &str) -> bool {
+        self.awake.lock().unwrap().as_deref() == Some(run)
     }
 
     /// Tells the session that the database is new, because the old one was damaged.
@@ -214,8 +222,10 @@ struct Hub {
     /// What the client did not confirm yet, and until when it may.
     flight: Option<Flight>,
     late: Option<time::Instant>,
-    /// The message the user is changing.
-    editing: Option<String>,
+    /// The messages the user is changing.
+    editing: BTreeSet<String>,
+    /// The number of the draft it holds, as the window counts them.
+    drafted: u64,
     listed: Option<queue::Listed>,
     /// When to look for messages of agents. None until one comes.
     mail: Option<time::Instant>,
@@ -271,7 +281,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
     loop {
         // Without a window nobody finishes an edit or looks at a worktree.
         if hub.windows.is_empty() {
-            hub.editing = None;
+            hub.editing.clear();
             app.view_folder(None);
         }
         hub.flow().await;
@@ -289,16 +299,17 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
                 }
             },
             Some((number, event)) = heard.recv() => {
-                // What an earlier client still had to say belongs to no turn.
-                if hub.client.as_ref().is_some_and(|c| c.number == number) {
+                // What an earlier client still had to say belongs to no turn. Only its handoffs still
+                // say how they ended.
+                let handoff = event["type"] == "handoff"
+                    && event["request"].as_u64().is_some_and(|n| hub.handoffs.contains_key(&n));
+                if handoff || hub.client.as_ref().is_some_and(|c| c.number == number) {
                     hub.hear(event).await;
                 } else if number == FERN && event["run"] == *hub.session.run {
                     hub.add(json!({"type":"note","text":event["text"]}));
                 }
             }
-            _ = time::sleep_until(late), if hub.late.is_some() => {
-                (hub.late, hub.flight) = (None, None);
-            }
+            _ = time::sleep_until(late), if hub.late.is_some() => hub.overdue(),
             _ = app.session.mail.notified() => hub.mail = Some(time::Instant::now()),
             _ = time::sleep_until(mail), if mail > now => {}
             _ = closed(&hub.windows), if !hub.windows.is_empty() => {
@@ -445,7 +456,8 @@ impl Hub {
             waiting: Vec::new(),
             flight: None,
             late: None,
-            editing: None,
+            editing: BTreeSet::new(),
+            drafted: 0,
             listed: None,
             mail: Some(time::Instant::now()),
             asleep: true,
@@ -514,13 +526,13 @@ impl Hub {
             let _ = self.change(next).await;
         }
         self.look();
-        // A new window has no open editor.
-        self.editing = None;
+        // A new window has no open editors and counts its drafts from 1.
+        self.editing.clear();
+        self.drafted = 0;
         let (window, frames) = mpsc::channel(BACKLOG);
         for frame in self.frames().await {
             let _ = window.try_send(Arc::new(frame));
         }
-        self.handoffs.retain(|_, event| event["state"] != "done");
         self.windows.push(window);
         frames
     }
@@ -634,7 +646,13 @@ impl Hub {
     async fn call(&mut self, body: Value) -> Answer {
         let op = text(&body["op"]);
         match op.as_str() {
-            "send" => self.send(&body).await,
+            "send" => {
+                self.send(&body).await?;
+                // The user sent the result of a handoff.
+                self.handoffs
+                    .retain(|_, event| event["id"].is_null() || event["id"] != body["id"]);
+                Ok(json!({}))
+            }
             "edit" => self.edit(&body).await,
             "remove" => self.remove(&body).await,
             "again" => self.again(&body).await,
@@ -653,12 +671,16 @@ impl Hub {
                 Ok(json!({}))
             }
             "draft" => {
-                let draft = text(&body["text"]);
-                let next = Session {
-                    draft,
-                    ..self.session.clone()
-                };
-                self.change(next).await?;
+                // An older one can arrive last, because each request has its own connection.
+                let number = body["number"].as_u64().unwrap_or(self.drafted + 1);
+                if number > self.drafted {
+                    let next = Session {
+                        draft: text(&body["text"]),
+                        ..self.session.clone()
+                    };
+                    self.change(next).await?;
+                    self.drafted = number;
+                }
                 Ok(json!({}))
             }
             "page" => {
@@ -694,7 +716,7 @@ impl Hub {
     }
 
     async fn answer(&mut self, body: &Value) -> Answer {
-        let gone = || fault("gone", "The request has ended.");
+        let gone = || fault("gone", "This request has closed.");
         let request = body["request"].as_u64().ok_or_else(gone)?;
         let asked = self.open.get(&request).ok_or_else(gone)?;
         let answers = match &body["answers"] {
@@ -1004,8 +1026,11 @@ impl Hub {
     /// Ends the client's process and what depended on it.
     fn disconnect(&mut self) {
         self.client = None;
-        self.desk = Arc::new(Mutex::new(Desk::new(&self.session.driver)));
-        self.handoffs.clear();
+        let (desk, ended) = self.desk.lock().unwrap().next(&self.session.driver);
+        self.desk = Arc::new(Mutex::new(desk));
+        for event in ended {
+            let _ = self.events.send((self.clients, event));
+        }
         self.drop_present(&["tools", "compaction"]);
         if self.present.remove("grants").is_some() {
             self.tell(json!({"type":"grants","items":[]}));
@@ -1238,20 +1263,39 @@ impl Hub {
 
     /// An update of the daemon waits until nothing is on its way, and so does sleep.
     fn mark(&self) {
-        let busy = self.turn.is_some() || self.flight.is_some();
+        let busy = self.turn.is_some() || self.flight.is_some() || self.handing();
         self.app.session.busy.store(busy, SeqCst);
         self.app.session.asking.store(!self.open.is_empty(), SeqCst);
+        let awake = (!self.asleep).then(|| self.session.run.clone());
+        let before = std::mem::replace(&mut *self.app.session.awake.lock().unwrap(), awake.clone());
+        if before != awake {
+            for run in before.iter().chain(&awake) {
+                self.app.cleanup_disconnected_run(run);
+                self.app.queue_changed(run);
+            }
+        }
+    }
+
+    /// Whether another client makes a call that the user approved.
+    fn handing(&self) -> bool {
+        let runs = |event: &Value| event["state"] != "ask" && event["state"] != "done";
+        self.handoffs.values().any(runs)
     }
 
     // ---- one tool call by another client
 
-    /// Without a window the result waits for the next one.
-    fn handed(&mut self, event: Value) {
+    /// A window that opens later gets the whole call with its latest state. A result waits until the user
+    /// sends or dismisses it, but only in memory, because it can hold a reply.
+    fn handed(&mut self, mut event: Value) {
         let request = event["request"].as_u64().unwrap_or_default();
-        if event["state"] == "done" && !self.windows.is_empty() {
-            self.handoffs.remove(&request);
-        } else {
+        if event["state"] == "done" {
+            event["id"] = uuid::Uuid::new_v4().to_string().into();
             self.handoffs.insert(request, event.clone());
+        } else {
+            let whole = self.handoffs.entry(request).or_insert_with(|| json!({}));
+            for (key, value) in event.as_object().into_iter().flatten() {
+                whole[key] = value.clone();
+            }
         }
         self.tell(event);
     }
@@ -1267,6 +1311,12 @@ impl Hub {
                 self.handed(event);
             }
             Some("stop") => self.desk.lock().unwrap().stop(request),
+            Some("dismiss") => {
+                let done = |event: &Value| event["state"] == "done";
+                if self.handoffs.get(&request).is_some_and(done) {
+                    self.handoffs.remove(&request);
+                }
+            }
             Some("approve") => {
                 let client = text(&body["client"]);
                 let (model, effort) = crate::handoff::route(&client)

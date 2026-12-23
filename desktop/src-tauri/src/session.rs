@@ -27,6 +27,8 @@ pub async fn session_open(
     code: State<'_, Code>,
     window: WebviewWindow,
 ) -> Result<(), ()> {
+    // The page asks for this when the user opens the app, tries again or sends a message.
+    fern::transport::clear_stopped();
     let (chat, code) = (chat.shown.clone(), code.inner().clone());
     let mut task = bridge.0.lock().await;
     if let Some(old) = task.take() {
@@ -43,7 +45,8 @@ pub async fn session_open(
     Ok(())
 }
 
-/// Returns only when the daemon cannot start. Every other end of the stream opens a new one.
+/// Returns only when the daemon cannot start or the user stopped it. Every other end of the stream
+/// opens a new one.
 async fn follow(
     shown: &Mutex<Option<Shown>>,
     code: &Code,
@@ -53,7 +56,7 @@ async fn follow(
     // The daemon looks at these only while the session is empty.
     let mut body = json!({"op":"open","workspace":asked_workspace(),"solo":solo()});
     loop {
-        wait_for_service(&tools, &|_| emit(&json!({"type":"engine_wait"}))).await?;
+        wait_for_service(&tools, &|| emit(&json!({"type":"engine_wait"}))).await?;
         if let Ok(mut frames) = daemon().open(&body).await {
             let mut driver = String::new();
             let mut open = false;
@@ -107,10 +110,11 @@ fn failure(frame: &Value) -> Option<(&'static str, &'static str)> {
 pub async fn session(window: WebviewWindow, body: Value) -> Result<Value, Value> {
     // The old chat goes to the daemon before the window opens the session, so this can come first.
     if body["op"] == "adopt" {
-        let emit = |_: Value| {
+        fern::transport::clear_stopped();
+        let waits = || {
             let _ = window.emit(EVENT, json!({"type":"engine_wait"}));
         };
-        let ready = async { wait_for_service(&find()?, &emit).await };
+        let ready = async { wait_for_service(&find()?, &waits).await };
         ready
             .await
             .map_err(|message| json!({"code":"offline","message":message}))?;
@@ -121,6 +125,39 @@ pub async fn session(window: WebviewWindow, body: Value) -> Result<Value, Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{chat::CLOSED, code::viewer::view_load};
+    use tauri::{Manager, async_runtime::block_on};
+
+    #[test]
+    fn the_viewer_opens_files_only_for_the_session_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().canonicalize().unwrap();
+        std::fs::write(workspace.join("plan.md"), "# Plan").unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(Chat::default());
+        app.manage(Code::default());
+        let load = |run: &str, path: &str, view: Option<&str>| {
+            let request = json!({"run":run,"path":path,"view":view});
+            let request = serde_json::from_value(request).unwrap();
+            block_on(view_load(app.state(), app.state(), request))
+        };
+        assert_eq!(load("r1", "plan.md", None), Err(CLOSED.into()));
+
+        let opened = json!({"type":"session","run":"r1","workspace":workspace});
+        *block_on(app.state::<Chat>().shown.lock()) = Shown::of(&opened);
+        assert_eq!(load("r2", "plan.md", None), Err(CLOSED.into()));
+        assert!(load("r1", "gone.md", None).is_err());
+        let page = load("r1", "plan.md", None).unwrap();
+        assert_eq!(
+            (&page["kind"], &page["agent"]),
+            (&json!("markdown"), &json!("lead"))
+        );
+        let source = load("r1", "plan.md", Some("file")).unwrap();
+        assert_eq!(
+            (&source["kind"], &source["text"]),
+            (&json!("source"), &json!("# Plan"))
+        );
+    }
 
     #[test]
     fn the_failure_history_gets_a_code_for_each_failure_and_no_text() {

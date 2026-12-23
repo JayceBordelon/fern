@@ -13,6 +13,7 @@ function element(localName){
     get childNodes(){return this.children;},
     set textContent(text){this.children=text?[text]:[];},
     get textContent(){return this.children.map(n=>n.textContent??n).join("");},
+    addEventListener(type,act){this["on"+type]=act;},
     scrollIntoView(){},setSelectionRange(v){this.selectionStart=this.selectionEnd=v;},
     querySelectorAll(tag){
       const matches=[];
@@ -32,6 +33,7 @@ function setup(t){
   globalThis.ResizeObserver=class{observe(){}};
   globalThis.matchMedia=()=>({matches:true});
   globalThis.cancelAnimationFrame=()=>{};
+  globalThis.getSelection=()=>({isCollapsed:true});
   const timeline=new Timeline({formatError:()=>assert.fail("markdown failed"),restore:value=>{nodes.restored=value;}});
   t.after(()=>timeline.clear());
   timeline.state("turn");timeline.begin("test","Astra","High");
@@ -52,6 +54,7 @@ test("Output growing before a queued scroll keeps following, but scrolling up pa
   log.onscroll();
   tl.scroll();
   assert.equal(log.scrollTop,480);
+  log.onwheel({deltaX:0,deltaY:-300});
   log.scrollTop=180;
   log.onscroll();
   log.scrollHeight+=150;

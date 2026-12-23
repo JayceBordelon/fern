@@ -33,12 +33,15 @@ const request=body=>invoke("session",{body});
 // What the last `session` frame and the events after it said. The daemon owns all of it.
 let run=null,workspace=null,route={},online=false,empty=true,phase="",toolStatus="",oldest=0,frame=0;
 let models=[],trouble=null,refused=null,viewing=null,turn=null;
-// The message the daemon has not answered yet, and what belongs to messages it took.
-let sending=null, reviewing=false, composingDraft=false;
+// The message the daemon has not answered yet, one it never answered, and what belongs to messages it took.
+let sending=null, doubt=null, reviewing=false, composingDraft=false;
 const outgoing=new Map();
 let recall,historyPanel,handoffs,queue,attachments,keys;
 // Stop waits for a compaction to finish. A second Stop ends the turn at once.
 let stopLater=false;
+// The app gave up on the daemon, which it says in the trouble. The next message tries again first.
+const over=()=>!online&&!!trouble&&!trouble.offer?.length;
+let resubmit=false;
 function receipt(value){
   $("receipt").textContent=value;
   $("receipt").hidden=!value;
@@ -52,7 +55,7 @@ async function local(area,body){
   return response;
 }
 function canSend(){
-  return online&&!sending&&!reviewing&&!composingDraft&&!attachments?.busy()&&!!model.value&&
+  return (online||over())&&!sending&&!reviewing&&!composingDraft&&!attachments?.busy()&&!!model.value&&
     (!!message.value.trim()||!!attachments?.values().length);
 }
 function updateCompose(){
@@ -101,17 +104,33 @@ function options(preferred,level){
 function applyRoute({driver:client,model,effort,workspace:folder}){
   const moved=folder!==workspace;
   route={driver:client,model,effort,workspace:folder};
-  workspace=folder;driver.value=client;
-  options(model,effort);
+  workspace=folder;
+  // The controls keep a choice that is still on its way.
+  if(!changes)showRoute();
   if(!moved)return;
   historyPanel.reset();recall.reset();inventory(null);
 }
-async function changeRoute(body){
-  try{
-    await request({op:"route",...body});
-    applyRoute({...route,driver:driver.value,...body});error(null);
-  }catch(reason){applyRoute(route);error(reason);}
-  render();
+function showRoute(){
+  driver.value=route.driver;
+  options(route.model,route.effort);
+}
+// One change at a time, because two requests can overtake each other. Only the last choice counts, and
+// the "route" event says what the daemon made of it.
+let choice=null, changes=null;
+function changeRoute(body){
+  choice={...choice,...body};
+  return changes??=(async()=>{
+    let known;
+    while(choice){
+      const body=choice, before=route;
+      choice=null;
+      try{await request({op:"route",...body});known=route!==before;error(null);}
+      catch(reason){known=true;error(reason);}
+    }
+    changes=null;
+    if(known)showRoute();
+    render();
+  })();
 }
 function render(){
   const busy=!!phase, start=!!run&&empty;
@@ -170,7 +189,7 @@ function inventory(next){
   if(next)observeConnections(next);
   else observeConnections();
 }
-function setTrouble(next){trouble=next;blocked();}
+function setTrouble(next){trouble=next;if(next)resubmit=false;blocked();}
 function refuse(next){refused=next;blocked();}
 async function restart(){
   refuse(null);
@@ -227,13 +246,18 @@ if(!nativeSizing){
   }).observe($("composer"));
 }
 // The daemon keeps the text in the composer, so a closed window loses nothing.
-let saved="", saving=null;
+// Two writes can arrive in either order, so each has a number and only the last answer counts.
+let saved="", saving=null, drafts=0;
 async function saveDraft(){
   clearTimeout(saving);saving=null;
   const text=message.value;
   if(text===saved||!online)return;
-  saved=text;
-  try{await request({op:"draft",text});}catch{saved=null;}
+  const number=++drafts;
+  saved=null;
+  try{
+    await request({op:"draft",text,number});
+    if(number===drafts)saved=text;
+  }catch{/* The next change or connection saves it. */}
 }
 function write(value){
   message.value=value;autosize();updateCompose();
@@ -242,7 +266,7 @@ function write(value){
 function open(m){
   const first=!run, other=run!==m.run;
   frame++;
-  if(other){outgoing.clear();sending=null;}
+  if(other){outgoing.clear();sending=doubt=null;}
   run=m.run;online=true;turn=null;oldest=m.rows[0]?.seq??0;
   empty=m.empty;
   phase=toolStatus="";stopLater=false;
@@ -261,14 +285,18 @@ function open(m){
   }
   if(empty)receipt(m.rows.filter(row=>row.type==="note").map(row=>row.text).join(" "));
   else if(first)elsewhere();
-  // Text written since the last frame is newer than what the daemon has.
-  if(other&&!(first&&message.value)){saved=m.draft;write(m.draft);}
+  // Text in the window is newer than what the daemon has.
+  drafts++;saved=m.draft;
+  if(first&&!message.value)write(m.draft);
   else void saveDraft();
   if(viewing)request({op:"viewing",agent:viewing}).catch(()=>{});
   if(first)void adoptRoute(saved=>empty&&models.some(m=>m.id===saved.model)&&changeRoute(saved));
   render();
   if(other)message.focus();
+  const again=resubmit&&!other;
+  resubmit=false;
   if(sending)void deliver();
+  else if(again)$("composer").requestSubmit();
 }
 function grants(items){
   $("grants").replaceChildren(...items.length?items.map(item=>{
@@ -286,6 +314,9 @@ function delivered(id){
 }
 function receive(m){
   if(m.type==="session")return open(m);
+  // The daemon shows the message, so it has it, whatever became of the answer.
+  if(["turn","said","waiting"].includes(m.type))for(const {id} of m.items??[m])
+    for(const sent of [sending,doubt])if(sent?.body.id===id)accepted(sent);
   switch(m.type){
     case "offline":
       online=false;receipt("Lost the connection to the daemon. Reconnecting…");
@@ -294,7 +325,8 @@ function receive(m){
       receipt("Fern was updated. The previous daemon still runs agents, so this window connects when they finish.");
       break;
     case "trouble":
-      if(!run)receipt("");
+      // Without a connection it is the reason why the app no longer tries.
+      if(!online)receipt("");
       setTrouble(m.message?m:null);break;
     case "turn":
       turn=m;phase="turn";stopLater=false;error(null);receipt("");
@@ -355,21 +387,36 @@ function receive(m){
 }
 // The same id twice is one message, so a send without an answer is repeated after the next frame.
 async function deliver(){
-  const current=sending, {body,draft,answer}=current;
+  const current=sending, {body}=current, connection=frame;
   render();
+  // It runs on the model that was chosen before it.
+  await changes;
   try{await request(body);}
   catch(reason){
-    if(current!==sending||reason?.code==="offline")return;
-    sending=null;outgoing.delete(body.id);
+    if(reason?.code==="offline"){
+      // The stream ends as well if the daemon is gone. If it holds, no frame comes that could help.
+      await new Promise(resolve=>setTimeout(resolve,1000));
+      if(!online||connection!==frame)return;
+    }
+    if(current!==sending)return;
+    sending=null;
+    if(reason?.code==="offline")doubt=current;
+    else outgoing.delete(body.id);
     error(reason);render();
     return;
   }
-  if(current!==sending)return;
-  sending=null;
+  if(current===sending)accepted(current);
+}
+function accepted(current){
+  const {body,draft,answer}=current;
+  if(current===doubt)error(null);
+  sending=doubt=null;
   answer.accept?.();
-  if(body.images)attachments.clear();
   recall.clear();
-  if(message.value===draft)write("");
+  if(message.value===draft){
+    write("");
+    if(body.images)attachments.clear();
+  }
   void saveDraft();
   render();
 }
@@ -404,13 +451,14 @@ function elsewhere(){
 }
 function launched(folder){
   asked=folder;
+  if(over())return void connect();
   if(!run)return;
   if(empty&&folder&&folder!==workspace)void changeRoute({workspace:folder});
   else elsewhere();
 }
 async function connect(){
   setTrouble(null);
-  if(!run)setTimeout(()=>{if(!run&&!trouble&&$("receipt").hidden)receipt("Connecting to the daemon…");},400);
+  if(!online)setTimeout(()=>{if(!online&&!trouble&&$("receipt").hidden)receipt("Connecting to the daemon…");},400);
   try{
     await adopt(request);
     await invoke("session_open");
@@ -462,27 +510,36 @@ async function start(){
     handoffs.observe(list);
     return list;
   });
-  const handoff=body=>request({op:"handoff",...body});
+  const handoff=body=>request({op:"handoff",...body}), results=new Map();
   handoffs=createHandoffs({
     mount:$("handoffs"),error,text:info.handoff,
     answer:({request,client})=>handoff({request,client,action:client?"approve":"decline"}),
     stop:({request})=>handoff({request,action:"stop"}),
-    deliver:report=>{
-      // Keep the result local until the user chooses to share this particular reply.
+    deliver:(report,{request:number,id=crypto.randomUUID()})=>{
+      // Keep the result local until the user chooses to share this particular reply. The daemon keeps it
+      // until then as well, and takes the message with its id as the answer.
       const original=run, panel=text("details","","handoff-result");
       const review=text("summary","Handoff result · Review before sharing");
       const share=text("button","Send update to "+driverName());
       share.type="button";
-      const id=crypto.randomUUID();
       share.onclick=async()=>{
         if(run!==original||share.disabled)return;
         share.disabled=true;
-        try{await request({op:"send",id,text:report});share.textContent="Added to this conversation";}
+        try{await request({op:"send",id,text:report});share.textContent="Added to this conversation";dismiss.remove();}
         catch(reason){share.disabled=false;error(reason);}
       };
       const setup=text("button","Set up access for "+driverName());
       setup.type="button";setup.onclick=()=>{$("settings").click();$("connections-panel").open=true;};
-      panel.append(review,text("pre",report),share,setup);panel.open=true;
+      const dismiss=text("button","Dismiss");
+      dismiss.type="button";
+      dismiss.onclick=async()=>{
+        try{await handoff({request:number,action:"dismiss"});panel.remove();message.focus();}
+        catch(reason){error(reason);}
+      };
+      panel.append(review,text("pre",report),share,setup,dismiss);panel.open=true;
+      // A no that seemed lost can still get its answer.
+      results.get(number)?.remove();
+      results.set(number,panel);
       $("messages").append(panel);
       return true;
     },
@@ -490,7 +547,8 @@ async function start(){
   });
   attachments=initImages($("attachments"),$("chat"),message,updateCompose);
   queue=createFollowups({mount:$("outbox"),request,error,
-    removed:id=>{outgoing.get(id)?.settled?.("removed");outgoing.delete(id);}});
+    removed:id=>{outgoing.get(id)?.settled?.("removed");outgoing.delete(id);},
+    unsaved:text=>{write([message.value,text].filter(Boolean).join("\n\n"));void saveDraft();}});
   model.onchange=()=>{
     if(driver.value!==current().harness)toolStatus="";
     driver.value=current().harness;
@@ -567,6 +625,7 @@ async function start(){
   }
   async function submit(now){
     if(!canSend()||keys.select()||!supportedImages())return;
+    if(!online){resubmit=true;return connect();}
     if(now&&handoffs.size){error("Finish the handoff before sending.");return;}
     if(!workspace)await choose();
     if(!workspace||!canSend())return;
@@ -582,6 +641,9 @@ async function start(){
     const answer=quoted(draft), body={op:"send",id:crypto.randomUUID(),text:answer.text};
     if(images.length)body.images=images;
     if(picked?.selected.length)body.wire=answer.text+picked.wire.slice(draft.length);
+    // Sent again as it was, a message without an answer keeps its id.
+    const same=({text,wire,images})=>JSON.stringify([text,wire,images]);
+    if(doubt&&same(doubt.body)===same(body))body.id=doubt.body.id;
     if(now)body.now=true;
     outgoing.set(body.id,{picked,settled:answer.settled,images:body.images});
     sending={body,draft,answer};

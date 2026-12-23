@@ -6,7 +6,9 @@ mod claude;
 mod images;
 pub mod inventory;
 mod permissions;
-pub(crate) use permissions::identifier;
+pub(crate) use agy::called as agy_called;
+pub(crate) use permissions::{identifier, unseen};
+pub(crate) use stderr::Tail;
 mod progress;
 mod show;
 mod stderr;
@@ -97,7 +99,7 @@ impl Tools {
     ) -> Result<crate::harness::DesktopHarness> {
         crate::harness::desktop_harness(name, model, self.exe(name), &self.path, cwd)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| sentence(&e))
     }
 }
 
@@ -111,34 +113,6 @@ pub struct Open {
     /// Works alone, without the tools for agents.
     #[serde(skip)]
     pub solo: bool,
-}
-
-impl Open {
-    pub fn prepare(&mut self) -> Result<String> {
-        if !self.workspace.is_absolute() || !self.workspace.is_dir() {
-            return Err(
-                "This folder is missing. Restore it, or start a new chat in another one.".into(),
-            );
-        }
-        self.workspace = self
-            .workspace
-            .canonicalize()
-            .map_err(|_| "Cannot open this workspace.")?;
-        if !crate::router::driver_model(&self.driver, &self.model) {
-            return Err("Choose an available model for this harness.".into());
-        }
-        match (&self.thread, &self.run) {
-            (Some(_), Some(run))
-                if run.len() == 33
-                    && run.starts_with('r')
-                    && run[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
-            {
-                Ok(run.clone())
-            }
-            (_, None) => Ok(format!("r{}", Uuid::new_v4().simple())),
-            _ => Err("Invalid saved conversation.".into()),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -201,8 +175,8 @@ pub async fn drive(
     )
     .await
     .map_err(|error| {
-        if error.is::<time::error::Elapsed>() {
-            error.to_string()
+        if error.is::<time::error::Elapsed>() || error.is::<crate::harness::NotInstalled>() {
+            sentence(&error)
         } else {
             "Could not configure Codex. Check the local Codex installation and project settings."
                 .into()
@@ -218,7 +192,7 @@ pub async fn drive(
     let stdout = child.stdout.take().ok_or(GONE)?;
     let mut group = stream::Group::of(&child);
     emit(json!({"type":"process","pid":child.id()}));
-    let mut stderr = stderr::Stderr::drain(&mut child)?;
+    let mut stderr = stderr::Stderr::drain(&mut child, "codex")?;
     let result = conversation(stdin, stdout, options, run, rx, &|mut event| {
         stderr.settle(&mut event);
         emit(event);
@@ -227,19 +201,72 @@ pub async fn drive(
     // Both pipes are closed, so Codex can exit by itself before its group is stopped.
     group.finish(&mut child).await;
     match result {
-        Err(reason) => Err(stderr.explain(&mut child, "Codex", reason).await),
+        Err(reason) => Err(stderr.explain(&mut child, reason).await),
         Ok(()) => Ok(()),
     }
 }
 
 /// Whether the client says that it has no session with this ID.
 pub(crate) fn lost(message: &str) -> bool {
-    [
-        "No conversation found with session ID",
-        "no rollout found for thread id",
-    ]
-    .iter()
-    .any(|text| message.contains(text))
+    let agy = |line: &str| {
+        line.strip_prefix("error: conversation \"")
+            .and_then(|rest| rest.strip_suffix("\" not found"))
+            .is_some_and(|id| !id.contains('"'))
+    };
+    message.contains("No conversation found with session ID")
+        || message.contains("no rollout found for thread id")
+        || message.lines().any(agy)
+}
+
+/// Whether the client says that it has no login, in its answer or in its error output. Codex only says
+/// so when it is asked, see `no_login`.
+fn signed_out(driver: &str, message: &str, errors: &str) -> bool {
+    message == crate::harness::signed_out(driver)
+        || match driver {
+            "claude" => message.starts_with("Not logged in"),
+            "agy" => errors.lines().any(|line| {
+                let line = line.to_ascii_lowercase();
+                line.starts_with("error: authentication required")
+            }),
+            _ => false,
+        }
+}
+
+/// The error of Claude Code with a command that works here, if it asks for `/login`, which only its own
+/// terminal has.
+fn asks_login(driver: &str, message: &str) -> Option<String> {
+    let ask = "un /login";
+    (driver == "claude" && message.contains(ask))
+        .then(|| message.replace(ask, "un claude auth login in a terminal"))
+}
+
+/// Whether a failed Codex turn was refused for its credentials.
+fn unauthorized(error: &Value) -> bool {
+    let info = &error["codexErrorInfo"];
+    let mut kinds = info
+        .as_object()
+        .into_iter()
+        .flat_map(|kinds| kinds.values());
+    info == "unauthorized" || kinds.any(|kind| kind["httpStatusCode"] == 401)
+}
+
+/// Whether Codex answers `account/read` with no account although its provider needs one. A custom
+/// provider needs none.
+fn no_login(account: &Value) -> bool {
+    account["account"].is_null() && account["requiresOpenaiAuth"] == true
+}
+
+/// An error of the harness code as a sentence for the chat.
+fn sentence(error: &anyhow::Error) -> String {
+    let error = error.to_string();
+    let mut message = error.trim_start_matches("fern: ").to_owned();
+    if let Some(first) = message.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    if !message.ends_with(['.', '!', '?']) {
+        message.push('.');
+    }
+    message
 }
 
 fn request(id: u64, method: &str, params: Value) -> Value {
@@ -548,6 +575,7 @@ fn ask(
     message: &Value,
     changes: Option<permissions::Changes>,
     token: u64,
+    run: &str,
     pending: &mut HashMap<u64, Pending>,
     emit: &impl Fn(Value),
 ) -> Option<Value> {
@@ -566,7 +594,7 @@ fn ask(
         | "mcpServer/elicitation/request" => {
             if !duplicate
                 && !full
-                && let Some(mut view) = permissions::prompt(message, changes.as_ref())
+                && let Some(mut view) = permissions::prompt(message, changes.as_ref(), run)
             {
                 view["type"] = "approval".into();
                 view["request"] = token.into();
@@ -577,9 +605,9 @@ fn ask(
             emit(if full {
                 json!({"type":"notice","message":"Fern declined a request because too many others are waiting. Answer those first."})
             } else {
-                json!({"type":"notice","approval":true,"message":permissions::decline_reason(message, duplicate)})
+                json!({"type":"notice","approval":true,"message":permissions::decline_reason(message, duplicate, run)})
             });
-            permissions::decide(message, None, false, &HashMap::new())
+            permissions::decide(message, None, false, &HashMap::new(), run)
         }
         "item/tool/requestUserInput" => {
             let qs = p["questions"].as_array().map_or(&[][..], Vec::as_slice);
@@ -613,7 +641,7 @@ fn ask(
     Some(json!({"id":id,"result":result}))
 }
 
-fn answer(action: Action, pending: &mut HashMap<u64, Pending>) -> Option<Value> {
+fn answer(action: Action, run: &str, pending: &mut HashMap<u64, Pending>) -> Option<Value> {
     match action {
         Action::Decide {
             request,
@@ -628,9 +656,9 @@ fn answer(action: Action, pending: &mut HashMap<u64, Pending>) -> Option<Value> 
             // A refusal wins over any choice sent with it.
             let result = match choice {
                 Some(choice) if allow => {
-                    permissions::decide_choice(&message, changes, choice.as_str(), &answers)
+                    permissions::decide_choice(&message, changes, choice.as_str(), &answers, run)
                 }
-                _ => permissions::decide(&message, changes, allow, &answers),
+                _ => permissions::decide(&message, changes, allow, &answers, run),
             };
             Some(json!({"id":message["id"],"result":result}))
         }
@@ -677,13 +705,18 @@ async fn conversation(
     let mut steering: Option<Steer> = None;
     // This turn's messages, with the ID of each steer, until Codex echoes them.
     let mut said: Vec<(Option<String>, String)> = Vec::new();
+    // The error that ends this turn, until the turn says so itself.
+    let mut fault: Option<Value> = None;
+    // The end of a refused turn, until Codex says whether it has a login.
+    let mut refused: Option<(u64, Value)> = None;
     let mut stop = false;
     let mut stopping = false;
     let mut deadline = time::Instant::now() + Duration::from_secs(45);
     write(&mut out,request(1,"initialize",json!({"capabilities":{"requiredHumanApproval":true,"experimentalApi":true,"requestAttestation":false,"extensions":{"openai/form":{}}},"clientInfo":{"name":"fern_desktop","title":"Fern","version":crate::VERSION}}))).await?;
     loop {
         tokio::select! {
-            _=time::sleep_until(deadline),if thread.is_empty() || starting.is_some() || stopping=>{
+            _=time::sleep_until(deadline),if thread.is_empty() || starting.is_some() || stopping || refused.is_some()=>{
+                if let Some((_,done))=refused.take() {emit(done);continue;}
                 return Err("Codex timed out.".into());
             }
             _=time::sleep_until(quiet.due()),if !turn.is_empty() && !quiet.told=>emit(quiet.tell()),
@@ -729,12 +762,16 @@ async fn conversation(
                     }
                     Action::Stop|Action::Interrupt=> {stop=starting.is_some() || !turn.is_empty();}
                     answer_action=> {
-                        if let Some(reply)=answer(answer_action,&mut pending){ write(&mut out,reply).await?; }
+                        if let Some(reply)=answer(answer_action,run,&mut pending){ write(&mut out,reply).await?; }
                     }
                 }
             }
             line=lines.try_next()=>{
-                let raw=line.map_err(|_|GONE)?.ok_or(GONE)?;
+                let Ok(Some(raw))=line else {
+                    if let Some((_,done))=refused.take() {emit(done);}
+                    if let Some(message)=fault.take() {emit(json!({"type":"notice","message":message}));}
+                    return Err(GONE.into());
+                };
                 if let Some(event)=quiet.heard() {emit(event);}
                 if raw.trim().is_empty(){continue;}
                 let msg:Value=serde_json::from_str(&raw).map_err(|_|"Invalid Codex response.")?;
@@ -743,14 +780,14 @@ async fn conversation(
                 let active=!stopping && !turn.is_empty() && p["threadId"]==thread && p["turnId"]==turn
                     && p.get("turn").is_none_or(|t| t["id"]==turn);
                 if !method.is_empty() && msg.get("id").is_some(){
-                    next+=1;
+                    let token=crate::request_number();
                     let changes=if method==permissions::EDIT {
-                        if active {items.take(p,next)} else {None}
+                        if active {items.take(p,token)} else {None}
                     } else if p["threadId"].as_str().is_some_and(|id|id!=thread) || p["turnId"].as_str().is_some_and(|id|id!=turn) {
                         write(&mut out,json!({"id":msg["id"],"error":{"code":-32602,"message":"Wrong conversation"}})).await?;
                         continue;
                     } else {None};
-                    if let Some(reply)=ask(&msg,changes,next,&mut pending,emit){
+                    if let Some(reply)=ask(&msg,changes,token,run,&mut pending,emit){
                         write(&mut out,reply).await?;
                     }
                     continue;
@@ -770,6 +807,14 @@ async fn conversation(
                             listing=Some(next);
                             write(&mut out,request(next,"mcpServerStatus/list",json!({"threadId":thread,"detail":"toolsAndAuthOnly","cursor":cursor}))).await?;
                         } else {emit(std::mem::take(&mut servers).event());}
+                        continue;
+                    }
+                    if let Some((_,mut done))=refused.take_if(|(asked,_)|*asked==id) {
+                        let gone=no_login(&msg["result"]);
+                        if gone {done["message"]=crate::harness::signed_out("codex").into();}
+                        emit(done);
+                        // A running Codex does not notice a later login, so the next message needs a new one.
+                        if gone {return Ok(());}
                         continue;
                     }
                     if let Some(reason)=msg.pointer("/error/message").and_then(Value::as_str) {
@@ -827,7 +872,18 @@ async fn conversation(
                             let accepted=!said.iter().any(|(id,_)|id.is_none())
                                 || p["turn"]["items"].as_array().is_some_and(|items|
                                     items.iter().any(|item|item["type"]=="userMessage"));
-                            emit(json!({"type":"done","status":p["turn"]["status"],"message":p["turn"]["error"]["message"],"accepted":accepted}));
+                            let error=&p["turn"]["error"];
+                            let mut done=json!({"type":"done","status":p["turn"]["status"],"message":error["message"],"accepted":accepted});
+                            if let Some(message)=fault.take() {
+                                if done["status"]!="failed" {emit(json!({"type":"notice","message":message}));}
+                                else if done["message"].is_null() {done["message"]=message;}
+                            }
+                            if done["status"]=="failed" && unauthorized(error) {
+                                next+=1;
+                                deadline=time::Instant::now()+Duration::from_secs(5);
+                                write(&mut out,request(next,"account/read",json!({"refreshToken":false}))).await?;
+                                refused=Some((next,done));
+                            } else {emit(done);}
                             pending.clear();
                             items=TurnItems::default();
                             said.clear();
@@ -843,7 +899,7 @@ async fn conversation(
                         "item/started"|"item/completed"|"item/fileChange/patchUpdated"=>{
                             let Some(id)=item_id.filter(|id|permissions::identifier(id) && !items.completed(id)) else {continue};
                             if let Some(request)=items.observe(method,p,id,active)
-                                && let Some(reply)=answer(Action::Decide{request,allow:false,choice:None,answers:HashMap::new()},&mut pending) {
+                                && let Some(reply)=answer(Action::Decide{request,allow:false,choice:None,answers:HashMap::new()},run,&mut pending) {
                                 emit(json!({"type":"resolved","request":request}));
                                 write(&mut out,reply).await?;
                             }
@@ -876,7 +932,10 @@ async fn conversation(
                             resolve(&p["requestId"],&mut pending,emit);
                         }
                         "error" if p["willRetry"]!=true=>{
-                            emit(json!({"type":"notice","message":p["error"]["message"]}));
+                            let message=&p["error"]["message"];
+                            // The end of the turn repeats it.
+                            if turn.is_empty() {emit(json!({"type":"notice","message":message}));}
+                            else {fault=Some(message.clone());}
                         }
                         _=>{}
                     }

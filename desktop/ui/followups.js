@@ -31,8 +31,9 @@ function preview(text){
   return line.length<=240?line:line.slice(0,240).replace(/[\ud800-\udbff]$/,"")+"…";
 }
 
-// `request` sends an op with the message's id and rejects with the reason.
-export function createFollowups({mount,request,error,removed=()=>{}}){
+// `request` sends an op with the message's id and rejects with the reason. `unsaved` gets the text of
+// an editor whose message left without it.
+export function createFollowups({mount,request,error,removed=()=>{},unsaved=()=>{}}){
   const rows=new Map(), drafts=new Map();
   let items=[], hold=null;
 
@@ -80,10 +81,13 @@ export function createFollowups({mount,request,error,removed=()=>{}}){
     };
     const again=action("Send again",()=>ask({op:"again",id}));
     // The daemon holds the message back while it is edited.
-    const edit=action("Edit",async item=>await ask({op:"edit",id})&&!!drafts.set(id,item.text));
+    const edit=action("Edit",async item=>await ask({op:"edit",id})&&!!drafts.set(id,{text:item.text,from:item.text}));
     const keep=action("Save",async()=>{
-      const text=drafts.get(id);
-      return !!text.trim()&&await ask({op:"edit",id,text})&&drafts.delete(id);
+      const {text}=drafts.get(id);
+      if(!text.trim())return false;
+      field.readOnly=true;
+      try{return await ask({op:"edit",id,text})&&drafts.delete(id);}
+      finally{field.readOnly=false;}
     });
     const cancel=action("Cancel",()=>{drafts.delete(id);return ask({op:"edit",id,cancel:true});});
     const remove=action("Remove",async()=>{
@@ -92,7 +96,7 @@ export function createFollowups({mount,request,error,removed=()=>{}}){
     });
     node.tabIndex=-1;
     field.rows=3;field.maxLength=131072;field.hidden=true;
-    field.oninput=()=>{drafts.set(id,field.value);keep.disabled=!field.value.trim();};
+    field.oninput=()=>{drafts.get(id).text=field.value;keep.disabled=!field.value.trim();};
     field.onkeydown=event=>{
       // Escape stops the turn anywhere else in the window.
       if(composing(event)||event.key==="Escape")event.stopPropagation();
@@ -114,12 +118,12 @@ export function createFollowups({mount,request,error,removed=()=>{}}){
     set(row.note,notes[status]??"");
     row.note.hidden=!row.note.textContent;
     // Leave the value of an open editor alone. Setting it would break a composition.
-    if(editing && row.field.hidden)row.field.value=drafts.get(id);
+    if(editing && row.field.hidden)row.field.value=drafts.get(id).text;
     row.field.hidden=!editing;
     row.again.hidden=!resting||status!=="unconfirmed";
     row.edit.hidden=row.remove.hidden=!resting;
     row.keep.hidden=row.cancel.hidden=!editing;
-    row.keep.disabled=!drafts.get(id)?.trim();
+    row.keep.disabled=!drafts.get(id)?.text.trim();
     const place=" follow-up "+(index+1);
     row.field.setAttribute("aria-label","Edit"+place);
     for(const button of [row.again,row.edit,row.keep,row.cancel,row.remove])
@@ -130,7 +134,11 @@ export function createFollowups({mount,request,error,removed=()=>{}}){
     let adrift=false;
     for(const [id,{node}] of rows)if(!items.some(item=>item.id===id)){
       adrift||=node.contains(document.activeElement);
-      node.remove();rows.delete(id);drafts.delete(id);
+      node.remove();rows.delete(id);
+    }
+    for(const [id,{text,from}] of drafts)if(!items.some(item=>item.id===id)){
+      drafts.delete(id);
+      if(text.trim()&&text!==from)unsaved(text);
     }
     items.forEach((item,index)=>{
       if(!rows.has(item.id))rows.set(item.id,build(item.id));
@@ -154,8 +162,8 @@ export function createFollowups({mount,request,error,removed=()=>{}}){
     // The next list can bring the same messages back, with what was being edited.
     clear(keep){
       const open=keep?new Map(drafts):[];
-      items=[];hold=null;paint();
-      for(const [id,text] of open)drafts.set(id,text);
+      drafts.clear();items=[];hold=null;paint();
+      for(const [id,draft] of open)drafts.set(id,draft);
     },
     get size(){return items.length;}
   };

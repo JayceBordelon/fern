@@ -567,7 +567,7 @@ async fn this_version_sends_no_reports_and_learns_from_failures_as_before() {
     assert_eq!(learned[0], learned[1]);
     assert_eq!(learned[1].0, [failure]);
     let facts = Facts::read(&available, &learned[1].0, TEST_NOW).unwrap();
-    let guide = facts.guide(&learned[1].0, TEST_NOW).unwrap();
+    let guide = facts.guide(&learned[1].0, Some(&[]), TEST_NOW).unwrap();
     assert!(guide.contains("failed quick 0m ago"), "{guide}");
 }
 
@@ -1096,7 +1096,7 @@ async fn pull_loads_failures_for_router_once_and_retains_active_quota_resets() {
     let failures = syncer.failures().await;
     let available = json!({ "claude": [], "codex": [] });
     let facts = Facts::read(&available, &failures, TEST_NOW).unwrap();
-    let guide = facts.guide(&failures, TEST_NOW).unwrap();
+    let guide = facts.guide(&failures, Some(&[]), TEST_NOW).unwrap();
     let haiku = guide
         .lines()
         .find(|line| line.starts_with("claude-haiku-5-5 $"));
@@ -1715,5 +1715,100 @@ async fn rejected_and_multi_page_batches_split_isolate_poison_and_stop_cleanly()
     dead_syncer.stop().await.unwrap();
     dead_store.close().await.unwrap();
 
+    store.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stored_failures_return_to_their_account_until_they_expire() {
+    const DAY: i64 = 86_400_000;
+    let _guard = ConfigGuard::clean();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fern.db");
+    let clock = StdArc::new(AtomicI64::new(TEST_NOW));
+    // A new daemon on the same database. No server listens on this address.
+    let start = || async {
+        let store = Store::open(&path).await.unwrap();
+        (
+            test_syncer(store.clone(), "http://127.0.0.1:1", &clock),
+            store,
+        )
+    };
+    let failure = |at: i64, quota: Option<i64>| {
+        let mut row =
+            json!({ "model": "gpt-6-luna", "task": "quick", "at": at, "blame": "worker" });
+        if let Some(until) = quota {
+            row["quotaUntil"] = until.into();
+        }
+        row
+    };
+    let rows = |filter: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM failure_records WHERE {filter}");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.query_row(&sql, [], |row| row.get(0)).unwrap()
+    };
+
+    let nobody = failure(TEST_NOW - 5, None);
+    let old = failure(TEST_NOW - 13 * DAY, None);
+    let closed = failure(TEST_NOW - 20 * DAY, Some(TEST_NOW + DAY));
+    let (syncer, store) = start().await;
+    syncer.note_failure(nobody.clone(), "a").await;
+    write_session("u1", "at1", Some(json!(NOTICE_VERSION)));
+    assert!(syncer.failures().await.is_empty());
+    syncer.note_failure(old.clone(), "b").await;
+    syncer.note_failure(closed.clone(), "c").await;
+    store.close().await.unwrap();
+
+    let broken = [
+        "'not json'",
+        "'{}'",
+        "x'ff'",
+        r#"'{"model":"m","task":"quick","at":"then","blame":"worker"}'"#,
+    ];
+    for (n, record) in broken.iter().enumerate() {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO failure_records VALUES ('broken{n}', 'u1', {TEST_NOW}, NULL, {record})"
+            ))
+            .unwrap();
+    }
+    let (syncer, store) = start().await;
+    assert_eq!(syncer.failures().await, [old.clone(), closed.clone()]);
+    // A change of the account empties the memory. Each account keeps its own records on disk.
+    std::fs::remove_file(crate::config_dir().join("session.json")).unwrap();
+    assert!(syncer.failures().await.is_empty());
+    store.close().await.unwrap();
+    let (syncer, store) = start().await;
+    assert_eq!(syncer.failures().await, [nobody]);
+    store.close().await.unwrap();
+
+    // Past the window of one and the quota reset of the other.
+    write_session("u1", "at1", Some(json!(NOTICE_VERSION)));
+    clock.store(TEST_NOW + 2 * DAY, Ordering::SeqCst);
+    assert_eq!(rows("id IN ('b', 'c')"), 2);
+    let (syncer, store) = start().await;
+    assert!(syncer.failures().await.is_empty());
+    assert_eq!(rows("id IN ('b', 'c')"), 0);
+    // A daemon that runs for weeks without a failure drops them too.
+    assert_eq!(rows("id = 'a'"), 1);
+    store.prune(TEST_NOW + 15 * DAY, vec![]).await.unwrap();
+    assert_eq!(rows("true"), 0);
+
+    // The oldest goes first, but not while it keeps a quota closed.
+    let now = clock.load(Ordering::SeqCst);
+    let kept = KEPT_FAILURES as i64;
+    syncer
+        .note_failure(failure(now - 2 * kept, Some(now + DAY)), "quota")
+        .await;
+    for n in 0..kept {
+        let row = failure(now - kept + n, None);
+        syncer.note_failure(row, &format!("n{n}")).await;
+    }
+    let known = syncer.failures().await;
+    assert_eq!(known.len(), KEPT_FAILURES);
+    assert_eq!((rows("true"), rows("id IN ('n0', 'quota')")), (kept, 1));
+    store.close().await.unwrap();
+    let (syncer, store) = start().await;
+    assert_eq!(syncer.failures().await, known);
     store.close().await.unwrap();
 }

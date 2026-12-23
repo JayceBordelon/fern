@@ -48,7 +48,8 @@ for path, handler in routes:
     name = re.search(r"(?:get|post)\((\w+)\)", handler)
     rows.append((path, reach("cli", "cli/src/daemon.rs", name[1]) if name else "closure", named(re.escape(path) + r'(?=["?`\s])')))
 table("Daemon routes", rows)
-table("MCP tools", [(t["name"], "", named(r'"' + t["name"] + r'"')) for t in json.loads(read("prompts/tools.json"))])
+tools = [t["name"] for file in ("tools", "tools-orchestrator") for t in json.loads(read(f"prompts/{file}.json"))]
+table("MCP tools", [(name, "", named(r'"' + name + r'"')) for name in dict.fromkeys(tools)])
 main = read("cli/src/main.rs")
 commands = sorted(set(re.findall(r'"([a-z]+)"', " ".join(re.findall(r'^        Some\(([^)]*)\)', main, re.M)))))
 table("Commands", [(c, "", named(rf'args\(\["{c}"|\["{c}"|\.arg\("{c}"\)', r"cli/tests/|cli/src/(main|commands|transport)\.rs")) for c in commands])

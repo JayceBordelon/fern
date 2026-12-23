@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {readFileSync,readdirSync} from "node:fs"
 import {describe,test} from "node:test"
 import {chrome,desktop} from "./sidebar-page.mjs"
 
@@ -52,6 +53,140 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     assert.match(await text("#card"),/Worktree kept\. Uncommitted changes\./)
   })
 
+  test("Every button of a handoff card shows in every window size, and a line says when the call goes on",options,async t => {
+    const calls = {short:'{\n  "id": "abc"\n}',long:Array.from({length:60},(_,i) => "line "+i).join("\n")+"\nthe end"}
+    // The pages of the default and the smallest window, without their title bar.
+    await Promise.all([[1160,768],[580,448]].map(async ([width,height]) => {
+      for (const crowded of [false,true]) {
+        const {run,clean,send} = await open(t,crowded ? "working" : "finished",{width,height})
+        const layout = () => run(() => ["#dock","#message","#requests"].map(id => {
+          const {display,maxHeight} = getComputedStyle(document.querySelector(id))
+          return [display,maxHeight]
+        }))
+        if (crowded) await run(async () => {
+          await until(() => $("question").checkVisibility())
+          chat("notice",{message:"Codex disconnected."})
+          type("draft\n".repeat(12))
+        })
+        const usual = await layout()
+        assert.deepEqual(usual[0],["block","none"],width+" before the first card")
+        for (const [request,length,clients] of [[1,"short",["codex"]],[2,"short",["codex","claude","agy"]],[3,"long",["codex"]],[4,"long",["codex","claude","agy"]]]) {
+          const seen = await run(async (request,clients,text) => {
+            daemon.handoff({request,state:"ask",driver:"claude",clients,server:"linear",operation:"get_issue",resource:"Trail",
+              arguments:text,repeat:false,routes:{codex:"Codex Astra 6.3 · xhigh",claude:"Claude Code Opus 5.6 · high",agy:"Antigravity Gemini 4 Neon · high"}})
+            await frame()
+            const call = document.querySelector(".handoffs .call"), composer = $("composer").getBoundingClientRect()
+            const reached = node => [.1,.9].every(part => {
+              const {left,top,width,height} = node.getBoundingClientRect()
+              return document.elementFromPoint(left+width/2,top+height*part) === node
+            })
+            const seen = {buttons:Array.from(document.querySelectorAll(".handoffs button"),node => [node.innerText,reached(node)]),
+              fits:call.scrollHeight <= call.clientHeight,line:shown(".handoffs .rest").join(),tab:call.tabIndex,read:call.clientHeight,
+              talk:$("transcript").clientHeight,composer:composer.bottom <= innerHeight,whole:call.querySelector("pre").textContent === text}
+            call.scrollTop = call.scrollHeight
+            const {bottom} = call.lastChild.getBoundingClientRect()
+            seen.end = bottom <= call.getBoundingClientRect().bottom+1
+            daemon.handoff({request,state:"done",client:null,server:"linear",operation:"get_issue",status:"not_run",reason:"declined"})
+            await frame()
+            return seen
+          },request,clients,calls[length])
+          const at = [width,crowded ? "crowded" : "calm",length,clients.length].join(" ")
+          const names = {codex:"Codex",claude:"Claude Code",agy:"Antigravity"}
+          assert.deepEqual(seen.buttons,["Decline",...clients.map(client => "Allow "+names[client]+" once")].map(label => [label,true]),at)
+          assert.equal(seen.line,seen.fits ? "" : "Scroll to read the rest of the call.",at)
+          assert.equal(seen.tab,seen.fits ? -1 : 0,at)
+          assert.ok(seen.read >= 36 && seen.talk >= 40 && seen.composer && seen.whole && seen.end,at+" "+JSON.stringify(seen))
+          if (length === "long") assert.ok(!seen.fits,at)
+          // The call of the report fits into the default window.
+          if (width === 1160 && !crowded && length === "short" && clients.length === 1) assert.ok(seen.fits,at)
+        }
+        assert.deepEqual(await layout(),usual,width+" after the last answer")
+        // An open card follows the size of the window.
+        if (width === 1160 && !crowded) {
+          const last = [6,"linear","get_issue"]
+          await run((request,server,operation,text) => daemon.handoff({request,state:"ask",driver:"claude",clients:["codex"],server,operation,
+            resource:"Trail",arguments:text,repeat:false,routes:{codex:"Codex Astra 6.3 · xhigh"}}),...last,calls.short)
+          for (const [width,height,line,tab] of [[1160,768,"",-1],[580,448,"Scroll to read the rest of the call.",0],[1160,768,"",-1]]) {
+            await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false})
+            const seen = await run(async width => {
+              await until(() => innerWidth === width)
+              await frame()
+              return [shown(".handoffs .rest").join(),document.querySelector(".handoffs .call").tabIndex]
+            },width)
+            assert.deepEqual(seen,[line,tab],width+" after a new size")
+          }
+          await run((request,server,operation) => daemon.handoff({request,state:"done",client:null,server,operation,status:"not_run",reason:"declined"}),...last)
+        }
+        // An approval has its own buttons to show, so little of the call stays in the smallest window.
+        assert.ok(await run(async () => {
+          chat("approval",{request:9,title:"Run a command?",command:"npm test"})
+          daemon.handoff({request:5,state:"ask",driver:"claude",clients:["codex","claude","agy"],server:"linear",operation:"get_issue",
+            resource:"Trail",arguments:"{}",repeat:false,routes:{codex:"a",claude:"b",agy:"c"}})
+          await frame()
+          return Array.from(document.querySelectorAll(".handoffs button")).every(node => {
+            const {left,top,width,height} = node.getBoundingClientRect()
+            return [.1,.9].every(part => document.elementFromPoint(left+width/2,top+height*part) === node)
+          })
+        }),width+" with an approval")
+        await clean()
+      }
+    }))
+  })
+
+  test("A hidden field is never displayed, so WebKit gives it no Tab stop",options,async t => {
+    const {run} = await open(t,"finished")
+    // Chromium hides these fields whatever the page says, so the computed style is always none here. Ask Fern's own rules.
+    const ui = new URL("../ui/",import.meta.url)
+    const styles = readdirSync(ui).filter(file => file.endsWith(".css")).map(file => readFileSync(new URL(file,ui),"utf8"))
+    const fields = await run(styles => {
+      const parsed = styles.map(text => { const sheet = new CSSStyleSheet(); sheet.replaceSync(text); return Array.from(sheet.cssRules) })
+      const rules = parsed.flat().filter(rule => rule.style?.display)
+      return Array.from(document.querySelectorAll("input[type=hidden]"),node => {
+        const own = rules.filter(rule => node.matches(rule.selectorText)), last = own.filter(rule => rule.style.getPropertyPriority("display"))
+        return [node.id,own.some(rule => rule.style.display === "block"),last.map(rule => rule.style.display).join()]
+      })
+    },styles)
+    assert.deepEqual(fields,[["chat-driver",true,"none"]])
+  })
+
+  test("A handoff keeps its card and then its result, once, until the person sends or dismisses it",options,async t => {
+    const {run,text,clean} = await open(t,"long")
+    const again = () => run(() => { daemon.drop(); daemon.back() })
+    const ask = request => run(request => daemon.handoff({request,state:"ask",driver:"claude",clients:["codex"],server:"linear",
+      operation:"create_issue",resource:"Trail",arguments:"{}",repeat:false,routes:{codex:"Codex asks first"}}),request)
+    // A card that just appeared takes no click.
+    const press = (label,op = "handoff") => run((label,op) => { const {length} = sent(op); return until(() => { named(label)?.click(); return sent(op).length > length }) },label,op)
+    const results = () => run(() => shown(".handoff-result pre"))
+    await ask(1)
+    await press("Allow Codex once")
+    await again()
+    assert.match(await text("#handoffs"),/^Checking what Codex can reach… linear · create_issue Stop$/)
+    await press("Stop")
+    const stopped = "Handoff update from Fern: The handoff was stopped before linear · create_issue ran."
+    assert.deepEqual(await results(),[stopped])
+    await again()
+    assert.deepEqual(await results(),[stopped])
+    // Older rows arrive above it.
+    await run(() => until(() => {
+      $("transcript").dispatchEvent(new WheelEvent("wheel",{deltaY:-300}))
+      $("transcript").scrollTop = 0
+      return sent("page").length
+    }))
+    assert.deepEqual(await results(),[stopped])
+
+    await ask(2)
+    await press("Decline")
+    assert.equal((await results()).length,2)
+    await press("Send update to Claude Code","send")
+    await run(() => until(() => named("Added to this conversation")))
+    await press("Dismiss")
+    await run(() => until(() => shown(".handoff-result").length === 1))
+    await again()
+    assert.deepEqual(await results(),[])
+    assert.equal(await run(stopped => said().filter(text => text === stopped).length,stopped),1)
+    await clean()
+  })
+
   test("Older rows arrive above without moving what the person reads, each once and in order",options,async t => {
     const {run,clean} = await open(t,"long")
     assert.ok(await run(() => until(() => document.querySelectorAll("#messages .user").length > 20)))
@@ -61,6 +196,7 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
       const log = $("transcript"), jumps = []
       while (document.querySelectorAll("#messages .user").length < daemon.rows.filter(row => row.type === "turn").length) {
         const count = document.querySelectorAll("#messages .user").length
+        log.dispatchEvent(new WheelEvent("wheel",{deltaY:-300}))
         log.scrollTop = Math.min(log.scrollTop,900)
         await new Promise(requestAnimationFrame)
         const seen = document.elementFromPoint(600,300).closest("#messages > *,.past > *"), top = seen.getBoundingClientRect().top
@@ -74,6 +210,97 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     const {pages,befores} = await run(() => ({pages:sent("page").length,befores:new Set(sent("page").map(call => call.before)).size}))
     assert.ok(pages > 3)
     assert.equal(befores,pages)
+    await clean()
+  })
+
+  // Each row does one thing while a reply arrives. `ends` is whether following ends with it.
+  test("Only the person ends following, and then nothing else moves the page",options,async t => {
+    const page = await open(t,"long"), {run,clean} = page
+    const wheel = deltaY => page.send("Input.dispatchMouseEvent",{type:"mouseWheel",x:700,y:300,deltaX:0,deltaY})
+    const key = async (key,windowsVirtualKeyCode,modifiers = 0) => {
+      if (key !== "Tab") await run(() => $("transcript").focus({preventScroll:true}))
+      for (const type of ["keyDown","keyUp"]) await page.send("Input.dispatchKeyEvent",{type,key,windowsVirtualKeyCode,modifiers,...key === " " && {text:key}})
+    }
+    const resize = (width,height) => page.send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false})
+    // The browser itself moves the page: back to an old position, or up because the content got shorter.
+    const back = () => run(async () => { $("transcript").scrollTop -= 200; await frame() })
+    const shrink = () => run(async () => {
+      const last = $("messages").lastElementChild
+      last.style.display = "none"; await frame(); last.style.display = ""
+    })
+    const dock = height => run(async height => { $("dock").style.paddingTop = height; await frame() },height)
+    const rows = [
+      ["wheel",true,() => wheel(-300)],
+      ["Page Up",true,() => key("PageUp",33)],
+      ["Home",true,() => key("Home",36)],
+      ["arrow keys",true,async () => { for (let i = 0; i < 4; i++) await key("ArrowUp",38) }],
+      ["Shift and Space",true,() => key(" ",32,8)],
+      ["scroll bar",true,() => run(async () => {
+        const log = $("transcript"), point = type => log.dispatchEvent(new PointerEvent(type,{bubbles:true,buttons:+(type === "pointerdown")}))
+        point("pointerdown"); log.scrollTop -= 300; await frame(); point("pointerup")
+      })],
+      ["touch",true,() => run(async () => { $("transcript").dispatchEvent(new Event("touchmove")); $("transcript").scrollTop -= 300; await frame() })],
+      ["Tab further up",true,async () => {
+        await run(() => Array.from(document.querySelectorAll("#messages .turn-end button")).at(-6).focus({preventScroll:true}))
+        await key("Tab",9)
+      }],
+      // It selects the match and shows it. Headless Chromium has no window.find.
+      ["find in page",true,() => run(() => {
+        const match = Array.from(document.querySelectorAll("#messages .user")).at(-6)
+        getSelection().selectAllChildren(match); match.scrollIntoView()
+      })],
+      ["summary",true,() => run(async () => { Array.from(document.querySelectorAll("#messages summary")).at(-4).click(); await frame() })],
+      ["wheel down",false,() => wheel(300)],
+      ["click on a message",false,async () => {
+        for (const type of ["mousePressed","mouseReleased"]) await page.send("Input.dispatchMouseEvent",{type,x:700,y:300,button:"left",clickCount:1})
+      }],
+      ["old position",false,back],
+      ["shorter content",false,shrink],
+      ["bar above the composer",false,async () => { await dock("120px"); await dock("") }],
+      ["composer",false,() => run(async () => { type("Line\n".repeat(5)); await frame(); type(""); await frame() })],
+      ["window",false,async () => { await resize(900,500); await resize(1100,760) }],
+      ["sidebar",false,() => run(async () => { for (let i = 0; i < 2; i++) { $("sidebar-toggle").click(); await frame() } })]
+    ]
+    const grow = () => run(async () => { for (let i = 0; i < 3; i++) { daemon.delta("live","Another line of the reply.\n\n".repeat(4)); await frame() } })
+    const at = () => run(() => ({gap:Math.round($("transcript").scrollHeight-$("transcript").clientHeight-$("transcript").scrollTop),
+      seen:Array.from(document.querySelectorAll("#messages .user")).at(-20).getBoundingClientRect().top,follows:$("latest").hidden}))
+    await run(async () => { daemon.begin({id:"live",text:"Go on"}); await frame() })
+    await grow()
+    for (const [name,ends,act] of rows) {
+      await run(async () => { $("latest").click(); await frame() })
+      assert.deepEqual(await at().then(({gap,follows}) => [gap,follows]),[0,true],name)
+      await act()
+      if (ends) {
+        await page.until('!document.getElementById("latest").hidden')
+        // A key scrolls over several frames.
+        await run(async () => { for (let top; top !== $("transcript").scrollTop;) { top = $("transcript").scrollTop; await frame(); await frame() } })
+      }
+      const before = await at()
+      await grow()
+      const after = await at()
+      if (ends) assert.deepEqual([after.follows,after.seen],[false,before.seen],name)
+      else assert.deepEqual([after.follows,after.gap],[true,0],name)
+    }
+    // Someone who reads further up stays there whatever else happens.
+    await run(async () => { $("latest").click(); await frame() })
+    await wheel(-300)
+    await page.until('!document.getElementById("latest").hidden')
+    // Until then the page still counts what moves it as part of the turn of the wheel.
+    await run(() => new Promise(resolve => setTimeout(resolve,600)))
+    const {seen} = await at()
+    for (const [name,act] of [["shorter content",shrink],["bar above the composer",async () => { await dock("120px"); await dock("") }],["text",grow]]) {
+      await act(); await grow()
+      assert.deepEqual(await at().then(({seen,follows}) => [seen,follows]),[seen,false],name)
+    }
+    // Back at the end, following starts again.
+    await wheel(100000)
+    await page.until('document.getElementById("latest").hidden')
+    // A small turn of the wheel holds the text back only for a moment.
+    await run(async () => { $("latest").click(); await frame() })
+    await wheel(-30)
+    await page.until('(log => log.scrollHeight-log.clientHeight-log.scrollTop > 1)(document.getElementById("transcript"))')
+    await grow()
+    await page.until('(log => log.scrollHeight-log.clientHeight-log.scrollTop < 1)(document.getElementById("transcript"))')
     await clean()
   })
 
@@ -110,13 +337,14 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
   test("A message without an answer goes out again with the same id and stays one message",options,async t => {
     const {run,clean} = await open(t,"finished")
     await run(async () => {
-      // The daemon takes the message and dies before it answers.
+      // The daemon takes the message and dies before it answers or shows it.
       const invoke = daemon.invoke
       daemon.invoke = async function(name,args) {
-        await invoke.call(this,name,args)
-        if (args?.body?.op !== "send") return {}
+        if (args?.body?.op !== "send") return invoke.call(this,name,args)
+        this.calls.push(args.body)
         daemon.invoke = invoke
         daemon.drop()
+        daemon.handle(structuredClone(args.body))
         throw fault("offline","The daemon did not answer.")
       }
       await send("Write the runbook")
@@ -128,6 +356,37 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     assert.equal(new Set(ids).size,1)
     assert.equal(copies,1)
     assert.equal(left,"")
+    await clean()
+  })
+
+  test("A message without an answer comes back while the connection holds, and still is one message",options,async t => {
+    const {run,text,clean} = await open(t,"finished")
+    const state = () => run(() => [$("message").value,$("message").readOnly])
+    // `takes` is whether the daemon has the message although nobody hears of it.
+    const lost = takes => run(async takes => {
+      const {invoke} = daemon
+      daemon.invoke = function(name,args) {
+        if (args?.body?.op !== "send") return invoke.call(this,name,args)
+        this.calls.push(args.body)
+        daemon.invoke = invoke
+        if (takes) window.late = () => daemon.handle(structuredClone(args.body))
+        throw fault("offline","The daemon did not answer.")
+      }
+      await send("Write the runbook")
+      await until(() => !$("message").readOnly)
+    },takes)
+    await lost(false)
+    assert.deepEqual(await state(),["Write the runbook",false])
+    assert.equal(await text("#chat-error"),"The daemon did not answer.")
+    await run(async () => { $("composer").requestSubmit(); await until(() => said().at(-1) === "Write the runbook") })
+    assert.equal(await run(() => new Set(sent("send").map(({id}) => id)).size),1)
+    assert.deepEqual(await state(),["",false])
+    // It turns up later, so the text in the box is no longer to be sent.
+    await run(() => daemon.finish())
+    await lost(true)
+    await run(async () => { late(); await frame() })
+    assert.deepEqual(await state(),["",false])
+    assert.equal(await text("#chat-error"),"")
     await clean()
   })
 
@@ -165,6 +424,46 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     assert.equal(await run(() => { type("Check it"); dispatchEvent(new Event("pagehide")); return daemon.draft }),"Check it")
   })
 
+  test("An older draft never replaces a newer one, not even across /restart",options,async t => {
+    const {run,clean} = await open(t,"finished")
+    // The daemon gets each draft only when the test lets go of it.
+    await run(() => {
+      const invoke = daemon.invoke
+      window.held = []
+      daemon.invoke = function(name,args) {
+        if (args?.body?.op !== "draft") return invoke.call(this,name,args)
+        return new Promise(done => held.push(() => done(invoke.call(this,name,args))))
+      }
+      type("First"); document.dispatchEvent(new Event("visibilitychange")); dispatchEvent(new Event("pagehide"))
+      type("Second"); dispatchEvent(new Event("pagehide"))
+    })
+    assert.equal(await run(async () => { held.reverse().forEach(send => send()); held.length = 0; await frame(); return daemon.draft }),"Second")
+    // Back to a text that was saved once, while another one is on its way.
+    assert.equal(await run(async () => {
+      for (const text of ["Third","Second"]) { type(text); dispatchEvent(new Event("pagehide")) }
+      held.splice(0).forEach(send => send())
+      await frame()
+      return daemon.draft
+    }),"Second")
+    // /restart waits for the last draft. What is typed until the new session opens is newer still.
+    const before = await run(async () => {
+      type("Fourth"); dispatchEvent(new Event("pagehide"))
+      await send("/restart")
+      type("Fifth")
+      return sent("restart").length
+    })
+    assert.equal(before,0)
+    assert.deepEqual(await run(async () => {
+      const {run} = daemon
+      held.splice(0).reverse().forEach(send => send())
+      await until(() => daemon.run !== run && held.length)
+      held.splice(0).forEach(send => send())
+      await frame()
+      return [$("message").value,daemon.draft]
+    }),["Fifth","Fifth"])
+    await clean()
+  })
+
   test("Enter during a turn waits in the daemon, Command Enter interrupts, and the list can be changed",options,async t => {
     const {run,text,clean} = await open(t,"queued")
     const list = () => run(() => Array.from(document.querySelectorAll("#outbox li p"),node => node.textContent))
@@ -198,6 +497,33 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     })
     assert.equal(await run(() => sent("send").at(-1).now),true)
     assert.deepEqual(await list(),["Update the changelog and the docs.","Third"])
+    await clean()
+  })
+
+  test("Every follow-up in an editor waits, and what was typed there is never lost",options,async t => {
+    const {run,clean} = await open(t,"queued")
+    const write = (n,text) => run(async (n,text) => {
+      const row = document.querySelectorAll("#outbox li")[n]
+      named("Edit",row)?.click()
+      await frame()
+      const field = row.querySelector("textarea")
+      field.value = text
+      field.oninput()
+    },n,text)
+    await write(0,"Do not update the changelog.")
+    await write(1,"Skip the settings page.")
+    await run(async () => { named("Save",document.querySelectorAll("#outbox li")[1]).click(); await frame(); daemon.finish(); await frame() })
+    assert.deepEqual(await run(() => daemon.items.map(({text}) => text)),["Then update the changelog.","Skip the settings page."])
+    // It can still leave under the editor, for example while the connection is gone.
+    await run(async () => {
+      type("Half a thought")
+      daemon.drop()
+      daemon.editing.clear()
+      daemon.next()
+      daemon.back()
+      await frame()
+    })
+    assert.equal(await run(() => $("message").value),"Half a thought\n\nDo not update the changelog.")
     await clean()
   })
 
@@ -392,24 +718,49 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     await clean()
   })
 
-  // The first start after the update. Storage goes only once the daemon has the chat.
+  test("A stopped Fern starts again only when the person asks, and a message asks too",options,async t => {
+    const {run,text,clean} = await open(t,"finished")
+    const opened = () => run(() => calls.filter(({name}) => name === "session_open").length)
+    const asks = {
+      "Try again":() => named("Try again").click(),
+      "a second launch":() => events["launched-again"]({payload:null}),
+      "a message":() => $("composer").requestSubmit()
+    }
+    for (const [index,[name,ask]] of Object.entries(asks).entries()) {
+      await run(async () => {
+        daemon.drop()
+        events["session-event"]({payload:{type:"trouble",message:"Fern is stopped.",offer:[]}})
+        type("Go on")
+        await frame()
+      })
+      assert.equal(await text("#blocked"),"Fern is stopped. Try again",name)
+      assert.equal(await text("#receipt"),"",name)
+      assert.equal(await opened(),index+1,name)
+      await run("async () => { daemon.down = false; ("+ask+")(); await frame() }")
+      assert.equal(await opened(),index+2,name)
+      assert.equal(await text("#blocked"),"",name)
+      assert.deepEqual(await run(() => sent("send").map(({text}) => text)),name === "a message" ? ["Go on"] : [],name)
+    }
+    assert.equal(await run(() => $("message").value),"")
+    await clean()
+  })
+
+  // The first start after the update. The old records stay for whoever goes back to the last version.
   const thread = "00000000-0000-4000-a000-000000000001", run = "r"+"b".repeat(32)
   const stored = {"fern.threads.v1":[{thread,run,workspace:"/old",driver:"claude",model:"claude-opus-5-6",effort:"high"},{thread:"older",run,workspace:"/older"}],
     "fern.lead.v1":[{run:"other",seq:1},{run,seq:40,gaps:[38],answered:[12]}],"fern.followups.v1":[],"fern.defaultRoute.v1":{model:"claude-sonnet-5-6",effort:"high",revised:true}}
-  for (const [name,scene,refusal,kept,opened] of [
-    ["taken over","first",null,false,true],
-    ["not needed, the session has messages","finished",null,false,true],
-    ["refused, so the next start tries again","first",["store","The session store is read only."],true,true],
-    ["unanswered","first",["offline","The Fern daemon did not start."],true,false]
+  for (const [name,scene,refusal,again,opened] of [
+    ["taken over","first",null,0,true],
+    ["not needed, the session has messages","finished",null,0,true],
+    ["refused, so the next start tries again","first",["store","The session store is read only."],1,true],
+    ["unanswered","first",["offline","The Fern daemon did not start."],1,false]
   ]) test("The newest saved chat is "+name,options,async t => {
-    const page = await open(t,scene,{stored,before:"(daemon,fault) => { const refusal = "+JSON.stringify(refusal)+"; if (refusal) daemon.refuse.adopt = fault(...refusal);"+
-      "const handle = daemon.handle; daemon.handle = body => { if (body.op === 'adopt') window.there = Object.keys(localStorage).filter(key => key.includes('threads')).length; return handle.call(daemon,body) } }"})
+    const page = await open(t,scene,{stored,before:"(daemon,fault) => { const refusal = "+JSON.stringify(refusal)+"; if (refusal) daemon.refuse.adopt = fault(...refusal) }"})
     const state = await page.run(() => ({adopt:sent("adopt"),opened:calls.some(({name}) => name === "session_open"),
-      kept:Object.keys(localStorage).filter(key => /threads|lead|followups/.test(key)).length,there:window.there}))
+      kept:Object.fromEntries(Object.entries(localStorage).filter(([,value]) => /^[[{]/.test(value)).map(([key,value]) => [key,JSON.parse(value)]))}))
     assert.deepEqual(state.adopt,[{op:"adopt",run,thread,workspace:"/old",driver:"claude",model:"claude-opus-5-6",effort:"high",read:{seq:40,gaps:[38],answered:[12]}}])
-    assert.equal(state.kept,kept ? 3 : 0)
+    for (const [key,value] of Object.entries(stored)) assert.deepEqual(state.kept[key],value,key)
     assert.equal(state.opened,opened)
-    if (!refusal) assert.equal(state.there,1)
     // The old chat keeps its own model, client and folder.
     if (name === "taken over") {
       assert.match(await page.text("#messages"),/^This session continues your last chat/)
@@ -417,13 +768,21 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
       assert.deepEqual(await page.run(() => [$("model").value,$("folder").disabled,sent("route").length]),["claude-opus-5-6",true,0])
     }
     await page.clean()
+    // The session is empty again, as after /restart.
+    const next = await open(t,"first",{stored:state.kept})
+    assert.equal(await next.run(() => sent("adopt").length),again)
+    await next.clean()
   })
 
   test("An empty session starts with the model the person chose before, a running one keeps its own",options,async t => {
     for (const [scene,model,revised,wanted] of [["first","claude-sonnet-5-6",true,"claude-sonnet-5-6"],["first","claude-sonnet-5-6",false,"claude-opus-5-6"],["finished","claude-sonnet-5-6",true,"claude-opus-5-6"]]) {
       const {run,clean} = await open(t,scene,{stored:{"fern.defaultRoute.v1":{model,effort:"high",revised}}})
-      assert.deepEqual(await run(async () => { await frame(); return [$("model").value,daemon.model,localStorage.getItem("fern.defaultRoute.v1")] }),[wanted,wanted,null],scene)
+      const seen = () => run(async () => { await frame(); return [$("model").value,daemon.model,JSON.parse(localStorage.getItem("fern.defaultRoute.v1")).model] })
+      assert.deepEqual(await seen(),[wanted,wanted,model],scene)
       await clean()
+      const taken = await run(() => JSON.parse(localStorage.getItem("fern.adopted.v1")))
+      const next = await open(t,"first",{stored:{"fern.defaultRoute.v1":{model,effort:"high",revised},"fern.adopted.v1":taken}})
+      assert.equal(await next.run(async () => { await frame(); return sent("route").length }),0)
     }
   })
 
@@ -439,6 +798,49 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     await run(async () => { chat("done",{status:"completed"}); await frame() })
     // The client is fixed now, so only its models are offered.
     assert.deepEqual(await run(() => [$("model").disabled,$("folder").disabled,Array.from($("model").options).every(({value}) => value.startsWith("gpt"))]),[false,true,true])
+  })
+
+  test("The viewer reads its file again once after each lost connection",options,async t => {
+    const {run,clean} = await open(t,"finished")
+    const reads = await run(async () => {
+      const reads = [], count = () => calls.filter(({name}) => name === "view_load").length
+      const live = status => events["live-connection"]({payload:{run:daemon.run,status}})
+      document.dispatchEvent(new CustomEvent("fern-view",{detail:{agent:"lead",path:"src/region.ts"}}))
+      await until(() => document.querySelector("#viewer .viewer-document").innerText.includes("One line"))
+      reads.push(count())
+      for (const wanted of [2,3]) {
+        for (const status of ["disconnected","connecting"]) live(status)
+        daemon.row("file",{agent_id:"lead",path:"src/region.ts",seq:wanted})
+        live("live")
+        await until(() => count() >= wanted)
+        reads.push(count())
+      }
+      return reads
+    })
+    assert.deepEqual(reads,[1,2,3])
+    await clean()
+  })
+
+  test("The last model chosen wins however late the answers come, and a message waits for it",options,async t => {
+    const {run,clean} = await open(t,"first")
+    const seen = await run(async () => {
+      const {invoke} = daemon, held = [], seen = []
+      daemon.invoke = async (name,args) => {
+        if (args?.body?.op === "route") await new Promise(resolve => held.push(resolve))
+        return invoke.call(daemon,name,args)
+      }
+      for (const model of ["gpt-6-luna","claude-sonnet-5-6","gpt-6.3-astra"]) { $("model").value = model; $("model").onchange() }
+      $("message").value = "Hello"
+      $("composer").requestSubmit()
+      await frame()
+      // The newest one gets through first.
+      while (held.length) { held.pop()(); await frame(); seen.push($("model").value) }
+      return seen
+    })
+    assert.deepEqual([...new Set(seen)],["gpt-6.3-astra"])
+    await run(() => until(() => sent("send").length))
+    assert.deepEqual(await run(() => [daemon.model,daemon.rows.find(row => row.text === "Hello").model]),["gpt-6.3-astra","gpt-6.3-astra"])
+    await clean()
   })
 
   test("A turn that agents started counts them, without the notes of Fern",options,async t => {

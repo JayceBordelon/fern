@@ -4,34 +4,25 @@ use super::queue::{
     connect, go, inbox, lead, limits, notes, open, queue, read_only, row, task, until, worker,
 };
 use super::*;
-use tokio::time::timeout;
 
 const SONNET: &str = "claude-sonnet-5-5";
 const SOL: &str = "gpt-6.2-sol";
 
-macro_rules! isolated_test {
-    ($name:ident, $body:expr) => {
-        #[tokio::test]
-        async fn $name() {
-            if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-                isolated(concat!("daemon::integration::choice::", stringify!($name)));
-                return;
-            }
-            assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
-            let claude = STUB.replacen("\necho", "\necho \"$*\" > \"$FERN_AGENT.args\"\necho", 1);
-            fs::write("claude", claude).unwrap();
-            let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex.sh");
-            let _ = fs::remove_file("codex");
-            std::os::unix::fs::symlink(codex, "codex").unwrap();
-            codex_used(20, None);
-            timeout(Duration::from_secs(60), $body).await.unwrap();
-        }
-    };
+/// The clients of these tests. Codex has used 20% of its quota.
+pub(super) fn clients(home: &std::path::Path) {
+    let claude = STUB.replacen("\necho", "\necho \"$*\" > \"$FERN_AGENT.args\"\necho", 1);
+    fs::write(home.join("claude"), claude).unwrap();
+    let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex.sh");
+    std::os::unix::fs::symlink(codex, home.join("codex")).unwrap();
+    fs::write(home.join("codex-quota"), quota(20, None)).unwrap();
+}
+
+fn quota(percent: u32, resets_at: Option<i64>) -> String {
+    json!({"windowDurationMins":300,"usedPercent":percent,"resetsAt":resets_at}).to_string()
 }
 
 fn codex_used(percent: u32, resets_at: Option<i64>) {
-    let quota = json!({"windowDurationMins":300,"usedPercent":percent,"resetsAt":resets_at});
-    fs::write("codex-quota", quota.to_string()).unwrap();
+    fs::write("codex-quota", quota(percent, resets_at)).unwrap();
 }
 
 /// Changes what Codex reports and lets the daemon see it, as the next pass of a minute would.
@@ -406,6 +397,8 @@ isolated_test!(
         let told = notes(&app, "r").await;
         assert!(!told.contains("cannot start on their model"), "{told}");
 
+        // Whoever queued it is not running then, which keeps nobody else from releasing it.
+        until(&app, "r", "t1", "status", "waiting").await;
         let other = json!({"task":"t3","model":SONNET});
         lead(&app, "r", "task_release", other).await.unwrap();
         let running = until(&app, "r", "t3", "state", "in_progress").await;

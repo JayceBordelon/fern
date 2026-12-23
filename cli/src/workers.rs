@@ -5,8 +5,9 @@ use crate::{
     failures, harness, local, now_ms,
     process::Descendants,
     router,
+    rubric::Rubric,
     store::tasks::{State, Task},
-    tasks::{Creator, LEAD, reason},
+    tasks::{Creator, LEAD, reason, waits_on},
     workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -339,6 +340,14 @@ impl Worker {
     fn failure(&self, at: i64) -> Value {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
     }
+    /// The agent's part of a failure report. What a grading found stays on this machine: `prompt` holds
+    /// none of it, and with `graded` the reply is left out, because it can answer a follow-up.
+    fn report(&self, graded: bool) -> Value {
+        json!({"title":self.title,"reply":self.output.reply.as_ref().filter(|_| !graded),
+            "error":self.output.error,"cwd":self.cwd,"task":self.task,"role":self.role,
+            "prompt":self.prompt,"repo":self.repo,"base_sha":self.base,"head_sha":self.head,
+            "beforeFiles":self.before})
+    }
     fn prompt(&self, prompt: &str) -> String {
         let network = if !self.full && self.harness() == "claude" {
             include_str!("../../prompts/worker-network.txt")
@@ -408,10 +417,11 @@ impl Workers {
             .with_context(|| format!("No worker \"{id}\" in this run."))?;
         Ok(f(w))
     }
-    pub(crate) fn check_lead(&self, pid: i32) -> Result<()> {
+    /// Whether an agent, or something it started, is this process.
+    pub(crate) fn runs(&self, pid: i32) -> Result<bool> {
         let workers = self.all.lock().unwrap();
         let pids: Vec<_> = workers.values().filter_map(|w| w.pid).collect();
-        crate::process::check_lead(pid, &pids)
+        crate::process::from_worker(pid, &pids)
     }
     pub(crate) fn authenticated(&self, run: &str, id: &str, secret: &str) -> bool {
         self.with(run, id, |w| {
@@ -513,6 +523,9 @@ impl Workers {
     pub(crate) fn open_questions(&self, run: &str, id: &str) -> Vec<i64> {
         self.with(run, id, |w| w.questions.clone())
             .unwrap_or_default()
+    }
+    pub(crate) fn with_id(&self, run: &str, id: &str) -> bool {
+        self.with(run, id, |_| ()).is_ok()
     }
     pub(crate) fn child_of(&self, run: &str, id: &str, creator: &str) -> bool {
         self.with(run, id, |w| w.creator == creator)
@@ -828,6 +841,10 @@ impl Daemon {
         let id = self.next_worker_id(run, &cwd, &run_dir).await?;
         let place = workspace::Place::plan(&cwd, &run_dir, &id, own).await?;
         let mut request = format!("{}\n\n{}", text(&spec["preamble"]), task.brief);
+        // Not part of `prompt`, which a failure report holds.
+        if let Some(earlier) = task.extra.rubric.as_ref().and_then(Rubric::earlier) {
+            request.push_str(&format!("\n\n{earlier}"));
+        }
         if let Some(note) = &place.note {
             request.push_str(&format!("\n\n{note}"));
         }
@@ -912,10 +929,10 @@ impl Daemon {
         w.start = now_ms();
         let _guard = self.workers.changes.lock().await;
         let tasks = self.store.tasks(Some(w.run.clone())).await?;
-        let Some(mut task) = tasks
-            .into_iter()
-            .find(|t| Some(&t.id) == w.task_id.as_ref() && t.state == State::Queued && !t.held)
-        else {
+        // The user or the Orchestrator can have changed this task, or one it depends on, meanwhile.
+        let ready = |t: &&Task| t.state == State::Queued && waits_on(&tasks, t).is_none();
+        let own = tasks.iter().find(|t| Some(&t.id) == w.task_id.as_ref());
+        let Some(mut task) = own.filter(ready).cloned() else {
             return Ok(false);
         };
         task.state = State::InProgress;
@@ -951,9 +968,15 @@ impl Daemon {
         let id = failures::failure_uuid(&w.run, &w.id);
         let at = now_ms();
         let mut failure = w.failure(at);
-        // One public word, because every run reads it in `routing_guide`.
+        let mut tasks = self.store.tasks(Some(w.run.clone())).await?;
+        tasks.retain(|t| Some(&t.id) == w.task_id.as_ref());
+        let rubric = tasks.first().and_then(|t| t.extra.rubric.as_ref());
+        let back = rubric.and_then(|r| r.returns.last()?.failed.first());
+        // One public word, because every run reads it in `routing_guide`. Of a criterion that is its
+        // area. The report below never holds it.
         failure["cause"] = match failure_code(why) {
             code if by == "worker_failed" && code != "unknown" => code,
+            _ if by == "retry" => back.map_or(kind, |failed| failed.area.as_str()),
             _ => kind,
         }
         .into();
@@ -992,10 +1015,22 @@ impl Daemon {
             } else {
                 &source["harness_version"]
             };
-            let input = json!({"id":id,"at":at,"title":w.title,"reply":w.output.reply,"error":w.output.error,
-                "detected_by":by,"kind":kind,"blame":blame,"explanation":why,"cwd":w.cwd,"task":w.task,"role":w.role,"prompt":w.prompt,
-                "source":{"harness":source["harness"],"harness_version":version,"model":failure["model"],"effort":source["effort"]},
-                "doing":trace["doing"],"repo":w.repo,"base_sha":w.base,"head_sha":w.head,"beforeFiles":w.before});
+            let mut input = w.report(rubric.is_some());
+            for (key, value) in [
+                ("id", json!(id)),
+                ("at", json!(at)),
+                ("detected_by", json!(by)),
+                ("kind", json!(kind)),
+                ("blame", json!(blame)),
+                ("explanation", json!(why)),
+                (
+                    "source",
+                    json!({"harness":source["harness"],"harness_version":version,"model":failure["model"],"effort":source["effort"]}),
+                ),
+                ("doing", trace["doing"].clone()),
+            ] {
+                input[key] = value;
+            }
             let mut record = failures::build_failure(&input).await?;
             if let Some(d) = reset.and_then(chrono::DateTime::from_timestamp_millis) {
                 record["quota_reset_at"] = d
@@ -1482,6 +1517,7 @@ impl Daemon {
         };
         self.show_waiting(run, id, &format!("Waiting for {answers}"))
             .await;
+        self.kick();
     }
 
     pub(crate) fn halt_orphans(self: &Arc<Self>, run: &str, agents: Vec<String>) {
@@ -1645,6 +1681,7 @@ impl Daemon {
         let activity = Notify::new();
         // Handling a line can take as long as the ledger or another change does.
         let handling = AtomicBool::new(false);
+        let handling_errors = AtomicBool::new(false);
         let read = async {
             let mut lines = crate::wire::lines(stdout);
             loop {
@@ -1747,24 +1784,26 @@ impl Daemon {
             {}
         };
         let drain = async {
-            let mut tail = Vec::new();
+            let mut tail = crate::lead::Tail::default();
+            let mut end = Vec::new();
             let mut buf = [0u8; 8192];
             loop {
+                handling_errors.store(false, Relaxed);
                 let n = stderr.read(&mut buf).await?;
                 if n == 0 {
                     break;
                 }
+                handling_errors.store(true, Relaxed);
                 activity.notify_one();
                 // The marker can span two pipe reads.
-                let start = tail.len().saturating_sub(RECONNECT.len() - 1);
-                tail.extend_from_slice(&buf[..n]);
-                if harness == "codex" && String::from_utf8_lossy(&tail[start..]).contains(RECONNECT)
-                {
+                end.extend_from_slice(&buf[..n]);
+                if harness == "codex" && String::from_utf8_lossy(&end).contains(RECONNECT) {
                     reconnecting().await;
                 }
-                tail.drain(..tail.len().saturating_sub(8192));
+                end.drain(..end.len().saturating_sub(RECONNECT.len() - 1));
+                tail.push(&buf[..n]);
             }
-            Ok::<_, anyhow::Error>(String::from_utf8_lossy(&tail).into_owned())
+            Ok::<_, anyhow::Error>(tail.text())
         };
         // EOF on a pipe can arrive much later than the harness exit if a
         // grandchild inherited the descriptor. Reap the leader independently
@@ -1794,7 +1833,8 @@ impl Daemon {
             let mut left = 20;
             while left > 0 {
                 sleep(Duration::from_millis(100)).await;
-                left -= usize::from(!handling.load(Relaxed));
+                let busy = handling.load(Relaxed) || handling_errors.load(Relaxed);
+                left -= usize::from(!busy);
             }
         };
         let result = tokio::select! {
@@ -2098,6 +2138,55 @@ mod tests {
             json!(std::env::current_dir()?.canonicalize()?)
         );
         assert!(app.worktrees("s").get("lead").is_none());
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_agents_process_gets_nothing_private_from_the_local_socket() -> Result<()> {
+        let app = Daemon::new(
+            crate::store::Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        let home = crate::state_dir();
+        let server = tokio::spawn(local::serve(local::listen(&home)?, app.clone()));
+        let folder = local::workspace_id(&std::env::current_dir()?)?;
+        let list = json!({"op":"list","profile_id":"local","workspace_id":folder});
+        let search = json!({"op":"search","query":"","profile_id":"local","workspace_id":folder});
+        // Whether an agent may ask too.
+        let requests = [
+            ("health", json!({}), true),
+            ("tasks", json!({"run":"r","agent":true}), true),
+            ("tasks", json!({"run":"r","agent":false}), false),
+            ("tasks", json!({"run":"r"}), false),
+            ("files", json!({"run":"r","agent":null,"after":0}), false),
+            ("worktrees", json!({"run":"r"}), false),
+            ("ledger", search, false),
+            ("memory", list, false),
+            ("awake", json!({}), false),
+        ];
+        for agent in [false, true] {
+            // This test process is the agent.
+            app.workers.insert_test(Worker {
+                id: "w1".into(),
+                run: "r".into(),
+                pid: agent.then(|| std::process::id() as i32),
+                ..Default::default()
+            });
+            for (area, body, open) in &requests {
+                let reply = local::request(area, body.clone()).await;
+                assert_eq!(reply.is_ok(), !agent || *open, "{agent} {area} {body}");
+            }
+        }
+        let session = local::Session::new(&home);
+        let limit = Duration::from_secs(5);
+        let asked = timeout(limit, session.call(&json!({"op":"draft"}))).await?;
+        assert_eq!(asked.unwrap_err()["code"], "agent");
+        let mut frames = session.open(&json!({"op":"open"})).await?;
+        let frame = timeout(limit, frames.next()).await?.unwrap();
+        assert_eq!(frame["type"], "trouble");
+        assert!(timeout(limit, frames.next()).await?.is_none());
         server.abort();
         Ok(())
     }

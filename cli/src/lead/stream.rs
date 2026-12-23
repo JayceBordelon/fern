@@ -170,7 +170,7 @@ fn fern_request(request: &Value) -> bool {
 
 // Describe one Claude tool call as the matching Codex prompt. The same display filter
 // then shows the whole scope or declines it. Raw arguments never reach the webview.
-fn approval(request: &Value) -> Option<Value> {
+fn approval(request: &Value, run: &str) -> Option<Value> {
     let tool = request["tool_name"].as_str()?;
     let input = &request["input"];
     let args = input.as_object()?;
@@ -251,7 +251,7 @@ fn approval(request: &Value) -> Option<Value> {
             call(&input.to_string())
         }
     };
-    let mut view = permissions::prompt(&json!({"method":method,"params":params}), None)?;
+    let mut view = permissions::prompt(&json!({"method":method,"params":params}), None, run)?;
     // Claude does not say where a call runs, so two that read the same can still differ.
     view.as_object_mut()?.remove("batch");
     Some(view)
@@ -384,14 +384,18 @@ pub(super) async fn drive(
     if !matches!(driver, "claude" | "agy") {
         return Err("Unknown harness.".into());
     }
-    let name = crate::commands::driver_name(driver);
     let orchestrate = !opts.solo;
     let mut session = opts.thread.map(|id| id.to_string());
     let mut idle: Option<ClaudeLead> = None;
     let mut resume = None;
-    let mut token = 0u64;
+    // The compaction a message waits behind.
+    let mut behind: Option<String> = None;
     emit(json!({"type":"ready","thread":session,"run":run,"items":[]}));
     'chat: loop {
+        // The turn is over and its process gone, and the compaction with it.
+        if behind.take().is_some() {
+            emit(compaction("done"));
+        }
         let mut first = None;
         let action = if let Some(action) = resume.take() {
             Some(action)
@@ -502,8 +506,6 @@ pub(super) async fn drive(
         }
         let previous = idle.take();
         let reused = previous.is_some();
-        // The compaction this message waits behind.
-        let mut behind = None;
         let mut probe = None;
         let mut prepared;
         let (mut child, mut group, mut stderr, mut input, mut lines) = if let Some(lead) = previous
@@ -528,15 +530,7 @@ pub(super) async fn drive(
             {
                 Ok(prepared) => prepared,
                 Err(reason) => {
-                    let reason = reason.to_string();
-                    let mut message = reason.trim_start_matches("fern: ").to_owned();
-                    if let Some(first) = message.get_mut(..1) {
-                        first.make_ascii_uppercase();
-                    }
-                    if !message.ends_with(['.', '!', '?']) {
-                        message.push('.');
-                    }
-                    emit(json!({"type":"error","message":message}));
+                    emit(json!({"type":"error","message":sentence(&reason)}));
                     continue;
                 }
             };
@@ -548,7 +542,7 @@ pub(super) async fn drive(
                 .map_err(|_| "Could not start the selected harness.")?;
             let group = Group::of(&child);
             emit(json!({"type":"process","pid":child.id()}));
-            let stderr = stderr::Stderr::drain(&mut child)?;
+            let stderr = stderr::Stderr::drain(&mut child, driver)?;
             let input = child.stdin.take().ok_or("No input channel.")?;
             let output = child.stdout.take().ok_or("No response channel.")?;
             let lines = FramedRead::new(output, LinesCodec::new_with_max_length(32 * 1024 * 1024));
@@ -570,7 +564,7 @@ pub(super) async fn drive(
                 Err(reason) => {
                     drop(input);
                     group.finish(&mut child).await;
-                    let message = stderr.explain(&mut child, &name, reason).await;
+                    let message = stderr.explain(&mut child, reason).await;
                     emit(json!({"type":"error","retryable":true,"message":message}));
                     continue;
                 }
@@ -619,9 +613,9 @@ pub(super) async fn drive(
         // The request to take the message back from behind a compaction.
         let mut cancel: Option<String> = None;
         let mut withdrawn = false;
+        let status = |now: Option<&str>| json!({"type":"system","subtype":"status","status":now});
         if behind.is_some() && awaiting {
-            let status = json!({"type":"system","subtype":"status","status":"compacting"});
-            for update in progress.push(driver, &status) {
+            for update in progress.push(driver, &status(Some("compacting"))) {
                 emit(update);
             }
             compacting = true;
@@ -690,7 +684,14 @@ pub(super) async fn drive(
                         break json!({"type":"done","status":"interrupted"});
                     }
                     if behind.as_deref().is_some_and(|id|row["type"]=="result" && took(&row,id)) {
+                        // Claude reports no status for a compaction that has nothing to do.
+                        for update in progress.push(driver,&status(None)) {emit(update);}
+                        compacting=false;
                         behind=None;
+                        emit(compaction("done"));
+                        // What it says about itself is no answer to the message.
+                        claude=claude::Decoder::default();
+                        continue;
                     }
                     if wanted.as_deref().is_some_and(|id|took(&row,id)) {
                         wanted=None;
@@ -728,10 +729,10 @@ pub(super) async fn drive(
                         let unique=!withdraw(&row,&mut pending,emit) && pending.len()<OPEN_PROMPTS
                             && row["request_id"].as_str().is_some_and(permissions::identifier);
                         let safe=unique && row["request"]["subtype"]=="can_use_tool";
+                        let token=crate::request_number();
                         if safe && fern_request(&row["request"]) {
                             send_control(&mut input,control(&row,true)).await?;
-                        }else if unique && let Some(view)=questions::view(&row["request"],token+1) {
-                            token+=1;
+                        }else if unique && let Some(view)=questions::view(&row["request"],token) {
                             let interactive=view["type"]=="questions";
                             emit(view);
                             if interactive {
@@ -740,8 +741,7 @@ pub(super) async fn drive(
                                 let note="Fern showed the questions and options as text. Wait for the user's reply in chat.";
                                 send_control(&mut input,questions::decline(&row,note)).await?;
                             }
-                        }else if let Some(mut view)=approval(&row["request"]).filter(|_|safe) {
-                            token+=1;
+                        }else if let Some(mut view)=approval(&row["request"],run).filter(|_|safe) {
                             view["type"]="approval".into();
                             view["request"]=token.into();
                             emit(view);
@@ -756,7 +756,7 @@ pub(super) async fn drive(
                         shown.observe(driver,session.as_deref(),&row,emit);
                     }
                     if (driver=="claude" && row["type"]=="assistant" && row["message"]["content"].as_array().is_some_and(|a|a.iter().any(|b|b["name"]==crate::handoff::TOOL)))
-                        || (driver=="agy" && row["step_update"]["tool_info"]["name"]==crate::handoff::TOOL) {
+                        || (driver=="agy" && agy::main(session.as_deref(),&row) && agy::called(&row,"handoff").is_some()) {
                         emit(json!({"type":"handoff_request","source":row}));
                     }
                     let early=awaiting && !background && driver=="claude";
@@ -912,7 +912,11 @@ pub(super) async fn drive(
             && time::timeout(Duration::from_millis(250), child.wait())
                 .await
                 .is_ok();
-        if withdrawn || claude.finished() && session.is_some() && !exited {
+        // A running client does not notice a later login, so the next message needs a new process.
+        let refused = done["message"].as_str().is_some_and(|message| {
+            super::signed_out(driver, message, "") || super::asks_login(driver, message).is_some()
+        });
+        if withdrawn || claude.finished() && session.is_some() && !exited && !refused {
             stderr.settle(&mut done);
             // Ask how full the chat is while nothing waits for it.
             let ask = driver == "claude" && done["status"] == "completed" && resume.is_none();
@@ -934,7 +938,7 @@ pub(super) async fn drive(
                 input,
                 lines,
                 probe,
-                compact: behind.filter(|_| withdrawn),
+                compact: behind.take_if(|_| withdrawn),
             });
             emit(done);
             continue;
@@ -946,7 +950,7 @@ pub(super) async fn drive(
                 .as_str()
                 .unwrap_or("Turn failed.")
                 .to_owned();
-            done["message"] = stderr.explain(&mut child, &name, reason).await.into();
+            done["message"] = stderr.explain(&mut child, reason).await.into();
         }
         let completed = done["status"] == "completed";
         emit(done);
@@ -1032,15 +1036,15 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stalled_initial_write_uses_startup_deadline() {
         let (mut input, _reader) = duplex(1);
         let (_tx, mut rx) = mpsc::channel(1);
-        let deadline = time::Instant::now() + Duration::from_millis(10);
+        let deadline = time::Instant::now() + Duration::from_secs(1);
         let msg = user_message("agy", "hello".into());
         let emit = |_: Value| {};
         let send = deliver(&mut input, msg, &mut rx, deadline, &emit);
-        let result = time::timeout(Duration::from_secs(1), send).await.unwrap();
+        let result = send.await;
         assert_eq!(result, Err(START_TIMEOUT.into()));
     }
 
@@ -1100,7 +1104,15 @@ mod tests {
             let (mut child, mut group, tool) =
                 harness("/bin/sh -c 'trap \"\" TERM; echo $$; exec /bin/sleep 60' & wait").await;
             if stop {
-                group.stop(&mut child).await;
+                let leader = child.id().unwrap() as libc::pid_t;
+                // The harness ends at once. Only its tool uses up the time to clean up.
+                let grace = async {
+                    gone(leader).await;
+                    time::pause();
+                    time::advance(Duration::from_millis(1500)).await;
+                    time::resume();
+                };
+                tokio::join!(group.stop(&mut child), grace);
                 let status = child.wait().await.unwrap();
                 assert_eq!(status.signal(), Some(libc::SIGTERM));
             }
@@ -1119,8 +1131,10 @@ mod tests {
         gone(tool).await;
     }
 
+    const RUN: &str = "r6c1e0a94b7d24f5f8a3b9d1c2e7f6054";
+
     fn ask(tool: &str, input: Value) -> Option<Value> {
-        approval(&json!({"tool_name":tool,"input":input}))
+        approval(&json!({"tool_name":tool,"input":input}), RUN)
     }
 
     #[test]
@@ -1131,6 +1145,13 @@ mod tests {
                 json!({"file_path":"/work/a.rs","old_string":"PRIVATE","new_string":"PRIVATE\n","replace_all":true}),
                 "edit",
                 "update /work/a.rs",
+                "",
+            ),
+            (
+                "Edit",
+                json!({"file_path":"/work/token-service/0123456789abcdef0123456789abcdef/a.rs"}),
+                "edit",
+                "update /work/token-service/0123456789abcdef0123456789abcdef/a.rs",
                 "",
             ),
             (
@@ -1160,6 +1181,13 @@ mod tests {
                 "command",
                 "make\nmake install",
                 "Keeps running in the background. Runs outside the sandbox.",
+            ),
+            (
+                "Bash",
+                json!({"command":format!("cd /runs/{RUN}/w1 && curl http://localhost:3000")}),
+                "command",
+                "cd /runs/r6c1e0a94b7d24f5f8a3b9d1c2e7f6054/w1 && curl http://localhost:3000",
+                "",
             ),
             (
                 "WebFetch",
@@ -1207,6 +1235,8 @@ mod tests {
             ("Edit", json!({"file_path":"/work/../a"})),
             ("Edit", json!({"file_path":"/work/a","path":"/work/b"})),
             ("Write", json!({"content":"PRIVATE"})),
+            ("Write", json!({"file_path":"/work/api-key"})),
+            ("Write", json!({"file_path":"/wo\u{2060}rk/a"})),
             ("Bash", json!({"command":"ls","shell":"other"})),
             (
                 "Bash",
@@ -1230,7 +1260,7 @@ mod tests {
         ] {
             assert!(ask(tool, input.clone()).is_none(), "{tool} {input}");
         }
-        assert!(approval(&Value::Null).is_none());
+        assert!(approval(&Value::Null, RUN).is_none());
     }
 
     #[test]

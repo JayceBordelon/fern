@@ -14,7 +14,8 @@
     { "domain": "Legal source discovery", "first": "gemini-4-carbon", "alternative": "gemini-4-neon", "everyday": "gemini-helium", "note": "Closed-record memos need a separate evaluation." },
     { "domain": "Prose and editing", "first": "gemini-4-carbon", "alternative": "gpt-6.3-astra", "everyday": "gemini-helium" },
     { "domain": "Spreadsheets", "first": "gemini-helium", "alternative": "gemini-4-neon", "everyday": "gpt-6.2-sol" },
-    { "domain": "Extraction and triage", "first": "gpt-6-luna", "alternative": "claude-haiku-5-5", "everyday": "claude-haiku-5-5", "note": "Luna for schemas, Haiku for short labels." }
+    { "domain": "Extraction and triage", "first": "gpt-6-luna", "alternative": "claude-haiku-5-5", "everyday": "claude-haiku-5-5", "note": "Luna for schemas, Haiku for short labels." },
+    { "domain": "Legwork: reading, searching, test runs", "first": "claude-haiku-5-5", "alternative": "gpt-6-luna", "everyday": "gemini-helium", "note": "Fern's own choice by price, not from a benchmark. Haiku and Luna cost least. Helium is for when only Antigravity can start." }
   ],
   "otherUses": {
     "gemini-4-hydrogen": "Compare with Helium for long instructions and many constraints.",

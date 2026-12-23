@@ -1,5 +1,5 @@
 // Only live, top-level calls can open the viewer. Never forward a provider row.
-use super::{HashSet, Value, json};
+use super::{HashSet, Value, agy, json};
 use crate::view;
 
 fn request(args: &Value, emit: &impl Fn(Value)) {
@@ -55,28 +55,12 @@ impl Calls {
                     }
                 }
             }
-            "agy" if row["event"] == "step_update" => {
-                let step = &row["step_update"];
-                let call = &step["tool_info"];
-                if step["state"] == "DONE"
-                    && step["step_type"] == "tool"
-                    && step["subagent_info"].is_null()
-                    && step["conversation_id"]
-                        .as_str()
-                        .is_none_or(|id| Some(id) == session)
-                    && call["name"] == view::TOOL
-                    && call["error"].is_null()
-                    && let Some(id) = step["step_index"].as_u64()
+            "agy" if agy::main(session, row) => {
+                if let Some(args) = agy::called(row, "show")
+                    && let Some(id) = row["step_update"]["step_index"].as_u64()
                     && self.0.insert(id.to_string())
                 {
-                    match &call["parameters"] {
-                        Value::String(text) => {
-                            if let Ok(args) = serde_json::from_str(text) {
-                                request(&args, emit);
-                            }
-                        }
-                        args => request(args, emit),
-                    }
+                    request(&args, emit);
                 }
             }
             _ => {}

@@ -84,7 +84,7 @@ async function nativeSuite(){
     $("preferences").close();
     check($("model").value===model,"model selected");
     if(firstTool){
-      await send("Test Fern Desktop in this isolated session. Call Fern's task_queue once with one task of kind quick, title Pine, model claude-haiku-5-5, full_access false and prompt 'Reply PINE_OK only.' Report the result briefly. No retries or other tasks.")
+      await send("Test Fern Desktop in this isolated session. Call Fern's task_queue once with one task of kind quick, title Pine, model claude-haiku-5-5, full_access false and prompt 'Reply PINE_OK only.' Give it one criterion: id C1, area correctness, pass 'The reply is PINE_OK.', check 'Read the reply.', basis kind task with text 'Reply PINE_OK only.' Report the result briefly. No retries or other tasks.")
       await wait("first response",()=>idle()&&all(".assistant").length);
       await log("turn",1);
       check(!results.errors.length,"no page errors");
@@ -96,6 +96,7 @@ async function nativeSuite(){
     await send(`Run this isolated Fern Desktop acceptance exercise. Use the fern MCP task_queue tool once with exactly two tasks. No retries or subagents. For BOTH use kind implement, workspace own, full_access false. Pass the prompts verbatim.
 1. Title Pine, model claude-haiku-5-5, effort low. Prompt: "Write PINE to pine.txt in your own working directory using Write. No other files. Reply PINE_OK. When you get the IRIS_MAIL peer question, use tell_worker to answer its sender once with kind answer, re the question number, text IRIS_ACK. No delegation or commits."
 2. Title Iris, model gpt-6-luna, OMIT effort. Prompt: "First call tell_worker to w1 with kind question and text IRIS_MAIL. End this turn immediately. When resumed with IRIS_ACK, call tell_parent with kind question and text Which token for iris.txt? End that turn immediately. On the person's answer, write ONLY their token to iris.txt in your own working directory and reply IRIS_OK. No other files, delegation or commits."
+Give each task one criterion with id C1, area correctness and check "Read the file.": for Pine pass "pine.txt holds PINE." and basis kind task with text "Write PINE to pine.txt", for Iris pass "iris.txt holds only the token." and basis kind task with text "write ONLY their token to iris.txt". Grade each task once when it is done.
 Respond STARTED once queued. When Iris asks for a token, call refer_to_user with the worker id and question sequence. Wait for the person to answer here. Relay the exact answer to Iris via worker_send with re. Never start another worker.`)
     await log("turn",2);
     await wait("peer question and answer",()=>messages.some(m=>peer(m)&&m.kind==="answer"));

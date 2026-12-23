@@ -37,25 +37,47 @@ fn info(pid: i32) -> Option<(i32, u64)> {
     Some((parent, start))
 }
 
-/// A worker shell can create another process group, so check parents all the way to init.
-pub(crate) fn check_lead(pid: i32, workers: &[i32]) -> Result<()> {
-    let (mut parent, _) =
-        info(pid).context("Could not identify the Orchestrator relay process.")?;
+/// Unlike `info`, this also answers for a process of root, such as the `login` that a terminal on a
+/// Mac starts its shell with.
+#[cfg(target_os = "macos")]
+fn parent(pid: i32) -> Option<i32> {
+    let mut row = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+    let size = size_of::<libc::proc_bsdshortinfo>() as i32;
+    // SAFETY: PROC_PIDT_SHORTBSDINFO fills exactly this structure on success.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            row.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    // SAFETY: the kernel returned the complete structure.
+    (read == size).then(|| unsafe { row.assume_init() }.pbsi_ppid as i32)
+}
+
+#[cfg(target_os = "linux")]
+fn parent(pid: i32) -> Option<i32> {
+    info(pid).map(|(parent, _)| parent)
+}
+
+/// Whether a process is one of these workers or comes from one. A worker shell can create another
+/// process group, so check parents all the way to init.
+pub(crate) fn from_worker(pid: i32, workers: &[i32]) -> Result<bool> {
+    if workers.is_empty() {
+        return Ok(false);
+    }
     // SAFETY: getpgid reads the group of the socket peer.
     let group = unsafe { libc::getpgid(pid) };
-    ensure!(group > 0, "The Orchestrator relay process exited.");
-    let denied =
-        "A worker or its shell cannot register as the Orchestrator. Use the worker's Fern tools.";
-    ensure!(!workers.contains(&group) && !workers.contains(&pid), denied);
-    if !workers.is_empty() {
-        while parent > 1 {
-            ensure!(!workers.contains(&parent), denied);
-            parent = info(parent)
-                .context("Could not verify the Orchestrator relay's parent process.")?
-                .0;
-        }
+    ensure!(group > 0, "The process that asks has exited.");
+    let mut next = pid;
+    let mut found = workers.contains(&group);
+    while next > 1 && !found {
+        found = workers.contains(&next);
+        next = parent(next).context("Could not verify the process that asks.")?;
     }
-    Ok(())
+    Ok(found)
 }
 
 #[cfg(target_os = "macos")]
@@ -211,5 +233,16 @@ impl Descendants {
             }
         }
         live
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Terminals on a Mac start each shell through `login`, which belongs to root. Init does too.
+    #[test]
+    fn a_parent_is_known_even_when_root_owns_the_process() {
+        assert_eq!(parent(1), Some(0));
     }
 }

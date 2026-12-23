@@ -5,10 +5,10 @@
 # merged commit, with that version's notes from CHANGELOG.md. The install script downloads from the
 # latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
 #
-# A push that releases runs every test first and publishes only if all pass. Other pushes to main only
-# lint, compile and build, since their pull requests ran the tests. The exception is Linux on arm64,
-# which is tested on main and not in pull requests. A manual run tests everything and rehearses the
-# release without publishing.
+# A push that releases runs every test first and publishes only if all pass. Other pushes to main do the
+# same without the tests of fern and the app, which only compile since their pull requests ran them. The
+# exception is Linux on arm64, which is tested on main and not in pull requests. A manual run tests
+# everything and rehearses the release without publishing.
 #
 # Linux builds and tests run in the image from ci/Dockerfile, through scripts/ci.
 name: ci
@@ -89,9 +89,9 @@ jobs:
                 *.md) ;;
                 server/* | .github/*) server=true ;;
               esac
-              # The site is built from docs/, and its tests follow the links into the repository.
+              # The site is built from docs/ and the app's interface, and its tests follow the links into the repository.
               case "$file" in
-                docs/* | docs-site/* | site/* | *.md | prompts/* | cli/models.json | ci/* | .github/* | desktop/tests/chromium.mjs) site=true ;;
+                docs/* | docs-site/* | site/* | *.md | prompts/* | cli/models.json | cli/assets/palette.json | ci/* | .github/* | desktop/ui/* | desktop/tests/chromium.mjs) site=true ;;
               esac
               # The install script and the formula have their tests in the site job, and on macOS in test-darwin.
               case "$file" in
@@ -250,7 +250,7 @@ jobs:
       - name: Test the API
         run: |
           npx --yes supabase@3.8.0 status -o env > "$RUNNER_TEMP/supabase.env"
-          npx --yes deno@2.9.10 test --allow-net --allow-env --env-file="$RUNNER_TEMP/supabase.env" supabase/functions/tests
+          npx --yes deno@2.9.10 test --config supabase/functions/api/deno.json --frozen --allow-net --allow-env --env-file="$RUNNER_TEMP/supabase.env" supabase/functions/tests
 
   # Builds the landing page and the docs the way Vercel does and checks every route and link.
   site:
@@ -611,7 +611,7 @@ jobs:
 
   # A skipped job here skips the release, so it publishes only after every test ran and passed.
   release:
-    needs: [version, release-check, test, test-darwin, desktop-check, desktop-selftest]
+    needs: [version, release-check, test, test-darwin, desktop-check, desktop-selftest, server, site]
     if: (github.event_name == 'push' && needs.version.outputs.new == 'true') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

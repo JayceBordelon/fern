@@ -4,6 +4,7 @@
 use crate::{
     daemon::{Daemon, messages::message},
     failures, now_ms, router,
+    rubric::{self, Return, Rubric, Said},
     store::tasks::{State, Task},
     workers::Claim,
     workspace,
@@ -48,6 +49,9 @@ pub(crate) mod reason {
     pub const CANCELLED: &str = "Cancelled";
     pub const STOPPED: &str = "Stopped";
     pub const INTERRUPTED: &str = "Interrupted by a restart";
+    pub const UNDECIDED: &str = "Not accepted yet";
+    pub const EXHAUSTED: &str = "Not accepted, attempts used up";
+    pub const OWN_LEAD: &str = "Not graded, done by the Orchestrator";
 }
 
 #[derive(Clone, Copy)]
@@ -117,8 +121,26 @@ pub(crate) fn subtree(tasks: &[Task], id: &str) -> Vec<String> {
     found
 }
 
+/// The tasks that started after `id` was accepted, directly or behind one that did.
+fn built_on(tasks: &[Task], id: &str) -> Vec<String> {
+    let mut found = vec![id.to_owned()];
+    let mut next = 0;
+    while next < found.len() {
+        let on = found[next].clone();
+        let started = tasks.iter().filter(|t| {
+            t.after.contains(&on)
+                && !matches!(t.state, State::Queued | State::Cancelled)
+                && !found.contains(&t.id)
+        });
+        let started: Vec<_> = started.map(|t| t.id.clone()).collect();
+        found.extend(started);
+        next += 1;
+    }
+    found.split_off(1)
+}
+
 /// Why a queued task cannot start whatever the limits are.
-fn waits_on(tasks: &[Task], task: &Task) -> Option<String> {
+pub(crate) fn waits_on(tasks: &[Task], task: &Task) -> Option<String> {
     if task.held {
         return Some(reason::HELD.into());
     }
@@ -133,13 +155,22 @@ fn waits_on(tasks: &[Task], task: &Task) -> Option<String> {
     if after(State::Cancelled) {
         return Some(reason::DEPENDENCY_CANCELLED.into());
     }
-    let open: Vec<_> = task
-        .after
-        .iter()
-        .filter(|id| find(tasks, id).is_some_and(|t| t.state != State::Done))
-        .map(String::as_str)
-        .collect();
-    (!open.is_empty()).then(|| format!("After {}", open.join(", ")))
+    let after = |is: fn(&Task) -> bool| {
+        let ids = task
+            .after
+            .iter()
+            .filter(|id| find(tasks, id).is_some_and(is));
+        ids.map(String::as_str).collect::<Vec<_>>().join(", ")
+    };
+    let (open, undecided) = (after(|t| t.state.open()), after(Task::undecided));
+    match (open.is_empty(), undecided.is_empty()) {
+        (true, true) => None,
+        // An agent that queued it reads this too, and hears nothing of acceptance.
+        (true, false) if task.created_by == LEAD => Some(format!("After {undecided} is accepted")),
+        (true, false) => Some(format!("After {undecided}")),
+        (false, true) => Some(format!("After {open}")),
+        (false, false) => Some(format!("After {open}, {undecided}")),
+    }
 }
 
 /// What the dispatcher could not start in one pass, why, and whether its model is the reason.
@@ -279,7 +310,8 @@ fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
     let mut notes = Vec::new();
     for done in changed.clone() {
         let how = match (done.state, &done.extra.branch) {
-            (State::Done, Some(_)) => None,
+            // Nobody should merge what was not accepted.
+            (State::Done, Some(_)) if done.accepted() => None,
             (State::Failed, _) => Some((reason::DEPENDENCY_FAILED, "failed")),
             (State::Cancelled, _) => Some((reason::DEPENDENCY_CANCELLED, done.cancelled())),
             _ => continue,
@@ -335,12 +367,18 @@ pub(crate) struct Settled {
 
 impl Settled {
     /// The reply of an agent. One whose task failed opens with what the next choice depends on: the
-    /// model, the effort and the cause.
+    /// model, the effort and the cause. One whose work is done ends with what is to be graded.
     pub fn explain(&self, task: Option<&str>, error: Option<&str>, reply: String) -> String {
         let mut own = self.rows.iter().filter(|t| Some(t.id.as_str()) == task);
-        let Some(task) = own.find(|t| t.state == State::Failed) else {
+        let Some(task) = own.find(|t| t.state == State::Failed || t.undecided()) else {
             return reply;
         };
+        if let Some(rubric) = task.extra.rubric.as_ref().filter(|_| task.undecided()) {
+            let next = rubric.next(task, limits().attempts, true);
+            return format!(
+                "{reply}\n\n{next} Call task_grade with only the task for its criteria and the rules."
+            );
+        }
         let cause = error.or(task.reason.as_deref()).unwrap_or_default();
         let head = format!("Failed{}: {cause}", ran_on(task.extra.route.as_ref()));
         match reply.strip_prefix(cause) {
@@ -364,9 +402,12 @@ struct Item {
     cwd: Option<String>,
     after: Vec<String>,
     hold: bool,
+    /// Only what the Orchestrator queues has one.
+    rubric: Option<Rubric>,
 }
 
-const ITEM_FIELDS: [&str; 11] = [
+/// The last one is for the Orchestrator alone.
+const ITEM_FIELDS: [&str; 12] = [
     "title",
     "prompt",
     "kind",
@@ -378,9 +419,10 @@ const ITEM_FIELDS: [&str; 11] = [
     "cwd",
     "after",
     "hold",
+    "criteria",
 ];
 
-fn optional<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
+pub(crate) fn optional<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -411,7 +453,7 @@ fn known_kind(kind: &str) -> Result<()> {
     Ok(())
 }
 
-fn only_fields(args: &Value, fields: &[&str]) -> Result<()> {
+pub(crate) fn only_fields(args: &Value, fields: &[&str]) -> Result<()> {
     let object = args
         .as_object()
         .context("Supply the arguments as an object.")?;
@@ -432,8 +474,16 @@ fn role_exists(role: &str) -> Result<()> {
 }
 
 impl Item {
-    fn parse(args: &Value, index: usize, tasks: &[Task], ids: &[String]) -> Result<Self> {
-        only_fields(args, &ITEM_FIELDS)?;
+    /// `lead` is the directory of the Orchestrator, if it queues this.
+    fn parse(
+        args: &Value,
+        index: usize,
+        tasks: &[Task],
+        ids: &[String],
+        lead: Option<&Path>,
+    ) -> Result<Self> {
+        let shown = ITEM_FIELDS.len() - usize::from(lead.is_none());
+        only_fields(args, &ITEM_FIELDS[..shown])?;
         let title = args["title"]
             .as_str()
             .unwrap_or_default()
@@ -490,8 +540,17 @@ impl Item {
                 }
             }
         }
+        let cwd = optional(args, "cwd")?;
+        let rubric = lead.map(|lead| {
+            let dir = lead.join(cwd.unwrap_or_default());
+            let said = Said {
+                text: &prompt,
+                dir: &dir,
+            };
+            Rubric::parse(&args["criteria"], &title, &said)
+        });
         Ok(Self {
-            title,
+            rubric: rubric.transpose()?,
             prompt,
             kind: kind.into(),
             role: role.map(Into::into),
@@ -499,9 +558,10 @@ impl Item {
             effort: effort.map(Into::into),
             workspace: workspace.map(Into::into),
             full: flag("full_access")?,
-            cwd: optional(args, "cwd")?.map(Into::into),
+            cwd: cwd.map(Into::into),
             after,
             hold: flag("hold")?.unwrap_or(false),
+            title,
         })
     }
 }
@@ -584,6 +644,47 @@ fn choose(
     Ok(())
 }
 
+/// What a round of work leaves behind when its agent goes on or another one takes over.
+fn round(task: &Task) -> Return {
+    Return {
+        agent: task.claimed_by.clone().unwrap_or_default(),
+        model: task.ran_model(),
+        branch: task.extra.branch.clone(),
+        attempt: task.attempt,
+        at_ms: now_ms(),
+        failed: Vec::new(),
+    }
+}
+
+/// Refuses another attempt at a task that has used all of them, and says what to do instead. An agent
+/// reads this about its child tasks.
+fn attempts_left(task: &Task, limits: &Limits) -> Result<()> {
+    if task.attempt < limits.attempts {
+        return Ok(());
+    }
+    let failing = task
+        .extra
+        .rubric
+        .as_ref()
+        .filter(|r| !r.failed().is_empty());
+    match failing {
+        Some(rubric) => bail!("{}", rubric.next(task, limits.attempts, false)),
+        None => bail!("{} was already started {} times.", task.id, limits.attempts),
+    }
+}
+
+/// The criteria of a task, or why there are none.
+fn graded(task: &Task) -> Result<Rubric> {
+    let rubric = task.extra.rubric.clone();
+    rubric.with_context(|| match task.created_by == LEAD {
+        true => format!("{} has no criteria, so there is nothing to grade.", task.id),
+        false => format!(
+            "{} queued {} for its own task. Grade the whole result of {}.",
+            task.created_by, task.id, task.created_by
+        ),
+    })
+}
+
 /// `true` when the caller may act on the task. The Orchestrator manages every task.
 fn owns(caller: &str, task: &Task) -> bool {
     caller == LEAD || task.created_by == caller
@@ -622,6 +723,9 @@ impl Daemon {
                 self.cancel_task(run, caller, id).await
             }
             "task_claim" => self.task_claim(run, caller, args).await,
+            // On the heap, or a debug build runs out of stack.
+            "task_grade" => Box::pin(self.task_grade(run, args)).await,
+            "task_amend" => Box::pin(self.task_amend(run, args)).await,
             "task_done" => self.task_done(run, caller, args).await,
             "queue_extend" => {
                 only_fields(args, &[])?;
@@ -641,17 +745,26 @@ impl Daemon {
         router::Facts::read(&available, &self.sync.failures().await, now_ms())
     }
 
-    pub(crate) async fn routing_guide(&self) -> Result<String> {
+    /// `caller` is `lead` or an agent, which hears only what to avoid.
+    pub(crate) async fn routing_guide(&self, caller: &str) -> Result<String> {
         let facts = self.facts().await?;
-        facts.guide(&self.sync.failures().await, now_ms())
+        let graded = match caller == LEAD {
+            true => Some(rubric::outcomes(&self.store.tasks(None).await?)),
+            false => None,
+        };
+        facts.guide(&self.sync.failures().await, graded.as_deref(), now_ms())
     }
 
     /// Starts what a stored change made ready. The change stands, so trouble here must not make its
-    /// caller repeat it. The dispatcher tries again.
+    /// caller repeat it. The dispatcher tries again, also when a task waits for time to pass.
     async fn start_queued(self: &Arc<Self>) {
-        if let Err(error) = self.dispatch().await {
-            eprintln!("fern: could not start queued tasks: {error}");
-            self.kick();
+        match self.dispatch().await {
+            Ok(false) => {}
+            Ok(true) => self.kick(),
+            Err(error) => {
+                eprintln!("fern: could not start queued tasks: {error}");
+                self.kick();
+            }
         }
     }
 
@@ -751,11 +864,13 @@ impl Daemon {
         Ok((limits().starts + starts.extra - starts.used).max(0))
     }
 
-    /// The queue row of a run: whether it is paused, how many agents run and how many may start.
+    /// The queue row of a run: whether it is paused, how many agents run, how many may start and how
+    /// many attempts one task has.
     pub(crate) async fn queue_row(&self, run: &str) -> Result<Value> {
-        let paused = (!self.lead_connected(run)).then_some("No Orchestrator is connected");
+        let paused = (!self.led(run)).then_some("No Orchestrator is connected");
         Ok(json!({"queue":{"run_id":run,"paused":paused,
-            "running":self.workers.busy(Some(run)),"starts_left":self.starts_left(run).await?}}))
+            "running":self.workers.busy(Some(run)),"starts_left":self.starts_left(run).await?,
+            "attempts":limits().attempts}}))
     }
 
     pub(crate) async fn publish_queue(&self, run: &str) {
@@ -828,7 +943,8 @@ impl Daemon {
             let placeholders: Vec<_> = (0..items.len()).map(|n| format!("#{n}")).collect();
             let mut parsed = Vec::new();
             for (index, item) in items.iter().enumerate() {
-                let item = Item::parse(item, index, &tasks, &placeholders)?;
+                let lead = creator.is_none().then_some(Path::new(&lead_cwd));
+                let item = Item::parse(item, index, &tasks, &placeholders, lead)?;
                 if let Some(creator) = &creator {
                     creator
                         .allows(&item.kind, item.workspace.as_deref())
@@ -907,6 +1023,7 @@ impl Daemon {
                     ..Default::default()
                 };
                 task.extra.chosen_by = Some(caller.into());
+                task.extra.rubric = item.rubric;
                 // A child is filed with the task above it, so erasing the workspace finds it.
                 task.extra.workspace_id = match parent.as_deref().and_then(|p| find(&tasks, p)) {
                     Some(parent) => parent.extra.workspace_id.clone(),
@@ -949,7 +1066,7 @@ impl Daemon {
     }
 
     fn idle_reason(&self, run: &str) -> String {
-        if self.lead_connected(run) {
+        if self.led(run) {
             reason::READY.into()
         } else {
             reason::PAUSED.into()
@@ -973,7 +1090,14 @@ impl Daemon {
                 "model":task.model,"effort":task.effort,
                 "state":task.state,"position":task.position,"created_by":task.created_by,
                 "parent_task_id":task.parent,"after":task.after,"held":task.held,
-                "attempt":task.attempt,"reason":task.reason,"claimed_by":task.claimed_by});
+                "reason":task.reason,"claimed_by":task.claimed_by});
+            if caller == LEAD {
+                row["attempt"] = task.attempt.into();
+            }
+            if let Some(rubric) = &task.extra.rubric {
+                row["accepted"] = task.accepted().into();
+                row["passed"] = rubric.score().into();
+            }
             if let Some(agent) = task.claimed_by.as_deref()
                 && let Some(Value::Object(agent)) = self.agent_row(run, agent).await
                 && let Value::Object(row) = &mut row
@@ -1022,6 +1146,9 @@ impl Daemon {
             }
             if let Some(prompt) = optional(args, "prompt")? {
                 task.brief = brief(prompt)?.into();
+                if let Some(rubric) = &task.extra.rubric {
+                    rubric.told_by(&task.brief)?;
+                }
             }
             choose(&mut task, caller, model, effort, &facts)?;
             if let Some(creator) = self.creator(run, &task.created_by).await.ok().flatten() {
@@ -1064,22 +1191,28 @@ impl Daemon {
             let mut task = owned(&tasks, caller, &args["task"])?.clone();
             let limits = limits();
             let interrupted = task.interrupted();
+            if let Some(rubric) = task.extra.rubric.as_ref().filter(|_| task.undecided()) {
+                rubric.may_return(&task.id)?;
+            }
+            let failing = task.extra.rubric.as_ref();
+            let failing = failing.is_some_and(|r| !r.failed().is_empty());
+            let done = match &task.extra.rubric {
+                Some(_) => {
+                    "Retry a failed or interrupted task, or one with a criterion that failed. Grade work that is done with task_grade first."
+                }
+                None => "Retry a failed or interrupted task.",
+            };
             ensure!(
                 task.state == State::Failed
                     || interrupted
-                    || (task.state == State::Done && task.extra.failure_reported),
-                "Retry a failed or interrupted task. Call report_failure first to retry one that is done."
+                    || (task.state == State::Done && (failing || task.extra.failure_reported)),
+                "{done}"
             );
             if interrupted && task.claimed_by.is_some() {
                 // The restart cut this attempt off.
                 task.attempt -= 1;
             }
-            ensure!(
-                task.attempt < limits.attempts,
-                "{} has used its {} attempts.",
-                task.id,
-                limits.attempts
-            );
+            attempts_left(&task, &limits)?;
             ensure!(
                 task.parent
                     .as_deref()
@@ -1094,6 +1227,10 @@ impl Daemon {
             );
             if let Some(prompt) = optional(args, "prompt")? {
                 task.brief = brief(prompt)?.into();
+            }
+            // The new agent has read none of the messages to the last one.
+            if let Some(rubric) = &task.extra.rubric {
+                rubric.told_by(&task.brief)?;
             }
             // Up to 1.0.2 the route of an attempt was not what its task asked for.
             if let Some(route) = &task.extra.route {
@@ -1111,6 +1248,10 @@ impl Daemon {
                 creator
                     .allows(&task.kind, task.workspace.as_deref())
                     .await?;
+            }
+            let from = round(&task);
+            if let Some(rubric) = &mut task.extra.rubric {
+                rubric.work(from);
             }
             task.extra.previous = task.claimed_by.take().filter(|w| w != LEAD);
             task.extra.output = false;
@@ -1147,7 +1288,7 @@ impl Daemon {
             let tasks = self.store.tasks(Some(run.into())).await?;
             let task = owned(&tasks, caller, &json!(id))?;
             ensure!(
-                task.state.open() || task.state == State::Failed,
+                task.state.open() || task.state == State::Failed || task.undecided(),
                 "{id} is already {}.",
                 task.state.as_str()
             );
@@ -1187,7 +1328,9 @@ impl Daemon {
         subtree(tasks, id)
             .iter()
             .filter_map(|id| find(tasks, id))
-            .filter(|t| t.state.open() || (t.id == id && t.state == State::Failed))
+            .filter(|t| {
+                t.state.open() || (t.id == id && (t.state == State::Failed || t.undecided()))
+            })
             .map(|t| {
                 let mut t = t.clone();
                 t.state = State::Cancelled;
@@ -1208,6 +1351,13 @@ impl Daemon {
         if let Some(why) = waits_on(&tasks, &task) {
             bail!("{} cannot start: {why}.", task.id);
         }
+        // Whoever queued a task never grades its own work, and taking over is no way around a fail.
+        ensure!(
+            task.extra.rubric.is_none() || task.attempt == 0 && task.extra.previous.is_none(),
+            "An agent has already worked on {}, so it has to be graded. Retry it, or cancel it and tell the user.",
+            task.id
+        );
+        task.extra.rubric = None;
         task.state = State::InProgress;
         task.claimed_by = Some(caller.into());
         task.attempt += 1;
@@ -1264,7 +1414,11 @@ impl Daemon {
             return Ok(json!({"task":id,"recorded":true,"next":"Finish your turn."}));
         }
         task.state = if failed { State::Failed } else { State::Done };
-        task.reason = failed.then(|| reason::REPORTED_FAILED.into());
+        task.reason = match (failed, caller) {
+            (true, _) => Some(reason::REPORTED_FAILED.into()),
+            (false, LEAD) => Some(reason::OWN_LEAD.into()),
+            (false, _) => None,
+        };
         task.result = Some(summary.into());
         task.finished_ms = Some(now_ms());
         task.extra.reported = task.created_by == caller;
@@ -1280,6 +1434,182 @@ impl Daemon {
             .await?;
         self.kick();
         Ok(reply)
+    }
+
+    /// Records what the Orchestrator found when it checked the work. Without grades it returns the
+    /// criteria and the rules.
+    async fn task_grade(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
+        only_fields(args, &["task", "grades"])?;
+        let reply = {
+            let _guard = self.workers.changes.lock().await;
+            let tasks = self.store.tasks(Some(run.into())).await?;
+            let mut task = owned(&tasks, LEAD, &args["task"])?.clone();
+            let rubric = graded(&task)?;
+            let Some(grades) = args.get("grades").filter(|v| !v.is_null()) else {
+                let mut sheet = rubric.sheet();
+                sheet["task"] = json!(task.id);
+                sheet["accepted"] = task.accepted().into();
+                return Ok(sheet);
+            };
+            ensure!(
+                task.state == State::Done,
+                "{} is {}. Grade it when its agent is done.",
+                task.id,
+                task.state.as_str().replace('_', " ")
+            );
+            let did = |who: &str| {
+                task.claimed_by.as_deref() == Some(who)
+                    || rubric.returns.iter().any(|r| r.agent == who)
+            };
+            let may_check = |who: &str| {
+                ensure!(!did(who), "{who} did this work, so it cannot check it.");
+                ensure!(
+                    self.workers.with_id(run, who),
+                    "No agent \"{who}\" in this run. Set by to the agent that checked it."
+                );
+                Ok(())
+            };
+            let mut next = rubric.clone();
+            next.grade(grades, LEAD, may_check, now_ms())?;
+            task.extra.rubric = Some(next);
+            self.decide(&tasks, task).await?
+        };
+        self.start_queued().await;
+        Ok(reply)
+    }
+
+    /// Changes, adds or drops a criterion of a task that is not accepted.
+    async fn task_amend(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
+        only_fields(
+            args,
+            &[
+                "task", "id", "reason", "area", "pass", "check", "basis", "drop",
+            ],
+        )?;
+        let reply = {
+            let _guard = self.workers.changes.lock().await;
+            let tasks = self.store.tasks(Some(run.into())).await?;
+            let mut task = owned(&tasks, LEAD, &args["task"])?.clone();
+            let mut rubric = graded(&task)?;
+            ensure!(
+                task.state.open() || task.undecided(),
+                "{} is {} and its criteria stay as they are.",
+                task.id,
+                if task.accepted() {
+                    "accepted"
+                } else {
+                    task.state.as_str()
+                }
+            );
+            // What the agent was told later is part of its task.
+            let mut text = task.brief.clone();
+            if let Some(agent) = &task.claimed_by {
+                text.push('\n');
+                text.push_str(&self.store.told(run.into(), agent.clone()).await?);
+            }
+            let dir = task.cwd.clone().unwrap_or_default();
+            let said = Said {
+                text: &text,
+                dir: Path::new(&dir),
+            };
+            rubric.amend(args, LEAD, now_ms(), &said)?;
+            task.extra.rubric = Some(rubric);
+            self.decide(&tasks, task).await?
+        };
+        self.start_queued().await;
+        Ok(reply)
+    }
+
+    /// Stores a task whose rubric changed, with what that means for the tasks that wait on it. The
+    /// Orchestrator reads that in the reply of its tool and gets no message about it.
+    async fn decide(&self, tasks: &[Task], mut task: Task) -> Result<Value> {
+        let attempts = limits().attempts;
+        let rubric = graded(&task)?;
+        let mut reply = json!({"task":task.id,"accepted":task.accepted(),"passed":rubric.score()});
+        if task.state != State::Done {
+            self.save_tasks(vec![task]).await?;
+            reply["next"] =
+                "The agent does not know about this. If it asks for something new, tell the agent what is wanted.".into();
+            return Ok(reply);
+        }
+        let mut next = rubric.next(&task, attempts, false);
+        let before = find(tasks, &task.id).is_some_and(Task::accepted);
+        let built = match before && !task.accepted() {
+            true => built_on(tasks, &task.id),
+            false => Vec::new(),
+        };
+        if !built.is_empty() {
+            next.push_str(&format!(
+                " {} is no longer accepted. Already built on it: {}. They go on. Check whether they hold.",
+                task.id,
+                built.join(", ")
+            ));
+        }
+        task.reason = match task.accepted() {
+            true => None,
+            false if !rubric.failed().is_empty() && task.attempt >= attempts => {
+                Some(reason::EXHAUSTED.into())
+            }
+            false => Some(reason::UNDECIDED.into()),
+        };
+        let mut rows = vec![task];
+        for note in dependents(tasks, &mut rows) {
+            next.push(' ');
+            next.push_str(note["msg"]["text"].as_str().unwrap_or_default());
+        }
+        self.save_tasks(rows).await?;
+        reply["next"] = next.into();
+        Ok(reply)
+    }
+
+    /// What a message from `from` takes along when it starts another turn of an agent whose work is
+    /// done: what still has to change after a confirmed fail. Refuses while the work may not go on.
+    /// `text` is the message itself. Without `wake` it is held and starts no turn.
+    pub(crate) async fn follow_up(
+        &self,
+        run: &str,
+        agent: &str,
+        from: &str,
+        text: &str,
+        wake: bool,
+    ) -> Result<Option<String>> {
+        let Some(id) = self.workers.task_of(run, agent) else {
+            return Ok(None);
+        };
+        let tasks = self.store.tasks(Some(run.into())).await?;
+        let task = find(&tasks, &id).filter(|t| t.claimed_by.as_deref() == Some(agent));
+        let Some((task, rubric)) = task.and_then(|t| Some((t, t.extra.rubric.as_ref()?))) else {
+            return Ok(None);
+        };
+        if from == LEAD {
+            rubric.unnamed(text)?;
+        }
+        if !wake || !task.undecided() {
+            return Ok(None);
+        }
+        if from == LEAD {
+            rubric.may_return(&id)?;
+        }
+        if rubric.failed().is_empty() {
+            return Ok(None);
+        }
+        ensure!(
+            from == LEAD,
+            "{agent} has finished. Ask the Orchestrator instead."
+        );
+        attempts_left(task, &limits())?;
+        Ok(Some(rubric.follow_up()))
+    }
+
+    /// Whether the work of an agent is accepted. Another turn would take that back.
+    pub(crate) async fn accepted(&self, run: &str, agent: &str) -> Result<bool> {
+        let Some(id) = self.workers.task_of(run, agent) else {
+            return Ok(false);
+        };
+        let tasks = self.store.tasks(Some(run.into())).await?;
+        Ok(find(&tasks, &id).is_some_and(|t| {
+            t.extra.rubric.is_some() && t.accepted() && t.claimed_by.as_deref() == Some(agent)
+        }))
     }
 
     /// Starts and resumes whatever the queue allows: waiting parents first, then ready tasks in
@@ -1338,7 +1668,7 @@ impl Daemon {
         let limits = limits();
         for run in tasks.chunk_by(|a, b| a.run == b.run) {
             let id = &run[0].run;
-            if !self.lead_connected(id)
+            if !self.led(id)
                 || self.workers.busy(Some(id)) >= limits.running
                 || self.workers.busy(None) >= limits.running_total
             {
@@ -1386,7 +1716,7 @@ impl Daemon {
                     .get(&(task.run.clone(), task.id.clone()))
                     .is_some_and(|(_, no_model)| *no_model);
                 let why = waits_on(run, task).unwrap_or_else(|| {
-                    if !self.lead_connected(id) {
+                    if !self.led(id) {
                         reason::PAUSED.into()
                     } else if let Some((why, _)) = refused.get(&(task.run.clone(), task.id.clone()))
                     {
@@ -1537,6 +1867,9 @@ impl Daemon {
         };
         task.state = state;
         task.reason = why.map(Into::into);
+        if task.undecided() {
+            task.reason = Some(reason::UNDECIDED.into());
+        }
         task.result = result.map(|text| cut(text, MAX_RESULT));
         task.finished_ms = (!state.open()).then(now_ms);
         // The Orchestrator hears through its inbox.
@@ -1601,6 +1934,12 @@ impl Daemon {
                 && t.claimed_by.as_deref() == Some(agent)
         });
         for task in &mut tasks {
+            let from = round(task);
+            if let Some(rubric) = &mut task.extra.rubric {
+                // Work that goes back for a failed criterion is another attempt. A follow-up is not.
+                task.attempt += i64::from(task.state == State::Done && !rubric.failed().is_empty());
+                rubric.work(from);
+            }
             task.state = State::InProgress;
             task.reason = None;
             task.result = None;
@@ -1686,6 +2025,52 @@ mod tests {
         assert_eq!(waits_on(&tasks, &tasks[1]), None);
         tasks[1].held = true;
         assert_eq!(waits_on(&tasks, &tasks[1]).as_deref(), Some(reason::HELD));
+    }
+
+    /// Done and with criteria nobody has graded.
+    fn ungraded(id: &str, parent: Option<&str>) -> Task {
+        let mut task = task(id, parent, State::Done);
+        task.extra.rubric = Some(Rubric::one());
+        task
+    }
+
+    #[test]
+    fn a_task_waits_until_what_it_builds_on_is_accepted() {
+        let mut tasks = vec![
+            ungraded("t1", None),
+            task("t2", None, State::InProgress),
+            task("t3", None, State::Queued),
+        ];
+        tasks[2].after = vec!["t1".into()];
+        let why = |tasks: &[Task]| waits_on(tasks, &tasks[2]);
+        assert_eq!(why(&tasks).as_deref(), Some("After t1 is accepted"));
+        tasks[2].after.push("t2".into());
+        assert_eq!(why(&tasks).as_deref(), Some("After t2, t1"));
+        // An agent hears nothing of acceptance.
+        tasks[2].after.pop();
+        tasks[2].created_by = "w9".into();
+        assert_eq!(why(&tasks).as_deref(), Some("After t1"));
+        tasks[2].after.push("t2".into());
+        // One without criteria counts when it is done.
+        tasks[0].extra.rubric = None;
+        assert_eq!(why(&tasks).as_deref(), Some("After t2"));
+    }
+
+    #[test]
+    fn what_was_built_on_a_task_is_found_through_others() {
+        let mut tasks = vec![ungraded("t1", None)];
+        for (id, after, state) in [
+            ("t2", "t1", State::Done),
+            ("t3", "t2", State::InProgress),
+            ("t4", "t1", State::Queued),
+            ("t5", "t1", State::Cancelled),
+            ("t6", "t9", State::Done),
+        ] {
+            let mut next = task(id, None, state);
+            next.after = vec![after.into()];
+            tasks.push(next);
+        }
+        assert_eq!(built_on(&tasks, "t1"), ["t2", "t3"]);
     }
 
     #[test]

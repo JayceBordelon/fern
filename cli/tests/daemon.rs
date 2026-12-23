@@ -122,10 +122,17 @@ impl Home {
     }
 
     fn daemon(&self) -> Process {
-        let child = self.fern(&["daemon"]).spawn().unwrap();
+        self.started(self.fern(&["daemon"]))
+    }
+
+    fn started(&self, mut daemon: Command) -> Process {
+        let child = daemon.spawn().unwrap();
         let socket = self.dir.path().join("ipc/desktop.sock");
+        // It takes connections a moment before it is private, and until then a client refuses it.
         soon("the daemon", || {
-            std::os::unix::net::UnixStream::connect(&socket).ok()
+            let private = socket.metadata().ok()?.permissions().mode() & 0o077 == 0;
+            let open = std::os::unix::net::UnixStream::connect(&socket).is_ok();
+            (private && open).then_some(())
         });
         Process(child)
     }
@@ -193,9 +200,9 @@ impl Lead {
     }
 
     /// The tools of a running agent, over the relay its own client would start.
-    fn agent(home: &Home, id: &str) -> Self {
+    fn agent(home: &Home, run: &str, id: &str) -> Self {
         let token = fs::read_to_string(home.path(&format!("{id}.token"))).unwrap();
-        let mut command = home.fern(&["mcp", "--run", "r", "--agent", id]);
+        let mut command = home.fern(&["mcp", "--run", run, "--agent", id]);
         command.env("FERN_WORKER_TOKEN", token);
         Self::relay(command)
     }
@@ -242,11 +249,23 @@ impl Lead {
         tasks.iter().find(|t| t["task"] == id).unwrap().clone()
     }
 
+    /// Grades the only criterion of a finished task as passed.
+    fn accept(&mut self, id: &str) {
+        let grade = json!({"id":"C1","result":"pass","evidence":"seen"});
+        let reply = self.call("task_grade", json!({"task":id,"grades":[grade]}));
+        assert_eq!(reply["accepted"], true, "{reply}");
+    }
+
     fn until(&mut self, id: &str, state: &str) -> Value {
         soon(&format!("{id} to be {state}"), || {
             Some(self.task(id)).filter(|task| task["state"] == state)
         })
     }
+}
+
+fn criteria() -> Value {
+    json!([{"id":"C1","area":"tests","pass":"It is done.","check":"Look at it.",
+        "basis":{"kind":"practice","text":"T8"}}])
 }
 
 fn soon<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
@@ -270,7 +289,10 @@ fn a_killed_daemon_leaves_no_agent_running_and_starts_none_again() {
     let home = Home::new();
     let daemon = home.daemon();
     let mut lead = Lead::connect(&home, "r");
-    let task = |title: &str| json!({"title":title,"prompt":title,"kind":"explore","model":"claude-sonnet-5-5"});
+    let task = |title: &str| {
+        json!({"title":title,"prompt":title,"kind":"explore","model":"claude-sonnet-5-5",
+            "criteria":criteria()})
+    };
     let mut after = task("after both");
     after["after"] = json!(["#0"]);
     let tasks = json!({"tasks":[task("one"), task("two"), after]});
@@ -312,6 +334,7 @@ fn a_killed_daemon_leaves_no_agent_running_and_starts_none_again() {
     // Only the Orchestrator starts them again: with what they know, or from the beginning.
     lead.call("worker_send", json!({"worker":"w1","message":"Go on."}));
     lead.until("t1", "done");
+    lead.accept("t1");
     lead.until("t3", "in_progress");
     lead.call("task_retry", json!({"task":"t2"}));
     let again = lead.until("t2", "in_progress");
@@ -325,10 +348,184 @@ fn a_killed_daemon_leaves_no_agent_running_and_starts_none_again() {
     lead.until("t3", "done");
 }
 
+/// What the app does when its connection to the daemon ends, after each way a daemon can end.
+#[tokio::test]
+async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
+    if env::var_os("TEST_FERN_STOPPED").is_none() {
+        let home = Home::new();
+        let mut test = Command::new(env::current_exe().unwrap());
+        let vars = home.fern(&[]);
+        test.env_clear();
+        test.envs(
+            vars.get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        test.env("TEST_FERN_STOPPED", "1");
+        test.args([
+            "--exact",
+            "the_app_starts_a_daemon_again_unless_the_user_stopped_it",
+        ]);
+        let ended = test.output().unwrap();
+        // The app's daemon is no child of the test.
+        home.fern(&["stop"]).output().unwrap();
+        assert!(ended.status.success(), "{ended:?}");
+        return;
+    }
+    fern::configure_ports().unwrap();
+    let home = fern::state_dir();
+    let engine = home.join("engine");
+    let script = format!(
+        "#!/bin/sh\necho $$ > {}\nexec {} \"$@\"\n",
+        home.join("daemon.pid").display(),
+        env!("CARGO_BIN_EXE_fern")
+    );
+    fs::write(&engine, script).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+    // macOS checks a new program at its first start, which can take longer than the app waits.
+    let checked = Command::new(&engine).arg("--version").status();
+    assert!(checked.unwrap().success());
+    let path = env::var_os("PATH").unwrap();
+    // A busy computer can need more than one try.
+    let start = async || {
+        for _ in 0..3 {
+            if let Ok(ready) = fern::transport::ensure_desktop_daemon(&engine, &path).await {
+                return ready;
+            }
+            if fern::transport::stopped() {
+                break;
+            }
+        }
+        false
+    };
+    let stop = || {
+        let url = format!("{}/stop", fern::daemon_url());
+        reqwest::Client::new().post(url).header("x-fern-stop", "1")
+    };
+    for (end, again) in [
+        ("killed", true),
+        ("replaced by an update", true),
+        ("stopped by an earlier fern", false),
+        ("fern stop", false),
+        ("fern stop, but it had crashed", false),
+    ] {
+        assert!(start().await, "before {end}");
+        let session = Session::new(&home);
+        let mut frames = session.open(&json!({"op":"open"})).await.unwrap();
+        let kill = || {
+            let pid = fs::read_to_string(home.join("daemon.pid")).unwrap();
+            // SAFETY: this only sends a signal to the daemon that this test started.
+            assert_eq!(unsafe { libc::kill(pid.trim().parse().unwrap(), 9) }, 0);
+        };
+        let fern = || {
+            let mut fern = Command::new(env!("CARGO_BIN_EXE_fern"));
+            assert!(fern.arg("stop").status().unwrap().success());
+        };
+        match end {
+            "killed" => kill(),
+            "replaced by an update" => {
+                let idle = stop().header("x-fern-if-idle", fern::VERSION);
+                idle.send().await.unwrap();
+            }
+            "stopped by an earlier fern" => {
+                stop().send().await.unwrap();
+            }
+            "fern stop" => fern(),
+            _ => {
+                kill();
+                fern();
+            }
+        }
+        while frames.next().await.is_some() {}
+        // The last answers of a daemon on its way out do not count.
+        while reqwest::get(format!("{}/health", fern::daemon_url()))
+            .await
+            .is_ok()
+        {}
+        assert_eq!(start().await, again, "{end}");
+        assert_eq!(fern::transport::stopped(), !again, "{end}");
+        fern::transport::clear_stopped();
+    }
+}
+
+/// The ports alone do not say whose daemon answers there.
+#[tokio::test]
+async fn only_the_daemon_of_its_own_folder_stops() {
+    let (home, other) = (Home::new(), Home::new());
+    let mut daemon = home.daemon();
+    let [http, otlp] = home.ports.map(|port| port.to_string());
+    let ports = [("FERN_HTTP_PORT", &http), ("FERN_OTLP_PORT", &otlp)];
+    for args in [&["stop"][..], &["daemon", "stop"]] {
+        let refused = other.fern(args).envs(ports).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let error = String::from_utf8(refused.stderr).unwrap();
+        let folder = other.dir.path().canonicalize().unwrap();
+        assert!(error.contains(folder.to_str().unwrap()), "{error}");
+        assert!(error.contains(&format!("port {http}")), "{error}");
+        assert!(!other.path("stopped").exists() && !home.path("stopped").exists());
+    }
+    // An update of another folder leaves it alone as well.
+    let update = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{http}/stop"))
+        .header("x-fern-stop", "1")
+        .header("x-fern-if-idle", fern::VERSION)
+        .header("x-fern-home", other.dir.path().to_str().unwrap());
+    assert_eq!(update.send().await.unwrap().status(), 421);
+    assert!(daemon.0.try_wait().unwrap().is_none());
+
+    // The same folder under another name is the same folder.
+    let link = other.path("link");
+    symlink(home.dir.path(), &link).unwrap();
+    let mut stop = home.fern(&["stop"]);
+    let stopped = stop.env("FERN_HOME", &link).output().unwrap();
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(daemon.0.wait().unwrap().success());
+}
+
+#[test]
+fn a_daemon_that_starts_during_a_shutdown_waits_for_its_end() {
+    let home = Home::new();
+    // This client ignores SIGTERM, so the daemon ends it only after the whole grace period.
+    let stubborn = CLAUDE.replacen('\n', "\n[ \"$1\" = auth ] || trap '' TERM\n", 1);
+    fs::write(home.path("claude"), stubborn).unwrap();
+    let mut old = home.daemon();
+    let mut lead = Lead::connect(&home, "r");
+    let task = json!({"title":"one","prompt":"one","kind":"explore","model":"claude-sonnet-5-5",
+        "criteria":criteria()});
+    lead.call("task_queue", json!({"tasks":[task]}));
+    soon("a session", || {
+        let status = lead.call("worker_status", json!({"worker":"w1"}));
+        (!status["session"].is_null()).then_some(())
+    });
+    let stop = home.fern(&["daemon", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(old.0.try_wait().unwrap().is_none(), "the shutdown is over");
+
+    let _new = Process(home.fern(&["daemon"]).spawn().unwrap());
+    soon("its port", || {
+        std::net::TcpStream::connect(("127.0.0.1", home.ports[0])).ok()
+    });
+    // Whoever starts Fern meanwhile gets the new daemon and no error.
+    let mut client = home.fern(&["tasks", "--run", "r"]);
+    let client = client.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let health = format!("http://127.0.0.1:{}/health", home.ports[0]);
+    let answer = Command::new("/usr/bin/curl")
+        .args(["-sf", &health])
+        .output();
+    let ended = old.0.try_wait().unwrap();
+    assert!(ended.is_some(), "two daemons use one database: {answer:?}");
+    let list = client.unwrap().wait_with_output().unwrap();
+    assert!(list.status.success(), "{list:?}");
+    let task: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(task["state"], "cancelled", "{task}");
+}
+
 #[test]
 fn sleep_waits_for_the_last_agent_but_not_for_a_killed_daemon() {
     let home = Home::new();
-    let task = |title: &str| json!({"title":title,"prompt":title,"kind":"explore","model":"claude-sonnet-5-5"});
+    let task = |title: &str| {
+        json!({"title":title,"prompt":title,"kind":"explore","model":"claude-sonnet-5-5",
+            "criteria":criteria()})
+    };
     let start = || {
         let daemon = home.daemon();
         let mut lead = Lead::connect(&home, "r");
@@ -375,7 +572,7 @@ fn a_chosen_model_reaches_the_client_and_only_its_queuer_changes_it() {
     let mut lead = Lead::connect(&home, "r");
     let task = |title: &str, model: &str, effort: Value| {
         json!({"title":title,"prompt":format!("hold-for-go {title}"),
-        "kind":"explore","model":model,"effort":effort})
+        "kind":"explore","model":model,"effort":effort,"criteria":criteria()})
     };
     let args = |agent: &str| {
         soon("the arguments of a client", || {
@@ -409,6 +606,7 @@ fn a_chosen_model_reaches_the_client_and_only_its_queuer_changes_it() {
     assert!(refresh.unwrap().status.success());
     fs::write(home.path("w1.go"), "").unwrap();
     lead.until("t1", "done");
+    lead.accept("t1");
     soon("the reason", || {
         let reason = lead.task("t2")["reason"].to_string();
         reason.contains("quota used up until").then_some(())
@@ -451,9 +649,10 @@ fn a_chosen_model_reaches_the_client_and_only_its_queuer_changes_it() {
     assert!(third.contains("--effort max"), "{third}");
 
     // Its agent chooses for its own child.
-    let mut agent = Lead::agent(&home, "w4");
+    let mut agent = Lead::agent(&home, "r", "w4");
     assert!(agent.ask("routing_guide", json!({})).is_ok());
     let mut child = task("child", "claude-haiku-5-5", Value::Null);
+    child.as_object_mut().unwrap().remove("criteria");
     let model = child.as_object_mut().unwrap().remove("model").unwrap();
     let error = agent
         .ask("task_queue", json!({"tasks":[child]}))
@@ -725,6 +924,34 @@ async fn the_first_start_after_the_update_goes_on_with_the_last_chat() {
 }
 
 #[tokio::test]
+async fn a_daemon_goes_on_without_the_run_whose_shell_started_it() {
+    let home = Home::with_chat();
+    symlink(home.path("chat/claude"), home.path("agy")).unwrap();
+    let shell = home.path("run");
+    fs::create_dir_all(shell.join("tmp")).unwrap();
+    let mut daemon = home.fern(&["daemon"]);
+    daemon.current_dir(&shell).env("FERN_RUN", "gone");
+    for name in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
+        daemon.env(name, shell.join("tmp"));
+    }
+    let _daemon = home.started(daemon);
+    fs::remove_dir_all(&shell).unwrap();
+
+    let mut window = Window::open(&home).await;
+    let route = json!({"op":"route","model":"gemini-4-neon"});
+    assert_eq!(window.call(route).await, Ok(json!({})));
+    window.send("m1", "Hi").await;
+    let done = window.until("done").await;
+    assert_eq!(done["status"], "completed", "{done}");
+    let task = json!({"title":"one","prompt":"one","kind":"explore","model":"claude-sonnet-5-5",
+        "criteria":criteria()});
+    fs::write(home.path("go"), "").unwrap();
+    let mut lead = Lead::connect(&home, "r");
+    lead.call("task_queue", json!({"tasks":[task]}));
+    lead.until("t1", "done");
+}
+
+#[tokio::test]
 async fn a_damaged_database_does_not_keep_the_session_from_opening() {
     let home = Home::with_chat();
     fs::write(home.path("fern.db"), "no database".repeat(1000)).unwrap();
@@ -822,6 +1049,89 @@ async fn what_the_session_refuses_changes_nothing() {
         (&json!("claude-sonnet-5-6"), &json!("low"))
     );
     assert_ne!(first["workspace"], other.to_str().unwrap());
+}
+
+#[tokio::test]
+async fn a_handoff_and_its_result_stay_until_the_user_sends_or_dismisses_it() {
+    let home = Home::with_chat();
+    // This Codex never answers.
+    let codex = home.path("codex");
+    let script = "#!/bin/sh\n[ $1 = --version ] && echo 2.1.354 || /bin/cat > /dev/null\n";
+    fs::write(&codex, script).unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let _daemon = home.daemon();
+    let ok = Ok(json!({}));
+    // What a window hears about handoffs before its next turn ends, short.
+    let heard = async |id: &str| {
+        let mut window = Window::open(&home).await;
+        window.send(id, "Hi").await;
+        window.until("done").await;
+        window.seen.retain(|event| event["type"] == "handoff");
+        window.seen
+    };
+    let act = |request: &Value, action: &str| json!({"op":"handoff","request":request,"action":action,"client":"codex"});
+    let mut window = Window::open(&home).await;
+    window.send("m1", "connector").await;
+    let ask = window.until("handoff").await;
+    window.until("done").await;
+    assert_eq!(heard("m2").await, std::slice::from_ref(&ask));
+
+    // Codex never gets past the check, and a window that opens now shows the whole call.
+    let request = &ask["request"];
+    assert_eq!(window.call(act(request, "approve")).await, ok);
+    while window.until("handoff").await["state"] != "checking" {}
+    let mut checking = ask.clone();
+    checking["state"] = "checking".into();
+    checking["client"] = "codex".into();
+    assert_eq!(heard("m3").await, [checking]);
+    // The call can already have an effect, so neither an update nor /restart ends it.
+    let update = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/stop", home.ports[0]))
+        .header("x-fern-stop", "1")
+        .header("x-fern-if-idle", fern::VERSION);
+    assert_eq!(update.send().await.unwrap().status(), 409);
+    let refused = window.call(json!({"op":"restart"})).await.unwrap_err();
+    assert_eq!(refused["message"], "A handoff is running. Stop it first.");
+
+    // The end of the client's process ends the handoff, and says so.
+    assert_eq!(window.call(json!({"op":"replace"})).await, ok);
+    let first = window.until("handoff").await;
+    let how = ["state", "status", "reason"].map(|key| first[key].as_str().unwrap());
+    assert_eq!(how, ["done", "not_run", "stopped"]);
+
+    // The result outlives every window and the next process, whose requests have other numbers.
+    drop(window);
+    for id in ["m4", "m5"] {
+        assert_eq!(heard(id).await, std::slice::from_ref(&first));
+    }
+    let mut window = Window::open(&home).await;
+    window.until("handoff").await;
+    window.send("m6", "connector").await;
+    let ask = window.until("handoff").await;
+    assert_ne!(&ask["request"], request);
+    window.until("done").await;
+    assert_eq!(window.call(act(&ask["request"], "decline")).await, ok);
+    let second = window.until("handoff").await;
+    assert_eq!(second["reason"], "declined");
+    assert_eq!(heard("m7").await, [first.clone(), second.clone()]);
+
+    // An open request ends with its process too.
+    window.send("m8", "connector").await;
+    let third = window.until("handoff").await["request"].clone();
+    window.until("done").await;
+    assert_eq!(window.call(json!({"op":"replace"})).await, ok);
+    let third_done = window.until("handoff").await;
+    assert_eq!(
+        (&third_done["request"], &third_done["reason"]),
+        (&third, &json!("stopped"))
+    );
+
+    assert_eq!(window.call(act(&second["request"], "dismiss")).await, ok);
+    assert_eq!(window.call(act(&third, "dismiss")).await, ok);
+    window
+        .send(first["id"].as_str().unwrap(), "Handoff update")
+        .await;
+    assert_eq!(heard("m9").await, [Value::Null; 0]);
 }
 
 /// The next list of waiting messages, short: each message with its status, and why none goes out.
@@ -951,6 +1261,17 @@ async fn a_waiting_message_can_change_until_it_leaves_and_outlives_the_daemon() 
     waits(&mut window, &both, json!("approval")).await;
     // The same message twice waits once.
     window.send("m2", "Saw two").await;
+    // Two are open in an editor. Saving the second does not let go of the first.
+    for id in ["m2", "m3"] {
+        assert_eq!(window.call(json!({"op":"edit","id":id})).await, ok);
+    }
+    waits(&mut window, &both, json!("editing")).await;
+    let saved = json!({"op":"edit","id":"m3","text":"Saw 3"});
+    assert_eq!(window.call(saved).await, ok);
+    waits(&mut window, &both, json!("editing")).await;
+    let cancel = json!({"op":"edit","id":"m2","cancel":true});
+    assert_eq!(window.call(cancel).await, ok);
+    waits(&mut window, &both, json!("approval")).await;
     assert_eq!(window.call(json!({"op":"remove","id":"m3"})).await, ok);
     for body in [
         json!({"op":"remove","id":"m3"}),
@@ -1023,8 +1344,8 @@ async fn an_agent_reaches_the_orchestrator_without_a_window() {
     drop(window);
 
     let mut lead = Lead::connect(&home, &run);
-    let task =
-        json!({"title":"Check","prompt":"Check","kind":"explore","model":"claude-sonnet-5-5"});
+    let task = json!({"title":"Check","prompt":"Check","kind":"explore",
+        "model":"claude-sonnet-5-5","criteria":criteria()});
     let task = json!({"tasks":[task]});
     lead.call("task_queue", task.clone());
     fs::write(home.path("go"), "").unwrap();
@@ -1063,17 +1384,122 @@ async fn an_agent_reaches_the_orchestrator_without_a_window() {
     window.until("done").await;
 }
 
+/// What a viewer of this run hears until it hears `last`.
+async fn hears(viewer: &mut reqwest::Response, last: &str) -> String {
+    let mut heard = String::new();
+    while !heard.contains(last) {
+        let part = tokio::time::timeout(Duration::from_secs(10), viewer.chunk()).await;
+        let Ok(Ok(Some(part))) = part else {
+            panic!("never heard {last}, but {heard}");
+        };
+        heard.push_str(&String::from_utf8_lossy(&part));
+    }
+    heard
+}
+
+#[tokio::test]
+async fn the_queue_goes_on_while_the_client_of_the_session_is_idle() {
+    const PAUSED: [&str; 2] = [r#""paused":"No"#, r#""reason":"Paused""#];
+    let home = Home::with_chat();
+    symlink(home.path("chat/claude"), home.path("agy")).unwrap();
+    // One agent at a time, so that a task still waits when the daemon ends.
+    fs::write(home.path("config.json"), r#"{"limits":{"running":1}}"#).unwrap();
+    let daemon = home.daemon();
+    let mut window = Window::open(&home).await;
+    let ok = Ok(json!({}));
+    let route = json!({"op":"route","model":"gemini-4-neon"});
+    assert_eq!(window.call(route).await, ok);
+    let run = window.first["run"].as_str().unwrap().to_owned();
+    let watch = || {
+        let url = format!("http://127.0.0.1:{}/stream?run={run}", home.ports[0]);
+        async { reqwest::get(url).await.unwrap() }
+    };
+    let state = |id: &str, state: &str| {
+        soon(&format!("{id} to be {state}"), || {
+            let tasks = home.local(json!({"area":"tasks","run":run}))["data"].take();
+            let mut tasks = tasks.as_array()?.iter();
+            let task = tasks.find(|t| t["task_id"] == id)?;
+            (task["state"] == state).then(|| task.clone())
+        })
+    };
+    let task = |title: &str| {
+        json!({"title":title,"prompt":title,"kind":"explore","model":"claude-sonnet-5-5",
+            "criteria":criteria()})
+    };
+
+    // The process of Antigravity ends with each turn, and its relay with it.
+    window.send("m1", "Hi").await;
+    window.until("done").await;
+    let mut lead = Lead::connect(&home, &run);
+    lead.call("task_queue", json!({"tasks":[task("parent")]}));
+    lead.until("t1", "in_progress");
+    drop(lead);
+    let scratch = home
+        .path("Fern/workspace/runs")
+        .join(&run)
+        .join("tmp/notes");
+    fs::write(&scratch, "").unwrap();
+    let mut viewer = watch().await;
+    soon("the token", || home.path("w1.token").exists().then_some(()));
+    let mut child = task("child");
+    child.as_object_mut().unwrap().remove("criteria");
+    Lead::agent(&home, &run, "w1").call("task_queue", json!({"tasks":[child]}));
+    fs::write(home.path("go"), "").unwrap();
+    // The parent goes on with the result, and the Orchestrator hears of it.
+    let turn = window.until("turn").await;
+    assert_eq!(turn["cause"][0]["from"], "w1", "{turn}");
+    window.until("done").await;
+    assert_eq!(state("t2", "done")["created_by"], "w1");
+    assert_eq!(state("t1", "done")["result"], "went on");
+    let heard = hears(&mut viewer, "went on").await;
+    assert!(!PAUSED.iter().any(|text| heard.contains(text)), "{heard}");
+    assert!(scratch.exists(), "agents still share it");
+
+    // The next daemon starts nothing before the user is back.
+    fs::remove_file(home.path("go")).unwrap();
+    let mut lead = Lead::connect(&home, &run);
+    lead.call("task_queue", json!({"tasks":[task("cut"), task("next")]}));
+    lead.until("t3", "in_progress");
+    drop(daemon);
+    drop(lead);
+    let _daemon = home.daemon();
+    let window = Window::open(&home).await;
+    let mut viewer = watch().await;
+    let heard = hears(&mut viewer, PAUSED[0]).await;
+    assert!(!heard.contains(r#""paused":null"#), "{heard}");
+    assert_eq!(state("t4", "queued")["reason"], "Paused");
+    window.send("m2", "Hi").await;
+    hears(&mut viewer, r#""paused":null"#).await;
+    state("t4", "in_progress");
+    fs::write(home.path("go"), "").unwrap();
+    state("t4", "done");
+
+    // Nobody leads the run of a closed session.
+    let mut viewer = watch().await;
+    hears(&mut viewer, r#""paused":null"#).await;
+    let start = Instant::now();
+    while let Err(busy) = window.call(json!({"op":"restart"})).await {
+        assert_eq!(busy["code"], "busy", "{busy}");
+        assert!(start.elapsed() < Duration::from_secs(10), "{busy}");
+    }
+    hears(&mut viewer, PAUSED[0]).await;
+    soon("the end of its files", || (!scratch.exists()).then_some(()));
+}
+
 #[tokio::test]
 async fn the_session_goes_on_after_its_client_its_session_file_or_the_daemon_is_gone() {
     // Each stand-in works on the text until it gets an answer or is stopped.
     let clients = [
         ("claude", "claude-opus-5-6", "hold", "delta", "Claude Code"),
         ("codex", "gpt-6.3-astra", "approve", "approval", "Codex"),
+        ("agy", "gemini-4-neon", "hold", "delta", "Antigravity"),
     ];
     for (client, model, work, working, name) in clients {
         let home = Home::with_chat();
         let stub = fs::read_link(home.path("chat/claude")).unwrap();
-        symlink(stub, home.path("codex")).unwrap();
+        for other in ["codex", "agy"] {
+            symlink(&stub, home.path(other)).unwrap();
+        }
         let mut daemon = home.daemon();
         let mut window = Window::open(&home).await;
         let ok = Ok(json!({}));
@@ -1090,6 +1516,7 @@ async fn the_session_goes_on_after_its_client_its_session_file_or_the_daemon_is_
         // The client is killed from outside, or the user restarts it.
         window.send("m1", work).await;
         window.until(working).await;
+        window.send("w1", "Saw it").await;
         // SAFETY: the stand-in of this test is still running.
         unsafe { libc::kill(process(), libc::SIGKILL) };
         let done = window.until("done").await;
@@ -1100,6 +1527,10 @@ async fn the_session_goes_on_after_its_client_its_session_file_or_the_daemon_is_
             (&done["status"], &done["message"]),
             (&json!("failed"), &json!(died))
         );
+        // What waited stays until the user decides.
+        while waiting(&mut window).await.1 != json!("failed") {}
+        let remove = json!({"op":"remove","id":"w1"});
+        assert_eq!(window.call(remove).await, ok);
         window.send("m2", work).await;
         window.until(working).await;
         let old = process();
@@ -1238,7 +1669,10 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
     assert_eq!(count("agents WHERE run_id"), 2);
 
     let mut lead = Lead::connect(&home, &run);
-    let task = |title: &str| json!({"title":title,"prompt":title,"kind":"implement","model":"claude-sonnet-5-5"});
+    let task = |title: &str| {
+        json!({"title":title,"prompt":title,"kind":"implement","model":"claude-sonnet-5-5",
+            "criteria":criteria()})
+    };
     lead.call(
         "task_queue",
         json!({"tasks":[task("First"), task("Second"), task("Third")]}),
@@ -1261,17 +1695,32 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
     for id in ["t1", "t2"] {
         lead.until(id, "done");
     }
-    let draft = json!({"op":"draft","text":"Half a sent"});
-    assert_eq!(window.call(draft).await, ok);
+    // The older one arrives last.
+    for (number, text) in [(2, "Half a sent"), (1, "Half")] {
+        let draft = json!({"op":"draft","text":text,"number":number});
+        assert_eq!(window.call(draft).await, ok);
+    }
     let process: i32 = db
         .query_row("SELECT state ->> '$.process[0]' FROM sessions", [], |row| {
             row.get(0)
         })
         .unwrap();
+    // Agent View has an Orchestrator and a run of its own, beside the session and not in its way.
+    let view = "r00000000000000000000000000000001";
+    let mut beside = Lead::connect(&home, view);
+    assert_eq!(beside.call("task_list", json!({}))["tasks"], json!([]));
     assert_eq!(restart(&window).await, ok);
 
     let next = window.until("session").await;
     assert_ne!(next["run"], *run);
+    assert_eq!(beside.call("task_list", json!({}))["tasks"], json!([]));
+    drop(beside);
+    let view = home.path(&format!("workspace/runs/{view}/tmp"));
+    soon("its folder to be empty", || (!view.exists()).then_some(()));
+    let runs: i64 = db
+        .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(runs, 2, "the old session and the new one");
     for key in ["workspace", "driver"] {
         assert_eq!(next[key], window.first[key], "{key}");
     }
@@ -1328,6 +1777,60 @@ async fn restart_waits_for_what_runs_and_then_opens_an_empty_session() {
     assert_eq!(window.until("done").await["status"], "completed");
 }
 
+/// Asks again after the client was replaced and after a restart, and answers each earlier request late.
+/// `count` is how many requests come before one stays open.
+async fn answers_late(model: &str, text: &str, kind: &str, count: usize) {
+    let home = Home::with_chat();
+    let stub = fs::read_link(home.path("chat/claude")).unwrap();
+    symlink(stub, home.path("codex")).unwrap();
+    let mut daemon = home.daemon();
+    let mut window = Window::open(&home).await;
+    let ok = Ok(json!({}));
+    let route = json!({"op":"route","model":model});
+    assert_eq!(window.call(route).await, ok, "{text}");
+    let answer = |request: &Value| match kind {
+        "handoff" => json!({"op":"handoff","request":request,"action":"decline"}),
+        _ => json!({"op":"answer","request":request,"allow":true,"choice":"session"}),
+    };
+    let closed = json!({"code":"gone","message":"This request has closed."});
+    let mut old = Vec::new();
+    for round in 0..3 {
+        window.send(&format!("m{round}"), text).await;
+        let mut asked = Value::Null;
+        for _ in 0..count {
+            asked = window.until(kind).await["request"].take();
+        }
+        for late in &old {
+            let refused = window.call(answer(late)).await;
+            assert_eq!(refused, Err(closed.clone()), "{text}, round {round}");
+        }
+        match round {
+            0 => assert_eq!(window.call(json!({"op":"replace"})).await, ok),
+            1 => {
+                drop((window, daemon));
+                daemon = home.daemon();
+                window = Window::open(&home).await;
+            }
+            _ => assert_eq!(window.call(answer(&asked)).await, ok, "{text}"),
+        }
+        old.push(asked);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_reaches_only_the_request_it_was_given_for() {
+    let mut cases = tokio::task::JoinSet::new();
+    for (model, text, kind, count) in [
+        ("claude-opus-5-6", "approve", "approval", 2),
+        ("claude-opus-5-6", "questions", "questions", 2),
+        ("claude-opus-5-6", "connector", "handoff", 1),
+        ("gpt-6.3-astra", "one line", "approval", 1),
+    ] {
+        cases.spawn(answers_late(model, text, kind, count));
+    }
+    cases.join_all().await;
+}
+
 #[tokio::test]
 async fn a_window_learns_what_the_client_reaches_and_what_the_user_allowed() {
     let clients = [
@@ -1348,7 +1851,12 @@ async fn a_window_learns_what_the_client_reaches_and_what_the_user_allowed() {
         assert_eq!(tools["servers"]["harness"], client, "{tools}");
         assert_eq!(tools["servers"]["servers"][0]["name"], "fern", "{tools}");
         if client == "codex" {
-            let asked = window.until("approval").await;
+            // The list of tools can come after it.
+            let early = window.seen.iter().find(|e| e["type"] == "approval");
+            let asked = match early.cloned() {
+                Some(asked) => asked,
+                None => window.until("approval").await,
+            };
             let allow =
                 json!({"op":"answer","request":asked["request"],"allow":true,"choice":"session"});
             assert_eq!(window.call(allow).await, ok);

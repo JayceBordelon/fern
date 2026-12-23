@@ -1,0 +1,318 @@
+[
+  {
+    "name": "task_queue",
+    "inputSchema": {
+      "properties": {
+        "tasks": {
+          "items": {
+            "properties": {
+              "prompt": {
+                "description": "The task, so clear that the agent can start without asking: the goal, every requirement with its number, name or format, what is out of bounds, what to deliver and how to check it. Never mention criteria, grading or a score."
+              },
+              "after": {
+                "description": "Task ids that must be accepted first, or \"#0\" for an earlier item of this call"
+              },
+              "criteria": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "description": "What you grade the finished work on. No agent sees it. All must pass. Usually 4 to 12, one for a lookup. rubric_guide has examples.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "maxLength": 12,
+                      "description": "Short and unique in the task, such as C1"
+                    },
+                    "area": {
+                      "type": "string",
+                      "enum": [
+                        "correctness",
+                        "data",
+                        "tests",
+                        "performance",
+                        "performance-code",
+                        "security-input",
+                        "security-access",
+                        "dependencies",
+                        "privacy",
+                        "implementation",
+                        "cleanliness",
+                        "reliability",
+                        "ci-release",
+                        "operations",
+                        "compatibility",
+                        "api",
+                        "command-line",
+                        "accessibility-controls",
+                        "accessibility-display",
+                        "interface-states",
+                        "docs",
+                        "handover",
+                        "model-features",
+                        "research",
+                        "writing",
+                        "data-analysis",
+                        "plan",
+                        "review",
+                        "project"
+                      ],
+                      "description": "project is for rules of the project or the user"
+                    },
+                    "pass": {
+                      "type": "string",
+                      "maxLength": 300,
+                      "description": "One fact that is true or false, with the folders, sizes and exceptions it covers. Numbers only from the prompt or the project."
+                    },
+                    "check": {
+                      "type": "string",
+                      "maxLength": 300,
+                      "description": "How to find out: a command, a measurement with its limit, or what to read"
+                    },
+                    "basis": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Where it comes from. Fern checks it.",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "task",
+                            "project",
+                            "practice"
+                          ]
+                        },
+                        "text": {
+                          "type": "string",
+                          "maxLength": 1000,
+                          "description": "task: the exact words of the prompt. project: the file with the rule, with its line. practice: the ID of a library entry that goes without saying."
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "text"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "area",
+                    "pass",
+                    "check",
+                    "basis"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "title",
+              "prompt",
+              "kind",
+              "model",
+              "criteria"
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "task_list",
+    "description": "List queued, running and finished tasks with their state, reason, parent and agent. Running and finished agents show route, access, workspace, milestone progress, current step and estimated USD, which is null when usage or pricing is missing. passed counts criteria. Use worker_status for a reply or error."
+  },
+  {
+    "name": "task_retry",
+    "description": "Give a task to a new agent: one that failed, was interrupted by a restart, has a criterion that failed on both looks, or was reported with report_failure. Fern tells the new agent where the earlier work is and adds your follow_up texts."
+  },
+  {
+    "name": "task_cancel",
+    "description": "Cancel a task with every task queued beneath it and stop their agents. Also gives up finished work that is not accepted."
+  },
+  {
+    "name": "task_claim",
+    "description": "Take a queued task that no agent has worked on and do it yourself. Returns its prompt. It is not graded. Finish it with task_done."
+  },
+  {
+    "name": "worker_send",
+    "description": "Message a working or waiting worker, or resume an idle one or one that was interrupted by a restart. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. When its work failed a criterion, Fern adds your follow_up texts to the message, so do not repeat them. Every new turn makes earlier grades outdated. Never mention criteria or grading. Set re when answering a question. Only that closes it, and the reply names questions still open.",
+    "inputSchema": {
+      "properties": {
+        "worker": {
+          "description": "A worker id or * for working, waiting and resumable idle workers in this run, except those whose work is accepted or failed"
+        }
+      }
+    }
+  },
+  {
+    "name": "routing_guide",
+    "description": "Read which models can start now, with price, efforts, quota left, recent failures and how often their work was accepted at once, and how benchmarks compare them. Call it before you first queue, and again when a task fails or a model is refused."
+  },
+  {
+    "name": "task_grade",
+    "description": "Grade the finished work of a task you queued. Check each criterion yourself against the work, not against the agent's report. Work is accepted only when all pass. A fail needs a second look in a later call before the work goes on. Grade in as many calls as you like. With only task it returns the criteria and the rules.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "A task id, such as t2"
+        },
+        "grades": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "string",
+                "maxLength": 1000,
+                "description": "The command and its output, or the file and line, that anyone can repeat. For unknown, what is missing."
+              },
+              "result": {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail",
+                  "unknown"
+                ]
+              },
+              "by": {
+                "type": "string",
+                "description": "The agent that checked it, if you did not"
+              },
+              "follow_up": {
+                "type": "string",
+                "maxLength": 1000,
+                "description": "For a fail, needed with the second look: the next task for the agent. What is wrong, where, what is required and how to reproduce it. It never mentions a criterion or grading."
+              }
+            },
+            "required": [
+              "id",
+              "evidence",
+              "result"
+            ]
+          }
+        }
+      },
+      "required": [
+        "task"
+      ]
+    }
+  },
+  {
+    "name": "task_amend",
+    "description": "Change, add or drop one criterion of a task you queued, because it is wrong by its own words, the task never said it or the request changed. Never do it to reach 100%. The user sees the reason and the old text.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "A task id, such as t2"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 12,
+          "description": "The criterion. A new id adds one."
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "area": {
+          "type": "string",
+          "description": "Needed for a new one"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "check": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "basis": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Needed for a new one. The words of the task may also come from what you told the agent since.",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "task",
+                "project",
+                "practice"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 1000,
+              "description": "task: the exact words of the prompt. project: the file with the rule, with its line. practice: the ID of a library entry that goes without saying."
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        "drop": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "task",
+        "id",
+        "reason"
+      ]
+    }
+  },
+  {
+    "name": "rubric_guide",
+    "description": "Read how to write criteria, with researched examples. Call it with the kind of work before you queue, and with areas for more.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "bug-fix",
+            "feature",
+            "refactor",
+            "migration",
+            "api",
+            "interface",
+            "performance",
+            "infrastructure",
+            "tests",
+            "docs",
+            "research",
+            "lookup",
+            "writing",
+            "data-analysis",
+            "plan",
+            "review"
+          ]
+        },
+        "areas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Areas of the library, such as reliability"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+]

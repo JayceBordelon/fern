@@ -1,5 +1,5 @@
 // Only the offline test bundle contains this. Every launch gets its own Fern folder, ports and
-// home, so its daemon knows no signed-in client and no other session.
+// home, so its daemon finds only the stand-in clients and no other session.
 const HOME: &str = "FERN_WEBVIEW_TEST";
 
 fn isolate() {
@@ -12,9 +12,11 @@ fn isolate() {
     fs::create_dir(&home).unwrap();
     let home = home.canonicalize().unwrap();
     let site = home.join("site");
+    fs::create_dir(home.join("other")).unwrap();
     fs::create_dir(&site).unwrap();
+    fs::write(site.join("greeting.txt"), "Hello\n").unwrap();
     let git = ["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
-    for args in [&["init", "-q"][..], &["commit", "-qm", "First", "--allow-empty"]] {
+    for args in [&["init", "-q"][..], &["add", "."], &["commit", "-qm", "First"]] {
         let git = Command::new("git").args(git).args(args).current_dir(&site).status();
         assert!(git.unwrap().success());
     }
@@ -23,7 +25,7 @@ fn isolate() {
     let mut command = Command::new(env::current_exe().unwrap());
     for (name, _) in env::vars_os() {
         let text = name.to_string_lossy();
-        if ["FERN_", "OTEL_", "GIT_", "CLAUDE"].iter().any(|own| text.starts_with(own)) {
+        if ["FERN_", "OTEL_", "GIT_", "CLAUDE", "NVM_"].iter().any(|own| text.starts_with(own)) {
             command.env_remove(name);
         }
     }

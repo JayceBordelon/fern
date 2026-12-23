@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import {execFileSync, spawnSync} from "node:child_process"
 import {createHash} from "node:crypto"
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync} from "node:fs"
+import {existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {test} from "node:test"
@@ -118,25 +118,59 @@ test("a good release ends as a fern command in ~/.local/bin",t => {
   assert.deepEqual(readdirSync(mac.at("tmp")),[],"the download is removed")
 })
 
-test("an update replaces the version in place, and fern works after every step",t => {
+test("fern works after every step of an update and of installing the same version again",t => {
   const mac = computer(t)
   mac.release("1.0.0")
   mac.install("1.0.0")
   // An update that was cut off left this behind.
   mkdirSync(mac.at("home/.fern/versions/2.0.0.new/bin"),{recursive:true})
   writeFileSync(mac.at("home/.fern/versions/2.0.0.new/old"),"")
-  for (const name of ["rm","mv","ln"]) {
+  // On macOS ln removes a link before it makes the new one, so it must not touch a link that works.
+  mac.tool("ln",`for last; do :; done
+    [ ! -x "$last" ] || echo "ln $*" >> "$HOME/gone"
+    exec ${which("ln")} "$@"`)
+  for (const name of ["rm","mv"]) {
     mac.tool(name,`${which(name)} "$@" || exit
       [ -x "$HOME/.local/bin/fern" ] || echo "${name} $*" >> "$HOME/gone"`)
   }
   mac.release("2.0.0")
-  const {status,output} = mac.install("2.0.0")
-  assert.equal(status,0,output)
-  assert.equal(mac.fern(),"2.0.0")
-  assert.equal(existsSync(mac.at("home/gone")) ? readFileSync(mac.at("home/gone"),"utf8") : "","","fern was missing after")
-  assert.deepEqual(mac.versions(),["1.0.0","2.0.0"])
+  for (const name of ["an update","the same version again"]) {
+    const {status,output} = mac.install("2.0.0")
+    assert.equal(status,0,name+": "+output)
+    assert.equal(mac.fern(),"2.0.0",name)
+    assert.equal(existsSync(mac.at("home/gone")) ? readFileSync(mac.at("home/gone"),"utf8") : "","",name+": fern was missing after")
+    assert.deepEqual(mac.versions(),["1.0.0","2.0.0"],name)
+  }
   assert.deepEqual(readdirSync(mac.at("home/.fern/versions/2.0.0")),["bin"])
   assert.deepEqual(readdirSync(mac.at("home/.fern")).sort(),["current","versions"])
+})
+
+test("the script leaves the fern of a Linux app alone, and either one can be updated",t => {
+  const linux = computer(t)
+  // The archive of the app, unpacked with the command from docs/index.md.
+  const unpack = version => {
+    for (const name of ["fern","fern-desktop"]) linux.tool(name,"echo app "+version,"app/bin")
+    execFileSync("tar",["-czf",linux.at("app.tar.gz"),"-C",linux.at("app"),"bin"],{env:{...process.env,COPYFILE_DISABLE:"1"}})
+    mkdirSync(linux.at("home/.local"),{recursive:true})
+    execFileSync("tar",["-xzf",linux.at("app.tar.gz"),"-C",linux.at("home/.local")])
+  }
+  // The app starts only a regular file beside it.
+  const works = version => {
+    assert(lstatSync(join(linux.bin,"fern")).isFile(),"fern is not the app's own file")
+    assert.equal(linux.fern(),"app "+version)
+  }
+  linux.release("1.0.0")
+  linux.install("1.0.0")
+  unpack("1.0.0")
+  works("1.0.0")
+  linux.release("2.0.0")
+  const {status,output} = linux.install("2.0.0")
+  assert.equal(status,1,output)
+  assert(output.includes("already brings fern"),output)
+  works("1.0.0")
+  assert.deepEqual(linux.versions(),["1.0.0"])
+  unpack("2.0.0")
+  works("2.0.0")
 })
 
 test("installing the same version again repairs it",t => {
@@ -173,34 +207,32 @@ test("a release that cannot be trusted or used leaves the installed version alon
   }
 })
 
-test("a stopped script puts the installed version back and leaves no part of the new one",t => {
+test("a stopped script leaves a whole fern and no part of another one",t => {
   const mac = computer(t)
   mac.installOld("1.0.0")
   mac.release("1.0.0")
   // The tool does its work, then the signal reaches the script. dash runs no EXIT trap for a signal alone.
-  for (const [name,tool,signal,status] of [
-    ["Ctrl+C while unpacking","tar","INT",130],
-    ["a closed terminal while unpacking","tar","HUP",129],
-    ["a kill while unpacking","tar","TERM",143],
-    ["Ctrl+C after the old folder moved aside","mv","INT",130],
+  for (const [name,tool,signal,status,fern] of [
+    ["Ctrl+C while unpacking","tar","INT",130,"old"],
+    ["a closed terminal while unpacking","tar","HUP",129,"old"],
+    ["a kill while unpacking","tar","TERM",143,"old"],
+    ["Ctrl+C after the new program took its place","mv","INT",130,"1.0.0"],
   ]) {
     mac.tool(tool,`${which(tool)} "$@" && kill -${signal} $PPID`)
     const run = mac.install("1.0.0")
     rmSync(mac.at("tools",tool))
     assert.equal(run.status,status,name+": "+run.output)
-    assert.equal(mac.fern(),"old",name)
+    assert.equal(mac.fern(),fern,name)
     assert.deepEqual(mac.versions(),["1.0.0"],name)
     assert.deepEqual(readdirSync(mac.at("tmp")),[],name+" left its download")
   }
 })
 
-test("the installed version comes back when the new one cannot take its place",t => {
+test("the installed version stays when the new one cannot take its place",t => {
   const mac = computer(t)
   mac.installOld("1.0.0")
-  // What a script leaves behind when it is killed at once, after it moved the new version in.
-  mkdirSync(mac.at("home/.fern/versions/1.0.0.old"))
   mac.release("1.0.0")
-  mac.tool("mv",`case "$1" in */versions/*.new) exit 1 ;; esac
+  mac.tool("mv",`case "$*" in */versions/*.new*) exit 1 ;; esac
     exec ${which("mv")} "$@"`)
   const {status,output} = mac.install("1.0.0")
   assert.equal(status,1,output)

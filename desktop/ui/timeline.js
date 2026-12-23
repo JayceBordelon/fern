@@ -190,6 +190,8 @@ function copyButton(value){
 
 // How long drawing older turns may take from one frame, and how much is ready above the window.
 const SLICE=8, AHEAD=3;
+// How long after a key or a turn of the wheel the page can still move because of it.
+const GESTURE=500;
 export const imageCount=n=>n+(n===1?" image":" images");
 // A turn with all its rows. A note between two turns belongs to the one before it.
 function split(rows){
@@ -207,37 +209,90 @@ export class Timeline {
     this.formatError=formatError;this.restore=restore;this.cause=cause;this.older=older;
     this.stream=this.streams();
     this.log=$("transcript");this.root=$("messages");
-    this.sticky=true;
+    // Only the user ends following. Layout moves the page too, and WebKit can go back to a position
+    // that the page has already left.
     this.log.onscroll=()=>{
-      // A queued scroll from following the stream can arrive after more text has landed.
-      if(this.sticky && this.log.scrollTop===this.followedTop)return;
-      this.sticky=this.log.scrollHeight-this.log.clientHeight-this.log.scrollTop<56;
-      $("latest").hidden=this.sticky;
-      this.reach();
+      const {scrollTop}=this.log, user=this.user()||!!this.focused, up=scrollTop<this.placed;
+      if(scrollTop===this.placed)return;
+      if(this.sticky&&!(user&&up))this.scroll();
+      else if(!user&&this.left.has(scrollTop))this.place(this.at);
+      // Shorter content pushed the reader to the end. The observer puts them back.
+      else if(!user&&up&&this.below()<1)this.placed=scrollTop;
+      else{this.settle();this.raised=up&&this.below()>=1;this.reach();}
     };
-    $("latest").onclick=()=>{this.sticky=true;this.scroll();$("message").focus({preventScroll:true});};
-    this.observer=new ResizeObserver(()=>this.scroll());
+    const on=(node,type,act)=>node.addEventListener(type,act,{passive:true});
+    const act=()=>{this.acted=performance.now();};
+    on(this.log,"wheel",({deltaX,deltaY})=>{if(!this.sticky||deltaY<0&&-deltaY>Math.abs(deltaX))act();});
+    on(this.log,"touchmove",act);
+    on(document,"keydown",({key,target})=>{if(key==="Tab"||this.log.contains(target))act();});
+    // A screen reader moves the focus without a key. The page scrolls in the same frame.
+    on(this.log,"focusin",({target})=>{
+      this.focused=target;
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{if(this.focused===target)this.focused=null;}));
+    });
+    // Only the scroll bar and the margins belong to the log itself.
+    on(this.log,"pointerdown",({target})=>{this.held=target===this.log;});
+    on(document,"pointerup",()=>{if(this.held){this.held=false;act();}});
+    // The release of a scroll bar does not reach every page.
+    on(document,"pointermove",({buttons})=>{if(!buttons)this.held=false;});
+    on(document,"selectionchange",()=>this.select());
+    $("latest").onclick=()=>{
+      this.sticky=true;this.acted=-Infinity;this.held=false;
+      this.scroll();$("message").focus({preventScroll:true});
+    };
+    this.observer=new ResizeObserver(()=>{
+      this.scroll();
+      // A reader whom shorter content pushed up goes back as soon as there is room again.
+      if(!this.sticky&&!this.user()&&this.log.scrollTop<this.at){
+        this.log.scrollTop=this.at;
+        this.placed=this.log.scrollTop;
+      }
+    });
     this.observer.observe(this.log);
     this.observer.observe(this.root);
     this.observer.observe($("thinking"));
-    this.root.addEventListener?.("click",event=>{
+    on(this.root,"click",event=>{
       if(event.target.closest("summary")){
         this.sticky=false;
-        requestAnimationFrame(()=>this.log.onscroll());
+        requestAnimationFrame(()=>this.settle());
       }
     });
     this.clear();
   }
+  // Find in page and a selection dragged past the edge scroll without any other event. The scroll can
+  // arrive before `selectionchange`.
+  select(){
+    const now=getSelection(), ends=[now.anchorNode,now.anchorOffset,now.focusNode,now.focusOffset];
+    if(ends.every((end,i)=>end===this.selected[i]))return;
+    this.selected=ends;
+    if(!now.isCollapsed&&this.log.contains(now.anchorNode))this.acted=performance.now();
+  }
+  user(){this.select();return this.held||performance.now()-this.acted<GESTURE;}
+  // New text must not pull against someone who is scrolling up.
+  pulls(){return this.sticky&&!(this.user()&&(this.raised||this.log.scrollTop<this.placed));}
+  below(){return this.log.scrollHeight-this.log.clientHeight-this.log.scrollTop;}
+  place(top){
+    this.log.scrollTop=top;
+    this.placed=this.at=this.log.scrollTop;this.raised=false;
+  }
+  // The reader stays here, or follows if this is the end.
+  settle(){
+    this.placed=this.at=this.log.scrollTop;this.left.clear();
+    this.sticky=this.below()<56;
+    $("latest").hidden=this.sticky;
+  }
   scroll(){
-    if(this.sticky){
-      this.log.scrollTop=this.log.scrollHeight;
-      this.followedTop=this.log.scrollTop;
-      $("latest").hidden=true;
-    }
+    clearTimeout(this.later);
+    if(!this.sticky)return;
+    // Whoever stops within reach of the end is followed again, also when no more text comes.
+    if(!this.pulls()){this.later=setTimeout(()=>this.scroll(),GESTURE);return;}
+    this.place(this.log.scrollHeight);
+    $("latest").hidden=true;
   }
   streams(){return new Stream({paint:(id,value)=>this.paint(id,value)});}
   clear(){
-    this.stream.clear();this.sticky=true;
+    this.stream.clear();this.sticky=true;clearTimeout(this.later);
+    this.acted=-Infinity;this.held=this.raised=false;this.focused=null;this.selected=[];this.left=new Set();
     // A screen reader hears what arrives, not what was already there.
     this.past=el("div","","past");this.past.setAttribute("aria-live","off");
     this.root.replaceChildren(this.past);
@@ -299,8 +354,8 @@ export class Timeline {
     if(!ready.firstChild)return;
     this.past.prepend(...ready.childNodes);
     // What the reader looks at stays where it is.
-    if(this.sticky)this.scroll();
-    else log.scrollTop=log.scrollHeight-below;
+    if(this.pulls())this.scroll();
+    else{this.left.add(log.scrollTop);this.place(log.scrollHeight-below);}
   }
   draw(row){
     switch(row.type){
@@ -542,7 +597,7 @@ export class Timeline {
     }
   }
   finish(status,reason,ms=performance.now()-this.start){
-    this.stream.flush();this.stream.clear();
+    this.stream.flush(true);this.stream.clear();
     const turn=this.turn;
     if(!turn)return;
     const failed=status==="failed", stopped=status==="interrupted";

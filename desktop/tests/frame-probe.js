@@ -1,13 +1,18 @@
 // Test-only substitute for the daemon's run stream. The Rust chat is unchanged.
 // It sends roster rows only, so no worker message ever reaches the fixture's lead.
-const listeners={};
+// With window.realCrew the page follows the daemon's own stream instead.
+const listeners={},real=window.__TAURI__;
 let run="",sequence=0;
 const agents=[["tester","gpt-6.3-astra","Verify whitespace cases"],["coder","claude-opus-5-5","Inspect slug helper"],["analyst","gemini-4-neon","Review edge cases"]];
 let workers=[];
 export const probeBridge={
-  event:{listen:async(name,f)=>{listeners[name]=f;}},
+  event:{listen:async(name,f)=>{
+    listeners[name]=f;
+    await real.event.listen(name,event=>{if(window.realCrew)f(event);});
+  }},
   core:{invoke:async(name,args)=>{
-    if(name!=="follow")throw new Error(name);
+    if(name!=="follow")return real.core.invoke(name,args);
+    if(window.realCrew){run="";return real.core.invoke(name,args);}
     run=args.run;sequence=0;workers=[];
     if(!run)return;
     listeners["live-connection"]({payload:{run,status:"connecting"}});

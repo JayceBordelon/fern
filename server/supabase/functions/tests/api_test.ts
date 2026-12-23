@@ -1,6 +1,6 @@
 // Runs against the local stack with the api function served. See server/README.md.
-import { assert, assertEquals } from 'jsr:@std/assert@^1'
-import pg from 'npm:pg@^8'
+import { assert, assertEquals } from 'jsr:@std/assert@1.0.19'
+import pg from 'pg'
 
 const env = (name: string) => {
   const value = Deno.env.get(name)

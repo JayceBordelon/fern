@@ -7,6 +7,8 @@ const root = new URL("../ui/",import.meta.url)
 const models = JSON.parse(read("../../cli/models.json")).routes.filter(m => m.available !== false)
   .map(model => ({...model,name:modelName(model.id)}))
 
+const handoff = Object.fromEntries(["declined","reply"].map(name => [name,read("../../prompts/handoff-report-"+name+".txt")]))
+
 // The Desktop HTML, styles and modules on the scripted daemon. A test names a situation of it, or
 // starts with an empty session and sends rows and events by hand. `before` prepares the daemon.
 function bridge(Daemon,fault,scene,before) {
@@ -71,7 +73,7 @@ function bridge(Daemon,fault,scene,before) {
     event:{listen:async (name,listener) => { events[name] = listener }},
     core:{invoke:async (name,args) => {
       calls.push({name,args})
-      if (name === "chat_info") return {models:window.models,workspace:daemon.workspace}
+      if (name === "chat_info") return {models:window.models,workspace:daemon.workspace,handoff:window.handoff}
       if (name === "view_load") return {kind:"text",path:args.request.path,title:"Test",text:"One line"}
       return daemon.invoke(name,args)
     }}
@@ -85,7 +87,7 @@ function bridge(Daemon,fault,scene,before) {
 export const chrome = findChromium()
 export async function desktop(t,width,height,reduce = true,{scene,stored = {},before} = {}) {
   const html = read("../ui/index.html").replace("<head>",'<head><base href="'+root+'">'+
-    '<script>window.models='+JSON.stringify(models)+'\nwindow.fernPalette='+read("../../cli/assets/palette.json")+
+    '<script>window.models='+JSON.stringify(models)+'\nwindow.handoff='+JSON.stringify(handoff)+'\nwindow.fernPalette='+read("../../cli/assets/palette.json")+
     '\nlocalStorage.clear()\nObject.entries('+JSON.stringify({"fern.appearance.v1":"dark",...stored})+').forEach(([key,value]) => '+
     'localStorage.setItem(key,typeof value === "string" ? value : JSON.stringify(value)))</script><script type="module">'+
     'import {Daemon,fault} from "../tests/session-daemon.js"\n('+bridge.toString()+')(Daemon,fault,'+JSON.stringify(scene)+','+before+')</script>')

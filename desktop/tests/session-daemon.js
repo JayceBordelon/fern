@@ -33,7 +33,7 @@ const working = ["w4","w5","w6"]
 export class Daemon {
   constructor(scene = "first") {
     Object.assign(this,{run:runs[0],empty:true,rows:[],seq:0,draft:"",driver:"claude",model:"claude-opus-5-6",effort:"high",workspace:folder,
-      items:[],hold:null,open:new Map(),tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,
+      items:[],hold:null,open:new Map(),handoffs:new Map(),editing:new Set(),drafted:0,tasks:new Map(),mail:[],steps:{},paused:null,live:null,running:null,grants:[],trouble:null,
       calls:[],seen:new Set(),refuse:{},down:false,busy:false,replies:null,timers:new Set(),emit:null})
     this[scene]()
     if (!this.empty) this.process()
@@ -189,11 +189,11 @@ export class Daemon {
     word()
   }
   waiting(hold = this.hold) {
-    this.hold = this.items.length ? hold : null
+    this.hold = !this.items.length ? null : hold === "busy" && this.editing.has(this.items[0].id) ? "editing" : hold
     this.send({type:"waiting",items:this.items,hold:this.hold})
   }
   next() {
-    if (!this.items.length || this.live || this.hold === "stopped" || this.hold === "editing" || this.hold === "failed") return
+    if (!this.items.length || this.live || this.hold === "stopped" || this.editing.has(this.items[0].id) || this.hold === "failed") return
     const [{id,text,images}] = this.items.splice(0,1)
     this.waiting("busy")
     this.received({id,text,images})
@@ -203,16 +203,25 @@ export class Daemon {
     this.replies?.(text)
   }
   request(event) { this.open.set(event.request,event); this.send(event) }
+  // A window that opens later gets the whole call with its latest state, or the result.
+  handoff(event) {
+    const done = event.state === "done"
+    const full = {type:"handoff",...event,...done && {id:"handoff-"+event.request}}
+    this.handoffs.set(event.request,done ? full : {...this.handoffs.get(event.request),...full})
+    this.send(full)
+  }
   resolve(request) { this.open.delete(request); this.send({type:"resolved",request}) }
 
   // ---- what the window sees
   connect(emit) { this.emit = emit }
   show() {
+    this.editing.clear()
+    this.drafted = 0
     const from = this.start(this.rows.length)
     this.send({type:"session",run:this.run,workspace:this.workspace,workspace_id:"ws-1",driver:this.driver,model:this.model,effort:this.effort,
       empty:this.empty,draft:this.draft,rows:this.rows.slice(from),more:from > 0})
     if (this.items.length) this.waiting()
-    for (const event of this.open.values()) this.send(event)
+    for (const event of [...this.open.values(),...this.handoffs.values()]) this.send(event)
     if (this.grants.length) this.send({type:"grants",items:this.grants})
     if (this.running) this.tools()
     if (this.held) this.send(this.held)
@@ -255,6 +264,7 @@ export class Daemon {
     }
     switch (op) {
       case "send":
+        for (const [request,event] of this.handoffs) if (event.id === body.id) this.handoffs.delete(request)
         if (this.seen.has(body.id)) return {}
         this.seen.add(body.id)
         if (this.live && body.now) {
@@ -269,7 +279,8 @@ export class Daemon {
       case "edit": {
         const found = item()
         if (body.text) found.text = body.text
-        this.waiting(body.text || body.cancel ? "busy" : "editing")
+        this.editing[body.text || body.cancel ? "delete" : "add"](found.id)
+        this.waiting("busy")
         this.next()
         return {}
       }
@@ -282,7 +293,14 @@ export class Daemon {
         else { this.stopping = false; this.later(0,() => this.finish("interrupted",{accepted:this.held?.phase !== "compacting"})) }
         return {}
       case "answer": if (!this.open.has(body.request)) throw fault("gone","The approval has ended."); this.resolve(body.request); return {}
-      case "draft": this.draft = body.text; return {}
+      case "handoff": {
+        const {request,action,client = null} = body, {server,operation} = this.handoffs.get(request) ?? {}
+        if (action === "dismiss") this.handoffs.delete(request)
+        else if (action === "approve") this.handoff({request,state:"checking",client})
+        else this.handoff({request,state:"done",client,server,operation,status:"not_run",reason:action === "stop" ? "stopped" : "declined"})
+        return {}
+      }
+      case "draft": if (body.number > this.drafted) Object.assign(this,{draft:body.text,drafted:body.number}); return {}
       case "route": {
         if (this.live) throw fault("busy","The model can change between turns.")
         if (!this.empty && body.workspace) throw fault("pinned","The folder is fixed for this session.")
@@ -321,7 +339,7 @@ export class Daemon {
     const held = [...this.tasks.values()].filter(t => states[t.state])
       .map(t => ({id:t.claimed_by || t.task_id,title:t.title,state:asks.has(t.claimed_by) ? "waiting" : states[t.state]}))
     if (held.length) throw fault("agents","Finish or cancel these first.",{agents:held})
-    Object.assign(this,{run:runs[(runs.indexOf(this.run)+1)%runs.length],empty:true,rows:[],mail:[],items:[],grants:[],trouble:null,held:null,running:null})
+    Object.assign(this,{run:runs[(runs.indexOf(this.run)+1)%runs.length],empty:true,rows:[],mail:[],items:[],handoffs:new Map(),grants:[],trouble:null,held:null,running:null})
     this.tasks.clear()
     this.show()
     // The new session does not wait for the worktrees.

@@ -4,7 +4,11 @@
 //! more where nobody finds it by its path, then to `.tmp-<uuid>`, which is garbage. Whatever stops
 //! this halfway leaves a whole folder that `restore` puts back, or garbage that the next pass deletes.
 use super::*;
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::{
+    ffi::OsStr,
+    io::{Read, Write},
+    os::unix::ffi::OsStrExt,
+};
 
 /// Git reads a whole checkout here, which can take a while on a cold disk.
 const LONG: Duration = Duration::from_secs(120);
@@ -16,9 +20,33 @@ pub(super) fn garbage(path: &Path) -> PathBuf {
     path.with_file_name(format!(".tmp-{}", uuid::Uuid::new_v4()))
 }
 
+pub(super) fn is_garbage(path: &Path) -> bool {
+    let id = name(path).strip_prefix(".tmp-");
+    id.is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+}
+
 /// Holds the repository of a worktree, for the day the worktree is gone.
 fn origin(dir: &Path) -> PathBuf {
     dir.with_extension("repo")
+}
+
+/// What `remember` wrote, or none if nothing has this name. Agents and the user can write here too,
+/// so everything else is an error and stays.
+fn recall(origin: &Path) -> Result<Option<String>> {
+    if !present(origin) {
+        return Ok(None);
+    }
+    let mut repo = String::new();
+    let read = copy::open_file(origin)
+        .and_then(|file| Ok(file.take(libc::PATH_MAX as u64).read_to_string(&mut repo)?));
+    // It is empty if Fern stopped before it wrote the path.
+    let path = repo.is_empty() || repo.starts_with('/') && !repo.contains('\n');
+    ensure!(
+        read.is_ok() && path,
+        "{} was not written by Fern.",
+        origin.display()
+    );
+    Ok(Some(repo))
 }
 
 /// The repository of a worktree that is gone.
@@ -26,11 +54,11 @@ pub(crate) fn repository(dir: &Path) -> Option<String> {
     if dir.exists() {
         return None;
     }
-    fs::read_to_string(origin(dir)).ok()
+    recall(&origin(dir)).ok()?
 }
 
 pub(super) fn is_origin(path: &Path) -> bool {
-    name(path).strip_suffix(".repo").is_some_and(is_worker)
+    name(path).strip_suffix(".repo").is_some_and(is_worker) && recall(path).is_ok()
 }
 
 pub(super) fn old(dir: &Path) -> PathBuf {
@@ -52,11 +80,20 @@ fn branch(dir: &Path) -> String {
 pub(super) async fn remember(dir: &Path) -> Result<()> {
     let cwd = dir.to_str().context("Workspace must be UTF-8")?;
     let find = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    Ok(fs::write(origin(dir), git(cwd, &find).await?)?)
+    let (origin, repo) = (origin(dir), git(cwd, &find).await?);
+    match recall(&origin)? {
+        Some(known) if known == repo => return Ok(()),
+        Some(_) => fs::remove_file(&origin)?,
+        None => {}
+    }
+    Ok(fs::File::create_new(origin)?.write_all(repo.as_bytes())?)
 }
 
 pub(super) fn forget(dir: &Path) {
-    let _ = fs::remove_file(origin(dir));
+    let origin = origin(dir);
+    if is_origin(&origin) {
+        let _ = fs::remove_file(origin);
+    }
 }
 
 /// All that Git prints. A list that was cut short would hide what gets lost.
@@ -194,7 +231,7 @@ pub(crate) async fn clean(dir: &Path, rest: &mut Vec<PathBuf>, crew: &impl Crew)
     let run = dir.parent().map(name).unwrap_or_default();
     let free = || crew.free(run, name(dir), dir);
     ensure!(
-        dir.join(".git").symlink_metadata().is_ok() && !dir.with_extension("copy").exists(),
+        present(&dir.join(".git")) && !present(&dir.with_extension("copy")),
         "Not a git worktree, so its files exist only here."
     );
     let (branch, old) = (branch(dir), old(dir));
@@ -203,10 +240,8 @@ pub(crate) async fn clean(dir: &Path, rest: &mut Vec<PathBuf>, crew: &impl Crew)
         let _free = free().await?;
         for build in builds {
             let garbage = garbage(dir);
-            // A link leads to files that are not the agent's.
-            if build.symlink_metadata().is_ok_and(|m| m.is_dir())
-                && fs::rename(&build, &garbage).is_ok()
-            {
+            // The agent could have changed it since.
+            if build_output(&build) && fs::rename(&build, &garbage).is_ok() {
                 rest.push(garbage);
             }
         }
@@ -245,10 +280,10 @@ pub(crate) async fn restore(cwd: &Path) -> Result<PathBuf> {
         .ancestors()
         .find(|dir| is_worker(name(dir)) && dir.parent().is_some_and(managed))
         .context("Not a worktree that Fern created.")?;
-    if fs::rename(old(dir), dir).is_ok() {
+    if is_dir(&old(dir)) && fs::rename(old(dir), dir).is_ok() {
         return Ok(dir.into());
     }
-    let repo = fs::read_to_string(origin(dir)).context("Its repository is unknown.")?;
+    let repo = recall(&origin(dir))?.context("Its repository is unknown.")?;
     match fs::remove_dir(dir) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -284,7 +319,7 @@ pub(crate) fn folders(root: &Path) -> Result<(Vec<Folder>, Vec<PathBuf>)> {
         put_back(&run)?;
         for entry in fs::read_dir(&run)? {
             let path = entry?.path();
-            if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            if !is_dir(&path) {
                 continue;
             }
             if is_worker(name(&path)) {
@@ -293,7 +328,7 @@ pub(crate) fn folders(root: &Path) -> Result<(Vec<Folder>, Vec<PathBuf>)> {
                     id: name(&path).into(),
                     dir: path,
                 });
-            } else if name(&path).starts_with(".tmp-") {
+            } else if is_garbage(&path) {
                 rest.push(path);
             }
         }
@@ -305,7 +340,9 @@ pub(crate) fn folders(root: &Path) -> Result<(Vec<Folder>, Vec<PathBuf>)> {
 pub(super) fn put_back(run: &Path) -> Result<()> {
     for entry in fs::read_dir(run)? {
         let path = entry?.path();
-        if let Some(id) = name(&path).strip_prefix(".old-").filter(|id| is_worker(id)) {
+        if let Some(id) = name(&path).strip_prefix(".old-").filter(|id| is_worker(id))
+            && is_dir(&path)
+        {
             // Fails if there is a newer folder with files, and then both stay.
             let _ = fs::rename(&path, path.with_file_name(id));
         }

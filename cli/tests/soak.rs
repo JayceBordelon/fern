@@ -237,6 +237,15 @@ impl Task {
     fn open(&self) -> bool {
         matches!(self.state.as_str(), "queued" | "in_progress")
     }
+    /// Done, and nobody has accepted it yet.
+    fn ungraded(&self) -> bool {
+        self.state == "done" && self.reason.starts_with("Not accepted")
+    }
+}
+
+fn criteria() -> Value {
+    json!([{"id":"C1","area":"tests","pass":"It is done.","check":"Look at it.",
+        "basis":{"kind":"practice","text":"T8"}}])
 }
 
 /// The tasks that wait for one that failed or was cancelled, and say so.
@@ -437,6 +446,36 @@ impl Soak {
         }
     }
 
+    /// Queues one task and waits until the Orchestrator has read its result.
+    async fn one_more(&self, name: &str) -> bool {
+        let task = json!({"title":name,"prompt":format!("@<t0{name}:plain>"),"kind":"explore",
+            "workspace":"shared","model":"claude-sonnet-5-5","criteria":criteria()});
+        let done = async {
+            // After a restart the Orchestrator has to connect again first.
+            let queued = loop {
+                match self.ask("task_queue", json!({"tasks":[task]})).await {
+                    Ok(queued) => break queued,
+                    Err(_) => sleep(Duration::from_millis(50)).await,
+                }
+            };
+            let id = queued["tasks"][0]["task"].as_str().unwrap();
+            loop {
+                let agent = self.tasks().into_iter().find(|t| t.id == id && !t.open());
+                if let Some(agent) = agent.and_then(|t| t.agent) {
+                    let messages = self.messages();
+                    let result = messages.iter().rfind(|m| m["from"] == *agent);
+                    let seq = result.and_then(|m| m["seq"].as_i64()).unwrap_or_default();
+                    let inbox = self.inbox.lock().unwrap();
+                    if inbox.iter().any(|(got, _)| *got == seq) {
+                        return;
+                    }
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(40), done).await.is_ok()
+    }
+
     /// Calls a tool as the agent does, with the secret its client was given.
     async fn as_agent(&self, id: &str, name: &str, args: Value) -> Result<Value, String> {
         let secret = fs::read_to_string(self.home.join("tokens").join(id));
@@ -578,14 +617,17 @@ impl Soak {
             some.choose(&mut rng).map(|t| t.id.clone())
         };
         let (failed, queued, running) = (pick("failed"), pick("queued"), pick("in_progress"));
+        let ungraded: Vec<_> = tasks.iter().filter(|t| t.ungraded()).collect();
+        let ungraded = ungraded.choose(&mut rng).copied();
         let anyone: Vec<_> = tasks.iter().filter_map(|t| t.agent.clone()).collect();
         let anyone = anyone.choose(&mut rng).cloned();
-        let _ = match rng.gen_range(0..100) {
+        let _ = match rng.gen_range(0..120) {
             0..=34 if open < 60 => {
                 let mut batch = Vec::new();
                 for n in 0..rng.gen_range(1..5) {
                     let writer = rng.gen_ratio(1, 12);
                     let mut task = self.task(&mut rng, writer);
+                    task["criteria"] = criteria();
                     if n > 0 && rng.gen_ratio(1, 3) {
                         task["after"] = json!([format!("#{}", n - 1)]);
                     }
@@ -664,8 +706,23 @@ impl Soak {
                 let args = json!({"summary":"said so","outcome":outcome});
                 self.as_agent(&id, "task_done", args).await
             }
+            97..=116 => {
+                let Some(task) = ungraded else { return };
+                let result = if rng.gen_ratio(3, 4) { "pass" } else { "fail" };
+                self.grade(task, result).await
+            }
             _ => self.ask("task_list", json!({})).await,
         };
+    }
+
+    /// Grades a task. A fail needs a second call, which chance brings.
+    async fn grade(&self, task: &Task, result: &str) -> Result<Value, String> {
+        let mut grade = json!({"id":"C1","result":result,"evidence":"seen"});
+        if result == "fail" {
+            grade["follow_up"] = "Look at the end of the file again.".into();
+        }
+        let args = json!({"task":task.id,"grades":[grade]});
+        self.ask("task_grade", args).await
     }
 
     async fn answer(&self, re: i64, from: &str, to: &str, act: &str) -> Result<Value, String> {
@@ -770,6 +827,9 @@ impl Soak {
             let tasks = self.tasks();
             for task in tasks.iter().filter(|t| t.held && t.state == "queued") {
                 let _ = self.ask("task_release", json!({"task":task.id})).await;
+            }
+            for task in tasks.iter().filter(|t| t.ungraded()) {
+                let _ = self.grade(task, "pass").await;
             }
             for (re, from, to) in self.questions() {
                 if self.answer(re, &from, &to, "plain").await.is_ok() {
@@ -1234,34 +1294,7 @@ async fn soak() {
     let drained = drained.elapsed();
 
     // A result carries all earlier notes with it, so after this the inbox is empty.
-    let last = json!({"title":"Last","prompt":"@<t0last:plain>","kind":"explore","workspace":"shared",
-        "model":"claude-sonnet-5-5"});
-    let last = soak.ask("task_queue", json!({"tasks":[last]})).await;
-    let last = last.unwrap()["tasks"][0]["task"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let done = async {
-        loop {
-            let agent = soak.tasks().into_iter().find(|t| t.id == last && !t.open());
-            if let Some(agent) = agent.and_then(|t| t.agent) {
-                let messages = soak.messages();
-                let result = messages.iter().rfind(|m| m["from"] == *agent);
-                let seq = result.and_then(|m| m["seq"].as_i64()).unwrap_or_default();
-                if soak
-                    .inbox
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(got, _)| *got == seq)
-                {
-                    return;
-                }
-            }
-            sleep(Duration::from_millis(50)).await;
-        }
-    };
-    if timeout(Duration::from_secs(40), done).await.is_err() {
+    if !soak.one_more("last").await {
         wrong.push("the last task or its result never came".into());
     }
     over.store(true, SeqCst);
@@ -1288,15 +1321,17 @@ async fn soak() {
         .unwrap();
     check(&soak, &mut wrong);
 
-    // A new start finds nothing to do.
+    // A new start finds nothing to do, so a new task is the only one that starts a client.
     let starts = |soak: &Soak| soak.lines().iter().filter(|l| l[0] == "start").count();
     let before = starts(&soak);
     soak.end_daemon(libc::SIGTERM).await;
-    reader.abort();
     soak.start_daemon().await;
+    if !soak.one_more("next").await {
+        wrong.push("a task after the restart or its result never came".into());
+    }
+    reader.abort();
     let status = Soak::get(soak.ports[0], "status").unwrap();
-    sleep(Duration::from_millis(500)).await;
-    if starts(&soak) != before {
+    if starts(&soak) != before + 1 {
         wrong.push(format!("a restart started agents again: {status}"));
     }
     soak.end_daemon(libc::SIGTERM).await;

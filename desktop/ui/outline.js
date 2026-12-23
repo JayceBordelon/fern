@@ -1,4 +1,5 @@
 import {clean, family, line, modelName, roleName} from "./crew.js"
+import {grade, taskState} from "./rubric.js"
 
 const over = ["done","cancelled","stopped","ended"]
 export const closed = row => over.includes(row.state)
@@ -21,7 +22,7 @@ function queuedReason(task, tasks, paused) {
   if (task.reason) return line(task.reason)
   if (paused) return "Paused"
   if (task.held) return "Held for review"
-  const after = task.after?.filter(id => tasks.get(id)?.state !== "done")
+  const after = task.after?.filter(id => taskState(tasks.get(id)) !== "done")
   return after?.length ? "After " + after.join(", ") : "Ready"
 }
 
@@ -60,7 +61,7 @@ export function outline(view) {
     const key = task?.task_id || worker.id
     const role = self ? root.role : worker?.name && worker.name !== "Agent" ? worker.name :
       roleName({role:task?.role || task?.kind},sub ? "Subagent" : "Agent")
-    let state = task?.state || worker.state || "starting"
+    let state = taskState(task) || worker.state || "starting"
     if (state === "in_progress") {
       state = self ? "working" : ["waiting","offline","working"].includes(worker?.state) ? worker.state : "starting"
       if (connection === "disconnected") state = "offline"
@@ -71,7 +72,7 @@ export function outline(view) {
     const asked = questions[0] && (questions[0].peer || "lead")
     if (asked) state = "waiting"
     const result = clean(task?.result || worker?.reply?.text,16384)
-    const row = {key,agent,id:id || key,role,sub,state,asked,children:[],task,
+    const row = {key,agent,id:id || key,role,sub,state,asked,children:[],task,grade:grade(task,queue?.attempts),
       title:line(task?.title || worker?.title,16384) || role,
       questionCount:questions.length,questionText:questions.map(q => q.text).join(" · "),
       brief:clean(task?.brief,16384),result,progress:worker?.progress?.join("/"),
@@ -106,8 +107,8 @@ export function outline(view) {
     row.children.sort((a,b) => Number(a.sub) - Number(b.sub) || a.position - b.position)
     for (const child of row.children) visit(child,depth+1)
     row.nested = row.children.flatMap(child => [child,...child.nested])
-    row.status = status(row,row.children)
-    row.extra = closed(row) || row.state === "failed" ? line(row.reason || row.result,90) :
+    row.status = row.state === "done" && row.grade ? row.grade.label : status(row,row.children)
+    row.extra = row.state === "done" && row.grade ? "" : closed(row) || row.state === "failed" ? line(row.reason || row.result,90) :
       row.state === "queued" ? row.reason : ""
   }
   visit(root,0)
@@ -115,7 +116,8 @@ export function outline(view) {
   const running = active.filter(row => !row.sub && busy(row))
   const all = root.nested
   return {root,nodes,agents,all,running,paused,count:active.length,
-    slots:queue?.running ?? running.length, queued:all.filter(t => t.state === "queued").length,
+    // The queue counts for a live daemon only. Without one the rows know better.
+    slots:connection === "live" ? queue?.running ?? running.length : running.length, queued:all.filter(t => t.state === "queued").length,
     done:all.filter(t => t.state === "done").length, finished:all.filter(closed).length}
 }
 
@@ -130,8 +132,8 @@ export function branches(root, {folded,history,extra}, hold = new Set()) {
     if (row.folded) return
     const past = row.children.filter(settled)
     const pending = row.children.filter(child => child.state === "queued")
-    function group(type,title,expanded,done) {
-      list.push({type,key:type+"-"+row.key,parent:row,depth:row.depth+1,title,expanded,done})
+    function group(type,title,expanded,done,recheck) {
+      list.push({type,key:type+"-"+row.key,parent:row,depth:row.depth+1,title,expanded,done,recheck})
     }
     const show = history.has(row.key)
     let counted = false
@@ -143,7 +145,8 @@ export function branches(root, {folded,history,extra}, hold = new Set()) {
             const count = results.filter(t => t.state === state).length
             return count ? [count+" "+state] : []
           })
-          group("history",summary.join(" · "),show,results.some(t => t.state === "done"))
+          const check = show ? null : results.find(t => t.grade?.tone === "recheck")
+          group("history",summary.join(" · "),show,results.some(t => t.state === "done"),check?.grade.note)
           counted = true
         }
         if (!show) continue

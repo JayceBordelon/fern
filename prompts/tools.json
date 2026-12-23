@@ -62,7 +62,7 @@
               },
               "prompt": {
                 "type": "string",
-                "description": "The task, with one goal, clear boundaries and a check",
+                "description": "The task, so clear that the agent can start without asking: the goal, every requirement with its number, name or format, what is out of bounds, what to deliver and how to check it",
                 "maxLength": 16384
               },
               "kind": {
@@ -109,7 +109,7 @@
               },
               "effort": {
                 "type": "string",
-                "description": "An exact supported level. Omit it for the model's default.",
+                "description": "The lowest level you are confident in. Omit it for the model's default, which fits most work. high fits hard work, max only if a mistake could lose data or go unnoticed, the cause is still unknown after somebody looked, or a lower effort fell short.",
                 "enum": [
                   "low",
                   "medium",
@@ -124,7 +124,7 @@
                   "own",
                   "shared"
                 ],
-                "description": "Writers get their own worktree or directory. Other tasks share the lead directory by default."
+                "description": "Writers get their own worktree or directory. Other tasks work in yours by default and see what is not committed."
               },
               "full_access": {
                 "type": "boolean",
@@ -201,7 +201,7 @@
         },
         "prompt": {
           "type": "string",
-          "description": "The task, with one goal, clear boundaries and a check",
+          "description": "The task, so clear that the agent can start without asking: the goal, every requirement with its number, name or format, what is out of bounds, what to deliver and how to check it",
           "maxLength": 16384
         },
         "model": {
@@ -210,7 +210,7 @@
         },
         "effort": {
           "type": "string",
-          "description": "An exact supported level. Omit it to keep the one it has.",
+          "description": "The lowest level you are confident in, max only for a reason task_queue names. Omit it to keep the one it has.",
           "enum": [
             "low",
             "medium",
@@ -238,16 +238,16 @@
         },
         "prompt": {
           "type": "string",
-          "description": "The task, with one goal, clear boundaries and a check",
+          "description": "The task, so clear that the agent can start without asking: the goal, every requirement with its number, name or format, what is out of bounds, what to deliver and how to check it",
           "maxLength": 16384
         },
         "model": {
           "type": "string",
-          "description": "Another model, an ID from routing_guide. Omit it to keep the one of the last attempt."
+          "description": "Another model, an ID from routing_guide. Omit it to keep the last one."
         },
         "effort": {
           "type": "string",
-          "description": "An exact supported level. Omit it to keep the one of the last attempt.",
+          "description": "The lowest level you are confident in, max only for a reason task_queue names. Omit it to keep the last one.",
           "enum": [
             "low",
             "medium",
@@ -485,7 +485,7 @@
   },
   {
     "name": "routing_guide",
-    "description": "Read which models can start now, with price, efforts, quota left and recent failures, and how benchmarks compare them. Call it before you first queue, and again when a task fails or a model is refused.",
+    "description": "Read which models can start now, with price, efforts, quota left and what to avoid right now, and how benchmarks compare them. Call it before you first queue, and again when a task fails or a model is refused.",
     "inputSchema": {
       "type": "object",
       "properties": {},

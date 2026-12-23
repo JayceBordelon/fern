@@ -66,6 +66,29 @@ function populate(count) {
   connection("live")
 }
 
+// Holds the timers of the page. `pass` lets their time go by at once.
+function hold() {
+  const due = new Map(), clear = clearTimeout
+  let now = 0, last = 0
+  window.setTimeout = (act,ms = 0) => {
+    due.set("held"+(++last),{at:now+ms,act})
+    return "held"+last
+  }
+  window.clearTimeout = id => due.delete(id) || clear(id)
+  window.pass = ms => {
+    const end = now+ms
+    for (;;) {
+      const [next] = Array.from(due).filter(([,{at}]) => at <= end).sort(([,a],[,b]) => a.at-b.at)
+      if (!next) break
+      due.delete(next[0])
+      now = next[1].at
+      next[1].act()
+    }
+    now = end
+    return frame()
+  }
+}
+
 for (const [width,height] of [[580,480],[1024,700],[1440,900]]) {
   test("Tree geometry and chat at "+width+"x"+height,options,async t => {
     const {evaluate,shot} = await desktop(t,width,height)
@@ -125,28 +148,47 @@ test("Pickup holds position and settlement waits for focus, a card and the point
   const {evaluate,send} = await desktop(t,1024,700,false)
   await evaluate("begin()")
   await evaluate('task(1),task(2),task(3),frame()')
+  // The only check of the height of a row and of the space between two.
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#tree .node"),row => [row.offsetTop,row.offsetHeight])'),
+    [[4,56],[60,70],[130,70],[200,70]])
   await evaluate('window.original=document.querySelector("[data-key=t2]"),window.topY=original.offsetTop')
+  await evaluate("("+hold+")()")
   await evaluate('task(2,{claimed_by:"w2",state:"in_progress"}),agent(2),frame()')
   assert.equal(await evaluate('document.querySelector("[data-key=t2]") === original && original.offsetTop === topY'),true)
   assert.equal(await evaluate('document.querySelectorAll(".moving .stalk").length'),1)
   await evaluate('original.focus(),keypress(original,"Enter")')
   assert.equal(await evaluate('$("card").hidden'),false)
+  // The messages at the row leave too, so from here only the card holds it. Without a hold a
+  // finished row leaves within half a second.
   await evaluate('task(2,{state:"done",claimed_by:"w2",result:"Passed"}),frame()')
-  const wait = ms => new Promise(resolve => setTimeout(resolve,ms))
-  await wait(1530)
+  await evaluate("pass(5000)")
+  assert.equal(await evaluate('document.querySelectorAll(".flight").length'),0)
   assert.ok(await evaluate("original.isConnected"))
   await evaluate('keypress($("card"),"Escape")')
   assert.ok(await evaluate("document.activeElement === original"))
-  await wait(350)
+  await evaluate("pass(600)")
   assert.ok(await evaluate("original.isConnected"))
   const {x,y} = await evaluate("original.getBoundingClientRect().toJSON()")
   await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:x+20,y:y+10})
   await evaluate('$("message").focus()')
-  await wait(400)
+  await evaluate("pass(600)")
   assert.ok(await evaluate("original.isConnected"))
+  // A row that is on its way out comes back when it gets the focus.
+  const state = () => evaluate('[original.isConnected,original.classList.contains("leaving")]')
   await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:800,y:120})
-  await wait(750)
+  await evaluate("pass(250)")
+  assert.deepEqual(await state(),[true,true])
+  await evaluate("original.focus(),pass(600)")
+  assert.deepEqual(await state(),[true,false])
+  await evaluate('$("message").focus(),pass(600)')
   assert.equal(await evaluate("original.isConnected"),false)
+  // Nothing else holds this row, but its result is still on the way.
+  await evaluate('window.third=document.querySelector("[data-key=t3]"),task(3,{claimed_by:"w3",state:"in_progress"}),agent(3),frame()')
+  await evaluate('task(3,{state:"done",claimed_by:"w3",result:"Passed"}),frame()')
+  await evaluate("pass(1700)")
+  assert.deepEqual(await evaluate('[document.querySelectorAll(".flight").length > 0,third.isConnected]'),[true,true])
+  await evaluate("pass(5000)")
+  assert.equal(await evaluate("third.isConnected"),false)
   await evaluate('$("all-done").click()')
   assert.ok(await evaluate("original.isConnected && original.textContent.includes('Passed')"))
   assert.deepEqual(await evaluate("errors"),[])
@@ -294,6 +336,7 @@ test("An answer that comes too late says who was first and still reaches the Orc
   assert.deepEqual(await evaluate("errors"),[])
 })
 
+// This takes seconds, because the cost only shows with thousands of elements on the page.
 test("A long chat takes updates without restyling the page",options,async t => {
   const {evaluate,send} = await desktop(t,1200,800)
   await evaluate(`(()=>{
@@ -333,7 +376,7 @@ test("Ending a client while it opens still closes its terminal",options,async t 
     $("launch").requestSubmit()
   })()`)
   const closes = () => evaluate('calls.filter(c=>c.name==="console_close").length')
-  await evaluate('new Promise(done=>{const wait=()=>calls.some(c=>c.name==="console_open")?done():setTimeout(wait,5);wait()})')
+  await evaluate('until(() => calls.some(c => c.name === "console_open"))')
   await evaluate('$("end-client").click(),$("confirm-close").close("end"),frame()')
   assert.equal(await closes(),1)
   await evaluate('open_now(run),frame()')

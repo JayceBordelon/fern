@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from 'jsr:@std/assert@^1'
+import { assertEquals, assertThrows } from 'jsr:@std/assert@1.0.19'
 import { HttpError, MAX_FAILURES, parseFailures, parsePage, parseSince, rejectParams } from '../api/validate.ts'
 
 const now = () => '2026-12-19T12:00:00Z'

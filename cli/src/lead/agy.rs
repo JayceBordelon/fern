@@ -24,6 +24,38 @@ struct Activity {
     item: Value,
 }
 
+/// The Fern tool and the arguments in a call. Eager tools take direct parameters. The lazy wrapper
+/// nests them under Arguments.
+fn fern<'a>(name: &str, input: &'a Value) -> Option<(String, &'a Value)> {
+    if name == "call_mcp_tool" && input["ServerName"] == "fern" {
+        return Some((input["ToolName"].as_str()?.into(), &input["Arguments"]));
+    }
+    Some((name.strip_prefix("mcp_fern_")?.into(), input))
+}
+
+/// The arguments of a finished call of this Fern tool.
+pub(crate) fn called(row: &Value, tool: &str) -> Option<Value> {
+    let step = &row["step_update"];
+    let call = &step["tool_info"];
+    let made = step["state"] == "DONE"
+        && step["step_type"] == "tool"
+        && step["subagent_info"].is_null()
+        && call["error"].is_null();
+    // Parameters can be an object or JSON text.
+    let input = match &call["parameters"] {
+        Value::String(text) => serde_json::from_str(text).ok()?,
+        value => value.clone(),
+    };
+    let (name, args) = fern(call["name"].as_str()?, &input)?;
+    (made && name == tool).then(|| args.clone())
+}
+
+/// Whether a row is about the chat itself, not about a conversation of a subagent.
+pub(super) fn main(session: Option<&str>, row: &Value) -> bool {
+    let id = row["step_update"]["conversation_id"].as_str();
+    id.is_none_or(|id| Some(id) == session)
+}
+
 impl Decoder {
     pub(super) fn push(&mut self, row: &Value) -> Vec<Value> {
         let mut events = Vec::new();
@@ -142,18 +174,11 @@ impl Decoder {
             None if step["step_type"] == "tool" => "Tool".into(),
             None => "Subagent".into(),
         };
-        // Eager tools take direct parameters. The lazy wrapper nests them under Arguments.
-        let wrapped = row.name == "call_mcp_tool" && input["ServerName"] == "fern";
-        let method = if wrapped {
-            input["ToolName"].as_str()
-        } else {
-            row.name.strip_prefix("mcp_fern_")
-        };
-        if let Some(method @ ("worker_start" | "worker_send")) = method {
+        if let Some((method, args)) = fern(&row.name, input)
+            && method == "worker_send"
+        {
             row.name = format!("{}{method}", activity::FERN);
-            if wrapped {
-                input = &input["Arguments"];
-            }
+            input = args;
         }
         let mut next = row.item.clone();
         next["text"] = match row.agents as u64 {
@@ -272,7 +297,7 @@ fn failure(row: &Value) -> &'static str {
         Some("CANCELED") => "Antigravity canceled the turn.",
         Some("INTERRUPTED") => "Antigravity was interrupted.",
         Some("WAITING") => "Antigravity needs input to continue.",
-        _ if reason.contains("authentication required") => "Antigravity requires sign-in.",
+        _ if reason.contains("authentication required") => crate::harness::signed_out("agy"),
         _ if reason.contains("quota") || reason.contains("rate limit") => {
             "Antigravity reached its usage limit."
         }
@@ -519,26 +544,23 @@ mod tests {
             "state":"DONE","tool_name":name,"tool_info":{"name":name,"parameters":input,
             "output":r#"{"worker":"w1","status":"working"}"#}}})
         };
-        let opened = start().push(&step("mcp_fern_worker_start", json!({"title":"Pine"})));
-        assert_eq!(opened[0]["item"]["text"], "mcp__fern__worker_start");
-        assert_eq!(opened[0]["item"]["target"], "Pine");
-        assert_eq!(opened[0]["item"]["worker"], "w1");
         let send = start().push(&step(
             "mcp_fern_worker_send",
             json!({"worker":"w1","message":"Go"}),
         ));
         assert_eq!(send[0]["item"]["text"], "mcp__fern__worker_send");
         assert_eq!(send[0]["item"]["target"], "Go");
-        let other = start().push(&step("mcp_other_worker_start", json!({})));
+        assert_eq!(send[0]["item"]["worker"], "w1");
+        let other = start().push(&step("mcp_other_worker_send", json!({})));
         assert!(other[0]["item"].get("worker").is_none());
     }
 
     #[test]
-    fn a_successful_turn_keeps_a_rejected_worker_start_failed() {
+    fn a_successful_turn_keeps_a_rejected_task_failed() {
         let mut d = start();
         let mut row = json!({"event":"step_update","step_update":{
-            "step_index":2,"step_type":"tool","state":"ACTIVE","tool_name":"mcp_fern_worker_start",
-            "tool_info":{"parameters":{"title":"Pine"}}
+            "step_index":2,"step_type":"tool","state":"ACTIVE","tool_name":"mcp_fern_task_queue",
+            "tool_info":{"parameters":{"tasks":[{"title":"Pine"}]}}
         }});
         d.push(&row);
         row["step_update"]["state"] = "ERROR".into();
@@ -561,9 +583,10 @@ mod tests {
             }}}})
         };
         let mut d = start();
-        let opened = d.push(&step("fern", "worker_start", json!({"title":"Pine"})));
-        assert_eq!(opened[0]["item"]["text"], "mcp__fern__worker_start");
-        assert_eq!(opened[0]["item"]["target"], "Pine");
+        let send = json!({"worker":"w1","message":"Hello"});
+        let opened = d.push(&step("fern", "worker_send", send));
+        assert_eq!(opened[0]["item"]["text"], "mcp__fern__worker_send");
+        assert_eq!(opened[0]["item"]["target"], "Hello");
         let done = d.push(&json!({"event":"step_update","step_update":{
             "step_type":"tool","step_index":1,"state":"DONE","tool_name":"call_mcp_tool",
             "tool_info":{"output":r#"{"worker":"w1","status":"working","extra":"PRIVATE"}"#}
@@ -571,14 +594,7 @@ mod tests {
         assert_eq!(done[0]["item"]["text"], opened[0]["item"]["text"]);
         assert_eq!(done[0]["item"]["worker"], "w1");
         assert!(!done[0].to_string().contains("PRIVATE"));
-        let send = start().push(&step(
-            "fern",
-            "worker_send",
-            json!({"worker":"w1","message":"Hello"}),
-        ));
-        assert_eq!(send[0]["item"]["worker"], "w1");
-        assert_eq!(send[0]["item"]["target"], "Hello");
-        let other = start().push(&step("other", "worker_start", json!({"title":"PRIVATE"})));
+        let other = start().push(&step("other", "worker_send", json!({"title":"PRIVATE"})));
         assert_eq!(other[0]["item"]["text"], "call_mcp_tool");
         assert!(!other[0].to_string().contains("PRIVATE"));
     }

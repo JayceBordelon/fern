@@ -130,13 +130,19 @@ export function createViewer(mount, {invoke, onState, describe}) {
     history.save()
   }
 
+  // Nothing is being read, so the next start can open this file again.
+  function settle() {
+    history.state.reading = false
+    save()
+  }
+
   function scrolled() {
     clearTimeout(saving)
     saving = setTimeout(save, 120)
   }
   pane.addEventListener("scroll", scrolled)
   list.addEventListener("scroll", scrolled)
-  window.addEventListener("pagehide", save)
+  window.addEventListener("pagehide", settle)
 
   function update() {
     const {open, wide, index, entries} = history.state
@@ -182,7 +188,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
   }
 
   function reset(next) {
-    save()
+    settle()
     clear()
     run = next
     opener = offer = null
@@ -195,7 +201,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
 
   function close() {
     if (mount.hidden) return clear()
-    save()
+    settle()
     clear()
     history.state.open = history.state.wide = false
     offer = null
@@ -352,11 +358,13 @@ export function createViewer(mount, {invoke, onState, describe}) {
   function files(item, groups, stats) {
     counts.clear()
     list.replaceChildren()
-    list.hidden = !groups.some(group => Object.keys(group.files || {}).length)
+    const counted = group => Object.keys(group.files || {}).length
+    groups = groups.filter(group => counted(group) || group.notice)
+    // The document already shows a notice that is alone.
+    list.hidden = groups.length < 2 && !groups.some(counted)
     if (list.hidden) return
     for (const {author, files = {}, notice} of groups) {
       const names = Object.keys(files)
-      if (!names.length) continue
       const header = element("div", "viewer-author")
       header.append(element("strong", "", authorName(author)))
       const identity = describe?.(author)
@@ -367,7 +375,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
         title.title = task
         header.append(title)
       }
-      header.append(element("span", "viewer-total", names.length + (names.length === 1 ? " file" : " files")))
+      if (names.length) header.append(element("span", "viewer-total", names.length + (names.length === 1 ? " file" : " files")))
       list.append(header)
       for (const path of names) {
         const selected = author === item.agent && path === item.path
@@ -392,7 +400,8 @@ export function createViewer(mount, {invoke, onState, describe}) {
   async function load(live = false, result) {
     const item = current()
     const token = ++version
-    busy = true
+    busy = history.state.reading = true
+    history.save()
     pane.setAttribute("aria-busy", "true")
     if (!live) {
       if (pane.contains(document.activeElement) || footer.contains(document.activeElement) || document.activeElement === folder) focus(pane)
@@ -445,7 +454,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     }
     busy = false
     pane.removeAttribute("aria-busy")
-    save()
+    settle()
     if (dirty) schedule()
   }
 
@@ -470,6 +479,12 @@ export function createViewer(mount, {invoke, onState, describe}) {
     if (affects(current(), row)) schedule()
   }
 
+  // What changed while the connection was gone comes back as history, so read what is on screen again.
+  function refresh() {
+    edits.change()
+    if (!mount.hidden) schedule()
+  }
+
   mount.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]")) return
     event.preventDefault()
@@ -477,5 +492,5 @@ export function createViewer(mount, {invoke, onState, describe}) {
     close()
   }, true)
   document.addEventListener("fern-view", ({detail}) => detail.from === "lead" ? suggest(detail) : open(detail))
-  return {open, toggle:() => mount.hidden ? offer ? accept() : open() : close(), wide, close, reset, file}
+  return {open, toggle:() => mount.hidden ? offer ? accept() : open() : close(), wide, close, reset, file, refresh}
 }

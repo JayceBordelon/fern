@@ -1,4 +1,5 @@
 import {element, label, mark, person} from "./marks.js"
+import {rubricDetails} from "./rubric.js"
 
 const $ = id => document.getElementById(id)
 const kinds = {done:"Result",note:"Note",answer:"Answer",question:"Question",brief:"Brief"}
@@ -6,6 +7,7 @@ const summary = values => values.filter(Boolean).join(" · ")
 
 export function createDetails({cache,focus,changes,worktree}) {
   const card = $("card")
+  const criterionOrder = new Set()
   let data, traffic, current, opener, checking
 
   const actor = id => data.agents.get(id) || {role:"Agent",id}
@@ -26,6 +28,7 @@ export function createDetails({cache,focus,changes,worktree}) {
   function close(restore = false) {
     if (!current) return false
     cache.get(current)?.row.classList.remove("chosen")
+    cache.get(current)?.row.removeAttribute("aria-selected")
     card.hidden = true
     if (restore) {
       if (opener?.isConnected && opener.getClientRects().length) opener.focus({preventScroll:true})
@@ -38,7 +41,7 @@ export function createDetails({cache,focus,changes,worktree}) {
     if (!current) return
     const dock = $("dock")
     const limit = dock.hidden ? innerHeight-8 : Math.max(90,dock.getBoundingClientRect().top-8)
-    card.style.maxHeight = Math.min(520,limit-8)+"px"
+    card.style.maxHeight = Math.min(data.nodes.get(current)?.grade ? 720 : 520,limit-8)+"px"
     const top = cache.get(current)?.row.getBoundingClientRect().top || 16
     card.style.top = Math.max(8,Math.min(top-8,limit-card.offsetHeight))+"px"
     card.style.left = Math.min($("sidebar").offsetWidth+8,innerWidth-card.offsetWidth-8)+"px"
@@ -77,7 +80,10 @@ export function createDetails({cache,focus,changes,worktree}) {
     }
     paragraph(summary([...choice,access && access+" access",
       row.cost != null && "Est. $"+row.cost.toFixed(4)]))
-    paragraph(summary([row.status,row.reason && !row.status.includes(row.reason) && row.reason,progress,step]))
+    paragraph(summary([row.status !== row.grade?.label && row.status,row.grade?.attempt,
+      row.reason && !row.status.includes(row.reason) && row.reason,progress,step]))
+    rubricDetails(body,row,criterionOrder)
+    if (row.grade && (checking.removed || row.task.folder || say || brief)) body.append(element("h3","","Task"))
     paragraph(checking.removed || row.task?.folder && "Worktree kept. "+row.task.folder)
     paragraph(say)
     paragraph(brief)
@@ -105,7 +111,9 @@ export function createDetails({cache,focus,changes,worktree}) {
     close()
     opener = document.activeElement
     current = key
+    criterionOrder.clear()
     cache.get(key)?.row.classList.add("chosen")
+    cache.get(key)?.row.setAttribute("aria-selected","true")
     card.hidden = false
     refresh()
     card.scrollTop = 0

@@ -102,8 +102,10 @@ struct Power {
     /// Whether the lid is closed and that would cause sleep. With another display it does not. None
     /// without a lid.
     closed: Option<bool>,
-    /// The charge in percent, while the computer runs on battery.
+    /// The charge in percent.
     battery: Option<u8>,
+    /// Whether the system says that a charger feeds it, however little that gives.
+    charger: bool,
     hot: bool,
     /// The root service has turned sleep off.
     sleepless: bool,
@@ -137,36 +139,62 @@ impl Power {
         Self {
             closed: (lid("Yes") || lid("No"))
                 .then(|| lid("Yes") && has("\"AppleClamshellCausesSleep\" = Yes")),
-            battery: has("'Battery Power'").then(|| percent(text)).flatten(),
+            battery: percent(text),
+            charger: !has("'Battery Power'"),
             // Nominal, moderate, heavy, trapping, sleeping. Foundation calls heavy "serious".
             hot: level.is_some_and(|(_, level)| level.trim().parse().is_ok_and(|n: u8| n >= 2)),
             sleepless: has("\"SleepDisabled\" = Yes"),
         }
     }
-    /// Linux has no common report of thermal pressure.
+    /// Linux has no common report of thermal pressure. Its drivers pass on what the battery says about
+    /// itself, so "Charging" does not promise that the charge rises.
     fn linux(text: &str) -> Self {
         let mut lines = text.lines();
         Self {
             closed: lines
                 .clone()
                 .find_map(|line| Some(line.strip_prefix("state:")?.trim() == "closed")),
-            battery: (text.contains("Discharging"))
-                .then(|| lines.find_map(|line| line.parse().ok()))
-                .flatten(),
+            battery: lines.find_map(|line| line.parse().ok()),
+            charger: !text.contains("Discharging"),
             ..Self::default()
         }
     }
     /// Why the lid has to work as usual. While sleep is off, macOS itself does not sleep at an empty
     /// battery or in heat either.
-    fn limit(&self) -> Option<String> {
+    fn limit(&self, drains: bool) -> Option<String> {
         match self {
             Power { closed: None, .. } => Some("the state of the lid is unknown".into()),
             Power {
                 battery: Some(n), ..
-            } if *n <= LOW_BATTERY => Some(format!("battery at {n} percent")),
+            } if drains && *n <= LOW_BATTERY => Some(format!("battery at {n} percent")),
             Power { hot: true, .. } => Some("the system reports serious thermal pressure".into()),
             _ => None,
         }
+    }
+}
+
+/// The charge since the charger was connected.
+#[derive(Default)]
+struct Charge {
+    last: Option<u8>,
+    falling: bool,
+}
+
+impl Charge {
+    /// Whether the battery drains. A weak charger gives less than a busy computer takes, and the system
+    /// still reports "charging". Only another number changes the answer, so it holds between two looks.
+    fn drains(&mut self, power: &Power) -> bool {
+        if !power.charger {
+            *self = Self::default();
+            return true;
+        }
+        if let Some(now) = power.battery
+            && let Some(last) = self.last.replace(now)
+            && now != last
+        {
+            self.falling = now < last;
+        }
+        self.falling
     }
 }
 
@@ -410,6 +438,7 @@ struct Keeper {
     leased: Option<Instant>,
     /// The lid was closed at the last look.
     closed: bool,
+    charge: Charge,
     /// The most the system lets Fern do, and why. It is tried again with the next work.
     most: Mode,
     refused: Option<String>,
@@ -424,6 +453,7 @@ impl Keeper {
             holder: None,
             leased: None,
             closed: false,
+            charge: Charge::default(),
             most: Mode::Closed,
             refused: None,
             work: Work::default(),
@@ -458,7 +488,8 @@ impl Keeper {
             _ => Power::default(),
         };
         let closed = power.closed == Some(true);
-        let limit = power.limit().filter(|_| mode == Mode::Closed);
+        let drains = self.charge.drains(&power);
+        let limit = power.limit(drains).filter(|_| mode == Mode::Closed);
         // An assertion would keep a computer awake that just lost its reason to stay so.
         let wanted = match limit {
             Some(_) if closed => Mode::Off,

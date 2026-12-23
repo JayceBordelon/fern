@@ -9,12 +9,17 @@ const $=id=>document.getElementById(id);
 const all=selector=>Array.from(document.querySelectorAll(selector));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const visible=node=>!!node?.getClientRects().length;
+const invoke=(...args)=>window.__TAURI__.core.invoke(...args);
+const button=(root,name)=>Array.from(root.querySelectorAll("button")).find(node=>node.textContent===name);
+// How often the daemon answered a request of the page. What the page makes of it is then on screen.
+const answered={};
+document.addEventListener("fixture-answer",({detail})=>{answered[detail]=(answered[detail]||0)+1;});
+function writeDraft(value){
+  $("message").value=value;
+  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+}
 async function checkComposer(){
   const editor=$("message"), form=$("composer");
-  const writeDraft=value=>{
-    editor.value=value;
-    editor.dispatchEvent(new Event("input",{bubbles:true}));
-  };
   const line=parseFloat(getComputedStyle(editor).lineHeight);
   const resting=form.offsetHeight;
   const aligned=()=>{
@@ -50,7 +55,7 @@ async function until(label,condition,timeout=12000){
   // active timeout and report a separate failure if the window stays hidden.
   let last=performance.now(),remaining=timeout;
   const deadline=last+timeout+60000;
-  while(document.hidden||!condition()){
+  while(document.hidden||!await condition()){
     const now=performance.now();
     if(now>=deadline)throw Error(phase+" / window unavailable during "+label);
     if(!document.hidden)remaining-=now-last;
@@ -60,6 +65,12 @@ async function until(label,condition,timeout=12000){
   }
   checks++;
 }
+// A card that just appeared ignores a press, so press until it took one.
+const press=(root,name)=>until(name+" pressed",()=>{
+  const node=button($(root),name);
+  node?.click();
+  return !node||node.disabled;
+});
 const key=(key,opts={})=>document.dispatchEvent(new KeyboardEvent("keydown",{key,...opts,bubbles:true,cancelable:true}));
 const workers=()=>all("#tree .node[data-state]:not([data-key=lead])")
 const transcript=()=>$("messages").textContent;
@@ -73,8 +84,7 @@ const enter=()=>$("message").dispatchEvent(new KeyboardEvent("keydown",{key:"Ent
 async function send(text){
   phase=text+" in "+$("model").value;
   check(idle(),"previous turn ended");
-  $("message").value=text;
-  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  writeDraft(text);
   check(canSend(),"send enabled");
   // A local client may finish a whole turn before the next timer fires.
   let started=false;
@@ -84,17 +94,19 @@ async function send(text){
   try{await until("busy",()=>started||!idle());}finally{observer.disconnect();}
 }
 async function fresh(){
-  $("message").value="/restart";
-  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  writeDraft("/restart");
   enter();
-  await until("empty session",()=>$("chat").classList.contains("empty")&&!transcript()&&idle());
+  // Only what the restart cleaned up may be there already.
+  await until("empty session",()=>$("chat").classList.contains("empty")&&idle()&&["",$("receipt").textContent].includes(transcript()));
 }
 async function demo(model){
   if(model){
     $("settings").click();
     check($("preferences").open,"settings visible");
+    const before=answered.route||0;
     $("model").value=model;
     $("model").dispatchEvent(new Event("change",{bubbles:true}));
+    await until("the model is kept",()=>answered.route>before);
     $("preferences").close();
     check($("model").value===model,"provider selected");
   }
@@ -194,22 +206,51 @@ async function formats(){
   const json=all(".assistant").at(-1);
   check(json.querySelector("pre code")?.textContent.includes("12345678901234567890")&&!json.querySelector("b"),"lossless inert JSON");
 }
-async function recallProbe(){
-  phase="local recall with "+$("model").value;
-  const invoke=window.__TAURI__.core.invoke;
+const NOTE="Use pnpm for package installs.";
+async function memory(body){
   const {workspace}=await invoke("chat_info");
-  const local=body=>invoke("local_data",{workspace,area:"memory",body});
-  await local({op:"settings",learning:true,recall:true});
-  const note=await local({op:"save",scope:"workspace",text:"Use pnpm for package installs."});
-  check(!!note.item,"private note saved");
-  const edit=value=>{
-    $("message").value=value;
-    $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  return invoke("local_data",{workspace,area:"memory",body});
+}
+// What the person says and saves, and where Personalization shows it.
+async function keeps(){
+  phase="Personalization";
+  const panel=$("learning"), listed=text=>[...panel.querySelectorAll("li")].some(row=>visible(row)&&row.textContent.includes(text));
+  $("settings").click();$("learning-panel").open=true;
+  for(const [name,setting] of [["Recall notes","recall"],["Learn from","learning"]]){
+    const box=()=>[...panel.querySelectorAll("label")].find(label=>label.textContent.startsWith(name)).querySelector("input");
+    await until(name+" shown",()=>visible(box()));
+    if(!(await memory({op:"list"}))[setting])box().click();
+    await until(name+" on",async()=>(await memory({op:"list"}))[setting]&&box().checked);
+  }
+  $("preferences").close();
+  await send("Use uv instead of pip.");
+  await until("the correction is saved",()=>idle()&&$("receipt").textContent.includes("Saved a correction locally"));
+  $("settings").click();
+  await until("the correction in Personalization",()=>panel.textContent.includes("Heard, but not suggested (1)"));
+  [...panel.querySelectorAll("summary")].find(node=>node.textContent.startsWith("Heard")).click();
+  await until("its words",()=>listed("uv instead of pip"));
+  check(!listed(NOTE),"no note yet");
+  panel.querySelector("textarea").value=NOTE;
+  button(panel,"Save note").click();
+  await until("the note in the list",()=>listed(NOTE)&&panel.textContent.includes("Saved."));
+  await capture("personalization");
+  $("learning-panel").open=false;$("preferences").close();
+}
+async function recallProbe(saved){
+  phase="local recall with "+$("model").value;
+  if(!saved){
+    await memory({op:"settings",learning:true,recall:true});
+    await memory({op:"save",scope:"workspace",text:NOTE});
+  }
+  // The page asks for notes a moment after the last key.
+  const looked=async text=>{
+    const before=answered.recall||0;
+    writeDraft(text);
+    await until("the search for notes",()=>answered.recall>before);
   };
-  edit("Summarize the meeting");
-  await pause(350);
+  await looked("Summarize the meeting");
   check($("recall").hidden,"unrelated question adds no context");
-  edit("install a package");
+  writeDraft("install a package");
   await until("relevant note appears",()=>visible($("recall")));
   const group=$("recall").querySelector("details");group.open=true;
   const toggle=group.querySelector("input");
@@ -224,11 +265,10 @@ async function recallProbe(){
   receipt.open=true;
   receipt.querySelector("button").click();
   await until("user can rate a recalled note",()=>receipt.textContent.includes("Marked helpful"));
-  edit("install another package");
-  await pause(350);
+  await looked("install another package");
   check($("recall").hidden,"no repeated injection in the same conversation");
-  edit("");
-  const totals=await local({op:"impact"});
+  writeDraft("");
+  const totals=await memory({op:"impact"});
   if(visual){
     $("settings").click();$("learning-panel").open=true;
     await until("impact totals visible",()=>$("memory-impact").textContent.includes("1 of 1"));
@@ -237,11 +277,21 @@ async function recallProbe(){
   await capture("impact");
   if(visual){$("learning-panel").open=false;$("preferences").close();}
   check(totals.weeks[0].included===1&&totals.weeks[0].helpful===1&&totals.weeks[0].estimated_added_tokens<=300,"one rated inclusion in budget");
-  await local({op:"reset",scope:"all"});
+  await memory({op:"reset",scope:"all"});
 }
-let transfer;
+async function drop(){
+  const canvas=document.createElement("canvas");
+  canvas.width=canvas.height=8;
+  const brush=canvas.getContext("2d");brush.fillStyle="seagreen";brush.fillRect(0,0,8,8);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+  const dataTransfer=new DataTransfer();
+  dataTransfer.items.add(new File([blob],"fixture.png",{type:"image/png"}));
+  const event=new DragEvent("drop",{dataTransfer,bubbles:true,cancelable:true});
+  $("message").dispatchEvent(event);
+  return event;
+}
 async function sendImage(){
-  $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
+  await drop();
   await until("image ready",()=>!!$("attachments").querySelector("img")&&canSend());
   enter();
   await until("provider received image-only message",()=>idle()&&transcript().includes("Saw 1 image"));
@@ -255,6 +305,10 @@ async function startup(){
   await until("visible animation frames",()=>!document.hidden&&frames===2);
   await until("idle tree",()=>!workers().length&&$("tree").textContent.includes("No tasks yet"))
   await until("a new session with Opus",()=>$("model").value==="claude-opus-5-6")
+  for(const folder of ["other","site"]){
+    check(await invoke("fixture_launch",{folder}),"a second launch ends well");
+    await until("its folder in the empty session",()=>$("subject").textContent===folder&&$("folder").title.endsWith("/"+folder));
+  }
   $("settings").click();
   for(const id of ["connections-panel","learning-panel","permissions-panel","history-panel"]){
     check(visible($(id)),"settings includes "+id);
@@ -286,43 +340,39 @@ async function startup(){
     for(const mode of ["dark","light","system"]){
       group.querySelector('[value="'+mode+'"]').click();
       await until("Dock icon updated",()=>!group.disabled);
-      check(await window.__TAURI__.core.invoke("dock_icon",{mode:null})===mode,"saved "+mode+" icon");
+      check(await invoke("dock_icon",{mode:null})===mode,"saved "+mode+" icon");
     }
   } else check($("dock-icon").hidden,"no Mac-only choices");
   $("preferences").close();
   await capture("composer");
   check(!$("composer").querySelector("button,select"),"only the editor in an empty session");
   await checkComposer();
-  $("message").value="choose a route";
-  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  writeDraft("choose a route");
   $("settings").click()
   await capture("choose-model");
   check([...$("model").options].find(row=>row.text.includes("Claude Code")).value==="claude-opus-5-6","Opus first for Claude");
+  // The next choice waits for this one, because each goes to the daemon on its own.
+  const choose=async name=>{
+    const before=answered.route||0;
+    if(!visible($("picker-list")))document.querySelector("#model + .picker").click();
+    all(".picker-option").find(row=>row.textContent.includes(name)).click();
+    await until(name+" chosen",()=>answered.route>before);
+  };
   document.querySelector("#model + .picker").click();
   await until("routing picker is usable",()=>visible($("picker-list")));
   check(all(".picker-option").every(row=>row.textContent.endsWith(" default")),"model effort defaults");
-  all(".picker-option").find(row=>row.textContent.includes("Luna")).click();
+  await choose("Luna");
   check($("effort").value==="high","Luna catalog effort");
   document.querySelector("#effort + .picker").click();
   check(all(".picker-option").filter(row=>row.textContent.includes("Default")).map(row=>row.textContent).join()==="High · Default","one marked effort");
   document.querySelector("#effort + .picker").click();
-  document.querySelector("#model + .picker").click();
-  [...$("picker-list").children].find(row=>row.textContent.includes("Sonnet")).click();
+  await choose("Sonnet");
   check($("model").value==="claude-sonnet-5-6"&&$("effort").value==="medium","Claude 5.6 default effort");
-  document.querySelector("#model + .picker").click()
-  all(".picker-option").find(row=>row.textContent.includes("Astra 6.3")).click()
+  await choose("Astra 6.3");
   $("preferences").close()
   check($("message").value==="choose a route"&&idle(),"choosing the model preserves a draft")
-  $("message").value="";
-  $("message").dispatchEvent(new Event("input",{bubbles:true}));
-  const canvas=document.createElement("canvas");
-  canvas.width=canvas.height=8;
-  const brush=canvas.getContext("2d");brush.fillStyle="seagreen";brush.fillRect(0,0,8,8);
-  const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
-  transfer=new DataTransfer();
-  transfer.items.add(new File([blob],"fixture.png",{type:"image/png"}));
-  const dropped=new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true});
-  $("message").dispatchEvent(dropped);
+  writeDraft("");
+  const dropped=await drop();
   await until("dropped image preview",()=>$("attachments").querySelector("img"));
   await capture("drop");
   check(dropped.defaultPrevented,"file drop cannot navigate");
@@ -334,7 +384,11 @@ async function startup(){
 }
 async function codex(){
   await sendImage();
-  await recallProbe();
+  await invoke("fixture_launch",{folder:"other"});
+  await until("the session keeps its folder",()=>$("receipt").textContent.includes("Run /restart to change the folder"));
+  check($("subject").textContent==="site","same folder after the first message");
+  await keeps();
+  await recallProbe(true);
   await fresh();
   await demo(null);
   await until("finished workers leave the stage",()=>!workers().length);
@@ -347,16 +401,42 @@ async function codex(){
   const logged=()=>$("history-results").textContent;
   await until("the turn in the Event log",()=>["message.sent","tool.started","tool.finished"].every(kind=>logged().includes(kind)));
   check(!/slugify|src\/slug\.py/.test(logged()),"no text or path in the Event log");
+  $("history-export").click();
+  const state=()=>$("history-status").textContent;
+  await until("the export",()=>/^Exported \d+ events\.$/.test(state()));
+  const file=await invoke("fixture_exported"), rows=file.trim().split("\n").map(row=>JSON.parse(row));
+  check(state()==="Exported "+rows.length+" events."&&rows.some(row=>row.kind==="tool.finished"),"every event in the file");
+  check(!/slugify|src\/slug\.py/.test(file),"no text or path in the file");
+  $("history-delete").click();
+  check($("erase-history").open,"ask before erasing");
+  const closed=new Promise(done=>$("erase-history").addEventListener("close",done,{once:true}));
+  button($("erase-history"),"Cancel").click();
+  await closed;
+  const searches=answered.search;
+  $("history-search").requestSubmit();
+  await until("the Event log again",()=>answered.search>searches&&/ events$/.test(state()));
+  check(!answered.delete&&logged().includes("message.sent"),"Cancel erases nothing");
+  $("history-delete").click();
+  button($("erase-history"),"Delete workspace events").click();
+  await until("an empty Event log",()=>state()==="No matching events."&&!logged());
   $("history-panel").open=false;$("preferences").close();
   await send("connector");
   await until("exact connector request",()=>idle()&&$("handoffs").textContent.includes("get_issue"));
   await capture("handoff");
   check($("handoffs").textContent.includes("abc")&&$("handoffs").textContent.includes("Claude Code"),"handoff scope");
-  await pause(450);
-  $("handoffs").querySelector("button").click();
+  await press("handoffs","Decline");
   await until("declined request stays local",()=>$("handoffs").hidden&&transcript().includes("was declined"));
   check(idle()&&!$("outbox").textContent.includes("Handoff update"),"no cross-client auto send");
   await capture("declined");
+  await send("connector");
+  await until("the declined call again",()=>idle()&&$("handoffs").textContent.includes("You declined this same call"));
+  await press("handoffs","Allow Claude Code once");
+  const reply=()=>all(".handoff-result").at(-1);
+  await until("the call in the other client",()=>reply()?.textContent.includes("> Issue abc is open."));
+  check(reply().textContent.includes("ran fixture · get_issue once")&&idle()&&all(".user").length===3,"the reply waits for review");
+  await capture("handoff-result");
+  button(reply(),"Send update to Codex").click();
+  await until("the reviewed reply in Codex",()=>idle()&&transcript().includes("Read the handoff update."));
   await formats();
   for(const allow of [false,true]){
     await send("approve");
@@ -394,9 +474,7 @@ async function codex(){
   await send("burst");
   await until("ten matching approvals",()=>$("prompt-box").textContent.includes("Allow all 10 once"));
   await capture("burst");
-  // The UI ignores clicks while new scopes are still arriving.
-  await pause(450);
-  document.querySelector("#prompt-box .positive").click();
+  await press("prompt-box","Allow all 10 once");
   await until("ten separate native responses",()=>idle()&&transcript().includes("All ten requests answered once."));
   for(const accept of [false,true]){
     await send("review");
@@ -477,12 +555,104 @@ async function codex(){
   check(ended("completed"),"a turn after the restart");
   await fresh();
 }
+// The one session whose agent is real: Fern starts it, it works in its own worktree and it asks.
+async function crew(){
+  window.realCrew=true;
+  await fresh();
+  await send("crew");
+  if($("outline").hidden)$("sidebar-toggle").click();
+  const agent=()=>document.querySelector('#tree .node[data-id="w1"]');
+  await until("the agent",()=>agent()?.textContent.includes("Fix the greeting"));
+  await until("its question in the conversation",()=>idle()&&$("question").textContent.includes("Which name goes into the greeting?"));
+  check(agent().dataset.state==="waiting","the agent waits");
+  check(all(".crew-cause").at(-1).textContent.includes("question"),"the turn says who started it");
+  await capture("question");
+  writeDraft("/restart");
+  enter();
+  await until("no restart while an agent works",()=>visible($("blocked")));
+  const held=button($("blocked"),"Fix the greetingwaiting for an answer");
+  check(!!held&&transcript().includes("An agent fixes the greeting."),"the reason names the agent and the session stays");
+  await capture("restart-refused");
+  held.click();
+  await until("its card",()=>visible($("card"))&&$("card").textContent.includes("Fix the greeting"));
+  await until("its changes",()=>visible($("changes")));
+  $("changes").click();
+  const viewer=$("viewer"), lines=kind=>[...viewer.querySelectorAll(kind)].map(node=>node.textContent).join();
+  await until("the changed file",()=>visible(viewer)&&viewer.querySelector('.viewer-file[data-path="greeting.txt"][data-agent="w1"]'));
+  await until("its diff",()=>lines('[data-sign="-"]').includes("Hello")&&lines('[data-sign="+"]').includes("Good morning"));
+  check(viewer.querySelector(".viewer-name").textContent==="greeting.txt"&&!transcript().includes("Good morning"),"the diff is in the viewer");
+  await capture("diff");
+  $("question").querySelector("button").click();
+  await until("a reply to the agent",()=>$("message").placeholder.startsWith("Reply via the Orchestrator"));
+  await send("The name is Ada.");
+  await until("the answer reaches the agent",()=>transcript().includes("relayed your answer to w1"));
+  await until("the result",()=>idle()&&transcript().includes("The greeting is fixed."));
+  check($("question").hidden&&transcript().split("The name is Ada.").length===2,"the question is settled");
+  $("all-done").click();
+  await until("the accepted work",()=>agent()?.querySelector(".rubric-score")?.textContent.includes("1 of 1"));
+  if(viewer.hidden)$("viewer-toggle").click();
+  await until("the new line in the viewer",()=>lines('[data-sign="+"]').includes("Good morning, Ada"));
+  $("viewer-toggle").click();
+  check(!visible(viewer),"viewer closed");
+  await fresh();
+  await until("the kept worktree",()=>$("receipt").textContent==="Kept 1 worktree. w1: Uncommitted changes.");
+  window.realCrew=false;
+}
+// The daemon keeps the turn and the draft while no window is open.
+async function leave(){
+  await send("hold");
+  await until("a partial reply",()=>transcript().includes("Checking 🌿"));
+  const before=answered.draft||0;
+  writeDraft("Written before the window closed");
+  await until("the draft is saved",()=>answered.draft>before);
+  invoke("fixture_reopen",{results:JSON.stringify({...results,checks})});
+  await new Promise(()=>{});
+}
+async function returned(){
+  phase="window opened again";
+  await until("the running turn",()=>$("message")?.onkeydown&&!idle()&&transcript().includes("Checking 🌿"));
+  check(all(".user").at(-1).textContent==="hold"&&$("subject").textContent==="site","the same session");
+  await until("the draft",()=>$("message").value==="Written before the window closed");
+  await capture("opened-again");
+  writeDraft("");
+  key("Escape");
+  await until("stopped after the return",()=>idle()&&transcript().includes("Stopped after"));
+  await fresh();
+}
+// Preferences is the action that waits for keys and stays on this computer. Agent View would sign in to Fern.
+async function terminal(){
+  phase="terminal";
+  $("settings").click();$("advanced").open=true;
+  check($("mode").value==="pref","Preferences first");
+  $("run").click();
+  const screen=()=>$("screen").querySelector(".xterm-rows")?.textContent.replaceAll("\u00a0"," ")||"";
+  await until("Preferences in the terminal",()=>visible($("terminal"))&&screen().includes("› Set a default"));
+  check(!visible($("dock"))&&$("terminal-note").textContent.startsWith("Interactive session"),"the terminal replaces the chat");
+  const clipboardData=new DataTransfer();
+  clipboardData.setData("text/plain","j");
+  $("screen").querySelector("textarea").dispatchEvent(new ClipboardEvent("paste",{clipboardData,bubbles:true}));
+  await until("a key arrives",()=>screen().includes("› Leave unset"));
+  await capture("terminal");
+  const columns=async()=>Number((await invoke("fixture_terminal")).split(" ")[1]), wide=await columns();
+  check(wide>40,"the size of the window");
+  $("terminal").style.width="60%";
+  await until("a narrower terminal",async()=>await columns()<wide);
+  $("terminal").style.width="";
+  // The terminal rounds the width of a character again after each resize.
+  await until("the old size",async()=>Math.abs(await columns()-wide)<=1);
+  $("end-client").click();
+  button($("confirm-close"),"Keep working").click();
+  check(visible($("terminal")),"still open");
+  $("end-client").click();
+  button($("confirm-close"),"End session").click();
+  await until("back in the chat",()=>!visible($("terminal"))&&visible($("dock"))&&idle());
+  await until("the program is gone",async()=>!await invoke("fixture_terminal"));
+}
 async function claude(){
   await demo("claude-sonnet-5-5");
   await send("late-steer");
   await until("Claude final answer",()=>transcript().includes("First answer"));
-  $("message").value="more";
-  $("message").dispatchEvent(new Event("input",{bubbles:true}));
+  writeDraft("more");
   enter();
   await until("Claude follow-up result",()=>idle()&&transcript().includes("Second answer"));
   check($("outbox").hidden&&all(".user").at(-1).textContent==="more","late Claude input opens its own turn");
@@ -492,20 +662,30 @@ async function claude(){
 async function antigravity(){
   await demo("gemini-4-neon");
   await recallProbe();
-  $("message").dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
+  await drop();
   await until("image preview on unsupported client",()=>!!$("attachments").querySelector("img")&&canSend());
   enter();
   await until("clear unsupported-client message",()=>$("chat-error").textContent.includes("Antigravity"));
   await capture("unsupported");
   check(idle()&&$("attachments").querySelector("img"),"blocked image stays attached");
   await fresh();
+  await terminal();
   check(innerWidth===results.size[0]&&innerHeight===results.size[1],"fixture kept its requested size");
   check(results.errors.length===0,"no page exceptions");
 }
 // The client is fixed after the first message, so each one gets its own session.
 async function suite(){
-  await startup();
-  await codex();
+  const before=JSON.parse(await invoke("fixture_stage"));
+  if(!before){
+    await startup();
+    await codex();
+    await crew();
+    return leave();
+  }
+  ({checks}=before);
+  for(const list of ["frames","models","errors"])results[list].unshift(...before[list]);
+  results.hidden+=before.hidden;
+  await returned();
   await claude();
   await fresh();
   await antigravity();
@@ -516,4 +696,4 @@ try{await suite();}catch(error){
     names:all("#tree .row1").map(n=>[n.clientWidth,n.scrollWidth,n.clientHeight,n.scrollHeight]),
     bounds:["chat","transcript","dock","composer"].map(id=>[id,$(id)?.clientWidth,$(id)?.scrollWidth]),tail:transcript().slice(-145)};
 }
-await window.__TAURI__.core.invoke("fixture_done",{ok:!results.failure,summary:JSON.stringify({checks,...results})});
+await invoke("fixture_done",{ok:!results.failure,summary:JSON.stringify({checks,...results})});

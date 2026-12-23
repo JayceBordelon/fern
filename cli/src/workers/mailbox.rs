@@ -48,7 +48,7 @@ impl Delivery {
             ),
             _ => String::new(),
         };
-        let body = match msg["parent"] == true {
+        let body = match kind == "done" && msg["parent"] == true {
             true => crate::tasks::cut(body.to_owned(), crate::tasks::MAX_RESULT),
             false => body.to_owned(),
         };
@@ -319,6 +319,7 @@ impl Daemon {
             recipients.push(self.workers.with(run, id, |w| w.resume_info())?);
         }
         row["resume"] = recipients.into();
+        self.follow_up(run, to, id, body, true).await?;
         let slot = self.reserve_delivery(run, to, body, true).await?;
         let mut msg = row["msg"].clone();
         let seq = self
@@ -547,7 +548,23 @@ impl Daemon {
         let mut ready = Vec::new();
         let mut reports = Vec::new();
         for id in ids {
-            match self.reserve_delivery(run, &id, text, wake).await {
+            // A held message starts no turn, so the work stays as it is.
+            let slot = match self.follow_up(run, &id, LEAD, text, wake).await {
+                Ok(_) if target == "*" && wake && self.accepted(run, &id).await? => Err(
+                    anyhow::anyhow!("Its work is accepted. Write to it alone if it should go on."),
+                ),
+                Ok(Some(_)) if target == "*" => Err(anyhow::anyhow!(
+                    "Its work failed. Write to it alone to send the work back."
+                )),
+                Ok(open) => {
+                    if let Some(open) = open {
+                        row["msg"]["text"] = format!("{text}\n\n{open}").into();
+                    }
+                    self.reserve_delivery(run, &id, text, wake).await
+                }
+                Err(e) => Err(e),
+            };
+            match slot {
                 Ok(launch) => ready.push((id, launch)),
                 Err(e) if target == "*" => {
                     reports.push(json!({"worker":id, "error":e.to_string()}))

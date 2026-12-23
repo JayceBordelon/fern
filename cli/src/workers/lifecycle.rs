@@ -86,7 +86,9 @@ async fn tool(base: &Lead<'_>, name: &str, args: Value) -> Value {
 }
 async fn start(base: &Lead<'_>, title: &str, task: &str, full: bool) -> Value {
     let args = json!({"kind":"implement","workspace":"shared","title":format!("{CANARY} {title}"),"prompt":format!("{CANARY} {task}"),
-        "model":"gemini-4-neon","full_access":full});
+        "model":"gemini-4-neon","full_access":full,
+        "criteria":[{"id":"C1","area":"tests","pass":format!("{CANARY} holds."),"check":CANARY,
+            "basis":{"kind":"task","text":CANARY}}]});
     tool(base, "task_queue", json!({"tasks":[args]})).await["tasks"][0]["worker"].clone()
 }
 /// The status and reply of a worker once its attempt is over.
@@ -133,7 +135,7 @@ async fn attempts() {
         let connection = app
             .connect_lead("r1", false, std::process::id() as i32)
             .unwrap();
-        let routes = crate::daemon::routes(app);
+        let routes = crate::daemon::routes(app.clone());
         let lead = Lead(&base, &connection.secret);
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let finished = ("idle".to_owned(), json!("done"));
@@ -146,7 +148,7 @@ async fn attempts() {
         assert!(given("args").contains("--sandbox\n"));
         assert!(!given("args").contains("--dangerously"));
         assert!(!given("args").contains(CANARY));
-        assert!(given("input").contains(CANARY));
+        assert!(!given("input").contains("canary-51ce0b holds."));
         assert!(Path::new("closed").exists());
         let follow_up = json!({"worker":edit,"message":format!("{CANARY} again")});
         tool(&lead, "worker_send", follow_up).await;
@@ -158,6 +160,14 @@ async fn attempts() {
         let report =
             json!({"worker":edit,"kind":"incomplete","blame":"worker","explanation":CANARY});
         tool(&lead, "report_failure", report).await;
+        // A report holds the task but neither its criteria nor the answer to a follow-up.
+        let report = app.workers.with("r1", "w1", |w| w.report(true)).unwrap();
+        assert!(report["prompt"].to_string().contains(CANARY));
+        assert!(report["reply"].is_null(), "{report}");
+        assert!(
+            !report.to_string().contains("canary-51ce0b holds."),
+            "{report}"
+        );
 
         // Full access lifts the policy. This one answers but never leaves, so Fern ends it and
         // keeps the answer.

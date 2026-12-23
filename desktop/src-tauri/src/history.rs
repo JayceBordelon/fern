@@ -70,14 +70,23 @@ async fn export(body: Value) -> Result<Value, String> {
     write(file.path().to_owned(), body).await
 }
 
-async fn write(path: PathBuf, mut body: Value) -> Result<Value, String> {
-    let mut stream = tokio::fs::OpenOptions::new()
+async fn write(path: PathBuf, body: Value) -> Result<Value, String> {
+    let stream = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&path)
         .await
         .map_err(|_| "Choose a new filename in a writable directory.")?;
+    let result = fill(stream, body).await;
+    if result.is_err() {
+        // Without the part of a file, the same name works for the next try.
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    result
+}
+
+async fn fill(mut stream: tokio::fs::File, mut body: Value) -> Result<Value, String> {
     let mut count = 0_u64;
     let mut after = 0_i64;
     loop {
@@ -106,6 +115,11 @@ async fn write(path: PathBuf, mut body: Value) -> Result<Value, String> {
             return Err("Export stopped because the cursor did not advance.".into());
         }
     }
+    // A write ends in the background. Only a flush reports the error of the last one.
+    stream
+        .flush()
+        .await
+        .map_err(|_| "Export incomplete. Check available space.")?;
     stream
         .sync_all()
         .await
@@ -466,20 +480,34 @@ mod tests {
                 vec![page(1), page(101), json!([])],
                 SPACE,
             ),
+            (
+                "a disk full at the last event",
+                "last",
+                vec![page(1), page(101), json!([])],
+                SPACE,
+            ),
         ];
         let mut failed = Vec::new();
         for (name, file, pages, wanted) in cases {
             let path = home.join(file);
             // No file may grow further than this, which a program sees like a full disk.
-            let _limit = (file == "full").then(|| FileLimit::new(all.len() as u64 / 4));
+            let room = match file {
+                "full" => all.len() / 4,
+                "last" => all.len() - 1,
+                _ => all.len(),
+            };
+            let limit = FileLimit::new(room as u64);
             let got = export_of(&home, &path, pages).await;
+            drop(limit);
             if got != Err(wanted.to_owned()) {
                 failed.push(format!("{name}: expected {wanted:?}, got {got:?}"));
             }
-            // Whatever is left holds the first events, each of them unchanged.
-            let left = fs::read_to_string(&path).unwrap_or_default();
-            if file != "mine.txt" && name != "the same page again" && !all.starts_with(&left) {
-                failed.push(format!("{name}: left something else behind: {left:?}"));
+            if file != "mine.txt" && path.exists() {
+                failed.push(format!("{name}: left its file behind"));
+            }
+            let again = export_of(&home, &path, vec![page(1), json!([])]).await;
+            if wanted != NAME && again != Ok(json!({"count":100})) {
+                failed.push(format!("{name}: the same name again: {again:?}"));
             }
         }
         let mine = fs::read_to_string(home.join("mine.txt")).unwrap();

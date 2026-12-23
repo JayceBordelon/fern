@@ -113,11 +113,11 @@ impl Hub {
             self.store(vec![message.clone()]).await?;
             self.waiting[at] = message;
             self.listed = None;
-            self.editing = None;
+            self.editing.remove(&self.waiting[at].id);
         } else if body["cancel"] == true {
-            self.editing.take_if(|id| *id == message.id);
+            self.editing.remove(&message.id);
         } else {
-            self.editing = Some(message.id);
+            self.editing.insert(message.id);
         }
         Ok(json!({}))
     }
@@ -129,7 +129,7 @@ impl Hub {
             ..Default::default()
         };
         self.write(change).await.map_err(unsaved)?;
-        self.waiting.remove(at);
+        self.editing.remove(&self.waiting.remove(at).id);
         Ok(json!({}))
     }
 
@@ -192,9 +192,8 @@ impl Hub {
     /// the windows what waits.
     pub(super) async fn flow(&mut self) {
         let next = self.waiting.iter().position(|m| m.paused.is_none());
-        let next = next.filter(|&at| {
-            !self.waiting[at].sent && self.editing.as_ref() != Some(&self.waiting[at].id)
-        });
+        let next = next
+            .filter(|&at| !self.waiting[at].sent && !self.editing.contains(&self.waiting[at].id));
         let takes =
             self.flight.is_none() && self.turn.as_ref().is_none_or(|turn| self.steerable(turn));
         if takes && let Some(at) = next {
@@ -297,7 +296,12 @@ impl Hub {
 
     /// The client says whether the running turn took a message. Codex can say so late.
     pub(super) async fn steered(&mut self, id: &str, taken: bool) {
-        match self.flight.take_if(|flight| flight.id() == id) {
+        let flight = self.flight.take_if(|flight| flight.id() == id);
+        if flight.is_some() {
+            // The time was for this answer, not for what the next turn gets.
+            self.late = None;
+        }
+        match flight {
             Some(Flight::Letter(letter)) if taken => return self.took(letter.through).await,
             Some(_) if !taken => self.refused(),
             _ => {}
@@ -354,6 +358,11 @@ impl Hub {
         }
     }
 
+    /// No answer came in time, so what the client had stays in doubt.
+    pub(super) fn overdue(&mut self) {
+        (self.late, self.flight) = (None, None);
+    }
+
     // ---- what the windows see
 
     fn list(&mut self) {
@@ -393,7 +402,7 @@ impl Hub {
             Some("steering")
         } else if next.sent {
             Some("unconfirmed")
-        } else if self.editing.as_ref() == Some(&next.id) {
+        } else if self.editing.contains(&next.id) {
             Some("editing")
         } else if self.turn.is_none() && self.flight.is_none() {
             None
@@ -401,6 +410,159 @@ impl Hub {
             Some("busy")
         } else {
             Some("approval")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{daemon::messages::message, store::Store};
+
+    /// A session whose client is this test, which gets what the daemon would send to Codex.
+    struct Codex {
+        hub: Hub,
+        inbox: mpsc::Receiver<Action>,
+        /// The ID of the last follow-up.
+        id: String,
+        _root: tempfile::TempDir,
+    }
+
+    impl Codex {
+        async fn start() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(":memory:".as_ref()).await.unwrap();
+            let session = Session {
+                workspace: Some(root.path().into()),
+                driver: "codex".into(),
+                model: "gpt-6.3-astra".into(),
+                effort: "high".into(),
+                ..first()
+            };
+            store.session(session.clone()).await.unwrap();
+            let app = Daemon::new(store, Default::default(), None);
+            let mut hub = Hub::new(app, session, mpsc::unbounded_channel().0);
+            let (actions, inbox) = mpsc::channel(16);
+            hub.client = Some(Client {
+                number: 1,
+                actions,
+                task: tokio::spawn(std::future::pending()),
+                ready: true,
+                first: None,
+            });
+            hub.identify();
+            Self {
+                hub,
+                inbox,
+                id: String::new(),
+                _root: root,
+            }
+        }
+
+        /// What Codex gets once everything that can go has gone.
+        async fn gets(&mut self) -> Vec<String> {
+            let mut all = Vec::new();
+            loop {
+                self.hub.flow().await;
+                let Ok(action) = self.inbox.try_recv() else {
+                    return all;
+                };
+                let (how, text) = match action {
+                    Action::Send { text, .. } => ("opens", text),
+                    Action::Steer { text, id, .. } => {
+                        self.id = id;
+                        ("joins", text)
+                    }
+                    _ => panic!("another action"),
+                };
+                let agents = text.starts_with("<fern");
+                all.push(format!("{} {how}", if agents { "letter" } else { &text }));
+            }
+        }
+
+        async fn send(&mut self, text: &str) {
+            let sent = self.hub.send(&json!({"id":text,"text":text})).await;
+            assert!(sent.is_ok(), "{text}");
+        }
+
+        async fn starts(&mut self, turn: &str) {
+            self.hub.hear(json!({"type":"sent","turn":turn})).await;
+        }
+
+        async fn answers(&mut self, ok: bool) {
+            let steered = json!({"type":"steered","id":self.id,"ok":ok});
+            self.hub.hear(steered).await;
+        }
+
+        async fn ends(&mut self) {
+            let done = json!({"type":"done","status":"completed"});
+            self.hub.hear(done).await;
+        }
+
+        async fn waits(&mut self, time: Duration) {
+            time::advance(time).await;
+            if self.hub.late.is_some_and(|at| at <= time::Instant::now()) {
+                self.hub.overdue();
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn codex_gets_a_follow_up_once_whenever_it_answers() {
+        // The first follow-up gets its answer only after its turn. The time for that must not end
+        // the wait for the second one, which goes into the next turn.
+        for (late, from, answer, then) in [
+            (true, "agent", Some(true), &[][..]),
+            (true, "agent", Some(false), &["letter opens"]),
+            (true, "user", Some(true), &[]),
+            (true, "user", Some(false), &["second opens"]),
+            (false, "agent", Some(true), &[]),
+            (false, "user", Some(false), &["second opens"]),
+            // Nobody knows whether Codex has it. The user decides about a message of their own.
+            (false, "user", None, &[]),
+            (false, "agent", None, &["letter opens"]),
+        ] {
+            let case = format!("{late} {from} {answer:?}");
+            let mut codex = Codex::start().await;
+            codex.send("one").await;
+            assert_eq!(codex.gets().await, ["one opens"], "{case}");
+            codex.starts("t1").await;
+            codex.send("first").await;
+            assert_eq!(codex.gets().await, ["first joins"], "{case}");
+            codex.ends().await;
+            assert!(codex.gets().await.is_empty(), "{case}");
+            codex.answers(late).await;
+            if late {
+                codex.send("two").await;
+            }
+            let opens = if late { "two opens" } else { "first opens" };
+            assert_eq!(codex.gets().await, [opens], "{case}");
+            codex.starts("t2").await;
+
+            let joins = if from == "user" {
+                codex.send("second").await;
+                "second joins"
+            } else {
+                let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+                let row = message(&run, "w1", "lead", "question", "Which one?");
+                app.record(|_| Ok(vec![row])).await.unwrap();
+                codex.hub.mail = Some(time::Instant::now());
+                "letter joins"
+            };
+            assert_eq!(codex.gets().await, [joins], "{case}");
+            codex.waits(LATE).await;
+            assert!(codex.gets().await.is_empty(), "{case}: sent again");
+            if let Some(ok) = answer {
+                codex.answers(ok).await;
+                assert!(codex.gets().await.is_empty(), "{case}: sent again");
+            }
+            codex.ends().await;
+            if answer.is_none() {
+                assert!(codex.gets().await.is_empty(), "{case}: too early");
+                codex.waits(LATE).await;
+            }
+            assert_eq!(codex.gets().await, then, "{case}");
+            codex.hub.app.store.close().await.unwrap();
         }
     }
 }

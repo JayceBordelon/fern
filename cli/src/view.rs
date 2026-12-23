@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-/// The Fern tool as Claude Code and Antigravity name it. It only changes the view, so the desktop
+/// The Fern tool as Claude Code names it. It only changes the view, so the desktop
 /// can answer yes when Claude Code asks about a valid call.
 pub const TOOL: &str = "mcp__fern__show";
 

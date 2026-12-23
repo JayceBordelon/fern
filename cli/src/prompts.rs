@@ -1,4 +1,5 @@
-//! Fill the placeholders of the templates in `prompts/`.
+//! Fill the placeholders of the templates in `prompts/` and read the tool catalog there.
+use serde_json::Value;
 
 /// Replace each `(placeholder, value)` pair in one pass over the template.
 ///
@@ -29,6 +30,98 @@ pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The tools as an agent sees them, or with what only the Orchestrator has. Everything about grading
+/// is in the second file, so that no agent hears of it.
+pub(crate) fn tools(orchestrator: bool) -> Vec<Value> {
+    let read = |text| -> Vec<Value> { serde_json::from_str(text).expect("tool catalog") };
+    let mut tools = read(include_str!("../../prompts/tools.json"));
+    if orchestrator {
+        for more in read(include_str!("../../prompts/tools-orchestrator.json")) {
+            match tools.iter_mut().find(|t| t["name"] == more["name"]) {
+                Some(tool) => merge(tool, more),
+                None => tools.push(more),
+            }
+        }
+    }
+    tools
+}
+
+/// Who asks for the tools.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Caller {
+    pub(crate) run: bool,
+    /// An agent, not the Orchestrator.
+    pub(crate) agent: bool,
+    /// An agent that may queue tasks of its own.
+    pub(crate) queues: bool,
+    /// Fern sends messages to this Orchestrator, so it never waits for one.
+    pub(crate) push: bool,
+    pub(crate) desktop: bool,
+}
+
+impl Caller {
+    /// The Orchestrator of a chat in the app.
+    pub(crate) const DESKTOP: Self = Self {
+        run: true,
+        agent: false,
+        queues: false,
+        push: true,
+        desktop: true,
+    };
+    /// An agent of a run, with the queue tools that the daemon leaves out at the depth limit.
+    pub(crate) const AGENT: Self = Self {
+        run: true,
+        agent: true,
+        queues: true,
+        push: false,
+        desktop: false,
+    };
+}
+
+/// The tools the daemon offers this caller. Whatever has to name them, such as a permission list,
+/// takes them from here.
+pub(crate) fn offered(caller: Caller) -> Vec<Value> {
+    let Caller {
+        run,
+        agent,
+        queues,
+        push,
+        desktop,
+    } = caller;
+    let mut tools = tools(!agent);
+    tools.retain(|tool| match tool["name"].as_str() {
+        Some("roles_list" | "milestones") => true,
+        Some("commit" | "say" | "worker_state" | "tell_parent" | "tell_worker") => agent && run,
+        Some("task_done") => run,
+        Some(
+            "task_queue" | "task_list" | "task_release" | "task_retry" | "task_cancel"
+            | "task_claim" | "worker_status" | "routing_guide",
+        ) => run && (!agent || queues),
+        Some("worker_wait") => !agent && run && !push,
+        Some(
+            "report_failure" | "queue_extend" | "refer_to_user" | "task_grade" | "task_amend"
+            | "rubric_guide",
+        ) => !agent && run,
+        _ => !agent,
+    });
+    if desktop {
+        tools.extend([crate::handoff::tool(), crate::view::tool()]);
+    }
+    tools
+}
+
+/// Puts `more` over `into`. Objects are joined, everything else is replaced.
+fn merge(into: &mut Value, more: Value) {
+    match (into, more) {
+        (Value::Object(into), Value::Object(more)) => {
+            for (key, value) in more {
+                merge(into.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (into, more) => *into = more,
+    }
 }
 
 #[cfg(test)]
@@ -69,6 +162,10 @@ mod tests {
         (
             include_str!("../../prompts/handoff-brief.txt"),
             &["FERN_SERVER", "FERN_TOOL", "FERN_ARGUMENTS"],
+        ),
+        (
+            include_str!("../../prompts/earlier-work.txt"),
+            &["FERN_BRANCH", "FERN_OPEN"],
         ),
     ];
 

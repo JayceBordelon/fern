@@ -1,8 +1,10 @@
 //! Only Fern launches here. The interactive harness owns its terminal and permissions.
 use crate::{paths::find, pty::Console};
+use fern::args::TERMINAL;
 use serde::Deserialize;
 use std::{path::PathBuf, process::Command};
 use tauri::{Emitter, State, WebviewWindow};
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,9 +22,7 @@ pub struct Launch {
 impl Launch {
     fn arguments(&self) -> Result<Vec<String>, String> {
         match self.mode.as_str() {
-            mode @ ("pref" | "failures" | "status" | "login" | "logout" | "stop" | "help") => {
-                return Ok(vec![mode.to_owned()]);
-            }
+            mode if TERMINAL.contains(&mode) => return Ok(vec![mode.to_owned()]),
             "agents" if self.driver == "agy" => {}
             _ => return Err("Unknown Fern action.".into()),
         }
@@ -36,8 +36,10 @@ impl Launch {
             return Err("Choose a model and effort for this harness.".into());
         }
         // Antigravity opens its Agent View in place of a list of sessions.
+        // It has its own Orchestrator with its own run, beside the session of the window.
+        let run = format!("r{}", Uuid::new_v4().simple());
         let args = ["session", "--driver", "agy", "--model", &self.model];
-        let rest = ["--resume", "--", "--effort", &self.effort];
+        let rest = ["--run", &run, "--resume", "--", "--effort", &self.effort];
         Ok([&args[..], &rest]
             .concat()
             .into_iter()
@@ -129,6 +131,43 @@ pub async fn console_close(state: State<'_, Console>, key: u64) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fern::args::Args;
+    use std::{sync::mpsc, time::Duration};
+    use tauri::{Manager, async_runtime::block_on};
+
+    #[test]
+    fn the_page_types_into_its_terminal_resizes_it_and_closes_it() {
+        let app = tauri::test::mock_app();
+        app.manage(Console::default());
+        let (tx, rows) = mpsc::channel();
+        let mut shell = Command::new("/bin/sh");
+        // The shell answers with its size, first the rows, and then waits for the end.
+        let script = "read word; echo \"$word at $(stty size)\"; exec cat";
+        shell.env_clear().args(["-c", script]);
+        app.state::<Console>()
+            .open(7, shell, 80, 24, move |row| {
+                let _ = tx.send(row);
+            })
+            .unwrap();
+        let next = || rows.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        block_on(console_resize(app.state(), 7, 100, 40)).unwrap();
+        block_on(console_input(app.state(), 7, "typed\n".into())).unwrap();
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains("typed at 40 100") {
+            let mut row = next();
+            assert_eq!(
+                row["type"],
+                "output",
+                "{}",
+                String::from_utf8_lossy(&output)
+            );
+            output.extend(serde_json::from_value::<Vec<u8>>(row["bytes"].take()).unwrap());
+        }
+        block_on(console_close(app.state(), 7)).unwrap();
+        while next()["type"] != "exit" {}
+    }
+
     #[test]
     fn the_terminal_runs_only_known_actions_and_agent_view_on_a_known_route() {
         let launch = |mode: &str, driver: &str, effort: &str| {
@@ -144,9 +183,26 @@ mod tests {
             }
             .arguments()
         };
-        let view = "session --driver agy --model agy:claude-opus-5-5 --resume -- --effort high";
-        assert_eq!(launch("agents", "agy", "high").unwrap().join(" "), view);
-        assert_eq!(launch("status", "agy", "high").unwrap(), ["status"]);
+        // `fern session` reads them with the same parser.
+        let view = || {
+            let args = Args::parse(launch("agents", "agy", "high").unwrap()).unwrap();
+            assert_eq!(args.positional, ["session"]);
+            assert!(args.has("resume"));
+            assert_eq!(args.rest, ["--effort", "high"]);
+            args.session().unwrap()
+        };
+        let (driver, model, run) = view();
+        assert_eq!([driver, model], ["agy", "agy:claude-opus-5-5"]);
+        assert_ne!(view().2, run, "each view has a run of its own");
+        // The list in Settings offers exactly the commands that Fern has.
+        let page = include_str!("../../ui/index.html");
+        let (_, list) = page.split_once(r#"<select id="mode">"#).unwrap();
+        let (list, _) = list.split_once("</select>").unwrap();
+        assert_eq!(list.matches("<option").count(), TERMINAL.len());
+        for mode in TERMINAL {
+            assert!(list.contains(&format!("value=\"{mode}\"")), "{mode}");
+            assert_eq!(launch(mode, "agy", "high").unwrap(), [mode]);
+        }
         for (mode, driver, effort) in [
             ("agents", "agy", "xhigh"),
             ("agents", "codex", "high"),

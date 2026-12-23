@@ -15,6 +15,9 @@ impl Hub {
         if self.turn.is_some() || self.flight.is_some() {
             return Err(fault("busy", "A turn is running. Stop it first."));
         }
+        if self.handing() {
+            return Err(fault("busy", "A handoff is running. Stop it first."));
+        }
         match self.waiting.len() {
             0 => {}
             1 => return Err(fault("busy", "1 message waits. Send or remove it first.")),
@@ -62,11 +65,14 @@ impl Hub {
             .map_err(unsaved)?;
         drop(guard);
 
-        app.view_folder(None);
+        app.leave_folders(&old.run);
         let fresh = Self::new(app.clone(), next, self.events.clone());
         let earlier = std::mem::replace(self, fresh);
         // Dropping the rest ends the client.
         (self.windows, self.clients) = (earlier.windows, earlier.clients);
+        // Late words of an earlier handoff never fit a request of this session.
+        let (desk, _) = earlier.desk.lock().unwrap().next(&self.session.driver);
+        self.desk = Arc::new(Mutex::new(desk));
         self.look();
         for frame in self.frames().await {
             self.tell(frame);

@@ -68,7 +68,7 @@ fn entries(root: &Path, runs: Option<&Path>) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(paths))
 }
 
-fn open_file(path: &Path) -> Result<fs::File> {
+pub(super) fn open_file(path: &Path) -> Result<fs::File> {
     let file = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

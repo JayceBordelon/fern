@@ -6,14 +6,14 @@ Read this before changing anything drawn: the app, the command line, the docs or
 
 - Every color comes from [the palette](cli/assets/palette.json). Keep the order of its numeric paint IDs.
 - The app is dark by design. Light mode mixes the same colors into new roles (`desktop/ui/themes.css`).
-- Eight crew colors tell workers apart. Always name the worker in text too.
+- Eight crew colors tell agents apart. Always name the agent in text too.
 
 The crew colors pass these [contrast tests](cli/tests/contrast.rs):
 
 | At least | True color | 256 colors |
 |---|---|---|
 | Contrast with the background | 6 to 1 | 5.5 to 1 |
-| CIEDE2000 between workers | 13, and 20 among the first four | 13 |
+| CIEDE2000 between agents | 13, and 20 among the first four | 13 |
 | CIEDE2000 from frond, sprout, buddy, ember and crozier | 14 | no rule |
 
 ## Sidebar

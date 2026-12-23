@@ -34,7 +34,7 @@ static MODEL_ID: LazyLock<Regex> = LazyLock::new(|| {
 pub async fn check() -> Result<()> {
     fern::router::check_catalog()?;
     let catalog: Value = serde_json::from_str(CATALOG_JSON).context("cli/models.json")?;
-    check_sources(&catalog, TIMEOUT, io::stdout(), io::stderr()).await
+    check_sources(&catalog, TIMEOUT, fern::output::Stdout, io::stderr()).await
 }
 
 async fn check_sources(

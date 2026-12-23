@@ -1,8 +1,9 @@
 //! Public detail for one tool call: its main argument, the rest for the expanded
 //! row, and who did the work. Provider output only crosses the bridge as counts,
 //! sources and known reasons.
+use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 pub(super) const FERN: &str = "mcp__fern__";
 const HIDDEN: &str = "[hidden]";
@@ -253,6 +254,23 @@ impl Cleaner {
     }
 }
 
+// Colors, titles and links for a terminal. One that was cut off or never closed ends with its line.
+const ESCAPES: &str = r"(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]?|(?:\x1b[\]PX^_]|[\x{90}\x{98}\x{9d}-\x{9f}])[^\x07\x1b\x{9c}\n]*(?:\x07|\x1b\\|\x{9c})?|\x1b[ -/]*[0-~]?";
+
+/// The text without terminal escape sequences.
+pub(super) fn plain_text(text: &str) -> String {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(ESCAPES).unwrap());
+    ESCAPE.replace_all(text, "").into_owned()
+}
+
+/// The start of an escape sequence at the end of the text, whose rest may still come.
+pub(super) fn open_escape(text: &str) -> &str {
+    static OPEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:\x1b(?:\[[0-?]*)?[ -/]*|\x1b[\]PX^_][^\x07\x1b\n]*)$").unwrap()
+    });
+    OPEN.find(text).map_or("", |found| found.as_str())
+}
+
 fn visible(c: char) -> bool {
     let layout = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
         || matches!(c, '\u{2060}'..='\u{2069}' | '\u{feff}');
@@ -262,6 +280,8 @@ fn visible(c: char) -> bool {
 /// Hide credentials in a command, query, path or URL and drop invisible characters.
 /// Nothing can recognize every secret, so this prefers to hide too much.
 pub(super) fn redact(text: &str) -> String {
+    // A color inside a secret would hide it from every rule below.
+    let text = plain_text(text);
     if text.contains("PRIVATE KEY") {
         return HIDDEN.into();
     }
@@ -875,7 +895,20 @@ mod tests {
             ),
             ("echo 0123456789abcdef0123456789abcdef", "echo [hidden]"),
             ("-----BEGIN PRIVATE KEY-----\nabc", "[hidden]"),
-            ("a\u{202e}b\u{200b}c\u{1b}[31m d\ne\tf", "abc[31m d\ne\tf"),
+            ("a\u{202e}b\u{200b}c\u{1b}[31m d\ne\tf", "abc d\ne\tf"),
+            // Escape sequences go first, whole or cut off, so none can split a secret.
+            (
+                "\u{1b}[2mAPI_\u{1b}[0mKEY\u{1b}[2m=\u{1b}[0mPRI\u{1b}[38;5;1mVATE\u{1b}[0m failed",
+                "API_KEY=[hidden] failed",
+            ),
+            ("BEGIN PRIVATE\u{1b}[0m KEY-----\nabc", "[hidden]"),
+            ("\u{9b}31mred\u{9b}0m \u{1b}(Bplain", "red plain"),
+            (
+                "\u{1b}]8;;https://example.org\u{1b}\\link\u{1b}]8;;\u{7} \u{1b}]0;title\nnext",
+                "link \nnext",
+            ),
+            ("cut \u{1b}[38;5", "cut "),
+            ("cut \u{1b}", "cut "),
         ] {
             assert_eq!(redact(text), expected);
         }

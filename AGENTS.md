@@ -72,14 +72,13 @@ Sign-in:
 
 - `./scripts/check` formats, lints, tests and packages. `./scripts/check test NAME` runs one CLI test and `./scripts/check desktop NAME` one of the app. Use them instead of plain `cargo test`: the time limit and some tests need cargo nextest. CI runs `scripts/ci <part>` in the `ci/Dockerfile` image.
 - Linux-only checks run in GitHub CI, so Docker is optional (`./scripts/ci docker all`). macOS can't run in Docker.
-- Leave the root `deno.lock` uncommitted after local Deno tests.
 
 ## Releases
 
 - Bump the version in `cli/Cargo.toml`, `desktop/src-tauri/Cargo.toml`, `tauri.conf.json` and both lockfiles (a test compares them), add a `CHANGELOG.md` section and squash-merge one release PR to `main`.
 - Required before merging it: on a Mac with Apple silicon, download both disk images from the pull request's last run with `gh run download <run> --pattern 'desktop-darwin-*'` and pass each to `./scripts/check-mac-app`. CI cannot start the Apple silicon app. It publishes right after the merge, so this is the last point where the check can stop a release.
 - CI then tags `v<version>`, publishes four CLI tarballs (each only `bin/fern`), the Linux desktop archive, both Mac disk images and checksums, and updates `JayceBordelon/homebrew-fern`.
-- A releasing push to `main` runs every test first, others only lint and build. Merge only PRs whose `ci-ok` passed on an up-to-date base.
+- A releasing push to `main` runs every test first, others skip the tests of `cli/` and `desktop/`, except on Linux arm64. Merge only PRs whose `ci-ok` passed on an up-to-date base.
 - Try formula edits in a scratch tap, never the real one (on macOS with an older Xcode, inside the `homebrew/brew` container).
 
 ## Commits and pull requests

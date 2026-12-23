@@ -538,6 +538,53 @@ mod tests {
         ];
         let shown = view("a.xlsx", &zip(&sheet), false);
         assert_eq!(shown["rows"], json!([["Name"], ["Ada", "", "7"]]));
+        assert_eq!(
+            (&shown["clipped"], &word["clipped"]),
+            (&json!(false), &json!(false))
+        );
+    }
+
+    #[test]
+    fn a_preview_built_from_many_parts_has_the_limit_of_one_text_file() {
+        // Each file is small, but repeats one text many times.
+        let long = "x".repeat(30_000);
+        let shared = format!("<si><t>{long}</t></si>");
+        let cells = "<row>".to_owned() + &"<c t=\"s\"><v>0</v></c>".repeat(100) + "</row>";
+        let sheet = [
+            ("xl/sharedStrings.xml", &*shared),
+            ("xl/worksheets/sheet1.xml", &cells.repeat(100)),
+        ];
+        let wide = "<row><c r=\"ZZ1\"><v>7</v></c></row>";
+        let wide = [("xl/worksheets/sheet1.xml", wide)];
+        let page = format!("<a:p><a:t>{long}</a:t></a:p>");
+        let names: Vec<_> = (0..90)
+            .map(|n| format!("ppt/slides/slide{n}.xml"))
+            .collect();
+        let slides: Vec<_> = names.iter().map(|name| (&**name, &*page)).collect();
+        let lines = format!("<text:p>{long}</text:p>").repeat(90);
+        let dirs: Vec<_> = (0..900)
+            .map(|n| format!("{n}/{}", "d".repeat(4000)))
+            .collect();
+        let dirs: Vec<_> = dirs.iter().map(|name| (&**name, "")).collect();
+        let entry = "5010 path=".to_owned() + &"p".repeat(4999) + "\n";
+        let entries = [("a", b'x', entry.as_bytes()), ("b", b'0', b"")];
+        let many: Vec<_> = (0..900).flat_map(|_| entries).collect();
+        for (name, bytes, mark) in [
+            ("a.xlsx", zip(&sheet), "clipped"),
+            ("wide.xlsx", zip(&wide), "clipped"),
+            ("a.pptx", zip(&slides), "clipped"),
+            ("a.odt", zip(&[("content.xml", &lines)]), "clipped"),
+            ("a.zip", zip(&dirs), "partial"),
+            ("a.tar.gz", gzip(&tar(&many)), "partial"),
+        ] {
+            let shown = view(name, &bytes, false);
+            assert_eq!(shown[mark], true, "{name}");
+            let size = shown.to_string().len();
+            assert!(size < 3 * git::LIMIT, "{name}: {size} bytes");
+        }
+        // A cell can also be longer than what the viewer shows of it.
+        let first = view("a.xlsx", &zip(&sheet), false)["rows"][0][0].clone();
+        assert!(first.as_str().unwrap().len() > 500);
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //!
 //! Requests live in the desktop process, where no model can answer one. Fern puts no argument or reply
 //! on disk, in a log or on a command line. The types that hold them have no `Debug` for that reason.
-use crate::router;
+use crate::{lead::unseen, router};
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-/// The Fern tool as Claude Code and Antigravity name it. It only shows the user a card, so the
+/// The Fern tool as Claude Code names it. It only shows the user a card, so the
 /// desktop can answer yes when Claude Code asks about it.
 pub const TOOL: &str = "mcp__fern__handoff";
 
@@ -123,10 +123,10 @@ impl Ask {
     /// Refuse a credential, text the card cannot show plainly, and a second resource or recipient.
     fn check(&self, name: &str, value: &Value, mut receives: bool) -> Result<()> {
         let text = value.as_str().unwrap_or_default();
-        // The card shows line breaks and tabs escaped. Joiners belong to some scripts and emoji.
-        let unseen = |c: char| hidden(c) && !"\n\r\t\u{200c}\u{200d}".contains(c);
+        // The card shows these as escapes. They belong to ordinary text, some scripts and emoji.
+        let usual = "\n\r\t\u{a0}\u{202f}\u{3000}\u{200c}\u{200d}\u{fe0f}";
         ensure!(
-            !name.contains(hidden) && !text.contains(unseen),
+            !name.contains(unseen) && !text.contains(|c| unseen(c) && !usual.contains(c)),
             "Remove the invisible characters from the arguments."
         );
         ensure!(
@@ -163,6 +163,15 @@ impl Ask {
 
     fn shown(&self) -> String {
         serde_json::to_string_pretty(&self.arguments).unwrap_or_default()
+    }
+
+    /// The arguments for the card, where nothing is invisible.
+    fn card(&self) -> String {
+        let escaped = |c: char| match unseen(c) && c != '\n' {
+            true => format!("\\u{:04x}", c as u32),
+            false => c.to_string(),
+        };
+        self.shown().chars().map(escaped).collect()
     }
 
     /// All the other client gets to see.
@@ -205,12 +214,7 @@ fn plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || "_-.".contains(c)
 }
 
-fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-}
-
-/// One visible value, by the same rule as `router::Handoff`.
+/// One value the user can read in full. A wildcard could stand for more than one thing.
 fn one(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -218,7 +222,7 @@ fn one(value: &Value) -> Option<String> {
             (1..=512).contains(&text.len())
                 && text.trim() == *text
                 && !text.contains('*')
-                && !text.contains(hidden)
+                && !text.contains(unseen)
         })
         .map(str::to_owned)
 }
@@ -274,17 +278,9 @@ fn asked(driver: &str, row: &Value) -> Vec<Value> {
                 .map(|block| block["input"].clone())
                 .collect()
         }
-        "agy" if row["event"] == "step_update" => {
-            let step = &row["step_update"];
-            let call = &step["tool_info"];
-            let made = step["state"] == "DONE" && call["name"] == TOOL && call["error"].is_null();
-            // Antigravity sends parameters as an object or as JSON text.
-            let input = match &call["parameters"] {
-                Value::String(text) => serde_json::from_str(text).ok(),
-                value => Some(value.clone()),
-            };
-            input.filter(|_| made).into_iter().collect()
-        }
+        "agy" => crate::lead::agy_called(row, "handoff")
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -294,10 +290,10 @@ fn asked(driver: &str, row: &Value) -> Vec<Value> {
 /// - `ask` holds what to show: `driver`, `clients`, the action, `arguments` as text and `repeat`, set
 ///   when the user declined the same call before.
 /// - `checking` and `working` follow an approval and name the `client`.
-/// - `done` ends the request. Its `status` is `done`, `failed`, `not_run` or `unsure`.
+/// - `done` ends the request. Its `status` is `done`, `failed`, `not_run` or `unsure`. The session adds an
+///   `id`, and a message with that id sends the result to the driver.
 pub struct Desk {
     driver: String,
-    last: u64,
     open: BTreeMap<u64, Ask>,
     declined: Vec<Ask>,
     running: BTreeMap<u64, CancellationToken>,
@@ -307,11 +303,18 @@ impl Desk {
     pub fn new(driver: &str) -> Self {
         Self {
             driver: driver.to_owned(),
-            last: 0,
             open: BTreeMap::new(),
             declined: Vec::new(),
             running: BTreeMap::new(),
         }
+    }
+
+    /// The desk for the next process of the chat, and the last event of each request that nobody answered.
+    pub fn next(&mut self, driver: &str) -> (Self, Vec<Value>) {
+        let next = Self::new(driver);
+        let open = std::mem::take(&mut self.open);
+        let ended = |(request, ask): (u64, Ask)| ask.over(request, None, "not_run", "stopped");
+        (next, open.into_iter().map(ended).collect())
     }
 
     /// Pass every raw row of the chat's own conversation. Most return nothing.
@@ -326,16 +329,16 @@ impl Desk {
         if self.open.values().any(|open| *open == ask) {
             return None;
         }
-        self.last += 1;
+        let request = crate::request_number();
         if self.open.len() == MAX_OPEN {
-            return Some(ask.over(self.last, None, "not_run", "busy"));
+            return Some(ask.over(request, None, "not_run", "busy"));
         }
         let mut clients = CLIENTS.to_vec();
         clients.retain(|client| *client != self.driver);
-        let event = json!({"type":"handoff","request":self.last,"state":"ask","driver":self.driver,
+        let event = json!({"type":"handoff","request":request,"state":"ask","driver":self.driver,
             "clients":clients,"server":ask.server,"operation":ask.operation,"resource":ask.resource,
-            "recipient":ask.recipient,"arguments":ask.shown(),"repeat":self.declined.contains(&ask)});
-        self.open.insert(self.last, ask);
+            "recipient":ask.recipient,"arguments":ask.card(),"repeat":self.declined.contains(&ask)});
+        self.open.insert(request, ask);
         Some(event)
     }
 
@@ -348,7 +351,7 @@ impl Desk {
         let ask = self
             .open
             .remove(&request)
-            .context("This request is no longer open.")?;
+            .context("This request has closed.")?;
         let stop = CancellationToken::new();
         self.running.insert(request, stop.clone());
         Ok(Grant {
@@ -449,7 +452,7 @@ impl<'a> Gate<'a> {
     fn stray(&mut self, server: &str, tool: &str) -> bool {
         let gap = if server.is_empty() { "" } else { " · " };
         let name = format!("{server}{gap}{tool}");
-        self.other = Some(name.chars().filter(|c| !hidden(*c)).take(120).collect());
+        self.other = Some(name.chars().filter(|c| !unseen(*c)).take(120).collect());
         false
     }
 

@@ -85,14 +85,19 @@ export function createApprovals({mount,thread,send,changed,error,now=()=>perform
     skip.onclick=()=>void submit(true);
     form.onsubmit=event=>{event.preventDefault();void submit(false);};
     actions.append(note,skip,reply);form.append(actions);thread.append(form);
-    const close=answers=>{
+    let given=null;
+    // "resolved" can come before the answer to ours, and that one says whether ours counted.
+    const end=()=>{
       inline.delete(request);
+      if(!given)close();
+    };
+    const close=answers=>{
       form.replaceChildren();form.inert=false;form.onsubmit=null;
       for(const q of questions)form.append(el("strong",q.question),el("p",answers?.[q.id]||(answers?"Skipped":"Closed")));
     };
-    inline.set(request,close);
+    inline.set(request,end);
     async function submit(skipped){
-      if(form.inert||inline.get(request)!==close)return;
+      if(form.inert||inline.get(request)!==end)return;
       const answers={};
       if(!skipped||fields.length>1)for(const [i,field] of fields.entries()){
         const value=field(skipped);
@@ -100,13 +105,14 @@ export function createApprovals({mount,thread,send,changed,error,now=()=>perform
         if(!value){note.textContent="Answer each question or skip.";return;}
         answers[questions[i].id]=value;
       }
-      form.inert=true;
-      try{
-        await send(entry,{type:"respond",request,answers});
-        if(inline.get(request)===close){close(answers);changed();}
-      }catch(reason){
-        if(inline.get(request)===close){form.inert=false;error(reason);}
-      }
+      form.inert=true;given=answers;
+      let failure=null;
+      try{await send(entry,{type:"respond",request,answers});}
+      catch(reason){failure=reason;}
+      if(inline.get(request)!==end){close(failure?.code==="gone"?null:answers);return;}
+      if(failure){form.inert=false;given=null;error(failure);return;}
+      inline.delete(request);
+      close(answers);changed();
     }
   }
 
@@ -208,7 +214,7 @@ export function createApprovals({mount,thread,send,changed,error,now=()=>perform
   }
 
   function clear(){
-    for(const close of inline.values())close();
+    for(const end of inline.values())end();
     entries.clear();single.clear();show();
   }
   return {

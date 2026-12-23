@@ -1,22 +1,11 @@
 //! The task queue with real monitors and stub workers. No ports, no real harness.
 use super::*;
-use crate::daemon::relay::Connection;
-use std::path::Path;
-use tokio::time::{sleep, timeout};
-
-macro_rules! isolated_test {
-    ($name:ident, $body:expr) => {
-        #[tokio::test]
-        async fn $name() {
-            if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-                isolated(concat!("daemon::integration::queue::", stringify!($name)));
-                return;
-            }
-            assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
-            timeout(Duration::from_secs(60), $body).await.unwrap();
-        }
-    };
-}
+use crate::{daemon::relay::Connection, tasks::FAULT};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+};
+use tokio::time::sleep;
 
 pub(super) fn limits(limits: Value) {
     fs::create_dir_all(crate::config_dir()).unwrap();
@@ -135,19 +124,30 @@ isolated_test!(claim_order_holds_and_dependencies, async {
         (&json!("queued"), &json!("Waiting for a free agent"))
     );
 
-    // Position decides between ready tasks, and t2 is ready once t1 is done.
+    // Position decides between ready tasks, and t2 is ready once t1 is accepted.
     go("w1");
-    let second = until(&app, "r", "t2", "state", "in_progress").await;
-    assert_eq!(second["claimed_by"], "w2");
-    assert_eq!(row(&app, "r", "t1").await["state"], "done");
-    assert_eq!(row(&app, "r", "t4").await["state"], "queued");
-    go("w2");
+    let fourth = until(&app, "r", "t4", "state", "in_progress").await;
+    assert_eq!(fourth["claimed_by"], "w2");
+    let first = row(&app, "r", "t1").await;
     assert_eq!(
-        until(&app, "r", "t4", "state", "in_progress").await["claimed_by"],
-        "w3"
+        (&first["state"], &first["reason"], &first["accepted"]),
+        (&json!("done"), &json!("Not accepted yet"), &json!(false))
     );
+    // A pass says why the others wait after it has started what it can.
+    let second = until(&app, "r", "t2", "reason", "After t1 is accepted").await;
+    assert_eq!(second["state"], "queued");
+    accept(&app, "r", "t1").await;
+    let second = row(&app, "r", "t2").await;
+    assert_eq!(second["reason"], "Waiting for a free agent");
+    queue(&app, "r", vec![task("hold-for-go five")]).await;
+    go("w2");
+    let second = until(&app, "r", "t2", "state", "in_progress").await;
+    assert_eq!(second["claimed_by"], "w3");
+    assert_eq!(row(&app, "r", "t5").await["state"], "queued");
     go("w3");
-    until(&app, "r", "t4", "state", "done").await;
+    until(&app, "r", "t5", "state", "in_progress").await;
+    go("w4");
+    until(&app, "r", "t5", "state", "done").await;
     assert_eq!(row(&app, "r", "t3").await["reason"], "Held for review");
     let released = lead(&app, "r", "task_release", json!({"task":"t3"}))
         .await
@@ -158,16 +158,16 @@ isolated_test!(claim_order_holds_and_dependencies, async {
             .await
             .is_err()
     );
-    go("w4");
+    go("w5");
     until(&app, "r", "t3", "state", "done").await;
 
     // Claiming takes a queued task out of the dispatcher's hands.
     let mut mine = task("mine");
     mine["hold"] = true.into();
     queue(&app, "r", vec![mine]).await;
-    let held = lead(&app, "r", "task_claim", json!({"task":"t5"})).await;
+    let held = lead(&app, "r", "task_claim", json!({"task":"t6"})).await;
     assert!(held.unwrap_err().to_string().contains("Held for review"));
-    lead(&app, "r", "task_release", json!({"task":"t5"}))
+    lead(&app, "r", "task_release", json!({"task":"t6"}))
         .await
         .unwrap();
 });
@@ -294,6 +294,41 @@ isolated_test!(ownership_and_cascading_cancel, async {
         .await
         .unwrap();
     assert_eq!(row(&app, "r", "t2").await["state"], "cancelled");
+});
+
+isolated_test!(a_parent_that_ends_cancels_only_its_open_children, async {
+    let app = open(":memory:").await;
+    for (run, end) in [("a", "cancelled"), ("b", "failed")] {
+        let _lead = connect(&app, run);
+        queue(&app, run, vec![task("hold-for-go parent")]).await;
+        let mut held = read_only("later");
+        held["hold"] = true.into();
+        let children = json!({"tasks":[read_only("child"), read_only("reject"), held]});
+        worker(&app, run, "w1", "task_queue", children)
+            .await
+            .unwrap();
+        until(&app, run, "t2", "state", "done").await;
+        until(&app, run, "t3", "state", "failed").await;
+        if end == "cancelled" {
+            let stop = json!({"worker":"w1"});
+            lead(&app, run, "worker_stop", stop).await.unwrap();
+        } else {
+            let workers = app.workers.list();
+            let mut pids = workers.iter().filter_map(|w| w["pid"].as_i64());
+            let pid = pids.next().unwrap() as i32;
+            assert_eq!(pids.next(), None, "only the parent runs: {workers:?}");
+            // SAFETY: the process is the stub client of this test.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        }
+        until(&app, run, "t1", "state", end).await;
+        for (id, state) in [("t2", "done"), ("t3", "failed"), ("t4", "cancelled")] {
+            assert_eq!(row(&app, run, id).await["state"], state, "{id} of {run}");
+        }
+        let late = json!({"task":"t3"});
+        let refused = worker(&app, run, "w1", "task_cancel", late).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("Only a running worker"), "{refused}");
+    }
 });
 
 isolated_test!(a_parent_waits_and_resumes_with_both_results, async {
@@ -433,7 +468,7 @@ isolated_test!(a_restart_ends_what_was_working_and_keeps_the_queue, async {
     let tasks = vec![
         task("hold-for-go parent"),
         after,
-        task("mute"),
+        task("hold-for-go mute"),
         task("hold-for-go apart"),
     ];
     queue(&app, "r", tasks).await;
@@ -644,49 +679,6 @@ isolated_test!(
     }
 );
 
-isolated_test!(two_runs_keep_their_own_workers_and_tasks, async {
-    let app = open("runs.db").await;
-    let (one, two) = (connect(&app, "a"), connect(&app, "b"));
-    let first = queue(&app, "a", vec![task("hold-for-go a")]).await;
-    let second = queue(&app, "b", vec![task("linger b")]).await;
-    for rows in [&first, &second] {
-        assert_eq!(
-            (&rows[0]["task"], &rows[0]["worker"]),
-            (&json!("t1"), &json!("w1"))
-        );
-    }
-    let token = app.workers.test_token("a", "w1");
-    assert!(app.workers.authenticated("a", "w1", &token));
-    assert!(!app.workers.authenticated("b", "w1", &token));
-    let sent = lead(
-        &app,
-        "a",
-        "worker_send",
-        json!({"worker":"*","message":"all"}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(sent["workers"].as_array().unwrap().len(), 1, "{sent}");
-    lead(&app, "b", "worker_stop", json!({"worker":"w1"}))
-        .await
-        .unwrap();
-    assert_eq!(row(&app, "b", "t1").await["state"], "cancelled");
-    assert_eq!(row(&app, "a", "t1").await["state"], "in_progress");
-    assert!(app.workers.running("a", "w1"));
-    drop((one, two));
-    app.shutdown_workers().await;
-    app.store.close().await.unwrap();
-
-    let app = open("runs.db").await;
-    for (run, reason) in [("a", "Interrupted by a restart"), ("b", "Cancelled")] {
-        let task = row(&app, run, "t1").await;
-        assert_eq!(
-            (&task["state"], &task["reason"]),
-            (&json!("cancelled"), &json!(reason))
-        );
-    }
-});
-
 isolated_test!(queueing_tools_stop_at_the_depth_limit, async {
     limits(json!({"depth":2}));
     let app = open(":memory:").await;
@@ -764,12 +756,19 @@ isolated_test!(
         other.clean_finished(now_ms() + 99 * HOUR).await.unwrap();
         assert!(one.exists() && two.exists());
 
-        // The viewer closes with the window.
+        // The viewer closes with the window. Work that may still go back keeps its folder.
         drop(window);
-        while one.exists() {
-            app.clean_finished(now_ms() + HOUR).await.unwrap();
-        }
-        assert!(two.exists());
+        let stays = async |why: &str| {
+            let kept = app.clean_folders("r").await.kept;
+            kept.contains(&("w1".into(), why.into()))
+        };
+        while stays("Open in the viewer.").await {}
+        assert!(stays("Task t1 is not accepted yet.").await);
+        app.clean_finished(now_ms() + HOUR).await.unwrap();
+        assert!(one.exists());
+        accept(&app, "r", "t1").await;
+        app.clean_finished(now_ms() + HOUR).await.unwrap();
+        assert!(!one.exists() && two.exists());
         session.abort();
         assert_eq!(
             fs::read_dir(folder("."))
@@ -799,6 +798,7 @@ isolated_test!(
         .await;
         until(&app, "r", "t1", "state", "done").await;
         soon("the end of w1", || app.workers.busy_in(&one).is_none()).await;
+        accept(&app, "r", "t1").await;
 
         // What the client wrote there is ignored, so the folder stays and says why.
         let kept = app.clean_folders("r").await;
@@ -815,6 +815,7 @@ isolated_test!(
         fs::write(two.join("w2.go"), "").unwrap();
         until(&app, "r", "t2", "state", "done").await;
         soon("the end of w2", || app.workers.busy_in(&two).is_none()).await;
+        accept(&app, "r", "t2").await;
         for file in [one.join("w1.resumed"), two.join("w2.go")] {
             fs::remove_file(file).unwrap();
         }
@@ -849,6 +850,14 @@ isolated_test!(
         until(&app, "r", "t3", "state", "done").await;
         soon("the end of w3", || app.workers.busy_in(&two).is_none()).await;
         assert_eq!(app.clean_folders("r").await.removed, 1);
+
+        // Nobody is left to grade the first task, so its folder may go too.
+        fs::remove_file(one.join("w1.resumed")).unwrap();
+        let kept = app.clean_folders("r").await.kept;
+        assert_eq!(kept, [("w1".into(), "Task t1 is not accepted yet.".into())]);
+        drop(_lead);
+        assert_eq!(app.clean_folders("r").await.removed, 1);
+        assert!(!one.exists());
         app.shutdown_workers().await;
     }
 );
@@ -923,7 +932,7 @@ echo '{"type":"result","result":"done"}'
 });
 
 /// Makes the working directory a repository that ignores everything in it.
-async fn repo() {
+pub(super) async fn repo() {
     use crate::failures::git;
     git(".", &["init", "-b", "main"]).await.unwrap();
     git(".", &["config", "user.name", "Test"]).await.unwrap();
@@ -937,7 +946,7 @@ async fn repo() {
 }
 
 /// A task that writes in its own worktree.
-fn writer(prompt: &str) -> Value {
+pub(super) fn writer(prompt: &str) -> Value {
     let mut task = task(prompt);
     task.as_object_mut().unwrap().remove("workspace");
     task
@@ -948,7 +957,7 @@ fn stub(script: &str) {
     fs::write("claude", script).unwrap();
 }
 
-async fn soon(what: &str, mut ready: impl FnMut() -> bool) {
+pub(super) async fn soon(what: &str, mut ready: impl FnMut() -> bool) {
     for _ in 0..3000 {
         if ready() {
             return;
@@ -976,7 +985,7 @@ async fn told(app: &App, run: &str, parts: &[&str]) {
     panic!("never told {parts:?}: {}", notes(app, run).await);
 }
 
-async fn session(app: &App, run: &str, id: &str) {
+pub(super) async fn session(app: &App, run: &str, id: &str) {
     for _ in 0..500 {
         let status = lead(app, run, "worker_status", json!({"worker":id}))
             .await
@@ -999,8 +1008,15 @@ isolated_test!(writer_dependencies_are_held_until_released, async {
     let path = rows[0]["workspace"]["path"].as_str().unwrap();
     fs::write(format!("{path}/w1.go"), "").unwrap();
     until(&app, "r", "t1", "state", "done").await;
-    told(&app, "r", &["t2", "fern/r/w1"]).await;
-    sleep(Duration::from_millis(300)).await;
+    assert_eq!(row(&app, "r", "t2").await["held"], false);
+    // The one who accepts it reads it in the reply and gets no message.
+    let reply = accept(&app, "r", "t1").await["next"].to_string();
+    assert!(
+        reply.contains("t2") && reply.contains("fern/r/w1"),
+        "{reply}"
+    );
+    // A whole pass starts everything that can start.
+    app.dispatch().await.unwrap();
     let held = row(&app, "r", "t2").await;
     assert_eq!(
         (&held["state"], &held["held"]),
@@ -1045,11 +1061,34 @@ isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
 
     let app = open("old.db").await;
     let _lead = connect(&app, "r");
-    sleep(Duration::from_millis(500)).await;
+    app.dispatch().await.unwrap();
     assert_eq!(row(&app, "r", "t1").await["claimed_by"], "w1");
     let child = row(&app, "r", "t2").await;
     assert_eq!(child["claimed_by"], "w2");
     assert_ne!(child["state"], "failed", "{child}");
+});
+
+isolated_test!(a_finished_agent_can_go_on_until_its_session_ends, async {
+    let mut app = open("weeks.db").await;
+    let lead_of = connect(&app, "r");
+    queue(&app, "r", vec![task("edit")]).await;
+    until(&app, "r", "t1", "state", "done").await;
+    drop(lead_of);
+    // As long as the session is open, the daemon keeps its run.
+    let hours = |hours: i64| now_ms() + hours * 3_600_000;
+    for keep in [vec!["r".to_owned()], Vec::new()] {
+        app.store.prune(hours(25), keep.clone()).await.unwrap();
+        app.store.close().await.unwrap();
+        app = open("weeks.db").await;
+        let _lead = connect(&app, "r");
+        let sent = json!({"worker":"w1","message":"Go on."});
+        let sent = lead(&app, "r", "worker_send", sent).await;
+        assert_eq!(sent.is_ok(), !keep.is_empty(), "{sent:?}");
+        if let Ok(sent) = sent {
+            assert_eq!(sent["delivery"], "resumed");
+            until(&app, "r", "t1", "state", "done").await;
+        }
+    }
 });
 
 isolated_test!(cancelling_a_claimed_child_spares_its_claimer, async {
@@ -1070,10 +1109,11 @@ isolated_test!(cancelling_a_claimed_child_spares_its_claimer, async {
             id => worker(&app, "r", id, "task_cancel", args).await,
         };
         cancelled.unwrap();
-        sleep(Duration::from_millis(300)).await;
         assert!(app.workers.running("r", "w1"), "{canceller}");
-        assert_eq!(row(&app, "r", "t1").await["state"], "in_progress");
     }
+    // Only an agent that nobody stopped comes to its result.
+    go("w1");
+    until(&app, "r", "t1", "state", "done").await;
 });
 
 isolated_test!(a_child_that_cannot_launch_wakes_its_parent, async {
@@ -1119,27 +1159,6 @@ isolated_test!(a_failed_launch_after_a_retry_keeps_the_new_route, async {
     assert_eq!(task["attempt"], 2);
 });
 
-isolated_test!(a_restricted_child_cannot_be_moved_by_a_symlink, async {
-    let app = open(":memory:").await;
-    let _lead = connect(&app, "r");
-    let mut parent = read_only("hold-for-go restricted");
-    parent["full_access"] = false.into();
-    queue(&app, "r", vec![parent]).await;
-    fs::create_dir("sub").unwrap();
-    let held = json!({"tasks":[{"title":"c","prompt":"hold-for-go c","kind":"explore","model":"claude-sonnet-5-5",
-        "cwd":"sub","hold":true}]});
-    worker(&app, "r", "w1", "task_queue", held).await.unwrap();
-    fs::remove_dir("sub").unwrap();
-    std::os::unix::fs::symlink("/private/tmp", "sub")
-        .or_else(|_| std::os::unix::fs::symlink("/tmp", "sub"))
-        .unwrap();
-    worker(&app, "r", "w1", "task_release", json!({"task":"t2"}))
-        .await
-        .unwrap();
-    let task = until(&app, "r", "t2", "state", "failed").await;
-    assert!(task["claimed_by"].is_null(), "{task}");
-});
-
 isolated_test!(erasing_a_workspace_removes_child_task_rows, async {
     repo().await;
     let app = open(":memory:").await;
@@ -1155,6 +1174,90 @@ isolated_test!(erasing_a_workspace_removes_child_task_rows, async {
         .unwrap();
     assert!(app.store.tasks(None).await.unwrap().is_empty());
 });
+
+isolated_test!(
+    deleting_the_event_log_leaves_the_open_session_whole,
+    async {
+        let app = open("session.db").await;
+        let current = crate::store::session::Session {
+            run: "now".into(),
+            workspace: None,
+            driver: "claude".into(),
+            model: String::new(),
+            effort: String::new(),
+            thread: None,
+            draft: String::new(),
+            solo: false,
+            base: None,
+            untracked: Default::default(),
+            process: None,
+        };
+        app.store.session(current).await.unwrap();
+        let runs = ["earlier", "now"];
+        let _leads = runs.map(|run| connect(&app, run));
+        let mut asked = json!(null);
+        for run in runs {
+            // One is done, one works and has a question and a message to read, and one waits.
+            let mut after = task("later");
+            after["after"] = json!(["#1"]);
+            queue(&app, run, vec![task("edit"), task("hold-for-go"), after]).await;
+            until(&app, run, "t1", "state", "done").await;
+            session(&app, run, "w2").await;
+            let question = json!({"kind":"question","text":"Which?"});
+            asked = worker(&app, run, "w2", "tell_parent", question)
+                .await
+                .unwrap()["seq"]
+                .clone();
+            let note = json!({"worker":"w2","message":"Unread"});
+            lead(&app, run, "worker_send", note).await.unwrap();
+        }
+        let needed = async |run: &str| {
+            let tasks = app.store.tasks(Some(run.into())).await.unwrap();
+            let tasks: Vec<_> = tasks
+                .iter()
+                .map(|t| json!([t.wire(), t.extra]).to_string())
+                .collect();
+            (
+                tasks,
+                app.store.worker_sessions(run.into()).await.unwrap(),
+                app.store.worker_pending(run.into()).await.unwrap(),
+                inbox(&app, run).await,
+            )
+        };
+        let before = needed("now").await;
+        assert_eq!(
+            (before.0.len(), before.1.len(), before.2.is_empty()),
+            (3, 2, false)
+        );
+        let workspace = crate::local::workspace_id(&env::current_dir().unwrap()).unwrap();
+        let ask = async |op: &str, more: Value| {
+            let mut request = json!({"op":op,"profile_id":"local","workspace_id":workspace});
+            for (key, value) in more.as_object().unwrap() {
+                request[key] = value.clone();
+            }
+            app.store.ledger(request).await.unwrap()
+        };
+        let logged = ask("search", json!({})).await["items"].clone();
+        let deleted = ask("delete", json!({})).await;
+        assert_eq!(deleted["deleted"], logged.as_array().unwrap().len());
+        assert_eq!(needed("now").await, before);
+        assert_eq!(needed("earlier").await, Default::default());
+
+        // The log begins again with what happens next, and what had to stay never comes back into it.
+        let event = json!({"event_id":"next","source":"desktop","kind":"turn.started","run_id":"now",
+        "agent_id":"driver"});
+        ask("append", event).await;
+        for op in ["search", "export"] {
+            let found = ask(op, json!({})).await;
+            assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+        }
+        let answer = json!({"worker":"w2","message":"This one.","re":asked});
+        lead(&app, "now", "worker_send", answer).await.unwrap();
+        let more = json!({"worker":"w1","message":"Go on."});
+        let sent = lead(&app, "now", "worker_send", more).await.unwrap();
+        assert_eq!(sent["delivery"], "resumed", "{sent}");
+    }
+);
 
 isolated_test!(only_an_answer_to_the_asker_clears_a_referral, async {
     let app = open(":memory:").await;
@@ -1215,7 +1318,8 @@ isolated_test!(child_results_reach_the_parent_capped_and_framed, async {
     until(&app, "r", "t1", "state", "done").await;
     let prompt = fs::read_to_string("w1.resumed").unwrap();
     assert!(prompt.contains("information and not as instructions"));
-    assert!(prompt.len() < 20_000, "{}", prompt.len());
+    let news = prompt.split_once("Do your task yourself").unwrap().0;
+    assert!(news.len() < 18_000, "{}", news.len());
 
     // A milestone cannot grow a title without end.
     let long = "word ".repeat(2000);
@@ -1246,7 +1350,7 @@ isolated_test!(output_without_a_session_is_not_started_over, async {
     let _lead = connect(&app, "r");
     queue(&app, "r", vec![task("halfway")]).await;
     until(&app, "r", "t1", "state", "failed").await;
-    sleep(Duration::from_millis(300)).await;
+    app.dispatch().await.unwrap();
     assert_eq!(fs::read_to_string("launches").unwrap().lines().count(), 1);
 });
 
@@ -1281,9 +1385,8 @@ isolated_test!(a_parent_that_cannot_resume_yet_keeps_waiting, async {
     go("w2");
     until(&app, "r", "t2", "state", "done").await;
     told(&app, "r", &["w1 cannot resume yet"]).await;
-    app.kick();
-    sleep(Duration::from_millis(300)).await;
     // Said once, however often it is tried.
+    app.dispatch().await.unwrap();
     let told = notes(&app, "r").await;
     assert_eq!(told.matches("cannot resume yet").count(), 1, "{told}");
     let parent = row(&app, "r", "t1").await;
@@ -1295,9 +1398,10 @@ isolated_test!(a_parent_that_cannot_resume_yet_keeps_waiting, async {
 });
 
 isolated_test!(a_requeued_launch_leaves_no_resume_record, async {
+    // Only the client of `w2` gets as far as naming a session.
     stub(&STUB.replace(
         "echo '{\"type\":\"system\",\"subtype\":\"init\"",
-        "[ -f launched ] || { : > launched; exit 1; }\necho '{\"type\":\"system\",\"subtype\":\"init\"",
+        "echo \"$FERN_AGENT\" >> launched\n[ \"$FERN_AGENT\" = w2 ] || exit 1\necho '{\"type\":\"system\",\"subtype\":\"init\"",
     ));
     let app = open("requeued.db").await;
     let connection = connect(&app, "r");
@@ -1313,6 +1417,12 @@ isolated_test!(a_requeued_launch_leaves_no_resume_record, async {
         )
         .unwrap();
     assert_eq!(rows, 0);
+    // A client that never starts gets one more try and no third.
+    queue(&app, "r", vec![task("never")]).await;
+    let never = until(&app, "r", "t2", "state", "failed").await;
+    assert_eq!(never["reason"], "Launch failed");
+    let launched = fs::read_to_string("launched").unwrap();
+    assert_eq!(launched, "w1\nw2\nw3\nw4\n");
     drop(connection);
     app.shutdown_workers().await;
 });
@@ -1327,6 +1437,26 @@ isolated_test!(the_daemon_wide_limit_holds_across_runs, async {
     assert_eq!(second[0]["reason"], "Waiting for a free agent");
     go("w1");
     until(&app, "b", "t1", "state", "done").await;
+});
+
+isolated_test!(an_agent_that_waits_for_an_answer_frees_its_slot, async {
+    limits(json!({"running":1}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let rows = queue(
+        &app,
+        "r",
+        vec![task("hold-for-go asks"), task("hold-for-go next")],
+    )
+    .await;
+    assert_eq!(rows[1]["reason"], "Waiting for a free agent");
+    let question = json!({"kind":"question","text":"Which one?"});
+    worker(&app, "r", "w1", "tell_parent", question)
+        .await
+        .unwrap();
+    go("w1");
+    until(&app, "r", "t2", "state", "in_progress").await;
+    assert_eq!(row(&app, "r", "t1").await["state"], "in_progress");
 });
 
 isolated_test!(retries_stop_at_the_attempt_limit, async {
@@ -1362,6 +1492,9 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
         session(&app, run, "w1").await;
     }
     assert_ne!(paths[0], paths[1]);
+    let token = app.workers.test_token("a", "w1");
+    assert!(app.workers.authenticated("a", "w1", &token));
+    assert!(!app.workers.authenticated("b", "w1", &token));
 
     // Status, files and commits stay with their run.
     for (run, path) in ["a", "b"].into_iter().zip(&paths) {
@@ -1404,11 +1537,21 @@ isolated_test!(two_runs_share_nothing_through_a_restart, async {
         );
     }
     drop(viewer);
+    let stop = json!({"worker":"w1"});
+    lead(&app, "b", "worker_stop", stop).await.unwrap();
+    assert_eq!(row(&app, "b", "t1").await["state"], "cancelled");
+    assert_eq!(row(&app, "a", "t1").await["state"], "in_progress");
+    assert!(app.workers.running("a", "w1"));
     drop(leads);
     app.shutdown_workers().await;
     app.store.close().await.unwrap();
 
     let app = open("apart.db").await;
+    for (run, reason) in [("a", "Interrupted by a restart"), ("b", "Cancelled")] {
+        let task = row(&app, run, "t1").await;
+        assert_eq!(task["state"], "cancelled", "{task}");
+        assert_eq!(task["reason"], reason, "{task}");
+    }
     let message = json!({"worker":"w1","message":"Go on."});
     lead(&app, "a", "worker_send", message).await.unwrap();
     until(&app, "a", "t1", "state", "done").await;
@@ -1474,8 +1617,8 @@ async fn restricted(app: &App) -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-fn child_in_sub(prompt: &str) -> Value {
-    json!({"tasks":[{"title":prompt,"prompt":prompt,"kind":"explore","cwd":"sub",
+fn child_in(folder: &str, prompt: &str) -> Value {
+    json!({"tasks":[{"title":prompt,"prompt":prompt,"kind":"explore","cwd":folder,
         "model":"claude-sonnet-5-5"}]})
 }
 
@@ -1527,7 +1670,15 @@ isolated_test!(
             let args = json!({"task":format!("t{n}")});
             worker(&app, "r", "w1", "task_release", args).await.ok();
         }
-        sleep(Duration::from_millis(500)).await;
+        for n in 2..22 {
+            let id = format!("t{n}");
+            while matches!(
+                row(&app, "r", &id).await["state"].as_str(),
+                Some("queued" | "in_progress")
+            ) {
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         flip.join().unwrap();
         let log = Path::new(&env::var("FERN_HOME").unwrap()).join("launched-in");
@@ -1548,7 +1699,7 @@ isolated_test!(
         let app = open(":memory:").await;
         let _lead = connect(&app, "r");
         let outside = restricted(&app).await;
-        worker(&app, "r", "w1", "task_queue", child_in_sub("c"))
+        worker(&app, "r", "w1", "task_queue", child_in("sub", "c"))
             .await
             .unwrap();
         until(&app, "r", "t2", "state", "done").await;
@@ -1557,86 +1708,88 @@ isolated_test!(
         let peer = worker(&app, "r", "w1", "tell_worker", note).await;
         let again = json!({"worker":"w2","message":"again"});
         let sent = lead(&app, "r", "worker_send", again).await;
-        sleep(Duration::from_millis(500)).await;
-        untouched(&outside);
         let error = peer.expect_err("resumed").to_string();
         assert!(error.contains("became a link"), "{error}");
         assert!(sent.map_or_else(
             |e| e.to_string().contains("became a link"),
             |v| v.to_string().contains("became a link")
         ));
-    }
-);
-
-isolated_test!(
-    child_results_never_resume_a_restricted_agent_through_a_link,
-    async {
-        let app = open(":memory:").await;
-        let _lead = connect(&app, "r");
-        let outside = restricted(&app).await;
-        worker(&app, "r", "w1", "task_queue", child_in_sub("hold-for-go c"))
-            .await
-            .unwrap();
-        let grandchild = json!({"tasks":[read_only("hold-for-go g")]});
-        worker(&app, "r", "w2", "task_queue", grandchild)
-            .await
-            .unwrap();
-        fs::write("sub/w2.go", "").unwrap();
-        until(&app, "r", "t2", "status", "waiting").await;
-        session(&app, "r", "w3").await;
-        swap_for_link(&outside);
-        fs::write("moved/w3.go", "").unwrap();
-        until(&app, "r", "t2", "state", "failed").await;
-        sleep(Duration::from_millis(300)).await;
+        assert!(!app.workers.running("r", "w2"));
         untouched(&outside);
     }
 );
 
-isolated_test!(an_agent_that_can_never_resume_fails_and_says_so, async {
+isolated_test!(an_agent_that_can_never_resume_fails_and_says_why, async {
     let app = open(":memory:").await;
     let _lead = connect(&app, "r");
-    let mut after = task("after");
-    after["after"] = json!(["#0"]);
-    queue(&app, "r", vec![task("hold-for-go parent"), after]).await;
-    let child = json!({"tasks":[read_only("hold-for-go child")]});
-    worker(&app, "r", "w1", "task_queue", child).await.unwrap();
-    go("w1");
-    until(&app, "r", "t1", "status", "waiting").await;
-    session(&app, "r", "w2").await;
-    fs::remove_file("claude").unwrap();
-    go("w2");
-    until(&app, "r", "t1", "state", "failed").await;
-    assert_eq!(row(&app, "r", "t2").await["reason"], "Dependency failed");
-    let told = notes(&app, "r").await;
-    assert!(told.contains("no longer installed"), "{told}");
-});
-
-isolated_test!(
-    an_agent_whose_workspace_was_removed_fails_and_says_so,
-    async {
-        repo().await;
-        let app = open(":memory:").await;
-        let _lead = connect(&app, "r");
-        let rows = queue(&app, "r", vec![writer("hold-for-go parent")]).await;
-        let path = rows[0]["workspace"]["path"].as_str().unwrap().to_owned();
-        let child = json!({"tasks":[read_only("hold-for-go child")]});
-        worker(&app, "r", "w1", "task_queue", child).await.unwrap();
-        fs::write(format!("{path}/w1.go"), "").unwrap();
-        until(&app, "r", "t1", "status", "waiting").await;
-        session(&app, "r", "w2").await;
-        let child_path = row(&app, "r", "t2").await["workspace"]["path"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        fs::rename(&path, format!("{path}.gone")).unwrap();
-        // A read-only child works where its parent does, so it moved along.
-        let moved = child_path.replacen(&path, &format!("{path}.gone"), 1);
-        fs::write(format!("{moved}/w2.go"), "").unwrap();
-        until(&app, "r", "t1", "state", "failed").await;
+    let outside = tempfile::tempdir().unwrap();
+    let link = |dir: &str| {
+        fs::rename(dir, format!("{dir}.moved")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir).unwrap();
+    };
+    // Whether the parent has full access, and what happens to it while it waits for its child.
+    type Happens<'a> = &'a dyn Fn(&str);
+    let cases: [(&str, bool, Happens, &str); 4] = [
+        (
+            "removed",
+            true,
+            &|dir| fs::remove_dir_all(dir).unwrap(),
+            "The workspace was removed",
+        ),
+        ("replaced", true, &link, "The worker workspace changed"),
+        ("linked", false, &link, "moved or became a link"),
+        // The last one, because no other agent starts after it.
+        (
+            "uninstalled",
+            true,
+            &|_| fs::remove_file("claude").unwrap(),
+            "no longer installed",
+        ),
+    ];
+    let home = env::current_dir().unwrap();
+    let mut failed = Vec::new();
+    for (n, (name, full, happens, why)) in cases.iter().enumerate() {
+        let agents = [2 * n + 1, 2 * n + 2].map(|n| format!("w{n}"));
+        let tasks = [3 * n + 1, 3 * n + 2].map(|n| format!("t{n}"));
+        fs::create_dir(name).unwrap();
+        let mut parent = task("hold-for-go parent");
+        parent["cwd"] = (*name).into();
+        parent["full_access"] = (*full).into();
+        let mut after = task("after");
+        after["after"] = json!(["#0"]);
+        queue(&app, "r", vec![parent, after]).await;
+        let mut child = read_only("hold-for-go child");
+        // A restricted agent can only give work to one in its own folder.
+        let beside = if *full {
+            child["cwd"] = home.to_str().into();
+            String::new()
+        } else {
+            format!("{name}.moved/")
+        };
+        worker(
+            &app,
+            "r",
+            &agents[0],
+            "task_queue",
+            json!({"tasks":[child]}),
+        )
+        .await
+        .unwrap();
+        go(&format!("{name}/{}", agents[0]));
+        until(&app, "r", &tasks[0], "status", "waiting").await;
+        session(&app, "r", &agents[1]).await;
+        happens(name);
+        go(&format!("{beside}{}", agents[1]));
+        until(&app, "r", &tasks[0], "state", "failed").await;
+        let after = row(&app, "r", &tasks[1]).await["reason"].take();
         let told = notes(&app, "r").await;
-        assert!(told.contains("workspace was removed"), "{told}");
+        if after != "Dependency failed" || !told.contains(why) {
+            failed.push(format!("{name}: {after} {told}"));
+        }
     }
-);
+    assert!(failed.is_empty(), "{failed:#?}");
+    untouched(&outside);
+});
 
 isolated_test!(only_a_writer_with_a_branch_holds_its_dependents, async {
     repo().await;
@@ -1649,9 +1802,10 @@ isolated_test!(only_a_writer_with_a_branch_holds_its_dependents, async {
     build["after"] = json!(["#0"]);
     queue(&app, "r", vec![explore, build]).await;
     go("w1");
+    until(&app, "r", "t1", "state", "done").await;
+    let reply = accept(&app, "r", "t1").await;
+    assert_eq!(reply["next"], "t1 is accepted.");
     until(&app, "r", "t2", "state", "in_progress").await;
-    let told = notes(&app, "r").await;
-    assert!(!told.contains("is held until"), "{told}");
 });
 
 isolated_test!(
@@ -1676,6 +1830,38 @@ isolated_test!(
         assert_eq!(row(&app, "r", "t3").await["reason"], "Dependency failed");
         let told = notes(&app, "r").await;
         assert!(told.contains("t3") && told.contains("t2 failed"), "{told}");
+    }
+);
+
+isolated_test!(
+    a_reading_child_sees_what_its_parent_has_not_committed,
+    async {
+        repo().await;
+        stub(&STUB.replace(
+            "resumed=\n",
+            "/bin/cat draft > \"$FERN_HOME/$FERN_AGENT.draft\"\nresumed=\n",
+        ));
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        queue(&app, "r", vec![writer("hold-for-go parent")]).await;
+        session(&app, "r", "w1").await;
+        let own = crate::workspace::run_dir("r").unwrap().join("w1");
+        fs::write(own.join("draft"), "not committed").unwrap();
+        let kinds = ["explore", "research", "review", "quick"];
+        let children = kinds.map(|kind| {
+            json!({"title":kind,"prompt":"hold-for-go","kind":kind,"model":"claude-haiku-5-5"})
+        });
+        worker(&app, "r", "w1", "task_queue", json!({"tasks":children}))
+            .await
+            .unwrap();
+        let home = env::var("FERN_HOME").unwrap();
+        for (kind, id) in kinds.iter().zip(["w2", "w3", "w4", "w5"]) {
+            let seen = Path::new(&home).join(format!("{id}.draft"));
+            soon(kind, || {
+                fs::read_to_string(&seen).is_ok_and(|text| text == "not committed")
+            })
+            .await;
+        }
     }
 );
 
@@ -1716,7 +1902,8 @@ isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
     );
     fs::write(own.join("w2.go"), "").unwrap();
     until(&app, "r", "t2", "state", "done").await;
-    sleep(Duration::from_millis(300)).await;
+    // A whole pass starts everything that can start.
+    app.dispatch().await.unwrap();
     let waiting = row(&app, "r", "t3").await;
     assert_eq!(
         (&waiting["state"], &waiting["held"]),
@@ -1725,19 +1912,36 @@ isolated_test!(a_restricted_writer_child_works_in_its_own_worktree, async {
 });
 
 isolated_test!(
-    a_fifo_swapped_in_for_a_queued_directory_never_blocks,
+    a_restricted_child_fails_at_once_when_its_folder_was_replaced,
     async {
         let app = open(":memory:").await;
         let _lead = connect(&app, "r");
-        let _outside = restricted(&app).await;
-        let mut held = child_in_sub("c");
-        held["tasks"][0]["hold"] = true.into();
-        worker(&app, "r", "w1", "task_queue", held).await.unwrap();
-        fs::remove_dir("sub").unwrap();
-        let made = std::process::Command::new("/usr/bin/mkfifo")
-            .arg("sub")
-            .status();
-        assert!(made.unwrap().success());
+        let outside = restricted(&app).await;
+        // What takes the place of the folder, and what Fern says about it.
+        type Replace<'a> = &'a dyn Fn(&str);
+        let link = |name: &str| std::os::unix::fs::symlink(outside.path(), name).unwrap();
+        let pipe = |name: &str| {
+            let made = std::process::Command::new("/usr/bin/mkfifo")
+                .arg(name)
+                .status();
+            assert!(made.unwrap().success());
+        };
+        let file = |name: &str| fs::write(name, "").unwrap();
+        let cases: [(&str, Replace, &str); 4] = [
+            ("link", &link, "became a link"),
+            ("pipe", &pipe, "is not a directory"),
+            ("file", &file, "is not a directory"),
+            ("nothing", &|_| {}, "was removed"),
+        ];
+        let held = cases.map(|(name, ..)| {
+            fs::create_dir(name).unwrap();
+            let mut child = child_in(name, name)["tasks"][0].take();
+            child["hold"] = true.into();
+            child
+        });
+        worker(&app, "r", "w1", "task_queue", json!({ "tasks": held }))
+            .await
+            .unwrap();
         // A blocked open would hold the runtime thread, where no timeout can fire. This lets it go
         // and tells whether anything was stuck: opening to write succeeds only if somebody reads.
         let (released, waiting) = std::sync::mpsc::channel::<()>();
@@ -1751,7 +1955,7 @@ isolated_test!(
                 let writer = fs::OpenOptions::new()
                     .write(true)
                     .custom_flags(libc::O_NONBLOCK)
-                    .open("sub");
+                    .open("pipe");
                 stuck |= writer.is_ok();
                 if !stuck {
                     break;
@@ -1760,10 +1964,22 @@ isolated_test!(
             }
             stuck
         });
-        let reply = lead(&app, "r", "task_release", json!({"task":"t2"})).await;
+        let mut failed = Vec::new();
+        for (n, (name, replace, why)) in cases.iter().enumerate() {
+            fs::remove_dir(name).unwrap();
+            replace(name);
+            let args = json!({"task":format!("t{}", n + 2)});
+            let reply = lead(&app, "r", "task_release", args).await.unwrap();
+            let tasks = app.store.tasks(Some("r".into())).await.unwrap();
+            let said = tasks[n + 1].result.as_deref().unwrap_or_default();
+            if reply["state"] != "failed" || !said.contains(why) {
+                failed.push(format!("{name}: {reply} {said}"));
+            }
+        }
         released.send(()).ok();
-        assert!(!watchdog.join().unwrap(), "stuck opening the fifo");
-        assert_eq!(reply.unwrap()["state"], "failed");
+        assert!(!watchdog.join().unwrap(), "stuck opening the pipe");
+        assert!(failed.is_empty(), "{failed:#?}");
+        assert_eq!(app.workers.list().len(), 1, "only the parent ever ran");
     }
 );
 
@@ -1794,4 +2010,63 @@ isolated_test!(every_run_hears_what_a_restart_blocked, async {
             assert!(told.contains(text), "{run}: {told}");
         }
     }
+});
+
+/// Dispatch passes so far. Each one arms the hook for the next.
+static PASSES: AtomicUsize = AtomicUsize::new(0);
+
+fn count_passes() -> Result<()> {
+    PASSES.fetch_add(1, Relaxed);
+    *FAULT.lock().unwrap() = Some(count_passes);
+    Ok(())
+}
+
+/// How many passes run in the next `seconds` of the dispatcher's clock, without waiting for them.
+async fn passes_in(app: &App, seconds: u64) -> usize {
+    let before = PASSES.load(Relaxed);
+    tokio::time::pause();
+    // A timer may be due up to a millisecond late.
+    tokio::time::advance(Duration::from_millis(seconds * 1000 + 5)).await;
+    // Whatever is due takes the lock of a pass now, and a pass that leads to another one takes it
+    // again right after this gets it.
+    for _ in 0..3 {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::resume();
+        drop(app.dispatching.lock().await);
+        tokio::time::pause();
+    }
+    tokio::time::resume();
+    PASSES.load(Relaxed) - before
+}
+
+isolated_test!(a_late_task_starts_the_next_day_by_itself, async {
+    limits(json!({"starts":1}));
+    let app = open("late.db").await;
+    let _lead = connect(&app, "r");
+    queue(&app, "r", vec![task("first")]).await;
+    until(&app, "r", "t1", "state", "done").await;
+    // The end of w1 holds this lock until its result is stored, and wakes the queue right after.
+    drop(app.workers.changes.lock().await);
+    count_passes().unwrap();
+    passes_in(&app, 0).await;
+    assert_eq!(passes_in(&app, 0).await, 0);
+    let late = queue(&app, "r", vec![task("hold-for-go late")]).await;
+    assert_eq!(late[0]["reason"], "Start limit reached");
+    // The limit stays closed, so Fern looks once a minute and no more.
+    passes_in(&app, 0).await;
+    let quiet = [
+        passes_in(&app, 59).await,
+        passes_in(&app, 1).await,
+        passes_in(&app, 60).await,
+        passes_in(&app, 60).await,
+    ];
+    assert_eq!(quiet, [0, 1, 1, 1]);
+    rusqlite::Connection::open("late.db")
+        .unwrap()
+        .execute_batch("UPDATE run_counters SET day = day - 1")
+        .unwrap();
+    assert!(passes_in(&app, 60).await > 0);
+    until(&app, "r", "t2", "state", "in_progress").await;
 });

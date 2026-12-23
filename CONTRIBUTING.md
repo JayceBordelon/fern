@@ -39,7 +39,7 @@ Claude Code, Codex and Antigravity need their own installs.
 1. Run the whole local check. It covers formatting, Clippy and every test of the command line and the app, and leaves a tested release archive in `dist/`. Nothing gets installed.
 
    ```sh
-   ./scripts/check && ./scripts/ci desktop-check
+   ./scripts/check && ./scripts/ci lint && ./scripts/ci desktop-check
    ```
 
    To run one test by name, use `./scripts/check test NAME`, or `./scripts/check desktop NAME` for the app.
@@ -68,6 +68,7 @@ Follow the [safety rules](AGENTS.md#safety) and use a private `HOME` too.
 ## Websites and diagrams
 
 - Edit `site/index.html` and `site/404.html` directly.
+- Rebuild the demo on the home page with `bun docs-site/demo/build.mjs`. After a change to the app's look, add `--stills` to take the pictures shown before it loads.
 - Preview the docs with `bun install --cwd docs-site --frozen-lockfile`, then `bun run --cwd docs-site dev`. `docs-site/.bun-version` pins Bun.
 - Redraw the docs diagrams with `node docs-site/src/diagrams/build.mjs` and the How it works page with `node docs-site/architecture/build.mjs`.
 

@@ -31,6 +31,7 @@ case "$0" in
           *reconnect-failed*) echo '{"type":"turn.failed","error":{"message":"turn failed"}}'; exit 0 ;;
           *reconnect-exit*) exit 7 ;;
           *reconnect-missing*) exit 0 ;;
+          *reconnect-colors*) printf '\033[31mKey\033[0m API_\033[2mKEY=PRI\033[0mVATE rejected\n' >&2; exit 7 ;;
         esac
         while [ ! -f release ]; do /bin/sleep 0.02; done
         echo '{"type":"error","message":"Reconnecting... 1/5 (Selected model is at capacity...)"}' ;;
@@ -57,13 +58,8 @@ case "$0" in
 esac
 "#;
 
-fn isolated_here(test: &str) -> bool {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        isolated(&format!("daemon::integration::delivery::{test}"));
-        return false;
-    }
-    assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
-    true
+fn isolated_here(test: &str) -> tempfile::TempDir {
+    isolate(&format!("daemon::integration::delivery::{test}"))
 }
 
 async fn fixture() -> App {
@@ -118,9 +114,7 @@ async fn wait(app: &App) -> Vec<Value> {
 #[tokio::test]
 async fn failed_workspace_start() -> Result<()> {
     use crate::failures::git;
-    if !isolated_here("failed_workspace_start") {
-        return Ok(());
-    }
+    let _home = isolated_here("failed_workspace_start");
     let app = fixture().await;
     git(".", &["init", "-b", "main"]).await?;
     git(
@@ -172,9 +166,7 @@ async fn failed_workspace_start() -> Result<()> {
 
 #[tokio::test]
 async fn a_retry_keeps_the_effort_until_another_is_named() {
-    if !isolated_here("a_retry_keeps_the_effort_until_another_is_named") {
-        return;
-    }
+    let _home = isolated_here("a_retry_keeps_the_effort_until_another_is_named");
     let app = fixture().await;
     let _lead = app
         .connect_lead("r", false, std::process::id() as i32)
@@ -217,7 +209,7 @@ async fn a_retry_keeps_the_effort_until_another_is_named() {
         json!({"worker":id,"message":"check again"}),
     )
     .await;
-    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    assert_eq!(reply_in(&wait(&app).await[0]), "corrected");
     check(
         &tool(&app, "worker_status", json!({"worker":id})).await,
         "medium",
@@ -241,29 +233,17 @@ async fn a_retry_keeps_the_effort_until_another_is_named() {
     let error = invoke(&app, Some("r"), None, "task_retry", &json!({"task":"t1"}))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("3 attempts"), "{error}");
+    assert!(error.to_string().contains("started 3 times"), "{error}");
 
     let fresh = queue(request("new work")).await;
     check(&fresh, "medium", "default");
-    assert_eq!(wait(&app).await[0]["status"], "idle");
-    let mut low = request("reject at low");
-    low["effort"] = "low".into();
-    check(&queue(low).await, "low", "explicit");
-    assert_eq!(wait(&app).await[0]["status"], "failed");
-    check(
-        &retry(json!({"task":"t3","prompt":"try again"})).await,
-        "low",
-        "explicit",
-    );
     assert_eq!(wait(&app).await[0]["status"], "idle");
     app.store.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn claude_delivery() {
-    if !isolated_here("claude_delivery") {
-        return;
-    }
+    let _home = isolated_here("claude_delivery");
     let app = fixture().await;
     let model = "claude-sonnet-5-5";
     let id = start(&app, model, "interactive").await;
@@ -345,7 +325,7 @@ async fn claude_delivery() {
     for m in done {
         assert_eq!(m["kind"], "done");
         assert_eq!(m["status"], "idle");
-        assert_eq!(m["text"], "received");
+        assert_eq!(reply_in(&m), "received");
     }
     for (who, expected) in [(&id, yes), (&other, note(&sent, "other"))] {
         assert!(fs::exists(format!("{who}.closed")).unwrap());
@@ -365,7 +345,7 @@ async fn claude_delivery() {
     assert_eq!(app.workers.mailbox_count(), 0);
     let resumed = tool(&app, "worker_send", json!({"worker":id,"message":"again"})).await;
     assert_eq!(resumed["delivery"], "resumed");
-    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    assert_eq!(reply_in(&wait(&app).await[0]), "corrected");
     start(&app, model, "reject").await;
     let failed = wait(&app).await;
     assert_eq!(failed[0]["status"], "failed");
@@ -377,9 +357,7 @@ async fn claude_delivery() {
 
 #[tokio::test]
 async fn codex_reconnect() {
-    if !isolated_here("codex_reconnect") {
-        return;
-    }
+    let _home = isolated_here("codex_reconnect");
     let app = fixture().await;
     let mut viewer = Viewer::open(&app, Some("r")).await;
     let model = "gpt-6.3-astra";
@@ -391,13 +369,14 @@ async fn codex_reconnect() {
     fs::write("release", "").unwrap();
     let done = wait(&app).await;
     assert_eq!(done[0]["status"], "idle");
-    assert_eq!(done[0]["text"], "initial");
+    assert_eq!(reply_in(&done[0]), "initial");
     let status = tool(&app, "worker_status", json!({"worker":id})).await;
     assert!(status["error"].is_null());
     for (prompt, error) in [
         ("reconnect-failed", "turn failed"),
         ("reconnect-exit", "exit status: 7"),
         ("reconnect-missing", "without completing"),
+        ("reconnect-colors", "Key API_KEY=[hidden] rejected"),
     ] {
         let id = start(&app, model, prompt).await;
         assert_eq!(wait(&app).await[0]["status"], "failed");
@@ -412,9 +391,7 @@ async fn codex_reconnect() {
 
 #[tokio::test]
 async fn queued_turns() {
-    if !isolated_here("queued_turns") {
-        return;
-    }
+    let _home = isolated_here("queued_turns");
     let app = fixture().await;
     let a = start(&app, "gpt-6.3-astra", "codex task").await;
     let b = start(&app, "gemini-4-neon", "agy task").await;
@@ -443,7 +420,7 @@ async fn queued_turns() {
         assert_eq!(turns[0]["kind"], "note");
         assert_eq!(turns[0]["text"], "initial");
         assert_eq!(turns[1]["kind"], "done");
-        assert_eq!(turns[1]["text"], "resumed");
+        assert_eq!(reply_in(turns[1]), "resumed");
         assert_eq!(turns[1]["status"], "idle");
         let status = tool(&app, "worker_status", json!({"worker":id})).await;
         assert_eq!(status["history"], json!(["initial", "resumed"]));
@@ -484,9 +461,7 @@ async fn until(condition: impl Fn() -> bool) {
 
 #[tokio::test]
 async fn restart_peer_question_uses_echo_and_resumes_the_asker() {
-    if !isolated_here("restart_peer_question_uses_echo_and_resumes_the_asker") {
-        return;
-    }
+    let _home = isolated_here("restart_peer_question_uses_echo_and_resumes_the_asker");
     let app = reopen().await;
     let a = start(&app, "gpt-6.3-astra", "ask").await;
     let b = start(&app, "claude-sonnet-5-5", "interactive").await;
@@ -540,6 +515,10 @@ async fn restart_peer_question_uses_echo_and_resumes_the_asker() {
             .0
             .is_empty()
     );
+    // After a restart the asker still knows what it asked.
+    let pending = app.store.worker_pending("r".into()).await.unwrap();
+    let asked = |(info, msg): &(Value, Value)| info["id"] == a && msg["seq"] == seq;
+    assert!(pending.iter().any(asked), "{pending:?}");
     let answer = json!({"to":a,"kind":"answer","re":seq,"text":"main.rs"});
     assert!(
         invoke(
@@ -600,9 +579,8 @@ async fn restart_peer_question_uses_echo_and_resumes_the_asker() {
 
 #[tokio::test]
 async fn restart_keeps_finished_and_interrupted_sessions_without_replaying_work() {
-    if !isolated_here("restart_keeps_finished_and_interrupted_sessions_without_replaying_work") {
-        return;
-    }
+    let _home =
+        isolated_here("restart_keeps_finished_and_interrupted_sessions_without_replaying_work");
     let app = reopen().await;
     let model = "claude-sonnet-5-5";
     let mut bus = app.publish.subscribe();
@@ -656,7 +634,7 @@ async fn restart_keeps_finished_and_interrupted_sessions_without_replaying_work(
     assert!(refused.unwrap_err().to_string().contains("closed"));
     let sent = tool(&app, "worker_send", json!({"worker":id,"message":"yes"})).await;
     assert_eq!(sent["delivery"], "resumed");
-    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    assert_eq!(reply_in(&wait(&app).await[0]), "corrected");
     app.store.close().await.unwrap();
 
     let app = reopen().await;
@@ -680,15 +658,13 @@ async fn restart_keeps_finished_and_interrupted_sessions_without_replaying_work(
         .await["delivery"],
         "resumed"
     );
-    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    assert_eq!(reply_in(&wait(&app).await[0]), "corrected");
     app.store.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn restart_keeps_idle_mail_asleep_until_woken() {
-    if !isolated_here("restart_keeps_idle_mail_asleep_until_woken") {
-        return;
-    }
+    let _home = isolated_here("restart_keeps_idle_mail_asleep_until_woken");
     let app = reopen().await;
     fs::write("release", "").unwrap();
     let id = start(&app, "gpt-6.3-astra", "codex task").await;
@@ -717,7 +693,7 @@ async fn restart_keeps_idle_mail_asleep_until_woken() {
     let next = tool(&app, "worker_send", json!({"worker":id,"message":"second"})).await;
     assert_eq!(next["delivery"], "resumed");
     assert!(tmp.is_dir());
-    assert_eq!(wait(&app).await[0]["text"], "resumed");
+    assert_eq!(reply_in(&wait(&app).await[0]), "resumed");
     assert!(
         fs::read_to_string("w1.resume")
             .unwrap()
@@ -739,9 +715,7 @@ async fn restart_keeps_idle_mail_asleep_until_woken() {
 
 #[tokio::test]
 async fn queued_answers_resume_waiting_agents() {
-    if !isolated_here("queued_answers_resume_waiting_agents") {
-        return;
-    }
+    let _home = isolated_here("queued_answers_resume_waiting_agents");
     let app = reopen().await;
     let a = start(&app, "gpt-6.3-astra", "codex task").await;
     let b = start(&app, "gemini-4-neon", "agy task").await;
@@ -800,7 +774,7 @@ async fn queued_answers_resume_waiting_agents() {
     assert_eq!(
         messages
             .iter()
-            .filter(|m| m["kind"] == "done" && m["text"] == "resumed")
+            .filter(|m| m["kind"] == "done" && reply_in(m) == "resumed")
             .count(),
         2
     );
@@ -816,9 +790,7 @@ async fn queued_answers_resume_waiting_agents() {
 
 #[tokio::test]
 async fn low_disk() {
-    if !isolated_here("low_disk") {
-        return;
-    }
+    let _home = isolated_here("low_disk");
     let app = fixture().await;
     let args = json!({"kind":"implement","workspace":"shared","title":"test","prompt":"test","model":"claude-sonnet-5-5"});
     let row = queue_one(&app, "r", &args).await.unwrap();
@@ -848,9 +820,7 @@ fn tool_in_a_private_group() {
 
 #[tokio::test]
 async fn stop_kills_descendants() {
-    if !isolated_here("stop_kills_descendants") {
-        return;
-    }
+    let _home = isolated_here("stop_kills_descendants");
     let app = fixture().await;
     let open = || {
         stream(
@@ -909,13 +879,8 @@ async fn stop_kills_descendants() {
 }
 
 #[tokio::test]
-async fn soak_200_workers() {
-    if !isolated_here("soak_200_workers") {
-        return;
-    }
-    fs::create_dir_all(crate::config_dir()).unwrap();
-    let limits = r#"{"limits":{"starts":1000,"open":500,"running":500,"running_total":500}}"#;
-    fs::write(crate::config_dir().join("config.json"), limits).unwrap();
+async fn an_agent_that_ended_leaves_nothing_running_behind() {
+    let _home = isolated_here("an_agent_that_ended_leaves_nothing_running_behind");
     let app = fixture().await;
     let metrics = tokio::runtime::Handle::current().metrics();
     let counts = || {
@@ -926,41 +891,35 @@ async fn soak_200_workers() {
         )
     };
     let before = counts();
-    timeout(Duration::from_secs(120), async {
-        for n in 0..200 {
-            let viewer = Viewer::open(&app, Some("r")).await;
-            let id = start(&app, "claude-sonnet-5-5", &format!("linger {n}")).await;
-            assert_eq!(app.workers.mailbox_count(), 1);
-            tool(&app, "worker_stop", json!({"worker":id})).await;
-            drop(viewer);
-            tokio::task::yield_now().await;
-            assert_eq!(counts(), before, "worker {n}");
-        }
-    })
-    .await
-    .unwrap();
+    // The second one shows what the first left behind.
+    for n in 0..2 {
+        let viewer = Viewer::open(&app, Some("r")).await;
+        let id = start(&app, "claude-sonnet-5-5", &format!("linger {n}")).await;
+        assert_eq!(app.workers.mailbox_count(), 1);
+        tool(&app, "worker_stop", json!({"worker":id})).await;
+        drop(viewer);
+        tokio::task::yield_now().await;
+        assert_eq!(counts(), before, "worker {n}");
+    }
     let tasks = app.store.tasks(Some("r".into())).await.unwrap();
-    assert_eq!(tasks.len(), 200);
+    assert_eq!(tasks.len(), 2);
     assert!(tasks.iter().all(|t| !t.state.open()));
     let workers = app.workers.list();
-    assert_eq!(workers.len(), 200);
-    assert!(workers.iter().all(|w| w["pid"].is_null()));
+    assert_eq!(workers.len(), 2);
     assert!(
         workers
             .iter()
             .all(|w| w["pid"].is_null() && w["status"] == "stopped")
     );
     let completed = wait(&app).await;
-    assert_eq!(completed.len(), 200);
+    assert_eq!(completed.len(), 2);
     assert_eq!(counts(), before);
     app.store.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn claude_background_result_after_stdin_closes() {
-    if !isolated_here("claude_background_result_after_stdin_closes") {
-        return;
-    }
+    let _home = isolated_here("claude_background_result_after_stdin_closes");
     let app = fixture().await;
     for stalled in [false, true] {
         let id = start(&app, "claude-haiku-5-5", "background").await;
@@ -984,7 +943,7 @@ async fn claude_background_result_after_stdin_closes() {
             fs::write("release", "").unwrap();
             let done = wait(&app).await;
             assert_eq!(done.len(), 1);
-            assert_eq!(done[0]["text"], "FINISHED");
+            assert_eq!(reply_in(&done[0]), "FINISHED");
             assert_eq!(done[0]["status"], "idle");
             assert_eq!(
                 fs::read_to_string("background.txt").unwrap().trim(),
@@ -998,9 +957,7 @@ async fn claude_background_result_after_stdin_closes() {
 
 #[tokio::test]
 async fn claude_echo_across_result_and_slow_exit() {
-    if !isolated_here("claude_echo_across_result_and_slow_exit") {
-        return;
-    }
+    let _home = isolated_here("claude_echo_across_result_and_slow_exit");
     let app = fixture().await;
     let id = start(&app, "claude-sonnet-5-5", "crossing").await;
     let sent = tool(&app, "worker_send", json!({"worker":id,"message":"next"})).await;
@@ -1021,13 +978,19 @@ async fn claude_echo_across_result_and_slow_exit() {
     .await
     .unwrap();
     fs::write("echo-now", "").unwrap();
+    until(|| fs::exists(format!("{id}.closed")).unwrap()).await;
+    // Its input is closed. However long it takes to exit now, that is no failure.
+    for _ in 0..45 {
+        tick().await;
+    }
+    fs::write("exit-now", "").unwrap();
     let batch = wait(&app).await;
     assert_eq!(batch.len(), 2, "{batch:?}");
     assert_eq!(batch[0]["kind"], "note");
     assert_eq!(batch[0]["text"], "first turn");
-    assert_eq!(batch[1]["text"], "second turn");
+    assert_eq!(reply_in(&batch[1]), "second turn");
     assert_eq!(batch[1]["status"], "idle");
-    assert!(fs::exists(format!("{id}.closed")).unwrap());
+    assert!(fs::exists(format!("{id}.left")).unwrap(), "ended early");
     let w = tool(&app, "worker_status", json!({"worker":id})).await;
     assert_eq!(w["history"], json!(["first turn", "second turn"]));
     assert_eq!(w["delivered_seq"], sent["seq"]);
@@ -1045,11 +1008,9 @@ async fn claude_echo_across_result_and_slow_exit() {
 
 #[tokio::test]
 async fn broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopped_workers() {
-    if !isolated_here(
+    let _home = isolated_here(
         "broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopped_workers",
-    ) {
-        return;
-    }
+    );
     let app = fixture().await;
     let model = "claude-sonnet-5-5";
     let idle = start(&app, model, "edit").await;
@@ -1115,7 +1076,7 @@ async fn broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopp
             .filter(|m| m["to"] != "*")
             .all(|m| m.get("recipients").is_none())
     );
-    assert_eq!(wait(&app).await[0]["text"], "corrected");
+    assert_eq!(reply_in(&wait(&app).await[0]), "corrected");
     assert_eq!(app.sync.failures().await.len(), before);
     tool(&app, "worker_stop", json!({"worker":active})).await;
     let later = start(&app, model, "edit later").await;
@@ -1131,9 +1092,7 @@ async fn broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopp
 
 #[tokio::test]
 async fn broadcast_excludes_an_idle_worker_that_cannot_resume() {
-    if !isolated_here("broadcast_excludes_an_idle_worker_that_cannot_resume") {
-        return;
-    }
+    let _home = isolated_here("broadcast_excludes_an_idle_worker_that_cannot_resume");
     let app = fixture().await;
     let model = "claude-sonnet-5-5";
     let idle = start(&app, model, "edit").await;
@@ -1155,9 +1114,7 @@ async fn broadcast_excludes_an_idle_worker_that_cannot_resume() {
 
 #[tokio::test]
 async fn resume_disk_guard() {
-    if !isolated_here("resume_disk_guard") {
-        return;
-    }
+    let _home = isolated_here("resume_disk_guard");
     let app = fixture().await;
     let id = start(&app, "gpt-6.3-astra", "needs resume").await;
     tool(

@@ -13,6 +13,8 @@ for (const [name, value] of Object.entries(colors)) {
 }
 
 let crew = new Crew(), followed = "", connection = "connecting", generation = 0, liveThrough = -1;
+// Whether this run was live before, so that the next time is a reconnect.
+let seen = false
 let leadState = "idle", frame = 0, initialRoster = true
 
 // A single frame can receive more messages than the details card retains.
@@ -108,6 +110,7 @@ async function follow(run) {
   })
   liveThrough = -1;
   connection = "connecting";
+  seen = false
   initialRoster = true
   replay = true
   questions.reset()
@@ -144,6 +147,8 @@ async function start() {
     if (connection === "live") {
       initialRoster = false
       replay = true
+      if (seen) viewer.refresh()
+      seen = true
     }
     redraw();
   });

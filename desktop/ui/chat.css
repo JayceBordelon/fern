@@ -1,4 +1,4 @@
-[hidden] { display:none!important; }
+[hidden],input[type=hidden] { display:none!important; }
 :root { color-scheme:dark; accent-color:var(--frond); }
 * { scrollbar-color:var(--track) transparent; scrollbar-width:thin; }
 ::selection { background:var(--glow); color:var(--title); }

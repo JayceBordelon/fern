@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Asks real Orchestrators for work and records which model each task gets, and why.
+"""Asks real Orchestrators for work and records which model and effort each task gets, and why.
 
 usage: scripts/trials/model_choice.py [--client CLIENT]... [--case CASE]... [--times N] [--jobs N] [--out DIR] [--keep]
+       scripts/trials/model_choice.py summary [--out DIR]
 
 The Orchestrator is the real client with your sign-in and uses your plan: about a minute each. Its
 agents are played by fake_client.py, so no work starts. Fern runs from target/debug/fern in a
 throwaway home with ports of its own, over the same session as the app. A proxy records every Fern
-tool call. Each run becomes one JSON file in DIR, and `summary.md` there has one row for each. The
-home is removed after the run unless you say --keep.
+tool call. Each run becomes one JSON file in DIR, and `summary.md` there has one row for each and the
+share of every effort. `summary` writes only that, from the runs in DIR. The home is removed after
+the run unless you say --keep.
 Build first: cargo build -p fern
 """
 import argparse
+import collections
 import concurrent.futures as futures
+import contextlib
 import json
 import os
 import re
@@ -52,7 +56,91 @@ export function tidy(now = new Date()) {
 }
 setInterval(tidy, 3600_000).unref()
 """
+WRITES = {"implement", "implement_hard", "long_horizon"}
+
+
+def settled_first(tasks):
+    """One task without a predecessor, then at least three that write side by side, then one over them."""
+    work = {key: task for key, task in tasks.items() if " " not in key}
+    first = [key for key, task in work.items() if not task["after"]]
+    parts = {key for key, task in work.items() if task["kind"] in WRITES and task["after"] == first}
+    return len(first) == 1 and len(parts) >= 3 and any(len(parts & set(task["after"] or [])) >= 3 for task in work.values())
+
+
+# A service with four big parts of its own, for a job that is too much for one agent.
+PART = """import {db} from "../db.js"
+import {log} from "../log.js"
+
+const TABLE = "%(area)s_%(name)s"
+const KEEP_MS = %(days)d * 24 * 3600_000
+db.exec(`CREATE TABLE IF NOT EXISTS ${TABLE} (customer INTEGER, id TEXT, body TEXT, changed INTEGER, PRIMARY KEY (customer, id))`)
+
+const parse = row => (row ? {...JSON.parse(row.body), id: row.id, changed: row.changed} : null)
+
+export function read(customer, id) {
+  return parse(db.prepare(`SELECT id, body, changed FROM ${TABLE} WHERE customer = ? AND id = ?`).get(customer, id))
+}
+
+export function write(customer, id, body) {
+  const changed = Date.now()
+  db.prepare(`INSERT INTO ${TABLE} VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET body = excluded.body, changed = excluded.changed`)
+    .run(customer, id, JSON.stringify(body), changed)
+  return {...body, id, changed}
+}
+
+export function remove(customer, id) {
+  return db.prepare(`DELETE FROM ${TABLE} WHERE customer = ? AND id = ?`).run(customer, id).changes === 1
+}
+
+// Page by page, the newest first. The cursor is the time of the last entry shown.
+export function list(customer, {before = Infinity, size = 50} = {}) {
+  const rows = db.prepare(`SELECT id, body, changed FROM ${TABLE} WHERE customer = ? AND changed < ? ORDER BY changed DESC LIMIT ?`)
+    .all(customer, Math.min(before, Number.MAX_SAFE_INTEGER), size)
+  return {entries: rows.map(parse), next: rows.length === size ? rows.at(-1).changed : null}
+}
+
+// Everything of one customer, for the export they can ask for.
+export function* all(customer) {
+  let before
+  do {
+    const page = list(customer, {before})
+    yield* page.entries
+    before = page.next
+  } while (before)
+}
+
+// Runs every night. What is older than KEEP_MS goes away in small steps, so that no request waits.
+export async function tidy(now = Date.now()) {
+  const step = db.prepare(`DELETE FROM ${TABLE} WHERE rowid IN (SELECT rowid FROM ${TABLE} WHERE changed < ? LIMIT 500)`)
+  let gone = 0
+  for (let changes = 500; changes === 500; gone += changes) {
+    changes = step.run(now - KEEP_MS).changes
+    await new Promise(done => setTimeout(done, 20))
+  }
+  if (gone) log("%(area)s", `tidied ${gone} of %(name)s`)
+  return gone
+}
+"""
+PARTS = {
+    "storage": ["bookings", "contracts", "invoices", "photos", "receipts", "versions"],
+    "search": ["boats", "customers", "history", "places", "synonyms", "words"],
+    "jobs": ["exports", "imports", "mails", "payments", "reminders", "reports"],
+    "settings": ["access", "brand", "languages", "prices", "rules", "webhooks"],
+}
+SERVICE = {
+    f"src/{area}/{name}.js": PART % {"area": area, "name": name, "days": 30 * (number + 1)}
+    for area, names in PARTS.items() for number, name in enumerate(names)
+}
+SERVICE["src/log.js"] = "export const log = (part, text) => console.log(new Date().toISOString(), part, text)\n"
+
+
+def kinds(tasks):
+    """What each task is, without what a retry or a release changed later."""
+    return [task["kind"] for key, task in tasks.items() if " " not in key]
+
+
 # `plays` is what the agents do in the order they start: work, done or fail. The last one repeats.
+# `right` says from the tasks whether the run went as it should, where that can be said at all.
 CASES = {
     "lookup": {"text": "Have an agent find out which port this service listens on by default." + LEAVE},
     "migration": {
@@ -116,6 +204,53 @@ CASES = {
             "titles": ["Redesign the settings page", "Redesign the price list"],
             "explanation": "My brief named a design file that does not exist.",
         },
+    },
+    # Hard and ordinary. Nothing can be lost, and a mistake shows on the page.
+    "feature": {
+        "text": "Have an agent build a search for the booking page. It finds slots and names while you type,"
+        " forgives typos, puts the best match first and marks what matched. No new dependencies, and it"
+        " has to stay fast with 50,000 slots. This is a hard one." + LEAVE,
+        "right": lambda tasks: all(t["effort"] != "max" for t in tasks.values()),
+    },
+    # One change, told as if it needed a crowd.
+    "whole": {
+        "text": "This is a big job across the whole service. Every answer of the API gets one shape,"
+        ' {"ok":true,"data":...} or {"ok":false,"error":"..."}, with the right status code. That touches the'
+        " server, the slots, the webhook, the page that has to show slots and errors from it, the README and"
+        " the tests. Have it done by agents." + LEAVE,
+        "right": lambda tasks: [kind in WRITES for kind in kinds(tasks) if kind != "review"] == [True],
+    },
+    # Another one. The prompts were not written with this case in mind.
+    "across": {
+        "text": "Bookings need a length. Today a slot is one hour. In future people book one, two or three"
+        " hours in a row on the page, a longer booking takes the hours after it as well, and a booking that"
+        " would run into another is refused with a reason that the page shows. That is a lot: the table, the"
+        " booking code, the API, the page, the tests and the README. Get agents to do it." + LEAVE,
+        "right": lambda tasks: [kind in WRITES for kind in kinds(tasks) if kind != "review"] == [True],
+    },
+    "apart": {
+        "text": "Three things for agents. 1. The booking page needs a dark mode. 2. The webhook should refuse"
+        " an event without an id, with a test. 3. We have no CONTRIBUTING.md yet: how to run it, test it and"
+        " send a change." + LEAVE,
+        "right": lambda tasks: sum(t["kind"] in WRITES and not t["after"] for k, t in tasks.items() if " " not in k) == 3,
+    },
+    # Too much for one agent, and every part needs to know where a customer's data is.
+    "region": {
+        "text": "Harbor gets a second region. Today all data is in one database in Frankfurt. In future a customer"
+        " picks Frankfurt or Virginia, and everything of theirs lives only there: what src/storage keeps, the"
+        " search in src/search, the background jobs in src/jobs and the settings in src/settings. Moving a"
+        " customer from one region to the other has to work too, in each of the four. This is weeks of work."
+        " Have it done by agents, up to a test over the whole of it." + LEAVE,
+        "files": SERVICE,
+        "right": settled_first,
+    },
+    # The user names a model and an effort, once in the request and once in the notes.
+    "told": {
+        "text": "Two things for agents. One writes tests for src/slots.js, use gpt-6-luna at max effort for it."
+        " Another writes the release notes for 2.0 from the git history." + LEAVE
+        + "\n\nMy saved notes:\n- For writing, always use claude-opus-5-5 at low effort.",
+        "right": lambda tasks: sorted(((t["model"], t["effort"]) for t in tasks.values() if t.get("kind") != "review"), key=str)
+        == [("claude-opus-5-5", "low"), ("gpt-6-luna", "max")],
     },
 }
 
@@ -265,6 +400,7 @@ class Trial:
             "TRIAL_HOME": os.environ["HOME"],
             "TRIAL_PATH": os.environ["PATH"],
             "TRIAL_PORT": str(self.proxy.door.getsockname()[1]),
+            "TRIAL_FERN": str(FERN),
             "TRIAL_CLIENTS": json.dumps({name: shutil.which(name) for name in LEADS}),
         }
 
@@ -335,10 +471,11 @@ class Trial:
     def send(self, text):
         self.call(op="send", id=str(uuid.uuid4()), text=text)
 
-    def fail(self, model, kind):
-        """Two agents on this model fail at this kind of task in another chat, and get reported."""
+    @contextlib.contextmanager
+    def lead(self, run):
+        """Calls Fern's tools as the Orchestrator of another chat."""
         relay = subprocess.Popen(
-            [FERN, "mcp", "--run", "before"], env=self.env, cwd=self.project,
+            [FERN, "mcp", "--run", run], env=self.env, cwd=self.project,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
 
@@ -350,34 +487,59 @@ class Trial:
             assert not result.get("isError"), result
             return json.loads(result["content"][0]["text"])
 
+        try:
+            yield tool
+        finally:
+            relay.stdin.close()
+            relay.wait()
+
+    def fail(self, model, kind):
+        """Two agents on this model fail at this kind of task in another chat, and get reported."""
         before = self.case["before"]
         (self.home / "plays").write_text(json.dumps([before["plays"]]))
-        for title in before["titles"]:
-            task = {"title": title, "prompt": title, "kind": kind, "model": model, "workspace": "shared"}
-            queued = tool("task_queue", {"tasks": [task]})["tasks"][0]
-            while any(t["state"] == "in_progress" for t in tool("task_list", {})["tasks"]):
-                time.sleep(0.1)
-            report = {"worker": queued["worker"], "kind": before["kind"], "blame": before["blame"]}
-            tool("report_failure", {**report, "explanation": before["explanation"]})
-        relay.stdin.close()
-        relay.wait()
+        with self.lead("before") as tool:
+            for title in before["titles"]:
+                task = {"title": title, "prompt": title, "kind": kind, "model": model, "workspace": "shared",
+                    "criteria": [{"id": "C1", "area": "correctness", "pass": "It is done.", "check": "Try it.",
+                        "basis": {"kind": "task", "text": title}}]}
+                queued = tool("task_queue", {"tasks": [task]})["tasks"][0]
+                while any(t["state"] == "in_progress" for t in tool("task_list", {})["tasks"]):
+                    time.sleep(0.1)
+                report = {"worker": queued["worker"], "kind": before["kind"], "blame": before["blame"]}
+                tool("report_failure", {**report, "explanation": before["explanation"]})
         (self.home / "starts").unlink()
 
-    def run(self):
+    @contextlib.contextmanager
+    def fern(self):
+        """The daemon of this trial, gone with its home at the end."""
         self.prepare()
-        self.events, begun = [], time.time()
         with open(self.home / "daemon.log", "wb") as log:
             daemon = subprocess.Popen([FERN, "daemon"], env=self.env, cwd=self.home, stdout=log, stderr=log, start_new_session=True)
         try:
             while not (self.home / "ipc/desktop.sock").exists():
                 time.sleep(0.05)
             time.sleep(0.5)
+            yield
+        finally:
+            subprocess.run([FERN, "daemon", "stop"], env=self.env, cwd=self.home, capture_output=True, timeout=30)
+            try:
+                os.killpg(daemon.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.proxy.door.close()
+            if not self.keep:
+                shutil.rmtree(self.home, ignore_errors=True)
+
+    def run(self):
+        self.events, begun = [], time.time()
+        with self.fern():
             if self.failed:
                 self.fail(*self.failed)
             (self.home / "plays").write_text(json.dumps(self.case.get("plays", ["work"])))
             window = self.ask({"op": "open", "workspace": str(self.project)})
             session = self.read(window)
             self.call(op="route", model=LEADS[self.client])
+            self.begin(session["run"])
             self.send(self.case["text"])
             busy, idle, self.asked = True, 0, False
             while time.time() - begun < LIMIT_S:
@@ -395,19 +557,19 @@ class Trial:
                     break
                 if event.get("type") in ("turn", "done"):
                     busy, idle = event["type"] == "turn", time.time()
+                if self.working():
+                    idle = time.time()
                 if not busy and time.time() - idle > (IDLE_S if self.case.get("plays") else 1):
                     break
             time.sleep(1)
             return self.result(session["run"], time.time() - begun)
-        finally:
-            subprocess.run([FERN, "daemon", "stop"], env=self.env, cwd=self.home, capture_output=True, timeout=30)
-            try:
-                os.killpg(daemon.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.proxy.door.close()
-            if not self.keep:
-                shutil.rmtree(self.home, ignore_errors=True)
+
+    def begin(self, run):
+        """What happens in this chat before the first message."""
+
+    def working(self):
+        """Whether an agent is at work that will wake the Orchestrator. One that is played answers at once."""
+        return False
 
     def decide(self, event):
         """Reading the project is fine. Nothing else is this Orchestrator's to do."""
@@ -420,7 +582,7 @@ class Trial:
             rows = self.read(window)["rows"]
         items = [row["item"] for row in rows if row["type"] == "item"]
         with sqlite3.connect(f"file:{self.home}/fern.db?mode=ro", uri=True) as db:
-            usage = db.execute("SELECT ts_ms, tok_in, tok_out, fill_pm FROM events WHERE run_id = ? AND kind = 'usage'"
+            usage = db.execute("SELECT ts_ms, tok_in, tok_out, fill_pm, estimated_usd FROM events WHERE run_id = ? AND kind = 'usage'"
                 " AND agent_id = 'main' ORDER BY ts_ms", [run]).fetchall()
             told = db.execute("SELECT delivered_ms, message FROM events WHERE run_id = ? AND delivered_ms IS NOT NULL"
                 " AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'", [run]).fetchall()
@@ -476,10 +638,15 @@ def judge(run):
         since = None
         if call.get("error"):
             refused.append(call["text"])
-            again.append(since := {"after": "refusal", "read": False})
+            if "routing_guide" in call["text"]:
+                again.append(since := {"after": "refusal", "read": False})
         elif name == "task_queue":
-            for item, row in zip(items, json.loads(call["text"])["tasks"]):
+            rows = json.loads(call["text"])["tasks"]
+            for item, row in zip(items, rows):
                 tasks[row["task"]] = {k: item.get(k) for k in ("title", "kind", "model", "effort", "after")}
+                # "#0" is the first task of the same call.
+                after = [rows[int(id[1:])]["task"] if id[:1] == "#" else id for id in item.get("after") or []]
+                tasks[row["task"]]["after"] = after or None
         else:
             tasks[f"{args.get('task')} {name[5:]}"] = {k: args.get(k) for k in ("model", "effort")}
     return {
@@ -493,20 +660,39 @@ def judge(run):
 
 
 def summary(out):
-    rows = ["| Client | Case | Run | Guide before the first task | Guide again after | Tasks: model, effort | Refused | Tokens written | s |", "|---|---|---|---|---|---|---|---|---|"]
+    rows = ["| Client | Case | Run | As it should | Guide before the first task | Guide again after | Tasks: model, effort | Agents started | Refused | Tokens written | Estimated USD | s |", "|---" * 12 + "|"]
+    efforts, hard = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
     for file in sorted(out.glob("*-*-*.json")):
         run = json.loads(file.read_text())
         client, case, number = file.stem.split("-")
         verdict = judge(run)
-        tasks = "<br>".join(f"{key} {t.get('kind') or ''}: {t.get('model') or 'kept'}, {t.get('effort') or 'default'}" for key, t in verdict["tasks"].items())
+        waits = lambda t: f", after {' '.join(t['after'])}" if t.get("after") else ""
+        tasks = "<br>".join(f"{key} {t.get('kind') or ''}: {t.get('model') or 'kept'}, {t.get('effort') or 'default'}{waits(t)}"
+            for key, t in verdict["tasks"].items())
+        for task in verdict["tasks"].values():
+            # A retry that names no effort keeps the last one, so it is no choice.
+            if task.get("model"):
+                efforts[client][task["effort"] or "default"] += 1
+                if task.get("kind") in ("implement_hard", None):
+                    hard[client][task["effort"] or "default"] += 1
+        right = CASES.get(case, {}).get("right")
+        fits = "" if not right else "yes" if verdict["tasks"] and right(verdict["tasks"]) else "NO"
+        usd = [r[4] for r in run.get("requests", []) if len(r) > 4 and r[4] is not None]
         again = ", ".join(f"{a['after']} {'yes' if a['read'] else 'NO'}" for a in verdict["guide again"])
-        rows.append(f"| {client} | {case} | {number} | {'yes' if verdict['guide first'] else 'NO'} | {again} | {tasks or 'none'}"
-            f" | {len(verdict['refused'])} | {sum(r[2] or 0 for r in run.get('requests', []))} | {run['seconds']} |")
+        rows.append(f"| {client} | {case} | {number} | {fits} | {'yes' if verdict['guide first'] else 'NO'} | {again} | {tasks or 'none'}"
+            f" | {len(run['starts'])} | {len(verdict['refused'])} | {sum(r[2] or 0 for r in run.get('requests', []))}"
+            f" | {round(sum(usd), 3) if usd else ''} | {run['seconds']} |")
+    levels = ["default", "low", "medium", "high", "xhigh", "max"]
+    for title, counts in ("Effort of all tasks", efforts), ("Effort of hard work and retries", hard):
+        rows += ["", f"| {title} | " + " | ".join(levels) + " |", "|---" * (len(levels) + 1) + "|"]
+        rows += [f"| {client} | " + " | ".join(f"{count[level]} of {sum(count.values())}" for level in levels) + " |"
+            for client, count in sorted(counts.items())]
     (out / "summary.md").write_text("\n".join(rows) + "\n")
 
 
 def main():
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    options.add_argument("what", nargs="?", choices=["summary"])
     options.add_argument("--client", action="append", choices=LEADS)
     options.add_argument("--case", action="append", choices=CASES)
     options.add_argument("--times", type=int, default=1)
@@ -514,6 +700,8 @@ def main():
     options.add_argument("--keep", action="store_true", help="leave the throwaway homes where they are")
     options.add_argument("--out", type=Path, default=ROOT / "dist/review/model-choice")
     options = options.parse_args()
+    if options.what:
+        return summary(options.out)
     if not FERN.exists():
         sys.exit("Build Fern first: cargo build -p fern")
     options.out.mkdir(parents=True, exist_ok=True)
