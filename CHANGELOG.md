@@ -2,6 +2,66 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.1.0] - 2026-12-23
+
+Fern keeps one session, and the Orchestrator chooses the model and effort of every task. Fern Desktop bundles its own daemon. If you also use the standalone CLI, update both to 1.1.0.
+
+**Before upgrading**, finish active work, choose **Stop Fern and all workers** under **Settings > Advanced** and quit Desktop. With only the CLI, run `fern stop`. Back up `fern.db` and any `fern.db-wal` and `fern.db-shm` files beside it. On a Mac, keep the old app, because 1.0.2 has no Mac download. The database stays at v18, so 1.0.2 can open it, but 1.0.2 ignores what 1.1.0 added, such as the session. To [go back](https://fern-agent.com/docs/#go-back), restore the previous app and its matching backup together.
+
+**When you first open it**, your last chat continues as the session. Its earlier messages stay with its client, and a note says how to read them. The app no longer lists your other saved chats, but keeps the list, so the previous version still has it if you roll back. Fern also removes the worktrees of finished agents from earlier runs when nothing would be lost, and keeps their branches.
+
+### One session
+
+- The daemon runs the Orchestrator and saves the conversation on your computer, so closing the window stops nothing. A second launch brings the open window forward.
+- `/restart` opens an empty session with the same folder, client, model and effort. Fern deletes the old conversation 30 days later. It replaces **New chat**, **Recent chats**, `/new`, `/resume` and **Cmd+N**.
+- The session goes on after its client, its workspace or the daemon fails. A damaged database is set aside for 30 days, and a new one takes its place.
+- A daemon restart ends unfinished agents instead of resuming them, also in `fern` terminal chats. The Orchestrator gets their results and can start them again.
+
+### Models, tasks and worktrees
+
+- The Orchestrator chooses the model and effort of every task. Fern only checks that the model can start. `size` is gone from `task_queue`, and `model` is required. Older chats that queue without a model get a refusal that lists the models.
+- The Orchestrator now writes criteria for each task it queues, and `task_queue` needs them. It grades the finished work against them with `task_grade`, and tasks that depend on one start only once all its criteria pass. Agents get only their task. The task's details show criteria, grades and evidence.
+- Connected work stays with one agent, and only parts that can be checked alone run in parallel. The Orchestrator takes the lowest effort it is confident in and `max` only when a mistake could lose data or go unnoticed, a cause is still unknown or a lower effort fell short. It can hand much reading, searching and long test runs to a small, fast model.
+- A retry keeps its model and effort. A stopped or cancelled agent no longer counts against its model.
+- Recorded failures survive a restart of the daemon. They stay on your computer for 14 days by default, longer until a plan limit resets.
+- The limit on agent starts (`limits.starts`) counts per day, not for a whole session.
+- Each reply is tied to the message it answers, and a result names the messages it replies to.
+- Fern removes the worktree of a finished agent after an hour when nothing would be lost. The branch stays, and a message to the agent brings the folder back.
+- Fern suggests a note after you make the same correction on two days.
+
+### Keep awake
+
+- Fern now keeps the computer awake while agents work, with the lid open. **Settings > Keep awake while agents work** turns it off, or adds the closed lid. On a Mac, the closed lid needs an administrator password once.
+
+### Viewer, Settings and privacy
+
+- The viewer opens nearly any file type and colors code in about 70 languages. The Orchestrator opens important files itself, and only offers them with **Show** while you read. The viewer also shows the changes of a removed worktree.
+- **Connections** is now **MCP servers**, with each client's own servers. **Local activity** is now **Event log**.
+- **Settings > Advanced** no longer starts or continues client sessions, and `fern desktop --attach` is gone. **Open Agent View** stays. With Antigravity it still lists that client's conversations.
+- Settings links the new Privacy and Terms pages. Signing in no longer asks about sharing. This version sends no failure reports and deletes any left waiting.
+- A new logo and icons. The sidebar draws each message between agents as a frond.
+
+### Mac
+
+- Every release now has the Mac app, as disk images for Apple silicon and Intel. It needs macOS 13.3 or newer. An Intel build on Apple silicon says so.
+
+### Fixes
+
+- On Linux, the install script no longer replaces the `fern` that Fern Desktop brings, which kept the app from starting.
+- A slow reply says why it waits, and **Escape** stops it even when the client never pauses.
+- A follow-up stays visible when its turn ends before the client confirms it. One that Codex had not read when you stopped waits again and is not lost.
+- Claude sessions compact between turns. With Claude and Codex, **Escape** lets a running compaction finish, so the next message does not start it again. A long chat shows that it is compacting instead of **Working**.
+- An interrupted command shows as interrupted, not declined. A declined permission request says why.
+- `fern stop` only stops the daemon of its own `FERN_HOME`. After **Stop Fern and all agents**, Fern stays stopped until you start it or send a message.
+- A handoff keeps its card and its result until you send or dismiss it, also in a new window. Its buttons stay in view. An update of the daemon waits for it.
+- A late answer to an approval or a question never reaches a newer one. A permission request with characters nobody can see is declined.
+- A finished agent can be resumed for as long as its session is open, not only for a day.
+- Quitting Fern and opening it again at once no longer ends in "Fern could not start".
+- A client that is signed out or not installed says so and names the command or page that helps. Its errors show no terminal color codes.
+- With Antigravity as Orchestrator, queued tasks also start between its turns. It goes on when its conversation is gone, and asks you in its reply.
+- An approval is no longer declined because of the name of its folder, such as `token-service`.
+- An agent keeps its results and unread messages when the database is busy or its turn ends early. The daemon stays responsive when something around it is slow or broken.
+
 ## [1.0.2] - 2026-12-22
 
 Fern Desktop bundles its own engine. If you also use the standalone CLI, update both to 1.0.2.
