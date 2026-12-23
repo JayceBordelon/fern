@@ -68,7 +68,7 @@ fn entries(root: &Path, runs: Option<&Path>) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(paths))
 }
 
-fn open_file(path: &Path) -> Result<fs::File> {
+pub(super) fn open_file(path: &Path) -> Result<fs::File> {
     let file = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -166,7 +166,8 @@ pub(super) fn remove_unchanged(path: &Path) -> Result<()> {
         fs::read(&baseline)? == fingerprint(path, &paths)?,
         "changed copy"
     );
-    fs::remove_dir_all(path)?;
+    let garbage = super::garbage(path);
+    fs::rename(path, &garbage)?;
     fs::remove_file(baseline)?;
-    Ok(())
+    Ok(fs::remove_dir_all(garbage)?)
 }

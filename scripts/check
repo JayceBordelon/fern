@@ -1,6 +1,6 @@
 #!/bin/sh
 # Test with a private home. Loopback tests bind their own ephemeral ports.
-# CI runs one part at a time: ./scripts/check lint or ./scripts/check test [cargo test options].
+# One part: ./scripts/check lint, or test or desktop with any cargo nextest options, such as a test name.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -12,7 +12,11 @@ lint() {
   cargo clippy --locked --all-targets --all-features -- -D warnings
 }
 tests() {
-  cargo test --locked --all-features "$@"
+  cargo nextest run --locked --all-features "$@"
+}
+# The app is a workspace of its own, where cargo nextest would not find the config.
+desktop() {
+  tests --manifest-path desktop/src-tauri/Cargo.toml --config-file .config/nextest.toml "$@"
 }
 case "${1:-all}" in
   lint) lint ;;
@@ -20,13 +24,17 @@ case "${1:-all}" in
     shift
     tests "$@"
     ;;
+  desktop)
+    shift
+    desktop "$@"
+    ;;
   all)
     lint
     tests
     ./scripts/package
     ;;
   *)
-    echo 'usage: ./scripts/check [lint|test [options]]' >&2
+    echo 'usage: ./scripts/check [lint|test [options]|desktop [options]]' >&2
     exit 2
     ;;
 esac

@@ -13,6 +13,7 @@ function element(localName){
     get childNodes(){return this.children;},
     set textContent(text){this.children=text?[text]:[];},
     get textContent(){return this.children.map(n=>n.textContent??n).join("");},
+    addEventListener(type,act){this["on"+type]=act;},
     scrollIntoView(){},setSelectionRange(v){this.selectionStart=this.selectionEnd=v;},
     querySelectorAll(tag){
       const matches=[];
@@ -31,6 +32,8 @@ function setup(t){
     getElementById:id=>nodes[id]??=element("div"),addEventListener(){},dispatchEvent(event){nodes.event=event;}};
   globalThis.ResizeObserver=class{observe(){}};
   globalThis.matchMedia=()=>({matches:true});
+  globalThis.cancelAnimationFrame=()=>{};
+  globalThis.getSelection=()=>({isCollapsed:true});
   const timeline=new Timeline({formatError:()=>assert.fail("markdown failed"),restore:value=>{nodes.restored=value;}});
   t.after(()=>timeline.clear());
   timeline.state("turn");timeline.begin("test","Astra","High");
@@ -51,6 +54,7 @@ test("Output growing before a queued scroll keeps following, but scrolling up pa
   log.onscroll();
   tl.scroll();
   assert.equal(log.scrollTop,480);
+  log.onwheel({deltaX:0,deltaY:-300});
   log.scrollTop=180;
   log.onscroll();
   log.scrollHeight+=150;
@@ -114,7 +118,7 @@ test("Compaction before the first turn is named and explained, then clears",t=>{
   // Stop waits for the summary, because the next message would need it again.
   tl.state("stop",false,"Claude Code",true);
   assert.equal(nodes.operation.textContent,"Stopping once the context is compacted…");
-  assert.match(nodes.metrics.textContent,/Stop again to stop now/);
+  assert.match(nodes.metrics.textContent,/Stop again to interrupt now/);
   assert.equal(nodes.escape.hidden,false);
   tl.state("");tl.state("turn");
   assert.equal(nodes.operation.textContent,"Working…");

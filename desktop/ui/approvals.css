@@ -14,7 +14,7 @@
 .claude-questions legend,.claude-questions strong { color:var(--sprout); font-size:15px; font-weight:630; white-space:pre-wrap; }
 .claude-questions small { display:block; margin-top:4px; color:var(--secondary); font-size:13px; }
 .claude-questions pre { margin:5px 0; font:13px/1.5 var(--mono); white-space:pre-wrap; }
-#chat .claude-questions label { flex-direction:row; gap:9px; align-items:baseline; cursor:pointer; color:var(--title); font-size:14px; }
+#chat .claude-questions label { flex-direction:row; gap:9px; align-items:baseline; min-height:24px; cursor:pointer; color:var(--title); font-size:14px; }
 #chat .claude-questions input:is([type=radio],[type=checkbox]) { flex:none; width:15px; height:15px; margin:0; padding:0; }
 .claude-questions .actions small { margin-right:auto; color:var(--warning); }
 .claude-questions p { margin:5px 0 10px; white-space:pre-wrap; }

@@ -2,19 +2,26 @@
 //! Commands, URLs, sign-ins and errors stay with the client. No function here returns one.
 //!
 //! Every function returns the same snapshot:
-//! `{harness, state, checked_ms, complete, servers: [{name, status, tools?}]}`.
+//! `{harness, state, checked_ms, complete, workers, servers: [{name, status, tools?, plugin?}]}`.
 //! - `state` is `ok`, `missing` (not installed), `timeout`, `config` (bad settings file) or `failed`.
 //! - `complete` is false when part of the answer was not understood, so `servers` can be short.
 //! - `status` is `connected`, `configured` (listed but not tested), `auth`, `approval`, `denied`,
 //!   `disabled`, `unchecked` (the client does not trust the folder), `failed` or `unknown`.
 //! - `tools` holds bare tool names. It is absent when the client did not report them.
+//! - `plugin` marks a server listed by an enabled Antigravity plugin.
+//! - `plugins_unavailable` is true if Antigravity's plugin list could not be read.
+//! - `workers` says which Fern workers can reach these servers (`all`, `full` or `none`).
 //!
 //! A check also sets `rosetta` when the client is an Intel program on a Mac with Apple silicon.
 use crate::{chip, harness, local, now_ms};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{env, ffi::OsStr, path::Path, process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use tokio::{
+    io::AsyncReadExt,
+    process::Command,
+    time::{Instant, timeout_at},
+};
 
 // Claude Code starts each server it has approved and waits for an answer.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -51,7 +58,7 @@ pub(crate) fn worker_reaches(harness: &str, full: bool) -> bool {
     })
 }
 
-/// Run `claude mcp list` or `agy mcp list` in a workspace the user opened, and only when they ask.
+/// Ask for the client's servers in a workspace the user opened, and only when they ask.
 /// Claude Code can start approved servers there. The snapshot also names the `workspace` by its ID.
 /// Fails only for another client or a bad workspace.
 pub async fn discover(harness: &str, cwd: &Path) -> Result<Value> {
@@ -82,16 +89,39 @@ async fn check(
     let workspace = local::workspace_id(cwd)?;
     let root = cwd.canonicalize()?;
     let client = harness::desktop_harness(harness, "", exe, path, &root).await;
+    let args: &[&str] = if harness == "agy" {
+        &["--no-server", "mcp", "list"]
+    } else {
+        &["mcp", "list"]
+    };
+    let deadline = Instant::now() + limit;
+    let mut plugins_unavailable = false;
     let (state, list) = match &client {
         Err(_) => ("missing", Listing::default()),
-        Ok(client) => match timeout(limit, ask(&client.exe, &client.path, &root)).await {
+        Ok(client) => match timeout_at(deadline, ask(&client.exe, &client.path, &root, args)).await
+        {
             Err(_) => ("timeout", Listing::default()),
             Ok(Reply::Config) if harness == "agy" => ("config", Listing::default()),
             Ok(Reply::Config | Reply::Failed) => ("failed", Listing::default()),
-            Ok(Reply::Ok(text)) => ("ok", read(harness, &text)),
+            Ok(Reply::Ok(text)) => {
+                let mut list = read(harness, &text);
+                if harness == "agy" {
+                    let args = &["--no-server", "plugin", "list", "--json"];
+                    let plugins = ask(&client.exe, &client.path, &root, args);
+                    plugins_unavailable = match timeout_at(deadline, plugins).await {
+                        Ok(Reply::Ok(json)) => list.plugins(&json).is_err(),
+                        _ => true,
+                    };
+                    list.complete &= !plugins_unavailable;
+                }
+                ("ok", list)
+            }
         },
     };
     let mut view = snapshot(harness, state, list);
+    if plugins_unavailable {
+        view["plugins_unavailable"] = true.into();
+    }
     view["workspace"] = workspace.into();
     view["rosetta"] = client
         .is_ok_and(|client| chip::needs_rosetta(&client.exe, &client.path))
@@ -129,14 +159,14 @@ async fn read_bounded(pipe: impl tokio::io::AsyncRead + Unpin) -> std::result::R
 }
 
 /// The client's errors can quote its configuration, so stderr is read bounded, classified and dropped.
-async fn ask(exe: &Path, path: &OsStr, root: &Path) -> Reply {
+async fn ask(exe: &Path, path: &OsStr, root: &Path, args: &[&str]) -> Reply {
     let mut command = Command::new(exe);
     harness::clean_env(&mut command);
     for name in ["FERN_RUN", "FERN_AGENT", "FORCE_COLOR"] {
         command.env_remove(name);
     }
     let Ok(mut child) = command
-        .args(["mcp", "list"])
+        .args(args)
         .current_dir(root)
         .env("PATH", path)
         .env("NO_COLOR", "1")
@@ -179,24 +209,53 @@ struct Listing {
 
 impl Listing {
     /// Keep the first row for a name. An odd name, a repeat or a very long list is never shown as complete.
-    fn add(&mut self, name: &str, status: &str, tools: Option<Vec<String>>) {
+    fn add(&mut self, name: &str, status: &str, tools: Option<Vec<String>>) -> Option<&mut Value> {
         if !label(name)
             || self.servers.len() == MAX_SERVERS
             || self.servers.iter().any(|row| row["name"] == name)
         {
             self.complete = false;
-            return;
+            return None;
         }
         let mut row = json!({"name":name,"status":status});
         if let Some(tools) = tools {
             row["tools"] = tools.into();
         }
         self.servers.push(row);
+        self.servers.last_mut()
+    }
+
+    // `agy mcp list` omits plugins. Ask the client which ones are enabled without opening their
+    // configuration files. The plugin list reports names, never individual server health.
+    fn plugins(&mut self, text: &str) -> serde_json::Result<()> {
+        #[derive(serde::Deserialize)]
+        struct Plugin {
+            enabled: bool,
+            #[serde(default, rename = "mcpServers")]
+            servers: Vec<String>,
+        }
+        let plugins = serde_json::from_str::<Vec<Plugin>>(text)?;
+        for plugin in plugins.into_iter().filter(|plugin| plugin.enabled) {
+            for name in plugin.servers {
+                if let Some(row) = self.add(&name, "configured", None) {
+                    row["plugin"] = true.into();
+                }
+            }
+        }
+        Ok(())
     }
 }
 
 fn snapshot(harness: &str, state: &str, list: Listing) -> Value {
-    json!({"harness":harness,"state":state,"checked_ms":now_ms(),"complete":list.complete,"servers":list.servers})
+    let workers = if worker_reaches(harness, false) {
+        "all"
+    } else if worker_reaches(harness, true) {
+        "full"
+    } else {
+        "none"
+    };
+    json!({"harness":harness,"state":state,"checked_ms":now_ms(),
+        "complete":list.complete,"workers":workers,"servers":list.servers})
 }
 
 /// Slashes and equals signs are refused, so a path, URL or setting cannot pass for a name.
@@ -408,6 +467,7 @@ fn claude_prefix(server: &str) -> String {
 mod tests {
     use super::*;
     use std::{fs, io::Read, os::unix::fs::PermissionsExt};
+    use tokio::time::timeout;
 
     fn rows(view: &Value) -> Vec<(&str, &str)> {
         view["servers"]
@@ -606,8 +666,7 @@ mod tests {
 
     #[test]
     fn worker_access_matches_the_launch_flags() {
-        // These flags keep your servers out of a worker. Dropping one has to change WORKERS and the
-        // Settings table too. The tests beside the flags cover when each applies.
+        // These flags keep your servers out of a worker. The tests beside the flags cover when each applies.
         let source = include_str!("harness.rs");
         let launch = source.split("#[cfg(test)]").next().unwrap();
         for flag in [
@@ -622,12 +681,71 @@ mod tests {
             |full| ["codex", "claude", "agy", "other"].map(|name| worker_reaches(name, full));
         assert_eq!(reach(false), [false, false, true, false]);
         assert_eq!(reach(true), [false, true, true, false]);
+        for (client, workers) in [("codex", "none"), ("claude", "full"), ("agy", "all")] {
+            assert_eq!(listed(client, EMPTY)["workers"], workers);
+        }
     }
 
     fn client(dir: &Path, name: &str, script: &str) {
         let exe = dir.join(name);
         fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn antigravity_merges_only_names_from_enabled_plugins() {
+        let (bin, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let global = "NAME     TYPE   STATUS    COMMAND/URL\nreports  stdio  disabled  PRIVATE";
+        for (servers, plugins, expected, complete, unavailable) in [
+            (
+                EMPTY,
+                r#"echo '[{"enabled":true,"path":"PRIVATE","mcpServers":["maps","trails"]},
+                {"enabled":false,"mcpServers":["PRIVATE"]},{"enabled":true}]'"#,
+                vec![("maps", "configured"), ("trails", "configured")],
+                true,
+                false,
+            ),
+            (
+                global,
+                r#"echo '[{"enabled":true,"mcpServers":["reports","docs","https://PRIVATE"]}]'"#,
+                vec![("reports", "disabled"), ("docs", "configured")],
+                false,
+                false,
+            ),
+            (
+                global,
+                r#"echo '[{"enabled":true,"mcpServers":[{"name":"PRIVATE"}]}]'"#,
+                vec![("reports", "disabled")],
+                false,
+                true,
+            ),
+            (
+                global,
+                "echo PRIVATE >&2; exit 1",
+                vec![("reports", "disabled")],
+                false,
+                true,
+            ),
+        ] {
+            let script = format!(
+                r#"case "$*" in
+                "--no-server mcp list") echo '{servers}' ;;
+                "--no-server plugin list --json") {plugins} ;;
+                *) exit 1 ;;
+            esac"#
+            );
+            client(bin.path(), "agy", &script);
+            let view = discover_in(bin.path().as_os_str(), "agy", root.path(), None)
+                .await
+                .unwrap();
+            assert_eq!(rows(&view), expected);
+            assert_eq!(view["complete"], complete);
+            assert_eq!(view["plugins_unavailable"] == true, unavailable);
+            for row in view["servers"].as_array().unwrap() {
+                assert_eq!(row["plugin"] == true, row["name"] != "reports");
+            }
+            assert!(!view.to_string().contains("PRIVATE"));
+        }
     }
 
     #[tokio::test]
@@ -818,7 +936,11 @@ echo PRIVATE >&2"#,
         assert!(!flooded.to_string().contains(canary));
 
         // Healthy agy after fixing config returns ok.
-        client(bin.path(), "agy", "echo 'No MCP servers configured.'");
+        client(
+            bin.path(),
+            "agy",
+            r#"if [ "$2" = plugin ]; then echo '[]'; else echo 'No MCP servers configured.'; fi"#,
+        );
         let healthy = discover_in(path, "agy", &work, None).await.unwrap();
         assert_eq!(
             (&healthy["state"], &healthy["complete"], &healthy["servers"]),

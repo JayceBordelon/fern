@@ -1,4 +1,4 @@
-//! Share the same destination check for chat links, previews and explicit reveals.
+//! Share the same destination check for links in replies, previews and explicit reveals.
 use super::{Chat, Result};
 use reqwest::Url;
 use std::path::{Path, PathBuf};
@@ -47,16 +47,12 @@ pub(crate) fn file_destination(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn open_reference(chat: State<'_, Chat>, key: u64, href: String) -> Result<()> {
-    let root = chat
-        .0
-        .lock()
-        .await
-        .as_ref()
-        .filter(|s| s.key == key)
-        .ok_or("Reopen this chat to follow the link.")?
-        .workspace
-        .clone();
+pub async fn open_reference(chat: State<'_, Chat>, href: String) -> Result<()> {
+    let root = {
+        let session = chat.shown.lock().await;
+        session.as_ref().and_then(|s| s.workspace.clone())
+    }
+    .ok_or("This session has no workspace yet.")?;
     let dest = tokio::task::spawn_blocking(move || destination(&root, &href))
         .await
         .ok()
@@ -65,7 +61,7 @@ pub async fn open_reference(chat: State<'_, Chat>, key: u64, href: String) -> Re
     open(dest, false).await
 }
 
-/// Opens one of Fern's own pages, which needs no chat.
+/// Opens one of Fern's own pages, which needs no session.
 #[tauri::command]
 pub async fn open_page(page: String) -> Result<()> {
     let url = fern_page(&page).ok_or("Fern has no such page.")?;
@@ -113,7 +109,7 @@ async fn open(dest: Destination, browser: bool) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn only_fern_pages_open_without_a_chat() {
+    fn only_fern_pages_open_without_a_session() {
         for (page, url) in [
             ("privacy", Some("https://fern-agent.com/privacy")),
             ("terms", Some("https://fern-agent.com/terms")),

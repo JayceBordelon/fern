@@ -94,7 +94,7 @@ export function createQuestions(focusChat) {
       clear()
     }
     detail.settled = result => {
-      answer.delivered = result === "sent" || result === "steered"
+      answer.delivered = result === "sent"
       if (result === "removed" && sent.get(question.seq) === answer) sent.delete(question.seq)
     }
   })

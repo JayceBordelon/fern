@@ -85,6 +85,7 @@ fn a_request_names_one_exact_call_and_its_errors_repeat_nothing() {
         (arg("nested", json!({"password":1})), "credential"),
         (arg("note", json!("ghp_0123456789abcdef")), "credential"),
         (arg("body", json!("Hello\u{202e}Ana")), "invisible"),
+        (arg("body", json!("Hello\u{3164}Ana")), "invisible"),
         (arg("bo\u{200b}dy", json!("Hello Ana")), "invisible"),
         (arg("body", json!("x".repeat(MAX_ARGUMENTS))), "16 KB"),
     ] {
@@ -144,7 +145,8 @@ fn row(driver: &str, args: Value) -> Value {
         }
         _ => {
             json!({"event":"step_update","step_update":{"step_index":3,"step_type":"tool","state":"DONE",
-            "tool_info":{"name":TOOL,"parameters":args.to_string(),"error":null}}})
+            "tool_info":{"name":"call_mcp_tool","error":null,
+                "parameters":{"ServerName":"fern","ToolName":"handoff","Arguments":args}}}})
         }
     }
 }
@@ -163,7 +165,6 @@ fn a_card_comes_only_from_the_main_agents_finished_fern_call() {
         for (key, value) in [
             ("type", json!("handoff")),
             ("state", json!("ask")),
-            ("request", json!(1)),
             ("driver", json!(driver)),
             ("clients", clients),
             ("server", json!("mail")),
@@ -178,6 +179,15 @@ fn a_card_comes_only_from_the_main_agents_finished_fern_call() {
         let shown = event["arguments"].as_str().unwrap();
         assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), right());
         assert!(desk.observe(&row(driver, send())).is_empty(), "{driver}");
+        // What nobody would see is an escape on the card.
+        let args = arg("body", json!("à\u{a0}la 👩\u{200d}💻"));
+        let event = desk.observe(&row(driver, args.clone())).remove(0);
+        let shown = event["arguments"].as_str().unwrap();
+        assert!(shown.contains(r"à\u00a0la 👩\u200d💻"), "{shown}");
+        assert_eq!(
+            serde_json::from_str::<Value>(shown).unwrap(),
+            args["arguments"]
+        );
         assert!(
             desk.observe(&row(driver, json!({"server":"mail"})))
                 .is_empty()
@@ -205,7 +215,17 @@ fn a_card_comes_only_from_the_main_agents_finished_fern_call() {
         (
             "agy",
             "/step_update/tool_info/name",
-            json!("mcp__fern__say"),
+            json!("mcp_other_handoff"),
+        ),
+        (
+            "agy",
+            "/step_update/tool_info/parameters/ServerName",
+            json!("other"),
+        ),
+        (
+            "agy",
+            "/step_update/tool_info/parameters/ToolName",
+            json!("say"),
         ),
     ] {
         let mut row = row(driver, send());
@@ -220,30 +240,31 @@ fn a_card_comes_only_from_the_main_agents_finished_fern_call() {
 #[test]
 fn one_approval_covers_one_request_and_one_client() {
     let mut desk = Desk::new("claude");
-    assert!(desk.approve(1, "codex").is_err());
-    desk.observe(&row("claude", send()));
+    let ask = |desk: &mut Desk| desk.observe(&row("claude", send()))[0]["request"].as_u64();
+    let first = ask(&mut desk).unwrap();
     // Neither the driver, nor a client that never asks Fern, nor an unknown one.
     for client in ["claude", "agy", "other", ""] {
-        assert!(desk.approve(1, client).is_err(), "{client}");
+        assert!(desk.approve(first, client).is_err(), "{client}");
     }
-    let grant = desk.approve(1, "codex").ok().unwrap();
+    let grant = desk.approve(first, "codex").ok().unwrap();
     assert_eq!(grant.client(), "codex");
-    assert!(desk.approve(1, "codex").is_err());
-    assert!(desk.decline(1).is_none());
-    desk.stop(2);
+    assert!(desk.approve(first, "codex").is_err());
+    assert!(desk.decline(first).is_none());
+    desk.stop(first + 1);
     assert!(!grant.stop.is_cancelled());
-    desk.stop(1);
+    desk.stop(first);
     assert!(grant.stop.is_cancelled());
 
     // A declined call can be asked for again, and the card says so.
-    assert_eq!(desk.observe(&row("claude", send()))[0]["request"], 2);
+    let second = ask(&mut desk).unwrap();
     assert_eq!(
-        desk.decline(2).unwrap(),
-        json!({"type":"handoff","request":2,"state":"done","client":null,"status":"not_run",
+        desk.decline(second).unwrap(),
+        json!({"type":"handoff","request":second,"state":"done","client":null,"status":"not_run",
             "reason":"declined","server":"mail","operation":"send"})
     );
-    assert!(desk.approve(2, "codex").is_err());
-    assert_eq!(desk.observe(&row("claude", send()))[0]["repeat"], true);
+    assert!(desk.approve(second, "codex").is_err());
+    let again = desk.observe(&row("claude", send())).remove(0);
+    assert_eq!(again["repeat"], true);
     for n in 0..MAX_OPEN {
         let events = desk.observe(&row("claude", arg("n", json!(n))));
         let full = n == MAX_OPEN - 1;
@@ -252,7 +273,8 @@ fn one_approval_covers_one_request_and_one_client() {
     }
 
     // Leaving the chat ends what it started.
-    let grant = desk.approve(3, "codex").ok().unwrap();
+    let request = again["request"].as_u64().unwrap();
+    let grant = desk.approve(request, "codex").ok().unwrap();
     drop(desk);
     assert!(grant.stop.is_cancelled());
 }
@@ -857,4 +879,20 @@ fn a_server_name_that_names_a_placeholder_stays_literal_in_the_brief() {
         brief.contains("Arguments:\n{\n  \"path\": \"FERN_ARGUMENTS\"\n}\n\n"),
         "{brief}"
     );
+}
+
+#[test]
+fn a_card_names_the_model_and_effort_of_each_route() {
+    let labels = super::routes();
+    for (client, provider) in [("claude", "Claude"), ("codex", "Codex")] {
+        let (model, effort) = super::route(client).unwrap();
+        let models = crate::lead::models();
+        let entry = models.iter().find(|m| m["id"] == model).unwrap();
+        assert_eq!(entry["harness"], client);
+        let levels = entry["efforts"].as_array().unwrap();
+        assert!(levels.iter().any(|e| e == effort));
+        let name = entry["name"].as_str().unwrap();
+        assert_eq!(labels[client], format!("{provider} {name} · {effort}"));
+    }
+    assert!(super::route("agy").is_none());
 }

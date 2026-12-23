@@ -87,6 +87,8 @@ impl Daemon {
             .and_then(|l| l.checkout.clone())
         {
             trees.insert("lead".into(), tree);
+        } else if let Some(tree) = self.session.checkout(run) {
+            trees.insert("lead".into(), tree);
         }
         trees.into()
     }
@@ -104,7 +106,7 @@ impl Daemon {
     }
 
     /// The queue pauses without an Orchestrator, so viewers and the dispatcher hear of it.
-    fn queue_changed(self: &App, run: &str) {
+    pub(crate) fn queue_changed(self: &App, run: &str) {
         let (app, run) = (self.clone(), run.to_owned());
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
@@ -120,10 +122,18 @@ impl Daemon {
         self.relays.leads.lock().unwrap().contains_key(run)
     }
 
+    /// Whether a run has an Orchestrator. The client of an awake session can end after every turn.
+    pub(crate) fn led(&self, run: &str) -> bool {
+        self.lead_connected(run) || self.session.awake(run)
+    }
+
     pub(crate) fn cleanup_disconnected_run(&self, run: &str) {
         // Keep a reconnect from reusing tmp until the old directory has moved.
         let leads = self.relays.leads.lock().unwrap();
-        if !leads.contains_key(run) && self.workers.clear_finished_mailboxes(run) {
+        if !leads.contains_key(run)
+            && !self.session.awake(run)
+            && self.workers.clear_finished_mailboxes(run)
+        {
             self.files.close(run);
             if crate::workspace::valid_run(run)
                 && let Ok(root) = crate::workspace::root()
@@ -145,7 +155,10 @@ impl Daemon {
     ) -> Result<Arc<Connection>> {
         ensure!(crate::workspace::valid_run(run), "Invalid run.");
         let mut leads = self.relays.leads.lock().unwrap();
-        self.workers.check_lead(pid)?;
+        ensure!(
+            !self.workers.runs(pid)?,
+            "A worker or its shell cannot register as the Orchestrator. Use the worker's Fern tools."
+        );
         ensure!(
             !leads.contains_key(run),
             "An Orchestrator relay is already connected."

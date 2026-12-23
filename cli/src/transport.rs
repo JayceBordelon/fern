@@ -7,8 +7,9 @@ use std::{
     env,
     ffi::OsStr,
     fs,
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
-    path::Path,
+    io::Write,
+    os::unix::{ffi::OsStringExt, fs::OpenOptionsExt, process::CommandExt},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -58,6 +59,34 @@ fn launch(mut command: Command) -> Result<()> {
     });
     Ok(())
 }
+
+/// Marks that the user stopped the daemon. It stays until the next daemon starts, so a crash
+/// leaves none.
+fn stop_mark() -> PathBuf {
+    state_dir().join("stopped")
+}
+pub(crate) fn mark_stopped() {
+    if let Err(error) = fs::write(stop_mark(), "") {
+        eprintln!("fern: could not mark the daemon as stopped: {error}");
+    }
+}
+/// The app starts no daemon then, until the user asks for one.
+pub fn stopped() -> bool {
+    stop_mark().exists()
+}
+/// The user asks for Fern again.
+pub fn clear_stopped() {
+    let _ = fs::remove_file(stop_mark());
+}
+
+/// The state folder as a stop names it, the same for every spelling of its path. Two folders can use the
+/// same ports, so a daemon stops only for its own. One before 1.1.0 stops for everybody.
+pub(crate) fn home() -> Vec<u8> {
+    let dir = state_dir();
+    let dir = dir.canonicalize().unwrap_or(dir);
+    dir.into_os_string().into_vec()
+}
+
 fn version(v: &str) -> Option<[u64; 3]> {
     v.split('.')
         .map(|s| s.parse().ok())
@@ -88,6 +117,7 @@ async fn retire(base: &str, v: &str) -> Result<bool> {
         .post(format!("{base}/stop"))
         .timeout(Duration::from_secs(1))
         .header("x-fern-stop", "1")
+        .header("x-fern-home", home())
         .header("x-fern-if-idle", v)
         .send()
         .await?;
@@ -118,14 +148,13 @@ pub async fn ensure_daemon() -> Result<Value> {
     Ok(health)
 }
 
-/// Desktop launches its bundled engine. A busy older daemon can be retried after a pause.
+/// Desktop launches its bundled engine, unless the user stopped Fern. A busy older daemon can be
+/// retried after a pause.
 pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> {
     let health = ensure_at(daemon_url(), 3750, true, || {
+        ensure!(!stopped(), "The user stopped Fern.");
         let mut command = Command::new(engine);
-        command
-            .env("PATH", path)
-            .env_remove("FERN_AGENT")
-            .env_remove("FERN_RUN");
+        command.env("PATH", path);
         launch(command)
     })
     .await?;
@@ -184,6 +213,7 @@ pub async fn stop() -> Result<()> {
         .ok()
         .filter(|h| h["fern"].is_string())
     else {
+        mark_stopped();
         println!("  Nothing running.");
         return Ok(());
     };
@@ -197,10 +227,20 @@ pub async fn stop() -> Result<()> {
     let response = client()
         .post(format!("{}/stop", daemon_url()))
         .header("x-fern-stop", "1")
+        .header("x-fern-home", home())
         .timeout(Duration::from_secs(3))
         .send()
         .await?;
+    ensure!(
+        response.status() != 421,
+        "the daemon on port {} belongs to another folder than {}, so it keeps running. Set FERN_HOME, \
+         FERN_HTTP_PORT and FERN_OTLP_PORT as for the daemon you want to stop.",
+        crate::ports().http,
+        String::from_utf8_lossy(&home())
+    );
     ensure!(response.status() == 204, "the daemon refused to stop");
+    // An older daemon does not do it, and the app may wait for its end.
+    mark_stopped();
     let deadline = Instant::now() + Duration::from_secs(5);
     while get(daemon_url(), "health").await.is_ok() {
         if Instant::now() > deadline {
@@ -209,7 +249,7 @@ pub async fn stop() -> Result<()> {
         sleep(Duration::from_millis(50)).await;
     }
     println!(
-        "  Stopped daemon, {working} workers and {} viewers.",
+        "  Stopped daemon, {working} agents and {} viewers.",
         health["viewers"].as_u64().unwrap_or(0)
     );
     Ok(())
@@ -223,7 +263,9 @@ pub async fn hook(run: &str, agent: Option<&str>) -> Result<()> {
         if msg["agent_id"].is_string() && msg["tool_input"].get("agent").is_none() {
             let mut input = msg["tool_input"].as_object().cloned().unwrap_or_default();
             input.insert("agent".into(), msg["agent_id"].clone());
-            println!(
+            // The client goes on without the answer, so a closed output is no failure.
+            let _ = writeln!(
+                std::io::stdout(),
                 "{}",
                 json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":input}})
             );
@@ -401,7 +443,6 @@ pub async fn relay(
         channel,
         |msg| send_rpc(daemon_url(), run, agent, &root, &credentials, msg),
         |reply| {
-            use std::io::Write;
             let mut output = std::io::stdout().lock();
             writeln!(output, "{reply}")?;
             output.flush()
@@ -958,6 +999,8 @@ mod startup {
         stops: usize,
         launches: usize,
         protocol: bool,
+        /// How often it still answers after a stop.
+        leaving: Option<usize>,
     }
     type Shared = Arc<Mutex<Service>>;
 
@@ -969,12 +1012,20 @@ mod startup {
             stops: 0,
             launches: 0,
             protocol: false,
+            leaving: None,
         }));
         let app = Router::new()
             .route(
                 "/health",
                 get(|State(s): State<Shared>| async move {
-                    let service = s.lock().unwrap();
+                    let mut service = s.lock().unwrap();
+                    // One that was stopped still answers for a moment.
+                    if let Some(left) = service.leaving {
+                        service.leaving = left.checked_sub(1);
+                        if left == 0 {
+                            service.version = None;
+                        }
+                    }
                     service
                         .version
                         .map(|v| {
@@ -1005,11 +1056,7 @@ mod startup {
                         return StatusCode::CONFLICT;
                     }
                     service.stops += 1;
-                    drop(service);
-                    tokio::spawn(async move {
-                        sleep(Duration::from_millis(60)).await;
-                        s.lock().unwrap().version = None;
-                    });
+                    service.leaving = Some(2);
                     StatusCode::NO_CONTENT
                 }),
             )

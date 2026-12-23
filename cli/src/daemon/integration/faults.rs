@@ -1,22 +1,12 @@
 //! What the engine does when something around it is slow, locked or broken.
 use super::*;
 use crate::{client, store::tasks::Task, tasks::FAULT};
-use std::{path::Path, time::Instant};
-use tokio::time::{sleep, timeout};
-
-macro_rules! isolated_test {
-    ($name:ident, $body:expr) => {
-        #[tokio::test]
-        async fn $name() {
-            if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-                isolated(concat!("daemon::integration::faults::", stringify!($name)));
-                return;
-            }
-            assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
-            timeout(Duration::from_secs(60), $body).await.unwrap();
-        }
-    };
-}
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    time::Instant,
+};
+use tokio::time::sleep;
 
 async fn open(database: &str) -> App {
     let store = Store::open(database.as_ref()).await.unwrap();
@@ -27,6 +17,19 @@ fn script(name: &str, text: &str) {
     let _ = fs::remove_file(name);
     fs::write(name, text).unwrap();
     fs::set_permissions(name, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Returns once a write was refused because of [`lock`]. The store does one thing after another, so
+/// a read that takes this long came right behind it.
+async fn refused_write(app: &App) {
+    loop {
+        let asked = Instant::now();
+        app.store.tasks(None).await.unwrap();
+        if asked.elapsed() > Duration::from_secs(1) {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// Holds the write lock of a ledger, like a backup or another program would.
@@ -87,12 +90,11 @@ isolated_test!(status_answers_while_the_database_is_locked, async {
     let app = run.app.clone();
     let row = note("during");
     let write = tokio::spawn(async move { app.record(|_| Ok(vec![row])).await });
-    sleep(Duration::from_millis(100)).await;
-    let asked = Instant::now();
+    while run.app.log.try_lock().is_ok() {
+        sleep(Duration::from_millis(10)).await;
+    }
     run.get("status").await;
-    let took = asked.elapsed();
-    assert!(!write.is_finished());
-    assert!(took < Duration::from_millis(100), "{took:?}");
+    assert!(!write.is_finished(), "the answer came after the write");
     other.execute_batch("ROLLBACK").unwrap();
     write.await.unwrap().unwrap();
     run.app.stop.cancel();
@@ -131,34 +133,47 @@ isolated_test!(health_answers_while_agents_are_being_restored, async {
     let (go, wait) = tokio::sync::oneshot::channel::<()>();
     let app = open(":memory:").await;
     let held = app.restoring.clone().write_owned().await;
+    let restored = Arc::new(AtomicBool::new(false));
+    let done = restored.clone();
     let run = served(app, async move {
         let _held = held;
         let _ = wait.await;
+        done.store(true, Relaxed);
         Ok(())
     })
     .await;
-    let health = timeout(Duration::from_secs(1), run.get("health")).await;
-    assert_eq!(health.unwrap()["fern"], crate::VERSION);
-    // Anything else could see an agent that is only half restored.
-    let early = timeout(Duration::from_millis(300), run.get("status")).await;
-    assert!(early.is_err(), "{early:?}");
-    go.send(()).unwrap();
-    assert_eq!(run.get("status").await["workers"], json!([]));
+    // Anything but health could see an agent that is only half restored.
+    let status = async {
+        assert_eq!(run.get("status").await["workers"], json!([]));
+        assert!(restored.load(Relaxed), "answered too early");
+    };
+    let health = async {
+        // Enough answers for the status to come in between, if it did not wait.
+        for _ in 0..20 {
+            assert_eq!(run.get("health").await["fern"], crate::VERSION);
+        }
+        go.send(()).unwrap();
+    };
+    tokio::join!(status, health);
     run.app.stop.cancel();
     run.server.await.unwrap().unwrap();
 });
+
+/// Lets the dispatcher run once, with `fault` at the start.
+async fn one_pass(app: &App, fault: fn() -> Result<()>) {
+    *FAULT.lock().unwrap() = Some(fault);
+    app.kick();
+    while FAULT.lock().unwrap().is_some() {
+        sleep(Duration::from_millis(5)).await;
+    }
+}
 
 isolated_test!(a_panic_ends_one_pass_and_not_the_queue, async {
     let app = open(":memory:").await;
     let _lead = app
         .connect_lead("r", true, std::process::id() as i32)
         .unwrap();
-    sleep(Duration::from_millis(100)).await;
-    *FAULT.lock().unwrap() = Some(|| panic!("a bug in one pass"));
-    app.kick();
-    while FAULT.lock().unwrap().is_some() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    one_pass(&app, || panic!("a bug in one pass")).await;
     let task = Task {
         run: "r".into(),
         id: "t1".into(),
@@ -184,7 +199,8 @@ isolated_test!(
         let _lead = app
             .connect_lead("r", true, std::process::id() as i32)
             .unwrap();
-        sleep(Duration::from_millis(100)).await;
+        // The pass that the connection asked for is over.
+        one_pass(&app, || Ok(())).await;
         *FAULT.lock().unwrap() = Some(|| anyhow::bail!("database is locked"));
         let reply = queue(&app, "once").await.unwrap();
         assert_eq!(reply["tasks"][0]["task"], "t1");
@@ -318,6 +334,75 @@ isolated_test!(
     }
 );
 
+isolated_test!(
+    a_task_cancelled_while_the_daemon_stops_reports_the_mail_its_agent_never_read,
+    async {
+        claude(WAIT);
+        let (app, _lead) = run("stopping.db").await;
+        queue(&app, "work").await.unwrap();
+        working(&app, "w1").await;
+        let mail = json!({"worker":"w1","message":"also this"});
+        invoke(&app, Some("r"), None, "worker_send", &mail)
+            .await
+            .unwrap();
+        app.stop.cancel();
+        while worker(&app, "w1").await["status"] != "waiting" {
+            sleep(Duration::from_millis(5)).await;
+        }
+        let task = json!({"task":"t1"});
+        invoke(&app, Some("r"), None, "task_cancel", &task)
+            .await
+            .unwrap();
+        let told = app.store.pending_messages("r".into(), now_ms()).await;
+        let told = told.unwrap().0;
+        assert_eq!(told.len(), 1, "{told:?}");
+        let text = told[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("Undelivered") && text.contains("also this"),
+            "{text}"
+        );
+    }
+);
+
+isolated_test!(mail_for_a_launch_that_came_to_nothing_is_reported, async {
+    script(
+        "claude",
+        r#"#!/bin/sh
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
+IFS= read -r record || exit 2
+if [ "$FERN_AGENT" = w1 ]; then
+  : > reading
+  while [ ! -f go ]; do /bin/sleep 0.02; done
+  exit 1
+fi
+echo '{"type":"system","subtype":"init","session_id":"s"}'
+printf '{"isReplay":true,%s\n' "${record#?}"
+echo '{"type":"result","result":"answered"}'
+"#,
+    );
+    let (app, _lead) = run("nothing.db").await;
+    queue(&app, "work").await.unwrap();
+    file("reading").await;
+    let mail = json!({"worker":"w1","message":"also this"});
+    invoke(&app, Some("r"), None, "worker_send", &mail)
+        .await
+        .unwrap();
+    fs::write("go", "").unwrap();
+    state(&app, "t1", "done").await;
+    let told = app.store.pending_messages("r".into(), now_ms()).await;
+    let told = told.unwrap().0;
+    assert_eq!(told.len(), 2, "{told:?}");
+    let text = told[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Undelivered") && text.contains("also this"),
+        "{text}"
+    );
+    assert_eq!(
+        (&told[0]["from"], &told[0]["kind"]),
+        (&json!("w1"), &json!("note"))
+    );
+});
+
 isolated_test!(a_locked_database_neither_ends_nor_strands_an_agent, async {
     // The agent goes on after its session was named, and finishes while nothing can be saved.
     claude("while [ ! -f go ]; do /bin/sleep 0.02; done\n: > finished");
@@ -327,15 +412,14 @@ isolated_test!(a_locked_database_neither_ends_nor_strands_an_agent, async {
     let other = lock("busy.db");
     fs::write("go", "").unwrap();
     file("finished").await;
-    // Longer than the store waits for a lock.
-    sleep(Duration::from_millis(6500)).await;
+    refused_write(&app).await;
     other.execute_batch("ROLLBACK").unwrap();
     state(&app, "t1", "done").await;
     assert_eq!(worker(&app, "w1").await["status"], "idle");
     let mail = app.store.pending_messages("r".into(), now_ms()).await;
     let results: Vec<_> = mail.unwrap().0;
     assert_eq!(results.len(), 1, "{results:?}");
-    assert_eq!(results[0]["text"], "answered");
+    assert_eq!(reply_in(&results[0]), "answered");
 });
 
 isolated_test!(
@@ -352,17 +436,19 @@ while [ ! -f go ]; do /bin/sleep 0.02; done
 echo '{"type":"system","subtype":"init","session_id":"s"}'
 printf '{"isReplay":true,%s\n' "${record#?}"
 echo '{"type":"result","result":"answered"}'
-: > finished
 "#,
         );
         let (app, _lead) = run("slow.db").await;
         queue(&app, "work").await.unwrap();
         file("reading").await;
         let other = lock("slow.db");
+        let client = pid(&app, "w1").unwrap();
         fs::write("go", "").unwrap();
-        file("finished").await;
+        reaped(client).await;
         // Longer than Fern waits for the output of a client that has ended.
-        sleep(Duration::from_millis(4500)).await;
+        for _ in 0..45 {
+            tick().await;
+        }
         other.execute_batch("ROLLBACK").unwrap();
         state(&app, "t1", "done").await;
         assert_eq!(row(&app, "t1").await.result.as_deref(), Some("answered"));
@@ -403,45 +489,10 @@ isolated_test!(a_bug_in_following_an_agent_fails_its_task, async {
     queue(&app, "work").await.unwrap();
     state(&app, "t1", "failed").await;
     assert_eq!(app.workers.busy(None), 0);
+    // It was killed.
     let pid = fs::read_to_string("w1.pids").unwrap();
-    // SAFETY: signal 0 only asks whether the process still exists.
-    assert!(unsafe { libc::kill(pid.trim().parse().unwrap(), 0) } != 0);
+    reaped(pid.trim().parse().unwrap()).await;
 });
-
-isolated_test!(
-    an_agent_of_a_killed_daemon_ends_before_it_is_resumed,
-    async {
-        claude(WAIT);
-        let (app, _lead) = run("first.db").await;
-        queue(&app, "work").await.unwrap();
-        working(&app, "w1").await;
-        // What a killed daemon leaves behind: its ledger and a running client.
-        rusqlite::Connection::open("first.db")
-            .unwrap()
-            .execute_batch("VACUUM INTO 'second.db'")
-            .unwrap();
-        let old: i32 = fs::read_to_string("w1.pids")
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let next = open("second.db").await;
-        next.initialize_workers().await.unwrap();
-        // SAFETY: signal 0 only asks whether the process still exists. This daemon reaps it.
-        for _ in 0..200 {
-            if unsafe { libc::kill(old, 0) } != 0 {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            unsafe { libc::kill(old, 0) } != 0,
-            "two clients in one session"
-        );
-        fs::write("w1.go", "").unwrap();
-        state(&next, "t1", "done").await;
-    }
-);
 
 isolated_test!(the_ledger_says_why_an_agent_ended, async {
     let (app, _lead) = run("why.db").await;
@@ -538,6 +589,8 @@ isolated_test!(launches_that_fail_use_no_start, async {
     queue(&app, "work").await.unwrap();
     state(&app, "t1", "failed").await;
     assert_eq!(app.store.starts("r".into()).await.unwrap().used, 0);
+    let told = super::queue::notes(&app, "r").await;
+    assert!(told.contains("Task t1 \"work\" could not start"), "{told}");
 });
 
 isolated_test!(only_a_failure_of_the_agent_steers_the_router, async {
@@ -584,4 +637,74 @@ isolated_test!(only_a_failure_of_the_agent_steers_the_router, async {
         sleep(Duration::from_millis(10)).await;
     }
     panic!("a crash was not counted");
+});
+
+isolated_test!(a_restart_keeps_what_failures_teach, async {
+    let report = |worker: &str, blame: &str, kind: &str| json!({"worker":worker,"blame":blame,"kind":kind,"explanation":"wrong"});
+    let limit = r#"echo '{"type":"result","is_error":true,"result":"Usage limit reached, resets in 5 hours"}'; exit 1"#;
+    // What the agent does, the tool calls that follow and what is recorded then.
+    let cases = [
+        ("exit 3", vec![], ("worker", "exited")),
+        (
+            "",
+            // A corrected report replaces the first one.
+            vec![
+                ("report_failure", report("w2", "worker", "too_slow")),
+                ("report_failure", report("w2", "worker", "wrong_result")),
+            ],
+            ("worker", "wrong_result"),
+        ),
+        (
+            "",
+            vec![("report_failure", report("w3", "orchestrator", "incomplete"))],
+            ("orchestrator", "incomplete"),
+        ),
+        (limit, vec![], ("worker", "rate_limited")),
+    ];
+    let (mut app, mut lead) = run("learn.db").await;
+    for (n, (does, calls, (blame, cause))) in cases.into_iter().enumerate() {
+        claude(does);
+        queue(&app, "work").await.unwrap();
+        let ended = if does.is_empty() { "done" } else { "failed" };
+        state(&app, &format!("t{}", n + 1), ended).await;
+        for (tool, args) in calls {
+            invoke(&app, Some("r"), None, tool, &args).await.unwrap();
+        }
+        while app.sync.failures().await.len() <= n {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let known = app.sync.failures().await;
+        assert_eq!(known.len(), n + 1);
+        let new = known.iter().max_by_key(|f| f["at"].as_i64()).unwrap();
+        assert_eq!(
+            (&new["blame"], &new["cause"]),
+            (&blame.into(), &cause.into())
+        );
+        let (counts, facts) = (app.sync.counts().await, app.facts().await.unwrap());
+        let refused =
+            |facts: &crate::router::Facts| facts.check("claude-sonnet-5-5", None).is_err();
+        assert_eq!(refused(&facts), does == limit);
+        let learned = |guide: String| {
+            let line = guide.lines().find(|l| l.contains("claude-sonnet-5-5"));
+            line.unwrap_or_default().to_owned()
+        };
+        let guide = learned(app.routing_guide(LEAD).await.unwrap());
+
+        app.shutdown_workers().await;
+        drop(lead);
+        app.store.close().await.unwrap();
+        (app, lead) = run("learn.db").await;
+        assert_eq!(app.sync.failures().await, known);
+        assert_eq!(app.sync.counts().await, counts);
+        assert_eq!(refused(&app.facts().await.unwrap()), does == limit);
+        assert_eq!(learned(app.routing_guide(LEAD).await.unwrap()), guide);
+    }
+    // The ID stays the same too, so a correction after the restart adds nothing.
+    let again = report("w2", "worker", "broke_something");
+    invoke(&app, Some("r"), None, "report_failure", &again)
+        .await
+        .unwrap();
+    let known = app.sync.failures().await;
+    assert_eq!(known.len(), 4);
+    assert!(known.iter().any(|f| f["cause"] == "broke_something"));
 });

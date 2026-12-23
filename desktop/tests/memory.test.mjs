@@ -163,11 +163,3 @@ test("Markup in a note stays text",async()=>{
   assert.equal(ui.all("img").length,0);
   assert.ok(!/innerHTML|insertAdjacent|outerHTML/.test(read("../ui/memory.js")));
 });
-
-test("The styles only use palette colors, so both themes apply",()=>{
-  const css=read("../ui/memory.css");
-  const {tones,desktop}=JSON.parse(read("../../cli/assets/palette.json"));
-  const names=new Set([...Object.keys(tones),...Object.keys(desktop.colors),"edge"]);
-  for(const [,name] of css.matchAll(/var\(--(\w+)/g))assert.ok(names.has(name),name);
-  assert.ok(!/#[\da-f]{3,8}\b(?=[ ;)])|rgb|hsl/i.test(css.replaceAll("#chat","")));
-});

@@ -1,0 +1,49 @@
+# How cargo nextest runs the Rust tests. ./scripts/check passes this file to the app's workspace too.
+nextest-version = "0.9.154"
+experimental = ["wrapper-scripts"]
+
+[profile.default]
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 1 }
+# A program that `stop_kills_descendants` starts. By itself it returns at once and checks nothing.
+default-filter = "not test(=daemon::integration::delivery::tool_in_a_private_group)"
+
+[[profile.default.scripts]]
+filter = "all()"
+run-wrapper = "end-everything"
+
+# At the time limit nextest signals the process group of a test. Fern gives each agent a group of its
+# own, which that signal misses. So the test runs one group further down, this script gets the signal
+# and ends the test with all its descendants. Only a process whose parent is already gone escapes.
+[scripts.wrapper.end-everything]
+command = ["perl", "-e", '''
+my $test = fork // die "fork: $!";
+if (!$test) {
+  setpgrp;
+  exec { $ARGV[0] } @ARGV or die "$ARGV[0]: $!";
+}
+$SIG{$_} = \&end for qw(TERM INT HUP QUIT);
+waitpid $test, 0;
+if (my $signal = $? & 127) {
+  $SIG{$_} = "DEFAULT" for qw(TERM INT HUP QUIT);
+  kill $signal, $$;
+}
+exit $? >> 8;
+
+# Stops each process before it looks for children, so none can start another one unseen.
+sub end {
+  my %tree = ($test => 1);
+  my @new = ($test);
+  while (@new) {
+    kill "STOP", @new;
+    @new = ();
+    for (`ps -Ao pid=,ppid=`) {
+      my ($pid, $parent) = split;
+      push @new, $pid if $tree{$parent} && !$tree{$pid};
+    }
+    $tree{$_} = 1 for @new;
+  }
+  kill "KILL", keys %tree;
+  exit 1;
+}
+''']

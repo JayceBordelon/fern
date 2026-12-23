@@ -1,9 +1,7 @@
 import assert from "node:assert/strict"
 import {describe,test} from "node:test"
-import {chrome,desktop} from "./sidebar-page.mjs"
+import {desktop,options} from "./sidebar-page.mjs"
 
-const options = {skip:chrome ? false : "Set CHROME_BIN to run Chromium",timeout:30000}
-const wait = ms => new Promise(resolve => setTimeout(resolve,ms))
 const widths = [266,280,304,328,420]
 
 // Two siblings, one with a branch below it, then more siblings and a queue.
@@ -24,13 +22,7 @@ async function crew(t,{width = 1440,height = 900,reduce = false} = {}) {
     await page.evaluate('document.body.style.setProperty("--side","'+side+'px"),frame().then(frame)')
     assert.equal(await page.evaluate('$("sidebar").offsetWidth'),side)
   }
-  page.calm = async (kept = 0) => {
-    for (const _ of Array(100)) {
-      if (await page.count("#tree :is(.flight,.node.growing,.leaving,[inert])") === kept) return
-      await wait(50)
-    }
-    assert.fail("The sidebar never came to rest")
-  }
+  page.calm = () => page.until('!document.querySelector("#tree :is(.flight,.node.growing,.leaving,[inert])")')
   return page
 }
 
@@ -71,25 +63,26 @@ function peers() {
   return {issues,lines}
 }
 
-// Most of the time here is spent waiting for real animations.
 describe("Sidebar motion",{concurrency:4},() => {
 
 test("Peer messages grow directly between workers, clear of discs and text at every width",options,async t => {
   const page = await crew(t,{reduce:true})
-  // Advance the reading interval between static messages without 100 real waits.
-  await page.evaluate(`window.timer = setTimeout
-    window.setTimeout = (fn,ms,...args) => timer(fn,ms === 640 ? 0 : ms,...args)
-    true`)
+  await page.hold()
   for (const side of widths) {
     await page.side(side)
     for (const [from,to] of [["w1","w2"],["w5","w6"],["w1","w5"],["w1","w6"],["w2","w6"],["w4","w5"],["w3","w5"],["w1","w3"],["w4","w6"],["w1","w4"]]) {
-      await page.evaluate(`mail({from:"${from}",to:"${to}",kind:"note",text:"One"}),mail({from:"${to}",to:"${from}",kind:"note",text:"Two"}),frame().then(frame)`)
-      const {issues,lines} = await page.evaluate("("+peers+")()")
-      const pair = lines.slice(-2)
+      const {issues,lines} = await page.evaluate(`(async()=>{
+        mail({from:"${from}",to:"${to}",kind:"note",text:"One"})
+        mail({from:"${to}",to:"${from}",kind:"note",text:"Two"})
+        await frame()
+        await pass(640)
+        const found = (${peers})()
+        await pass(5000)
+        return found
+      })()`)
       assert.deepEqual(issues,[],side+" "+from+" "+to)
-      assert.deepEqual(pair.map(line => [line.from,line.up]),[[from,false],[to,true]])
-      assert.notEqual(pair[0].x,pair[1].x,"each direction leaves from a distinct point")
-      await page.evaluate('document.querySelectorAll(".flight").forEach(node => node.remove())')
+      assert.deepEqual(lines.map(line => [line.from,line.up]),[[from,false],[to,true]])
+      assert.notEqual(lines[0].x,lines[1].x,"each direction leaves from a distinct point")
     }
   }
   await page.evaluate('document.querySelector("[data-key=t2] .toggle").click(),mail({from:"w1",to:"w4",kind:"note",text:"Folded"}),frame()')
@@ -100,6 +93,7 @@ test("Peer messages grow directly between workers, clear of discs and text at ev
 
 test("Row glides and delivery do not read layout on animation frames",options,async t => {
   const page = await crew(t)
+  await page.hold()
   const reads = await page.evaluate(`(async()=>{
     mail({from:"w5",to:"w6",kind:"note",text:"Look up"})
     await frame()
@@ -116,7 +110,7 @@ test("Row glides and delivery do not read layout on animation frames",options,as
     }
     const stem = document.querySelector(".stalk")
     const start = stem.getAttribute("d")
-    for (let i=0;i<5;i++) await frame()
+    for (let i=0;i<5;i++) await pass(32)
     return {counts,moved:start !== stem.getAttribute("d")}
   })()`)
   assert.deepEqual(reads,{counts:{},moved:true})
@@ -125,6 +119,7 @@ test("Row glides and delivery do not read layout on animation frames",options,as
 
 test("The rim and sprout both wait for their own stem to land",options,async t => {
   const page = await crew(t)
+  await page.hold()
   const times = await page.evaluate(`(async()=>{
     mail({from:"lead",to:"*",recipients:["w2","w3","w4"],kind:"note",text:"Look here"})
     await frame()
@@ -147,6 +142,7 @@ test("The rim and sprout both wait for their own stem to land",options,async t =
 
 test("Even on a long branch no leaflet opens in empty space ahead of the stem",options,async t => {
   const page = await crew(t)
+  await page.hold()
   const distances = await page.evaluate(`(async()=>{
     mail({from:"lead",to:"w6",kind:"note",text:"Down the branch"})
     await frame()
@@ -170,23 +166,24 @@ test("Even on a long branch no leaflet opens in empty space ahead of the stem",o
 
 test("A question and its reply both travel, and an update between them restarts neither",options,async t => {
   const page = await crew(t)
+  await page.hold()
   await page.evaluate(`window.q=mail({from:"w5",to:"w6",kind:"question",text:"Units?"}),mail({from:"w6",to:"w5",kind:"answer",re:q,text:"Meters"}),frame()`)
   assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".flight")].map(n => n.dataset.from)'),["w5"])
   await page.evaluate('window.stem=document.querySelector(".stalk"),task(9,{state:"in_progress",claimed_by:"w9",parent_task_id:"t1"}),frame()')
   assert.ok(await page.evaluate('stem.isConnected && stem.getAnimations()[0].playState === "running"'))
-  await wait(800)
-  assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".flight.moving")].map(n => n.dataset.from).filter(id => id !== "lead")'),["w5","w6"])
+  // The new task brings its own message from the Orchestrator.
+  const pair = '[...document.querySelectorAll(".flight.moving")].map(n => n.dataset.from).filter(id => id !== "lead")'
+  await page.pass(640)
+  assert.deepEqual(await page.evaluate(pair),["w5","w6"])
   // The answered frond first yields to the reply, then fades out.
-  const levels = await page.evaluate(`new Promise(done => {
+  await page.pass(1000)
+  const levels = await page.evaluate(`(async()=>{
     const node = document.querySelector(".flight"), seen = []
-    const look = () => {
-      if (!node.isConnected) return done(seen)
-      if (node.matches(".leaving")) seen.push(+getComputedStyle(node).opacity)
-      requestAnimationFrame(look)
-    }
-    look()
-  })`)
-  assert.ok(levels.length > 5 && levels.at(-1) < .2 && levels.some(level => level > .1 && level < .35),levels.join(" "))
+    for (; node.isConnected; await pass(30)) seen.push(node.matches(".leaving") && +getComputedStyle(node).opacity)
+    return seen
+  })()`)
+  assert.ok(levels.length > 5 && levels[0] > .4 && levels[0] < .5 && levels.at(-1) < .2 && levels.some(level => level > .1 && level < .35),levels.join(" "))
+  await page.pass(5000)
   await page.calm()
   assert.equal(await page.count(".lit"),0)
   assert.deepEqual(await page.evaluate("errors"),[])
@@ -243,11 +240,11 @@ test("Discs keep their place through every state and rings ease in and out",opti
     await page.evaluate(step+",frame()")
     assert.deepEqual(await logo(),spot,step)
   }
-  await page.evaluate('row("worker_state",{agent_id:"w6",state:"waiting",reason:"CI"}),frame()')
-  const face = 'getComputedStyle(document.querySelector("[data-key=t6] .face"),"::after")'
-  assert.ok(await page.evaluate("+"+face+".opacity") > 0,"the arc fades")
-  await wait(400)
-  assert.equal(await page.evaluate(face+".opacity"),"0")
+  await page.hold()
+  const arc = '+getComputedStyle(document.querySelector("[data-key=t6] .face"),"::after").opacity'
+  assert.ok(await page.evaluate('row("worker_state",{agent_id:"w6",state:"waiting",reason:"CI"}),frame().then(() => '+arc+')') > 0,"the arc fades")
+  await page.pass(300)
+  assert.equal(await page.evaluate(arc),0)
   assert.deepEqual(await page.evaluate("errors"),[])
 })
 
@@ -273,12 +270,13 @@ test("Reconnect history and reduced motion draw without movement",options,async 
 test("Finished rows settle with a resting pointer or focus on another row",options,async t => {
   const page = await crew(t)
   await page.evaluate('document.querySelector("[data-key=t1]").focus()')
+  await page.hold()
   const {x,y} = await page.evaluate('document.querySelector("[data-key=t6]").getBoundingClientRect().toJSON()')
   await page.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:x+40,y:y+20})
   await page.evaluate('task(5,{state:"done",claimed_by:"w5",result:"Passed"}),frame()')
-  await wait(1900)
-  assert.equal(await page.count('[data-key=t5]'),1)
-  await wait(2200)
+  await page.pass(2490)
+  assert.equal(await page.count("[data-key=t5]:not(.leaving)"),1,"the row left while the pointer had just moved")
+  await page.pass(600)
   assert.equal(await page.count("[data-key=t5]"),0)
   assert.equal(await page.count("[data-key=history-lead]"),1)
   assert.equal(await page.evaluate("document.activeElement.dataset.key"),"t1")

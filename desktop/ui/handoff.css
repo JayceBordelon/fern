@@ -1,6 +1,20 @@
-/* A handoff card sits with the approvals above the composer. Never clip the call, the card scrolls. */
-.handoffs { max-height:40vh; margin-bottom:10px; padding:13px 16px; overflow:auto; overflow-wrap:anywhere; background:var(--forest); border:1px solid var(--glow); border-radius:14px; color:var(--detail); }
+/* A handoff card sits above the approvals and the composer. Never clip the call, it scrolls above the buttons.
+   What stands around the card gives way first, so the buttons stay in the smallest window too.
+   `calling` is a class because a :has() for the open card would restyle the whole page for every update. */
+#dock.calling { display:flex; flex-direction:column; max-height:calc(100vh - 96px); }
+#dock.calling:has(#prompt-box:not([hidden])) { max-height:calc(100vh - 56px); }
+#dock.calling > * { flex:none; }
+#chat .calling #requests { max-height:min(20vh,100vh - 400px); }
+#chat .calling #requests:has(#prompt-box:not([hidden])) { max-height:min(34vh,100vh - 340px); }
+#chat .calling #message { max-height:min(144px,11vh); }
+#dock.calling > .handoffs { display:flex; flex:0 1 auto; min-height:0; }
+.handoffs { max-height:50vh; margin-bottom:10px; padding:13px 0; overflow-wrap:anywhere; background:var(--forest); border:1px solid var(--glow); border-radius:14px; color:var(--detail); }
+.handoffs > div { display:flex; flex-direction:column; flex:1; min-width:0; }
 .handoffs > div:focus { outline:0; }
+.handoffs .call { min-height:0; padding:0 16px; overflow:auto; }
+.handoffs .call:focus-visible { outline:1px solid var(--detail); outline-offset:-2px; }
+.handoffs .actions { flex:none; padding:0 16px; }
+.handoffs .rest { margin-right:auto; color:var(--warning); }
 .handoffs strong { color:var(--sprout); }
 .handoffs p { margin:6px 0; }
 .handoffs .queue { float:right; margin-left:12px; color:var(--secondary); font-size:12px; }

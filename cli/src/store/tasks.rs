@@ -1,8 +1,13 @@
 //! The task queue. A task's `title`, `brief` and `result` stay on this machine: nothing here reaches
 //! telemetry, history export or sync. Ids count from 1 in each run and never go back.
 use super::*;
+use crate::{
+    rubric::Rubric,
+    tasks::{LEAD, reason},
+};
 use serde::{Deserialize, Serialize};
 
+/// `size` in `tasks` stays empty. 1.0.2 and earlier read it and take nothing for the default.
 pub(super) const SCHEMA: &str = "
 CREATE TABLE run_counters (run_id TEXT PRIMARY KEY, agent INTEGER NOT NULL DEFAULT 0,
     task INTEGER NOT NULL DEFAULT 0, starts INTEGER NOT NULL DEFAULT 0,
@@ -78,7 +83,8 @@ impl State {
     }
 }
 
-/// Bookkeeping for the engine that no client sees.
+/// Bookkeeping for the engine. Clients see only `chosen_by`, `folder` and `rubric`. 1.0.2 drops a field
+/// it does not know when it writes the row.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Extra {
@@ -92,7 +98,7 @@ pub(crate) struct Extra {
     pub same_route: bool,
     /// A launch that produced nothing has already been queued again once.
     pub requeued: bool,
-    /// The latest attempt produced output, so an interrupted one cannot just start over.
+    /// The latest attempt produced output, so its launch did not fail.
     pub output: bool,
     /// The branch of the latest attempt, when it writes on its own.
     pub branch: Option<String>,
@@ -102,6 +108,15 @@ pub(crate) struct Extra {
     pub failure_reported: bool,
     /// What a running agent said with `task_done`, applied when its turn ends.
     pub verdict: Option<(String, bool)>,
+    /// Why the folder of its finished agent stays, as a sentence for the user.
+    pub folder: Option<String>,
+    /// `lead` or the worker that named its model. Missing when an earlier version chose it.
+    pub chosen_by: Option<String>,
+    /// Its model cannot start, and whoever queued it has been told or is about to be.
+    pub blocked: bool,
+    /// What its work is graded on. Missing in tasks of agents, in those from before rubrics, and once
+    /// the Orchestrator does it itself. They count as accepted when they are done.
+    pub rubric: Option<Rubric>,
     /// The latest milestone, so progress survives a restart.
     pub progress: Option<Value>,
 }
@@ -116,8 +131,8 @@ pub(crate) struct Task {
     pub title: String,
     pub brief: String,
     pub kind: String,
-    pub size: Option<String>,
     pub role: Option<String>,
+    /// Missing only in tasks that 1.0.2 or earlier queued.
     pub model: Option<String>,
     pub effort: Option<String>,
     pub full: bool,
@@ -139,17 +154,63 @@ pub(crate) struct Task {
 }
 
 impl Task {
-    /// The whole row as clients see it. A stream of every run leaves out `brief` and `result`.
+    /// A restart ended its agent, or the agent that queued it. That is no failure, so it can be
+    /// taken up again.
+    pub fn interrupted(&self) -> bool {
+        self.state == State::Cancelled && self.reason.as_deref() == Some(reason::INTERRUPTED)
+    }
+    /// How a cancelled task ended, for a sentence about it.
+    pub fn cancelled(&self) -> &'static str {
+        match self.interrupted() {
+            true => "was interrupted by a restart",
+            false => "was cancelled",
+        }
+    }
+    /// Done, and every criterion passes. Only then may other work build on it. `state` stays `done`
+    /// either way, because 1.0.2 would start a task again whose state it does not know.
+    pub fn accepted(&self) -> bool {
+        self.state == State::Done && self.extra.rubric.as_ref().is_none_or(Rubric::accepted)
+    }
+    /// Done, but the Orchestrator still has to grade it or have it changed.
+    pub fn undecided(&self) -> bool {
+        self.state == State::Done && !self.accepted()
+    }
+    /// The catalog ID of the model of the latest attempt.
+    pub fn ran_model(&self) -> String {
+        let route = self.extra.route.as_ref();
+        let field = |key: &str| route.and_then(|r| r[key].as_str()).unwrap_or_default();
+        crate::failures::catalog_model_id(field("harness"), field("model"))
+    }
+    fn rubric(&self) -> Value {
+        match &self.extra.rubric {
+            Some(rubric) => rubric.wire(),
+            None if self.created_by == LEAD && self.claimed_by.as_deref() == Some(LEAD) => {
+                serde_json::json!({"state":"not_graded","by":LEAD})
+            }
+            None => Value::Null,
+        }
+    }
+    /// The whole row as clients see it. A stream of every run leaves out `brief`, `result`, `folder`
+    /// and `rubric`.
     pub fn wire(&self) -> Value {
         serde_json::json!({
             "v":1,"run_id":self.run,"task_id":self.id,"parent_task_id":self.parent,
             "created_by":self.created_by,"title":self.title,"brief":self.brief,"kind":self.kind,
-            "size":self.size,"role":self.role,"model":self.model,"effort":self.effort,
+            "role":self.role,"model":self.model,"effort":self.effort,"chosen_by":self.extra.chosen_by,
             "state":self.state,"claimed_by":self.claimed_by,"held":self.held,"after":self.after,
             "position":self.position,"attempt":self.attempt,"reason":self.reason,
             "result":self.result,"created_ms":self.created_ms,"claimed_ms":self.claimed_ms,
-            "finished_ms":self.finished_ms
+            "finished_ms":self.finished_ms,"folder":self.extra.folder,"rubric":self.rubric()
         })
+    }
+
+    /// The row for an agent that lists the tasks of a run. No agent hears about grading.
+    pub fn plain(&self) -> Value {
+        let mut row = self.wire();
+        for hidden in ["rubric", "reason", "attempt"] {
+            row.as_object_mut().map(|row| row.remove(hidden));
+        }
+        row
     }
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -164,7 +225,6 @@ impl Task {
             title: row.get("title")?,
             brief: row.get("brief")?,
             kind: row.get("kind")?,
-            size: row.get("size")?,
             role: row.get("role")?,
             model: row.get("model")?,
             effort: row.get("effort")?,
@@ -189,10 +249,10 @@ impl Task {
 }
 
 const UPSERT: &str = "INSERT OR REPLACE INTO tasks (run_id, task_id, parent_task_id, created_by,
-    title, brief, kind, size, role, model, effort, full_access, workspace, cwd, after, held,
+    title, brief, kind, role, model, effort, full_access, workspace, cwd, after, held,
     position, state, claimed_by, attempt, reason, result, created_ms, claimed_ms, finished_ms,
     updated_ms, extra) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
-    ?19,?20,?21,?22,?23,?24,?25,?26,?27)";
+    ?19,?20,?21,?22,?23,?24,?25,?26)";
 
 pub(super) fn save(tx: &Transaction<'_>, t: &Task) -> Result<()> {
     tx.prepare_cached(UPSERT)?.execute(params![
@@ -203,7 +263,6 @@ pub(super) fn save(tx: &Transaction<'_>, t: &Task) -> Result<()> {
         t.title,
         t.brief,
         t.kind,
-        t.size,
         t.role,
         t.model,
         t.effort,
@@ -227,20 +286,24 @@ pub(super) fn save(tx: &Transaction<'_>, t: &Task) -> Result<()> {
     Ok(())
 }
 
-/// Drops finished rows after their month. An open task and its progress never expire.
+/// Drops finished rows after their month. An open task and its progress never expire, and neither does
+/// what a queued one waits on: without its row the wait would be over.
 pub(super) fn prune(tx: &Transaction<'_>, cutoff: i64) -> Result<()> {
     tx.execute(
-        "DELETE FROM tasks WHERE updated_ms < ?1 AND state NOT IN ('queued','in_progress')",
+        "DELETE FROM tasks WHERE updated_ms < ?1 AND state NOT IN ('queued','in_progress')
+         AND NOT EXISTS (SELECT 1 FROM tasks w, json_each(w.after) j
+             WHERE w.run_id = tasks.run_id AND w.state = 'queued' AND j.value = tasks.task_id)",
         [cutoff],
     )?;
     Ok(())
 }
 
-/// Workspace erasure removes the task text filed under it.
+/// Workspace erasure removes the task text filed under it, but none of the open session.
 pub(crate) fn erase(tx: &Transaction<'_>, workspace: &str, run: Option<&str>) -> Result<()> {
     tx.execute(
         "DELETE FROM tasks WHERE json_extract(extra,'$.workspace_id') = ?1
-         AND (?2 IS NULL OR run_id = ?2)",
+         AND (?2 IS NULL OR run_id = ?2)
+         AND run_id NOT IN (SELECT run FROM sessions WHERE closed_ms IS NULL)",
         params![workspace, run],
     )?;
     Ok(())
@@ -379,20 +442,30 @@ mod tests {
             updated_ms: 1,
             ..Default::default()
         };
+        // One waits on a finished task, which is why that one stays.
+        let mut waits = old("t4", State::Queued);
+        waits.after = vec!["t3".into()];
         store
-            .save_tasks(vec![old("t2", State::InProgress), old("t1", State::Done)])
+            .save_tasks(vec![
+                old("t2", State::InProgress),
+                old("t1", State::Done),
+                old("t3", State::Done),
+                waits,
+            ])
             .await?;
         let rows = store.tasks(Some("a".into())).await?;
         assert_eq!(
             rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            ["t1", "t2"]
+            ["t1", "t2", "t3", "t4"]
         );
         assert_eq!(rows[1].after, ["t1"]);
         assert!(rows[1].state == State::InProgress);
         store.prune(crate::now_ms(), Vec::new()).await?;
         let left = store.tasks(None).await?;
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].id, "t2");
+        assert_eq!(
+            left.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["t2", "t3", "t4"]
+        );
         assert_eq!(store.next_tasks("a".into(), 1).await?, 5);
         store.close().await
     }

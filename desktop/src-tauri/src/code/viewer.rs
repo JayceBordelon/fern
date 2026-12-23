@@ -14,6 +14,7 @@ use std::{
 use tauri::State;
 
 const MISSING: &str = "File removed or outside this workspace.";
+const REMOVED: &str = "The worktree with this file was removed.";
 const PRIVATE: &str = "Private file.";
 const DAMAGED: &str = "Could not read this archive.";
 const LARGE: &str = "Too large to preview.";
@@ -24,7 +25,6 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 pub struct Request {
     run: String,
-    key: Option<u64>,
     agent: Option<String>,
     path: String,
     view: Option<String>,
@@ -190,7 +190,7 @@ impl Request {
     // A relative path has exactly one root. An absolute link may identify a
     // registered worker, but never a different worker than the one requested.
     async fn resolve(&self, chat: &Chat) -> Result<File> {
-        let workspace = chat.workspace(&self.run, self.key).await?;
+        let workspace = chat.workspace(&self.run).await?;
         let path = self.path.clone();
         if path.is_empty() || path.len() > 8192 || path.contains('\0') || path.starts_with("//") {
             return Err(MISSING.into());
@@ -209,7 +209,7 @@ impl Request {
         if roots.is_empty() || (absolute && self.agent.is_none() && outside) {
             let trees = registered(&self.run).await?;
             for (id, tree) in trees.as_object().ok_or(MISSING)? {
-                if id == "lead" && workspace.is_some() {
+                if id == "lead" {
                     continue;
                 }
                 if id == agent || (absolute && self.agent.is_none()) {
@@ -221,14 +221,18 @@ impl Request {
             }
         }
         tokio::task::spawn_blocking(move || {
-            roots
+            let file = roots
                 .iter()
-                .find_map(|(id, root)| File::resolve(root, id, &path))
+                .find_map(|(id, root)| File::resolve(root, id, &path));
+            // Joining an absolute path to a root gives that path.
+            let gone = roots.iter().any(|(id, root)| {
+                id != "lead" && root.join(&path).starts_with(root) && !root.exists()
+            });
+            file.ok_or(if gone { REMOVED } else { MISSING })
         })
         .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| MISSING.into())
+        .map_err(|_| MISSING)?
+        .map_err(Into::into)
     }
 }
 
@@ -239,7 +243,7 @@ pub async fn view_load(
     request: Request,
 ) -> Result<Value> {
     if request.view.as_deref() == Some("diff") {
-        chat.workspace(&request.run, request.key).await?;
+        chat.workspace(&request.run).await?;
         // Deleted files have no destination on disk. Git verifies their names
         // against the registered checkout and reads the old blob by its base.
         let author = request.agent.as_deref().unwrap_or("lead");
@@ -534,6 +538,53 @@ mod tests {
         ];
         let shown = view("a.xlsx", &zip(&sheet), false);
         assert_eq!(shown["rows"], json!([["Name"], ["Ada", "", "7"]]));
+        assert_eq!(
+            (&shown["clipped"], &word["clipped"]),
+            (&json!(false), &json!(false))
+        );
+    }
+
+    #[test]
+    fn a_preview_built_from_many_parts_has_the_limit_of_one_text_file() {
+        // Each file is small, but repeats one text many times.
+        let long = "x".repeat(30_000);
+        let shared = format!("<si><t>{long}</t></si>");
+        let cells = "<row>".to_owned() + &"<c t=\"s\"><v>0</v></c>".repeat(100) + "</row>";
+        let sheet = [
+            ("xl/sharedStrings.xml", &*shared),
+            ("xl/worksheets/sheet1.xml", &cells.repeat(100)),
+        ];
+        let wide = "<row><c r=\"ZZ1\"><v>7</v></c></row>";
+        let wide = [("xl/worksheets/sheet1.xml", wide)];
+        let page = format!("<a:p><a:t>{long}</a:t></a:p>");
+        let names: Vec<_> = (0..90)
+            .map(|n| format!("ppt/slides/slide{n}.xml"))
+            .collect();
+        let slides: Vec<_> = names.iter().map(|name| (&**name, &*page)).collect();
+        let lines = format!("<text:p>{long}</text:p>").repeat(90);
+        let dirs: Vec<_> = (0..900)
+            .map(|n| format!("{n}/{}", "d".repeat(4000)))
+            .collect();
+        let dirs: Vec<_> = dirs.iter().map(|name| (&**name, "")).collect();
+        let entry = "5010 path=".to_owned() + &"p".repeat(4999) + "\n";
+        let entries = [("a", b'x', entry.as_bytes()), ("b", b'0', b"")];
+        let many: Vec<_> = (0..900).flat_map(|_| entries).collect();
+        for (name, bytes, mark) in [
+            ("a.xlsx", zip(&sheet), "clipped"),
+            ("wide.xlsx", zip(&wide), "clipped"),
+            ("a.pptx", zip(&slides), "clipped"),
+            ("a.odt", zip(&[("content.xml", &lines)]), "clipped"),
+            ("a.zip", zip(&dirs), "partial"),
+            ("a.tar.gz", gzip(&tar(&many)), "partial"),
+        ] {
+            let shown = view(name, &bytes, false);
+            assert_eq!(shown[mark], true, "{name}");
+            let size = shown.to_string().len();
+            assert!(size < 3 * git::LIMIT, "{name}: {size} bytes");
+        }
+        // A cell can also be longer than what the viewer shows of it.
+        let first = view("a.xlsx", &zip(&sheet), false)["rows"][0][0].clone();
+        assert!(first.as_str().unwrap().len() > 500);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::{
     collections::BTreeSet,
     future::Future,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
     time::Duration,
@@ -28,7 +28,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const GIT_OUTPUT_LIMIT: usize = 64 * 1024;
 const SHA_HEX_LEN: usize = 40;
 
-const TASKS: &[&str] = &[
+pub(crate) const TASKS: &[&str] = &[
     "explore",
     "research",
     "implement",
@@ -183,7 +183,6 @@ pub async fn build_failure(input: &Value) -> Result<Value> {
         "model": source.get("model").cloned().unwrap_or(Value::Null),
         "effort": source.get("effort").cloned().unwrap_or(Value::Null),
         "role": required_str(input, "role")?,
-        "size": required_str(input, "size")?,
         "task": required_str(input, "title")?,
         "task_type": required_str(input, "task")?,
         "prompt": prompt,
@@ -230,6 +229,7 @@ pub fn to_router_failure(row: &Value) -> Option<Value> {
         "task": task,
         "at": at,
         "blame": blame,
+        "cause": row["kind"],
     });
     if row.get("kind").and_then(Value::as_str) == Some("too_costly")
         && row.get("detected_by").and_then(Value::as_str) == Some("worker_failed")
@@ -382,14 +382,36 @@ fn clean_remote_path(raw: &str) -> String {
     path.strip_suffix(".git").unwrap_or(path).to_owned()
 }
 
-async fn capture_head_sha(cwd: &str, id: &str) -> Result<String> {
-    let stash = git(cwd, &["stash", "create"]).await?;
+/// A commit with every edit to a tracked file, kept by `refs/fern/<id>`. HEAD if there are none.
+/// Git works on a copy of the index, so it never locks the user's own.
+pub(crate) async fn capture_head_sha(cwd: &str, id: &str) -> Result<String> {
+    let dir = tempfile::tempdir()?;
+    let path = git(cwd, &["rev-parse", "--git-path", "index"]).await?;
+    let mut create = git_command(cwd, &["stash", "create"]);
+    if let Some(copy) = copy_index(&Path::new(cwd).join(path), dir.path()).await? {
+        create.env("GIT_INDEX_FILE", copy);
+    }
+    let stash = git_output(create, GIT_OUTPUT_LIMIT).await?;
+    let stash = String::from_utf8_lossy(&stash).trim().to_owned();
     if stash.is_empty() {
         return head(cwd).await;
     }
     let reference = format!("refs/fern/{id}");
     git(cwd, &["update-ref", &reference, &stash]).await?;
     Ok(stash)
+}
+
+async fn copy_index(index: &Path, dir: &Path) -> Result<Option<PathBuf>> {
+    let copy = dir.join("index");
+    match fs::copy(index, &copy).await {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        copied => copied?,
+    };
+    // Git compares this time with the files' to find an edit within the same second.
+    let written = fs::metadata(index).await?.modified()?;
+    let file = fs::File::options().write(true).open(&copy).await?;
+    file.into_std().await.set_modified(written)?;
+    Ok(Some(copy))
 }
 
 async fn head(cwd: &str) -> Result<String> {
@@ -404,7 +426,8 @@ async fn head(cwd: &str) -> Result<String> {
     Ok(sha)
 }
 
-pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<String> {
+/// Git in `cwd`, whatever repository the daemon's own environment names.
+pub(crate) fn git_command(cwd: &str, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
         .args(args)
@@ -418,12 +441,25 @@ pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<String> {
             command.env_remove(key);
         }
     }
+    command
+}
 
+pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<String> {
+    let output = git_output(git_command(cwd, args), GIT_OUTPUT_LIMIT).await?;
+    Ok(String::from_utf8_lossy(&output).trim().to_owned())
+}
+
+/// The first `limit` bytes of what Git prints.
+pub(crate) async fn git_output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
     let mut child = command.spawn().context("Could not start Git.")?;
     let stdout = child.stdout.take().context("Git stdout was unavailable.")?;
     let stderr = child.stderr.take().context("Git stderr was unavailable.")?;
     let result = timeout(GIT_TIMEOUT, async {
-        tokio::join!(read_capped(stdout), read_capped(stderr), child.wait())
+        tokio::join!(
+            read_capped(stdout, limit),
+            read_capped(stderr, GIT_OUTPUT_LIMIT),
+            child.wait()
+        )
     })
     .await;
 
@@ -435,30 +471,35 @@ pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<String> {
             bail!("Git command timed out.");
         }
     };
-    let stdout = String::from_utf8_lossy(&stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&stderr).trim().to_owned();
     if !status.success() {
+        let stdout = String::from_utf8_lossy(&stdout).trim().to_owned();
+        let stderr = String::from_utf8_lossy(&stderr).trim().to_owned();
         let message = if !stderr.is_empty() {
             stderr
         } else if !stdout.is_empty() {
             stdout
         } else {
-            format!("git {} failed", args.first().copied().unwrap_or("command"))
+            let name = command.as_std().get_args().next().unwrap_or_default();
+            format!("git {} failed", name.display())
         };
         bail!("{message}");
     }
     Ok(stdout)
 }
 
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> io::Result<Vec<u8>> {
-    let mut output = Vec::with_capacity(GIT_OUTPUT_LIMIT.min(8192));
-    let mut buffer = [0u8; 8192];
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    let mut output = Vec::with_capacity(limit.min(8192));
+    // On the heap: an array would be part of every future that runs Git, up to the start of an agent.
+    let mut buffer = vec![0u8; 8192];
     loop {
         let count = reader.read(&mut buffer).await?;
         if count == 0 {
             return Ok(output);
         }
-        let keep = count.min(GIT_OUTPUT_LIMIT.saturating_sub(output.len()));
+        let keep = count.min(limit.saturating_sub(output.len()));
         output.extend_from_slice(&buffer[..keep]);
     }
 }
@@ -797,7 +838,6 @@ mod tests {
             "cwd": cwd.to_string_lossy(),
             "task": "implement",
             "title": "Fixture task",
-            "size": "small",
             "role": "worker",
             "prompt": "fixture prompt",
             "source": {

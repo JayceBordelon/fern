@@ -3,6 +3,7 @@ import {createEdges} from "./edges.js"
 import {createFlights} from "./flights.js"
 import {element, icon, label, lab, mark, leafToggle, person} from "./marks.js"
 import {createDetails} from "./details.js"
+import {score} from "./rubric.js"
 import {branchPreferences} from "./layout.js"
 
 const $ = id => document.getElementById(id)
@@ -12,13 +13,19 @@ const summary = list => list.filter(Boolean).join(" · ")
 // The badge stays in place and eases in and out. Its last sign fades with it.
 function sign(badge, item, nested) {
   const kind = item.userQuestion || nested.some(row => row.userQuestion) ? "ask" :
-    item.state === "failed" || nested.some(row => row.state === "failed") ? "bad" :
+    item.state === "failed" || item.grade?.tone === "fail" || nested.some(row => row.state === "failed") ? "bad" :
+    item.grade?.tone === "return" ? "returned" :
+    item.state === "reported" ? "grading" :
     !closed(item) ? "" : item.state === "done" ? "ok" : "stopped"
   badge.classList.toggle("on",!!kind)
   if (!kind || badge.dataset.kind === kind) return
   badge.dataset.kind = kind
-  badge.replaceChildren(kind === "ask" ? "?" : kind === "bad" ? "!" : icon(kind === "ok" ? "check" : "x"))
+  const glyph = {ok:"check",stopped:"x",grading:"clock"}[kind]
+  badge.replaceChildren(glyph ? icon(glyph) : kind === "ask" ? "?" : "!")
 }
+
+const gradeSummary = row => row.grade?.showScore && summary([row.status !== row.grade.label && row.grade.label,
+  row.grade.words,row.grade.note,row.grade.attempt])
 
 // The row and its disc survive state changes, retitles and temporary folds.
 function update(entry, item) {
@@ -33,18 +40,18 @@ function update(entry, item) {
     row.dataset.type = item.type
     row.classList.add("secondary")
     row.setAttribute("aria-expanded",item.expanded)
-    face.replaceChildren(icon(item.type === "more" ? "curled" : item.done ? "check" : "x"))
+    face.replaceChildren(icon(item.type === "more" ? "curled" : item.recheck ? "clock" : item.done ? "check" : "x"))
     copy.textContent = title
-    label(row,(item.expanded ? "Hide " : "Show ")+title)
+    label(row,(item.expanded ? "Hide " : "Show ")+summary([title,item.recheck]))
     return
   }
   const nested = folded ? item.nested : []
   const rollup = nested.length ? nested.length+(nested.length === 1 ? " task" : " tasks")+
     " · "+nested.filter(busy).length+" working" : ""
-  const progress = state !== "queued" && !closed(item) && !folded && state !== "failed" && item.progress
+  const progress = state !== "queued" && state !== "reported" && !closed(item) && !folded && state !== "failed" && item.progress
   const branch = !!item.children.length
   const description = summary([title,id,key === "lead" ? null : role,model,via && "via Antigravity",
-    item.sub && "Claude subagent",item.inherited && "Inherited",status,extra,progress,item.step,item.say,
+    item.sub && "Claude subagent",item.inherited && "Inherited",status,gradeSummary(item),extra,progress,item.step,item.say,
     item.questionText,item.result && item.result !== extra && item.result,rollup,nested.some(t => t.userQuestion) && "Question",
     nested.some(t => t.state === "failed") && "Failed task"])
   const signature = [description,item.family,state,branch,!!item.userQuestion].join("|")
@@ -75,7 +82,7 @@ function update(entry, item) {
   }
   copy.replaceChildren(first,second)
   if (key === "lead") second.append(" · ",span("state",status))
-  else {
+  else if (!item.grade || state !== "reported" && state !== "done") {
     const third = span("row3")
     const words = span("words")
     words.append(span("state",status))
@@ -84,6 +91,7 @@ function update(entry, item) {
     if (progress) third.append(span("progress",progress))
     copy.append(third)
   }
+  if (item.grade?.showScore) copy.append(score(item.grade))
   if (rollup) copy.append(span("rollup",rollup))
   if (branch) {
     row.setAttribute("aria-expanded",!folded)
@@ -97,7 +105,7 @@ function update(entry, item) {
   }
 }
 
-function models({all,running,queued}) {
+function models({all,running}) {
   const mount = $("models")
   mount.hidden = !all.length
   const groups = new Map(), versions = new Map()
@@ -122,17 +130,17 @@ function models({all,running,queued}) {
     }
     mount.append(maker)
   }
-  if (!running.length) mount.textContent = queued ? "Waiting for pickup" : "No running workers"
-  label(mount,summary(["Running Fern workers",...Array.from(versions,([name,n]) => name+" × "+n)]))
+  if (!running.length) mount.textContent = all.find(row => row.state === "queued")?.extra || "No running agents"
+  label(mount,summary(["Running Fern agents",...Array.from(versions,([name,n]) => name+" × "+n)]))
 }
 
-export function createTree({reply,changes,hasWorktree}) {
+export function createTree({reply,changes,worktree}) {
   const tree = $("tree"), scroll = $("tree-scroll"), jump = $("offscreen")
   const motion = matchMedia("(prefers-reduced-motion: reduce)")
   const cache = new Map(), hold = new Map(), timers = new Set(), announced = new Set()
   const edges = createEdges(tree,cache,later)
   const flights = createFlights({tree,cache,later,animated:() => !motion.matches})
-  const details = createDetails({cache,focus,changes,hasWorktree})
+  const details = createDetails({cache,focus,changes,worktree})
   let run, prefs, data, rows = [], current = "lead", question, glide, pointed = 0
   let geometry, scrollTop = 0, height = 0, heading
   function later(ms,fn) {
@@ -368,17 +376,21 @@ export function createTree({reply,changes,hasWorktree}) {
     if (!prefs || view.run !== run) reset(view.run)
     const previous = data
     data = outline(view)
-    const changes = []
+    const changes = [], grades = []
     for (const item of data.all) {
       const old = previous?.nodes.get(item.key)
       if (!closed(item)) hold.delete(item.key)
-      if (view.replay || old?.state === item.state) continue
+      if (view.replay) continue
+      if (old?.state === item.state) {
+        if (item.grade?.showScore && gradeSummary(old) !== gradeSummary(item)) grades.push(item)
+        continue
+      }
       if (closed(item)) settle(item)
       changes.push(item)
     }
     question = data.agents.get(view.question?.id)
     const notices = []
-    if (view.lead.own) for (const {id,question} of view.questions) {
+    for (const {id,question} of view.questions) {
       const row = data.agents.get(id)
       if (!row || !question.referred) continue
       row.userQuestion = true
@@ -393,8 +405,8 @@ export function createTree({reply,changes,hasWorktree}) {
       }
     }
     if (notices.length) $("tree-status").textContent = notices.join(". ")
-    else if (changes.length) {
-      $("tree-status").textContent = changes.map(row => summary([row.title,row.status,row.extra])).join(". ")
+    else if (changes.length || grades.length) {
+      $("tree-status").textContent = [...changes,...grades].map(row => summary([row.title,row.status,gradeSummary(row),row.extra])).join(". ")
     }
     paint(view.replay)
     for (const item of changes) {
@@ -514,5 +526,5 @@ export function createTree({reply,changes,hasWorktree}) {
     const row = data?.agents.get(id)
     if (row) return {title:row.title,family:row.family}
   }
-  return {render,reset,describe,close:details.close,show:id => details.show(data?.agents.get(id)?.key)}
+  return {render,reset,describe,close:details.close,show:id => details.show(data?.agents.get(id)?.key || data?.nodes.get(id)?.key)}
 }

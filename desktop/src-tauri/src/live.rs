@@ -1,9 +1,10 @@
-//! Follow one run on the local daemon for the chat's live layer: who works on what and
+//! Follow one run on the local daemon for the live part of the session: who works on what and
 //! in which state, and the protocol v1 messages between them.
+use fern::lead::MAX_ROW;
 use futures_util::TryStreamExt;
 use reqwest::{Client, StatusCode, redirect};
 use serde_json::{Value, json};
-use std::{ffi::OsString, io, time::Duration};
+use std::{io, time::Duration};
 use tokio::{io::AsyncRead, sync::Mutex, task::JoinHandle, time};
 use tokio_util::{
     codec::{FramedRead, LinesCodec},
@@ -14,8 +15,6 @@ fn daemon() -> &'static str {
     fern::daemon_url()
 }
 const TIMEOUT: Duration = Duration::from_secs(5);
-// The CLI bounds the whole JSON record, including the message, at 8 MiB.
-pub(crate) const MAX_ROW: usize = 8 * 1024 * 1024;
 
 fn valid_run(run: &str) -> bool {
     run.len() <= 128
@@ -26,17 +25,6 @@ fn valid_run(run: &str) -> bool {
         && run
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-}
-
-pub(crate) fn attachment(
-    args: impl Iterator<Item = OsString>,
-    fallback: Option<OsString>,
-) -> Option<String> {
-    args.skip_while(|arg| arg != "--attach")
-        .nth(1)
-        .or(fallback)
-        .and_then(|id| id.into_string().ok())
-        .filter(|id| valid_run(id))
 }
 
 /// `lead`, one worker such as `w2`, or `*` for every worker in the run.
@@ -251,31 +239,6 @@ async fn roster(
     after
 }
 
-/// Messages for the lead after `after`. Returns the last sequence number delivered.
-async fn mailbox(
-    run: &str,
-    mut after: i64,
-    request: impl Future<Output = reqwest::Result<reqwest::Response>>,
-    emit: impl Fn(&str, Value),
-) -> i64 {
-    if let Some(mut lines) = open(request).await {
-        let live = || emit("live-mail", json!({"run":run,"status":"live"}));
-        while let Some((line, replay)) = lines.next(&live).await {
-            let Some(msg) = parse_msg(&line, run) else {
-                continue;
-            };
-            // A reconnect replays from `after`, but never repeats what already arrived.
-            let seq = msg["seq"].as_i64().unwrap_or_default();
-            if seq <= after {
-                continue;
-            }
-            after = seq;
-            emit("live-mail", json!({"run":run,"replay":replay,"msg":msg}));
-        }
-    }
-    after
-}
-
 pub struct Live {
     http: Client,
     current: Mutex<Option<(String, JoinHandle<()>)>>,
@@ -305,26 +268,12 @@ impl Live {
         let http = self.http.clone();
         let followed = run.clone();
         self.replace(Some(followed), async move {
-            let people = async {
-                let mut after = 0;
-                loop {
-                    let url = format!("{}/stream?run={run}&after={after}&snapshot=1", daemon());
-                    after = roster(&run, after, http.get(&url).send(), &emit).await;
-                    time::sleep(Duration::from_secs(2)).await;
-                }
-            };
-            let mail = async {
-                let mut after = 0;
-                loop {
-                    let url = format!(
-                        "{}/stream?run={run}&to=lead&after={after}&snapshot=1",
-                        daemon()
-                    );
-                    after = mailbox(&run, after, http.get(&url).send(), &emit).await;
-                    time::sleep(Duration::from_secs(2)).await;
-                }
-            };
-            tokio::join!(people, mail);
+            let mut after = 0;
+            loop {
+                let url = format!("{}/stream?run={run}&after={after}&snapshot=1", daemon());
+                after = roster(&run, after, http.get(&url).send(), &emit).await;
+                time::sleep(Duration::from_secs(2)).await;
+            }
         })
         .await;
         Ok(())
@@ -362,15 +311,6 @@ mod tests {
     fn body(lines: &[&str]) -> reqwest::Response {
         let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         tauri::http::Response::new(reqwest::Body::from(text)).into()
-    }
-
-    #[test]
-    fn chat_attachment_is_a_plain_validated_string() {
-        use std::os::unix::ffi::OsStringExt;
-        let arg = |id: OsString| attachment(["--attach".into(), id].into_iter(), None);
-        assert_eq!(json!(arg("run-7".into())), "run-7");
-        assert!(arg("a/b".into()).is_none());
-        assert!(arg(OsString::from_vec(vec![255])).is_none());
     }
 
     #[test]
@@ -416,279 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn messages_follow_protocol_v1_and_never_cross_runs() {
-        let (run, lines) = fixture();
-        let msgs: Vec<Value> = lines.iter().filter_map(|l| parse_msg(l, &run)).collect();
-        let summary: Vec<_> = msgs
-            .iter()
-            .map(|m| {
-                format!(
-                    "{} {}>{} {}",
-                    m["seq"],
-                    m["from"].as_str().unwrap(),
-                    m["to"].as_str().unwrap(),
-                    m["kind"].as_str().unwrap()
-                )
-            })
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                "8 w1>lead note",
-                "9 w2>lead question",
-                "10 lead>w2 answer",
-                "11 lead>* note",
-                "13 w3>lead done",
-                "14 w1>lead done",
-                "23 w5>lead question",
-                "24 w4>lead note"
-            ]
-        );
-        assert_eq!(msgs[2]["re"], 9);
-        assert_eq!(msgs[3]["recipients"], json!(["w1", "w2", "w3"]));
-        assert_eq!(msgs[4]["status"], "failed");
-        assert_eq!(msgs[5]["status"], "idle");
-        assert!(
-            msgs[5]["text"]
-                .as_str()
-                .unwrap()
-                .contains("\nBoth are safe")
-        );
-        // A bell and a direction override never reach the webview.
-        assert_eq!(msgs[7]["text"], "Empty state drafted   in two sizes.");
-        for m in &msgs {
-            let mut keys: Vec<_> = m.as_object().unwrap().keys().map(String::as_str).collect();
-            if m["to"] == "*" {
-                keys.retain(|key| *key != "recipients");
-            }
-            keys.sort();
-            assert_eq!(
-                keys,
-                ["from", "kind", "re", "seq", "status", "text", "to", "ts_ms"]
-            );
-        }
-        // Rows and messages never mix, and the daemon's own rows stay rows.
-        assert!(
-            lines
-                .iter()
-                .all(|l| parse_msg(l, &run).is_none() || parse_row(l, &run, &mut 0).is_none())
-        );
-        assert!(parse_msg(&lines[11], "another").is_none());
-        let long = json!({"msg":{"v":1,"seq":1,"run":"r","from":"w1","to":"lead","kind":"done",
-            "status":"idle","text":"é".repeat(65536)}});
-        let text = parse_msg(&long.to_string(), "r").unwrap()["text"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert_eq!(text.len(), 131072);
-    }
-
-    #[test]
-    fn peer_copy_and_escalation_keep_their_original_sequence() {
-        let lines = body(&[
-            r#"{"snapshot":"begin"}"#,
-            r#"{"msg":{"v":1,"seq":8,"run":"r","from":"w2","to":"w1","kind":"question","text":"Ready?"}}"#,
-            r#"{"msg":{"v":1,"seq":9,"run":"r","from":"w2","to":"lead","kind":"note","text":"[question to w1, #8] Ready?","copy_of":8,"recipient":"w1"}}"#,
-            r#"{"snapshot":"end"}"#,
-            r#"{"msg":{"v":1,"seq":10,"run":"r","from":"w2","to":"lead","kind":"question","text":"No answer","escalated_from":8}}"#,
-        ]);
-        let messages = RefCell::new(Vec::new());
-        block_on(roster("r", 0, future::ready(Ok(lines)), |name, data| {
-            if name == "live-msg" {
-                messages.borrow_mut().push(data["msg"].clone());
-            }
-        }));
-        let messages = messages.into_inner();
-        assert_eq!(messages[0]["to"], "w1");
-        assert_eq!(messages[1]["copy_of"], 8);
-        assert_eq!(messages[1]["recipient"], "w1");
-        assert_eq!(messages[2]["escalated_from"], 8);
-    }
-
-    #[test]
-    fn roster_forwards_corrections_without_rewinding_or_replaying() {
-        let mut question = json!({"msg":{"v":1,"seq":2,"run":"r","from":"w1","to":"lead",
-            "kind":"question","text":"Go?","escalated_from":1}});
-        let mut answer = json!({"msg":{"v":1,"seq":3,"run":"r","from":"lead","to":"w1",
-            "kind":"answer","re":2,"asked":1,"text":"Yes","was_referred":true}});
-        let snapshot = [question.to_string(), answer.to_string()];
-        answer["msg"]["rejected"] = json!(["w1", 3, "*", "lead", "w2?"]);
-        question["msg"]["referred"] = true.into();
-        let restored = question.to_string();
-        question["msg"].as_object_mut().unwrap().remove("referred");
-        question["msg"]["closed"] = true.into();
-        let lines = body(&[
-            r#"{"snapshot":"begin"}"#,
-            &snapshot[0],
-            &snapshot[1],
-            r#"{"snapshot":"end"}"#,
-            &answer.to_string(),
-            &restored,
-            &question.to_string(),
-        ]);
-        let messages = RefCell::new(Vec::new());
-        let after = block_on(roster("r", 0, future::ready(Ok(lines)), |name, data| {
-            if name == "live-msg" && data["replay"] == false {
-                messages.borrow_mut().push(data["msg"].clone());
-            }
-        }));
-        let messages = messages.into_inner();
-        assert_eq!(after, 3);
-        assert_eq!(messages.len(), 3);
-        assert_eq!(messages[0]["rejected"], json!(["w1"]));
-        assert_eq!(messages[0]["re"], 2);
-        assert_eq!(messages[0]["asked"], 1);
-        assert!(messages[0].get("was_referred").is_none());
-        assert_eq!(messages[1]["referred"], true);
-        assert_eq!(messages[2]["closed"], true);
-        assert!(messages[2].get("referred").is_none());
-    }
-
-    #[test]
-    fn a_result_keeps_what_it_replies_to_and_nothing_else() {
-        let parse = |replies_to: Value, task: &str| {
-            let row = json!({"msg":{"v":1,"seq":9,"run":"r","from":"w1","to":"lead","kind":"done",
-                "status":"idle","text":"Done.","replies_to":replies_to,"task":task}});
-            parse_msg(&row.to_string(), "r").unwrap()
-        };
-        let msg = parse(json!([4, 7]), "t12");
-        assert_eq!(msg["replies_to"], json!([4, 7]));
-        assert_eq!(msg["task"], "t12");
-        let odd = parse(json!([4, "7", 9, 0, -1]), "t1\nx");
-        assert_eq!(odd["replies_to"], json!([4]));
-        assert!(odd.get("task").is_none());
-    }
-
-    #[test]
-    fn broadcast_recipients_survive_snapshot_and_live_delivery() {
-        let broadcast = |seq: i64, recipients: Value| {
-            json!({"msg":{"v":1,"seq":seq,"run":"r","from":"lead","to":"*",
-                "kind":"note","text":"Update","recipients":recipients}})
-            .to_string()
-        };
-        let lines = body(&[
-            r#"{"snapshot":"begin"}"#,
-            &broadcast(1, json!(["w3", "w1"])),
-            r#"{"snapshot":"end"}"#,
-            &broadcast(2, json!(["w2"])),
-            &broadcast(3, json!([])),
-        ]);
-        let messages = RefCell::new(Vec::new());
-        block_on(roster("r", 0, future::ready(Ok(lines)), |name, data| {
-            if name == "live-msg" {
-                messages
-                    .borrow_mut()
-                    .push(json!([data["replay"], data["msg"]["recipients"]]));
-            }
-        }));
-        assert_eq!(
-            Value::Array(messages.into_inner()),
-            json!([[true, ["w3", "w1"]], [false, ["w2"]], [false, []]])
-        );
-    }
-
-    #[test]
-    fn senders_and_recipients_are_the_lead_a_worker_or_everyone() {
-        for id in ["lead", "*", "w1", "w10", "w123456789"] {
-            assert!(party(id), "{id}");
-        }
-        for id in [
-            "",
-            "w",
-            "w0x",
-            "w1234567890",
-            "main",
-            "W1",
-            "w-1",
-            " w1",
-            "lead ",
-        ] {
-            assert!(!party(id), "{id}");
-        }
-        let msg = |from: &str, to: &str| {
-            json!({"msg":{"v":1,"seq":1,"run":"r","from":from,"to":to,"kind":"note","text":"x"}})
-                .to_string()
-        };
-        assert!(parse_msg(&msg("lead", "*"), "r").is_some());
-        assert!(parse_msg(&msg("*", "lead"), "r").is_none());
-        assert!(parse_msg(&msg("w1", "w1"), "r").is_none());
-    }
-
-    #[tokio::test]
-    async fn a_slow_snapshot_stays_replay_until_the_marker() {
-        let chunks = futures_util::stream::once(async {
-            time::sleep(Duration::from_millis(120)).await;
-            Ok::<_, io::Error>("{\"snapshot\":\"begin\"}\nhistory\n{\"snapshot\":\"end\"}\nnew\n")
-        });
-        let response = tauri::http::Response::new(reqwest::Body::wrap_stream(chunks));
-        let mut lines = open(future::ready(Ok(response.into()))).await.unwrap();
-        let live = std::cell::Cell::new(false);
-        let mark = || live.set(true);
-        assert_eq!(lines.next(&mark).await, Some(("history".into(), true)));
-        assert!(!live.get());
-        assert_eq!(lines.next(&mark).await, Some(("new".into(), false)));
-        assert!(live.get());
-    }
-
-    #[test]
-    fn questions_keep_every_character_up_to_the_stream_limit() {
-        let text = format!("{} end", "🌿".repeat(50000));
-        let row = json!({"msg":{"v":1,"seq":1,"run":"r","from":"w1","to":"lead",
-            "kind":"question","text":text}});
-        let msg = parse_msg(&row.to_string(), "r").unwrap();
-        assert!(msg["text"].as_str().unwrap().ends_with(" end"));
-    }
-
-    #[test]
-    fn roster_resumes_after_events_files_and_messages_even_if_filtered() {
-        let read = |after, line: &str| {
-            block_on(roster(
-                "r",
-                after,
-                future::ready(Ok(body(&[line]))),
-                |_, _| {},
-            ))
-        };
-        let after = read(
-            0,
-            r#"{"msg":{"v":1,"run":"r","seq":8,"from":"w2","to":"lead","kind":"note","text":"Hi"}}"#,
-        );
-        assert_eq!(after, 8);
-        let after = read(after, r#"{"file":{"run_id":"r","seq":10,"path":"a"}}"#);
-        assert_eq!(after, 10);
-        let after = read(
-            after,
-            r#"{"event":{"run_id":"r","seq":11,"kind":"tool_start","agent_id":"main"}}"#,
-        );
-        assert_eq!(after, 11);
-        assert_eq!(read(after, r#"{"event":{"run_id":"other","seq":50}}"#), 11);
-        assert_eq!(read(after, r#"{"agent":{"run_id":"r","seq":51}}"#), 11);
-    }
-
-    #[test]
-    fn snapshot_only_goes_live_after_replay() {
-        let events = RefCell::new(Vec::new());
-        block_on(roster(
-            "r",
-            0,
-            future::ready(Ok(body(&[
-                "{\"snapshot\":\"begin\"}",
-                "{\"agent\":{\"run_id\":\"r\"}}",
-                "{\"snapshot\":\"end\"}",
-            ]))),
-            |name, data| {
-                events
-                    .borrow_mut()
-                    .push(data["status"].as_str().unwrap_or(name).to_owned());
-            },
-        ));
-        assert_eq!(
-            events.into_inner(),
-            ["connecting", "live-row", "live", "disconnected"]
-        );
-    }
-
-    #[test]
     fn snapshot_preserves_split_rows_and_excludes_other_runs() {
         let chunks = [
             "\ninvalid\n{\"event\":{\"run_id\":\"other\"}}\n{\"agent\":",
@@ -717,144 +384,297 @@ mod tests {
         );
     }
 
+    /// Follows one response and returns the replay cursor with every event of the page.
+    fn follow(run: &str, after: i64, lines: &[&str]) -> (i64, Vec<(String, Value)>) {
+        let events = RefCell::new(Vec::new());
+        let response = future::ready(Ok(body(lines)));
+        let after = block_on(roster(run, after, response, |name, data| {
+            events.borrow_mut().push((name.to_owned(), data));
+        }));
+        (after, events.into_inner())
+    }
+
+    /// `msg 8 w1>lead note replay`, the kind of a row or the state of the connection.
+    fn label(name: &str, data: &Value) -> String {
+        let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        match name {
+            "live-msg" => {
+                let msg = &data["msg"];
+                let (from, to, kind) = (word(&msg["from"]), word(&msg["to"]), word(&msg["kind"]));
+                let when = if data["replay"] == true {
+                    " replay"
+                } else {
+                    ""
+                };
+                format!("msg {} {from}>{to} {kind}{when}", msg["seq"])
+            }
+            "live-row" => data.as_object().unwrap().keys().next().unwrap().clone(),
+            _ => word(&data["status"]),
+        }
+    }
+
+    #[test]
+    fn a_message_reaches_the_page_with_only_the_fields_it_shows() {
+        let with = |mut base: Value, more: &Value| {
+            let more = more.as_object().unwrap().clone();
+            base.as_object_mut().unwrap().extend(more);
+            base
+        };
+        let long = "é🌿".repeat(50_000) + " end";
+        // Each row changes the note `x` from w1 to the lead. `None` drops the message, and an
+        // object names what the page gets besides the plain note.
+        let rows = [
+            ("a time", json!({"ts_ms":5}), Some(json!({"ts_ms":5}))),
+            ("a private field", json!({"cwd":"/x"}), Some(json!({}))),
+            (
+                "controls and direction overrides",
+                json!({"text":"a\u{7}b\u{202e}c\u{2066}d\te\nf"}),
+                Some(json!({"text":"a b c d\te\nf"})),
+            ),
+            (
+                "a long text",
+                json!({"text":long}),
+                Some(json!({"text":long})),
+            ),
+            ("a note without text", json!({"text":" \n"}), None),
+            ("another run", json!({"run":"r2"}), None),
+            ("another version", json!({"v":2}), None),
+            ("an unknown kind", json!({"kind":"shout"}), None),
+            ("a negative sequence", json!({"seq":-1}), None),
+            ("a reply to a word", json!({"re":"8"}), None),
+            ("a note from everyone", json!({"from":"*"}), None),
+            ("a note to its sender", json!({"to":"w1"}), None),
+            ("an unknown sender", json!({"from":"../w1"}), None),
+            ("an unknown recipient", json!({"to":"main"}), None),
+            (
+                "a broadcast",
+                json!({"from":"lead","to":"*","recipients":["w3","w1"]}),
+                Some(json!({"from":"lead","to":"*","recipients":["w3","w1"]})),
+            ),
+            (
+                "a broadcast to nobody",
+                json!({"from":"lead","to":"*","recipients":[]}),
+                Some(json!({"from":"lead","to":"*","recipients":[]})),
+            ),
+            (
+                "a broadcast with a broken list",
+                json!({"from":"lead","to":"*","recipients":"w1"}),
+                Some(json!({"from":"lead","to":"*"})),
+            ),
+            (
+                "recipients of a note to one",
+                json!({"recipients":["w3"]}),
+                Some(json!({})),
+            ),
+            (
+                "a referred question",
+                json!({"kind":"question","referred":true}),
+                Some(json!({"kind":"question","referred":true})),
+            ),
+            (
+                "a closed question",
+                json!({"kind":"question","closed":true}),
+                Some(json!({"kind":"question","closed":true})),
+            ),
+            (
+                "a referred note",
+                json!({"referred":true,"closed":true}),
+                Some(json!({})),
+            ),
+            (
+                "a question passed on to the lead",
+                json!({"kind":"question","escalated_from":8}),
+                Some(json!({"kind":"question","escalated_from":8})),
+            ),
+            (
+                "a question passed on from itself",
+                json!({"kind":"question","escalated_from":9}),
+                Some(json!({"kind":"question"})),
+            ),
+            (
+                "the lead's copy of a question between workers",
+                json!({"copy_of":8,"recipient":"w2"}),
+                Some(json!({"copy_of":8,"recipient":"w2"})),
+            ),
+            (
+                "a copy that names no worker",
+                json!({"copy_of":8,"recipient":"lead"}),
+                Some(json!({})),
+            ),
+            (
+                "a copy for a worker",
+                json!({"to":"w2","copy_of":8,"recipient":"w3"}),
+                Some(json!({"to":"w2"})),
+            ),
+            (
+                "an answer of the user in an old run",
+                json!({"from":"lead","to":"w1","kind":"answer","re":2,"asked":1,"by":"user"}),
+                Some(json!({"from":"lead","to":"w1","kind":"answer","re":2,"asked":1,"by":"user"})),
+            ),
+            (
+                "an answer of a worker in the user's name",
+                json!({"kind":"answer","re":2,"by":"user"}),
+                Some(json!({"kind":"answer","re":2})),
+            ),
+            (
+                "an answer that some workers rejected",
+                json!({"kind":"answer","re":2,"rejected":["w1",3,"*","lead","w2?"]}),
+                Some(json!({"kind":"answer","re":2,"rejected":["w1"]})),
+            ),
+            (
+                "a result",
+                json!({"kind":"done","status":"idle","replies_to":[4,7],"task":"t12"}),
+                Some(json!({"kind":"done","status":"idle","replies_to":[4,7],"task":"t12"})),
+            ),
+            (
+                "a result with odd references",
+                json!({"kind":"done","status":"stopped","replies_to":[4,"7",9,0,-1],"task":"t1\nx"}),
+                Some(json!({"kind":"done","status":"stopped","replies_to":[4]})),
+            ),
+            (
+                "a failure without text",
+                json!({"kind":"done","status":"failed","text":""}),
+                Some(json!({"kind":"done","status":"failed","text":""})),
+            ),
+            (
+                "a result with an unknown status",
+                json!({"kind":"done","status":"exploded"}),
+                None,
+            ),
+        ];
+        let sent =
+            json!({"v":1,"seq":9,"run":"r","from":"w1","to":"lead","kind":"note","text":"x"});
+        let shown = json!({"seq":9,"from":"w1","to":"lead","kind":"note","text":"x",
+            "re":null,"status":null,"ts_ms":null});
+        let mut wrong = Vec::new();
+        for (name, change, page) in rows {
+            let got = parse_msg(&json!({"msg":with(sent.clone(), &change)}).to_string(), "r");
+            if got != page.map(|more| with(shown.clone(), &more)) {
+                let got = got.map(|msg| msg.to_string().chars().take(300).collect::<String>());
+                wrong.push(format!("{name}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn senders_and_recipients_are_the_lead_a_worker_or_everyone() {
+        for id in ["lead", "*", "w1", "w10", "w123456789"] {
+            assert!(party(id), "{id}");
+        }
+        let odd = "w w0x w1234567890 main W1 w-1".split(' ');
+        for id in odd.chain(["", " w1", "lead "]) {
+            assert!(!party(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_updated_message_keeps_its_sequence_and_never_rewinds_the_cursor() {
+        let question = |more: &str| {
+            format!(
+                r#"{{"msg":{{"v":1,"run":"r","seq":4,"from":"w1","to":"lead","kind":"question","text":"Go?"{more}}}}}"#
+            )
+        };
+        let (after, events) = follow(
+            "r",
+            0,
+            &[
+                r#"{"snapshot":"begin"}"#,
+                &question(""),
+                r#"{"snapshot":"end"}"#,
+                r#"{"file":{"run_id":"r","seq":7,"path":"a"}}"#,
+                &question(r#","referred":true"#),
+                &question(""),
+            ],
+        );
+        assert_eq!(after, 7);
+        let messages = events.iter().filter(|(name, _)| name == "live-msg");
+        let messages: Vec<_> = messages
+            .map(|(_, data)| (data["replay"] == true, data["msg"]["referred"] == true))
+            .collect();
+        assert_eq!(messages, [(true, false), (false, true), (false, false)]);
+    }
+
+    #[test]
+    fn a_new_stream_resumes_after_everything_the_last_one_sent_even_if_hidden() {
+        let mut after = 0;
+        for (line, next) in [
+            (
+                r#"{"msg":{"v":1,"run":"r","seq":8,"from":"w2","to":"lead","kind":"note","text":"Hi"}}"#,
+                8,
+            ),
+            (r#"{"file":{"run_id":"r","seq":10,"path":"a"}}"#, 10),
+            (
+                r#"{"event":{"run_id":"r","seq":11,"kind":"tool_start","agent_id":"main"}}"#,
+                11,
+            ),
+            (r#"{"event":{"run_id":"other","seq":50}}"#, 11),
+            (r#"{"agent":{"run_id":"r","seq":51}}"#, 11),
+        ] {
+            after = follow("r", after, &[line]).0;
+            assert_eq!(after, next, "{line}");
+        }
+    }
+
+    /// The clock is paused, so the hour passes at once.
+    #[tokio::test(start_paused = true)]
+    async fn only_the_marker_ends_the_replay_however_long_it_takes() {
+        let note = |seq: u8| {
+            format!(
+                r#"{{"msg":{{"v":1,"run":"r","seq":{seq},"from":"w1","to":"lead","kind":"note","text":"x"}}}}"#
+            )
+        };
+        let (begin, end) = (r#"{"snapshot":"begin"}"#, r#"{"snapshot":"end"}"#);
+        let text = format!("{begin}\n{}\n{end}\n{}\n", note(1), note(2));
+        let chunks = futures_util::stream::once(async move {
+            time::sleep(Duration::from_secs(3600)).await;
+            Ok::<_, io::Error>(text)
+        });
+        let response = tauri::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let events = RefCell::new(Vec::new());
+        roster("r", 0, future::ready(Ok(response.into())), |name, data| {
+            events.borrow_mut().push(label(name, &data));
+        })
+        .await;
+        assert_eq!(
+            events.into_inner(),
+            [
+                "connecting",
+                "msg 1 w1>lead note replay",
+                "live",
+                "msg 2 w1>lead note",
+                "disconnected"
+            ]
+        );
+    }
+
     #[test]
     fn the_whole_fixture_replays_then_streams_rows_and_messages_in_order() {
         let (run, lines) = fixture();
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let events = RefCell::new(Vec::new());
-        block_on(roster(
-            &run,
-            0,
-            future::ready(Ok(body(&lines))),
-            |name, data| {
-                let label = match name {
-                    "live-msg" => format!("msg {} {}", data["msg"]["seq"], data["replay"]),
-                    "live-row" => data.as_object().unwrap().keys().next().unwrap().clone(),
-                    _ => data["status"].as_str().unwrap().to_owned(),
-                };
-                events.borrow_mut().push(label);
-            },
-        ));
-        let events = events.into_inner();
-        // Three agents and three starts replay. The driver's own start never shows.
-        assert_eq!(
-            events[..8],
-            [
-                "connecting",
-                "agent",
-                "agent",
-                "agent",
-                "event",
-                "event",
-                "event",
-                "live"
-            ]
-        );
-        assert_eq!(events.iter().filter(|e| e.starts_with("msg")).count(), 8);
-        assert!(
-            events
-                .iter()
-                .filter(|e| e.starts_with("msg"))
-                .all(|e| e.ends_with("false"))
-        );
-        assert_eq!(events.iter().filter(|e| *e == "agent").count(), 10);
-        assert_eq!(events.last().unwrap(), "disconnected");
-    }
-
-    #[test]
-    fn roster_forwards_referrals_and_clears_without_rewinding_the_cursor() {
-        let mut question = json!({"msg":{"v":1,"run":"r","from":"w1","to":"lead","kind":"question",
-            "text":"Which file?","re":null,"ts_ms":0,"seq":4}});
-        let plain = question.to_string();
-        question["msg"]["referred"] = true.into();
-        let referred = question.to_string();
-        let lines = [
-            r#"{"snapshot":"begin"}"#,
-            &plain,
-            r#"{"snapshot":"end"}"#,
-            r#"{"file":{"run_id":"r","seq":7,"path":"a"}}"#,
-            &referred,
-            &plain,
-        ];
-        let messages = RefCell::new(Vec::new());
-        let after = block_on(roster(
-            "r",
-            0,
-            future::ready(Ok(body(&lines))),
-            |name, data| {
-                if name == "live-msg" {
-                    let msg = &data["msg"];
-                    messages.borrow_mut().push((
-                        msg["seq"].clone(),
-                        data["replay"].clone(),
-                        msg.get("referred").cloned(),
-                    ));
-                }
-            },
-        ));
-        assert_eq!(after, 7);
-        assert_eq!(
-            messages.into_inner(),
-            [
-                (json!(4), json!(true), None),
-                (json!(4), json!(false), Some(json!(true))),
-                (json!(4), json!(false), None),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_mailbox_marks_its_replay_and_resumes_after_the_last_message() {
-        let msg = |seq: i64, kind: &str| {
-            json!({"msg":{"v":1,"seq":seq,"run":"r","from":"w2","to":"lead","kind":kind,"text":"t","status":"idle"}})
-                .to_string()
-        };
-        let lines = [
-            "{\"snapshot\":\"begin\"}".to_owned(),
-            msg(4, "note"),
-            msg(6, "question"),
-            "{\"snapshot\":\"end\"}".to_owned(),
-            msg(6, "question"),
-            msg(5, "note"),
-            msg(9, "done"),
-        ];
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let events = RefCell::new(Vec::new());
-        let last = block_on(mailbox(
-            "r",
-            3,
-            future::ready(Ok(body(&lines))),
-            |name, data| {
-                events.borrow_mut().push(match name {
-                    "live-mail" if data["msg"].is_object() => {
-                        format!("{} {}", data["msg"]["seq"], data["replay"])
+        let (_, events) = follow(&run, 0, &lines);
+        let events: Vec<_> = events
+            .iter()
+            .map(|(name, data)| label(name, data))
+            .collect();
+        // Three agents and three starts replay. The driver's own start never shows, and neither
+        // do the messages of another run, another version or an unknown sender.
+        let expected = "connecting agent*3 event*3 live milestone speech \
+            msg:8:w1>lead:note msg:9:w2>lead:question msg:10:lead>w2:answer msg:11:lead>*:note \
+            worker_state event msg:13:w3>lead:done msg:14:w1>lead:done event agent*7 event*7 \
+            msg:23:w5>lead:question msg:24:w4>lead:note disconnected";
+        let expected: Vec<_> = expected
+            .split_whitespace()
+            .flat_map(|word| {
+                let (word, times) = match word.rsplit_once('*') {
+                    Some((word, times)) if times.parse::<usize>().is_ok() => {
+                        (word, times.parse().unwrap())
                     }
-                    _ => data["status"].as_str().unwrap().to_owned(),
-                });
-            },
-        ));
-        assert_eq!(last, 9);
-        assert_eq!(events.into_inner(), ["4 true", "6 true", "live", "9 false"]);
-        // A failed handshake keeps the place for the next connection.
-        let refused = tauri::http::Response::builder()
-            .status(503)
-            .body(reqwest::Body::from(""))
-            .unwrap();
-        assert_eq!(
-            block_on(mailbox(
-                "r",
-                9,
-                future::ready(Ok(refused.into())),
-                |_, _| {}
-            )),
-            9
-        );
-    }
-
-    #[test]
-    fn an_answer_the_user_gave_in_an_old_run_keeps_its_author() {
-        let echo = json!({"msg":{"run":"r1","v":1,"from":"lead","to":"w2","kind":"answer",
-            "text":"Keep it.","seq":10,"re":9,"by":"user"}});
-        assert_eq!(parse_msg(&echo.to_string(), "r1").unwrap()["by"], "user");
+                    _ => (word, 1),
+                };
+                vec![word.replace(':', " "); times]
+            })
+            .collect();
+        assert_eq!(events, expected);
     }
 }

@@ -16,6 +16,8 @@ use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    fs::TryLockError,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     panic::AssertUnwindSafe,
     sync::{
         Arc,
@@ -47,6 +49,7 @@ pub(crate) mod messages;
 mod relay;
 pub(crate) use relay::Connection;
 mod files;
+pub(crate) mod folders;
 mod signals;
 mod task_list;
 use crate::{store::tasks::Task, tasks::LEAD};
@@ -75,9 +78,12 @@ pub(crate) struct Daemon {
     pub(crate) workers: Workers,
     pub(crate) usage: Usage,
     pub(crate) sync: Syncer,
+    pub(crate) session: crate::session::Gate,
+    pub(crate) awake: crate::awake::Awake,
     requests: AtomicUsize,
     relays: relay::Relays,
     files: files::Watches,
+    folders: folders::Folders,
     note: Option<String>,
     pub(crate) stop: CancellationToken,
 }
@@ -102,10 +108,13 @@ impl Daemon {
             workers: Workers::default(),
             usage: Usage::default(),
             sync: Syncer::new(store.clone()),
+            session: Default::default(),
+            awake: Default::default(),
             store,
             requests: AtomicUsize::new(0),
             relays: relay::Relays::default(),
             files: files::Watches::default(),
+            folders: folders::Folders::new(),
             note,
             stop: CancellationToken::new(),
         });
@@ -205,6 +214,7 @@ impl Daemon {
                 self.workers.observe(event);
                 log.turn(event);
             }
+            self.session.ring(&m);
             let _ = self.publish.send(Arc::new(m));
         }
         drop(log);
@@ -285,6 +295,7 @@ impl Daemon {
                 matches!(w["status"].as_str(), Some("working" | "waiting")) || !w["pid"].is_null()
             })
             .filter_map(|w| w["run"].as_str().map(String::from))
+            .chain(self.session.run())
             .collect();
         let mut log = self.log.lock().await;
         let now = now_ms();
@@ -297,14 +308,15 @@ impl Daemon {
         log.turns.retain(|(id, _), _| !expired.contains(id));
         drop(log);
         let root = crate::workspace::root()?;
-        for retained in crate::workspace::prune(&root, std::time::SystemTime::now(), |run| {
+        let active = |run: &str| {
             self.lead_connected(run)
+                || self.session.run().as_deref() == Some(run)
                 || self.workers.list().iter().any(|w| {
                     w["run"] == run && matches!(w["status"].as_str(), Some("waiting" | "working"))
                 })
-        })
-        .await?
-        {
+        };
+        let now = std::time::SystemTime::now();
+        for retained in crate::workspace::prune(&root, now, active, self).await? {
             eprintln!("fern: kept {retained}");
         }
         Ok(())
@@ -325,9 +337,7 @@ impl Daemon {
         for r in &mut runs {
             let active = r["last_ms"].as_i64().unwrap_or_default() >= now_ms() - 300_000
                 || busy.iter().any(|w| w["run"] == r["run_id"]);
-            let orchestrator = r["run_id"]
-                .as_str()
-                .is_some_and(|run| self.lead_connected(run));
+            let orchestrator = r["run_id"].as_str().is_some_and(|run| self.led(run));
             *r = json!({"run":r["run_id"],"model":r["model"],"harness":r["harness"],
                 "status":if active{"active"}else{"idle"},"orchestrator":orchestrator});
         }
@@ -359,6 +369,8 @@ fn drop_text(row: &mut Value) {
     if let Some(task) = row.get_mut("task").and_then(Value::as_object_mut) {
         task.remove("brief");
         task.remove("result");
+        task.remove("folder");
+        task.remove("rubric");
     }
 }
 
@@ -661,9 +673,18 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
             json!({})
         }
         Some("tools/list") => {
-            let mut catalog: Value =
-                serde_json::from_str(include_str!("../../prompts/tools.json")).unwrap();
-            for tool in catalog.as_array_mut().unwrap() {
+            let queues = match (run, agent) {
+                (Some(run), Some(id)) => app.below_depth(run, id).await,
+                _ => false,
+            };
+            let mut tools = crate::prompts::offered(crate::prompts::Caller {
+                run: run.is_some(),
+                agent: agent.is_some(),
+                queues,
+                push,
+                desktop,
+            });
+            for tool in &mut tools {
                 // The Orchestrator also needs the standing instructions where it queues work.
                 if tool["name"] == "task_queue" && agent.is_none() {
                     tool["description"] = format!(
@@ -673,35 +694,6 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
                     )
                     .into();
                 }
-            }
-            let below_depth = match (run, agent) {
-                (Some(run), Some(id)) => app.below_depth(run, id).await,
-                _ => false,
-            };
-            let mut tools: Vec<_> = catalog
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|tool| match tool["name"].as_str() {
-                    Some("roles_list" | "milestones") => true,
-                    Some("commit" | "say" | "worker_state" | "tell_parent" | "tell_worker") => {
-                        agent.is_some() && run.is_some()
-                    }
-                    Some("task_done") => run.is_some(),
-                    Some(
-                        "task_queue" | "task_list" | "task_release" | "task_retry" | "task_cancel"
-                        | "task_claim" | "worker_status",
-                    ) => run.is_some() && (agent.is_none() || below_depth),
-                    Some("worker_wait") => agent.is_none() && run.is_some() && !push,
-                    Some("routing_guide" | "report_failure" | "queue_extend" | "refer_to_user") => {
-                        agent.is_none() && run.is_some()
-                    }
-                    _ => agent.is_none(),
-                })
-                .collect();
-            let offers = [crate::handoff::tool(), crate::view::tool()];
-            if desktop {
-                tools.extend(&offers);
             }
             json!({"tools":tools})
         }
@@ -743,13 +735,15 @@ async fn dispatch(app: App, headers: HeaderMap, msg: Value) -> Response {
     };
     reply(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-const TASK_TOOLS: [&str; 8] = [
+const TASK_TOOLS: [&str; 10] = [
     "task_queue",
     "task_list",
     "task_release",
     "task_retry",
     "task_cancel",
     "task_claim",
+    "task_grade",
+    "task_amend",
     "task_done",
     "queue_extend",
 ];
@@ -826,9 +820,10 @@ async fn call(
     }
     if TASK_TOOLS.contains(&name) {
         if let Some(who) = agent {
+            // The same answer as for a tool that does not exist.
             ensure!(
-                name != "queue_extend",
-                "Only the Orchestrator can use queue_extend."
+                !matches!(name, "queue_extend" | "task_grade" | "task_amend"),
+                "Only the Orchestrator can use {name}."
             );
             ensure!(
                 app.workers.running(run, who),
@@ -848,21 +843,31 @@ async fn call(
         );
         return app.worker_call(run, name, args).await;
     }
-    ensure!(agent.is_none(), "Only the Orchestrator can use {name}.");
-    if name == "refer_to_user" {
-        return app.refer_to_user(run, args).await;
-    }
-    if name == "worker_wait" {
-        return app.worker_wait(run, args).await;
-    }
     if name == "routing_guide" {
         ensure!(
             args.is_null() || args.as_object().is_some_and(|o| o.is_empty()),
             "{name} takes no arguments."
         );
-        return Ok(serde_json::from_str(include_str!(
-            "../../prompts/routing-guide.json"
-        ))?);
+        if let Some(who) = agent {
+            ensure!(
+                app.workers.running(run, who) && app.below_depth(run, who).await,
+                "Only an agent that can queue tasks can use {name}."
+            );
+        }
+        return app
+            .routing_guide(agent.unwrap_or(LEAD))
+            .await
+            .map(Value::String);
+    }
+    ensure!(agent.is_none(), "Only the Orchestrator can use {name}.");
+    if name == "rubric_guide" {
+        return crate::rubric::guide(args).map(Value::String);
+    }
+    if name == "refer_to_user" {
+        return app.refer_to_user(run, args).await;
+    }
+    if name == "worker_wait" {
+        return app.worker_wait(run, args).await;
     }
     app.worker_call(run, name, args).await
 }
@@ -870,9 +875,16 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
     if header(&headers, "x-fern-stop") != Some("1") {
         return StatusCode::NOT_FOUND;
     }
-    if let Some(wanted) = header(&headers, "x-fern-if-idle")
+    // Fern before 1.1.0 names no folder.
+    let home = headers.get("x-fern-home");
+    if home.is_some_and(|home| home.as_bytes() != crate::transport::home()) {
+        return StatusCode::MISDIRECTED_REQUEST;
+    }
+    let update = header(&headers, "x-fern-if-idle");
+    if let Some(wanted) = update
         && (wanted != VERSION
             || app.requests.load(SeqCst) != 0
+            || app.session.busy.load(SeqCst)
             || app
                 .workers
                 .list()
@@ -880,6 +892,10 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
                 .any(|w| w["status"] == "working" || !w["pid"].is_null()))
     {
         return StatusCode::CONFLICT;
+    }
+    // A newer Fern starts its own daemon next. Anyone else wants none.
+    if update.is_none() {
+        crate::transport::mark_stopped();
     }
     app.stop.cancel();
     StatusCode::NO_CONTENT
@@ -923,7 +939,10 @@ pub(crate) fn routes(app: App) -> Router {
         .route("/stop", post(stop))
         .route("/stream", get(stream))
         .route("/mcp", post(rpc))
-        .route("/hook", post(hook))
+        .route(
+            "/hook",
+            post(hook).layer(DefaultBodyLimit::max(crate::wire::LIMIT)),
+        )
         .route(
             "/usage",
             get(|State(a): State<App>| async move { reply(a.usage.current().await) })
@@ -997,24 +1016,90 @@ async fn windows() -> (HashMap<String, i64>, Option<String>) {
         None,
     )
 }
+/// Waits until no other daemon uses the files in `home`. One that shuts down closes its ports before
+/// it has ended its agents and closed the database. The kernel unlocks the file when the process that
+/// locked it ends, however it ends, and programs that a daemon starts do not inherit it.
+async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
+    const LIMIT: Duration = Duration::from_secs(10);
+    let path = home.join("daemon.lock");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home)?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("could not open {}", path.display()))?;
+    let free = async {
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    let locked = tokio::time::timeout(LIMIT, free).await.with_context(|| {
+        format!(
+            "another Fern daemon still uses {} and did not exit within {} seconds. End that process, \
+             then start Fern again.",
+            home.join("fern.db").display(),
+            LIMIT.as_secs()
+        )
+    })?;
+    locked.with_context(|| format!("could not lock {}", path.display()))?;
+    Ok(lock)
+}
+
+/// An agent's shell can start the daemon, which then outlives that run and its folders. This drops
+/// what it inherited, before anything else in this process runs.
+fn leave_run() -> Result<()> {
+    if std::env::var_os("FERN_RUN").is_none() {
+        return Ok(());
+    }
+    for name in [
+        "FERN_RUN",
+        "FERN_AGENT",
+        "FERN_WORKER_TOKEN",
+        "TMPDIR",
+        "CLAUDE_CODE_TMPDIR",
+    ] {
+        // SAFETY: `fern daemon` has one thread until `run` goes on.
+        unsafe { std::env::remove_var(name) };
+    }
+    Ok(std::env::set_current_dir("/")?)
+}
+
 pub async fn run() -> Result<()> {
-    // Bind before opening SQLite. The listeners form the single-instance lock.
+    leave_run()?;
+    // A second start ends here while this daemon runs.
     let logs = TcpListener::bind(("127.0.0.1", crate::ports().logs)).await?;
     let http = TcpListener::bind(("127.0.0.1", crate::ports().http)).await?;
     let home = crate::state_dir();
-    let local = crate::local::listen(&home)?;
     // Optional model telemetry must fit inside the daemon readiness deadline,
     // including version discovery when there are multiple copies of Codex.
-    let (catalog, note) = tokio::time::timeout(Duration::from_millis(1500), windows())
-        .await
-        .unwrap_or_else(|_| {
-            (
-                HashMap::new(),
-                Some("Codex model lookup timed out, so Codex fill is not shown".into()),
-            )
-        });
-    let store = Store::open(&crate::state_dir().join("fern.db")).await?;
+    let windows = tokio::time::timeout(Duration::from_millis(1500), windows());
+    let files = async {
+        let lock = sole(&home).await?;
+        crate::transport::clear_stopped();
+        let local = crate::local::listen(&home)?;
+        let opened = Store::open_or_replace(&home.join("fern.db")).await?;
+        anyhow::Ok((lock, local, opened))
+    };
+    let (windows, files) = tokio::join!(windows, files);
+    // The lock is held until everything below is closed.
+    let (_lock, local, (store, aside)) = files?;
+    let (catalog, note) = windows.unwrap_or_else(|_| {
+        (
+            HashMap::new(),
+            Some("Codex model lookup timed out, so Codex fill is not shown".into()),
+        )
+    });
     let app = Daemon::new(store, catalog, note);
+    app.session.replaced(aside);
     let restoring = app.restoring.clone().write_owned().await;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
@@ -1083,14 +1168,26 @@ async fn serve(
             }
         }
     });
+    let s = app.clone();
+    let session = tokio::spawn(async move {
+        if let Err(e) = crate::session::run(s).await {
+            eprintln!("fern: the session could not start: {e:#}")
+        }
+    });
+    let awake = tokio::spawn(crate::awake::run(app.clone()));
     // Git can take a minute to check an old worktree. Questions and a stop must not wait for it.
     let s = app.clone();
     let sweep = tokio::spawn(async move {
-        let mut hourly = tokio::time::interval(Duration::from_secs(3600));
-        loop {
-            hourly.tick().await;
-            if let Err(e) = s.sweep().await {
+        let mut ticks = tokio::time::interval(Duration::from_secs(600));
+        for n in 0u64.. {
+            ticks.tick().await;
+            if n % 6 == 0
+                && let Err(e) = s.sweep().await
+            {
                 eprintln!("fern: pruning failed: {e}")
+            }
+            if let Err(e) = s.clean_finished(now_ms()).await {
+                eprintln!("fern: could not clean up agents' folders: {e}")
             }
         }
     });
@@ -1101,10 +1198,12 @@ async fn serve(
             _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
         }
     }
-    for task in [sync, sweep] {
+    for task in [sync, sweep, awake] {
         task.abort();
         let _ = task.await;
     }
+    // It ends its client and stores what the turn had so far.
+    let _ = session.await;
     app.usage.stop().await;
     app.shutdown_workers().await;
     let _ = tokio::time::timeout(Duration::from_millis(400), async {
@@ -1136,6 +1235,19 @@ mod tests {
         h.remove("origin");
         h.insert("host", "external.invalid:4319".parse().unwrap());
         assert!(!native_caller(&h));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_gives_up_on_one_that_never_ends() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        // The first start of all creates the folder.
+        let home = &dir.path().join("fern");
+        let first = sole(home).await?;
+        let error = sole(home).await.unwrap_err().to_string();
+        let db = home.join("fern.db");
+        assert!(error.contains(db.to_str().unwrap()), "{error}");
+        drop(first);
+        sole(home).await?;
+        Ok(())
     }
     async fn fixture() -> App {
         Daemon::new(

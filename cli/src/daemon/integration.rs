@@ -1,7 +1,7 @@
-//! Launch the test in a clean subprocess so PATH can never resolve a real harness.
+//! Daemon tests in a private folder with a clean environment, so PATH can never resolve a real harness.
 use super::*;
 use crate::client;
-use std::{env, fs, os::unix::fs::PermissionsExt};
+use std::{env, ffi::OsString, fs, os::unix::fs::PermissionsExt};
 
 /// A stand-in for the claude executable. Only the text before the worker note picks what it does,
 /// so editing the note can never trigger a case.
@@ -17,7 +17,9 @@ task=${record%%"Do your task yourself"*}
 if [ "$resumed" ] && [ "$FERN_AGENT" ]; then printf '%s\n' "$record" >> "$FERN_AGENT.resumed"; fi
 case "$resumed:$task" in
   1:*linger*) exec /bin/sleep 30 ;;
-  1:*) echo '{"type":"result","result":"corrected"}' ;;
+  1:*)
+    while [ -f "$FERN_AGENT.wait" ]; do /bin/sleep 0.02; done
+    echo '{"type":"result","result":"corrected"}' ;;
   *interactive*)
     IFS= read -r first || exit 3
     IFS= read -r second || exit 4
@@ -39,8 +41,9 @@ case "$resumed:$task" in
     echo '{"type":"system","subtype":"init","session_id":"test-session"}'
     echo '{"type":"result","result":"second turn"}'
     if IFS= read -r after; then exit 5; fi
-    /bin/sleep 2.2
     echo closed > "$FERN_AGENT.closed"
+    while [ ! -f exit-now ]; do /bin/sleep 0.02; done
+    echo left > "$FERN_AGENT.left"
     exit 7 ;;
   *background*)
     (while [ ! -f release ]; do /bin/sleep 0.02; done; echo finished > background.txt) &
@@ -59,7 +62,7 @@ case "$resumed:$task" in
     echo $! > "$FERN_AGENT.child"
     "$FIXTURE_BIN" --exact daemon::integration::delivery::tool_in_a_private_group &
     wait ;;
-  *orphan*) /bin/sleep 6 & echo '{"type":"result","result":"child exited"}' ;;
+  *orphan*) /bin/sleep 30 & echo '{"type":"result","result":"child exited"}' ;;
   *hold-for-go*)
     while [ ! -f "$FERN_AGENT.go" ]; do /bin/sleep 0.02; done
     echo '{"type":"result","result":"went"}' ;;
@@ -87,7 +90,7 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
             command.args(["--resume", "test-session"]);
         }
         // The note trails the prompt, and here it holds every word the stub reacts to.
-        let note = "\n\nDo your task yourself unless it is big. linger orphan reject --resume";
+        let note = "\n\nDo your task yourself, even when it is a lot of work. linger orphan reject --resume";
         use std::io::Write;
         use std::process::Stdio;
         let mut child = command
@@ -119,20 +122,26 @@ fn the_stub_acts_on_the_prompt_and_the_resume_flag_and_never_on_the_note() {
     assert!(!run(false, "edit").contains("slept"));
     assert!(!run(true, "correction").contains("slept"));
 }
-/// Runs one test of this module in a clean subprocess and returns what it printed.
-fn isolated(test: &str) -> String {
+/// A private folder with the fixture clients of one test, and the whole environment it may see.
+fn private_home(test: &str) -> (tempfile::TempDir, Vec<(&'static str, OsString)>) {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("claude");
     fs::write(&bin, STUB).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-    if test.ends_with("failed_workspace_start") || test.contains("::queue::") {
+    if test.ends_with("failed_workspace_start")
+        || test.contains("::queue::")
+        || test.ends_with("where_the_work_is")
+        || test.contains("during_the_checkout")
+    {
         let git = env::split_paths(&env::var_os("PATH").unwrap())
             .map(|path| path.join("git"))
             .find(|path| path.is_file())
             .unwrap();
         std::os::unix::fs::symlink(git, home.path().join("git")).unwrap();
     }
-    if test.ends_with("queued_turns")
+    if test.contains("::choice::") {
+        choice::clients(home.path());
+    } else if test.contains("::queued_")
         || test.ends_with("codex_reconnect")
         || test.ends_with("resume_disk_guard")
         || test.contains("restart_")
@@ -143,22 +152,35 @@ fn isolated(test: &str) -> String {
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
-    let mut command = std::process::Command::new(env::current_exe().unwrap());
-    command
-        .args(["--exact", test, "--nocapture"])
+    if test.contains("::replies::") {
+        for (name, script) in [("claude", replies::CLAUDE), ("codex", replies::CODEX)] {
+            let exe = home.path().join(name);
+            fs::write(&exe, script).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let mut vars = ["PATH", "HOME", "FERN_HOME"]
+        .map(|name| (name, home.path().into()))
+        .to_vec();
+    // Temporary directories are made where this process makes them.
+    vars.push(("TMPDIR", env::temp_dir().into()));
+    vars.push(("FIXTURE_BIN", env::current_exe().unwrap().into()));
+    vars.push(("FERN_ISOLATED", "1".into()));
+    if test.ends_with("low_disk") {
+        vars.push(("FERN_MIN_FREE_GB", "999999".into()));
+    }
+    (home, vars)
+}
+/// Runs one test in a second process, for a caller that checks what it prints.
+fn isolated(test: &str) -> String {
+    let (home, vars) = private_home(test);
+    let output = std::process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", test, "--include-ignored", "--nocapture"])
         .current_dir(home.path())
         .env_clear()
-        .env("PATH", home.path())
-        .env("HOME", home.path())
-        .env("FERN_HOME", home.path())
-        // The subprocess makes temporary directories where this process does.
-        .env("TMPDIR", env::temp_dir())
-        .env("FIXTURE_BIN", env::current_exe().unwrap())
-        .env("FERN_ISOLATED", "1");
-    if test.ends_with("low_disk") {
-        command.env("FERN_MIN_FREE_GB", "999999");
-    }
-    let output = command.output().unwrap();
+        .envs(vars)
+        .output()
+        .unwrap();
     let printed = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -168,18 +190,63 @@ fn isolated(test: &str) -> String {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     printed
 }
-#[test]
-fn isolated_worker_lifecycle() {
-    isolated("daemon::integration::loopback");
+/// Moves this process into the private folder of its test.
+fn isolate(test: &str) -> tempfile::TempDir {
+    let alone = env::var("NEXTEST_EXECUTION_MODE").is_ok_and(|mode| mode == "process-per-test");
+    assert!(
+        alone,
+        "Run cargo nextest. {test} needs a process of its own."
+    );
+    let (home, vars) = private_home(test);
+    env::set_current_dir(home.path()).unwrap();
+    // SAFETY: the main thread only waits for this test, which has started no thread yet.
+    unsafe {
+        env::vars_os().for_each(|(name, _)| env::remove_var(name));
+        vars.iter()
+            .for_each(|(name, value)| env::set_var(name, value));
+    }
+    home
+}
+/// A daemon test in its own private folder, in the process that cargo nextest gives it.
+macro_rules! isolated_test {
+    ($name:ident, $body:expr) => {
+        #[test]
+        fn $name() {
+            let _home = isolate(concat!(module_path!(), "::", stringify!($name)));
+            // The runtime ends its clients before their folder goes.
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            let runtime = runtime.enable_all().build().unwrap();
+            runtime.block_on($body);
+        }
+    };
 }
 #[test]
 fn isolated_worker_signals() {
     // Neither the daemon nor the test may print a word a worker said.
     assert!(!isolated("daemon::integration::signals").contains(CANARY));
 }
-#[test]
-fn isolated_crew_list() {
-    isolated("daemon::integration::crew_list");
+
+fn pid(app: &App, worker: &str) -> Option<i32> {
+    let workers = app.workers.list();
+    let worker = workers.iter().find(|w| w["id"] == worker).unwrap();
+    worker["pid"].as_i64().map(|pid| pid as i32)
+}
+/// Waits until the daemon has seen the end of a process it started.
+async fn reaped(pid: i32) {
+    // SAFETY: signal 0 only asks whether the process still exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+/// Moves the clock on by a tenth of a second and lets everything that is due run. A timer may be
+/// due up to a millisecond late.
+async fn tick() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(101)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
 }
 
 /// Queues one task as the Orchestrator and returns what `task_queue` said about it. Nothing new
@@ -194,12 +261,8 @@ async fn queue_one(app: &App, run: &str, task: &Value) -> Result<Value> {
     Ok(reply?["tasks"][0].clone())
 }
 
-/// Run three fixture processes through the tools and participant stream.
-#[tokio::test]
-async fn crew_list() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
+// Run three fixture processes through the tools and participant stream.
+isolated_test!(crew_list, async {
     let app = Daemon::new(
         Store::open(":memory:".as_ref()).await.unwrap(),
         HashMap::new(),
@@ -260,7 +323,7 @@ async fn crew_list() {
         .await
         .unwrap();
     }
-}
+});
 async fn rpc_at(base: &str, token: &str, name: &str, args: Value) -> Value {
     let response=client().post(format!("{base}/mcp")).header("x-fern-run","r1").header("x-fern-token",token)
         .json(&json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":args}}))
@@ -277,11 +340,7 @@ async fn status_at(base: &str, token: &str, id: &str) -> Value {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-#[tokio::test]
-async fn loopback() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
+isolated_test!(loopback, async {
     assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
     tokio::time::timeout(Duration::from_secs(12),async{
         let http=TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -328,7 +387,7 @@ async fn loopback() {
         assert!(instructions.contains("Use worker_wait") && instructions.contains("worker_status only"));
         assert!(!instructions.contains("automatically"));
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[]}));
-        let request=|prompt:&str|json!({"kind":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5"});
+        let request=|prompt:&str|json!({"kind":"implement","workspace":"shared","effort":"low","title":prompt,"prompt":prompt,"model":"claude-sonnet-5-5","criteria":[criterion("C1")]});
         let queue=|prompt:&str|json!({"tasks":[request(prompt)]});
         let w=rpc_at(&base,token,"task_queue",queue("edit")).await["tasks"][0].clone();
         assert_eq!(w["worker"],"w1");
@@ -364,7 +423,8 @@ async fn loopback() {
         assert_eq!(rpc_at(&base,token,"task_list",json!({})).await,json!({"tasks":[{
             "worker":"w1","title":"Read tests","model":"claude-sonnet-5-5","status":"idle",
             "task":"t1","kind":"implement","state":"done","position":1,"created_by":"lead",
-            "parent_task_id":null,"after":[],"held":false,"attempt":1,"reason":null,"claimed_by":"w1",
+            "parent_task_id":null,"after":[],"held":false,"attempt":1,"reason":"Not accepted yet","claimed_by":"w1",
+            "accepted":false,"passed":"0 of 1",
             "harness":"claude","role":"implementer","effort":"low","effort_source":"explicit",
             "access":w["access"],"workspace":w["workspace"],
             "progress":{"done":1,"total":2},"stage":"Checking","estimated_usd":null
@@ -397,17 +457,15 @@ async fn loopback() {
         app.record(|_|Ok(vec![missing,usage("third")])).await.unwrap();
         assert!(rpc_at(&base,token,"task_list",json!({})).await["tasks"][0]["estimated_usd"].is_null());
         // A grandchild inheriting both pipes cannot keep a finished worker alive.
-        let start=tokio::time::Instant::now();
         rpc_at(&base,token,"task_queue",queue("orphan")).await;
         let done=status_at(&base,token,"w4").await;
         assert_eq!(done["reply"], "child exited");
         assert_eq!(done["status"], "idle");
-        assert!(start.elapsed()<Duration::from_secs(4), "waited {:?} for inherited pipes",start.elapsed());
         assert!(app.workers.list().iter().all(|w|w["pid"].is_null()));
         assert_eq!(stop().send().await.unwrap().status(),204);
         server.await.unwrap().unwrap();
     }).await.unwrap();
-}
+});
 
 async fn check_protocol(app: &App, base: &str, token: &str) {
     let desktop = app
@@ -525,6 +583,7 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                     "commit",
                     "milestones",
                     "roles_list",
+                    "routing_guide",
                     "say",
                     "task_cancel",
                     "task_claim",
@@ -571,9 +630,12 @@ async fn check_protocol(app: &App, base: &str, token: &str) {
                 "routing_guide",
                 "queue_extend",
                 "refer_to_user",
+                "rubric_guide",
+                "task_amend",
                 "task_cancel",
                 "task_claim",
                 "task_done",
+                "task_grade",
                 "task_list",
                 "task_queue",
                 "task_release",
@@ -673,6 +735,30 @@ fn spoke(text: &'static str) -> impl Fn(&Value) -> bool {
     move |row| row["speech"]["text"] == text
 }
 
+fn criterion(id: &str) -> Value {
+    json!({"id":id,"area":"correctness","pass":format!("{id} holds."),"check":format!("Look at {id}."),
+        "basis":{"kind":"practice","text":"C8"}})
+}
+/// What the agent said, without what Fern adds about grading.
+fn reply_in(message: &Value) -> &str {
+    let text = message["text"].as_str().unwrap();
+    text.split_once("\n\nt").map_or(text, |(reply, _)| reply)
+}
+/// Grades every criterion of a finished task as passed.
+async fn accept(app: &App, run: &str, id: &str) -> Value {
+    let grade = async |args: Value| {
+        let reply = invoke(app, Some(run), None, "task_grade", &args).await;
+        reply.unwrap()
+    };
+    let sheet = grade(json!({"task":id})).await;
+    let all = sheet["criteria"].as_array().unwrap().iter();
+    let grades: Vec<_> = all
+        .map(|c| json!({"id":c["id"],"result":"pass","evidence":"seen"}))
+        .collect();
+    let reply = grade(json!({"task":id,"grades":grades})).await;
+    assert_eq!(reply["accepted"], true, "{reply}");
+    reply
+}
 /// Calls a tool the way the request handler does, in a task of its own. In a debug build the call
 /// is a large future, which would crowd the test thread's stack if awaited inline.
 async fn invoke(
@@ -687,7 +773,14 @@ async fn invoke(
         run.map(str::to_owned),
         agent.map(str::to_owned),
     );
-    let (name, args) = (name.to_owned(), args.clone());
+    let (name, mut args) = (name.to_owned(), args.clone());
+    // A test that is not about criteria leaves them out. Agents have none to give.
+    let items = args.get_mut("tasks").and_then(Value::as_array_mut);
+    let items = items.filter(|_| agent.is_none());
+    for item in items.into_iter().flatten().filter_map(Value::as_object_mut) {
+        item.entry("criteria")
+            .or_insert_with(|| json!([criterion("C1")]));
+    }
     tokio::spawn(async move { call(&app, run.as_deref(), agent.as_deref(), &name, &args).await })
         .await
         .unwrap()
@@ -696,10 +789,8 @@ async fn invoke(
 /// Real workers on a stub harness say and report through the tool call path while viewers watch.
 /// Nothing needs a socket, so the only processes are the stub workers.
 #[tokio::test]
+#[ignore = "isolated_worker_signals starts it"]
 async fn signals() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
     assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
     tokio::time::timeout(Duration::from_secs(30), async {
         let app = Daemon::new(
@@ -785,6 +876,7 @@ async fn signals() {
             "worker":"w1","title":"linger","model":"claude-sonnet-5-5","status":"waiting",
             "task":"t1","kind":"implement","state":"in_progress","position":1,"created_by":"lead",
             "parent_task_id":null,"after":[],"held":false,"attempt":1,"reason":null,"claimed_by":"w1",
+            "accepted":false,"passed":"0 of 1",
             "harness":"claude","role":"implementer","effort":"medium","effort_source":"default",
             "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null},
             "progress":null,"stage":null,"estimated_usd":null
@@ -874,7 +966,9 @@ async fn signals() {
     .unwrap();
 }
 
+mod choice;
 mod delivery;
 mod faults;
 mod queue;
 mod replies;
+mod rubric;

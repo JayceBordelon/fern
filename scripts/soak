@@ -1,0 +1,20 @@
+#!/bin/sh
+# Put the real program under random load and faults, then check that nothing was lost or doubled:
+#   ./scripts/soak [seconds, 60 by default] [seed]
+# FERN_TEST_BIN=/path/to/fern tests a finished program instead of this checkout.
+set -eu
+cd "$(dirname "$0")/.."
+export SOAK_SECONDS="${1:-60}"
+if [ -n "${2:-}" ]; then export SOAK_SEED="$2"; fi
+# Socket paths have a short limit.
+tmp=${TMPDIR:-/tmp}
+if [ ${#tmp} -gt 60 ]; then export TMPDIR=/tmp; fi
+{
+  code=0
+  cargo test --quiet --locked --package fern --test soak -- --ignored --nocapture || code=$?
+  echo "exit $code"
+} | awk '
+  /^soak: / { print; fflush() }
+  /^soak: (PASS|FAIL)/ { told = 1 }
+  /^exit / { code = $2 }
+  END { if (code && !told) print "soak: FAIL, it did not finish"; exit code }'

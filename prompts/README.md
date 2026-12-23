@@ -4,6 +4,7 @@ The fixed text and tool catalogs Fern sends to agents. `fern` and the app embed 
 
 - Agents get each text as written, with its `FERN_` placeholders filled in one pass, so inserted values are never expanded.
 - Tests read these files. Update a broken assertion in the same commit.
+- No agent hears that its work is graded. Words about it belong only in the files under Orchestrator and in `tools-orchestrator.json`.
 
 The "Loaded in" paths are under `cli/src/` unless noted.
 
@@ -13,10 +14,12 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 |---|---|---|
 | `driver.txt` | As system prompt or developer instructions. Its first paragraph is also the MCP server instructions | `harness.rs`, `daemon.rs` |
 | `driver-desktop.txt` | After the prompt and the MCP instructions, in the app only | `harness.rs`, `daemon.rs` |
+| `driver-agy.txt` | After those, to Antigravity in the app only: ask in the reply, because its own question tool reaches nobody there | `harness.rs` |
 | `driver-push.txt`, `driver-wait.txt` | In the MCP instructions after that paragraph, by delivery mode | `daemon.rs` |
-| `routing-guide.json` | When it calls `routing_guide`. Advice only | `daemon.rs` |
+| `routing-guide.json` | Under the live model facts, when it calls `routing_guide` | `router.rs` |
+| `rubric-library.json` | When it calls `rubric_guide`: how to write criteria and the ones for a kind of work or an area. `task_grade` returns its rules for grading | `rubric.rs` |
 
-## Workers
+## Agents
 
 | File | Sent | Loaded in |
 |---|---|---|
@@ -31,18 +34,19 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 
 | File | Sent | Loaded in |
 |---|---|---|
+| `earlier-work.txt` | Below the task of a new agent on a retry: where the earlier work is and what still has to change | `rubric.rs` |
 | `reply-question.txt`, `reply-answer.txt` | As the reply hint on a question or answer | `workers/mailbox.rs` |
 | `question-sent.txt` | As the result of asking a question | `workers/mailbox.rs` |
 | `nudge-no-answer.txt` | To the Orchestrator after two minutes without an answer | `workers/mailbox.rs` |
 | `reply-done.txt` | Above a child's result, to a parent still working | `workers/mailbox.rs` |
 | `child-results.txt` | When resuming an agent that waited for child tasks | `tasks.rs` |
-| `resume-interrupted.txt` | When resuming after the daemon stopped | `workers/recovery.rs` |
 
 ## Tools
 
 | File | Holds | Loaded in |
 |---|---|---|
-| `tools.json` | Orchestrator and worker tools | `harness.rs`, `daemon.rs`, `workers.rs` |
+| `tools.json` | Orchestrator and agent tools | `prompts.rs` |
+| `tools-orchestrator.json` | What only the Orchestrator gets, put over `tools.json` by name: everything about grading | `prompts.rs` |
 | `show-tool.json` | `show`, app only | `view.rs` |
 | `handoff-tool.json` | `handoff`, app only | `handoff.rs` |
 
@@ -51,6 +55,6 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 | File | Sent | Loaded in |
 |---|---|---|
 | `handoff-brief.txt` | To the other client, for one approved call | `handoff.rs` |
-| `handoff-acknowledged.txt` | As the next step after a driver asks | `handoff.rs` |
+| `handoff-acknowledged.txt` | As the next step after the Orchestrator asks | `handoff.rs` |
 | `handoff-declined.txt` | To the other client when you decline | `handoff/session.rs` |
 | `handoff-report-declined.txt`, `handoff-report-reply.txt` | To the Orchestrator: your decline, or the client's reply | `desktop/src-tauri/src/chat.rs`, `desktop/ui/handoff.js` |

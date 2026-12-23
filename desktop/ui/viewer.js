@@ -83,7 +83,7 @@ function countVisible(list, preview) {
 export function createViewer(mount, {invoke, onState, describe}) {
   const edits = createEdits(invoke)
   mount.tabIndex = -1
-  let run, key, opener, version = 0, after = -1, timer, saving, busy = false, dirty = false
+  let run, opener, shown = null, version = 0, after = -1, timer, saving, busy = false, dirty = false
   // A file from the Orchestrator that waits because the user is reading or typing.
   let offer = null, touched = false, opening = 0
   let history = historyFor(null)
@@ -130,13 +130,19 @@ export function createViewer(mount, {invoke, onState, describe}) {
     history.save()
   }
 
+  // Nothing is being read, so the next start can open this file again.
+  function settle() {
+    history.state.reading = false
+    save()
+  }
+
   function scrolled() {
     clearTimeout(saving)
     saving = setTimeout(save, 120)
   }
   pane.addEventListener("scroll", scrolled)
   list.addEventListener("scroll", scrolled)
-  window.addEventListener("pagehide", save)
+  window.addEventListener("pagehide", settle)
 
   function update() {
     const {open, wide, index, entries} = history.state
@@ -154,8 +160,17 @@ export function createViewer(mount, {invoke, onState, describe}) {
       waiting.append(text, button("viewer-accept", "Show", accept), icon(button("viewer-icon", "", decline), "close", "Not now"))
     }
     onState({open, wide, offer:!!offer})
+    viewing()
     if (open && mount.contains(active) && active.disabled) focus(pane)
     history.save()
+  }
+
+  // The daemon keeps the worktree of the agent on screen.
+  function viewing() {
+    const agent = !mount.hidden && /^w\d+$/.test(current()?.agent) ? current().agent : null
+    if (agent === shown) return
+    shown = agent
+    document.dispatchEvent(new CustomEvent("fern-viewing", {detail:agent}))
   }
 
   function clear() {
@@ -173,10 +188,10 @@ export function createViewer(mount, {invoke, onState, describe}) {
   }
 
   function reset(next) {
-    save()
+    settle()
     clear()
     run = next
-    key = opener = offer = null
+    opener = offer = null
     after = -1
     edits.reset(run)
     history = historyFor(run)
@@ -186,7 +201,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
 
   function close() {
     if (mount.hidden) return clear()
-    save()
+    settle()
     clear()
     history.state.open = history.state.wide = false
     offer = null
@@ -250,14 +265,13 @@ export function createViewer(mount, {invoke, onState, describe}) {
   async function enter(request, expanded, quiet) {
     if (request?.run && request.run !== run) return
     save()
-    if (request?.key != null) key = request.key
     let result
     // A folder link should reveal in the file manager without changing the
     // open document or the forward stack.
     if (request?.path && initialMode(request) !== "diff") {
       const token = ++version
       busy = true
-      const file = {run, key, agent:request.agent, path:request.path, view:initialMode(request)}
+      const file = {run, agent:request.agent, path:request.path, view:initialMode(request)}
       try {
         result = await invoke("view_load", {request:file})
         if (token !== version) return
@@ -290,7 +304,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
 
   function fileRequest(item) {
     // A picture has no text diff, so a change to it shows the file.
-    return {run, key, path:item.path, agent:item.agent, view:item.mode === "diff" && item.path && pictured(item.path) ? "render" : item.mode}
+    return {run, path:item.path, agent:item.agent, view:item.mode === "diff" && item.path && pictured(item.path) ? "render" : item.mode}
   }
 
   async function reveal(browser) {
@@ -344,11 +358,13 @@ export function createViewer(mount, {invoke, onState, describe}) {
   function files(item, groups, stats) {
     counts.clear()
     list.replaceChildren()
-    list.hidden = !groups.some(group => Object.keys(group.files || {}).length)
+    const counted = group => Object.keys(group.files || {}).length
+    groups = groups.filter(group => counted(group) || group.notice)
+    // The document already shows a notice that is alone.
+    list.hidden = groups.length < 2 && !groups.some(counted)
     if (list.hidden) return
     for (const {author, files = {}, notice} of groups) {
       const names = Object.keys(files)
-      if (!names.length) continue
       const header = element("div", "viewer-author")
       header.append(element("strong", "", authorName(author)))
       const identity = describe?.(author)
@@ -359,7 +375,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
         title.title = task
         header.append(title)
       }
-      header.append(element("span", "viewer-total", names.length + (names.length === 1 ? " file" : " files")))
+      if (names.length) header.append(element("span", "viewer-total", names.length + (names.length === 1 ? " file" : " files")))
       list.append(header)
       for (const path of names) {
         const selected = author === item.agent && path === item.path
@@ -384,7 +400,8 @@ export function createViewer(mount, {invoke, onState, describe}) {
   async function load(live = false, result) {
     const item = current()
     const token = ++version
-    busy = true
+    busy = history.state.reading = true
+    history.save()
     pane.setAttribute("aria-busy", "true")
     if (!live) {
       if (pane.contains(document.activeElement) || footer.contains(document.activeElement) || document.activeElement === folder) focus(pane)
@@ -421,6 +438,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     if (live) Object.assign(item, reader.position(), {listTop:list.scrollTop})
     if (result.path) item.path = result.path
     if (result.agent) item.agent = result.agent
+    viewing()
     toolbar(item, result)
     let stats
     try {
@@ -436,7 +454,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     }
     busy = false
     pane.removeAttribute("aria-busy")
-    save()
+    settle()
     if (dirty) schedule()
   }
 
@@ -461,6 +479,12 @@ export function createViewer(mount, {invoke, onState, describe}) {
     if (affects(current(), row)) schedule()
   }
 
+  // What changed while the connection was gone comes back as history, so read what is on screen again.
+  function refresh() {
+    edits.change()
+    if (!mount.hidden) schedule()
+  }
+
   mount.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]")) return
     event.preventDefault()
@@ -468,5 +492,5 @@ export function createViewer(mount, {invoke, onState, describe}) {
     close()
   }, true)
   document.addEventListener("fern-view", ({detail}) => detail.from === "lead" ? suggest(detail) : open(detail))
-  return {open, toggle:() => mount.hidden ? offer ? accept() : open() : close(), wide, close, reset, file}
+  return {open, toggle:() => mount.hidden ? offer ? accept() : open() : close(), wide, close, reset, file, refresh}
 }

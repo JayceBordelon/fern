@@ -1,5 +1,7 @@
 const graphemes = new Intl.Segmenter(undefined, {granularity: "grapheme"});
 const catchUpMs = 160;
+// One or two backticks at the start of the last line can still become the fence of a code block.
+const undecided = /^[ \t]*`{1,2}$/;
 
 // A delta can extend the last visible grapheme, even after the queue drained.
 function prefix(text, tail, step, finish) {
@@ -28,6 +30,7 @@ export class Stream {
     this.requestFrame = requestFrame;
     this.cancelFrame = cancelFrame;
     this.visible = new Map();
+    this.painted = new Map();
     this.tails = new Map();
     this.pending = new Map();
     this.frame = null;
@@ -51,12 +54,14 @@ export class Stream {
   replace(id, fullText) {
     this.pending.delete(id);
     if (!this.pending.size) this.#cancel();
-    this.#show(id, fullText);
+    this.#show(id, fullText, fullText, true);
   }
 
-  flush() {
+  // With `ended`, nothing can follow the text any more.
+  flush(ended = false) {
     this.#cancel();
     this.#advance(true);
+    if (ended) for (const [id, text] of this.visible) this.#paint(id, text);
   }
 
   // WebKit may suspend animation frames in a covered window.
@@ -68,13 +73,20 @@ export class Stream {
     this.#cancel();
     this.pending.clear();
     this.visible.clear();
+    this.painted.clear();
     this.tails.clear();
   }
 
-  #show(id, text, tail = text) {
-    if ((this.visible.get(id) ?? "") === text) return;
+  #show(id, text, tail, whole = false) {
     this.visible.set(id, text);
     this.tails.set(id, tail);
+    const line = text.lastIndexOf("\n") + 1;
+    this.#paint(id, !whole && undecided.test(text.slice(line)) ? text.slice(0, line) : text);
+  }
+
+  #paint(id, text) {
+    if ((this.painted.get(id) ?? "") === text) return;
+    this.painted.set(id, text);
     this.paint(id, text);
   }
 

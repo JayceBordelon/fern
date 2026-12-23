@@ -1,4 +1,5 @@
 #!/bin/sh
+# This is the terminal version. The steps for the Fern app are at https://fern-agent.com/llms.txt
 # Installs fern: curl -fsSL https://fern-agent.com/install | sh
 # FERN_VERSION=1.0.1 pins this release. Omit it to install the latest release.
 set -eu
@@ -34,6 +35,11 @@ if [ "$os" = linux ] && ldd --version 2>&1 | grep -qi musl; then
   fail "musl libc (Alpine and the like) is not supported yet. Fern needs glibc."
 fi
 
+# On Linux the app lives in the same folder and starts only its own fern, never a link.
+if [ -e "$BIN/fern-desktop" ]; then
+  fail "Fern Desktop in $BIN already brings fern, so nothing was changed. To update both, install the app again: https://fern-agent.com/docs/#upgrade"
+fi
+
 if [ -n "${FERN_VERSION:-}" ]; then
   version=${FERN_VERSION#v}
 else
@@ -47,8 +53,18 @@ esac
 asset="fern-$os-$arch.tar.gz"
 # FERN_DOWNLOAD_URL stands in for the release's download folder, for testing a local build.
 base=${FERN_DOWNLOAD_URL:-https://github.com/$REPO/releases/download/v$version}
+
+dest="$ROOT/versions/$version"
+cleanup() {
+  trap '' HUP INT TERM
+  rm -rf "$tmp" "$dest.new"
+}
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap cleanup EXIT
+# In dash and BusyBox a signal alone does not run the EXIT trap.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 printf 'Downloading fern %s for %s-%s\n' "$version" "$os" "$arch"
 curl -fsSL "$base/$asset" -o "$tmp/$asset" || fail "could not download $base/$asset"
@@ -62,14 +78,18 @@ else
 fi
 [ -n "$expected" ] && [ "$expected" = "$actual" ] || fail "the checksum of $asset does not match SHA256SUMS."
 
-dest="$ROOT/versions/$version"
 mkdir -p "$ROOT/versions"
 rm -rf "$dest.new"
 mkdir "$dest.new"
 tar -xzf "$tmp/$asset" -C "$dest.new"
 [ -x "$dest.new/bin/fern" ] || fail "$asset holds no bin/fern."
-rm -rf "$dest"
-mv "$dest.new" "$dest"
+# The program is the whole archive. If this version is installed, one rename replaces it, so fern is never missing.
+if [ -d "$dest/bin" ]; then
+  mv -f "$dest.new/bin/fern" "$dest/bin/fern"
+else
+  rm -rf "$dest"
+  mv "$dest.new" "$dest"
+fi
 
 # Point current at the new version in one rename, so a running fern never sees it missing.
 ln -sfn "versions/$version" "$ROOT/current.new"
@@ -79,7 +99,8 @@ else
   mv -fT "$ROOT/current.new" "$ROOT/current"
 fi
 mkdir -p "$BIN"
-ln -sfn "$ROOT/current/bin/fern" "$BIN/fern"
+# On macOS ln removes the old link first, so a link that is right stays.
+[ "$(readlink "$BIN/fern" || true)" = "$ROOT/current/bin/fern" ] || ln -sfn "$ROOT/current/bin/fern" "$BIN/fern"
 
 printf 'Installed fern %s in %s\n' "$version" "$dest"
 case ":$PATH:" in

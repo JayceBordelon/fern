@@ -4,14 +4,13 @@
 .followups-head strong { color:var(--sprout); font-weight:630; }
 .followups-head button { margin-left:auto; color:var(--mint); }
 .followups [role=status] { color:var(--secondary); font-size:12px; }
-.followups:is([data-hold=stopped],[data-hold=failed],[data-hold=ended],[data-hold=left],[data-hold=unconfirmed],[data-hold=missing],[data-hold=approval]) [role=status] { color:var(--cream); }
+.followups:is([data-hold=stopped],[data-hold=failed],[data-hold=ended],[data-hold=unconfirmed],[data-hold=approval]) [role=status] { color:var(--cream); }
 .followups ol { min-height:0; margin:0; padding:0; overflow:auto; list-style:none; counter-reset:followup; }
 .followups li { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 9px; padding:5px 0; border-top:1px solid var(--line); counter-increment:followup; }
 .followups li::before { content:counter(followup); min-width:1ch; color:var(--secondary); font-size:12px; }
 .followups .entry { flex:1 1 200px; min-width:0; }
 .followups p { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; color:var(--title); line-height:1.5; }
 .followups small { display:block; overflow-wrap:anywhere; color:var(--secondary); font-size:12px; }
-.followups [data-status=missing] p { color:var(--detail); }
 .followups [data-status=unconfirmed] small { color:var(--warning); }
 .followups .actions { margin:0 0 0 auto; gap:2px; }
 #chat .followups button { min-height:27px; padding:4px 8px; font-size:12px; }

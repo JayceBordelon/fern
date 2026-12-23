@@ -122,7 +122,7 @@ async fn select(
 ) -> Result<PathBuf> {
     let first = choices
         .first()
-        .with_context(|| format!("fern: {harness} is not installed (not found on PATH)"))?;
+        .ok_or_else(|| NotInstalled(harness.to_owned()))?;
     let required = minimum(harness, model);
     if choices.len() == 1 && required.is_none() {
         return Ok(first.clone());

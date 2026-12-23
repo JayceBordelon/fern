@@ -1,16 +1,22 @@
 //! Run directories belong to Fern. The lead's checkout and repos/ never do.
-use crate::{config_dir, failures::git};
+use crate::{
+    config_dir,
+    failures::{self, git},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 use tokio::process::Command;
 
 mod copy;
+mod folder;
+pub(crate) use folder::{Crew, Folder, clean, delete, folders, repository, restore};
+use folder::{garbage, put_back};
 
 const MARKER: &str = ".fern-run";
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
@@ -25,14 +31,19 @@ pub(crate) fn config() -> Result<serde_json::Map<String, Value>> {
 
 pub fn set_root(path: &Path) -> Result<PathBuf> {
     let root = initialize(path)?;
+    configure("workspace", json!(root))?;
+    Ok(root)
+}
+
+pub(crate) fn configure(key: &str, value: Value) -> Result<()> {
     let mut options = config()?;
-    options.insert("workspace".into(), json!(root));
+    options.insert(key.into(), value);
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
     let file = tempfile::NamedTempFile::new_in(&dir)?;
     serde_json::to_writer_pretty(&file, &options)?;
     file.persist(dir.join("config.json"))?;
-    Ok(root)
+    Ok(())
 }
 
 fn initialize(path: &Path) -> Result<PathBuf> {
@@ -106,7 +117,7 @@ pub(crate) fn prepare_caches(path: &Path) -> Result<()> {
 }
 
 fn managed(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+    is_dir(path)
         && path.file_name().and_then(|v| v.to_str()).is_some_and(|id| {
             valid_run(id)
                 && path
@@ -281,10 +292,15 @@ impl Place {
                 let base = self.base.as_deref().unwrap();
                 // Claim the branch first so a failed checkout can never delete a preexisting one.
                 git(lead, &["branch", branch, base]).await?;
-                if let Err(e) = git(lead, &["worktree", "add", &self.path, branch]).await {
-                    return Err(self.rollback(lead, e).await);
+                let added = git(lead, &["worktree", "add", &self.path, branch]).await;
+                let made = match added {
+                    Ok(_) => folder::remember(Path::new(&self.path)).await,
+                    Err(e) => Err(e),
+                };
+                match made {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(self.rollback(lead, e).await),
                 }
-                Ok(())
             }
         }
     }
@@ -312,6 +328,7 @@ impl Place {
                 {
                     git(lead, &["worktree", "remove", "--force", &self.path]).await?;
                 }
+                folder::forget(Path::new(&self.path));
                 let name = format!("refs/heads/{branch}");
                 let base = self.base.as_deref().unwrap();
                 git(lead, &["update-ref", "-d", &name, base]).await?;
@@ -319,6 +336,16 @@ impl Place {
         }
         Ok(())
     }
+}
+
+/// Whether something has this name, be it a link that leads nowhere.
+fn present(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Whether this is a directory and not a link to one.
+fn is_dir(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
 
 fn is_worker(name: &str) -> bool {
@@ -330,7 +357,9 @@ fn is_worker(name: &str) -> bool {
 fn has_worker(path: &Path) -> Result<bool> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
-        if is_worker(&entry.file_name().to_string_lossy()) && entry.file_type()?.is_dir() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // One that is being checked is set aside for a moment.
+        if is_worker(name.trim_start_matches(".old-")) && entry.file_type()?.is_dir() {
             return Ok(true);
         }
     }
@@ -345,7 +374,7 @@ pub(crate) fn disconnect(path: &Path, shutting_down: bool) -> Result<()> {
             return Ok(());
         }
         let tmp = path.join("tmp");
-        if tmp.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        if is_dir(&tmp) {
             let old = path.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
             fs::rename(tmp, &old)?;
             tokio::task::spawn_blocking(move || fs::remove_dir_all(old));
@@ -357,71 +386,29 @@ pub(crate) fn disconnect(path: &Path, shutting_down: bool) -> Result<()> {
 /// The first line of the file that build tools put in a folder they can make again.
 const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 
-/// Whether a build makes this ignored path again.
+/// Whether a build makes this ignored path again. It makes folders, and the tag in them is a file.
+/// Agents link the `node_modules` of another checkout, and only that link goes.
 fn build_output(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "node_modules")
-        || fs::read(path.join("CACHEDIR.TAG"))
-            .is_ok_and(|tag| tag.starts_with(CACHE_TAG.as_bytes()))
-}
-
-async fn remove_tree(path: &Path, branch: &str) -> Result<()> {
-    let cwd = path.to_str().context("Invalid worker path.")?;
-    ensure!(
-        git(cwd, &["symbolic-ref", "--short", "HEAD"]).await? == branch,
-        "branch changed"
-    );
-    let status = git(
-        cwd,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=normal",
-            "--ignored=matching",
-        ],
-    )
-    .await?;
-    let mut ignored = Vec::new();
-    for row in status.split_terminator('\0') {
-        let file = row.strip_prefix("!! ").context("uncommitted changes")?;
-        if !build_output(&path.join(file)) {
-            ignored.push(file);
-        }
+    let tagged = || {
+        let mut start = [0; CACHE_TAG.len()];
+        copy::open_file(&path.join("CACHEDIR.TAG"))
+            .is_ok_and(|mut tag| tag.read_exact(&mut start).is_ok())
+            && start == CACHE_TAG.as_bytes()
+    };
+    let link = || path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    match path.ends_with("node_modules") {
+        true => is_dir(path) || link(),
+        false => is_dir(path) && tagged(),
     }
-    // Git calls such a worktree clean and deletes these files with it.
-    ensure!(ignored.is_empty(), "ignored files: {}", ignored.join(", "));
-    let refs = git(
-        cwd,
-        &[
-            "for-each-ref",
-            "--contains=HEAD",
-            "--format=%(refname)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )
-    .await?;
-    ensure!(
-        refs.lines().any(|r| r != format!("refs/heads/{branch}")),
-        "unmerged commits"
-    );
-    let common = git(
-        cwd,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .await?;
-    git(&common, &["worktree", "remove", cwd]).await?;
-    // Git refuses deletion if the primary branch does not contain this tip.
-    let _ = git(&common, &["branch", "-d", branch]).await;
-    Ok(())
 }
 
-/// Only expire directories with our marker. If a worktree cannot be verified,
-/// leave it registered and report it instead of recursively deleting the run.
+/// Only expire directories with our marker. If a folder has to stay, leave it and report it instead
+/// of recursively deleting the run.
 pub(crate) async fn prune(
     root: &Path,
     now: SystemTime,
     active: impl Fn(&str) -> bool,
+    crew: &impl Crew,
 ) -> Result<Vec<String>> {
     let mut kept = vec![];
     let mut runs = tokio::fs::read_dir(root.join("runs")).await?;
@@ -431,45 +418,53 @@ pub(crate) async fn prune(
             continue;
         }
         let run = entry.file_name().into_string().unwrap();
+        if active(&run) {
+            // Another Fern with the same workspace can only see how old the marker is.
+            fs::File::open(path.join(MARKER))?.set_modified(SystemTime::now())?;
+            continue;
+        }
         let age = now
             .duration_since(path.join(MARKER).metadata()?.modified()?)
             .unwrap_or_default();
-        if age < RETENTION || active(&run) {
+        if age < RETENTION {
             continue;
         }
+        put_back(&path)?;
         let mut children = tokio::fs::read_dir(&path).await?;
         let mut retain = false;
+        let mut rest = Vec::new();
         while let Some(child) = children.next_entry().await? {
             let name = child.file_name().to_string_lossy().into_owned();
-            if name == MARKER {
+            if name == MARKER || folder::is_origin(&child.path()) {
                 continue;
             }
             if let Some(id) = name.strip_suffix(".copy").filter(|id| is_worker(id)) {
-                if !path.join(id).is_dir() && child.path().try_exists()? {
+                if !is_dir(&path.join(id)) && present(&child.path()) {
                     retain = true;
                 }
                 continue;
             }
             let worker = is_worker(&name);
             if !child.file_type().await?.is_dir()
-                || !(worker || name == "tmp" || name.starts_with(".tmp-"))
+                || !(worker || name == "tmp" || folder::is_garbage(&child.path()))
             {
                 retain = true;
                 continue;
             }
             if worker {
-                let branch = format!("fern/{run}/{name}");
                 let dir = child.path();
-                let (label, removed) = if !dir.with_extension("copy").exists()
-                    && dir.join(".git").symlink_metadata().is_ok()
-                {
-                    let removed = remove_tree(&dir, &branch).await;
-                    (branch, removed)
+                let label = dir.display().to_string();
+                let removed = if !present(&dir.with_extension("copy")) {
+                    match fs::remove_dir(&dir) {
+                        // It was empty.
+                        Ok(()) => Ok(()),
+                        Err(_) => clean(&dir, &mut rest, crew).await,
+                    }
+                } else if let Err(e) = crew.free(&run, &name, &dir).await {
+                    Err(e)
                 } else {
-                    let label = dir.display().to_string();
-                    let removed =
-                        tokio::task::spawn_blocking(move || copy::remove_unchanged(&dir)).await?;
-                    (label, removed)
+                    let dir = dir.clone();
+                    tokio::task::spawn_blocking(move || copy::remove_unchanged(&dir)).await?
                 };
                 if let Err(e) = removed {
                     kept.push(format!("{label} ({e})"));
@@ -479,7 +474,15 @@ pub(crate) async fn prune(
                 tokio::fs::remove_dir_all(child.path()).await?;
             }
         }
+        let _ = delete(rest).await;
         if !retain {
+            // Until here a message can still bring a folder back.
+            for entry in fs::read_dir(&path)? {
+                let file = entry?.path();
+                if folder::is_origin(&file) {
+                    fs::remove_file(file)?;
+                }
+            }
             tokio::fs::remove_file(path.join(MARKER)).await?;
             tokio::fs::remove_dir(path).await?;
         }
@@ -490,6 +493,49 @@ pub(crate) async fn prune(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use tokio::sync::{Mutex, MutexGuard};
+
+    /// Needs no folder. At one of its calls it does something first, as an agent or a user could.
+    #[derive(Default)]
+    struct Nobody {
+        lock: Mutex<()>,
+        calls: std::sync::atomic::AtomicUsize,
+        act: Option<(usize, Act)>,
+    }
+
+    type Act = Box<dyn Fn() -> Result<()> + Send + Sync>;
+
+    impl Crew for Nobody {
+        async fn free(&self, _: &str, _: &str, _: &Path) -> Result<MutexGuard<'_, ()>> {
+            let call = 1 + self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some((when, act)) = &self.act
+                && *when == call
+            {
+                act()?;
+            }
+            Ok(self.lock.lock().await)
+        }
+    }
+
+    /// Every file below `dir` with what is in it.
+    fn files(dir: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+        let (mut files, mut dirs) = (BTreeMap::new(), vec![dir.to_owned()]);
+        while let Some(next) = dirs.pop() {
+            for entry in fs::read_dir(next)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    dirs.push(entry.path());
+                } else {
+                    let name = entry.path().strip_prefix(dir)?.to_owned();
+                    let link = fs::read_link(entry.path());
+                    let link = link.map(|to| to.into_os_string().into_encoded_bytes());
+                    files.insert(name, link.or_else(|_| fs::read(entry.path()))?);
+                }
+            }
+        }
+        Ok(files)
+    }
 
     #[test]
     fn options_and_config_preserve_other_settings() -> Result<()> {
@@ -535,10 +581,11 @@ mod tests {
         assert!(!run.join("tmp").exists());
         fs::rename(root.join("gone"), run.join("w2"))?;
         let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
-        prune(&root, future, |_| true).await?;
-        prune(&root, SystemTime::now(), |_| false).await?;
+        let crew = Nobody::default();
+        prune(&root, future, |_| true, &crew).await?;
+        prune(&root, SystemTime::now(), |_| false, &crew).await?;
         assert!(run.exists());
-        prune(&root, future, |_| false).await?;
+        prune(&root, future, |_| false, &crew).await?;
         assert!(lead.exists() && !run.exists());
         Ok(())
     }
@@ -585,7 +632,7 @@ mod tests {
         fs::create_dir(run.join("w5"))?;
         fs::write(run.join("w5/results"), "no baseline")?;
         let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
-        let kept = prune(&root, future, |_| false).await?;
+        let kept = prune(&root, future, |_| false, &Nobody::default()).await?;
         assert_eq!(kept.len(), 4, "{kept:?}");
         for id in ["w2", "w3", "w4", "w5"] {
             assert!(run.join(id).is_dir() && kept.iter().any(|s| s.contains(id)));
@@ -615,6 +662,11 @@ mod tests {
         let lead = root.join("repos");
         let cwd = lead.to_str().unwrap();
         git(cwd, &["init", "-b", "main"]).await?;
+        // Without a commit there is nothing to start a worktree at. Sharing the folder works.
+        let refused = Place::plan(cwd, &dir, "w1", true).await.err().unwrap();
+        assert!(refused.to_string().contains("initial commit"), "{refused}");
+        let shared = Place::plan(cwd, &dir, "w1", false).await?;
+        assert_eq!((shared.path.as_str(), shared.base), (cwd, None));
         let commit = [
             "-c",
             "user.email=test@example.org",
@@ -639,51 +691,430 @@ mod tests {
         assert_eq!(first.branch.as_deref(), Some("fern/test/w1"));
         assert_ne!(first.branch, second.branch);
         assert!(!dir.join("w1/private").exists());
-        git(&first.path, &commit).await?;
-        fs::write(dir.join("w2/local"), "pending")?;
-        // Git ignores all of these. Only what a build makes again may go without a word.
+        // Git ignores these folders. Only what a build makes again may go without a word.
         fs::write(lead.join(".git/info/exclude"), "dist\nnode_modules\ntarget")?;
-        for (path, text) in [
-            ("node_modules/left-pad.js", ""),
-            ("target/CACHEDIR.TAG", CACHE_TAG),
-            ("target/debug/app", ""),
-        ] {
-            let file = dir.join("w1").join(path);
-            fs::create_dir_all(file.parent().unwrap())?;
-            fs::write(file, text)?;
+        fs::write(lead.join("tracked"), "one")?;
+        git(cwd, &["add", "tracked"]).await?;
+        git(cwd, &commit).await?;
+        let other = root.join("other");
+        fs::create_dir(&other)?;
+        let elsewhere = other.to_str().unwrap();
+        git(elsewhere, &["init", "-b", "main"]).await?;
+        git(elsewhere, &commit).await?;
+
+        // What each agent left behind, and why its folder stays, if it does.
+        let cases: [(&[&str], &str); 24] = [
+            (&["commit --allow-empty -m unmerged"], ""),
+            (&["checkout --detach main"], ""),
+            (&["> new"], "Uncommitted changes"),
+            (&["> tracked"], "Uncommitted changes"),
+            (&["> new", "add new"], "Uncommitted changes"),
+            (&["> dist/review.html"], "not build output: dist/."),
+            (&["> target/report.html"], "not build output: target/."),
+            (&["> node_modules"], "not build output: node_modules."),
+            (&["link node_modules"], ""),
+            (
+                &["> dist/review.html", "link dist/CACHEDIR.TAG"],
+                "not build output: dist/.",
+            ),
+            (
+                &["checkout --detach", "commit --allow-empty -m lost"],
+                "detached at a commit",
+            ),
+            (
+                &["checkout -b x", "branch -D fern/test/ID"],
+                "no longer exists",
+            ),
+            (&["worktree lock ."], "git worktree lock"),
+            (
+                &["update-index --skip-worktree tracked", "> tracked"],
+                "tracked is marked",
+            ),
+            (
+                &["update-index --assume-unchanged tracked", "> tracked"],
+                "tracked is marked",
+            ),
+            (
+                &[
+                    "-c protocol.file.allow=always submodule add OTHER sub",
+                    "commit -m sub",
+                ],
+                "initialized submodule",
+            ),
+            // One without an entry in .gitmodules, and one that left only its own repository.
+            (
+                &[
+                    "init sub",
+                    "-C sub commit --allow-empty -m inner",
+                    "add sub",
+                    "commit -m sub",
+                ],
+                "initialized submodule",
+            ),
+            (
+                &[
+                    "-c protocol.file.allow=always submodule add OTHER sub",
+                    "commit -m sub",
+                    "submodule deinit -f sub",
+                ],
+                "repository of a submodule",
+            ),
+            (&["> .git"], "Git cannot read"),
+            (&["run sleep 60"], "working directory here: sleep"),
+            // Fern's own, which only reads there.
+            (&["run git cat-file --batch"], ""),
+            (&["from OTHER"], "Git cannot read"),
+            (&["plain", "init", "> new"], "a separate repository"),
+            (&["plain", "> new"], "Not a git worktree"),
+        ];
+        let id = |n: usize| format!("w{}", n + 1);
+        let mut left = Vec::new();
+        let mut programs = Vec::new();
+        for (n, (steps, _)) in cases.iter().enumerate() {
+            let folder = dir.join(id(n));
+            let path = folder.to_str().unwrap();
+            match steps[0] {
+                "plain" => fs::create_dir(&folder)?,
+                "from OTHER" => {
+                    let place = Place::plan(elsewhere, &dir, &id(n), true).await?;
+                    place.create(elsewhere).await?;
+                }
+                _ if n > 1 => {
+                    Place::plan(cwd, &dir, &id(n), true)
+                        .await?
+                        .create(cwd)
+                        .await?
+                }
+                _ => {
+                    git(path, &["merge", "--ff-only", "main"]).await?;
+                }
+            }
+            for step in *steps {
+                let step = step.replace("ID", &id(n)).replace("OTHER", elsewhere);
+                if let Some(file) = step.strip_prefix("> ") {
+                    let file = folder.join(file);
+                    fs::create_dir_all(file.parent().unwrap())?;
+                    fs::write(file, "the only copy")?;
+                } else if let Some(link) = step.strip_prefix("link ") {
+                    let to = root.join("linked").join(link);
+                    if link == "node_modules" {
+                        fs::create_dir_all(&to)?;
+                        fs::write(to.join("left-pad.js"), "the only copy")?;
+                    } else {
+                        fs::create_dir_all(to.parent().unwrap())?;
+                        fs::write(&to, CACHE_TAG)?;
+                    }
+                    std::os::unix::fs::symlink(to, folder.join(link))?;
+                } else if let Some(line) = step.strip_prefix("run ") {
+                    let (program, args) = line.split_once(' ').unwrap();
+                    let mut program = Command::new(program);
+                    program.args(args.split(' ')).current_dir(&folder);
+                    program
+                        .stdin(std::process::Stdio::piped())
+                        .kill_on_drop(true);
+                    programs.push(program.stdout(std::process::Stdio::null()).spawn()?);
+                } else if step != "plain" && !step.starts_with("from") {
+                    let user = ["-c", "user.email=t@example.org", "-c", "user.name=T"];
+                    let args: Vec<_> = user.into_iter().chain(step.split(' ')).collect();
+                    git(path, &args).await?;
+                }
+            }
+            if folder.join(".git").exists() {
+                for (file, text) in [
+                    ("node_modules/left-pad.js", ""),
+                    ("target/CACHEDIR.TAG", CACHE_TAG),
+                    ("target/debug/app", ""),
+                ] {
+                    // Two cases have something there that only looks like build output.
+                    let taken = match file.starts_with("node") {
+                        true => folder.join("node_modules").exists(),
+                        false => folder.join("target/report.html").exists(),
+                    };
+                    if !taken {
+                        let file = folder.join(file);
+                        fs::create_dir_all(file.parent().unwrap())?;
+                        fs::write(file, text)?;
+                    }
+                }
+            }
+            left.push(files(&folder)?);
         }
-        let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
-        let kept = prune(&root, future, |_| false).await?;
-        assert_eq!(kept.len(), 2, "{kept:?}");
-        assert!(kept.iter().any(|s| s.contains("unmerged commits")));
-        assert!(kept.iter().any(|s| s.contains("uncommitted changes")));
-        fs::remove_file(dir.join("w2/local"))?;
-        git(cwd, &["merge", "--ff-only", "fern/test/w1"]).await?;
-        for path in ["dist/review.html", "target/report.html"] {
-            let file = dir.join("w2").join(path);
-            let folder = file.parent().unwrap();
-            fs::create_dir_all(folder)?;
-            fs::write(&file, "the only copy")?;
-            let kept = prune(&root, future, |_| false).await?;
-            assert_eq!(kept.len(), 1, "{kept:?}");
-            let name = path.split('/').next().unwrap();
-            assert!(
-                kept[0].contains(&format!("ignored files: {name}/")),
-                "{kept:?}"
+        fs::rename(&other, root.join("moved"))?;
+        fs::create_dir(dir.join("w99"))?;
+
+        let crew = Nobody::default();
+        let future = SystemTime::now() + RETENTION + Duration::from_secs(9);
+        let kept = prune(&root, future, |_| false, &crew).await?;
+        assert!(!dir.join("w99").exists(), "empty");
+        for (n, (steps, why)) in cases.iter().enumerate() {
+            let folder = dir.join(id(n));
+            let line = kept
+                .iter()
+                .find(|line| line.contains(&format!("{} (", folder.display())));
+            assert_eq!(line.is_none(), why.is_empty(), "{steps:?}: {kept:?}");
+            if let Some(line) = line {
+                assert!(line.contains(why), "{steps:?}: {line}");
+                // Without Git or beside a running program nobody knows what a build made.
+                let whole = why.contains("Git cannot")
+                    || why.contains("Not a git")
+                    || why.contains("working directory");
+                let there = files(&folder)?;
+                assert_eq!(
+                    left[n] == there,
+                    whole || folder.join(".git").is_dir(),
+                    "{steps:?}"
+                );
+                for (file, text) in &left[n] {
+                    let build = ["node_modules/left-pad.js", "target/debug/app"]
+                        .iter()
+                        .any(|build| file == Path::new(build));
+                    assert!(
+                        there.get(file) == Some(text) || build || file.ends_with("CACHEDIR.TAG"),
+                        "{steps:?} lost {file:?}"
+                    );
+                }
+                continue;
+            }
+            // All it held is on its branch, which stays and brings the folder back.
+            assert!(!folder.exists(), "{steps:?}");
+            restore(&folder).await?;
+            let mut before = left[n].clone();
+            before.retain(|file, _| file.starts_with("tracked") || file.starts_with(".git"));
+            assert_eq!(files(&folder)?, before, "{steps:?}");
+            let branch = format!("fern/test/{}", id(n));
+            let head = git(
+                folder.to_str().unwrap(),
+                &["symbolic-ref", "--short", "HEAD"],
             );
-            assert_eq!(fs::read_to_string(&file)?, "the only copy");
-            fs::remove_dir_all(folder)?;
+            assert_eq!(head.await?, branch);
         }
-        assert!(!dir.join("w1").exists());
-        let kept = prune(&root, future, |_| false).await?;
+        let linked = root.join("linked/node_modules/left-pad.js");
+        assert_eq!(fs::read_to_string(linked)?, "the only copy");
+        let log = git(cwd, &["log", "--format=%s", "fern/test/w1"]).await?;
+        assert!(log.contains("unmerged"));
+        assert!(git(cwd, &["worktree", "list"]).await?.contains("test/w3"));
+
+        for mut program in programs {
+            program.kill().await?;
+        }
+        for (n, (steps, why)) in cases.iter().enumerate() {
+            if !why.is_empty() && !steps[0].starts_with("run ") {
+                fs::remove_dir_all(dir.join(id(n)))?;
+            }
+        }
+        let kept = prune(&root, future, |_| false, &crew).await?;
         assert!(kept.is_empty(), "{kept:?}");
         assert!(!dir.exists());
         assert!(lead.join("private").exists());
-        assert!(
-            !git(cwd, &["worktree", "list"])
-                .await?
-                .contains("fern/test/")
-        );
+        assert!(!git(cwd, &["worktree", "list"]).await?.contains("test/w1 "));
+        Ok(())
+    }
+
+    /// A run with a worktree `w1`, whose repository is `repos/<run>`.
+    async fn worktree(run: &str) -> Result<(PathBuf, String)> {
+        let lead = root()?.join("repos").join(run);
+        fs::create_dir(&lead)?;
+        let cwd = lead.to_str().unwrap();
+        git(cwd, &["init", "-b", "main"]).await?;
+        fs::write(lead.join("tracked"), "one")?;
+        git(cwd, &["add", "tracked"]).await?;
+        let user = ["-c", "user.email=t@example.org", "-c", "user.name=T"];
+        git(cwd, &[&user[..], &["commit", "-m", "fixture"]].concat()).await?;
+        let place = Place::plan(cwd, &run_dir(run)?, "w1", true).await?;
+        place.create(cwd).await?;
+        Ok((place.path.into(), cwd.into()))
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_that_is_interrupted_leaves_a_whole_folder_or_none() -> Result<()> {
+        type Event = fn(&Path) -> Result<()>;
+        // What happens at the first call, just before the folder is set aside, or at the second,
+        // after it was checked there. Then why it stays and what a user finds in it.
+        let cases: [(&str, usize, Event, &str); 6] = [
+            ("quiet", 9, |_| Ok(()), ""),
+            (
+                "edited",
+                1,
+                |dir| Ok(fs::write(dir.join("tracked"), "two")?),
+                "Uncommitted changes",
+            ),
+            (
+                "written",
+                2,
+                |dir| {
+                    // A message took it back, and its agent wrote at once.
+                    fs::rename(folder::old(dir), dir)?;
+                    Ok(fs::write(dir.join("tracked"), "two")?)
+                },
+                "The agent resumed",
+            ),
+            ("needed", 2, |_| bail!("Open in the viewer."), "Open in"),
+            (
+                "stuck",
+                1,
+                |dir| permit(dir.parent().unwrap(), 0o500),
+                "could not be renamed",
+            ),
+            ("busy", 1, |_| bail!("w1 is not finished."), "not finished"),
+        ];
+        for (run, call, act, why) in cases {
+            let (dir, _) = worktree(run).await?;
+            let there = dir.clone();
+            let crew = Nobody {
+                act: Some((call, Box::new(move || act(&there)))),
+                ..Default::default()
+            };
+            let mut rest = Vec::new();
+            let cleaned = clean(&dir, &mut rest, &crew).await;
+            permit(dir.parent().unwrap(), 0o700)?;
+            assert_eq!(cleaned.is_ok(), why.is_empty(), "{run}: {cleaned:?}");
+            if let Err(e) = cleaned {
+                assert!(e.to_string().contains(why), "{run}: {e}");
+                assert!(rest.is_empty() && !folder::old(&dir).exists(), "{run}");
+                let edited = matches!(run, "edited" | "written");
+                let text = if edited { "two" } else { "one" };
+                assert_eq!(fs::read_to_string(dir.join("tracked"))?, text, "{run}");
+                assert_eq!(
+                    git(dir.to_str().unwrap(), &["status", "--porcelain"])
+                        .await?
+                        .is_empty(),
+                    !edited
+                );
+            } else {
+                assert!(!dir.exists() && rest.len() == 1);
+            }
+        }
+
+        // The daemon died while a folder was set aside, and in the middle of a deletion.
+        let aside = run_dir("needed")?.join("w1");
+        fs::rename(&aside, folder::old(&aside))?;
+        let half = run_dir("quiet")?.join(format!(".tmp-{}", uuid::Uuid::nil()));
+        fs::create_dir_all(half.join("locked"))?;
+        fs::write(half.join("locked/file"), "")?;
+        permit(&half.join("locked"), 0o500)?;
+        let (found, rest) = folders(&root()?)?;
+        assert!(found.iter().any(|f| f.dir == aside) && files(&aside)?.len() == 2);
+        assert!(!found.iter().any(|f| f.run == "quiet"));
+        assert_eq!(rest.len(), 2, "{rest:?}");
+        // What cannot be deleted now is found again.
+        delete(rest).await?;
+        assert!(!half.join("file").exists() && half.exists());
+        permit(&half.join("locked"), 0o700)?;
+        delete(folders(&root()?)?.1).await?;
+        assert!(folders(&root()?)?.1.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_leaves_what_others_put_under_its_names() -> Result<()> {
+        let original = root()?.join("original");
+        fs::write(&original, "the only copy")?;
+        // What somebody put beside the worktree `w1`, and whether that keeps the worktree.
+        let cases = [
+            ("link", "w1.repo", true),
+            ("file", "w1.repo", true),
+            ("file", "w2.repo", false),
+            ("folder", "w2.repo", false),
+            ("dangling", "w1.copy", true),
+            ("file", ".old-w2", false),
+            ("link", ".old-w2", false),
+            ("folder", ".tmp-notes", false),
+        ];
+        let mut made = Vec::new();
+        for (n, (kind, name, keeps)) in cases.into_iter().enumerate() {
+            let (dir, _) = worktree(&format!("other{n}")).await?;
+            let path = dir.with_file_name(name);
+            if name == "w1.repo" {
+                fs::remove_file(&path)?;
+            }
+            match kind {
+                "link" => std::os::unix::fs::symlink(&original, &path)?,
+                "dangling" => std::os::unix::fs::symlink("nowhere", &path)?,
+                "file" => fs::write(&path, "the only copy")?,
+                _ => {
+                    fs::create_dir(&path)?;
+                    fs::write(path.join("notes"), "the only copy")?;
+                }
+            }
+            let kind = path.symlink_metadata()?.file_type();
+            made.push((dir, path, kind, keeps));
+        }
+        let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
+        prune(&root()?, future, |_| false, &Nobody::default()).await?;
+        delete(folders(&root()?)?.1).await?;
+        assert_eq!(fs::read_to_string(&original)?, "the only copy");
+        for (dir, path, kind, keeps) in made {
+            let name = path.display();
+            let there = path.symlink_metadata().map(|m| m.file_type());
+            assert_eq!(there.ok(), Some(kind), "{name}");
+            let file = if kind.is_dir() {
+                path.join("notes")
+            } else {
+                path.clone()
+            };
+            if file.exists() {
+                assert_eq!(fs::read_to_string(file)?, "the only copy", "{name}");
+            }
+            assert_eq!(dir.exists(), keeps, "{name}");
+            assert!(managed(dir.parent().unwrap()), "{name}");
+        }
+        Ok(())
+    }
+
+    fn permit(path: &Path, mode: u32) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(fs::set_permissions(path, fs::Permissions::from_mode(mode))?)
+    }
+
+    #[tokio::test]
+    async fn a_folder_comes_back_only_from_its_own_branch_and_over_nothing() -> Result<()> {
+        // How it went or what happened since, and why it cannot come back, if it cannot.
+        for (run, why) in [
+            ("by-hand", ""),
+            ("aside", ""),
+            ("inside", ""),
+            ("branch-gone", "not a valid ref"),
+            ("branch-used", "already"),
+            ("moved", "No such file"),
+            ("occupied", "not empty"),
+        ] {
+            let (dir, repo) = worktree(run).await?;
+            let mut cwd = dir.clone();
+            match run {
+                "aside" => fs::rename(&dir, folder::old(&dir))?,
+                _ => fs::remove_dir_all(&dir)?,
+            }
+            match run {
+                "inside" => cwd = dir.join("src"),
+                "branch-gone" => {
+                    git(
+                        &repo,
+                        &["update-ref", "-d", "refs/heads/fern/branch-gone/w1"],
+                    )
+                    .await?;
+                }
+                "branch-used" => {
+                    git(&repo, &["worktree", "prune"]).await?;
+                    git(&repo, &["checkout", "fern/branch-used/w1"]).await?;
+                }
+                "moved" => fs::rename(&repo, format!("{repo}-new"))?,
+                "occupied" => {
+                    fs::create_dir(&dir)?;
+                    fs::write(dir.join("mine"), "a user put it here")?;
+                }
+                _ => {}
+            }
+            let back = restore(&cwd).await;
+            assert_eq!(back.is_ok(), why.is_empty(), "{run}: {back:?}");
+            if let Err(e) = back {
+                assert!(format!("{e:#}").contains(why), "{run}: {e:#}");
+                assert_eq!(dir.exists(), run == "occupied", "{run}");
+                continue;
+            }
+            assert_eq!(fs::read_to_string(dir.join("tracked"))?, "one", "{run}");
+        }
+        assert!(run_dir("occupied")?.join("w1/mine").exists());
+        assert!(restore(&root()?.join("repos")).await.is_err());
         Ok(())
     }
 }

@@ -1,14 +1,16 @@
 import {element, label, mark, person} from "./marks.js"
+import {rubricDetails} from "./rubric.js"
 
 const $ = id => document.getElementById(id)
 const kinds = {done:"Result",note:"Note",answer:"Answer",question:"Question",brief:"Brief"}
 const summary = values => values.filter(Boolean).join(" · ")
 
-export function createDetails({cache,focus,changes,hasWorktree}) {
+export function createDetails({cache,focus,changes,worktree}) {
   const card = $("card")
+  const criterionOrder = new Set()
   let data, traffic, current, opener, checking
 
-  const actor = id => data.agents.get(id) || {role:"Worker",id}
+  const actor = id => data.agents.get(id) || {role:"Agent",id}
   function party(id) {
     return Array.isArray(id) ? element("span","",id.length+" agents") : person(actor(id))
   }
@@ -26,6 +28,7 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
   function close(restore = false) {
     if (!current) return false
     cache.get(current)?.row.classList.remove("chosen")
+    cache.get(current)?.row.removeAttribute("aria-selected")
     card.hidden = true
     if (restore) {
       if (opener?.isConnected && opener.getClientRects().length) opener.focus({preventScroll:true})
@@ -38,33 +41,34 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
     if (!current) return
     const dock = $("dock")
     const limit = dock.hidden ? innerHeight-8 : Math.max(90,dock.getBoundingClientRect().top-8)
-    card.style.maxHeight = Math.min(520,limit-8)+"px"
+    card.style.maxHeight = Math.min(data.nodes.get(current)?.grade ? 720 : 520,limit-8)+"px"
     const top = cache.get(current)?.row.getBoundingClientRect().top || 16
     card.style.top = Math.max(8,Math.min(top-8,limit-card.offsetHeight))+"px"
     card.style.left = Math.min($("sidebar").offsetWidth+8,innerWidth-card.offsetWidth-8)+"px"
   }
-  // Agent snapshots can omit workspace information. Check only the open
-  // card, once per agent, and ignore a late response after a run change.
-  function worktree(row) {
-    const {agent,sub,workspace} = row
-    if (checking && checking.agent === agent) return
-    const request = checking = {agent}
-    $("changes").hidden = true
-    if (!agent || agent === "lead" || sub || workspace === "shared") return
-    if (workspace === "own") $("changes").hidden = false
-    else if (hasWorktree) hasWorktree(agent).then(found => {
-      if (request !== checking || !found) return
-      $("changes").hidden = false
-      place()
+  // Agent snapshots can omit workspace information, and Fern removes a finished agent's worktree.
+  // Check only the open card, once per agent and state, and ignore a late response.
+  function check(row) {
+    const {agent,sub,state,workspace} = row
+    if (checking?.agent === agent && checking.state === state) return
+    const request = checking = {agent,state}
+    const own = agent && agent !== "lead" && !sub && workspace !== "shared"
+    $("changes").hidden = !own || workspace !== "own"
+    if (own) worktree(agent).then(group => {
+      if (request !== checking) return
+      if (group?.removed) request.removed = group.files ? "Worktree removed, branch kept." : group.notice
+      $("changes").hidden = !(group?.files || workspace === "own" && !group?.removed)
+      refresh()
     }).catch(() => {})
   }
   function refresh() {
     const row = data.nodes.get(current)
     if (!row) return close()
-    const {title,key,id,role,model,via,agent,access,effort,source,brief,step,say,result,progress} = row
+    const {title,key,id,role,model,via,agent,access,choice,brief,step,say,result,progress} = row
     const offset = card.scrollTop
     label(card,title)
     card.dataset.family = row.family
+    check(row)
     const body = $("card-body")
     const meta = element("p","meta")
     const parent = row.parent
@@ -74,9 +78,13 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
     function paragraph(text) {
       if (text) body.append(element("p","",text))
     }
-    paragraph(summary([effort && effort+" effort"+(source ? " ("+source+")" : ""),access && access+" access",
+    paragraph(summary([...choice,access && access+" access",
       row.cost != null && "Est. $"+row.cost.toFixed(4)]))
-    paragraph(summary([row.status,row.reason && !row.status.includes(row.reason) && row.reason,progress,step]))
+    paragraph(summary([row.status !== row.grade?.label && row.status,row.grade?.attempt,
+      row.reason && !row.status.includes(row.reason) && row.reason,progress,step]))
+    rubricDetails(body,row,criterionOrder)
+    if (row.grade && (checking.removed || row.task.folder || say || brief)) body.append(element("h3","","Task"))
+    paragraph(checking.removed || row.task?.folder && "Worktree kept. "+row.task.folder)
     paragraph(say)
     paragraph(brief)
     if (result) {
@@ -90,7 +98,6 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
       section.append(element("strong","",kind(msg)),routeLine(msg),element("p","",msg.text))
       body.append(section)
     }
-    worktree(row)
     $("changes").onclick = () => {
       close(true)
       changes(agent,title)
@@ -104,7 +111,9 @@ export function createDetails({cache,focus,changes,hasWorktree}) {
     close()
     opener = document.activeElement
     current = key
+    criterionOrder.clear()
     cache.get(key)?.row.classList.add("chosen")
+    cache.get(key)?.row.setAttribute("aria-selected","true")
     card.hidden = false
     refresh()
     card.scrollTop = 0

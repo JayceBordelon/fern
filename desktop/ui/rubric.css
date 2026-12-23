@@ -1,0 +1,48 @@
+/* Reserve the same line for the score throughout grading, including at the deepest indent. */
+.copy:has(.rubric-score) { container:grade / inline-size }
+.rubric-score { display:flex; justify-content:space-between; gap:4px; font-weight:550; color:var(--detail) }
+.rubric-score b { font:550 11.5px/17px var(--mono); white-space:nowrap }
+.recheck { gap:3px; margin-left:4px; vertical-align:bottom; color:var(--cream); font-weight:500 }
+@container grade (max-width:249px) {
+  .recheck>span { display:none }
+}
+@container grade (max-width:175px) {
+  .rubric-score>span { font-size:11.5px; font-weight:500 }
+}
+@container grade (max-width:157px) {
+  .rubric-score { flex-direction:column; gap:0 }
+}
+@container grade (max-width:100px) {
+  .rubric-score>span { font-size:11px; letter-spacing:-.02em }
+}
+[data-verdict=pass],[data-verdict=recheck] { color:var(--mint) }
+[data-verdict=attention],[data-verdict=return] { color:var(--cream) }
+[data-verdict=fail] { color:var(--warning) }
+.rubric-score[data-verdict=fail] { color:color-mix(in srgb,var(--warning) 88%,var(--title)) }
+.badge[data-kind=grading] { background:var(--secondary) }
+.badge[data-kind=returned] { background:var(--crozier) }
+#card:has(.rubric) { width:min(470px,94%) }
+#card:has(.rubric):focus-visible { outline:2px solid var(--sprout); outline-offset:-2px }
+#card .rubric h3 { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; color:var(--title) }
+.rubric h3 span { font-weight:520; color:var(--text) }
+.rubric-meter { display:flex; gap:4px; margin:9px 0 }
+.rubric-meter i { flex:1; height:4px; border-radius:2px; border:1px solid var(--edge) }
+.rubric-meter .passed { background:var(--frond); border-color:var(--frond) }
+.rubric .verdict { font-weight:620 }
+.rubric .verdict>span:not(.glyph) { color:var(--detail); font-weight:450 }
+.rubric ol { list-style:none; margin:0; padding:0 }
+.rubric li { margin-top:14px; padding-top:12px; border-top:1px solid var(--rule) }
+.rubric h4 {
+  display:flex; align-items:center; gap:3px 7px; flex-wrap:wrap; margin:0;
+  color:var(--secondary); font-size:12px; font-weight:520; text-transform:capitalize
+}
+.rubric code { color:var(--text); font:550 12px/18px var(--mono); text-transform:none }
+.rubric h4>.grader,.rubric h4 .verdict { margin-left:auto; display:flex; align-items:center; gap:3px; text-transform:none }
+.rubric .sym,.recheck .sym { width:15px; height:15px; stroke-width:2.5 }
+#card .rubric .condition { color:var(--title); margin-top:5px; font-weight:540 }
+#card .rubric .fact { margin-top:4px; font-size:12.5px }
+.rubric .fact span:first-child { color:var(--secondary); font-weight:570; margin-right:5px }
+.rubric li .fact { display:grid; grid-template-columns:72px minmax(0,1fr) }
+.rubric .revision:has(h4) .fact { display:grid; grid-template-columns:100px minmax(0,1fr) }
+.rubric .revision { border-left:2px solid var(--edge); padding-left:10px; margin:12px 0 }
+.rubric .revision strong { color:var(--text); font-weight:600 }

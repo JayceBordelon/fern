@@ -1,5 +1,6 @@
 //! Only registered checkouts reach Git. The webview supplies a run, an author
 //! and a changed path, never a working directory or a revision.
+use crate::chat::CLOSED;
 mod git;
 mod preview;
 #[cfg(test)]
@@ -10,23 +11,14 @@ use futures_util::{StreamExt, stream};
 use git::Checkout;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tauri::State;
-use tokio::{
-    sync::{Mutex, OnceCell},
-    time::timeout,
-};
+use tokio::{sync::Mutex, time::timeout};
 
 type Result<T> = std::result::Result<T, &'static str>;
 type Tree = Result<Arc<Checkout>>;
 const MAX_FILES: usize = 4000;
 const TIMEOUT: &str = "Git took too long.";
-const CLOSED: &str = "This run is no longer open.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -36,84 +28,28 @@ pub enum Side {
     Base,
 }
 
-struct Start {
-    run: String,
-    path: PathBuf,
-    tree: OnceCell<Arc<Checkout>>,
-}
-
-impl Start {
-    // Concurrent refreshes share the first successful snapshot. A timeout leaves it empty.
-    async fn snapshot(&self) -> Tree {
-        self.tree
-            .get_or_try_init(|| async {
-                timeout(Duration::from_secs(2), Checkout::start(&self.path))
-                    .await
-                    .unwrap_or(Err(TIMEOUT))
-                    .map(Arc::new)
-            })
-            .await
-            .cloned()
-    }
-}
-
 #[derive(Clone, Default)]
 pub struct Code {
-    leads: Arc<Mutex<VecDeque<Arc<Start>>>>,
+    /// The run of the session in the window. The daemon knows its checkouts.
+    session: Arc<Mutex<Option<String>>>,
 }
 
 impl Code {
-    // A new prompt or a resumed chat must never advance the starting point.
-    pub async fn start(&self, run: &str, path: &Path) {
-        let mut leads = self.leads.lock().await;
-        let start = if let Some(i) = leads
-            .iter()
-            .position(|entry| entry.run == run && entry.path == path)
-        {
-            leads.remove(i).unwrap()
-        } else {
-            Arc::new(Start {
-                run: run.into(),
-                path: path.into(),
-                tree: OnceCell::new(),
-            })
-        };
-        leads.push_front(start.clone());
-        leads.truncate(32);
-        drop(leads);
-        let _ = start.snapshot().await;
+    pub async fn show(&self, run: &str) {
+        *self.session.lock().await = Some(run.into());
     }
 
     async fn trees(&self, run: &str, author: Option<&str>) -> Result<BTreeMap<String, Tree>> {
-        let lead = self
-            .leads
-            .lock()
-            .await
-            .front()
-            .filter(|entry| entry.run == run)
-            .cloned();
-        if lead.is_none()
-            && crate::live::attachment(std::env::args_os(), None).as_deref() != Some(run)
-        {
+        if self.session.lock().await.as_deref() != Some(run) {
             return Err(CLOSED);
         }
         let mut trees = BTreeMap::new();
-        if let Some(start) = lead
-            && author.is_none_or(|id| id == "lead")
-        {
-            trees.insert("lead".into(), start.snapshot().await);
-            if author.is_some() {
-                return Ok(trees);
-            }
-        }
         let reply = registered(run).await?;
         for (id, value) in reply.as_object().ok_or(CLOSED)? {
-            if trees.contains_key(id) || author.is_some_and(|wanted| id != wanted) {
+            if author.is_some_and(|wanted| id != wanted) {
                 continue;
             }
-            let path = value["path"].as_str().ok_or(CLOSED)?;
-            let base = value["base"].as_str().unwrap_or_default();
-            trees.insert(id.clone(), Checkout::new(path.into(), base).map(Arc::new));
+            trees.insert(id.clone(), Checkout::new(value).map(Arc::new));
         }
         Ok(trees)
     }
@@ -125,29 +61,32 @@ async fn registered(run: &str) -> Result<Value> {
         .map_err(|_| "Cannot reach Fern.")
 }
 
-async fn list((author, tree): (String, Tree)) -> (String, Result<git::Changes>) {
-    let changes = match tree {
-        Ok(tree) => tree.changes(".").await,
-        Err(reason) => Err(reason),
-    };
-    (author, changes)
+/// An author, whether their worktree is gone, and what they changed.
+type Listed = (String, bool, Result<git::Changes>);
+
+async fn list((author, tree): (String, Tree)) -> Listed {
+    match tree {
+        Ok(tree) => (author, tree.removed(), tree.changes(".").await),
+        Err(reason) => (author, false, Err(reason)),
+    }
 }
 
-fn group((author, changes): (String, Result<git::Changes>), left: &mut usize) -> Value {
+fn group((author, removed, changes): Listed, left: &mut usize) -> Value {
+    let mut row = json!({"author":author,"removed":removed});
     match changes {
         Ok(changes) => {
             let shown = changes.files.len().min(*left);
             *left -= shown;
             let more = changes.more + changes.files.len() - shown;
             let files: BTreeMap<_, _> = changes.files.into_iter().take(shown).collect();
-            let mut row = json!({"author":author,"files":files});
+            row["files"] = json!(files);
             if more > 0 {
                 row["notice"] = format!("and {more} more").into();
             }
-            row
         }
-        Err(reason) => json!({"author":author,"notice":reason}),
+        Err(reason) => row["notice"] = reason.into(),
     }
+    row
 }
 
 #[tauri::command]

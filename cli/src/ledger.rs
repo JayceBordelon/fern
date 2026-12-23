@@ -5,7 +5,8 @@
 //!
 //! - `append` stores one event and replies `{event_id, seq, created}`. Sending it again changes nothing.
 //! - `search` and `export` reply `{items, next}`, oldest first. Pass `next` as `after` to read on.
-//! - `delete` removes the events that match every given field and replies `{deleted}`.
+//! - `delete` removes the events that match every given field and replies `{deleted}`. What the open
+//!   session works with stays in the table and only leaves the log.
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
@@ -19,6 +20,9 @@ const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const PAGE: i64 = 100;
 const MAX_PAGE: i64 = 500;
 const MAX_WORD: usize = 128;
+/// The workspace of an event that was deleted from the log, although the open session still needs it.
+/// No workspace has this number, and unlike an event without one it is never filed again.
+const HIDDEN: i64 = 0;
 /// The source of Fern's own telemetry. No caller can claim it.
 const TELEMETRY: &str = "garden";
 
@@ -232,12 +236,19 @@ fn delete(conn: &mut Connection, request: &Value) -> Result<Value> {
         &format!("INSERT OR IGNORE INTO ledger_deleted (dkey, deleted_ms) SELECT dkey, {now} FROM events WHERE {matching}"),
         params_from_iter(&values),
     )?;
-    let deleted = tx.execute(
+    let mut deleted = tx.execute(
+        &format!(
+            "UPDATE events SET scope = {HIDDEN} WHERE {matching} AND {}",
+            crate::store::NEEDED
+        ),
+        params_from_iter(&values),
+    )?;
+    deleted += tx.execute(
         &format!("DELETE FROM events WHERE {matching}"),
         params_from_iter(&values),
     )?;
     forget(&tx)?;
-    // Erasing a workspace or one of its runs also erases the task text filed there.
+    // Erasing a workspace or one of its runs also erases the task text of earlier sessions there.
     if FIELDS
         .iter()
         .all(|field| *field == "run_id" || request.get(field).is_none())

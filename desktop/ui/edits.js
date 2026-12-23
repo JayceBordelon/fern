@@ -80,9 +80,10 @@ export function createEdits(invoke) {
       clearTimeout(timer)
       timer = null
     },
+    // Without a path, every edit on screen can have changed.
     change(path) {
       for (const item of visible) {
-        if (item.path === path || item.path.endsWith("/" + path)) pending.add(item)
+        if (!path || item.path === path || item.path.endsWith("/" + path)) pending.add(item)
       }
       if (!pending.size || timer) return
       timer = setTimeout(() => {

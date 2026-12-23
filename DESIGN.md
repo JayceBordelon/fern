@@ -6,14 +6,14 @@ Read this before changing anything drawn: the app, the command line, the docs or
 
 - Every color comes from [the palette](cli/assets/palette.json). Keep the order of its numeric paint IDs.
 - The app is dark by design. Light mode mixes the same colors into new roles (`desktop/ui/themes.css`).
-- Eight crew colors tell workers apart. Always name the worker in text too.
+- Eight crew colors tell agents apart. Always name the agent in text too.
 
 The crew colors pass these [contrast tests](cli/tests/contrast.rs):
 
 | At least | True color | 256 colors |
 |---|---|---|
 | Contrast with the background | 6 to 1 | 5.5 to 1 |
-| CIEDE2000 between workers | 13, and 20 among the first four | 13 |
+| CIEDE2000 between agents | 13, and 20 among the first four | 13 |
 | CIEDE2000 from frond, sprout, buddy, ember and crozier | 14 | no rule |
 
 ## Sidebar
@@ -84,4 +84,4 @@ Every control in the desktop window answers the same way.
 - [The brand exporter](assets/src/build_brand.py) draws the logo from the palette.
 - The fern is the letter f of the name: a curl for the hook, a pair of leaves for the crossbar. Never set another f beside it.
 - The app's small icons come from the same plant: a curled fiddlehead for a closed group, an unfurled frond for an open one, the mark for Fern itself.
-- [The diagram generator](docs-site/src/diagrams/build.mjs) draws the docs diagrams in light and dark. Keep each alt text in step with its drawing.
+- [The diagram generator](docs-site/src/diagrams/build.mjs) draws the docs diagrams in light and dark, with the shapes of the How it works animation. A waiting task is a seed, a working one a growing fern, a finished one a full frond. It holds each alt text and names the pages that differ.

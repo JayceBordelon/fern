@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs, os::unix::fs::symlink, process::Command};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command, time::SystemTime};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -55,7 +55,7 @@ async fn worker_compares_committed_staged_and_untracked_files_to_its_own_base() 
             &base,
         ],
     );
-    let tree = Checkout::new(root.clone(), &base).unwrap();
+    let tree = Checkout::new(&json!({"path":root,"base":base})).unwrap();
     fs::write(root.join("src/main.rs"), "fn start() {}\n").unwrap();
     git(&root, &["commit", "-am", "worker"]);
     git(repo.path(), &["merge", "--ff-only", "fern/run/w2"]);
@@ -85,70 +85,96 @@ async fn worker_compares_committed_staged_and_untracked_files_to_its_own_base() 
     assert!(tree.preview(".gitignore", Side::File).await.is_err());
 }
 
-#[tokio::test]
-async fn a_failed_first_snapshot_is_retried_on_refresh() {
-    let repo = repo();
-    let root = repo.path().canonicalize().unwrap();
-    let code = Code::default();
-    fs::rename(root.join(".git"), root.join("offline")).unwrap();
-    code.start("r", &root).await;
-    assert!(code.trees("r", Some("lead")).await.unwrap()["lead"].is_err());
-    fs::rename(root.join("offline"), root.join(".git")).unwrap();
-    let trees = code.trees("r", Some("lead")).await.unwrap();
-    let tree = trees["lead"].as_ref().unwrap();
-    fs::write(root.join("old"), "after retry").unwrap();
-    let refreshed = code.trees("r", Some("lead")).await.unwrap();
-    assert!(Arc::ptr_eq(tree, refreshed["lead"].as_ref().unwrap()));
-    assert_eq!(tree.changes(".").await.unwrap().files["old"], 'M');
+fn at_head(root: &Path) -> Checkout {
+    let base = git(root, &["rev-parse", "HEAD"]);
+    Checkout::new(&json!({"path":root,"base":base})).unwrap()
 }
 
 #[tokio::test]
-async fn lead_preserves_initial_edits_and_untracked_files_across_turns() {
+async fn edits_from_before_the_first_message_are_not_changes() {
     let repo = repo();
     let root = repo.path().canonicalize().unwrap();
     fs::write(root.join("old"), "my edit\n").unwrap();
-    fs::write(root.join("notes"), "my notes\n").unwrap();
-    let code = Code::default();
-    code.start("r", &root).await;
-    let lead = || async {
-        code.trees("r", Some("lead"))
-            .await
-            .unwrap()
-            .remove("lead")
-            .unwrap()
-            .unwrap()
-    };
-    assert!(lead().await.changes(".").await.unwrap().files.is_empty());
-    fs::write(root.join("old"), "worker edit\n").unwrap();
-    fs::remove_file(root.join("notes")).unwrap();
+    let base = git(&root, &["stash", "create"]);
+    // A folder that is a repository of its own is one entry.
+    git(&root, &["init", "nested"]);
+    let names = ["notes", "added", "draft", "gone", "nested/"];
+    for name in &names[..4] {
+        fs::write(root.join(name), "mine\n").unwrap();
+    }
+    let untracked = names.map(|name| (name.to_owned(), git::modified(&root.join(name))));
+    let untracked = BTreeMap::from(untracked);
+    let tree = Checkout::new(&json!({"path":root,"base":base,"untracked":untracked})).unwrap();
+    assert!(tree.changes(".").await.unwrap().files.is_empty());
+
+    fs::write(root.join("old"), "agent edit\n").unwrap();
     fs::write(root.join("src/main.rs"), "new\n").unwrap();
+    fs::write(root.join("draft"), "agent draft\n").unwrap();
+    let later = SystemTime::now() + Duration::from_secs(5);
+    let draft = fs::File::options().append(true).open(root.join("draft"));
+    draft.unwrap().set_modified(later).unwrap();
+    fs::remove_file(root.join("gone")).unwrap();
+    git(&root, &["add", "added"]);
     git(&root, &["commit", "-am", "lead"]);
-    code.start("r", &root).await;
-    let tree = lead().await;
     assert_eq!(
         json!(tree.changes(".").await.unwrap().files),
-        json!({"old":"M","notes":"D","src/main.rs":"M"})
+        json!({"old":"M","src/main.rs":"M","draft":"?"})
     );
     let patch = tree.preview("old", Side::Diff).await.unwrap();
-    assert!(patch.contains("-my edit\n+worker edit"));
+    assert!(patch.contains("-my edit\n+agent edit"), "{patch}");
+}
+
+#[tokio::test]
+async fn a_removed_worktree_shows_the_changes_on_its_branch() {
+    let repo = repo();
+    let root = repo.path().canonicalize().unwrap();
+    let base = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["switch", "-c", "fern/r/w1"]);
+    fs::write(root.join("src/main.rs"), "fn start() {}\n").unwrap();
+    fs::write(root.join("new"), "fresh\n").unwrap();
+    fs::write(root.join(".env"), "TOKEN=1\n").unwrap();
+    fs::remove_file(root.join("old")).unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "worker"]);
+    git(&root, &["switch", "main"]);
+    let gone = root.join("w1");
+    let place = json!({"path":gone,"base":base,"branch":"fern/r/w1","repo":root.join(".git")});
+    let tree = Arc::new(Checkout::new(&place).unwrap());
+    let row = || async { group(list(("w1".into(), Ok(tree.clone()))).await, &mut 100) };
     assert_eq!(
-        tree.preview("notes", Side::Base).await.unwrap(),
-        "my notes\n"
+        row().await,
+        json!({"author":"w1","removed":true,
+            "files":{".env":"A","new":"A","old":"D","src/main.rs":"M"}})
     );
-    assert!(
-        tree.preview("notes", Side::Diff)
-            .await
-            .unwrap()
-            .contains("-my notes")
-    );
-    assert!(code.trees("other", None).await.is_err());
+    for (name, side, shown) in [
+        ("src/main.rs", Side::Diff, "-fn main() {}\n+fn start() {}"),
+        ("src/main.rs", Side::File, "fn start() {}"),
+        ("new", Side::Diff, "+fresh"),
+        ("old", Side::Diff, "-gone"),
+        ("old", Side::Base, "gone"),
+    ] {
+        let text = tree.preview(name, side).await.unwrap();
+        assert!(text.contains(shown), "{name} {text}");
+    }
+    assert_eq!(tree.preview(".env", Side::Diff).await, Err("Private file."));
+
+    git(&root, &["branch", "-D", "fern/r/w1"]);
+    let lost = json!({"author":"w1","removed":true,"notice":"Worktree and branch removed."});
+    assert_eq!(row().await, lost);
+}
+
+#[tokio::test]
+async fn only_the_open_session_reaches_git() {
+    let code = Code::default();
+    code.show("r").await;
+    assert_eq!(code.trees("other", None).await.err(), Some(CLOSED));
 }
 
 #[tokio::test]
 async fn untracked_files_in_new_folders_are_selectable_and_large_lists_stay_bounded() {
     let repo = repo();
     let root = repo.path().canonicalize().unwrap();
-    let tree = Checkout::start(&root).await.unwrap();
+    let tree = at_head(&root);
     fs::create_dir(root.join("empty")).unwrap();
     fs::create_dir(root.join("generated")).unwrap();
     fs::write(root.join("generated/file"), "generated").unwrap();
@@ -170,7 +196,7 @@ async fn paths_are_scoped_even_from_a_subdirectory_and_treat_pathspecs_literally
     let repo = repo();
     let root = repo.path().canonicalize().unwrap();
     let src = root.join("src");
-    let tree = Checkout::start(&src).await.unwrap();
+    let tree = at_head(&src);
     fs::write(root.join("other"), "outside").unwrap();
     fs::write(src.join("main.rs"), "new\n").unwrap();
     fs::write(src.join(":(glob)*"), "literal").unwrap();
@@ -211,7 +237,7 @@ async fn paths_are_scoped_even_from_a_subdirectory_and_treat_pathspecs_literally
 async fn preview_limits_cover_binary_long_and_oversized_files_on_both_sides() {
     let repo = repo();
     let root = repo.path().canonicalize().unwrap();
-    let tree = Checkout::start(&root).await.unwrap();
+    let tree = at_head(&root);
     for (name, content, reason) in [
         ("binary", vec![0, 1], "Binary"),
         ("nonutf8", vec![255], "Binary"),
@@ -229,7 +255,7 @@ async fn preview_limits_cover_binary_long_and_oversized_files_on_both_sides() {
     }
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "larger"]);
-    let later = Checkout::start(&root).await.unwrap();
+    let later = at_head(&root);
     fs::remove_file(root.join("huge")).unwrap();
     assert!(
         later

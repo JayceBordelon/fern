@@ -4,21 +4,28 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rusqlite::types::{Type, Value as Sql, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, params_from_iter};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Params, Row, Transaction, params, params_from_iter,
+};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
+mod failures;
 mod files;
 pub(crate) mod messages;
+pub(crate) mod session;
 pub(crate) mod tasks;
+pub(crate) use failures::KEPT as KEPT_FAILURES;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const SCHEMA_VERSION: i64 = 18;
 const QUEUE_DEPTH: usize = 64;
+const CHECK: Duration = Duration::from_millis(1500);
 const MEMORY_PATH: &str = ":memory:";
 
 const PRAGMAS: &str = "
@@ -77,6 +84,11 @@ const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model
 const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR (?3 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
 const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR (?4 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
 
+/// The rows of `events` that the open session works with: all messages between its agents, and what
+/// resumes them. Its unread messages and open questions are among them.
+pub(crate) const NEEDED: &str = "run_id IN (SELECT run FROM sessions WHERE closed_ms IS NULL)
+    AND (message IS NOT NULL OR seq IN (SELECT seq FROM worker_sessions))";
+
 /// Work sent to the store thread. Each call runs to completion before the next one starts.
 enum Job {
     Call(Box<dyn FnOnce(&mut Db) + Send>),
@@ -114,6 +126,24 @@ impl Store {
             .await
             .map_err(|_| anyhow!("store: thread stopped before the database opened"))??;
         Ok(Self { jobs })
+    }
+
+    /// Opens the daemon's database. A damaged one is moved aside, and a new one takes its place.
+    /// Returns where the old one is then. Only for the daemon: its lock proves that no other daemon
+    /// has the file open.
+    pub async fn open_or_replace(path: &Path) -> Result<(Self, Option<PathBuf>)> {
+        let opened = match check(path).await {
+            Ok(()) => Self::open(path).await,
+            Err(error) => Err(error),
+        };
+        let error = match opened {
+            Ok(store) => return Ok((store, None)),
+            Err(error) if damaged(&error) => error,
+            Err(error) => return Err(error),
+        };
+        let aside = set_aside(path)?;
+        eprintln!("fern: {error:#}. The database is now {}", aside.display());
+        Ok((Self::open(path).await?, Some(aside)))
     }
 
     async fn call<T, F>(&self, op: F) -> Result<T>
@@ -195,7 +225,8 @@ impl Store {
     }
 
     /// Deletes telemetry older than `RETENTION_MS` and runs that started before the cutoff,
-    /// have none left, and are not in `keep`. Returns the removed run ids.
+    /// have none left, and are not in `keep`. Returns the removed run ids. What resumes an agent stays
+    /// while its run is in `keep` or has an open task.
     /// Desktop events expire under the ledger's own limit.
     pub async fn prune(&self, now: i64, keep: Vec<String>) -> Result<Vec<String>> {
         self.call(move |db| db.prune(now, &keep)).await
@@ -255,13 +286,54 @@ impl Store {
 /// Whether the database could not be used just now, because of a lock, a full disk or the like.
 pub(crate) fn unavailable(error: &anyhow::Error) -> bool {
     use rusqlite::ErrorCode::*;
-    let code = error
-        .chain()
-        .find_map(|e| e.downcast_ref::<rusqlite::Error>()?.sqlite_error_code());
     matches!(
-        code,
+        code(error),
         Some(DatabaseBusy | DatabaseLocked | DiskFull | SystemIoFailure | CannotOpen)
     )
+}
+
+/// Whether the file is no SQLite database or its content is broken, which no later try can change.
+fn damaged(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(code(error), Some(DatabaseCorrupt | NotADatabase))
+}
+
+/// Reads the whole file for damage, which opening meets only where it happens to look. Any other
+/// problem is for `open` to report. 200 MB take 0.1 to 0.7 s, and a daemon that starts has little more
+/// than that, so a file that takes longer than `CHECK` is used as it is.
+async fn check(path: &Path) -> Result<()> {
+    protect(path)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(path, flags) else {
+        return Ok(());
+    };
+    conn.busy_timeout(Duration::ZERO)?;
+    let watch = conn.get_interrupt_handle();
+    let mut reading = tokio::task::spawn_blocking(move || {
+        conn.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+    });
+    let read = match tokio::time::timeout(CHECK, &mut reading).await {
+        Ok(read) => read,
+        Err(_) => {
+            watch.interrupt();
+            reading.await
+        }
+    };
+    let error = match read? {
+        Ok(found) if found == "ok" => return Ok(()),
+        Ok(found) => {
+            let corrupt = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            rusqlite::Error::SqliteFailure(corrupt, Some(found))
+        }
+        Err(error) => error,
+    };
+    let error = anyhow::Error::from(error).context("store: read the whole database");
+    if damaged(&error) { Err(error) } else { Ok(()) }
+}
+
+fn code(error: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
+    let mut errors = error.chain();
+    errors.find_map(|e| e.downcast_ref::<rusqlite::Error>()?.sqlite_error_code())
 }
 
 fn closed() -> anyhow::Error {
@@ -273,7 +345,17 @@ fn serve(mut db: Db, mut inbox: mpsc::Receiver<Job>) {
         match job {
             Job::Call(run) => run(&mut db),
             Job::Close(reply) => {
-                let _ = reply.send(db.close());
+                let outcome = db.close();
+                // Whoever has a place in the queue may still fill it after a plain drop of the
+                // inbox, and would then wait for ever.
+                inbox.close();
+                while let Some(job) = inbox.blocking_recv() {
+                    // A dropped call tells its caller that the store is closed.
+                    if let Job::Close(again) = job {
+                        let _ = again.send(Ok(()));
+                    }
+                }
+                let _ = reply.send(outcome);
                 return;
             }
         }
@@ -304,6 +386,8 @@ impl Db {
         }
         conn.execute_batch(messages::INDEX)?;
         tasks::prepare(&mut conn)?;
+        session::prepare(&conn)?;
+        failures::prepare(&conn)?;
         crate::memory::init(&conn)?;
         crate::impact::init(&conn)?;
         Ok(Self {
@@ -448,21 +532,25 @@ impl Db {
         let cutoff = now - RETENTION_MS;
         let keep = serde_json::to_string(keep)?;
         let tx = self.conn.transaction()?;
-        // A run with open tasks keeps what resumes its agents and what they still wait on.
+        // A run with open tasks, or that somebody still works in, keeps what resumes its agents and what
+        // they still wait on.
         tx.execute(
             "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden' AND NOT (
-               run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
+               (run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
+                 OR run_id IN (SELECT value FROM json_each(?2)))
                AND (seq IN (SELECT seq FROM worker_sessions)
                  OR seq IN (SELECT seq FROM worker_inbox)
                  OR seq IN (SELECT seq FROM peer_messages)
                  OR seq IN (SELECT j.value FROM worker_sessions s, json_each(s.resume,'$.unanswered') j)
                  OR (message IS NOT NULL AND (kind = 'question'
                    OR (delivered_ms IS NULL AND json_extract(message,'$.to') = 'lead')))))",
-            [cutoff],
+            params![cutoff, keep],
         )?;
         crate::ledger::prune(&tx, now)?;
         crate::impact::prune(&tx, now)?;
         tasks::prune(&tx, now - OUTBOX_RETENTION_MS)?;
+        session::prune(&tx, now - OUTBOX_RETENTION_MS)?;
+        failures::prune(&tx, crate::router::failure_cutoff(now), now)?;
         let expired = {
             let mut stmt = tx.prepare(
                 "DELETE FROM runs WHERE started_ms < ?1
@@ -485,6 +573,9 @@ impl Db {
         )?;
         tx.commit()?;
         self.compact()?;
+        if let Err(error) = forget_aside(&self.path, now - OUTBOX_RETENTION_MS) {
+            eprintln!("fern: could not delete an old database: {error}");
+        }
         Ok(expired)
     }
 
@@ -563,6 +654,46 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The files that SQLite keeps beside a database.
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+/// What comes after the name of a damaged database that was moved aside, before its number.
+const ASIDE: &str = ".broken-";
+
+/// Moves a database with its sidecars to the first free name.
+fn set_aside(path: &Path) -> Result<PathBuf> {
+    let aside = (1..)
+        .map(|n| sidecar(path, &format!("{ASIDE}{n}")))
+        .find(|aside| aside.symlink_metadata().is_err())
+        .context("store: no free name")?;
+    // The database goes last. SQLite would write an old log that is left behind into the new one.
+    for suffix in SIDECARS.into_iter().chain([""]) {
+        match fs::rename(sidecar(path, suffix), sidecar(&aside, suffix)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            moved => {
+                moved.with_context(|| format!("store: move {} aside", path.display()))?;
+            }
+        }
+    }
+    Ok(aside)
+}
+
+/// Deletes the databases that were moved aside before `cutoff`. They hold conversations.
+fn forget_aside(path: &Path, cutoff: i64) -> Result<()> {
+    let name = path.file_name().unwrap_or_default();
+    let prefix = format!("{}{ASIDE}", name.to_string_lossy());
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    for entry in fs::read_dir(dir.unwrap_or(".".as_ref()))? {
+        let entry = entry?;
+        // The move is the last change of the entry, not of its content.
+        if entry.file_name().to_string_lossy().starts_with(&prefix)
+            && entry.metadata()?.ctime() * 1000 < cutoff
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Keeps the database private to its owner. SQLite copies the mode of the database to new sidecars, so the
 /// file is created here first. Files that an older version left readable are tightened.
 fn protect(path: &Path) -> Result<()> {
@@ -583,7 +714,7 @@ fn protect(path: &Path) -> Result<()> {
     {
         return Err(error).with_context(|| format!("store: create {}", path.display()));
     }
-    for suffix in ["", "-wal", "-shm", "-journal"] {
+    for suffix in [""].into_iter().chain(SIDECARS) {
         let file = sidecar(path, suffix);
         let meta = match file.symlink_metadata() {
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -857,39 +988,78 @@ fn json_column(row: &Row<'_>, index: usize, name: &str) -> rusqlite::Result<Valu
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::Duration;
 
     const NOW: i64 = 2_000_000_000_000;
     const DAY: i64 = 24 * 60 * 60 * 1000;
 
-    /// The schema written by the v3 store, before the current migrations.
-    const LEGACY_V3: &str = "
-CREATE TABLE runs (run_id TEXT PRIMARY KEY, harness TEXT, label TEXT, started_ms INTEGER, ended_ms INTEGER, tok_in INTEGER DEFAULT 0, tok_out INTEGER DEFAULT 0, n_events INTEGER DEFAULT 0);
-INSERT INTO runs VALUES ('r', 'codex', 'old-label', 100, 200, 50, 25, 1);
-CREATE TABLE agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
-INSERT INTO agents VALUES ('r', 'w1', 'main', 'reviewer', 'openai', 'gpt-6.3-astra', 'high', NULL, 100);
-CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, dur_ms INTEGER, tok_in INTEGER, tok_out INTEGER, tok_cache_r INTEGER, tok_cache_w INTEGER, tok_reason INTEGER, fill_pm INTEGER, native_ref TEXT);
-INSERT INTO events (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, dur_ms, tok_in, tok_out, tok_cache_r, tok_cache_w, tok_reason, fill_pm, native_ref) VALUES (7, 'r', 'w1', 's1', 'codex', 'tool', 150, 150, 'dk1', 'Read', 1, 20, NULL, NULL, NULL, NULL, NULL, NULL, 's1');
-CREATE TABLE outbox (id INTEGER PRIMARY KEY, kind TEXT, payload TEXT, batch_id TEXT, created_ms INTEGER);
-INSERT INTO outbox VALUES (1, 'trace', 'obsolete', NULL, 1);
-CREATE TABLE memory_sync (id TEXT PRIMARY KEY, rel_path TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL, revision INTEGER NOT NULL, synced_ms INTEGER NOT NULL);
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-PRAGMA user_version = 3;
+    /// A v1 database as the first store wrote it, `cli/store.ts` at 5f32eae.
+    const V1: &str = "
+CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, harness TEXT, profile TEXT, label TEXT, started_ms INTEGER, ended_ms INTEGER, tok_in INTEGER DEFAULT 0, tok_out INTEGER DEFAULT 0, n_events INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS agents (run_id TEXT, agent_id TEXT, parent_id TEXT, role TEXT, family TEXT, model TEXT, effort TEXT, profile TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, dur_ms INTEGER, tok_in INTEGER, tok_out INTEGER, tok_cache_r INTEGER, tok_cache_w INTEGER, tok_reason INTEGER, fill_pm INTEGER, native_ref TEXT);
+CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
+CREATE INDEX IF NOT EXISTS events_agent ON events (agent_id, seq);
+CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms);
+INSERT INTO runs VALUES ('r1', 'codex', 'work', 'old-label', 100, 150, 0, 0, 1);
+INSERT INTO agents VALUES ('r1', 'w1', 'main', 'reviewer', 'openai', 'gpt-6.3-astra', 'high', 'work', NULL, 100);
+INSERT INTO events (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, dur_ms, fill_pm, native_ref) VALUES (1, 'r1', 'w1', 's1', 'codex', 'tool', 150, 150, 'dk1', 'Read', 1, 20, 250, 's1');
 ";
 
-    /// A v6 database. The title column exists on agents, and events predate harness_version and error_code.
-    const V6: &str = "
-CREATE TABLE runs (run_id TEXT PRIMARY KEY, harness TEXT, started_ms INTEGER);
-INSERT INTO runs VALUES ('r6', 'claude', 500);
-CREATE TABLE agents (run_id TEXT, agent_id TEXT, role TEXT, title TEXT, family TEXT, model TEXT, effort TEXT, access TEXT, first_ms INTEGER, PRIMARY KEY (run_id, agent_id));
-INSERT INTO agents VALUES ('r6', 'main', 'orchestrator', 'Ship the store', 'anthropic', 'claude-opus-5-5', 'high', NULL, 500);
-CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, agent_id TEXT, session_id TEXT, harness TEXT, kind TEXT, ts_ms INTEGER, recv_ms INTEGER, dkey TEXT UNIQUE, tool TEXT, ok INTEGER, tok_in INTEGER, tok_out INTEGER, fill_pm INTEGER);
-INSERT INTO events (seq, run_id, agent_id, session_id, harness, kind, ts_ms, recv_ms, dkey, tool, ok, tok_in, tok_out, fill_pm) VALUES (3, 'r6', 'main', 's6', 'claude', 'tool', 600, 600, 'dk6', 'Edit', 1, NULL, NULL, 250);
-CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, payload TEXT, created_ms INTEGER);
-INSERT INTO outbox (kind, payload, created_ms) VALUES ('trace', 'obsolete', 1);
-CREATE TABLE memory_sync (id TEXT PRIMARY KEY, rel_path TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL, revision INTEGER NOT NULL, synced_ms INTEGER NOT NULL);
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-PRAGMA user_version = 6;
-";
+    /// How each version up to v6 changed the one before it, and a row that only it could write.
+    /// Three stores with different tables called themselves v2. This one is 611495f, opened by
+    /// 1157d6c later. The rest is `cli/store-worker.ts` at 872c927, d6b159c, 4d35cf5 and a4fd195.
+    const EARLY: [(i64, &[&str]); 5] = [
+        (
+            2,
+            &[
+                "ALTER TABLE events ADD COLUMN context_tokens INTEGER",
+                "ALTER TABLE events ADD COLUMN context_window INTEGER",
+                "ALTER TABLE events ADD COLUMN weekly_pct REAL",
+                "ALTER TABLE events ADD COLUMN weekly_reset_ms INTEGER",
+                "ALTER TABLE agents ADD COLUMN title TEXT",
+                "UPDATE agents SET title = 'Ship the store'",
+                "INSERT INTO events (seq, run_id, agent_id, kind, dkey, tok_in, tok_out, context_tokens, weekly_pct)
+                 VALUES (2, 'alone', 'main', 'usage', 'dk2', 10, 5, 900, 12.5)",
+            ],
+        ),
+        (
+            3,
+            &[
+                "CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, batch_id TEXT, created_ms INTEGER NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS outbox_kind_batch ON outbox (kind, batch_id, id)",
+                "CREATE TABLE IF NOT EXISTS memory_sync (id TEXT PRIMARY KEY, rel_path TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL, revision INTEGER NOT NULL, synced_ms INTEGER NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                "INSERT INTO outbox (kind, payload, created_ms) VALUES ('trace', 'raw events', 1)",
+            ],
+        ),
+        (
+            4,
+            &[
+                "DROP TABLE IF EXISTS outbox",
+                "CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, task_id TEXT NOT NULL, payload TEXT NOT NULL, created_ms INTEGER NOT NULL, UNIQUE (user_id, task_id))",
+                "INSERT OR REPLACE INTO outbox (user_id, task_id, payload, created_ms) VALUES ('u4', 'e-4', 'an evaluation', 1)",
+            ],
+        ),
+        (
+            5,
+            &[
+                "ALTER TABLE events ADD COLUMN harness_version TEXT",
+                "ALTER TABLE events ADD COLUMN error_code TEXT",
+                "INSERT INTO events (seq, run_id, agent_id, kind, dkey, ok, harness_version, error_code)
+                 VALUES (3, 'r1', 'w1', 'tool', 'dk5', 0, '0.178.0', 'timeout')",
+            ],
+        ),
+        (
+            6,
+            &[
+                "CREATE INDEX IF NOT EXISTS events_task ON events (run_id, agent_id, ts_ms, seq)",
+                "CREATE INDEX IF NOT EXISTS outbox_created ON outbox (created_ms)",
+                "CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (user_id, id)",
+                "DROP INDEX IF EXISTS events_agent",
+            ],
+        ),
+    ];
 
     /// A v7 database, the last one before agents had a specialist column. Its outbox holds a pending report.
     const V7: &str = "
@@ -1053,29 +1223,6 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn v15_agents_keep_their_effort_without_inventing_a_source() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        let store = Store::open(&path).await?;
-        store.write(vec![agent("r", "w1", Value::Null, 1)]).await?;
-        store.close().await?;
-        Connection::open(&path)?.execute_batch(
-            "DROP TABLE worker_sessions;
-             DROP TABLE tasks;
-             DROP TABLE run_counters;
-             ALTER TABLE agents DROP COLUMN parent_id;
-             ALTER TABLE agents DROP COLUMN task_id;
-             ALTER TABLE agents DROP COLUMN effort_source;
-             PRAGMA user_version = 15;",
-        )?;
-        let store = Store::open(&path).await?;
-        let (_, agents, _) = store.replay_start(None).await?;
-        assert_eq!(agents[0]["effort"], "xhigh");
-        assert_eq!(agents[0].get("effort_source"), Some(&Value::Null));
-        store.close().await
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn a_failed_write_leaves_no_partial_rows() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(&dir.path().join("fern.db")).await?;
@@ -1198,245 +1345,6 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn legacy_v3_database_migrates_in_place() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        Connection::open(&path)?.execute_batch(LEGACY_V3)?;
-
-        let store = Store::open(&path).await?;
-        let (runs, agents, last) = store.replay_start(None).await?;
-        assert_eq!(
-            runs,
-            vec![json!({"run_id": "r", "harness": "codex", "started_ms": 100})]
-        );
-        assert_eq!(agents.len(), 1);
-        assert_eq!(agents[0]["agent_id"], "w1");
-        assert_eq!(agents[0]["title"], Value::Null);
-        assert_eq!(last, 7);
-        let page = store.replay_page(0, last, None).await?;
-        assert_eq!(
-            page,
-            vec![
-                json!({"seq": 7, "run_id": "r", "agent_id": "w1", "harness": "codex", "kind": "tool", "ts_ms": 150, "recv_ms": 150, "ok": 1, "fill_pm": null})
-            ]
-        );
-        let written = store.write(vec![event("dk2", 200, "r")]).await?;
-        assert!(written[0]["event"]["seq"].as_i64().unwrap_or_default() > 7);
-        store
-            .write(vec![agent("r", "w1", json!("Refined review"), 100)])
-            .await?;
-        let (_, agents, _) = store.replay_start(None).await?;
-        assert_eq!(agents[0]["title"], "Refined review");
-        assert_eq!(store.outbox_count("u1").await?, 0);
-        assert!(store.db_size().await? > 0);
-        store.close().await?;
-
-        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        let names = table_names(&path)?;
-        assert!(!names.iter().any(|name| name == "memory_sync"));
-        assert!(!names.iter().any(|name| name == "meta"));
-        assert_eq!(
-            column_names_of(&path, "runs")?,
-            ["run_id", "harness", "started_ms"]
-        );
-        assert_eq!(
-            column_names_of(&path, "agents")?,
-            [
-                "run_id",
-                "agent_id",
-                "role",
-                "title",
-                "family",
-                "model",
-                "effort",
-                "access",
-                "first_ms",
-                "effort_source",
-                "parent_id",
-                "task_id"
-            ]
-        );
-        let event_columns = column_names_of(&path, "events")?;
-        for dropped in [
-            "native_ref",
-            "dur_ms",
-            "tok_cache_r",
-            "tok_cache_w",
-            "tok_reason",
-        ] {
-            assert!(
-                !event_columns.iter().any(|name| name == dropped),
-                "events kept {dropped}"
-            );
-        }
-        assert!(
-            column_names_of(&path, "outbox")?
-                .iter()
-                .any(|name| name == "task_id")
-        );
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn v6_database_keeps_titles_and_gains_error_columns() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        Connection::open(&path)?.execute_batch(V6)?;
-
-        let store = Store::open(&path).await?;
-        let (runs, agents, last) = store.replay_start(None).await?;
-        assert_eq!(
-            runs,
-            vec![json!({"run_id": "r6", "harness": "claude", "started_ms": 500})]
-        );
-        assert_eq!(agents[0]["title"], "Ship the store");
-        assert!(agents[0].get("specialist").is_none());
-        assert_eq!(last, 3);
-        let page = store.replay_page(0, last, Some("r6".to_owned())).await?;
-        assert_eq!(page[0]["seq"], 3);
-        assert_eq!(page[0]["fill_pm"], 250);
-
-        let mut fresh = event("dk7", NOW, "r6");
-        fresh["event"]["harness_version"] = json!("2.1.352");
-        fresh["event"]["error_code"] = json!("E1");
-        let written = store.write(vec![fresh]).await?;
-        let new_seq = written[0]["event"]["seq"].as_i64().unwrap_or_default();
-        assert!(new_seq > 3);
-        store.close().await?;
-
-        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        let conn = Connection::open(&path)?;
-        let old_row = conn.query_row(
-            "SELECT harness_version, error_code FROM events WHERE seq = 3",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )?;
-        assert_eq!(old_row, (None, None));
-        let new_row = conn.query_row(
-            "SELECT harness_version, error_code FROM events WHERE seq = ?1",
-            [new_seq],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )?;
-        assert_eq!(new_row, (Some("2.1.352".to_owned()), Some("E1".to_owned())));
-        drop(conn);
-
-        let names = table_names(&path)?;
-        assert!(!names.iter().any(|name| name == "memory_sync"));
-        assert!(!names.iter().any(|name| name == "meta"));
-        assert!(
-            column_names_of(&path, "outbox")?
-                .iter()
-                .any(|name| name == "user_id")
-        );
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn v7_database_keeps_every_agent_and_replays_role_updates() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        Connection::open(&path)?.execute_batch(V7)?;
-
-        let store = Store::open(&path).await?;
-        let (runs, agents, last) = store.replay_start(Some("r7".to_owned())).await?;
-        assert_eq!(
-            runs,
-            vec![json!({"run_id": "r7", "harness": "claude", "started_ms": 700})]
-        );
-        assert_eq!(sorted_ids(&agents, "agent_id"), ["main", "w1"]);
-        let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
-        assert_eq!(
-            worker.clone(),
-            json!({
-                "run_id": "r7", "agent_id": "w1", "role": "implementer", "title": "Wire the tool",
-                "family": "openai", "model": "gpt-6.3-astra", "effort": "xhigh", "access": "full",
-                "first_ms": 710, "effort_source": null, "parent_id": null, "task_id": null
-            })
-        );
-        assert_eq!(last, 4);
-        assert_eq!(
-            store
-                .replay_page(0, last, Some("r7".to_owned()))
-                .await?
-                .len(),
-            1
-        );
-        assert_eq!(store.outbox_count("u7").await?, 1);
-
-        // A record in the shape the previous version wrote still stores, and later ones fill the field in.
-        store
-            .write(vec![agent("r7", "w1", json!("Wire the tool"), 710)])
-            .await?;
-        let mut named = agent("r7", "w1", Value::Null, 710);
-        named["agent"]["role"] = json!("tester");
-        store.write(vec![named]).await?;
-        let (_, agents, _) = store.replay_start(Some("r7".to_owned())).await?;
-        let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
-        assert_eq!(worker["role"], "tester");
-        assert_eq!(worker["title"], "Wire the tool");
-        let main = agents.iter().find(|a| a["agent_id"] == "main").unwrap();
-        assert!(main.get("specialist").is_none());
-        store.close().await?;
-
-        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        assert_eq!(
-            column_names_of(&path, "agents")?.last().map(String::as_str),
-            Some("task_id")
-        );
-        // Opening the migrated database again changes nothing.
-        let store = Store::open(&path).await?;
-        let (_, agents, _) = store.replay_start(None).await?;
-        let worker = agents.iter().find(|a| a["agent_id"] == "w1").unwrap();
-        assert_eq!(worker["role"], "tester");
-        store.close().await
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn v8_keeps_usage_unpriced_and_preserves_the_outbox() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        let conn = Connection::open(&path)?;
-        conn.execute_batch(V7)?;
-        conn.execute_batch(
-            "ALTER TABLE agents ADD COLUMN specialist TEXT;
-             UPDATE agents SET specialist = 'analyst' WHERE agent_id = 'w1';
-             INSERT INTO events (run_id, agent_id, harness, kind, dkey, tok_in, tok_out)
-             VALUES ('r7', 'w1', 'codex', 'usage', 'old', 10, 5);
-             PRAGMA user_version = 8;",
-        )?;
-        drop(conn);
-
-        let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        assert_eq!(
-            store.outbox_batch("u7", 1).await?,
-            [(1, r#"{"v":7}"#.to_owned())]
-        );
-        let (_, agents, last) = store.replay_start(None).await?;
-        assert_eq!(last, 5);
-        assert!(agents.iter().any(|a| a["role"] == "analyst"));
-        let mut fresh = event("new", NOW, "r7");
-        fresh["event"]["agent_id"] = json!("w1");
-        store.write(vec![fresh]).await?;
-        let page = store.replay_page(4, 6, Some("r7".into())).await?;
-        assert_eq!(page.len(), 2);
-        assert_eq!(page[0]["kind"], "usage");
-        assert!(page[0].get("estimated_usd").is_none());
-        assert_eq!(page[1]["estimated_usd"], 0.00028);
-        store.close().await
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn a_role_stays_in_snapshots_and_survives_records_that_omit_it() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(&dir.path().join("fern.db")).await?;
@@ -1481,46 +1389,6 @@ PRAGMA user_version = 7;
         store.close().await
     }
 
-    /// A new database put back into the shape of v17.
-    const BACK_TO_V17: &str = "
-DROP TABLE tasks;
-DROP TABLE run_counters;
-ALTER TABLE agents DROP COLUMN parent_id;
-ALTER TABLE agents DROP COLUMN task_id;
-PRAGMA user_version = 17;
-";
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn v18_continues_each_run_after_its_highest_worker() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        Store::open(&path).await?.close().await?;
-        let conn = Connection::open(&path)?;
-        conn.execute_batch(BACK_TO_V17)?;
-        conn.execute_batch(
-            "INSERT INTO agents (run_id, agent_id, first_ms) VALUES ('old', 'w57', 1), ('old', 'w3', 1),
-                 ('old', 'main', 1), ('other', 'a1b2', 1);
-             INSERT INTO ledger_scopes (id, workspace_id, profile_id) VALUES (1, 'ws', 'local');
-             INSERT INTO ledger_agents (run_id, agent_id, scope) VALUES ('other', 'w9', 1);",
-        )?;
-        drop(conn);
-        let store = Store::open(&path).await?;
-        assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        assert_eq!(store.next_agent("old".into()).await?, 58);
-        assert_eq!(store.next_agent("other".into()).await?, 10);
-        assert_eq!(store.next_agent("new".into()).await?, 1);
-        assert_eq!(store.next_tasks("old".into(), 1).await?, 1);
-        assert!(store.tasks(None).await?.is_empty());
-        let (_, agents, _) = store.replay_start(Some("old".into())).await?;
-        assert_eq!(agents.len(), 3);
-        assert!(
-            agents
-                .iter()
-                .all(|a| a["parent_id"].is_null() && a["task_id"].is_null())
-        );
-        store.close().await
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn newer_schema_is_refused_without_edits() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1546,19 +1414,200 @@ PRAGMA user_version = 17;
         Ok(())
     }
 
-    /// Turns a `V7` database into what v9 wrote, with the estimate it saved for the event.
-    const V9: &str = "
-ALTER TABLE agents ADD COLUMN specialist TEXT;
-ALTER TABLE events ADD COLUMN estimated_usd REAL;
-UPDATE events SET estimated_usd = 0.25;
-PRAGMA user_version = 9;
-";
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_a_damaged_database_moves_aside_and_it_goes_after_30_days() -> Result<()> {
+        use rusqlite::ffi;
+        for (code, moves) in [
+            (ffi::SQLITE_NOTADB, true),
+            (ffi::SQLITE_CORRUPT, true),
+            (ffi::SQLITE_CORRUPT_INDEX, true),
+            (ffi::SQLITE_BUSY, false),
+            (ffi::SQLITE_LOCKED, false),
+            (ffi::SQLITE_CANTOPEN, false),
+            (ffi::SQLITE_IOERR, false),
+            (ffi::SQLITE_FULL, false),
+        ] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            let error = anyhow::Error::from(error).context("open");
+            assert_eq!(damaged(&error), moves, "{code}");
+        }
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let names = || -> Vec<String> {
+            let files = fs::read_dir(dir.path()).unwrap();
+            let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<_> = names.filter(|n| n.contains(ASIDE)).collect();
+            names.sort();
+            names
+        };
+        // A newer version can still read its own.
+        let newer = format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1);
+        Connection::open(&path)?.execute_batch(&newer)?;
+        assert!(Store::open_or_replace(&path).await.is_err());
+        assert_eq!(schema_version(&path)?, SCHEMA_VERSION + 1);
+        assert_eq!(names(), [""; 0]);
+
+        let garbage = "no database".repeat(1000);
+        fs::write(&path, &garbage)?;
+        fs::write(sidecar(&path, "-wal"), "its log")?;
+        assert_eq!(set_aside(&path)?, sidecar(&path, ".broken-1"));
+        fs::write(&path, &garbage)?;
+        let (store, aside) = Store::open_or_replace(&path).await?;
+        let aside = aside.expect("a new name");
+        assert_eq!(aside, sidecar(&path, ".broken-2"));
+        assert_eq!(fs::read_to_string(&aside)?, garbage);
+        store.close().await?;
+
+        let (store, aside) = Store::open_or_replace(&path).await?;
+        assert_eq!(aside, None);
+        let all = [
+            "fern.db.broken-1",
+            "fern.db.broken-1-wal",
+            "fern.db.broken-2",
+        ];
+        for (days, left) in [(29, &all[..]), (31, &[])] {
+            store.prune(crate::now_ms() + days * DAY, vec![]).await?;
+            assert_eq!(names(), left, "{days} days");
+        }
+        store.close().await
+    }
+
+    #[tokio::test]
+    async fn a_database_moves_aside_wherever_its_damage_is() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let whole = dir.path().join("whole.db");
+        Store::open(&whole).await?.close().await?;
+        let db = Connection::open(&whole)?;
+        let size: usize = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        let roots = db
+            .prepare("SELECT name, rootpage FROM sqlite_master WHERE rootpage > 0")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, usize)>>>()?;
+        db.close().map_err(|(_, error)| error)?;
+        let names = ["tasks", "sessions", "session_log", "events", "events_run"];
+        assert!(
+            names
+                .iter()
+                .all(|n| roots.iter().any(|(root, _)| root == n))
+        );
+        for (name, page) in roots {
+            let path = dir.path().join(format!("{name}.db"));
+            let mut bytes = fs::read(&whole)?;
+            bytes[(page - 1) * size..page * size].fill(0xA5);
+            fs::write(&path, &bytes)?;
+            let (store, aside) = Store::open_or_replace(&path).await?;
+            let aside = aside.unwrap_or_else(|| panic!("{name} stays"));
+            assert_eq!(fs::read(aside)?, bytes, "{name}");
+            assert!(store.tasks(None).await?.is_empty());
+            store.close().await?;
+        }
+        Ok(())
+    }
+
+    /// How each version after v7 changed the one before it, and a row that only it could hold.
+    const LATER: [(i64, &[&str]); 10] = [
+        (
+            8,
+            &[
+                "ALTER TABLE agents ADD COLUMN specialist TEXT",
+                "UPDATE agents SET specialist = 'analyst' WHERE agent_id = 'w1'",
+                "INSERT INTO events (seq, run_id, agent_id, kind, dkey, tok_in, tok_out)
+                 VALUES (5, 'said', 'w7', 'usage', 'dk8', 10, 5)",
+                "INSERT INTO agents (run_id, agent_id) VALUES ('r7', 'w2')",
+            ],
+        ),
+        (
+            9,
+            &[
+                "ALTER TABLE events ADD COLUMN estimated_usd REAL",
+                "UPDATE events SET estimated_usd = 0.25 WHERE seq = 4",
+            ],
+        ),
+        (
+            10,
+            &[
+                crate::ledger::SCHEMA,
+                "INSERT INTO ledger_scopes VALUES (1, 'ws', 'local')",
+                "INSERT INTO ledger_agents VALUES ('filed', 'w9', 1)",
+            ],
+        ),
+        (
+            11,
+            &[
+                messages::SCHEMA,
+                "INSERT INTO events (seq, run_id, kind, dkey, message)
+                 VALUES (6, 'r7', 'message', 'dk11', '{\"to\":\"lead\",\"text\":\"unread\"}')",
+            ],
+        ),
+        (
+            12,
+            &[
+                messages::WORKER_INBOX,
+                "INSERT INTO worker_inbox VALUES
+                 (6, 'mail', 'w11', '{\"id\":\"w11\",\"role\":\"coder\",\"specialist\":\"analyst\"}'),
+                 (6, 'mail', 'w3', '{\"id\":\"w3\",\"role\":\"coder\",\"specialist\":null}')",
+            ],
+        ),
+        (
+            13,
+            &[
+                files::SCHEMA,
+                "INSERT INTO events (seq, run_id, kind, dkey, file_path)
+                 VALUES (7, 'r7', 'file', 'dk13', 'src/main.rs')",
+            ],
+        ),
+        (
+            14,
+            &[
+                "UPDATE agents SET role = 'analyst' WHERE agent_id = 'w1'",
+                "ALTER TABLE agents DROP COLUMN specialist",
+                "UPDATE worker_inbox SET resume = '{\"id\":\"w11\",\"role\":\"analyst\"}' WHERE agent_id = 'w11'",
+                "UPDATE worker_inbox SET resume = '{\"id\":\"w3\",\"role\":\"coder\"}' WHERE agent_id = 'w3'",
+            ],
+        ),
+        (
+            15,
+            &[
+                messages::PEERS,
+                "INSERT INTO peer_messages VALUES (6, 'r7', 99)",
+            ],
+        ),
+        (
+            16,
+            &[
+                "ALTER TABLE agents ADD COLUMN effort_source TEXT",
+                "UPDATE agents SET effort_source = 'explicit' WHERE agent_id = 'w1'",
+            ],
+        ),
+        (
+            17,
+            &[
+                messages::WORKER_SESSIONS,
+                "INSERT INTO worker_sessions VALUES (6, 'kept', 'w13', '{\"id\":\"w13\"}')",
+            ],
+        ),
+    ];
+
+    /// A database as a version left it.
+    fn left_by(version: i64) -> String {
+        let (first, steps) = match version {
+            ..7 => (V1, &EARLY[..]),
+            _ => (V7, &LATER[..]),
+        };
+        let steps = steps.iter().filter(|(step, _)| *step <= version);
+        let steps: Vec<_> = steps.flat_map(|(_, sql)| *sql).copied().collect();
+        format!(
+            "{first}{};PRAGMA user_version = {version};",
+            steps.join(";\n")
+        )
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn v9_events_join_the_ledger_and_keep_their_telemetry_replay() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fern.db");
-        Connection::open(&path)?.execute_batch(&format!("{V7}{V9}"))?;
+        Connection::open(&path)?.execute_batch(&left_by(9))?;
 
         let store = Store::open(&path).await?;
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
@@ -1588,36 +1637,181 @@ PRAGMA user_version = 9;
         store.close().await
     }
 
+    /// Everything in a database except its rows.
+    fn shape(path: &Path) -> Result<Vec<String>> {
+        let conn = Connection::open(path)?;
+        let mut names = conn.prepare(
+            "SELECT m.type || ' ' || m.name || ' ' || coalesce(c.name, '')
+             FROM sqlite_master m LEFT JOIN pragma_table_info(m.name) c ON m.type = 'table'",
+        )?;
+        let names = names.query_map([], |row| row.get(0))?;
+        let mut names = names.collect::<rusqlite::Result<Vec<String>>>()?;
+        names.sort();
+        Ok(names)
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    async fn every_upgrade_ends_in_the_shape_of_a_new_database() -> Result<()> {
-        let mut shapes = Vec::new();
-        for legacy in [
-            String::new(),
-            LEGACY_V3.to_owned(),
-            V6.to_owned(),
-            V7.to_owned(),
-            format!("{V7}{V9}"),
-            format!("{V7}{V9}{}PRAGMA user_version = 10;", crate::ledger::SCHEMA),
-            format!(
-                "{V7}{V9}{}{}PRAGMA user_version = 11;",
-                crate::ledger::SCHEMA,
-                messages::SCHEMA
+    async fn every_older_database_gets_the_newest_shape_and_keeps_what_it_held() -> Result<()> {
+        const AGENT: &str =
+            "SELECT json_array(role, title, effort, effort_source, parent_id, task_id)
+             FROM agents WHERE run_id != 'r7' OR agent_id = 'w1'";
+        const EVENT: &str =
+            "SELECT json_array(seq, run_id, kind, ok, fill_pm, harness_version, error_code)
+             FROM events ORDER BY seq LIMIT 1";
+        const REPORTS: &str = "SELECT json_group_array(payload) FROM outbox";
+        const RUN: &str = "SELECT json_array(run_id, harness, started_ms) FROM runs";
+        const NEXT: &str = "SELECT json_group_object(run_id, agent) FROM run_counters";
+        const COSTS: &str =
+            "SELECT json_group_array(estimated_usd) FROM events WHERE seq IN (4, 5)";
+        const RESUMES: &str = "SELECT json_group_array(json(resume)) FROM worker_inbox";
+        // From which version on and up to which one, and what a question finds after the upgrade.
+        let rows = [
+            (1, 6, RUN, json!(["r1", "codex", 100])),
+            (1, 6, EVENT, json!([1, "r1", "tool", 1, 250, null, null])),
+            (
+                1,
+                1,
+                AGENT,
+                json!(["reviewer", null, "high", null, null, null]),
             ),
-        ] {
-            let dir = tempfile::tempdir()?;
-            let path = dir.path().join("fern.db");
-            Connection::open(&path)?.execute_batch(&legacy)?;
-            Store::open(&path).await?.close().await?;
+            (
+                2,
+                6,
+                AGENT,
+                json!(["reviewer", "Ship the store", "high", null, null, null]),
+            ),
+            (
+                2,
+                6,
+                "SELECT json_array(kind, tok_in, tok_out) FROM events WHERE seq = 2",
+                json!(["usage", 10, 5]),
+            ),
+            (
+                5,
+                6,
+                "SELECT json_array(ok, harness_version, error_code) FROM events WHERE seq = 3",
+                json!([0, "0.178.0", "timeout"]),
+            ),
+            // Old traces and evaluations are never posted as reports.
+            (3, 6, REPORTS, json!([])),
+            (7, 17, RUN, json!(["r7", "claude", 700])),
+            (
+                7,
+                17,
+                EVENT,
+                json!([4, "r7", "tool", 1, 300, "0.178.0", null]),
+            ),
+            (7, 17, REPORTS, json!([r#"{"v":7}"#])),
+            (
+                7,
+                7,
+                AGENT,
+                json!(["implementer", "Wire the tool", "xhigh", null, null, null]),
+            ),
+            // Nobody knows who chose the effort of an older agent.
+            (
+                8,
+                15,
+                AGENT,
+                json!(["analyst", "Wire the tool", "xhigh", null, null, null]),
+            ),
+            (
+                16,
+                17,
+                AGENT,
+                json!(["analyst", "Wire the tool", "xhigh", "explicit", null, null]),
+            ),
+            // Usage from before a price was saved with it stays without one.
+            (8, 8, COSTS, json!([null, null])),
+            (9, 17, COSTS, json!([0.25, null])),
+            (
+                10,
+                17,
+                "SELECT json_array(workspace_id, profile_id) FROM ledger_scopes",
+                json!(["ws", "local"]),
+            ),
+            (
+                11,
+                17,
+                "SELECT json_array(json(message), delivered_ms) FROM events WHERE seq = 6",
+                json!([{"to":"lead","text":"unread"}, null]),
+            ),
+            (
+                12,
+                17,
+                RESUMES,
+                json!([{"id":"w11","role":"analyst"}, {"id":"w3","role":"coder"}]),
+            ),
+            (
+                13,
+                17,
+                "SELECT json_array(file_path) FROM events WHERE seq = 7",
+                json!(["src/main.rs"]),
+            ),
+            (
+                15,
+                17,
+                "SELECT json_array(seq, due_ms) FROM peer_messages",
+                json!([6, 99]),
+            ),
+            (
+                17,
+                17,
+                "SELECT json_array(agent_id, json(resume)) FROM worker_sessions",
+                json!(["w13", {"id":"w13"}]),
+            ),
+            // Each run goes on after the highest worker that anything knows of.
+            (1, 6, NEXT, json!({"r1":1})),
+            (7, 7, NEXT, json!({"r7":1})),
+            (8, 9, NEXT, json!({"r7":2,"said":7})),
+            (10, 11, NEXT, json!({"filed":9,"r7":2,"said":7})),
+            (12, 16, NEXT, json!({"filed":9,"mail":11,"r7":2,"said":7})),
+            (
+                17,
+                17,
+                NEXT,
+                json!({"filed":9,"kept":13,"mail":11,"r7":2,"said":7}),
+            ),
+            (1, 17, "SELECT count(*) FROM tasks", json!(0)),
+        ];
+        let dir = tempfile::tempdir()?;
+        let new = dir.path().join("new.db");
+        Store::open(&new).await?.close().await?;
+        let new = shape(&new)?;
+        let mut failed = Vec::new();
+        for version in 1..SCHEMA_VERSION {
+            let path = dir.path().join(format!("{version}.db"));
+            Connection::open(&path)?.execute_batch(&left_by(version))?;
+            // The second time there is nothing left to do.
+            for _ in 0..2 {
+                let store = Store::open(&path).await;
+                store
+                    .with_context(|| format!("v{version}"))?
+                    .close()
+                    .await?;
+            }
             assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-            let mut tables = table_names(&path)?;
-            tables.sort();
-            let columns = tables
+            let shape = shape(&path)?;
+            if shape != new {
+                failed.push(format!("v{version}: {shape:?}"));
+            }
+            let conn = Connection::open(&path)?;
+            for (_, _, question, expected) in rows
                 .iter()
-                .map(|table| column_names_of(&path, table))
-                .collect::<Result<Vec<_>>>()?;
-            shapes.push((tables, columns));
+                .filter(|(from, to, ..)| (*from..=*to).contains(&version))
+            {
+                let found: rusqlite::types::Value = conn.query_row(question, [], |r| r.get(0))?;
+                let found = match found {
+                    rusqlite::types::Value::Text(text) => serde_json::from_str(&text)?,
+                    rusqlite::types::Value::Integer(number) => json!(number),
+                    other => json!(format!("{other:?}")),
+                };
+                if found != *expected {
+                    failed.push(format!("v{version}: {question}: {found}, not {expected}"));
+                }
+            }
         }
-        assert!(shapes.iter().all(|shape| *shape == shapes[0]));
+        assert!(failed.is_empty(), "{failed:#?}");
         Ok(())
     }
 
@@ -1627,7 +1821,7 @@ PRAGMA user_version = 9;
         let path = dir.path().join("fern.db");
         // The last steps of the upgrade collide with this table, after the columns were added.
         Connection::open(&path)?
-            .execute_batch(&format!("{V7}{V9}CREATE TABLE ledger_deleted (x);"))?;
+            .execute_batch(&format!("{}CREATE TABLE ledger_deleted (x);", left_by(9)))?;
         let before = column_names_of(&path, "events")?;
 
         assert!(Store::open(&path).await.is_err());
@@ -1642,7 +1836,7 @@ PRAGMA user_version = 9;
         Connection::open(&path)?.execute_batch("DROP TABLE ledger_deleted")?;
         let store = Store::open(&path).await?;
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        assert_eq!(store.replay_page(0, 9, None).await?.len(), 1);
+        assert_eq!(store.replay_page(0, 9, Some("r7".into())).await?.len(), 1);
         store.close().await
     }
 
@@ -1744,13 +1938,43 @@ PRAGMA user_version = 9;
 
     #[tokio::test(flavor = "current_thread")]
     async fn closed_store_rejects_calls_and_close_is_idempotent() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("fern.db")).await?;
-        let clone = store.clone();
-        store.close().await?;
-        assert!(clone.write(vec![run("r", 1)]).await.is_err());
-        clone.close().await?;
-        store.close().await
+        async fn answer<T>(call: impl Future<Output = Result<T>>) -> String {
+            match tokio::time::timeout(Duration::from_secs(2), call).await {
+                Ok(Ok(_)) => "ok".into(),
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "no answer".into(),
+            }
+        }
+        let store = Store::open(Path::new(MEMORY_PATH)).await?;
+        let (go, wait) = std::sync::mpsc::channel();
+        let (call, close) = (store.jobs.reserve().await?, store.jobs.reserve().await?);
+        let (called, late_call) = oneshot::channel();
+        let (closed_again, late_close) = oneshot::channel();
+        let answers = tokio::join!(
+            // Holds the thread until the next three wait in the queue.
+            answer(store.call(move |_| Ok(wait.recv()?))),
+            answer(store.close()),
+            answer(store.close()),
+            answer(store.write(vec![run("r", 1)])),
+            // These two have their place already and fill it once the queue is closed.
+            answer(async { late_call.await.map_err(|_| closed()) }),
+            answer(async { late_close.await.map_err(|_| closed())? }),
+            async {
+                go.send(()).unwrap();
+                while !store.jobs.is_closed() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                call.send(Job::Call(Box::new(|_| _ = called.send(()))));
+                close.send(Job::Close(closed_again));
+            },
+        );
+        let (first, close, again, write, late_call, late_close, ()) = answers;
+        let answers = [first, close, again, write, late_call, late_close];
+        let refused = "store is closed";
+        assert_eq!(answers, ["ok", "ok", "ok", refused, refused, "ok"]);
+        assert_eq!(answer(store.write(vec![run("r", 1)])).await, refused);
+        assert_eq!(answer(store.close()).await, "ok");
+        Ok(())
     }
 
     #[tokio::test(flavor = "current_thread")]

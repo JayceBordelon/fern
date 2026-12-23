@@ -32,8 +32,9 @@ State a fact only in its home and link to it elsewhere.
 ## Code
 
 - Keep the SQLite writer on its own thread, and every Fern database or Supabase write async.
-- Keep routing in `cli/src/router.rs` and the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
-- A launch that produces nothing is retried once, on the same route. Never add automatic route fallback.
+- Whoever queues a task chooses its model. `cli/src/router.rs` only checks facts: the model is in the catalog and turned on, its client is signed in, quota is left, the effort is supported. It never ranks or replaces a model.
+- Keep the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
+- A launch that produces nothing is retried once, on the same route. Never add an automatic fallback or a higher effort: a retry keeps both unless the caller names others.
 - Read `DESIGN.md` before changing anything drawn. Colors come only from `cli/assets/palette.json`.
 - Never edit `docs/diagrams/` by hand. They are generated (see `CONTRIBUTING.md`).
 
@@ -69,16 +70,15 @@ Sign-in:
 
 ## Checks
 
-- `./scripts/check` formats, lints, tests and packages. CI runs `scripts/ci <part>` in the `ci/Dockerfile` image.
+- `./scripts/check` formats, lints, tests and packages. `./scripts/check test NAME` runs one CLI test and `./scripts/check desktop NAME` one of the app. Use them instead of plain `cargo test`: the time limit and some tests need cargo nextest. CI runs `scripts/ci <part>` in the `ci/Dockerfile` image.
 - Linux-only checks run in GitHub CI, so Docker is optional (`./scripts/ci docker all`). macOS can't run in Docker.
-- Leave the root `deno.lock` uncommitted after local Deno tests.
 
 ## Releases
 
 - Bump the version in `cli/Cargo.toml`, `desktop/src-tauri/Cargo.toml`, `tauri.conf.json` and both lockfiles (a test compares them), add a `CHANGELOG.md` section and squash-merge one release PR to `main`.
 - Required before merging it: on a Mac with Apple silicon, download both disk images from the pull request's last run with `gh run download <run> --pattern 'desktop-darwin-*'` and pass each to `./scripts/check-mac-app`. CI cannot start the Apple silicon app. It publishes right after the merge, so this is the last point where the check can stop a release.
 - CI then tags `v<version>`, publishes four CLI tarballs (each only `bin/fern`), the Linux desktop archive, both Mac disk images and checksums, and updates `JayceBordelon/homebrew-fern`.
-- A releasing push to `main` runs every test first, others only lint and build. Merge only PRs whose `ci-ok` passed on an up-to-date base.
+- A releasing push to `main` runs every test first, others skip the tests of `cli/` and `desktop/`, except on Linux arm64. Merge only PRs whose `ci-ok` passed on an up-to-date base.
 - Try formula edits in a scratch tap, never the real one (on macOS with an older Xcode, inside the `homebrew/brew` container).
 
 ## Commits and pull requests

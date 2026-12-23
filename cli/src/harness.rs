@@ -22,9 +22,46 @@ fn otlp_url() -> &'static str {
 const MILESTONES_TOOL: &str = "mcp__fern__milestones";
 const ORCHESTRATOR_PROMPT: &str = include_str!("../../prompts/driver.txt");
 pub(crate) const DESKTOP_PROMPT: &str = include_str!("../../prompts/driver-desktop.txt");
+const AGY_PROMPT: &str = include_str!("../../prompts/driver-agy.txt");
 // A newly installed client can take several seconds to produce its first
 // output under load. Keep the same process alive for the whole probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The client is on no search path. `docs/index.md` links the same pages.
+#[derive(Debug)]
+pub(crate) struct NotInstalled(String);
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let page = match self.0.as_str() {
+            "claude" => "https://code.claude.com/docs/en/quickstart",
+            "codex" => "https://learn.chatgpt.com/docs/codex/cli",
+            _ => "https://antigravity.google/docs/getting-started/?tab=cli",
+        };
+        let name = crate::commands::driver_name(&self.0);
+        write!(
+            f,
+            "fern: {name} is not installed. See {page} to install it."
+        )
+    }
+}
+
+impl std::error::Error for NotInstalled {}
+
+/// What a turn says when the client has no login. `docs/index.md` names the same commands.
+pub(crate) fn signed_out(harness: &str) -> &'static str {
+    match harness {
+        "claude" => {
+            "Claude Code is not signed in. Run claude auth login in a terminal, then send the message again."
+        }
+        "codex" => {
+            "Codex is not signed in. Run codex login in a terminal, then send the message again."
+        }
+        _ => {
+            "Antigravity is not signed in. Run agy login in a terminal, then send the message again."
+        }
+    }
+}
 
 const CREDENTIAL_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -158,22 +195,17 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
             }
         }
         "agy" => {
-            let (dir, _) = agy_workspace_at(&config, orchestrate)?;
+            let rules = if orchestrate {
+                format!("{ORCHESTRATOR_PROMPT}\n\n{DESKTOP_PROMPT}\n\n{AGY_PROMPT}")
+            } else {
+                AGY_PROMPT.to_owned()
+            };
+            let (dir, _) = agy_workspace_at(&config, Some(&rules))?;
             cmd.args(["--no-server", "--add-dir"]).arg(dir.path());
             if orchestrate {
-                // Headless Antigravity cannot prompt for MCP permission.
-                let settings = json!({"permissions":{"allow":[
-                    "mcp(fern/roles_list)", "mcp(fern/routing_guide)", "mcp(fern/task_list)",
-                    "mcp(fern/task_queue)", "mcp(fern/task_release)", "mcp(fern/task_retry)",
-                    "mcp(fern/task_cancel)", "mcp(fern/task_claim)", "mcp(fern/task_done)",
-                    "mcp(fern/queue_extend)", "mcp(fern/refer_to_user)",
-                    "mcp(fern/worker_status)", "mcp(fern/worker_send)",
-                    "mcp(fern/worker_stop)", "mcp(fern/milestones)"
-                ]}});
+                let allow = agy_allowed(crate::prompts::Caller::DESKTOP);
+                let settings = json!({"permissions":{"allow":allow}});
                 cmd.args(["--settings", &settings.to_string()]);
-                let rules = dir.path().join("AGENTS.md");
-                let mut file = OpenOptions::new().append(true).open(rules)?;
-                write!(file, "\n\n{DESKTOP_PROMPT}")?;
             }
             workspace = Some(dir);
             if let Some(id) = resume {
@@ -767,8 +799,11 @@ fn stdio_mcp(harness: &str, command: &str, args: &[String]) -> Value {
         server["alwaysLoad"] = true.into();
     } else if harness == "agy" {
         // Antigravity loads individual schemas. The relay still decides which tools to offer.
-        let tools: Vec<Value> =
-            serde_json::from_str(include_str!("../../prompts/tools.json")).unwrap();
+        let agent = args.iter().any(|arg| arg == "--agent");
+        let mut tools = crate::prompts::tools(!agent);
+        if args.iter().any(|arg| arg == "--worker-cwd") {
+            tools = crate::prompts::offered(crate::prompts::Caller::DESKTOP);
+        }
         for tool in tools {
             server["tools"][tool["name"].as_str().unwrap()] = json!({"eager":true});
         }
@@ -824,7 +859,8 @@ fn shell_quote(word: &str) -> String {
 
 fn agy_workspace(run: &str, agent: Option<&str>, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
     let config = stdio_mcp("agy", &fern_command()?, &mcp_args(run, agent));
-    agy_workspace_at(&config, agent.is_none() && orchestrate)
+    let lead = agent.is_none() && orchestrate;
+    agy_workspace_at(&config, lead.then_some(ORCHESTRATOR_PROMPT))
 }
 
 fn private_tempdir(prefix: &str) -> std::io::Result<TempDir> {
@@ -835,15 +871,12 @@ fn private_tempdir(prefix: &str) -> std::io::Result<TempDir> {
         .tempdir()
 }
 
-fn agy_workspace_at(config: &Value, orchestrate: bool) -> Result<(TempDir, PathBuf)> {
+fn agy_workspace_at(config: &Value, rules: Option<&str>) -> Result<(TempDir, PathBuf)> {
     let workspace = private_tempdir("fern-agy-")?;
     let agents = workspace.path().join(".agents");
     fs::create_dir(&agents)?;
-    if orchestrate {
-        write_private(
-            &workspace.path().join("AGENTS.md"),
-            ORCHESTRATOR_PROMPT.as_bytes(),
-        )?;
+    if let Some(rules) = rules {
+        write_private(&workspace.path().join("AGENTS.md"), rules.as_bytes())?;
     }
     write_private(
         &agents.join("mcp_config.json"),
@@ -958,6 +991,14 @@ fn claude_worker_settings(prompt: &str) -> Value {
     })
 }
 
+/// Rules for the tools that Fern offers. Headless Antigravity can't ask for permission.
+fn agy_allowed(caller: crate::prompts::Caller) -> Vec<String> {
+    crate::prompts::offered(caller)
+        .iter()
+        .map(|tool| format!("mcp(fern/{})", tool["name"].as_str().unwrap()))
+        .collect()
+}
+
 fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf>) -> Value {
     // agy 1.6.1 restricts reads outside the workspace, including toolchains.
     // Grant the Cargo binaries and cache separately to leave credentials out.
@@ -966,26 +1007,8 @@ fn agy_worker_settings(home: Option<&Path>, get: impl Fn(&str) -> Option<PathBuf
             .filter(|p| p.is_absolute() && p.parent().is_some() && Some(p.as_path()) != home)
             .or_else(|| home.map(|h| h.join(default)))
     };
-    // Headless sessions cannot approve MCP calls interactively. Limit this
-    // grant to worker communication, including on a resumed conversation.
-    let mut allow = vec![
-        "read_url(*)".to_owned(),
-        "download_url(*)".to_owned(),
-        "mcp(fern/milestones)".to_owned(),
-        "mcp(fern/tell_parent)".to_owned(),
-        "mcp(fern/tell_worker)".to_owned(),
-        "mcp(fern/worker_state)".to_owned(),
-        "mcp(fern/say)".to_owned(),
-        "mcp(fern/roles_list)".to_owned(),
-        "mcp(fern/task_queue)".to_owned(),
-        "mcp(fern/task_list)".to_owned(),
-        "mcp(fern/task_release)".to_owned(),
-        "mcp(fern/task_retry)".to_owned(),
-        "mcp(fern/task_cancel)".to_owned(),
-        "mcp(fern/task_claim)".to_owned(),
-        "mcp(fern/task_done)".to_owned(),
-        "mcp(fern/worker_status)".to_owned(),
-    ];
+    let mut allow = agy_allowed(crate::prompts::Caller::AGENT);
+    allow.extend(["read_url(*)", "download_url(*)"].map(str::to_owned));
     let cargo = root("CARGO_HOME", ".cargo");
     let paths = ["bin", "registry", "git"].map(|name| cargo.as_ref().map(|dir| dir.join(name)));
     for path in paths
@@ -1525,7 +1548,7 @@ mod tests {
             input["message"]["content"]
                 .as_str()
                 .unwrap()
-                .starts_with("say 'hi'\n\nDo your task yourself unless it is big.",)
+                .starts_with("say 'hi'\n\nDo your task yourself, even when it is a lot of work:",)
         );
         assert!(!args.contains(&"--resume".to_owned()));
 
@@ -1684,7 +1707,7 @@ mod tests {
             let note = worker_note("w7", harness);
             assert!(note.contains("end your turn") && !note.contains("Stay available"));
         }
-        assert!(note.starts_with("\n\nDo your task yourself unless it is big."));
+        assert!(note.starts_with("\n\nDo your task yourself, even when it is a lot of work:"));
         assert!(note.contains("with agent \"w7\"") && !note.contains("FERN_AGENT_ID"));
         let signals: Vec<_> = note
             .lines()
@@ -1871,9 +1894,27 @@ mod tests {
                 "tell_worker",
                 "worker_state",
                 "say",
+                "commit",
+                "task_queue",
             ] {
-                assert!(grants.contains(&json!(format!("mcp(fern/{name})"))));
+                assert!(
+                    grants.contains(&json!(format!("mcp(fern/{name})"))),
+                    "{name}"
+                );
                 assert_eq!(config["mcpServers"]["fern"]["tools"][name]["eager"], true);
+            }
+            assert!(config["mcpServers"]["fern"]["tools"]["task_grade"].is_null());
+            for name in [
+                "worker_send",
+                "worker_stop",
+                "task_grade",
+                "queue_extend",
+                "show",
+            ] {
+                assert!(
+                    !grants.contains(&json!(format!("mcp(fern/{name})"))),
+                    "{name}"
+                );
             }
             for rule in grants {
                 let rule = rule.as_str().unwrap();
@@ -1900,25 +1941,16 @@ mod tests {
             "NVM_DIR" => Some("/".into()),
             _ => None,
         });
+        let rules = settings["permissions"]["allow"].as_array().unwrap();
+        let others = rules.iter().filter(|rule| {
+            let rule = rule.as_str().unwrap();
+            !rule.starts_with("mcp(fern/")
+        });
         assert_eq!(
-            settings["permissions"]["allow"],
+            json!(others.collect::<Vec<_>>()),
             json!([
                 "read_url(*)",
                 "download_url(*)",
-                "mcp(fern/milestones)",
-                "mcp(fern/tell_parent)",
-                "mcp(fern/tell_worker)",
-                "mcp(fern/worker_state)",
-                "mcp(fern/say)",
-                "mcp(fern/roles_list)",
-                "mcp(fern/task_queue)",
-                "mcp(fern/task_list)",
-                "mcp(fern/task_release)",
-                "mcp(fern/task_retry)",
-                "mcp(fern/task_cancel)",
-                "mcp(fern/task_claim)",
-                "mcp(fern/task_done)",
-                "mcp(fern/worker_status)",
                 "read_file(/tools/cargo/bin)",
                 "read_file(/tools/cargo/registry)",
                 "read_file(/tools/cargo/git)",
@@ -2083,7 +2115,7 @@ mod tests {
                 assert!(env_value(&prepared.cmd, "ENABLE_TOOL_SEARCH").is_none());
             } else {
                 let tools = &config["mcpServers"]["fern"]["tools"];
-                for name in ["task_queue", "worker_send", "worker_stop", "task_list"] {
+                for name in ["task_queue", "worker_send", "task_grade", "rubric_guide"] {
                     assert_eq!(tools[name]["eager"], true);
                 }
                 expected["tools"] = tools.clone();
@@ -2116,11 +2148,26 @@ mod tests {
             assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
             let settings = args.windows(2).find(|a| a[0] == "--settings");
             assert_eq!(settings.is_some(), orchestrate);
+            // Its own question tool reaches nobody here, whether it leads or not.
+            let root = prepared.workspace.as_ref().unwrap().path();
+            let rules = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+            assert_eq!(rules.contains(ORCHESTRATOR_PROMPT), orchestrate);
+            assert_eq!(rules.contains(DESKTOP_PROMPT), orchestrate);
+            assert!(rules.ends_with(AGY_PROMPT));
             if let Some(pair) = settings {
                 let config: Value = serde_json::from_str(&pair[1]).unwrap();
                 let rules = config["permissions"]["allow"].as_array().unwrap();
-                for tool in ["task_queue", "worker_send", "worker_status", "worker_stop"] {
-                    assert!(rules.contains(&json!(format!("mcp(fern/{tool})"))));
+                for tool in [
+                    "task_queue",
+                    "worker_stop",
+                    "report_failure",
+                    "show",
+                    "handoff",
+                ] {
+                    assert!(
+                        rules.contains(&json!(format!("mcp(fern/{tool})"))),
+                        "{tool}"
+                    );
                 }
                 assert!(rules.iter().all(|r| {
                     let rule = r.as_str().unwrap();
@@ -2268,9 +2315,10 @@ mod tests {
                         }
                     }
                     for rule in [
-                        "Assign one writer per shared change",
-                        "A failed task comes back to you. Read why, then task_retry or task_cancel",
-                        "Ask workers for evidence and any checks they couldn't run",
+                        "Keep connected work with one agent",
+                        "A failed task comes back to you with its model, effort and cause",
+                        "You choose the model of every task",
+                        "Effort is a separate choice",
                         "collect findings before sharing reviewers' conclusions",
                     ] {
                         assert_eq!(

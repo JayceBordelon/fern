@@ -48,7 +48,7 @@ impl Delivery {
             ),
             _ => String::new(),
         };
-        let body = match msg["parent"] == true {
+        let body = match kind == "done" && msg["parent"] == true {
             true => crate::tasks::cut(body.to_owned(), crate::tasks::MAX_RESULT),
             false => body.to_owned(),
         };
@@ -184,13 +184,11 @@ impl Worker {
         !self.questions.is_empty() || unread.into_iter().any(|item| item.answer)
     }
 
-    /// What wakes this agent: what a restart owes it, held messages, then `text`.
+    /// What wakes this agent: held messages, then `text`.
     fn wake_prompt(&self, text: &str) -> String {
-        self.owed
-            .as_deref()
-            .filter(|owed| !owed.is_empty())
-            .into_iter()
-            .chain(self.held.iter().map(|d| d.text.as_str()))
+        self.held
+            .iter()
+            .map(|d| d.text.as_str())
             .chain([text])
             .collect::<Vec<_>>()
             .join("\n\n")
@@ -321,6 +319,7 @@ impl Daemon {
             recipients.push(self.workers.with(run, id, |w| w.resume_info())?);
         }
         row["resume"] = recipients.into();
+        self.follow_up(run, to, id, body, true).await?;
         let slot = self.reserve_delivery(run, to, body, true).await?;
         let mut msg = row["msg"].clone();
         let seq = self
@@ -429,6 +428,8 @@ impl Daemon {
         Ok(())
     }
 
+    /// Ends an agent without a process. One that a restart `interrupted` looks stopped to everyone,
+    /// but its session stays, so a message can still let it go on.
     pub(super) async fn end_waiting(
         self: &Arc<Self>,
         w: &Worker,
@@ -450,8 +451,21 @@ impl Daemon {
                 session,
             )
             .await?;
+        let interrupted = status == "interrupted";
+        let status = if interrupted { "stopped" } else { status };
         // A parked agent that fails has nobody left to wait for.
-        let row = (!settled.requeued).then(|| self.result_row(w, status, text));
+        let row = if settled.requeued {
+            (!w.held.is_empty()).then(|| lost_mail(w, text))
+        } else {
+            // A restart ends the parent as well, so it would never read about this mail.
+            let mail = !w.held.is_empty() || !w.unanswered.is_empty();
+            let reply = settled.explain(w.task_id.as_deref(), Some(why), text.to_owned());
+            let mut row = self.result_row(w, status, &reply, interrupted && mail);
+            if interrupted && session {
+                row["msg"]["interrupted"] = true.into();
+            }
+            Some(row)
+        };
         let code = match status {
             "stopped" => "cancelled",
             _ => failure_code(why),
@@ -534,7 +548,23 @@ impl Daemon {
         let mut ready = Vec::new();
         let mut reports = Vec::new();
         for id in ids {
-            match self.reserve_delivery(run, &id, text, wake).await {
+            // A held message starts no turn, so the work stays as it is.
+            let slot = match self.follow_up(run, &id, LEAD, text, wake).await {
+                Ok(_) if target == "*" && wake && self.accepted(run, &id).await? => Err(
+                    anyhow::anyhow!("Its work is accepted. Write to it alone if it should go on."),
+                ),
+                Ok(Some(_)) if target == "*" => Err(anyhow::anyhow!(
+                    "Its work failed. Write to it alone to send the work back."
+                )),
+                Ok(open) => {
+                    if let Some(open) = open {
+                        row["msg"]["text"] = format!("{text}\n\n{open}").into();
+                    }
+                    self.reserve_delivery(run, &id, text, wake).await
+                }
+                Err(e) => Err(e),
+            };
+            match slot {
                 Ok(launch) => ready.push((id, launch)),
                 Err(e) if target == "*" => {
                     reports.push(json!({"worker":id, "error":e.to_string()}))
@@ -622,7 +652,7 @@ impl Daemon {
         text: &str,
         wake: bool,
     ) -> Result<Reservation> {
-        self.has_folder(run, id)?;
+        self.bring_folder(run, id).await?;
         let Some(worker) = self.workers.with(run, id, |w| -> Result<_> {
             if let Some(inbox) = &w.inbox {
                 ensure!(!w.cancel.is_cancelled(), "{id} is stopping.");

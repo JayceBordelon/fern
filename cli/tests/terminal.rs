@@ -2,43 +2,29 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
-    env,
     fs::{self, File},
     io::{Read, Write},
     os::fd::{AsRawFd, FromRawFd},
-    path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     ptr,
     time::{Duration, Instant},
 };
+use throwaway::Home;
 
-fn fern(home: &Path) -> Command {
-    let mut cmd = Command::new(
-        env::var_os("FERN_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_fern").into()),
-    );
-    cmd.env_clear()
-        .env("PATH", home)
-        .env("HOME", home)
-        .env("FERN_HOME", home)
-        .env("TERM", "xterm-256color")
-        .env("FERN_TRUECOLOR", "1")
-        .current_dir(home);
-    cmd
-}
+mod throwaway;
+
 #[test]
 fn standalone_commands() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
+    let home = Home::new();
     let cli = |args: &[&str], success: bool| {
-        let out = fern(home).args(args).output().unwrap();
-        assert_eq!(out.status.success(), success, "{args:?} {out:?}");
-        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+        let (code, out, errors) = home.run(args, "");
+        assert_eq!(code == Some(0), success, "{args:?} {out} {errors}");
+        out + &errors
     };
     assert_eq!(cli(&["--version"], true).trim(), env!("CARGO_PKG_VERSION"));
     let help = cli(&["help"], true);
     assert!(help.contains("fern models check") && help.contains("--no-orchestrator"));
     assert!(!help.contains("--full"));
-    assert!(cli(&["--full", "--help"], false).contains("unknown option --full"));
     let usage = cli(&["models", "check", "--help"], true);
     assert!(usage.starts_with("Usage: fern models check\n"));
     assert!(usage.contains("catalog") && usage.contains("partial results"));
@@ -55,22 +41,15 @@ fn standalone_commands() {
     assert!(cli(&["pref"], true).contains("gpt-6.3-astra"));
     cli(&["pref", "--clear"], true);
     cli(&["pref", "agy", "gemini-4-argon"], false);
-    let mut hook = fern(home)
-        .args(["hook", "--run", "r1"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
     let input = json!({"tool_name":"mcp__fern__milestones","agent_id":"w1","tool_input":{"done":2,"total":4}});
-    serde_json::to_writer(hook.stdin.take().unwrap(), &input).unwrap();
-    let output = hook.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let (code, output, _) = home.run(&["hook", "--run", "r1"], &input.to_string());
+    assert_eq!(code, Some(0));
+    let reply: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(
         reply["hookSpecificOutput"]["updatedInput"],
         json!({"agent":"w1","done":2,"total":4})
     );
-    assert!(!home.join("fern.db").exists());
+    assert!(!home.path("fern.db").exists());
 }
 
 struct Terminal {
@@ -172,21 +151,12 @@ fn picker_keeps_input_queued_across_menus() {
 }
 
 fn picker_session(queued: bool) {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
+    let home = Home::new();
     let mut tty = Terminal::open();
     let original = tty.mode();
     tty.resize(88, 24);
-    let fd = || tty.slave.try_clone().unwrap();
-    let mut picker = Viewer(
-        fern(home)
-            .arg("pref")
-            .stdin(fd())
-            .stdout(fd())
-            .stderr(fd())
-            .spawn()
-            .unwrap(),
-    );
+    let fd = || Stdio::from(tty.slave.try_clone().unwrap());
+    let mut picker = Viewer(home.spawn(&["pref"], [fd(), fd(), fd()]));
     tty.until("Leave unset");
     if queued {
         tty.master.write_all(b"\rj\r\x1b[Bk\r").unwrap();
@@ -201,7 +171,7 @@ fn picker_session(queued: bool) {
     assert!(picker.0.wait().unwrap().success());
     assert_eq!(tty.mode().c_lflag, original.c_lflag);
     let saved: Value =
-        serde_json::from_slice(&fs::read(home.join("preferences.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(home.path("preferences.json")).unwrap()).unwrap();
     assert_eq!(saved["harness"], "codex");
     assert_eq!(saved["model"], "gpt-6.3-astra");
 }

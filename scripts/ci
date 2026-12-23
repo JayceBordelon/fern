@@ -52,7 +52,7 @@ desktop_check() {
     npm test --prefix desktop
     ./desktop/tests/linux-package.sh
   fi
-  (cd desktop/src-tauri && cargo test --locked --all-features "$@")
+  ./scripts/check desktop "$@"
 }
 
 desktop_package() {
@@ -68,6 +68,7 @@ desktop_package() {
 # Builds with test clients, apart from the release bundle.
 desktop_selftest() {
   desktop_setup
+  cargo fetch --locked
   cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml
   exe=$(python3 desktop/tests/build-fixture.py --self-test --release)
   dbus-run-session -- xvfb-run -a "$exe"

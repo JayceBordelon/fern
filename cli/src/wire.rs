@@ -1,8 +1,10 @@
 //! Bound individual JSON records, including partial lines on a stalled pipe.
 use futures_util::StreamExt;
+use serde::de::IgnoredAny;
 use std::io::ErrorKind;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
+use tokio_util::bytes::BytesMut;
+use tokio_util::codec::{Decoder, FramedRead, LinesCodec, LinesCodecError};
 
 // Match the largest request accepted by the local listeners. The cap is per
 // record. An arbitrary number of records may travel over the same stream.
@@ -29,6 +31,33 @@ pub(crate) async fn next<R: AsyncRead + Unpin>(
             None if std::mem::take(&mut skipped) => {}
             None => return Ok(None),
         }
+    }
+}
+
+/// The rows a chat client writes. A client that is killed can leave half a row, which is no answer.
+pub(crate) struct Rows(LinesCodec);
+
+impl Rows {
+    pub(crate) fn of<R: AsyncRead>(source: R) -> FramedRead<R, Self> {
+        let lines = LinesCodec::new_with_max_length(32 * 1024 * 1024);
+        FramedRead::new(source, Self(lines))
+    }
+}
+
+impl Decoder for Rows {
+    type Item = String;
+    type Error = LinesCodecError;
+
+    fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<String>, LinesCodecError> {
+        self.0.decode(buf)
+    }
+
+    fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<String>, LinesCodecError> {
+        if let Some(row) = self.0.decode(buf)? {
+            return Ok(Some(row));
+        }
+        let rest = self.0.decode_eof(buf)?;
+        Ok(rest.filter(|row| serde_json::from_str::<IgnoredAny>(row).is_ok()))
     }
 }
 
