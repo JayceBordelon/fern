@@ -274,6 +274,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npx --yes "bun@$(cat .bun-version)" install --frozen-lockfile
       - run: npx --yes "bun@$(cat .bun-version)" run build
+      - run: npx --yes "bun@$(cat .bun-version)" run test
       - name: Test the install script on Linux, and the Homebrew formula
         working-directory: .
         run: node --test packaging/tests/*.test.mjs

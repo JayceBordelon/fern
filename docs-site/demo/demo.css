@@ -1,0 +1,2 @@
+/* The page scrolls on when a list inside the demo has reached its end. */
+#tree-scroll, #transcript, #card { overscroll-behavior: auto; }

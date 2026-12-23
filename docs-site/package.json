@@ -4,8 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "bun --bun astro dev",
-    "build": "bun --bun astro build",
-    "preview": "bun --bun astro preview"
+    "build": "bun --bun astro build && bun demo/build.mjs",
+    "preview": "bun --bun astro preview",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.37.7",

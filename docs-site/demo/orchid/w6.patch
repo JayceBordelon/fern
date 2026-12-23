@@ -1,0 +1,55 @@
+diff --git a/src/search/backfill.ts b/src/search/backfill.ts
+new file mode 100644
+--- /dev/null
++++ b/src/search/backfill.ts
+@@ -0,0 +1,30 @@
++import { regions, type Region } from "../db/regions"
++import { stores } from "../db/stores"
++import { clients } from "./index"
++
++const count = async (tenant: string, region: Region) =>
++  (await clients[region].count({ index: "documents", query: { term: { tenant } } })).count
++
++stores.push({
++  // Indexes the backfilled rows. The indexer of the target region adds what
++  // replay writes later.
++  async backfill(tenant, from, to) {
++    const rows = regions[to]`
++      select id, body from documents where tenant_id = ${tenant}`.cursor(500)
++    for await (const batch of rows) {
++      await clients[to].bulk({
++        index: "documents",
++        operations: batch.flatMap(({ id, body }) => [{ index: { _id: id } }, { tenant, body }]),
++      })
++    }
++  },
++  // Writes are blocked, so both counts are final. A mismatch aborts the cutover.
++  async drain(tenant, from, to) {
++    await clients[to].indices.refresh({ index: "documents" })
++    const [source, target] = [await count(tenant, from), await count(tenant, to)]
++    if (source !== target) throw new Error(`Search index has ${target} of ${source} documents`)
++  },
++  async purge(tenant, region) {
++    await clients[region].deleteByQuery({ index: "documents", query: { term: { tenant } } })
++  },
++})
+diff --git a/src/search/index.ts b/src/search/index.ts
+--- a/src/search/index.ts
++++ b/src/search/index.ts
+@@ -1,9 +1,13 @@
+ import { Client } from "@elastic/elasticsearch"
++import { regionOf } from "../db/tenant"
+ 
+-const client = new Client({ node: process.env.SEARCH_URL })
++export const clients = {
++  us: new Client({ node: process.env.SEARCH_US_URL }),
++  eu: new Client({ node: process.env.SEARCH_EU_URL }),
++}
+ 
+-export const search = (tenant: string, text: string) =>
+-  client.search({
++export const search = async (tenant: string, text: string) =>
++  clients[await regionOf(tenant)].search({
+     index: "documents",
+     query: { bool: { must: { match: { body: text } }, filter: { term: { tenant } } } },
+   })

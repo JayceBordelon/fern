@@ -1,0 +1,121 @@
+diff --git a/src/audit/log.ts b/src/audit/log.ts
+--- a/src/audit/log.ts
++++ b/src/audit/log.ts
+@@ -1,7 +1,13 @@
+ import { withTenant } from "../db/tenant"
+ 
+-export type AuditEvent = "member.added" | "member.removed" | "plan.changed"
++export type AuditEvent =
++  | "member.added"
++  | "member.removed"
++  | "plan.changed"
++  | "region.migration_started"
++  | "region.migration_completed"
++  | "region.migration_rolled_back"
+ 
+ export const audit = (tenant: string, who: string, event: AuditEvent) =>
+   withTenant(tenant, sql => sql`
+     insert into audit_log (tenant_id, who, event) values (${tenant}, ${who}, ${event})`)
+diff --git a/src/billing/plans.ts b/src/billing/plans.ts
+--- a/src/billing/plans.ts
++++ b/src/billing/plans.ts
+@@ -1,4 +1,4 @@
+ export const plans = {
+-  team: { seats: 25, exports: false },
+-  business: { seats: 500, exports: true },
++  team: { seats: 25, exports: false, regions: ["us"] },
++  business: { seats: 500, exports: true, regions: ["us", "eu"] },
+ }
+diff --git a/src/settings/migrate.ts b/src/settings/migrate.ts
+new file mode 100644
+--- /dev/null
++++ b/src/settings/migrate.ts
+@@ -0,0 +1,18 @@
++import { audit } from "../audit/log"
++import { plans } from "../billing/plans"
++import { flag } from "../flags"
++import { enqueue } from "../jobs/queue"
++import { after } from "../jobs/run"
++
++// `region_migration` is off by default in production.
++export const canMigrate = async (plan: keyof typeof plans) =>
++  plans[plan].regions.includes("eu") && (await flag("region_migration"))
++
++export async function startMigration(tenant: string, who: string, plan: keyof typeof plans) {
++  if (!(await canMigrate(plan))) throw new Error("Region migration is not enabled")
++  await audit(tenant, who, "region.migration_started")
++  await enqueue(tenant, "migrate-region", { from: "us", to: "eu", who })
++}
++
++after("migrate-region", ({ tenant_id, data }) => audit(tenant_id, data.who, "region.migration_completed"))
++after("roll-back-region", ({ tenant_id, data }) => audit(tenant_id, data.who, "region.migration_rolled_back"))
+diff --git a/src/settings/page.tsx b/src/settings/page.tsx
+--- a/src/settings/page.tsx
++++ b/src/settings/page.tsx
+@@ -1,12 +1,14 @@
+ import { MembersCard } from "./members"
+ import { PlanCard } from "./plan"
++import { RegionCard } from "./region"
+ 
+ export function SettingsPage({ tenant }: { tenant: string }) {
+   return (
+     <main>
+       <h1>Settings</h1>
+       <MembersCard tenant={tenant} />
++      <RegionCard tenant={tenant} />
+       <PlanCard tenant={tenant} />
+     </main>
+   )
+ }
+diff --git a/src/settings/region.tsx b/src/settings/region.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/settings/region.tsx
+@@ -0,0 +1,19 @@
++import { useMigration } from "./use-migration"
++
++const names = { us: "United States", eu: "European Union" }
++
++export function RegionCard({ tenant }: { tenant: string }) {
++  const { region, allowed, progress, start } = useMigration(tenant)
++  return (
++    <section aria-labelledby="region">
++      <h2 id="region">Data region</h2>
++      <p>Database, files and search index are in the {names[region]}.</p>
++      {progress !== null && <progress aria-label="Migration to the EU" value={progress} />}
++      {region === "us" && progress === null && (
++        <button onClick={start} disabled={!allowed}>
++          Migrate to the EU
++        </button>
++      )}
++    </section>
++  )
++}
+diff --git a/src/settings/use-migration.ts b/src/settings/use-migration.ts
+new file mode 100644
+--- /dev/null
++++ b/src/settings/use-migration.ts
+@@ -0,0 +1,23 @@
++import useSWR from "swr"
++import type { Region } from "../db/regions"
++
++interface State {
++  region: Region
++  allowed: boolean
++  progress: number | null
++}
++const unknown: State = { region: "us", allowed: false, progress: null }
++const load = (url: string): Promise<State> => fetch(url).then(response => response.json())
++
++// Polls every second while a migration runs.
++export function useMigration(tenant: string) {
++  const url = `/api/tenants/${tenant}/region`
++  const { data = unknown, mutate } = useSWR(url, load, {
++    refreshInterval: state => (state && state.progress !== null ? 1000 : 0),
++  })
++  const start = async () => {
++    await fetch(url, { method: "POST" })
++    await mutate()
++  }
++  return { ...data, start }
++}

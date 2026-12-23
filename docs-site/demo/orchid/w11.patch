@@ -1,0 +1,77 @@
+diff --git a/migrations/0097_rollback_position.sql b/migrations/0097_rollback_position.sql
+new file mode 100644
+--- /dev/null
++++ b/migrations/0097_rollback_position.sql
+@@ -0,0 +1,2 @@
++-- Head of the target's change log at cutover. A rollback replays from here.
++alter table tenants add column rollback_position bigint not null default 0;
+diff --git a/src/migration/cutover.ts b/src/migration/cutover.ts
+new file mode 100644
+--- /dev/null
++++ b/src/migration/cutover.ts
+@@ -0,0 +1,27 @@
++import type { ISql } from "postgres"
++import { regions, type Region } from "../db/regions"
++import { stores } from "../db/stores"
++import { regionOf } from "../db/tenant"
++import { head } from "./change-log"
++import type { Migration } from "./migrate"
++import { tables } from "./tables"
++
++// Every transaction that starts after this commits runs in the new region.
++export async function cutOver(sql: ISql, { tenant, from, to }: Migration) {
++  for (const store of stores) await store.drain?.(tenant, from, to)
++  const position = await head(regions[to], tenant)
++  await sql`
++    update tenants set region = ${to}, rollback_position = ${position}
++    where id = ${tenant}`
++}
++
++// Call this only after the migration is verified. It makes a rollback impossible.
++export async function purgeSource(tenant: string, region: Region) {
++  if ((await regionOf(tenant)) === region) throw new Error(`${region} is the active region`)
++  const sql = regions[region]
++  for (const table of tables.toReversed()) {
++    await sql`delete from ${sql(table)} where tenant_id = ${tenant}`
++  }
++  await sql`delete from changes where tenant_id = ${tenant}`
++  for (const store of stores) await store.purge?.(tenant, region)
++}
+diff --git a/src/migration/rollback.ts b/src/migration/rollback.ts
+new file mode 100644
+--- /dev/null
++++ b/src/migration/rollback.ts
+@@ -0,0 +1,16 @@
++import { directory } from "../db/regions"
++import { handle } from "../jobs/run"
++import { cutOver } from "./cutover"
++import type { Migration } from "./migrate"
++import { replay } from "./replay"
++
++// Replays writes made after cutover back to the source, which still has all
++// rows from before.
++export async function rollBack({ tenant, from, to }: Migration) {
++  const reverse = { tenant, from: to, to: from }
++  const [row] = await directory`select rollback_position from tenants where id = ${tenant}`
++  await replay(reverse, row.rollback_position)
++  await cutOver(directory, reverse)
++}
++
++handle("roll-back-region", ({ tenant_id }) => rollBack({ tenant: tenant_id, from: "us", to: "eu" }))
+diff --git a/test/cutover.test.ts b/test/cutover.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/cutover.test.ts
+@@ -0,0 +1,12 @@
++import { expect, test } from "vitest"
++import { directory } from "../src/db/regions"
++import { cutOver, purgeSource } from "../src/migration/cutover"
++import { documents, seedTenant } from "./helpers"
++
++test("refuses to purge the active region", async () => {
++  const tenant = await seedTenant("us", { documents: 3 })
++  await expect(purgeSource(tenant, "us")).rejects.toThrow("us is the active region")
++  await cutOver(directory, { tenant, from: "us", to: "eu" })
++  await purgeSource(tenant, "us")
++  expect(await documents(tenant, "us")).toEqual([])
++})

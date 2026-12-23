@@ -1,0 +1,7 @@
+# Everything here is public. Agents and crawlers are welcome.
+# Install steps as plain text: https://fern-agent.com/llms.txt
+User-agent: *
+Allow: /
+
+Sitemap: https://fern-agent.com/sitemap.xml
+Sitemap: https://fern-agent.com/docs/sitemap-index.xml
