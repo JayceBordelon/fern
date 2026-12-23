@@ -21,7 +21,7 @@ const DAY_MS: i64 = 86_400_000;
 const PREF_USAGE: [&str; 3] = [
     "fern pref <harness> <model>",
     "fern pref --clear",
-    "fern pref --share-failures on|off",
+    "fern pref --share-failures off",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +225,9 @@ async fn set_pref(
         if value != "on" && value != "off" {
             bail!("fern: --share-failures takes on or off");
         }
+        if value == "on" {
+            bail!("fern: sharing failure reports is not available in this version.");
+        }
         let harness = current
             .as_ref()
             .and_then(|pref| pref.get("harness"))
@@ -233,10 +236,8 @@ async fn set_pref(
             .as_ref()
             .and_then(|pref| pref.get("model"))
             .and_then(Value::as_str);
-        let next = preference(harness, model, value == "on");
-        crate::account::push_pref(&next).await?;
-        crate::account::save_pref(&next).await?;
-        println!("  {} Failure sharing {}.\n", ok(), value);
+        save_pref_and_sync(&preference(harness, model, false)).await?;
+        println!("  {} Failure sharing off.\n", ok());
         return Ok(());
     }
 
@@ -297,7 +298,7 @@ fn preference(harness: Option<&str>, model: Option<&str>, share_failures: bool) 
         "version": PREF_VERSION,
         "harness": harness,
         "model": model,
-        "share_failures": share_failures
+        "share_failures": share_failures && crate::account::SHARING
     })
 }
 
@@ -455,6 +456,9 @@ fn account_rows(session: &Loaded, pref: &Loaded) -> Vec<String> {
 
 fn share_line(on: Option<bool>, paused: bool) -> String {
     let name = "Share failures";
+    if !crate::account::SHARING {
+        return format!("{} {} {}", off(), name, dim("not in this version"));
+    }
     match on {
         None => format!("{} {} {}", off(), name, dim("unset")),
         Some(enabled) => format!(
@@ -1730,7 +1734,7 @@ mod tests {
         let formatted = format_pref(&pref, &session);
         assert!(formatted.contains("harness  Codex"));
         assert!(formatted.contains("model    Astra 6.3  gpt-6.3-astra"));
-        assert!(formatted.contains("✓ Share failures on"));
+        assert!(formatted.contains("○ Share failures not in this version"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1754,6 +1758,39 @@ mod tests {
                 .contains("agy has no model gemini-4-argon")
         );
         assert!(error.to_string().contains("gemini-4-neon"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sharing_turns_off_without_a_server_and_never_on() {
+        // The test server address answers nobody, so every case here is offline.
+        for session in [
+            None,
+            Some(
+                json!({"access_token":"a","refresh_token":"r","expires_at":4_000_000_000_i64,
+                "user_id":"u","email":"person@example.com","notice_version":crate::account::NOTICE_VERSION}),
+            ),
+        ] {
+            if let Some(session) = session {
+                std::fs::write(
+                    crate::config_dir().join("session.json"),
+                    session.to_string(),
+                )
+                .unwrap();
+            }
+            let mut saved = preference(Some("codex"), Some("gpt-6-luna"), false);
+            saved["share_failures"] = true.into(); // left by an earlier version
+            crate::account::save_pref(&saved).await.unwrap();
+            let error = pref(&[], false, Some("on")).await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "fern: sharing failure reports is not available in this version."
+            );
+            let read = async || crate::account::load_pref(false).await.unwrap().unwrap();
+            assert_eq!(read().await, saved);
+            pref(&[], false, Some("off")).await.unwrap();
+            saved["share_failures"] = false.into();
+            assert_eq!(read().await, saved);
+        }
     }
 
     #[test]

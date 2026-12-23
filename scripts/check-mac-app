@@ -1,0 +1,119 @@
+#!/bin/sh
+# Check a finished Mac disk image: ./scripts/check-mac-app path/to/Fern-Desktop-<arm64|x64>.dmg
+# Copies the app out like a person does, verifies it, starts its engine and its window, then cleans up.
+# Everything runs in a throwaway home on free ports, so an installed Fern and its data stay untouched.
+# Maintainers run it on both images before a release, because CI cannot start the Apple silicon one.
+# An image for the other CPU is only inspected. Starting the Intel app on Apple silicon needs Rosetta,
+# and macOS then warns about it.
+set -eu
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+[ "$(uname -s)" = Darwin ] || fail "Requires macOS"
+[ "$#" -eq 1 ] || fail "Usage: $0 path/to/Fern-Desktop-<arm64|x64>.dmg"
+dmg=$1
+case "${dmg##*/}" in
+  Fern-Desktop-arm64.dmg) arch=arm64 ;;
+  Fern-Desktop-x64.dmg) arch=x86_64 ;;
+  *) fail "Unexpected disk image name: $dmg" ;;
+esac
+root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
+version=$(awk -F'"' '/^version =/ {print $2;exit}' "$root/cli/Cargo.toml")
+
+tmp=$(mktemp -d)
+app="$tmp/Fern Desktop.app"
+attached=no
+engine=
+app_window=
+cleanup() {
+  for pid in $app_window $engine; do kill "$pid" 2>/dev/null || true; done
+  [ "$attached" = no ] || hdiutil detach -quiet "$tmp/mounted" || return 1
+  # macOS remembers every app it has seen and could open this copy later.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+mkdir "$tmp/mounted" "$tmp/home"
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$tmp/mounted" "$dmg"
+attached=yes
+ditto "$tmp/mounted/Fern Desktop.app" "$app"
+hdiutil detach -quiet "$tmp/mounted"
+attached=no
+
+codesign --verify --strict --deep "$app" || fail "Invalid app signature"
+plist="$app/Contents/Info.plist"
+[ "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.fern-agent.desktop ] || fail "Unexpected bundle identifier"
+[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version" ] || fail "Expected version $version"
+bin="$app/Contents/MacOS"
+minimum=$(plutil -extract LSMinimumSystemVersion raw "$plist") || fail "Missing LSMinimumSystemVersion"
+# Every program and library in the bundle, not only the two that belong there.
+find "$app" -type f | while IFS= read -r file; do
+  archs=$(lipo -archs "$file" 2>/dev/null) || continue
+  [ "$archs" = "$arch" ] || fail "Expected only $arch, not $archs, in $file"
+done
+for exe in "$bin/fern-desktop" "$bin/fern"; do
+  [ -x "$exe" ] || fail "Missing executable: $exe"
+  # The Intel linker writes targets before macOS 10.14 as "version", later ones as "minos".
+  minos=$(otool -l "$exe" | awk '/LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION/ {on = 1} on && ($1 == "version" || $1 == "minos") {print $2; exit}')
+  case "${exe##*/}" in
+    fern-desktop) expected=$minimum ;;
+    fern) expected=${MACOSX_DEPLOYMENT_TARGET:-11.0} ;;
+  esac
+  [ "$minos" = "$expected" ] || fail "Expected macOS $expected, not $minos, in $exe"
+  # A library outside the system would exist only on the build machine.
+  if otool -L "$exe" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib|/System/Library)/'; then
+    fail "Unexpected library in $exe"
+  fi
+done
+
+# uname answers x86_64 in a Rosetta terminal, so ask for the chip.
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && native=arm64 || native=x86_64
+if [ "$arch" != "$native" ]; then
+  echo "Checked $dmg: version $version, only $arch, macOS $minimum or later, signature valid. Not started on this $native Mac"
+  exit 0
+fi
+ports=$(python3 -I -c 'import socket
+found = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
+print(*[s.getsockname()[1] for s in found])')
+health="http://127.0.0.1:${ports% *}/health"
+# WebKit keeps the window's storage by app identifier, not in FERN_HOME. CFFIXED_USER_HOME moves it.
+isolated() {
+  exec env -i PATH=/usr/bin:/bin TMPDIR="$tmp" HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" \
+    FERN_HOME="$tmp/home" FERN_HTTP_PORT="${ports% *}" FERN_OTLP_PORT="${ports#* }" "$@"
+}
+field() {
+  curl -fsS "$health" | plutil -extract "$1" raw -
+}
+
+(isolated "$bin/fern" daemon) >"$tmp/engine.log" 2>&1 &
+engine=$!
+curl -fs --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null "$health" || {
+  cat "$tmp/engine.log" >&2
+  fail "The bundled engine did not answer"
+}
+[ "$(field fern)" = "$version" ] || fail "Expected engine $version, not $(field fern)"
+
+# A loaded page follows the run and so counts as a viewer of the engine.
+(isolated "$bin/fern-desktop" --workspace "$tmp/home" --attach r00000000000000000000000000000000) >"$tmp/window.log" 2>&1 &
+app_window=$!
+tries=0
+until [ "$(field viewers)" -gt 0 ]; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 120 ] || ! kill -0 "$app_window" 2>/dev/null; then
+    cat "$tmp/window.log" >&2
+    fail "The window did not load"
+  fi
+  sleep 0.25
+done
+kill "$app_window"
+wait "$app_window" 2>/dev/null || true
+app_window=
+
+(isolated "$bin/fern" daemon stop)
+wait "$engine" || fail "The bundled engine did not stop cleanly"
+engine=
+echo "Checked $dmg: version $version, only $arch, macOS $minimum or later, signature valid, engine and window started"

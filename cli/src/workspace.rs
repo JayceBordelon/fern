@@ -354,18 +354,42 @@ pub(crate) fn disconnect(path: &Path, shutting_down: bool) -> Result<()> {
     Ok(())
 }
 
+/// The first line of the file that build tools put in a folder they can make again.
+const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+
+/// Whether a build makes this ignored path again.
+fn build_output(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "node_modules")
+        || fs::read(path.join("CACHEDIR.TAG"))
+            .is_ok_and(|tag| tag.starts_with(CACHE_TAG.as_bytes()))
+}
+
 async fn remove_tree(path: &Path, branch: &str) -> Result<()> {
     let cwd = path.to_str().context("Invalid worker path.")?;
     ensure!(
         git(cwd, &["symbolic-ref", "--short", "HEAD"]).await? == branch,
         "branch changed"
     );
-    ensure!(
-        git(cwd, &["status", "--porcelain", "--untracked-files=normal"])
-            .await?
-            .is_empty(),
-        "uncommitted changes"
-    );
+    let status = git(
+        cwd,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=normal",
+            "--ignored=matching",
+        ],
+    )
+    .await?;
+    let mut ignored = Vec::new();
+    for row in status.split_terminator('\0') {
+        let file = row.strip_prefix("!! ").context("uncommitted changes")?;
+        if !build_output(&path.join(file)) {
+            ignored.push(file);
+        }
+    }
+    // Git calls such a worktree clean and deletes these files with it.
+    ensure!(ignored.is_empty(), "ignored files: {}", ignored.join(", "));
     let refs = git(
         cwd,
         &[
@@ -617,6 +641,17 @@ mod tests {
         assert!(!dir.join("w1/private").exists());
         git(&first.path, &commit).await?;
         fs::write(dir.join("w2/local"), "pending")?;
+        // Git ignores all of these. Only what a build makes again may go without a word.
+        fs::write(lead.join(".git/info/exclude"), "dist\nnode_modules\ntarget")?;
+        for (path, text) in [
+            ("node_modules/left-pad.js", ""),
+            ("target/CACHEDIR.TAG", CACHE_TAG),
+            ("target/debug/app", ""),
+        ] {
+            let file = dir.join("w1").join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, text)?;
+        }
         let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
         let kept = prune(&root, future, |_| false).await?;
         assert_eq!(kept.len(), 2, "{kept:?}");
@@ -624,6 +659,22 @@ mod tests {
         assert!(kept.iter().any(|s| s.contains("uncommitted changes")));
         fs::remove_file(dir.join("w2/local"))?;
         git(cwd, &["merge", "--ff-only", "fern/test/w1"]).await?;
+        for path in ["dist/review.html", "target/report.html"] {
+            let file = dir.join("w2").join(path);
+            let folder = file.parent().unwrap();
+            fs::create_dir_all(folder)?;
+            fs::write(&file, "the only copy")?;
+            let kept = prune(&root, future, |_| false).await?;
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            let name = path.split('/').next().unwrap();
+            assert!(
+                kept[0].contains(&format!("ignored files: {name}/")),
+                "{kept:?}"
+            );
+            assert_eq!(fs::read_to_string(&file)?, "the only copy");
+            fs::remove_dir_all(folder)?;
+        }
+        assert!(!dir.join("w1").exists());
         let kept = prune(&root, future, |_| false).await?;
         assert!(kept.is_empty(), "{kept:?}");
         assert!(!dir.exists());

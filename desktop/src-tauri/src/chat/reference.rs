@@ -65,6 +65,20 @@ pub async fn open_reference(chat: State<'_, Chat>, key: u64, href: String) -> Re
     open(dest, false).await
 }
 
+/// Opens one of Fern's own pages, which needs no chat.
+#[tauri::command]
+pub async fn open_page(page: String) -> Result<()> {
+    let url = fern_page(&page).ok_or("Fern has no such page.")?;
+    open(Destination::Web(url), false).await
+}
+
+fn fern_page(page: &str) -> Option<Url> {
+    let known = ["privacy", "terms"].contains(&page);
+    known
+        .then(|| Url::parse(&format!("https://fern-agent.com/{page}")).ok())
+        .flatten()
+}
+
 pub(crate) async fn reveal(file: PathBuf, browser: bool) -> Result<()> {
     open(Destination::File(file), browser).await
 }
@@ -98,6 +112,18 @@ async fn open(dest: Destination, browser: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_fern_pages_open_without_a_chat() {
+        for (page, url) in [
+            ("privacy", Some("https://fern-agent.com/privacy")),
+            ("terms", Some("https://fern-agent.com/terms")),
+            ("", None),
+            ("../x", None),
+            ("https://example.org", None),
+        ] {
+            assert_eq!(fern_page(page).as_ref().map(Url::as_str), url, "{page}");
+        }
+    }
     #[test]
     fn only_reveal_existing_workspace_paths_or_https() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -6,7 +6,7 @@
 use super::{
     Note, apply_at, init,
     recall::{Lexical, Match, Ranker},
-    tests::{HERE, OTHER},
+    tests::{DAY, HERE, OTHER},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
@@ -25,7 +25,7 @@ const KNOWN: [&str; 3] = [
 #[derive(Deserialize)]
 struct Case {
     name: String,
-    /// Requests sent in order. `in` moves one to another workspace.
+    /// Requests sent in order. `in` moves one to another workspace, `later` to the next day.
     events: Vec<Value>,
     message: String,
     /// The notes to offer for the message, best first.
@@ -71,7 +71,7 @@ fn replay(case: &Case, arm: &Arm<'_>) -> Result<(Vec<String>, Vec<String>)> {
     init(&conn)?;
     let mut now = 1_798_000_000_000;
     let mut send = |request: &Value| -> Result<Value> {
-        now += 1000;
+        now += if request["later"] == true { DAY } else { 1000 };
         let mut request = request.clone();
         request["profile_id"] = "local".into();
         request["workspace_id"] = if request["in"] == "other" {

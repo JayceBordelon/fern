@@ -65,7 +65,7 @@ const SECRET: Refused = Refused(
 const GONE: Refused = Refused("gone", "That entry no longer exists.");
 const EARLY: Refused = Refused(
     "early",
-    "This needs at least two chats that say it, and more than say otherwise.",
+    "You need to say this on at least two days, and on more days than you say otherwise.",
 );
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -453,6 +453,7 @@ impl Memory<'_> {
             return Ok(json!({"recorded": 0, "skipped": ["off"]}));
         }
         let heard = self.quotes()?;
+        let today = crate::local_day(self.now);
         let mut said = BTreeSet::new();
         let mut recorded = 0;
         let mut skipped = Vec::new();
@@ -474,9 +475,9 @@ impl Memory<'_> {
             } else if self.rejected(&key)? {
                 skipped.push("rejected");
             } else {
-                let known = heard
-                    .iter()
-                    .find(|quote| quote.session == session && quote.claim.key() == key);
+                let known = heard.iter().find(|quote| {
+                    quote.session == session && quote.day() == today && quote.claim.key() == key
+                });
                 self.db.prepare_cached(SAVE_QUOTE)?.execute(params![
                     known.map(|quote| quote.id),
                     self.profile,

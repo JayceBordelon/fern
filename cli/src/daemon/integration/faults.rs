@@ -338,6 +338,37 @@ isolated_test!(a_locked_database_neither_ends_nor_strands_an_agent, async {
     assert_eq!(results[0]["text"], "answered");
 });
 
+isolated_test!(
+    an_agent_that_ended_while_fern_was_busy_has_not_failed,
+    async {
+        // The session is named, confirmed and answered while the ledger is locked, and the client ends.
+        script(
+            "claude",
+            r#"#!/bin/sh
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
+IFS= read -r record || exit 2
+: > reading
+while [ ! -f go ]; do /bin/sleep 0.02; done
+echo '{"type":"system","subtype":"init","session_id":"s"}'
+printf '{"isReplay":true,%s\n' "${record#?}"
+echo '{"type":"result","result":"answered"}'
+: > finished
+"#,
+        );
+        let (app, _lead) = run("slow.db").await;
+        queue(&app, "work").await.unwrap();
+        file("reading").await;
+        let other = lock("slow.db");
+        fs::write("go", "").unwrap();
+        file("finished").await;
+        // Longer than Fern waits for the output of a client that has ended.
+        sleep(Duration::from_millis(4500)).await;
+        other.execute_batch("ROLLBACK").unwrap();
+        state(&app, "t1", "done").await;
+        assert_eq!(row(&app, "t1").await.result.as_deref(), Some("answered"));
+    }
+);
+
 isolated_test!(an_agent_never_runs_for_a_task_that_was_not_claimed, async {
     claude(WAIT);
     let (app, _lead) = run("claim.db").await;

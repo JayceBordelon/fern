@@ -17,7 +17,10 @@ use std::{
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
     process::Stdio,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::Duration,
 };
 use tokio::{
@@ -566,7 +569,7 @@ impl Daemon {
             return self.workers.with(run, id, |w| w.status());
         }
         if name == "worker_send" {
-            return self.send_worker(run, args, false).await;
+            return self.send_worker(run, args).await;
         }
         let _guard = self.workers.changes.lock().await;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
@@ -1560,9 +1563,16 @@ impl Daemon {
                 .await;
         };
         let activity = Notify::new();
+        // Handling a line can take as long as the ledger or another change does.
+        let handling = AtomicBool::new(false);
         let read = async {
             let mut lines = crate::wire::lines(stdout);
-            while let Some(line) = crate::wire::next(&mut lines).await? {
+            loop {
+                handling.store(false, Relaxed);
+                let Some(line) = crate::wire::next(&mut lines).await? else {
+                    break;
+                };
+                handling.store(true, Relaxed);
                 activity.notify_one();
                 #[cfg(test)]
                 assert_ne!(line, "fern-test-panic");
@@ -1699,8 +1709,13 @@ impl Daemon {
                 sleep(Duration::from_millis(1500)).await;
                 signal_group(pid, libc::SIGKILL);
             }
-            // A detached process outside our group can still hold the pipe.
-            sleep(Duration::from_secs(2)).await;
+            // A detached process outside our group can still hold the pipe for two more seconds.
+            // Time that Fern spends on what the client already said does not count.
+            let mut left = 20;
+            while left > 0 {
+                sleep(Duration::from_millis(100)).await;
+                left -= usize::from(!handling.load(Relaxed));
+            }
         };
         let result = tokio::select! {
             _ = cancel.cancelled() => None,

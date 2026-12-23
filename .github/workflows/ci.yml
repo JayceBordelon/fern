@@ -1,9 +1,9 @@
 # Checks pull requests, builds the release archives and publishes them.
 #
 # A push to main publishes v<version> from cli/Cargo.toml once that version has no release: the four
-# fern binaries, the Linux desktop archive and SHA256SUMS, tagged on the merged commit, with that
-# version's notes from CHANGELOG.md. The install script downloads from the latest release, and the
-# Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
+# fern binaries, the Linux desktop archive, the two Mac disk images and SHA256SUMS, tagged on the
+# merged commit, with that version's notes from CHANGELOG.md. The install script downloads from the
+# latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
 #
 # A push that releases runs every test first and publishes only if all pass. Other pushes to main only
 # lint, compile and build, since their pull requests ran the tests. A manual run tests everything and
@@ -46,7 +46,9 @@ jobs:
       cli: ${{ steps.filter.outputs.cli }}
       desktop: ${{ steps.filter.outputs.desktop }}
       packaging: ${{ steps.filter.outputs.packaging }}
+      macapp: ${{ steps.filter.outputs.macapp }}
       selftest: ${{ steps.filter.outputs.selftest }}
+      server: ${{ steps.filter.outputs.server }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,10 +56,10 @@ jobs:
       - name: Find what changed
         id: filter
         run: |
-          cli=true desktop=true packaging=true selftest=true
-          [ "$GITHUB_EVENT_NAME" != schedule ] || cli=false desktop=false packaging=false selftest=false
+          cli=true desktop=true packaging=true macapp=true selftest=true server=true
+          [ "$GITHUB_EVENT_NAME" != schedule ] || cli=false desktop=false packaging=false macapp=false selftest=false server=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            cli=false desktop=false packaging=false selftest=false
+            cli=false desktop=false packaging=false macapp=false selftest=false server=false
             # HEAD is the merge commit, so its first parent is the base branch.
             git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
             while IFS= read -r file; do
@@ -69,18 +71,24 @@ jobs:
                 desktop/*) desktop=true ;;
                 *) cli=true desktop=true ;;
               esac
-              # What can change how the macOS archives are built.
+              # What can change how the macOS archives and the Mac app are built.
               case "$file" in
-                scripts/package | scripts/ci | .github/* | Cargo.lock | cli/Cargo.toml | rust-toolchain*) packaging=true ;;
+                *.md) ;;
+                scripts/package | scripts/ci | .github/* | Cargo.lock | cli/Cargo.toml | rust-toolchain*) packaging=true macapp=true ;;
+                desktop/* | scripts/check-mac-app) macapp=true ;;
               esac
               # The webview self test is slow, so only desktop, image and packaging changes run it.
               case "$file" in
                 *.md) ;;
                 desktop/* | ci/* | scripts/package | scripts/ci | .github/* | Cargo.lock | cli/Cargo.toml | rust-toolchain*) selftest=true ;;
               esac
+              case "$file" in
+                *.md) ;;
+                server/* | .github/*) server=true ;;
+              esac
             done < "$RUNNER_TEMP/files"
           fi
-          printf 'cli=%s\ndesktop=%s\npackaging=%s\nselftest=%s\n' "$cli" "$desktop" "$packaging" "$selftest" | tee -a "$GITHUB_OUTPUT"
+          printf 'cli=%s\ndesktop=%s\npackaging=%s\nmacapp=%s\nselftest=%s\nserver=%s\n' "$cli" "$desktop" "$packaging" "$macapp" "$selftest" "$server" | tee -a "$GITHUB_OUTPUT"
 
   version:
     runs-on: ubuntu-24.04
@@ -206,6 +214,32 @@ jobs:
           shared-key: lint-linux-x64
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci lint
+
+  # The hosted tables and API against a local Supabase. It starts its own containers, so it runs on the
+  # runner itself. Nothing here can reach the real project.
+  server:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: server
+    env:
+      # config.toml reads these. Local tests accept any value.
+      SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID: local
+      SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start Supabase with every migration applied
+        run: npx --yes supabase@3.8.0 start
+      - run: npx --yes supabase@3.8.0 test db
+      - name: Test the API
+        run: |
+          npx --yes supabase@3.8.0 status -o env > "$RUNNER_TEMP/supabase.env"
+          npx --yes deno@2.9.10 test --allow-net --allow-env --env-file="$RUNNER_TEMP/supabase.env" supabase/functions/tests
 
   # On main this only compiles, which writes the cache that pull requests read. A push that
   # releases a new version runs the tests.
@@ -403,6 +437,51 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The Mac app for both CPUs, ad hoc signed, on Intel runners. Only the Intel app can start there, so
+  # a maintainer runs ./scripts/check-mac-app on the Apple Silicon image before a release.
+  desktop-package-darwin:
+    needs: changes
+    if: needs.changes.outputs.macapp == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: arm64, triple: aarch64-apple-darwin }
+          - { target: x64, triple: x86_64-apple-darwin }
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.triple }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: desktop-darwin-${{ matrix.target }}
+          workspaces: desktop/src-tauri -> ../../target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: npm ci --prefix desktop --ignore-scripts
+      - name: Test the packaging scripts
+        if: matrix.target == 'x64'
+        run: ./desktop/tests/package-macos.sh
+      - name: Build the app and its disk image
+        env:
+          FERN_PACKAGE_TRIPLE: ${{ matrix.triple }}
+          CARGO_BUILD_JOBS: "4"
+        run: |
+          export FERN_DESKTOP_TARGET_DIR="$PWD/target"
+          ./desktop/scripts/build-macos.sh
+          ./desktop/scripts/package-macos.sh
+      - name: Check the finished disk image
+        run: ./scripts/check-mac-app desktop/dist/Fern-Desktop-${{ matrix.target }}.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-darwin-${{ matrix.target }}
+          path: desktop/dist/Fern-Desktop-${{ matrix.target }}.dmg
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
   # Reads the release cache that desktop-package writes on main.
   desktop-selftest:
     needs: [changes, version, image]
@@ -429,7 +508,7 @@ jobs:
 
   # Assembles the release exactly as it would be published, on every run that built all of it.
   release-check:
-    needs: [version, lint, package, package-darwin, desktop-package]
+    needs: [version, lint, package, package-darwin, desktop-package, desktop-package-darwin]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -445,18 +524,19 @@ jobs:
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop-linux-x64
+          pattern: desktop-*
+          merge-multiple: true
           path: dist
       - name: Verify release set and write checksums
         working-directory: dist
         run: |
-          test "$(find . -type f | wc -l)" -eq 5
+          test "$(find . -type f | wc -l)" -eq 7
           tar -tzf Fern-Desktop-linux-x64.tar.gz | grep -Fx bin/fern-desktop
           tar -tzf Fern-Desktop-linux-x64.tar.gz | grep -Fx bin/fern
           for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
             test "$(tar -tzf "fern-$target.tar.gz")" = bin/fern
           done
-          sha256sum fern-*.tar.gz Fern-Desktop-linux-x64.tar.gz > SHA256SUMS
+          sha256sum fern-*.tar.gz Fern-Desktop-linux-x64.tar.gz Fern-Desktop-arm64.dmg Fern-Desktop-x64.dmg > SHA256SUMS
 
       - name: Release notes from CHANGELOG.md
         run: |
@@ -503,7 +583,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          set -- gh release create "v$VERSION" dist/*.tar.gz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+          set -- gh release create "v$VERSION" dist/*.tar.gz dist/*.dmg dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Fern $VERSION" --notes-file dist/notes.md --latest
           if [ "$GITHUB_EVENT_NAME" != push ]; then
             echo "Dry run. A push to main would run:"
@@ -579,7 +659,8 @@ jobs:
     needs:
       [
         changes, version, image-build, image, lint, test, test-darwin, repository, package, package-darwin,
-        desktop-check, desktop-package, desktop-selftest, release-check
+        desktop-check, desktop-package, desktop-package-darwin, desktop-selftest, release-check,
+        server
       ]
     if: always()
     runs-on: ubuntu-24.04

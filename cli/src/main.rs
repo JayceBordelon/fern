@@ -198,7 +198,8 @@ async fn start(args: &Args) -> Result<i32> {
             return Ok(0);
         };
         if save == 1 {
-            let share = pref.as_ref().is_some_and(|p| p["share_failures"] == true);
+            let share =
+                account::SHARING && pref.as_ref().is_some_and(|p| p["share_failures"] == true);
             let next =
                 json!({"version":2,"harness":choice.0,"model":choice.1,"share_failures":share});
             account::save_pref(&next).await?;

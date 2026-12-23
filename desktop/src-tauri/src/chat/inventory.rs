@@ -6,6 +6,7 @@ pub(crate) async fn discover(tools: &Tools, root: &Path) -> Result<Value> {
     let Ok(chosen) = tools.harness("codex", "", root).await else {
         return Ok(json!({"harness":"codex","state":"missing","servers":[]}));
     };
+    let rosetta = fern::chip::needs_rosetta(&chosen.exe, &chosen.path);
     let mut command = Command::new(chosen.exe);
     fern::harness::clean_env(&mut command);
     let mut child = command
@@ -34,6 +35,7 @@ pub(crate) async fn discover(tools: &Tools, root: &Path) -> Result<Value> {
     view["workspace"] = fern::local::workspace_id(root)
         .map_err(|_| "Workspace unavailable.")?
         .into();
+    view["rosetta"] = rosetta.into();
     Ok(view)
 }
 

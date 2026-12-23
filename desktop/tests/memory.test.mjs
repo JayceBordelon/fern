@@ -65,7 +65,7 @@ test("The panel shows everything the daemon keeps, with its source and the other
   list=lists[1];
   await ui.toggle(ui.learning,true);
   const [suggestion,note]=ui.all("li");
-  assert.match(suggestion.textContent,/^Use pnpm, not npm\.Said in 2 chats · This workspace · Only in chat/);
+  assert.match(suggestion.textContent,/^Use pnpm, not npm\.Said on 2 days · This workspace · Only in chat/);
   assert.match(suggestion.textContent,/Goes against “Use npm for packages\.”/);
   assert.match(suggestion.textContent,/You saidNo, use pnpm instead of npm\./);
   assert.match(note.textContent,/^Use npm for packages\.Saved by you .+ · All workspaces/);
@@ -92,7 +92,7 @@ test("Only the person settles a conflict, and the draft survives until they do",
 
 test("Every action sends a request the daemon knows, and deletions ask first",async()=>{
   const helpful=contract.find(({request})=>request.kind==="helpful").reply.item;
-  const said={...lists[1].suggestions[0],id:"s3",ready:false,chats:1,conflicts:[]};
+  const said={...lists[1].suggestions[0],id:"s3",ready:false,days:1,conflicts:[]};
   let list=holding([helpful],[lists[1].suggestions[0],said]);
   const ui=setup(request=>request.op==="list"?list:reply(request));
   const changes=()=>ui.sent.filter(({op})=>op!=="list");

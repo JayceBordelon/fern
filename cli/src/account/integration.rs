@@ -1,4 +1,4 @@
-//! Test the entire consent round trip using the production callback routes on loopback.
+//! Test the entire sign-in round trip using the production callback routes on loopback.
 use super::*;
 use axum::{
     Json, Router,
@@ -27,7 +27,7 @@ fn preference(model: &str, share: bool) -> Value {
     json!({"version":2,"harness":"codex","model":model,"share_failures":share})
 }
 
-async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
+async fn sign_in_case(local: bool) -> Result<()> {
     let pending: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
     let expected = pending.clone();
     let model = if local { "local" } else { "remote" };
@@ -42,17 +42,17 @@ async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
         .route("/functions/v1/api/v1/preferences",get(move|headers:HeaderMap|async move{
             assert_eq!(headers["authorization"],"Bearer example");
             assert!(!headers.contains_key("apikey"));
-            Json(json!({"updated_at":"2026-01-01T00:00:00Z","document":preference("remote",!consent)}))
+            Json(json!({"updated_at":"2026-01-01T00:00:00Z","document":preference("remote",true)}))
         }).put(move|headers:HeaderMap,Json(document):Json<Value>|async move{
             assert_eq!(headers["authorization"],"Bearer example");
             assert!(!headers.contains_key("apikey"));
-            assert_eq!(document,preference(model,consent));
+            assert_eq!(document,preference(model,false));
             Json(json!({"updated_at":"2026-01-01T00:00:00Z","document":document}))
         }));
     let host = serve(auth).await;
     let daemon_url = serve(crate::daemon::test_routes().await).await;
     if local {
-        save_pref(&preference("local", !consent)).await?
+        save_pref(&preference("local", true)).await?
     }
     let open = async |url: &Url| -> Result<()> {
         assert!(url.as_str().starts_with(&host));
@@ -77,53 +77,8 @@ async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
             .error_for_status()?;
         assert_eq!(page.headers()["cache-control"], "no-store");
         let html = page.text().await?;
-        assert!(html.contains(&state));
-        assert!(!html.contains("FERN_CALLBACK_STATE"));
-        assert!(load_session().await?.is_none());
-        let endpoint = format!("{daemon_url}/auth/consent");
-        for body in [
-            json!({"state":state}),
-            json!({"state":state,"share_failures":"yes"}),
-            json!({"state":state,"share_failures":true,"extra":1}),
-        ] {
-            assert_eq!(
-                crate::client()
-                    .post(&endpoint)
-                    .json(&body)
-                    .send()
-                    .await?
-                    .status(),
-                400
-            );
-        }
-        let body = json!({"state":state,"share_failures":consent});
-        assert_eq!(
-            crate::client()
-                .post(&endpoint)
-                .body(body.to_string())
-                .send()
-                .await?
-                .status(),
-            400
-        );
-        assert_eq!(
-            crate::client()
-                .post(&endpoint)
-                .json(&body)
-                .send()
-                .await?
-                .status(),
-            200
-        );
-        assert_eq!(
-            crate::client()
-                .post(&endpoint)
-                .json(&body)
-                .send()
-                .await?
-                .status(),
-            400
-        );
+        assert!(html.contains("You're signed in"));
+        assert!(!html.contains(&state) && !html.contains("<script") && !html.contains("<form"));
         Ok(())
     };
     let session = tokio::time::timeout(
@@ -133,18 +88,18 @@ async fn sign_in_case(local: bool, consent: bool) -> Result<()> {
     .await??;
     assert_eq!(session["notice_version"], NOTICE_VERSION);
     assert_eq!(load_session().await?, Some(session));
-    assert_eq!(load_pref(false).await?, Some(preference(model, consent)));
+    assert_eq!(load_pref(false).await?, Some(preference(model, false)));
     assert!(!signed_in().await?.1);
     Ok(())
 }
 
 #[tokio::test]
-async fn sign_in_uses_remote_default_and_requires_explicit_opt_in() -> Result<()> {
-    sign_in_case(false, false).await
+async fn sign_in_uses_the_remote_default_and_never_turns_sharing_on() -> Result<()> {
+    sign_in_case(false).await
 }
 #[tokio::test]
-async fn sign_in_preserves_local_default_and_records_consent() -> Result<()> {
-    sign_in_case(true, true).await
+async fn sign_in_preserves_the_local_default_and_never_turns_sharing_on() -> Result<()> {
+    sign_in_case(true).await
 }
 
 async fn expired() -> Result<Value> {
@@ -188,7 +143,7 @@ async fn refresh_keeps_offline_session_and_clears_refused_session() -> Result<()
     Ok(())
 }
 #[tokio::test]
-async fn previous_notice_cannot_grant_consent() -> Result<()> {
+async fn previous_notice_opens_no_browser() -> Result<()> {
     let host = serve(
         Router::new()
             .route("/auth/v1/settings", get(|| async { StatusCode::OK }))
@@ -203,7 +158,7 @@ async fn previous_notice_cannot_grant_consent() -> Result<()> {
         result
             .unwrap_err()
             .to_string()
-            .contains("different consent notice")
+            .contains("different data notice")
     );
     assert!(load_session().await?.is_none());
     Ok(())

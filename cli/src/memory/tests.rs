@@ -16,6 +16,9 @@ pub(super) const OTHER: &str = concat!(
     "fedcba9876543210fedcba9876543210"
 );
 
+const START: i64 = 1_798_000_000_000;
+pub(super) const DAY: i64 = 86_400_000;
+
 struct Fixture {
     conn: Connection,
     now: i64,
@@ -25,10 +28,7 @@ impl Fixture {
     fn new() -> Self {
         let conn = Connection::open_in_memory().unwrap();
         init(&conn).unwrap();
-        Self {
-            conn,
-            now: 1_798_000_000_000,
-        }
+        Self { conn, now: START }
     }
     fn learning() -> Self {
         let mut memory = Self::new();
@@ -47,8 +47,11 @@ impl Fixture {
     fn save(&mut self, text: &str) -> Value {
         self.send(json!({"op": "save", "text": text}))
     }
-    fn correct(&mut self, session: &str, text: &str) -> Value {
-        let kind = "correction";
+    /// Every day has a letter. Going on to a later one moves the clock.
+    fn correct(&mut self, day: &str, text: &str) -> Value {
+        let day = i64::from(day.as_bytes()[0] - b'a');
+        self.now = self.now.max(START + day * DAY);
+        let (kind, session) = ("correction", "chat");
         self.send(json!({"op": "feedback", "kind": kind, "session": session, "text": text}))
     }
     fn list(&mut self) -> Value {
@@ -70,6 +73,9 @@ fn texts(rows: &Value) -> Vec<&str> {
 
 #[derive(Deserialize)]
 struct Step {
+    /// Days that pass before the request.
+    #[serde(default)]
+    later: i64,
     request: Value,
     reply: Value,
 }
@@ -79,7 +85,13 @@ struct Step {
 fn the_shared_contract_holds() -> Result<()> {
     let steps: Vec<Step> = serde_json::from_str(include_str!("contract.json"))?;
     let mut memory = Fixture::new();
-    for Step { request, reply } in steps {
+    for Step {
+        later,
+        request,
+        reply,
+    } in steps
+    {
+        memory.now += later * DAY;
         assert_eq!(memory.send(request.clone()), reply, "{request}");
     }
     Ok(())
@@ -349,13 +361,13 @@ fn only_lasting_words_from_the_user_are_kept() {
 }
 
 #[test]
-fn a_suggestion_needs_separate_chats_and_weighs_the_other_side() {
+fn a_suggestion_needs_separate_days_and_weighs_the_other_side() {
     let mut memory = Fixture::learning();
     memory.correct("a", "Use pnpm instead of npm.");
     memory.correct("a", "No, always use pnpm.");
     let early = memory.list()["suggestions"][0].clone();
     assert_eq!(
-        (&early["chats"], &early["ready"]),
+        (&early["days"], &early["ready"]),
         (&json!(1), &json!(false))
     );
     assert_eq!(early["text"], "Always use pnpm.");
@@ -369,7 +381,7 @@ fn a_suggestion_needs_separate_chats_and_weighs_the_other_side() {
     memory.correct("c", "Use npm instead of pnpm.");
     let doubted = memory.list()["suggestions"][0].clone();
     assert_eq!(doubted["ready"], true);
-    assert_eq!(doubted["against"][0]["session"], "c");
+    assert_eq!(doubted["against"].as_array().unwrap().len(), 1);
     memory.correct("d", "Never use pnpm.");
     let even = memory.list()["suggestions"][0].clone();
     assert_eq!(even["against"].as_array().unwrap().len(), 2);
@@ -387,7 +399,7 @@ fn a_learned_note_keeps_its_evidence_until_the_user_rewrites_it() {
     memory.correct("c", "Use npm instead of pnpm.");
     let list = memory.list();
     assert_eq!(list["items"][0]["for"].as_array().unwrap().len(), 2);
-    assert_eq!(list["items"][0]["against"][0]["session"], "c");
+    assert_eq!(list["items"][0]["against"].as_array().unwrap().len(), 1);
     assert_eq!(list["suggestions"][0]["conflicts"][0]["id"], "n1");
 
     memory.send(json!({"op": "feedback", "id": "n1", "kind": "helpful"}));
