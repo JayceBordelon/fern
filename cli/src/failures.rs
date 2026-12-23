@@ -205,6 +205,11 @@ pub fn to_router_failure(row: &Value) -> Option<Value> {
     if blame != "worker" && blame != "orchestrator" {
         return None;
     }
+    // Up to 1.0.2 an agent that somebody stopped was shared like one that failed, always with this
+    // text. A failed agent has a reason of its own.
+    if row["detected_by"] == "worker_failed" && row["explanation"] == "worker stopped" {
+        return None;
+    }
     let at = parse_date_ms(row.get("occurred_at")?.as_str()?)?;
     let task = row.get("task_type")?.as_str()?;
     if !TASKS.contains(&task) {
@@ -875,6 +880,14 @@ mod tests {
         assert_eq!(failure["task"], "implement");
         assert_eq!(failure["quotaUntil"], 1_797_768_000_000i64);
         assert!(to_router_failure(&json!({"blame":"worker"})).is_none());
+        // Up to 1.0.2 a stopped agent was recorded like a failed one.
+        let row = |explanation: &str| {
+            json!({"harness":"codex","model":"gpt-test","task_type":"implement","kind":"incomplete",
+                "detected_by":"worker_failed","occurred_at":"2026-12-19T12:00:00.000Z",
+                "blame":"worker","explanation":explanation})
+        };
+        assert!(to_router_failure(&row("worker stopped")).is_none());
+        assert!(to_router_failure(&row("exit status: 3")).is_some());
     }
 
     #[test]

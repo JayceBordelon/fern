@@ -1,6 +1,7 @@
 //! Only registered checkouts reach Git. The webview supplies a run, an author
 //! and a changed path, never a working directory or a revision.
 mod git;
+mod preview;
 #[cfg(test)]
 mod tests;
 pub mod viewer;

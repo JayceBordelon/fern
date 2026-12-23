@@ -288,7 +288,7 @@ async fn loopback() {
         let logs=TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base=format!("http://{}",http.local_addr().unwrap());
         let app=Daemon::new(Store::open(":memory:".as_ref()).await.unwrap(),HashMap::new(),None);
-        let server=tokio::spawn(serve(app.clone(),logs,http));
+        let server=tokio::spawn(serve(app.clone(),logs,http,async{Ok(())}));
         for query in ["to=lead", "to=lead&run=", "to=lead&run=bad%2Frun"] {
             assert_eq!(client().get(format!("{base}/stream?{query}")).send().await.unwrap().status(),400);
         }
@@ -880,4 +880,6 @@ async fn signals() {
 }
 
 mod delivery;
+mod faults;
 mod queue;
+mod replies;

@@ -4,51 +4,85 @@ Rules and non-obvious details for coding agents working on Fern.
 
 ## One home per fact
 
-- Install and first run: [docs/index.md](docs/index.md)
-- Flags and commands: [README.md](README.md#flags-and-commands)
-- Contributor setup and checks: [CONTRIBUTING.md](CONTRIBUTING.md)
-- Config paths and `preferences.json`: [docs/config.md](docs/config.md)
-- Shipped defaults, including worker roles: [defaults/README.md](defaults/README.md)
-- Sign-in, failure sharing and sync: [docs/account.md](docs/account.md)
-- Multi-model workers, router and failure capture: [docs/multi-model.md](docs/multi-model.md)
-- Worker messages, local events and plan usage: [docs/messages.md](docs/messages.md)
-- Agent prompts, tool catalog and model guide: [prompts/README.md](prompts/README.md)
-- Visual tokens, glyphs, motion and layout: [DESIGN.md](DESIGN.md)
-- Hosted tables, RLS, API, local tests and deploy: [server/README.md](server/README.md)
+State a fact only in its home and link to it elsewhere.
 
-## Build and test rules
+- `docs/index.md`: install, first run
+- `docs/app.md`: chat, sidebar, viewer, Settings
+- `docs/learning.md`: what Fern learns, failure sharing
+- `docs/how-it-works.md`: architecture
+- `docs/messages.md`: messages, events, client protocol
+- `docs/multi-model.md`: tasks, roles, model choice, workspaces
+- `docs/config.md`: files, limits, command line
+- `docs/account.md`: sign-in, sync, stored data
+- `DESIGN.md`: colors, glyphs, motion, artwork
+- `prompts/README.md`: agent prompts, tool catalog, model guide
+- `defaults/README.md`: shipped defaults
+- `server/README.md`: hosted API, tables, deploy
+- `CONTRIBUTING.md` and `desktop/README.md`: setup, checks
 
-- Follow the setup and checks in [CONTRIBUTING.md](CONTRIBUTING.md).
-- CI runs `scripts/ci <part>` in the image from `ci/Dockerfile`. Run every Linux part locally with `docker run --rm --init -v "$PWD:/src:ro" -v fern-ci-cache:/cache "$(./scripts/ci image)" /src/scripts/ci copy all`. macOS cannot run in Docker.
-- Cargo builds the CLI in `cli/`. Keep the SQLite writer on its dedicated thread. Each release tarball holds only `bin/fern`.
-- Every Fern DB or Supabase write stays async.
-- Never run any command in `server/` that touches a real Supabase project unless asked. Leave the root `deno.lock` uncommitted after local Deno tests.
-- Never read credential files, `.claude.json` or the Keychain. Check logins only through `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status`.
-- Tests stub Supabase with an ephemeral loopback server and use fixture executables for workers. Always use a throwaway `FERN_HOME` for live tests, and check ports 4318 and 4319 because `FERN_HOME` does not isolate them. Use `fern daemon stop` only for a daemon you started in that isolated environment.
-- Set `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to distinct free ports for isolated CLI and daemon tests.
+## Safety
 
-## Harness and router invariants
+- Never read credential files, `.claude.json` or the Keychain. Check logins only with `claude auth status --json` (`loggedIn`), `codex login status` and `agy login --status`.
+- Never run a command in `server/` that touches a real Supabase project unless asked. Never run `supabase db push`, `functions deploy` or `config push`: only maintainers deploy.
+- Never push a tag by hand.
+- Live tests need a throwaway `FERN_HOME` and free `FERN_HTTP_PORT` and `FERN_OTLP_PORT`: `FERN_HOME` doesn't isolate ports (defaults 4319 and 4318). Run `fern daemon stop` only on a daemon you started there.
+- Tests stub Supabase on an ephemeral loopback port and use fixture executables for workers.
 
-- Keep the routing decision in `cli/src/router.rs` and the catalog in `cli/models.json` with current version date and source URLs. Keep `gemini-4-argon` unavailable and never retry a different route automatically inside `worker_start`.
-- Verified Claude Code 2.1.354 and Codex 0.179.0 together on 2026-12-21 with separate worktrees, explicit efforts and a peer question across a Codex resume. Antigravity 1.6.1 was verified separately for lead messages.
-- Choose the newest installed harness through `cli/src/harness/versions.rs`. Claude 5.6 models require Claude Code 2.1.354 or later. Workers default to full access. Use `full_access: false` for sandboxed runs.
-  - Claude Code sends `event.name` (`api_request`) and `context_window_size`. Main thread requests carry `query_source` `repl_main_thread` or `sdk`, subagents carry `agent_id`, and side requests carry neither and are skipped. `--settings` hooks run `fern hook --run <run>` in exec form, rewriting subagent `mcp__fern__milestones` calls via `updatedInput`. Keep `--replay-user-messages` on Claude workers. Only text echoes confirm delivery, and the result after the last echo closes input.
-  - Codex reads `codex debug models` once at daemon start for context windows. Set `mcp_servers.fern.default_tools_approval_mode="approve"` so sandboxed workers can call MCP tools. Use `-c sandbox_mode="workspace-write"` on sandboxed resumes. Send worker prompts through stdin on both starts and resumes. See the [worker commit tool](docs/multi-model.md#workspace-access).
-  - Antigravity drivers and workers read the Fern MCP server from a temporary `--add-dir` root containing `.agents/mcp_config.json`, removed on exit. Keep each process on `--no-server`, workers on `agy --output-format stream-json` and `--conversation`, and clamp agy Claude efforts to `low`, `medium` and `high`.
-  - Supabase Auth allows any loopback IP in `redirect_to`, so `state` rides in the callback query and comes back beside `code`. Send only the user's bearer token to the hosted API, never the project key alone.
-- Read [DESIGN.md](DESIGN.md) before changing anything drawn. Every color comes from `cli/assets/palette.json`.
+## Code
+
+- Keep the SQLite writer on its own thread, and every Fern database or Supabase write async.
+- Keep routing in `cli/src/router.rs` and the catalog in `cli/models.json`, with its version date and source URLs (`fern models check` finds missing IDs). `gemini-4-argon` stays unavailable.
+- A launch that produces nothing is retried once, on the same route. Never add automatic route fallback.
+- Read `DESIGN.md` before changing anything drawn. Colors come only from `cli/assets/palette.json`.
+- Never edit `docs/diagrams/` by hand. They are generated (see `CONTRIBUTING.md`).
+
+## Harnesses
+
+- Use the newest installed harness (`cli/src/harness/versions.rs`). Claude 5.6 models need Claude Code 2.1.354 or later.
+- Workers get full access unless `full_access: false` sandboxes them.
+- Verified 2026-12-21: Claude Code 2.1.354 with Codex 0.179.0 (separate worktrees, explicit efforts, a peer question across a Codex resume). Antigravity 1.6.1 for lead messages only.
+
+Claude Code:
+
+- Usage comes from `api_request` events with `context_window_size`. `cli/mappings/claude-code.json` keeps main thread (`query_source` `repl_main_thread` or `sdk`) and subagent (`agent_id`) requests and skips side requests.
+- `--settings` hooks run `fern hook --run <run>` in exec form and tag subagent `mcp__fern__milestones` calls through `updatedInput`.
+- Keep `--replay-user-messages` on workers. Only text echoes confirm delivery, and the result after the last echo closes input. Task notification rows and their empty results are neither.
+
+Codex:
+
+- Context windows come from `codex debug models`, read once at daemon start.
+- Sandboxed workers need `mcp_servers.fern.default_tools_approval_mode="approve"` to call MCP tools, and `-c sandbox_mode="workspace-write"` on resume.
+- Send worker prompts on stdin, on starts and resumes.
+- A sandbox blocks `.git` writes, so those workers commit with the `commit` tool.
+
+Antigravity:
+
+- Drivers and workers read the Fern MCP server from a temporary `--add-dir` root holding `.agents/mcp_config.json`, removed on exit.
+- Keep every process on `--no-server`, and workers on `--output-format stream-json` and `--conversation`.
+- Claude models on `agy` take only `low`, `medium` and `high` effort.
+
+Sign-in:
+
+- Supabase Auth allows any loopback IP in `redirect_to`, so `state` rides in the callback query and returns beside `code`.
+- Send the hosted API only the user's bearer token, never the project key alone.
+
+## Checks
+
+- `./scripts/check` formats, lints, tests and packages. CI runs `scripts/ci <part>` in the `ci/Dockerfile` image.
+- Linux-only checks run in GitHub CI, so Docker is optional (`./scripts/ci docker all`). macOS can't run in Docker.
+- Leave the root `deno.lock` uncommitted after local Deno tests.
 
 ## Releases
 
-- Bump the release version in its only home, `cli/Cargo.toml`, add a `CHANGELOG.md` section and squash-merge one release PR to `main`. `.github/workflows/ci.yml` tags `v<version>`, publishes the four CLI tarballs and the Linux desktop archive and updates `JayceBordelon/homebrew-fern`. Never push a tag by hand.
-- A push to `main` that releases a new version runs every test before publishing. Other pushes to `main` lint, compile and build only, so merge a pull request whose `ci-ok` check passed on an up to date base.
-- Check formula edits in a scratch tap (inside the `homebrew/brew` container on macOS with an older Xcode), never the real tap.
-- Only maintainers deploy `server/` after merge. Agents must never run `supabase db push`, `functions deploy` or `config push`. See the [deploy instructions](server/README.md#deploy).
+- Bump the version in `cli/Cargo.toml`, `desktop/src-tauri/Cargo.toml`, `tauri.conf.json` and both lockfiles (a test compares them), add a `CHANGELOG.md` section and squash-merge one release PR to `main`.
+- CI then tags `v<version>`, publishes four CLI tarballs (each only `bin/fern`), the Linux desktop archive and checksums, and updates `JayceBordelon/homebrew-fern`.
+- A releasing push to `main` runs every test first, others only lint and build. Merge only PRs whose `ci-ok` passed on an up-to-date base.
+- Try formula edits in a scratch tap, never the real one (on macOS with an older Xcode, inside the `homebrew/brew` container).
 
 ## Commits and pull requests
 
-- One topic per commit. Subject in the form `fern: what changed`, short and plain.
+- One topic per commit. Subject `fern: what changed`, short and plain.
 - No em dashes or semicolons in prose, comments or commit messages.
-- Keep diffs small and self-documenting, with no compatibility shims or fallbacks.
-- Never more than one link in a paragraph of markdown.
-- See [CONTRIBUTING.md](CONTRIBUTING.md#what-to-expect).
+- Small, self-documenting diffs, with no compatibility shims or fallbacks.
+- At most one link per markdown paragraph.
+- See `CONTRIBUTING.md`, "What to expect".

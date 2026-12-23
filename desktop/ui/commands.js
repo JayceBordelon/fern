@@ -61,6 +61,7 @@ export function promptKeys(field,actions,enabled) {
     }else return false;
     event.preventDefault();return true;
   }
+  field.onblur=hide;
   document.addEventListener("pointerdown",e=>{if(!menu.contains(e.target)&&e.target!==field)hide();});
   return {input,keydown,select,hide,
     remember(value){

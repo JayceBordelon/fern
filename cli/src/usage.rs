@@ -10,13 +10,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
 const CHECK_MS: i64 = 5 * 60_000;
 // Rows read on demand are dropped this long after their read, so /usage never shows an old read.
 const ON_DEMAND_MS: i64 = 60_000;
 const TIMEOUT: Duration = Duration::from_secs(20);
+// A read takes seconds, and a batch of tasks launches one agent after another.
+const SHARED: Duration = Duration::from_secs(10);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const WINDOWS: [&str; 2] = ["5h", "week"];
 #[derive(Clone)]
@@ -48,6 +50,8 @@ pub struct Usage {
 struct Inner {
     state: Arc<Mutex<State>>,
     pending: Mutex<Option<Pending>>,
+    /// The latest finished read and when it ended.
+    recent: Mutex<Option<(Instant, Logins)>>,
     generation: AtomicU64,
     cancelled: CancellationToken,
     finder: Finder,
@@ -105,6 +109,7 @@ impl Default for Inner {
                 stopped: false,
             })),
             pending: Mutex::new(None),
+            recent: Mutex::new(None),
             generation: AtomicU64::new(0),
             cancelled: CancellationToken::new(),
             finder: Finder::Installed,
@@ -113,17 +118,30 @@ impl Default for Inner {
 }
 
 impl Usage {
-    // Routing always reads fresh quotas. A provider whose read failed is left out until a later read succeeds.
-    pub async fn available(&self) -> Result<Value> {
-        self.available_for(None).await
+    /// Quotas from a new read. A provider whose read failed is left out until a later one succeeds.
+    #[cfg(test)]
+    async fn available(&self) -> Result<Value> {
+        self.route(None, None).await
     }
 
+    /// Quotas for routing, from a read of the last few seconds when there is one.
     pub(crate) async fn available_for(&self, model: Option<&str>) -> Result<Value> {
+        let recent = lock(&self.inner.recent)
+            .clone()
+            .filter(|(at, _)| at.elapsed() < SHARED)
+            .map(|(_, logins)| logins);
+        self.route(model, recent).await
+    }
+
+    async fn route(&self, model: Option<&str>, recent: Option<Logins>) -> Result<Value> {
         if lock(&self.inner.state).stopped {
             return Ok(json!({}));
         }
 
-        let logins = self.refresh_shared().await?;
+        let logins = match recent {
+            Some(logins) => logins,
+            None => self.refresh_shared().await?,
+        };
         if self.inner.cancelled.is_cancelled() {
             return Ok(json!({}));
         }
@@ -285,6 +303,7 @@ impl Usage {
         {
             *pending = None;
         }
+        *lock(&self.inner.recent) = Some((Instant::now(), logins.clone()));
         Ok(logins)
     }
 }
@@ -1096,6 +1115,25 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
         let second = usage.available().await.unwrap();
         assert_eq!(second["codex"][0]["used"], json!(40));
         assert_eq!(fixture.count("codex app-server"), 2);
+        usage.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_batch_of_launches_shares_one_read_until_it_is_old() {
+        let fixture = Fixture::new();
+        let usage = fixture.usage();
+        for model in [None, Some("gpt-6-luna"), Some("claude-haiku-5-5")] {
+            let available = usage.available_for(model).await.unwrap();
+            assert_eq!(available["codex"][0]["used"], json!(20));
+        }
+        assert_eq!(fixture.count("codex app-server"), 1);
+        assert_eq!(fixture.count("claude auth status --json"), 1);
+
+        lock(&usage.inner.recent).as_mut().unwrap().0 -= SHARED;
+        fixture.set_mode("moved");
+        let later = usage.available_for(None).await.unwrap();
+        assert_eq!(later["codex"][0]["used"], json!(40));
         usage.stop().await;
     }
 

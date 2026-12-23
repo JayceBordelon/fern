@@ -3,7 +3,10 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -24,6 +27,7 @@ pub(crate) struct Capture {
     context: Value,
     active: Mutex<Turn>,
     tx: mpsc::Sender<Value>,
+    told: AtomicBool,
 }
 
 fn public_id(value: &Value) -> Option<String> {
@@ -238,14 +242,16 @@ impl Capture {
             context,
             tx,
             active: Mutex::new(Turn::default()),
+            told: AtomicBool::new(false),
         })
     }
+    /// False the first time an event is lost. Repeating it would hide other messages.
     pub(crate) fn record(&self, row: &Value) -> bool {
         let Ok(mut state) = self.active.lock() else {
             return false;
         };
         if let Some(event) = state.observe(&self.context, row) {
-            return self.tx.try_send(event).is_ok();
+            return self.tx.try_send(event).is_ok() || self.told.swap(true, Ordering::Relaxed);
         }
         true
     }
@@ -275,6 +281,19 @@ mod tests {
         assert_eq!(done["source_seq"], 2);
         let ended = t.observe(&json!({}), &json!({"type":"closed"})).unwrap();
         assert!(ended.get("tok_in").is_none());
+    }
+    #[tokio::test]
+    async fn a_full_queue_is_reported_once() {
+        let (tx, _rx) = mpsc::channel(1);
+        let capture = Capture {
+            context: json!({}),
+            tx,
+            active: Mutex::default(),
+            told: false.into(),
+        };
+        let sent = json!({"type":"sent","turn":"t"});
+        let kept: Vec<_> = (0..4).map(|_| capture.record(&sent)).collect();
+        assert_eq!(kept, [true, false, true, true]);
     }
     #[test]
     fn coalesces_chunks_without_private_fields() {

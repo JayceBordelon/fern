@@ -1,22 +1,16 @@
-import {element, icon, label, mark, person} from "./marks.js"
+import {element, label, mark, person} from "./marks.js"
 
 const $ = id => document.getElementById(id)
 const kinds = {done:"Result",note:"Note",answer:"Answer",question:"Question",brief:"Brief"}
-const symbols = {Question:"up",Answer:"descend",Broadcast:"broadcast","Peer note":"peer",Result:"up",Note:"up",Brief:"descend"}
 const summary = values => values.filter(Boolean).join(" · ")
 
-export function createDetails({cache,focus,changes,trace,hasWorktree}) {
-  const activity = $("activity"), card = $("card"), toggle = $("activity-toggle")
-  let data, traffic, latest, selected, current, opener, checking
+export function createDetails({cache,focus,changes,hasWorktree}) {
+  const card = $("card")
+  let data, traffic, current, opener, checking
 
   const actor = id => data.agents.get(id) || {role:"Worker",id}
   function party(id) {
     return Array.isArray(id) ? element("span","",id.length+" agents") : person(actor(id))
-  }
-  function who(id) {
-    if (Array.isArray(id)) return id.length+" agents"
-    const row = actor(id)
-    return [row.role,row.id].filter(Boolean).join(" ")
   }
   function kind({from,to,kind}) {
     if (Array.isArray(to)) return "Broadcast"
@@ -25,50 +19,9 @@ export function createDetails({cache,focus,changes,trace,hasWorktree}) {
   }
   function routeLine(msg) {
     const line = element("span","route-line")
-    line.append(party(msg.from),icon("across"),party(msg.to))
+    line.append(party(msg.from),element("span","to","to"),party(msg.to))
     return line
   }
-  const name = msg => kind(msg)+" · "+who(msg.from)+" → "+who(msg.to)
-  function messages() {
-    activity.hidden = !latest
-    if (!latest) return
-    const focused = activity.contains(document.activeElement) && document.activeElement.dataset.seq
-    toggle.setAttribute("aria-expanded",!!selected)
-    label(toggle,(selected ? "Hide" : "Show")+" agent messages · "+name(latest))
-    $("exchanges").replaceChildren()
-    if (!selected) {
-      toggle.replaceChildren(element("span","kind",kind(latest)),routeLine(latest),icon("inboxOpen"))
-      return
-    }
-    toggle.replaceChildren(element("strong","","Messages"),icon("inboxClose"))
-    for (const event of traffic.slice(-4).reverse()) {
-      const button = element("button","event")
-      button.dataset.seq = event.seq ?? traffic.indexOf(event)
-      button.dataset.family = actor(event.from).family
-      button.setAttribute("aria-pressed",event === selected)
-      button.append(icon(symbols[kind(event)]),element("span","kind",kind(event)),routeLine(event))
-      label(button,name(event),name(event)+" · "+event.text)
-      button.onclick = () => select(event)
-      $("exchanges").append(button)
-    }
-    const preview = element("button","preview")
-    preview.dataset.seq = "preview"
-    preview.append(element("span","",selected.text),icon("openCard"))
-    label(preview,"Open message · "+name(selected))
-    preview.onclick = () => show(actor(selected.from).key)
-    $("exchanges").append(preview)
-    if (focused) {
-      const next = [...$("exchanges").children].find(node => node.dataset.seq === focused)
-      const target = next || toggle
-      target.focus({preventScroll:true})
-    }
-  }
-  function select(message) {
-    selected = message
-    messages()
-    trace(message,true)
-  }
-  toggle.onclick = () => select(selected ? null : latest)
 
   function close(restore = false) {
     if (!current) return false
@@ -114,8 +67,9 @@ export function createDetails({cache,focus,changes,trace,hasWorktree}) {
     card.dataset.family = row.family
     const body = $("card-body")
     const meta = element("p","meta")
+    const parent = row.parent
     meta.append(mark(row.family),summary([id,row.task && key !== id && key,role,model,
-      via && "via Antigravity",row.sub && "Claude subagent",row.inherited && "Inherited from "+who(row.parent.agent)]))
+      via && "via Antigravity",row.sub && "Claude subagent",row.inherited && "Inherited from "+[parent.role,parent.id].filter(Boolean).join(" ")]))
     body.replaceChildren(element("h2","",title),meta)
     function paragraph(text) {
       if (text) body.append(element("p","",text))
@@ -161,21 +115,14 @@ export function createDetails({cache,focus,changes,trace,hasWorktree}) {
     if (current && !event.target.closest("#card,.node")) close()
   })
   return {
-    show,close,place,selected:() => selected,open:() => !!current,
+    show,close,place,open:() => !!current,
     reset() {
       close()
-      selected = latest = null
-      activity.hidden = true
       $("card-body").replaceChildren()
-      $("exchanges").replaceChildren()
     },
-    render(next, events, replay) {
+    render(next, events) {
       data = next
       traffic = events
-      const changed = latest !== events.at(-1)
-      latest = events.at(-1)
-      messages()
-      if (changed && latest && !selected && !replay && !latest.replay) trace(latest,true)
       if (current) refresh()
     }
   }

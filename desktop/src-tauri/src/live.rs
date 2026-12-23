@@ -48,6 +48,11 @@ fn party(id: &str) -> bool {
             .is_some_and(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+fn task_id(id: &str) -> bool {
+    id.strip_prefix('t')
+        .is_some_and(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Keep line breaks and tabs. Other controls and direction overrides become spaces.
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -94,11 +99,25 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
         if to == "*" && let Some(recipients @ Value::Array(_)) = m.get("recipients") {
             msg["recipients"] = recipients.clone();
         }
-        if kind == "question" && let Some(referred) = m.get("referred").and_then(Value::as_bool) {
-            msg["referred"] = referred.into();
+        if let Some(rejected) = m.get("rejected").and_then(Value::as_array) {
+            msg["rejected"] = rejected
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| id.starts_with('w') && party(id))
+                .collect();
+        }
+        if kind == "question" {
+            for key in ["referred", "closed"] {
+                if let Some(value) = m.get(key).and_then(Value::as_bool) {
+                    msg[key] = value.into();
+                }
+            }
+        }
+        let original = |key: &str| m.get(key)?.as_i64().filter(|n| (1..seq).contains(n));
+        if kind == "answer" && let Some(asked) = original("asked") {
+            msg["asked"] = asked.into();
         }
         if to == "lead" {
-            let original = |key: &str| m.get(key)?.as_i64().filter(|n| (0..seq).contains(n));
             if kind == "note"
                 && let Some(copy) = original("copy_of")
                 && let Some(id) = field("recipient").filter(|id| party(id) && id.starts_with('w'))
@@ -109,6 +128,14 @@ fn parse_msg(line: &str, run: &str) -> Option<Value> {
             if kind == "question" && let Some(q) = original("escalated_from") {
                 msg["escalated_from"] = q.into();
             }
+        }
+        // What a result replies to: earlier messages, and its task the first time.
+        if let Some(seqs) = m.get("replies_to").and_then(Value::as_array) {
+            let seqs = seqs.iter().filter_map(Value::as_i64);
+            msg["replies_to"] = seqs.filter(|n| (1..seq).contains(n)).collect();
+        }
+        if let Some(task) = field("task").filter(|id| task_id(id)) {
+            msg["task"] = task.into();
         }
         if from == "lead" && kind == "answer" && m.get("by").is_some_and(|by| by == "user") {
             msg["by"] = "user".into();
@@ -213,7 +240,7 @@ async fn roster(
                 };
                 emit("live-row", row);
             } else if let Some(msg) = parse_msg(&line, run) {
-                // Referral updates repeat the original question's sequence.
+                // Delivery and question updates repeat the original sequence.
                 // Keep the replay cursor monotonic and deliver every update.
                 after = after.max(msg["seq"].as_i64().unwrap_or_default());
                 emit("live-msg", json!({"run":run,"replay":replay,"msg":msg}));
@@ -247,22 +274,6 @@ async fn mailbox(
         }
     }
     after
-}
-
-fn reply_request(run: &str, worker: &str, message: &str, re: i64) -> Result<Value, &'static str> {
-    if !party(worker) || matches!(worker, "lead" | "*") {
-        return Err("Choose one worker to answer.");
-    }
-    if message.trim().is_empty() || message.contains('\0') {
-        return Err("Write a reply.");
-    }
-    if re <= 0 {
-        return Err("This question is no longer open.");
-    }
-    if message.len() > 16 * 1024 {
-        return Err("Keep the reply under 16 KiB.");
-    }
-    Ok(json!({"run":run,"worker":worker,"message":message,"re":re}))
 }
 
 pub struct Live {
@@ -321,28 +332,6 @@ impl Live {
 
     pub async fn detach(&self) {
         self.replace(None, async {}).await;
-    }
-
-    /// Answer a worker's question as the lead, with `worker_send` and the question's `re`.
-    pub async fn reply(
-        &self,
-        run: &str,
-        worker: &str,
-        message: &str,
-        re: i64,
-    ) -> Result<i64, String> {
-        let shown = self.current.lock().await.as_ref().map(|(r, _)| r.clone());
-        if shown.as_deref() != Some(run) {
-            return Err("This run is no longer shown.".into());
-        }
-        let body = reply_request(run, worker, message, re)?;
-        let report = fern::local::request("reply", body).await.map_err(
-            |_| "Fern could not confirm the reply. Check the worker’s messages before retrying.",
-        )?;
-        report["seq"]
-            .as_i64()
-            .filter(|seq| *seq > 0)
-            .ok_or_else(|| "Fern did not confirm the reply.".to_owned())
     }
 
     async fn replace(&self, run: Option<String>, next: impl Future<Output = ()> + Send + 'static) {
@@ -514,6 +503,60 @@ mod tests {
         assert_eq!(messages[1]["copy_of"], 8);
         assert_eq!(messages[1]["recipient"], "w1");
         assert_eq!(messages[2]["escalated_from"], 8);
+    }
+
+    #[test]
+    fn roster_forwards_corrections_without_rewinding_or_replaying() {
+        let mut question = json!({"msg":{"v":1,"seq":2,"run":"r","from":"w1","to":"lead",
+            "kind":"question","text":"Go?","escalated_from":1}});
+        let mut answer = json!({"msg":{"v":1,"seq":3,"run":"r","from":"lead","to":"w1",
+            "kind":"answer","re":2,"asked":1,"text":"Yes","was_referred":true}});
+        let snapshot = [question.to_string(), answer.to_string()];
+        answer["msg"]["rejected"] = json!(["w1", 3, "*", "lead", "w2?"]);
+        question["msg"]["referred"] = true.into();
+        let restored = question.to_string();
+        question["msg"].as_object_mut().unwrap().remove("referred");
+        question["msg"]["closed"] = true.into();
+        let lines = body(&[
+            r#"{"snapshot":"begin"}"#,
+            &snapshot[0],
+            &snapshot[1],
+            r#"{"snapshot":"end"}"#,
+            &answer.to_string(),
+            &restored,
+            &question.to_string(),
+        ]);
+        let messages = RefCell::new(Vec::new());
+        let after = block_on(roster("r", 0, future::ready(Ok(lines)), |name, data| {
+            if name == "live-msg" && data["replay"] == false {
+                messages.borrow_mut().push(data["msg"].clone());
+            }
+        }));
+        let messages = messages.into_inner();
+        assert_eq!(after, 3);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["rejected"], json!(["w1"]));
+        assert_eq!(messages[0]["re"], 2);
+        assert_eq!(messages[0]["asked"], 1);
+        assert!(messages[0].get("was_referred").is_none());
+        assert_eq!(messages[1]["referred"], true);
+        assert_eq!(messages[2]["closed"], true);
+        assert!(messages[2].get("referred").is_none());
+    }
+
+    #[test]
+    fn a_result_keeps_what_it_replies_to_and_nothing_else() {
+        let parse = |replies_to: Value, task: &str| {
+            let row = json!({"msg":{"v":1,"seq":9,"run":"r","from":"w1","to":"lead","kind":"done",
+                "status":"idle","text":"Done.","replies_to":replies_to,"task":task}});
+            parse_msg(&row.to_string(), "r").unwrap()
+        };
+        let msg = parse(json!([4, 7]), "t12");
+        assert_eq!(msg["replies_to"], json!([4, 7]));
+        assert_eq!(msg["task"], "t12");
+        let odd = parse(json!([4, "7", 9, 0, -1]), "t1\nx");
+        assert_eq!(odd["replies_to"], json!([4]));
+        assert!(odd.get("task").is_none());
     }
 
     #[test]
@@ -809,32 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_is_one_worker_send_with_its_question() {
-        let request = reply_request("r1", "w2", "Keep it.", 9).unwrap();
-        assert_eq!(
-            request,
-            json!({"run":"r1","worker":"w2","message":"Keep it.","re":9})
-        );
+    fn an_answer_the_user_gave_in_an_old_run_keeps_its_author() {
         let echo = json!({"msg":{"run":"r1","v":1,"from":"lead","to":"w2","kind":"answer",
             "text":"Keep it.","seq":10,"re":9,"by":"user"}});
         assert_eq!(parse_msg(&echo.to_string(), "r1").unwrap()["by"], "user");
-        for (worker, message, re) in [
-            ("*", "x", 1),
-            ("lead", "x", 1),
-            ("w2", " ", 1),
-            ("w2", "x", 0),
-            ("../w2", "x", 1),
-        ] {
-            assert!(
-                reply_request("r1", worker, message, re).is_err(),
-                "{worker} {message} {re}"
-            );
-        }
-        assert!(reply_request("r1", "w2", &"é".repeat(8192), 1).is_ok());
-        assert!(reply_request("r1", "w2", &"é".repeat(8193), 1).is_err());
-        block_on(async {
-            let live = Live::new();
-            assert!(live.reply("r1", "w2", "Keep it.", 9).await.is_err());
-        });
     }
 }

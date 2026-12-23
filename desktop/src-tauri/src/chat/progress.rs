@@ -2,6 +2,39 @@
 use super::{activity, permissions};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use tokio::time::{Duration, Instant};
+
+const QUIET: Duration = Duration::from_secs(60);
+
+/// Notices when a client says nothing at all, so a stalled one does not look busy.
+pub(super) struct Quiet {
+    heard: Instant,
+    pub(super) told: bool,
+}
+
+impl Quiet {
+    pub(super) fn new() -> Self {
+        Self {
+            heard: Instant::now(),
+            told: false,
+        }
+    }
+
+    pub(super) fn due(&self) -> Instant {
+        self.heard + QUIET
+    }
+
+    pub(super) fn tell(&mut self) -> Value {
+        self.told = true;
+        json!({"type":"quiet","seconds":QUIET.as_secs()})
+    }
+
+    /// Any row ends the silence, even one that Fern does not show.
+    pub(super) fn heard(&mut self) -> Option<Value> {
+        self.heard = Instant::now();
+        std::mem::take(&mut self.told).then(|| json!({"type":"quiet","seconds":0}))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Progress {
@@ -55,7 +88,12 @@ impl Progress {
                 "contextCompaction" => "compacting",
                 _ => return None,
             }),
-            "item/completed" if p["item"]["type"] == "reasoning" && self.phase == "thinking" => {
+            "item/completed"
+                if matches!(
+                    (p["item"]["type"].as_str()?, self.phase),
+                    ("reasoning", "thinking") | ("contextCompaction", "compacting")
+                ) =>
+            {
                 self.phase("")
             }
             "item/mcpToolCall/progress" => {
@@ -117,7 +155,10 @@ impl Progress {
                 self.session = Some(row["session_id"].as_str()?.into());
                 None
             }
-            "system" if row["subtype"] == "api_retry" => self.phase("retrying"),
+            "system" if row["subtype"] == "api_retry" => {
+                self.phase = "retrying";
+                Some(json!({"type":"progress","phase":"retrying","detail":retry(row)}))
+            }
             "system" if row["subtype"] == "status" && row["status"] == "compacting" => {
                 self.phase("compacting")
             }
@@ -180,6 +221,21 @@ impl Progress {
     }
 }
 
+/// Why Claude tries again, in Fern's words. The raw error can hold private text.
+fn retry(row: &Value) -> String {
+    let reason = match row["error"].as_str().unwrap_or_default() {
+        "overloaded" => "Claude is overloaded.",
+        "rate_limit" => "Claude reached its rate limit.",
+        "authentication_failed" => "Claude could not sign in.",
+        _ if row["error_status"].is_null() => "Claude could not reach its service.",
+        _ => "Claude's service returned an error.",
+    };
+    match (row["attempt"].as_u64(), row["max_retries"].as_u64()) {
+        (Some(attempt), Some(max)) => format!("{reason} Attempt {attempt} of {max}."),
+        _ => reason.into(),
+    }
+}
+
 fn counts(usage: &Value) -> Option<(u64, u64)> {
     Some((
         usage["input_tokens"].as_u64()?,
@@ -213,6 +269,10 @@ mod tests {
             assert_eq!(p.push("codex", &start), [phase(name)]);
             assert!(p.push("codex", &start).is_empty());
         }
+        // A turn goes on after Codex compacts, so the label must not outlive the item.
+        let done =
+            json!({"method":"item/completed","params":{"item":{"type":"contextCompaction"}}});
+        assert_eq!(p.push("codex", &done), [phase("")]);
         for (method, name) in [
             ("item/reasoning/summaryPartAdded", "thinking"),
             ("item/reasoning/summaryTextDelta", "thinking"),
@@ -300,8 +360,27 @@ mod tests {
             );
             assert_eq!(p.push("claude", &text), [phase("writing")]);
         }
-        let retry = json!({"type":"system","subtype":"api_retry","error":"private"});
-        assert_eq!(p.push("claude", &retry), [phase("retrying")]);
+        let mut retry = json!({"type":"system","subtype":"api_retry","error":"private"});
+        for (error, status, reason) in [
+            (
+                "private",
+                Value::Null,
+                "Claude could not reach its service.",
+            ),
+            ("private", 500.into(), "Claude's service returned an error."),
+            ("rate_limit", 429.into(), "Claude reached its rate limit."),
+            (
+                "authentication_failed",
+                401.into(),
+                "Claude could not sign in.",
+            ),
+        ] {
+            retry["error"] = error.into();
+            retry["error_status"] = status;
+            let mut event = phase("retrying");
+            event["detail"] = reason.into();
+            assert_eq!(p.push("claude", &retry), [event]);
+        }
         let compact = json!({"type":"system","subtype":"status","status":"compacting"});
         assert_eq!(p.push("claude", &compact), [phase("compacting")]);
         assert!(p.push("claude", &compact).is_empty());

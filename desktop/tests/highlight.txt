@@ -1,47 +1,47 @@
 === js
 ‹keyword import› {a ‹keyword as› b} ‹keyword from› ‹string "./x.js"›;
 ‹comment /* one›
-‹comment  two */› ‹keyword const› f = ‹keyword async› (type) => { ‹keyword await› ‹name g›(‹string `a ${b} c›
+‹comment  two */› ‹keyword const› f = ‹keyword async› (type) => { ‹keyword await› ‹name g›(‹string `a ›‹key ${›b‹key }›‹string  c›
 ‹string d`›); }; ‹comment // done›
 ‹keyword const› re = ‹string /["'\/]*x[/]/gi›, n = ‹number 0xff› + ‹number 1_000.5e3› / ‹number 2› / k;
-path.‹name replace›(‹string /\/*$/›, ‹string ""›); obj.default = {type: ‹string 'x'›, get: ‹number 1›};
-‹keyword class› ‹name Foo› ‹keyword extends› ‹name Bar› { ‹keyword get› ‹name y›() { ‹keyword return› ‹keyword this›.#x ?? ‹keyword undefined›; } }
+path.‹name replace›(‹string /\/*$/›, ‹string ""›); obj.default = {‹key type›: ‹string 'x'›, ‹key get›: ‹number 1›};
+‹keyword class› ‹type Foo› ‹keyword extends› ‹type Bar› { ‹keyword get› ‹name y›() { ‹keyword return› ‹keyword this›.#x ?? ‹number undefined›; } }
 === tsx
-‹keyword export› ‹keyword type› ‹name Id› = string | number;
-‹keyword interface› ‹name Row› { ‹keyword readonly› id: ‹name Id›; name?: string }
-‹keyword const› x = <‹name Item› label=‹string "a"› />;
+‹keyword export› ‹keyword type› ‹type Id› = ‹type string› | ‹type number›;
+‹keyword interface› ‹type Row› { ‹keyword readonly› ‹key id›: ‹type Id›; ‹key name›?: ‹type string› }
+‹keyword const› x = ‹keyword <Item› ‹key label›=‹string "a"› />;
 === rust,ignore
 ‹comment #[derive(Debug)]›
-‹keyword pub› ‹keyword struct› ‹name Run›<‹key 'a›> { id: &‹key 'a› str }
-‹keyword fn› ‹name main›() -> ‹name Result›<(), ‹name Error›> { ‹comment // go›
+‹keyword pub› ‹keyword struct› ‹type Run›<‹key 'a›> { ‹key id›: &‹key 'a› ‹type str› }
+‹keyword fn› ‹name main›() -> ‹type Result›<(), ‹type Error›> { ‹comment // go›
     ‹keyword let› s = ‹string "multi \"line\"›
 ‹string       still"›; ‹keyword let› c = ‹string '\n'›; ‹keyword let› q = ‹string '"'›;
     ‹name println›!(‹string "{s}"›, ‹number 0›..‹number 10u8›); ‹keyword let› r = ‹string r#"raw "x" "#›; ‹keyword Self›::‹name new›(‹number 1.5e3›)
 }
 === python
 ‹name @decorator›(x)
-‹keyword def› ‹name f›(‹keyword self›, n: int = ‹number 3›) -> ‹keyword None›:
+‹keyword def› ‹name f›(‹keyword self›, ‹key n›: ‹type int› = ‹number 3›) -> ‹number None›:
     ‹string """Doc›
 ‹string     string"""› ‹comment # not a string›
-    ‹keyword return› f‹string "{n}"› ‹keyword if› n ‹keyword else› re.‹name match›(r‹string "\d+"›, ‹string 'x'›)
+    ‹keyword return› ‹string f"›‹key {›n‹key }›‹string "› ‹keyword if› n ‹keyword else› re.‹name match›(‹string r"\d+"›, ‹string 'x'›)
 === go
-‹keyword func› (s *‹name Server›) ‹name Run›(ctx context.‹name Context›) error {
+‹keyword func› (s *‹type Server›) ‹name Run›(ctx context.‹type Context›) ‹type error› {
 	x := ‹string `raw›
 ‹string \d`› + ‹string "a"›
-	‹keyword if› err != ‹keyword nil› { ‹keyword return› fmt.‹name Errorf›(‹string "x: %w"›, err) }
+	‹keyword if› err != ‹number nil› { ‹keyword return› fmt.‹name Errorf›(‹string "x: %w"›, err) }
 }
 === ruby
 ‹keyword def› ‹name greet›(name) ‹comment # hi›
-  puts ‹string "Hi #{name}"› ‹keyword unless› name.nil?
+  puts ‹string "Hi ›‹key #{›name‹key }›‹string "› ‹keyword unless› name.nil?
 ‹keyword end›
 === c++
-‹keyword #include› <vector>
-‹keyword public› ‹keyword static› ‹keyword int› ‹name main›() { ‹keyword return› ‹number 0x1F›; } ‹comment /* done */›
+‹keyword #include› ‹string <vector>›
+‹keyword public› ‹keyword static› ‹type int› ‹name main›() { ‹keyword return› ‹number 0x1F›; } ‹comment /* done */›
 === sql
 ‹keyword SELECT› id, ‹name count›(*) ‹keyword AS› n ‹keyword from› users u ‹comment -- all›
 ‹keyword WHERE› name = ‹string 'O''Brien'› ‹keyword AND› age >= ‹number 21›;
 === css
-‹name #chat› ‹name .assistant›:hover, a:focus { ‹key color›:‹name var›(‹key --title›); ‹key margin›:‹number 0› ‹number .4em› ‹number 10px›; }
+‹type #chat› ‹type .assistant›:hover, a:focus { ‹key color›:‹name var›(‹key --title›); ‹key margin›:‹number 0› ‹number .4em› ‹number 10px›; }
 ‹keyword @media› (max-width:‹number 720px›) { ‹comment /* x */›
   ‹key --mono›: ‹string "Geist Mono"›;
   ‹key background›: ‹number #0a1b23› ‹keyword !important›;
@@ -56,7 +56,7 @@ path.‹name replace›(‹string /\/*$/›, ‹string ""›); obj.default = {ty
 ‹key - [x]› done
 ‹key 3.› three ‹string `y`›
 ‹string ```js›
-‹string const a = 1;›
+‹keyword const› a = ‹number 1›;
 ‹string ```›
 after ‹name __b__›
 === yaml
@@ -69,11 +69,11 @@ after ‹name __b__›
 ‹key     note›: don't stop
 ‹key     n›: ‹number 3.5›
 === toml
-‹name [package]›
+‹type [package]›
 ‹key version› = ‹string "1.0.0"›
 ‹key edition› = ‹number 2024›
 === dockerfile
-‹keyword FROM› node:24-slim AS build
+‹keyword FROM› node:‹number 24›-slim ‹keyword AS› build
 ‹keyword RUN› npm ci && echo ‹key $HOME›
 === json
 {‹key "id"›:‹number 12345678901234567890›,‹key "ok"›:‹number true›,‹key "list"›:[‹number -1.5e3›,‹number null›,‹string "a\"b"›],‹key "nested"›:{‹key "k"›:‹string "v"›}} ‹comment // c›
@@ -93,21 +93,21 @@ after ‹name __b__›
 === sh
 ‹comment #!/bin/bash›
 ‹keyword export› ‹key FOO›=bar ‹key BAZ›=‹string "a b"›
-‹keyword if› [ ‹key -f› ‹string "$HOME/x"› ]; ‹keyword then› ‹keyword echo› ‹string "it's $FOO"›; ‹keyword fi› ‹comment # done›
-‹keyword cat› ‹name <<'EOF'› > out.txt
+‹keyword if› [ ‹key -f› ‹string "›‹key $HOME›‹string /x"› ]; ‹keyword then› ‹name echo› ‹string "it's ›‹key $FOO›‹string "›; ‹keyword fi› ‹comment # done›
+‹name cat› ‹name <<'EOF'› > out.txt
 ‹string echo not a command 'x›
 ‹string EOF›
-‹keyword git› commit ‹key -m› ‹string "first›
-‹string second"› && ‹keyword npm› run build ‹key --prefix› desktop 2>&1 | ‹keyword tee› log.txt
-‹keyword for› f in *.txt; ‹keyword do› ‹keyword rm› ‹key -rf› -- ‹string "$f"›; ‹keyword done›
-‹key FOO›=1 ‹key BAR›=2 ‹keyword ./run.sh› ‹key --flag›=value; ‹keyword echo› \"x $((1<<3)) ‹key ${x:-y}›
+‹name git› commit ‹key -m› ‹string "first›
+‹string second"› && ‹name npm› run build ‹key --prefix› desktop 2>&1 | ‹name tee› log.txt
+‹keyword for› f in *.txt; ‹keyword do› ‹name rm› ‹key -rf› -- ‹string "›‹key $f›‹string "›; ‹keyword done›
+‹key FOO›=1 ‹key BAR›=2 ‹name ./run.sh› ‹key --flag›=value; ‹name echo› \"x $((1<<3)) ‹key ${x:-y}›
 === bash
-‹comment $ ›‹keyword cargo› test ‹key --locked›
+‹comment $ ›‹name cargo› test ‹key --locked›
 running 2 tests
 test foo::bar ... ‹good ok›
 test foo::baz ... ‹error FAILED›
 test result: ‹error FAILED›. ‹good 1 passed›; ‹error 1 failed›; 0 ignored
-‹comment jay@fern ~ % ›‹keyword docker› run \
+‹comment jay@fern ~ % ›‹name docker› run \
     ‹key -p› 80:80 nginx
 ‹error error›: could not compile `fern`
 === log
@@ -131,6 +131,152 @@ thread 'main' ‹error panicked› at ‹key src/main.rs:4:5›:
 ‹error error›[E0382]: borrow of moved value: `x`
   --> ‹key src/main.rs:3:5›
 ‹warn Warning›: unused variable
+=== jsx
+‹keyword export› ‹keyword default› ‹keyword function› ‹name App›({ user }) {
+  ‹keyword const› [n, setN] = ‹name useState›(‹number 0›), ok = n < ‹number 3› && user.age > ‹number 2›
+  ‹keyword return› (
+    ‹keyword <main› ‹key className›=‹string "app"› ‹key onClick›=‹key {›() => ‹name setN›(n + ‹number 1›)‹key }›>
+      ‹keyword <p›>Don't worry, it's ‹key {›user.name || ‹string "nobody"›‹key }› for now‹keyword </p>›
+      ‹key {›items.‹name map›(item => ‹keyword <Row› ‹key key›=‹key {›item.id‹key }› ‹key {›...item‹key }› />)‹key }›
+      <>text‹keyword </>› ‹number &amp;› more
+    ‹keyword </main>›
+  )
+}
+‹keyword const› after = ‹string "still code"›
+=== tsx
+‹keyword const› [value, set] = useState<‹type string› | ‹number null›>(‹number null›)
+‹keyword const› id = <‹type T› ‹keyword extends› ‹type object›>(‹key x›: ‹type T›): ‹type T› => x
+‹keyword return› <‹type Item›<‹type string›> label=‹string "a"› disabled>don‹string 't</Item>›
+=== ts
+‹keyword export› ‹keyword async› ‹keyword function› ‹name load›<‹type T›>(‹key url›: ‹type string›, ‹key init›?: ‹type RequestInit›): ‹type Promise›<‹type T›> {
+  ‹keyword const› ‹number MAX_RETRIES› = ‹number 3›, text = ‹string `a ›‹key ${›items.‹name map›(i => ‹string `›‹key ${›i‹key }›‹string !`›).‹name join›(‹string ", "›)‹key }›‹string  b`›
+  ‹keyword switch› (x) { ‹keyword case› ‹string "a"›: ‹keyword return› ‹number null›; ‹keyword default›: ‹keyword throw› ‹keyword new› ‹type Error›(‹string `bad ›‹key ${›x‹key }›‹string `›) }
+}
+‹name @Component›({ ‹key selector›: ‹string "app"› }) ‹keyword class› ‹type A› { ‹name constructor›(‹keyword private› ‹keyword readonly› ‹key http›: ‹type HttpClient›) {} }
+=== html
+‹keyword <!doctype› html>
+‹keyword <script› ‹key type›=‹string "module"›>
+  ‹keyword const› a = ‹string "<b>"›; ‹keyword if› (a) ‹name run›(‹string `x ›‹key ${›a‹key }›‹string `›)
+‹keyword </script›>
+‹keyword <style›>
+  ‹type .card›:hover { ‹key color›: ‹name var›(‹key --x›); }
+‹keyword </style›>
+‹keyword <p› ‹key class›=‹string "x"›>After it's done‹keyword </p›>
+=== vue
+‹keyword <template›>‹keyword <p› ‹key :class›=‹string "x"› ‹key @click›=‹string "go"›>‹key {{› user.name ‹key }}› isn't‹keyword </p›>‹keyword </template›>
+‹keyword <script› ‹key setup› ‹key lang›=‹string "ts"›>
+‹keyword const› ‹key x›: ‹type string› = ‹string "a"›
+‹keyword </script›>
+=== svelte
+‹key {#›‹keyword if› user‹key }›‹keyword <p›>Hi ‹key {›user.name‹key }›, don't‹keyword </p›>‹key {/›‹keyword if›‹key }›
+=== markdown
+‹keyword # Title›
+‹string ```python›
+‹keyword def› ‹name f›(): ‹keyword return› ‹string "x"›
+‹string ```›
+Then ‹string `code`›, it's ‹name **bold**›.
+| a | b |
+‹comment | --- | --- |›
+=== python
+text = ‹string f"›‹key {›name!r:>{width}‹key }›‹string  and {{literal}}"› + ‹string rb"\x00"›
+‹keyword class› ‹type Foo›(‹type Base›):
+    ‹number MAX_SIZE›: ‹type int› = ‹number 10›
+    ‹keyword async› ‹keyword def› ‹name run›(‹keyword self›, *args, key=‹number None›): ‹name print›(args); ‹keyword return› ‹keyword self›.items[‹string "a"›]
+=== java
+‹name @Override› ‹keyword public› ‹type List›<‹type String›> ‹name names›(‹keyword final› ‹type int› n) ‹keyword throws› ‹type IOException› { ‹keyword return› ‹keyword new› ‹type ArrayList›<>(); }
+=== kotlin
+‹keyword data› ‹keyword class› ‹type User›(‹keyword val› ‹key name›: ‹type String›, ‹keyword var› ‹key age›: ‹type Int› = ‹number 0›) { ‹keyword fun› ‹name hi›() = ‹name println›(‹string "Hi ›‹key $name›‹string , ›‹key ${›age + ‹number 1›‹key }›‹string "›) }
+=== swift
+‹keyword struct› ‹type User›: ‹type Codable› { ‹keyword let› ‹key id›: ‹type Int›; ‹keyword func› ‹name hi›() -> ‹type String› { ‹keyword return› ‹string "Hi ›‹key \(›name.‹name uppercased›()‹key )›‹string  \n"› } }
+=== csharp
+‹keyword public› ‹keyword record› ‹name User›(‹type string› ‹type Name›) { ‹keyword public› ‹keyword override› ‹type string› ‹name ToString›() => ‹string $"Hi ›‹key {›‹type Name›.‹name ToUpper›()‹key }›‹string "›; }
+‹type Console›.‹name WriteLine›(‹string @"C:\dir"›);
+=== php
+‹keyword <?php›
+‹keyword function› ‹name greet›(‹type string› ‹key $name›): ‹type string› { ‹keyword return› ‹string "Hi ›‹key {$name}›‹string "› . ‹key $this›->x; } ‹comment // done›
+=== scala
+‹keyword object› ‹type Main› ‹keyword extends› ‹type App› { ‹keyword val› xs = ‹type List›(‹number 1›, ‹number 2›).‹name map›(x => ‹string s"n: ›‹key $x›‹string  ›‹key ${›x + ‹number 1›‹key }›‹string "›) }
+=== dart
+‹keyword class› ‹type A› ‹keyword extends› ‹type StatelessWidget› { ‹keyword final› ‹type String› name; ‹type Widget› ‹name build›(‹type BuildContext› c) => ‹type Text›(‹string 'Hi ›‹key $name›‹string '›); }
+=== elixir
+‹keyword defmodule› ‹type A› ‹keyword do›
+  ‹key @doc› ‹string "Hi"›
+  ‹keyword def› ‹name run›(%{‹key name:› name}), ‹key do:› ‹type IO›.‹name puts›(‹string "Hi ›‹key #{›name‹key }›‹string "›) |> ‹name then›(&(&‹number 1›))
+  ‹string :ok›
+‹keyword end›
+=== lua
+‹keyword local› x = ‹name require›(‹string "a"›) ‹comment -- note›
+‹comment --[[ long›
+‹comment comment ]]› ‹keyword function› ‹type M›.‹name run›(a) ‹keyword return› #a + ‹number 1› ‹keyword end›
+=== haskell
+‹keyword module› ‹type Main› ‹keyword where›
+‹name main› :: ‹type IO› ()
+main = ‹keyword do› { x <- getLine; putStrLn (‹string "Hi "› ++ x) } ‹comment -- done›
+=== ocaml
+‹keyword let› ‹keyword rec› f (x : ‹type int›) = ‹keyword match› x ‹keyword with› ‹number 0› -> ‹string "a"› | n -> f (n - ‹number 1›) ‹comment (* c *)›
+=== clojure
+(‹keyword defn› greet [name] (‹name str› ‹string "Hi "› name ‹key :key›)) ‹comment ; note›
+=== elisp
+(‹keyword defun› my-fn (‹name x›) ‹string "Doc"› (‹keyword setq› y ‹string 'sym›) (‹name message› ‹string "hi %s"› x))
+=== r
+f ‹keyword <-› ‹keyword function›(x, ...) { ‹name mean›(x, na.rm = ‹number TRUE›) } ‹comment # note›
+=== julia
+‹keyword function› ‹name f›(x::‹type Int›) ‹keyword return› ‹string "a $x"› ‹keyword end› ‹comment # c›
+=== perl
+‹keyword my› ‹key $x› = ‹key $h›{key}; ‹keyword foreach› ‹keyword my› ‹key $y› (‹key @list›) { ‹keyword print› ‹string "a\n"›; } ‹comment # c›
+=== powershell
+‹name Get-ChildItem› ‹key -Path› ‹key $env:HOME› | ‹name Where-Object› { ‹key $_›.Length ‹key -gt› ‹number 10› } ‹comment # c›
+=== nix
+{ pkgs ? ‹keyword import› ‹string <nixpkgs>› {} }: pkgs.mkShell { ‹key buildInputs› = [ pkgs.go ]; ‹key shellHook› = ‹string "echo ›‹key ${›x‹key }›‹string "›; }
+=== zig
+‹keyword const› std = ‹name @import›(‹string "std"›); ‹keyword pub› ‹keyword fn› ‹name main›() !‹type void› { ‹keyword var› ‹key x›: ‹type u8› = ‹number 1›; }
+=== graphql
+‹keyword query› ‹name Me›(‹key $id›: ‹type ID›!) { ‹name user›(‹key id›: ‹key $id›) { name ‹name friends›(‹key first›: ‹number 10›) { id } } }
+‹keyword type› ‹type User› ‹name @key›(‹key fields›: ‹string "id"›) { ‹key id›: ‹type ID›! }
+=== proto
+‹keyword message› ‹type User› { ‹type string› name = ‹number 1›; ‹keyword repeated› ‹type int32› ids = ‹number 2›; }
+=== hcl
+‹keyword resource› ‹string "aws_s3_bucket"› ‹string "b"› { ‹key bucket› = ‹string "x-›‹key ${›var.name‹key }›‹string "› }
+=== make
+‹key CC› := gcc
+‹name build›: main.o ‹key $(OBJS)›
+	‹key $(CC)› -o ‹key $@› ‹key $^›
+=== cmake
+‹name add_executable›(app main.cpp) ‹comment # x›
+‹keyword if›(WIN32) ‹name set›(X ‹number ON›) ‹keyword endif›()
+=== nginx
+‹keyword server› { ‹keyword listen› ‹number 80›; ‹keyword proxy_pass› http://‹key $host›; }
+=== tex
+‹keyword \section›{Intro} Text ‹string $x^2$› ‹comment % note›
+=== asm
+‹type main:›
+  ‹name mov› ‹key eax›, ‹number 1› ‹comment ; note›
+  ‹name call› _puts
+=== bash
+‹key name›=$(‹name git› rev-parse ‹key --short› HEAD) && ‹name echo› ‹string "at ›‹key $(›‹name date› +%s‹key )›‹string  ›‹key $name›‹string "›
+‹keyword if› [[ ‹key -n› ‹string "›‹key $1›‹string "› ]]; ‹keyword then› ‹name foo›; ‹keyword fi›
+‹key arr›=(a b); ‹keyword for› x in ‹string "›‹key ${arr[@]}›‹string "›; ‹keyword do› ‹name echo› ‹key $x›; ‹keyword done›
+=== c++
+‹keyword #include› ‹string <vector>›
+‹keyword template› <‹keyword typename› ‹type T›> ‹keyword class› ‹type A› : ‹keyword public› ‹type B› { std::‹type vector›<‹type T›> xs; ‹type void› ‹name Run›(‹keyword const› ‹type T›& x) { xs.‹name push_back›(x); } };
+=== scss
+‹key $gap›: ‹number 10px›;
+‹type .a› { &:hover { ‹key margin›: ‹key $gap›; } }
+=== yaml
+‹key key›: ‹name &anchor›
+‹key   - run›: echo ‹string "hi"› ‹comment # c›
+‹key     if›: ‹key ${{ github.ref == 'x' }}›
+=== erb
+‹keyword <p›>‹number <%=› user.name ‹number %>›‹keyword </p›>
+=== csv
+name,age
+‹string "Bob, Jr"›,‹number 31›
+=== http
+‹keyword GET› ‹string /users› HTTP/1.1
+‹key Host›: example.org
+=== mermaid
+‹keyword graph› ‹type TD›
+  ‹type A›‹string [Start]› ‹number -->› ‹type B›{ok}
 ===
 ‹good ✔› passes (0.9ms)
 ‹error ✖› fails
@@ -144,10 +290,10 @@ npm ‹error ERR!› code E404
 See https://example.org:8080/a, it's fine, don't worry
 plain words stay plain: nothing here
 if (error) { console.error(new Error(x)); }
-‹comment $ ›‹keyword git› diff
+‹comment $ ›‹name git› diff
 ‹comment diff --git a/x b/x›
 ‹hunk @@ -1 +1 @@›
 ‹removed -old›
 ‹added +new›
-‹comment $ ›‹keyword echo› ‹string "done"›
+‹comment $ ›‹name echo› ‹string "done"›
 ‹good ok›

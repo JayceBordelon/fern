@@ -317,6 +317,15 @@ pub async fn load_pref(upgrade: bool) -> Result<Option<Value>> {
     parse_pref(&raw).map(Some)
 }
 
+/// The failure sharing choice saved on this machine. Anything else reads as off.
+pub async fn saved_share_failures() -> bool {
+    load_pref(false)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|pref| pref["share_failures"] == true)
+}
+
 pub async fn save_pref(pref: &Value) -> Result<()> {
     let clean = parse_pref(pref)?;
     prepare_config_dir().await?;
@@ -778,6 +787,22 @@ pub async fn signed_in() -> Result<(Value, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_consent_page_opens_with_the_choice_saved_on_this_machine() -> Result<()> {
+        let pref = |share| json!({"version": PREF_VERSION, "harness": null, "model": null, "share_failures": share});
+        // Nobody has chosen yet.
+        assert!(!saved_share_failures().await);
+        save_pref(&pref(true)).await?;
+        assert!(saved_share_failures().await);
+        save_pref(&pref(false)).await?;
+        assert!(!saved_share_failures().await);
+        // A file from before the choice existed, or one that cannot be read, never starts on.
+        fs::write(pref_path(), br#"{"harness":"codex","model":"gpt-test"}"#).await?;
+        assert!(!saved_share_failures().await);
+        fs::write(pref_path(), b"not json").await?;
+        assert!(!saved_share_failures().await);
+        Ok(())
+    }
     #[tokio::test(flavor = "current_thread")]
     async fn local_session_preferences_and_pkce_round_trip() -> Result<()> {
         #[cfg(unix)]

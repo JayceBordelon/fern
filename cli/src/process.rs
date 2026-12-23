@@ -89,6 +89,38 @@ fn children(parent: i32) -> Vec<i32> {
         .collect()
 }
 
+/// What names one process for good: its pid and the time it started.
+pub(crate) fn identity(pid: i32) -> Option<[i64; 2]> {
+    Some([pid.into(), info(pid)?.1 as i64])
+}
+
+/// Ends a client that an earlier daemon started and left behind, with everything it started.
+pub(crate) async fn end_leftover(identity: &serde_json::Value) {
+    let (Some(pid), Some(started)) = (identity[0].as_i64(), identity[1].as_i64()) else {
+        return;
+    };
+    let pid = pid as i32;
+    let same = || info(pid).is_some_and(|(_, now)| now as i64 == started);
+    if pid <= 1 || !same() {
+        return;
+    }
+    let tools = Descendants::of(pid);
+    // SAFETY: the start time shows that this is still the leader of the group Fern made for it.
+    let group = |signal| unsafe { libc::kill(-pid, signal) == 0 };
+    tools.signal(libc::SIGTERM);
+    group(libc::SIGTERM);
+    for _ in 0..60 {
+        if !same() && !tools.signal(0) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    tools.signal(libc::SIGKILL);
+    if same() {
+        group(libc::SIGKILL);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Descendants(Vec<(i32, u64)>);
 

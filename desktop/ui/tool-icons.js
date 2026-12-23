@@ -1,3 +1,4 @@
+import {fern} from "./marks.js"
 // The provider supplies a tool name, never markup or a path.
 const wrench="M21 7.5a6 6 0 0 1-7.9 7.2L7 20.8A2.7 2.7 0 0 1 3.2 17l6.1-6.1A6 6 0 0 1 16.5 3l-4 4 4.5 4.5Z";
 const pencil="m15 5 4 4M4 16 17 3a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1Z";
@@ -15,7 +16,6 @@ const paths=new Map(Object.entries({
   webfetch:globe,openPage:globe,browser:globe,
   computer:"M5 4h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 17v4m-4 0h8",
   imageGeneration:image,imageView:image,
-  fern:"M12 21V10M12 17C5 17 3 13 3 8c6 0 9 3 9 9Zm0-5C12 6 15 3 21 3c0 6-3 9-9 9Z",
   collabAgentToolCall:"M12 9v6M5 15v-3h14v3M9 3h6v6H9ZM2 15h6v6H2Zm14 0h6v6h-6Z",
   tasks:checklist,contextCompaction:"M4 4l6 6m-6 0h6V4m10 16-6-6m6 0h-6v6"
 }));
@@ -24,6 +24,11 @@ export function toolIcon(kind){
   const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
   svg.setAttribute("viewBox","0 0 24 24");
   svg.setAttribute("aria-hidden","true");
+  if(kind==="fern"){
+    svg.setAttribute("class","fern-tool");
+    svg.innerHTML=fern;
+    return svg;
+  }
   const path=document.createElementNS(svg.namespaceURI,"path");
   path.setAttribute("d",paths.get(kind)??wrench);
   svg.append(path);

@@ -146,7 +146,12 @@ mod tests {
         assert_eq!(batch[1]["from"], "w1");
         assert!(batch[1]["text"].as_str().unwrap().contains("Which test?"));
         app.store
-            .validate_reply("r".into(), "w1".into(), batch[1]["seq"].as_i64().unwrap())
+            .question(
+                "r".into(),
+                "lead".into(),
+                "w1".into(),
+                batch[1]["seq"].as_i64().unwrap(),
+            )
             .await
             .unwrap();
         app.store.close().await.unwrap();

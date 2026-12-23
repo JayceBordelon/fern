@@ -10,6 +10,8 @@ body {
   color: var(--title);
   font: 500 14px/1.35 -apple-system, BlinkMacSystemFont, "DejaVu Sans", sans-serif;
   font-variant-numeric: tabular-nums;
+  /* The line around a control. It stands out 3 to 1 from every surface. */
+  --edge: color-mix(in srgb, var(--detail) 45%, var(--track));
 }
 h1, h2, p, dl, dd { margin: 0; }
 :where(h1, header, button):where(:not([hidden])) {
@@ -29,13 +31,18 @@ button, select {
 }
 button svg { width: 16px; }
 select { width: 118px; text-overflow: ellipsis; }
-button:hover, select:hover {
+/* Every state sets its text and background together. The wash shows on any surface. */
+button:where(:enabled:not([aria-disabled=true])):hover {
   color: var(--sprout);
-  background: var(--forest);
+  background: var(--wash);
   border-color: var(--frond);
 }
-button:active { background: var(--line); }
-:focus-visible { outline: 2px solid var(--sprout); outline-offset: 2px; }
+button:where(:not([aria-disabled=true])):enabled:active { color: var(--mint); background: var(--grove); }
+button:disabled, [aria-disabled=true] { cursor: default; }
+/* An outline inside its control is never cut off. Filled buttons, links and small boxes need it outside. */
+:focus-visible { outline: 2px solid var(--sprout); outline-offset: -2px; }
+:where(.positive, .danger, #changes, .fern-link, input):focus-visible { outline-offset: 2px; }
+input:is([type=radio], [type=checkbox]):enabled { cursor: pointer; }
 dialog {
   width: min(94%, 460px);
   max-height: 90vh;

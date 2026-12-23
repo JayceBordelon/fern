@@ -138,7 +138,11 @@ export async function setupConsole(info,chat) {
       const options={key,workspace,mode:mode.value,cols:term.cols,rows:term.rows,driver:driver.value,model:model.value,
         effort:$("effort").value,solo:$("solo").value==="yes",args:$("flags").value.split(/\r?\n/).filter(Boolean)};
       const run=await invoke("console_open",{options});
-      if(client?.key!==key)return;
+      if(client?.key!==key){
+        // It was ended while it opened.
+        await invoke("console_close",{key});
+        return;
+      }
       follow(run);
       if(!client.done)note.textContent="Interactive session · "+workspace;
       term.onResize(({cols,rows})=>{if(!client?.done)invoke("console_resize",{key,cols,rows}).catch(error);});

@@ -134,15 +134,18 @@ pub(super) fn private(path: &str) -> bool {
                 | "credentials.json"
                 | "id_rsa"
                 | "id_ed25519"
+                | "id_ecdsa"
+                | "id_dsa"
         ) || name.starts_with(".env.")
-            || name.ends_with(".pem")
-            || name.ends_with(".key")
+            || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"]
+                .iter()
+                .any(|end| name.ends_with(end))
     })
 }
 
 // Open each component relative to the preceding handle. Neither a link in a
 // parent directory nor a file swapped out for a pipe may escape or stall a read.
-pub(super) fn read_file(root: &Path, path: &str, limit: usize) -> Original {
+pub(super) fn open_file(root: &Path, path: &str) -> Result<Option<File>> {
     if private(path) {
         return Err("Private file.");
     }
@@ -166,6 +169,14 @@ pub(super) fn read_file(root: &Path, path: &str, limit: usize) -> Original {
     if !meta.is_file() {
         return Err(SPECIAL);
     }
+    Ok(Some(file))
+}
+
+fn read_file(root: &Path, path: &str, limit: usize) -> Original {
+    let Some(file) = open_file(root, path)? else {
+        return Ok(None);
+    };
+    let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
     if meta.len() > limit as u64 {
         return Err(LARGE);
     }

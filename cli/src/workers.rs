@@ -10,11 +10,12 @@ use crate::{
     workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::TryStreamExt;
+use futures_util::FutureExt;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    panic::AssertUnwindSafe,
     process::Stdio,
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
@@ -40,6 +41,10 @@ static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:quota (?:has been |is )?(?:reached|exceeded|exhausted|depleted)|(?:usage|rate) limit (?:reached|exceeded)|hit your usage limit|out of quota|quota_exceeded|insufficient_quota)\b").unwrap()
 });
 
+static PROVIDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:api error|overloaded|at capacity|internal server error|bad gateway|service unavailable|stream disconnected|connection (?:error|refused|reset|closed)|network error|fetch failed)\b").unwrap()
+});
+
 /// What happened when the dispatcher tried to start a task.
 pub(crate) enum Claim {
     Started,
@@ -54,12 +59,19 @@ pub(crate) enum Claim {
 /// Only a fixed, public failure category can reach telemetry. Harness errors may contain secrets.
 fn failure_code(reason: &str) -> &'static str {
     let lower = reason.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
     if QUOTA.is_match(reason) {
         "rate_limited"
-    } else if lower.contains("permission denied") {
+    } else if has(&["permission denied"]) {
         "permission_denied"
-    } else if lower.contains("timeout") || lower.contains("timed out") {
+    } else if has(&["timeout", "timed out"]) {
         "timeout"
+    } else if has(&["prompt is too long", "context window", "context length"]) {
+        "context_exhausted"
+    } else if PROVIDER.is_match(reason) {
+        "provider_error"
+    } else if has(&["exit status", "signal:", "exited", "no output for"]) {
+        "exited"
     } else {
         "unknown"
     }
@@ -147,7 +159,14 @@ struct Worker {
     output: Output,
     history: Vec<String>,
     delivered_seq: Option<i64>,
-    question: Option<i64>,
+    /// Its open questions, oldest first. Each closes on its own.
+    questions: Vec<i64>,
+    /// It was told to end this turn and wait for an answer.
+    asking: bool,
+    /// What it has read since its last result.
+    unanswered: Vec<i64>,
+    /// Its task's prompt has no result yet.
+    briefed: bool,
     token: String,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
@@ -164,6 +183,12 @@ struct Output {
     error: Option<String>,
     /// The harness sent its final turn event.
     ended: bool,
+    /// Claude has answered all it read so far. Mail may still wait.
+    answered: bool,
+    /// The harness is shortening its own context, which can take minutes.
+    compacting: bool,
+    /// The messages the latest reply answers.
+    replies_to: Vec<i64>,
 }
 
 struct Launch {
@@ -232,11 +257,39 @@ impl Worker {
         started.into_iter().chain(granted).collect()
     }
     fn state(&self) -> &'static str {
-        if self.question.is_some() && self.status == "working" && self.harness() != "claude" {
+        if self.asking && !self.questions.is_empty() && self.status == "working" {
             "waiting"
         } else {
             self.status
         }
+    }
+    /// Names in a result what it answers: all this agent read since its last one, and its task's
+    /// prompt the first time. `stored` settles that once the result is safe.
+    fn claim(&mut self, row: &mut Value) {
+        self.output.replies_to = self.unanswered.clone();
+        row["msg"]["replies_to"] = json!(self.unanswered);
+        if self.briefed {
+            row["msg"]["task"] = json!(self.task_id);
+        }
+    }
+    /// What a stored result names has its answer.
+    fn stored(&mut self, row: &Value) {
+        let msg = &row["msg"];
+        if let Some(named) = msg["replies_to"].as_array() {
+            self.unanswered.retain(|seq| !named.contains(&json!(seq)));
+        }
+        if msg.get("task").is_some() {
+            self.briefed = false;
+        }
+    }
+    /// The end of a turn that is not the agent's last one, for the Orchestrator to read. The links
+    /// of a child belong in its result, because that goes to another agent.
+    fn turn_note(&mut self, reply: &str, answers: bool) -> Value {
+        let mut note = message(&self.run, &self.id, LEAD, "note", reply);
+        if answers && self.parent() == LEAD {
+            self.claim(&mut note);
+        }
+        note
     }
     fn location(&self) -> Value {
         json!({"path":self.cwd,"branch":self.branch,"base":self.base})
@@ -252,12 +305,16 @@ impl Worker {
             row["workspace"]["shared"] = (*shared).into();
             row["workspace"]["note"] = note.as_str().into();
         }
+        if !self.questions.is_empty() {
+            row["questions"] = json!(self.questions);
+        }
         row
     }
     fn status(&self) -> Value {
         let mut status = self.resolved();
         let fields = json!({
-            "question":self.question,"reason":self.route["reason"],
+            "question":self.questions.first(),"questions":self.questions,"reason":self.route["reason"],
+            "replies_to":self.output.replies_to,"unanswered":self.unanswered,
             "session":self.output.session,"reply":self.output.reply,"error":self.output.error,
             "history":self.history,"delivered_seq":self.delivered_seq,
             "pending":self.inbox.iter().flat_map(Mailbox::pending).chain(self.held.iter().map(|d| d.seq)).collect::<Vec<_>>()
@@ -374,6 +431,10 @@ impl Workers {
         self.with(run, id, |w| w.token.clone()).unwrap()
     }
     #[cfg(test)]
+    pub(crate) fn cancel_test(&self, run: &str, id: &str) {
+        self.with(run, id, |w| w.cancel.cancel()).unwrap();
+    }
+    #[cfg(test)]
     fn insert_test(&self, w: Worker) {
         let key = (w.run.clone(), w.id.clone());
         self.all.lock().unwrap().insert(key, w);
@@ -436,8 +497,9 @@ impl Workers {
         .ok()
         .flatten()
     }
-    pub(crate) fn open_question(&self, run: &str, id: &str) -> Option<i64> {
-        self.with(run, id, |w| w.question).ok().flatten()
+    pub(crate) fn open_questions(&self, run: &str, id: &str) -> Vec<i64> {
+        self.with(run, id, |w| w.questions.clone())
+            .unwrap_or_default()
     }
     pub(crate) fn child_of(&self, run: &str, id: &str, creator: &str) -> bool {
         self.with(run, id, |w| w.creator == creator)
@@ -621,8 +683,11 @@ impl Daemon {
                 None => json!({}),
             },
         )?;
-        if disk::guard(&cwd).await.is_err() {
-            return Ok(Claim::Refused(reason::DISK));
+        if let Err(error) = disk::guard(&cwd).await {
+            return Ok(match disk::waits(&error) {
+                Some(why) => Claim::Refused(why),
+                None => Claim::Failed(error.to_string(), None),
+            });
         }
         let model = task.model.as_deref();
         let Ok(available) = self.usage.available_for(model).await else {
@@ -695,7 +760,11 @@ impl Daemon {
             Ok(true) => Ok(Claim::Started),
             Ok(false) => Ok(Claim::Gone),
             Err(_) if self.stop.is_cancelled() => Ok(Claim::Gone),
-            Err(e) => Ok(Claim::Failed(e.to_string(), Some(picked))),
+            Err(e) if crate::store::unavailable(&e) => Err(e),
+            Err(e) => Ok(match disk::waits(&e) {
+                Some(why) => Claim::Refused(why),
+                None => Claim::Failed(e.to_string(), Some(picked)),
+            }),
         }
     }
 
@@ -723,7 +792,6 @@ impl Daemon {
             .context("Unknown role. Call roles_list to see them.")?;
         let run_dir = workspace::run_dir(run)?;
         disk::guard(run_dir.to_str().context("Invalid run directory")?).await?;
-        self.store.count_start(run.into()).await?;
         let id = self.next_worker_id(run, &cwd, &run_dir).await?;
         let place = workspace::Place::plan(&cwd, &run_dir, &id, own).await?;
         let mut request = format!("{}\n\n{}", text(&spec["preamble"]), task.brief);
@@ -751,6 +819,7 @@ impl Daemon {
                 false => place.path.clone(),
             },
             attempt: previous.as_ref().and_then(|p| p.attempt.clone()),
+            briefed: true,
             route,
             available,
             base: place.base.clone(),
@@ -829,14 +898,14 @@ impl Daemon {
         let own = std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id);
         task.extra.branch = w.branch.clone().filter(|_| own);
         let launch = self.launch_prepared(&w, prepared).await?;
-        self.activate(w, launch, kind, &[]).await?;
-        self.save_tasks(vec![task]).await?;
+        self.store.count_start(w.run.clone()).await?;
+        self.activate(w, launch, kind, &[], vec![task]).await?;
         Ok(true)
     }
 
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {
-        if self.capture(w, by, blame, kind, why).await.is_err() {
-            eprintln!("fern: could not save a worker failure for sharing")
+        if let Err(error) = self.capture(w, by, blame, kind, why).await {
+            eprintln!("fern: could not save a worker failure for sharing: {error}")
         }
     }
     async fn capture(
@@ -905,8 +974,8 @@ impl Daemon {
         for line in lines {
             #[cfg(test)]
             let sent = line.clone();
-            if self.store.ledger(line).await.is_err() {
-                eprintln!("fern: could not save worker activity on this machine");
+            if let Err(error) = self.store.ledger(line).await {
+                eprintln!("fern: could not save worker activity on this machine: {error}");
                 continue;
             }
             #[cfg(test)]
@@ -969,12 +1038,15 @@ impl Daemon {
         })
     }
 
+    /// Registers a client that has read nothing yet and saves it with the tasks it changes. If that
+    /// fails the client ends and nothing has happened.
     async fn activate(
         self: &Arc<Self>,
         mut w: Worker,
         launch: Launch,
         kind: &str,
         batch: &[Delivery],
+        tasks: Vec<Task>,
     ) -> Result<()> {
         let Launch {
             mut child,
@@ -992,7 +1064,7 @@ impl Daemon {
             ..Output::default()
         };
         w.status = "working";
-        w.question = None;
+        w.asking = false;
         w.failure_record = FailureRecord::None;
         w.parked = false;
         w.owed = None;
@@ -1012,7 +1084,7 @@ impl Daemon {
         let key = (run.clone(), id.clone());
         let previous = self.workers.all.lock().unwrap().insert(key.clone(), w);
         if let Err(e) = self
-            .record(|i| {
+            .record_with(tasks, |i| {
                 let mut rows = i.worker_start(agent, source(&harness), now_ms());
                 let start = rows
                     .iter_mut()
@@ -1064,16 +1136,41 @@ impl Daemon {
             let mut writer = tokio::task::JoinSet::new();
             let stdin = child.stdin.take().unwrap();
             writer.spawn(input.write(stdin, closed.clone()));
-            let mut outcome = app
-                .monitor(&run, &id, &harness, child, closed.clone(), cancel.clone())
-                .await;
+            let pid = child.id().unwrap_or_default() as i32;
+            let monitor = app.monitor(&run, &id, &harness, child, closed.clone(), cancel.clone());
+            let mut outcome = AssertUnwindSafe(monitor)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    Descendants::of(pid).signal(libc::SIGKILL);
+                    signal_group(pid, libc::SIGKILL);
+                    bail!("Fern stopped following this agent because of an internal error.")
+                });
             closed.cancel();
             if let Some(result) = writer.join_next().await
                 && outcome.is_ok()
             {
-                outcome = result.map_err(anyhow::Error::from).and_then(|r| Ok(r?));
+                outcome = match result.map_err(anyhow::Error::from) {
+                    // It finished first. Mail it did not read goes into a resume.
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                    result => result.and_then(|r| Ok(r?)),
+                };
             }
             let _guard = app.workers.changes.lock().await;
+            // A stop can cut the monitor off before it saved what the agent had read.
+            if let Ok((session, Some(read))) = app.workers.with(&run, &id, |w| {
+                let read = w.delivered_seq.map(|seq| (seq, w.unanswered.clone()));
+                (w.output.session.clone(), read)
+            }) && let Err(error) = app
+                .persist(|| {
+                    let (session, read) = (session.clone(), Some(read.clone()));
+                    let (run, id) = (run.clone(), id.clone());
+                    app.store.worker_receipt(run, id, session, read, now_ms())
+                })
+                .await
+            {
+                eprintln!("fern: could not save what {id} has read: {error}");
+            }
             let status = if cancel.is_cancelled() || app.stop.is_cancelled() {
                 "stopped"
             } else if outcome.is_err() {
@@ -1091,10 +1188,10 @@ impl Daemon {
                 _ => ("worker", "worker.completed", "succeeded"),
             };
             let error = match status {
-                "stopped" => Some("unknown"),
+                "stopped" => Some("cancelled"),
                 _ => outcome.as_ref().err().map(|e| failure_code(&e.to_string())),
             };
-            let Ok((closed, snapshot, pending)) = app.workers.with(&run, &id, |w| {
+            let Ok((closed, mut snapshot, pending)) = app.workers.with(&run, &id, |w| {
                 w.pid = None;
                 if let Err(e) = outcome {
                     w.output.error = Some(e.to_string())
@@ -1110,9 +1207,9 @@ impl Daemon {
             }) else {
                 return;
             };
-            // A successful question turn leaves the task open. Its answer
+            // A turn that leaves a question open leaves the task open. The answer
             // starts the next process, even if it arrives after this one exits.
-            let waiting = snapshot.question.is_some()
+            let waiting = !snapshot.questions.is_empty()
                 && pending.is_empty()
                 && snapshot.output.session.is_some();
             let suspend = app.stop.is_cancelled()
@@ -1129,12 +1226,17 @@ impl Daemon {
                 if let Some(reply) = &snapshot.output.reply
                     && !reply.is_empty()
                     && snapshot.parent() == LEAD
-                    && app
-                        .record(|_| Ok(vec![message(&run, &id, "lead", "note", reply)]))
+                    && let Err(error) = app
+                        .persist(|| async {
+                            app.record(|_| Ok(vec![message(&run, &id, "lead", "note", reply)]))
+                                .await
+                        })
                         .await
-                        .is_err()
                 {
-                    eprintln!("fern: could not save worker reply");
+                    eprintln!("fern: could not save worker reply: {error}");
+                }
+                if !suspend {
+                    app.rest(&run, &id, &snapshot.questions).await;
                 }
                 return;
             }
@@ -1145,17 +1247,25 @@ impl Daemon {
             let mut reason = snapshot.output.error.clone();
             if resuming {
                 // Publish the finished turn before replacing its process.
+                let answers = !reply.is_empty() && !snapshot.asks(&pending);
+                let note = snapshot.turn_note(&reply, answers);
                 let sent = app
-                    .record(|i| {
-                        let mut rows = i.worker_end(&run, &id, source(&harness), error, now_ms());
-                        if !reply.is_empty() {
-                            rows.push(message(&run, &id, "lead", "note", &reply));
-                        }
-                        Ok(rows)
+                    .persist(|| async {
+                        app.record(|i| {
+                            let mut rows =
+                                i.worker_end(&run, &id, source(&harness), error, now_ms());
+                            if !reply.is_empty() {
+                                rows.push(note.clone());
+                            }
+                            Ok(rows)
+                        })
+                        .await
                     })
                     .await;
                 let resumed = match sent {
                     Ok(_) => {
+                        snapshot.stored(&note);
+                        let _ = app.workers.with(&run, &id, |w| w.stored(&note));
                         reply.clear();
                         app.resume_queued(&snapshot, &pending).await
                     }
@@ -1169,6 +1279,9 @@ impl Daemon {
                     }
                 }
             }
+            if reply.is_empty() && final_status == "failed" {
+                reply = reason.clone().unwrap_or_default();
+            }
             if !pending.is_empty() {
                 let why = reason.as_deref().unwrap_or("worker stopped");
                 if !reply.is_empty() {
@@ -1176,10 +1289,10 @@ impl Daemon {
                 }
                 reply.push_str(&format!("Undelivered messages ({why})"));
                 for item in pending {
-                    reply.push_str(&format!("\n#{} {}", item.seq, item.text));
+                    reply.push_str(&format!("\n{}", item.text));
                 }
             }
-            let settled = if app.stop.is_cancelled() && !cancel.is_cancelled() {
+            let mut settled = if app.stop.is_cancelled() && !cancel.is_cancelled() {
                 // The task stays in progress and the next daemon decides.
                 Default::default()
             } else {
@@ -1191,45 +1304,53 @@ impl Daemon {
                 } else {
                     ""
                 };
-                app.settle(&run, &id, final_status, said, session)
-                    .await
-                    .unwrap_or_else(|_| {
-                        eprintln!("fern: could not save the task result");
-                        Default::default()
-                    })
+                let settled = app
+                    .persist(|| app.settle(&run, &id, final_status, said, session))
+                    .await;
+                settled.unwrap_or_else(|error| {
+                    eprintln!("fern: could not read the task of {id}: {error}");
+                    Default::default()
+                })
             };
             if let Some(open) = settled.park {
                 app.park(&run, &id, open).await;
                 return;
             }
             let row = (!settled.requeued).then(|| app.result_row(&snapshot, final_status, &reply));
+            let _ = app.workers.with(&run, &id, |w| {
+                w.status = final_status;
+                w.questions.clear();
+                w.output.error = reason;
+            });
+            let (tasks, notes) = (
+                std::mem::take(&mut settled.rows),
+                std::mem::take(&mut settled.notes),
+            );
             let sent = app
-                .record(|i| {
-                    app.workers.with(&run, &id, |w| {
-                        w.status = final_status;
-                        w.question = None;
-                        w.output.error = reason;
-                    })?;
-                    let mut rows = if resuming {
-                        Vec::new()
-                    } else {
-                        i.worker_end(&run, &id, source(&harness), error, now_ms())
-                    };
-                    rows.extend(row.clone());
-                    Ok(rows)
+                .persist(|| async {
+                    app.record_with(tasks.clone(), |i| {
+                        let mut rows = notes.clone();
+                        if !resuming {
+                            rows.extend(i.worker_end(&run, &id, source(&harness), error, now_ms()));
+                        }
+                        rows.extend(row.clone());
+                        Ok(rows)
+                    })
+                    .await
                 })
                 .await;
             match (sent, row) {
                 (Ok(Some(seq)), Some(row)) => app.hand_to_creator(&snapshot, row, seq).await,
-                (Err(_), _) => eprintln!("fern: could not save worker completion"),
+                (Err(error), _) => eprintln!("fern: could not save worker completion: {error}"),
                 _ => {}
             }
             app.cleanup_disconnected_run(&run);
             drop(_guard);
             app.halt_orphans(&run, settled.orphans);
             app.kick();
-            if status != "idle" {
-                let why = snapshot.output.error.as_deref().unwrap_or("worker stopped");
+            // Whoever stopped an agent says nothing about its model.
+            if status == "failed" {
+                let why = snapshot.output.error.as_deref().unwrap_or_default();
                 let kind = match failure_code(why) {
                     "rate_limited" => "too_costly",
                     "timeout" => "too_slow",
@@ -1246,6 +1367,7 @@ impl Daemon {
         let to = w.parent();
         let mut row = message(&w.run, &w.id, to, "done", reply);
         row["msg"]["status"] = status.into();
+        let _ = self.workers.with(&w.run, &w.id, |w| w.claim(&mut row));
         if to != LEAD {
             row["msg"]["parent"] = true.into();
             if let Ok(info) = self.workers.with(&w.run, to, |w| w.resume_info())
@@ -1257,8 +1379,10 @@ impl Daemon {
         row
     }
 
-    /// A creator that is still working reads the result now. One that waits gets it when resumed.
+    /// Follows a stored result. A creator that is still working reads it now. One that waits gets
+    /// it when resumed.
     async fn hand_to_creator(&self, w: &Worker, row: Value, seq: i64) {
+        let _ = self.workers.with(&w.run, &w.id, |w| w.stored(&row));
         if row["resume"].is_null() {
             return;
         }
@@ -1292,6 +1416,19 @@ impl Daemon {
         self.kick();
     }
 
+    /// Leaves an agent waiting for answers, without a process or a slot.
+    async fn rest(&self, run: &str, id: &str, questions: &[i64]) {
+        if self.store.rest(run.into(), id.into()).await.is_err() {
+            eprintln!("fern: could not save that {id} waits");
+        }
+        let answers = match questions {
+            [one] => format!("an answer to #{one}"),
+            many => format!("answers to {}", mailbox::numbers(many)),
+        };
+        self.show_waiting(run, id, &format!("Waiting for {answers}"))
+            .await;
+    }
+
     pub(crate) fn halt_orphans(self: &Arc<Self>, run: &str, agents: Vec<String>) {
         if agents.is_empty() {
             return;
@@ -1304,6 +1441,20 @@ impl Daemon {
                 }
             }
         });
+    }
+
+    /// Finished worktrees are removed while their agents can still be written to.
+    fn has_folder(&self, run: &str, id: &str) -> Result<()> {
+        let gone = self.workers.with(run, id, |w| {
+            let cwd = std::path::Path::new(&w.cwd);
+            let own = w.branch.is_some() && cwd == w.run_dir.join(id);
+            !cwd.is_dir() || own && !cwd.join(".git").exists()
+        })?;
+        ensure!(
+            !gone,
+            "The folder of {id} is gone, so it cannot work there. Queue a new task instead."
+        );
+        Ok(())
     }
 
     /// Why an agent can never be resumed, as opposed to not just now.
@@ -1329,7 +1480,8 @@ impl Daemon {
         Ok(())
     }
 
-    /// Starts a parked agent again, with the results of its child tasks or what it is owed. The
+    /// Starts a parked agent again, with the results of its child tasks or what it is owed. `told`
+    /// are the children whose results the prompt holds. The
     /// caller holds the changes lock. An agent that can never start fails here. One that cannot
     /// just now stays parked, the Orchestrator hears once and `false` asks for another try.
     pub(crate) async fn resume_worker(
@@ -1337,9 +1489,15 @@ impl Daemon {
         run: &str,
         id: &str,
         prompt: &str,
+        told: Vec<Task>,
     ) -> Result<bool> {
         let mut w = self.workers.with(run, id, |w| w.clone())?;
         if !w.parked || w.pid.is_some() || w.status != "waiting" {
+            return Ok(false);
+        }
+        if let Err(why) = self.never_resumes(&w) {
+            self.end_waiting(&w, "failed", &format!("Could not resume. {why}"))
+                .await?;
             return Ok(false);
         }
         let batch = std::mem::take(&mut w.held);
@@ -1348,17 +1506,9 @@ impl Daemon {
             text.push_str("\n\n");
             text.push_str(&item.text);
         }
-        if let Err(why) = self.never_resumes(&w) {
-            let mut reason = format!("Could not resume. {why}");
-            for item in &batch {
-                reason.push_str(&format!("\nUndelivered #{} {}", item.seq, item.text));
-            }
-            self.end_waiting(&w, "failed", &reason).await?;
-            return Ok(false);
-        }
         let launched = match self.launch(&w, text.trim()).await {
             Ok(launch) => {
-                self.activate(w.clone(), launch, "worker.followed_up", &batch)
+                self.activate(w.clone(), launch, "worker.followed_up", &batch, told)
                     .await
             }
             Err(e) => Err(e),
@@ -1386,7 +1536,7 @@ impl Daemon {
         );
         let prompt = Delivery::join(pending);
         let launch = self.launch(w, &prompt).await?;
-        self.activate(w.clone(), launch, "worker.followed_up", pending)
+        self.activate(w.clone(), launch, "worker.followed_up", pending, Vec::new())
             .await
     }
 
@@ -1412,14 +1562,20 @@ impl Daemon {
         let activity = Notify::new();
         let read = async {
             let mut lines = crate::wire::lines(stdout);
-            while let Some(line) = lines.try_next().await? {
+            while let Some(line) = crate::wire::next(&mut lines).await? {
                 activity.notify_one();
-                let (session, note, ended, ack, retry, began) =
+                #[cfg(test)]
+                assert_ne!(line, "fern-test-panic");
+                let (session, note, ended, ack, retry, began, compacting) =
                     self.workers.with(run, id, |w| {
                         let previous = w.delivered_seq;
+                        let compacted = w.output.compacting;
                         let produced = w.output.produced;
                         let (session, note) = w.read_line(harness, &line);
-                        let ack = w.delivered_seq.filter(|seq| Some(*seq) != previous);
+                        let ack = w
+                            .delivered_seq
+                            .filter(|seq| Some(*seq) != previous)
+                            .map(|seq| (seq, w.unanswered.clone()));
                         let retry = harness == "codex"
                             && !w.output.ended
                             && w.output
@@ -1428,10 +1584,19 @@ impl Daemon {
                                 .is_some();
                         // Work without a session cannot be resumed or safely started over.
                         let began = !produced && w.output.produced && w.output.session.is_none();
-                        (session, note, w.output.ended, ack, retry, began)
+                        let compacting = Some(w.output.compacting).filter(|now| *now != compacted);
+                        (session, note, w.output.ended, ack, retry, began, compacting)
                     })?;
                 if began {
-                    self.mark_output(run, id).await?;
+                    self.persist(|| self.mark_output(run, id)).await?;
+                }
+                // A long pause that would otherwise look like a stuck agent.
+                if let Some(now) = compacting {
+                    let shown = match now {
+                        true => json!({"state":"waiting","reason":"Compacting its context"}),
+                        false => json!({"state":"working"}),
+                    };
+                    let _ = self.signal(run, id, "worker_state", &shown).await;
                 }
                 if retry {
                     reconnecting().await;
@@ -1444,21 +1609,39 @@ impl Daemon {
                     } else {
                         None
                     };
-                    self.store
-                        .worker_receipt(run.into(), id.into(), session.clone(), ack, now_ms())
-                        .await?;
+                    self.persist(|| async {
+                        self.store
+                            .worker_receipt(
+                                run.into(),
+                                id.into(),
+                                session.clone(),
+                                ack.clone(),
+                                now_ms(),
+                            )
+                            .await
+                    })
+                    .await?;
                 }
                 if ended {
                     closed.cancel();
                 }
                 if session.is_some() || note.is_some() {
-                    self.record(|i| {
-                        if let Some(session) = session {
-                            i.worker_session(run, id, &session);
-                        }
-                        Ok(note.into_iter().collect())
+                    self.persist(|| async {
+                        self.record(|i| {
+                            if let Some(session) = &session {
+                                i.worker_session(run, id, session);
+                            }
+                            Ok(note.clone().into_iter().collect())
+                        })
+                        .await
                     })
                     .await?;
+                    if let Some(note) = &note {
+                        self.workers.with(run, id, |w| {
+                            w.stored(note);
+                            w.history.extend(w.output.reply.take());
+                        })?;
+                    }
                 }
             }
             closed.cancel();
@@ -1545,11 +1728,12 @@ impl Daemon {
         }
         let _ = child.wait().await;
         let Some(result) = result else { return Ok(()) };
-        let (reply, error, ended) = self.workers.with(run, id, |w| {
+        let (reply, error, ended, answered) = self.workers.with(run, id, |w| {
             (
                 w.output.reply.is_some(),
                 w.output.error.clone(),
                 w.output.ended,
+                w.output.answered,
             )
         })?;
         let (exit, (), stderr) = result?;
@@ -1594,7 +1778,7 @@ impl Daemon {
             "The harness exited before accepting the resume."
         );
         ensure!(
-            harness != "claude" || ended,
+            harness != "claude" || ended || answered,
             "Claude exited before echoing and answering all input."
         );
         Ok(())
@@ -1630,6 +1814,18 @@ impl Worker {
             }
             return (None, None);
         };
+        // Claude replays news of its background tasks like our own input. A resume can also start
+        // with an empty result for them, before the turn that reads our message.
+        let background = harness == "claude" && m["origin"]["kind"] == "task-notification";
+        if background
+            && (m["type"] == "user"
+                || (m["type"] == "result"
+                    && m["num_turns"] == 0
+                    && m["result"] == ""
+                    && m["is_error"] != true))
+        {
+            return (None, None);
+        }
         if harness == "claude"
             && m["type"] == "user"
             && m["isReplay"] == true
@@ -1662,16 +1858,18 @@ impl Worker {
             _ => m["event"] == "step_update",
         };
         let session = self.output.read(harness, &m);
+        if harness == "claude" && m["type"] == "result" {
+            self.output.answered = !self.inbox.as_ref().is_some_and(Mailbox::has_initial);
+        }
         if harness == "claude"
             && !sealed
             && m["type"] == "result"
             && !self.inbox.as_mut().unwrap().seal_if_answered()
         {
             self.output.ended = false;
-            if let Some(reply) = self.output.reply.take() {
-                let note = message(&self.run, &self.id, "lead", "note", &reply);
-                self.history.push(reply);
-                return (session, Some(note));
+            if let Some(reply) = self.output.reply.clone() {
+                let asks = self.asks(self.inbox.iter().flat_map(Mailbox::unread));
+                return (session, Some(self.turn_note(&reply, !background && !asks)));
             }
         }
         (session, None)
@@ -1706,8 +1904,12 @@ impl Output {
                     .or(Some("error".into()))
             }
             ("claude", "system", _) if m["subtype"] == "init" => session = m["session_id"].as_str(),
+            ("claude", "system", _) if m["subtype"] == "status" => {
+                self.compacting = m["status"] == "compacting";
+            }
             ("claude", "result", _) => {
                 self.ended = true;
+                self.compacting = false;
                 self.reply = result.as_str().map(str::to_owned);
                 if m["is_error"] == true {
                     self.error = self.reply.clone().or(Some("error".into()))
@@ -1972,7 +2174,8 @@ mod tests {
             workspace: None,
         };
         let pause = app.sync.pause_snapshots().await;
-        app.activate(worker, launch, "worker.started", &[]).await?;
+        app.activate(worker, launch, "worker.started", &[], Vec::new())
+            .await?;
         timeout(Duration::from_secs(3), async {
             while !app
                 .workers
@@ -2030,6 +2233,7 @@ mod tests {
         let batch = [Delivery {
             seq: 42,
             text: "next".into(),
+            answer: false,
         }];
         let (inbox, _input) = Mailbox::open("claude", "next".into(), &batch);
         w.inbox = Some(inbox);
@@ -2044,6 +2248,54 @@ mod tests {
         }
         w.read_line("claude", r#"{"type":"user","isReplay":true,"parent_tool_use_id":null,"message":{"content":"next"}}"#);
         assert_eq!(w.delivered_seq, Some(42));
+    }
+
+    #[test]
+    fn a_claude_task_notification_is_neither_an_echo_nor_a_result() {
+        let mut w = started("claude", "claude-haiku-5-5", true);
+        w.briefed = true;
+        let batch = [Delivery {
+            seq: 42,
+            text: "next".into(),
+            answer: false,
+        }];
+        let (inbox, _input) = Mailbox::open("claude", "next".into(), &batch);
+        w.inbox = Some(inbox);
+        let origin = json!({"kind":"task-notification"});
+        let leftover =
+            json!({"type":"result","num_turns":0,"result":"","origin":origin}).to_string();
+        let (_, note) = w.read_line("claude", &leftover);
+        assert_eq!(note, None);
+        assert!(w.briefed && !w.output.ended && w.output.reply.is_none());
+        let replay = json!({"type":"user","isReplay":true,"parent_tool_use_id":null,
+            "origin":origin,"message":{"content":"A task finished"}});
+        w.read_line("claude", &replay.to_string());
+        assert_eq!(w.delivered_seq, None);
+
+        w.read_line(
+            "claude",
+            r#"{"type":"user","isReplay":true,"message":{"content":"next"}}"#,
+        );
+        w.read_line("claude", r#"{"type":"result","num_turns":1,"result":"ok"}"#);
+        assert_eq!((w.delivered_seq, &w.unanswered), (Some(42), &vec![42]));
+        w.read_line("claude", &leftover);
+        assert_eq!(w.output.reply.as_deref(), Some("ok"));
+        // A turn that background work started still replaces the reply.
+        let turn = json!({"type":"result","num_turns":1,"result":"more","origin":origin});
+        w.read_line("claude", &turn.to_string());
+        assert_eq!(w.output.reply.as_deref(), Some("more"));
+        // With mail still unread it is a note of its own, and answers nothing the agent has read.
+        let (inbox, _input) = Mailbox::open("claude", "next".into(), &batch);
+        w.inbox = Some(inbox);
+        w.output = Output::default();
+        let (_, note) = w.read_line("claude", &turn.to_string());
+        assert_eq!(note.unwrap()["msg"].get("replies_to"), None);
+        assert!(w.briefed && w.unanswered == [42]);
+        // An error has no text of its own, but it is one.
+        let failed =
+            json!({"type":"result","num_turns":0,"result":"","is_error":true,"origin":origin});
+        w.read_line("claude", &failed.to_string());
+        assert!(w.output.error.is_some());
     }
 
     #[test]

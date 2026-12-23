@@ -11,10 +11,11 @@ body {
 .sr { position:absolute; width:100%; overflow-wrap:anywhere; height:1px; overflow:hidden; clip-path:inset(50%) }
 .glyph { display:inline-flex; align-items:center; flex:none }
 .sym { stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; fill:none; width:18px; height:18px; flex:none; vertical-align:middle }
-.sym .leaf { fill:currentColor; stroke:none }
-.sym .pale { color:var(--sprout) }
+.sym .leaf,.fern-tool .leaf,.fern-mark .leaf,.bud { fill:currentColor; stroke:none }
+:is(#sprout,#rail-leaf,#thinking,.fern-mark) .bud { fill:var(--crozier) }
 .icon { padding:0; width:34px; height:34px; flex:none; color:var(--detail); border-radius:8px }
 #sidebar button:enabled:hover { background:var(--wash); color:var(--sprout) }
+#sidebar button:enabled:active { background:var(--grove); color:var(--mint) }
 #chat { grid-column:2; min-height:0; container:chat / inline-size }
 #viewer { grid-column:3; min-width:0; min-height:0 }
 .split { width:8px; position:absolute; top:0; bottom:0; touch-action:none; cursor:col-resize; z-index:5 }
@@ -23,10 +24,15 @@ body {
 .split:focus-visible { outline:none }
 #resize-side { left:calc(var(--side) - 4px) }
 #resize-view { right:calc(var(--view) - 4px) }
-body:has(.sizing) * { cursor:col-resize!important; user-select:none }
-#viewer-toggle { margin-left:3px }
-#sidebar-toggle[aria-expanded=true] .sym,#viewer-toggle[aria-expanded=true] .sym { fill:var(--accent) }
-:is(#sidebar-toggle,#viewer-toggle)[aria-expanded=true] .sym path:last-child { fill:currentColor }
+/* A :has() here would restyle the whole page for every streamed word. */
+body.sizing * { cursor:col-resize!important; user-select:none }
+#viewer-toggle { margin-left:3px; position:relative }
+#viewer-toggle[aria-expanded=true]:not(:active) { color:var(--sprout) }
+#viewer-toggle[aria-expanded=true] .sym { fill:var(--accent) }
+#viewer-toggle[aria-expanded=true] .glyph:first-child,#viewer-toggle[aria-expanded=false] .glyph:last-child { display:none }
+#viewer-toggle[data-offer]::after { content:""; position:absolute; top:5px; right:5px; width:7px; height:7px; border-radius:50%; background:var(--sprout) }
+#sidebar-toggle[aria-expanded=true] .sym { fill:var(--accent) }
+#sidebar-toggle[aria-expanded=true] .sym path:last-child { fill:currentColor }
 body .leaf-toggle { display:inline-flex; align-items:center; flex:none }
 body .leaf-toggle .sym { width:18px; height:18px; stroke-width:2 }
 body .leaf-toggle .glyph:last-child,

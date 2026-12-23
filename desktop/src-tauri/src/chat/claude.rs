@@ -90,18 +90,6 @@ impl Decoder {
             }
             "user" => {
                 let content = &row["message"]["content"];
-                // --replay-user-messages echoes stdin in order. Never forward the content.
-                if row["isReplay"] == true
-                    && (content.is_string()
-                        || content.as_array().is_some_and(|parts| {
-                            !parts.is_empty()
-                                && parts
-                                    .iter()
-                                    .all(|p| matches!(p["type"].as_str(), Some("text" | "image")))
-                        }))
-                {
-                    out.push(json!({"type":"echo"}));
-                }
                 let results = content.as_array().into_iter().flatten();
                 let results: Vec<_> = results.filter(|b| b["type"] == "tool_result").collect();
                 // The structured result names no call, so only trust it beside a single one.
@@ -136,7 +124,9 @@ impl Decoder {
                 if let Some(text) = row["result"].as_str().filter(|s| !s.trim().is_empty()) {
                     self.result(text, &mut out);
                 }
-                let empty = self.texts.iter().all(|t| t.body.trim().is_empty());
+                // A local command such as /compact needs no answer.
+                let empty =
+                    row["num_turns"] != 0 && self.texts.iter().all(|t| t.body.trim().is_empty());
                 self.finish(empty.then_some("Claude returned no response."), &mut out);
             }
             _ => {}
@@ -909,27 +899,11 @@ mod tests {
     }
 
     #[test]
-    fn only_top_level_input_echoes_confirm_a_message() {
-        let mut d = Decoder::default();
-        for content in [
-            json!("PRIVATE"),
-            json!([text("PRIVATE")]),
-            json!([{"type":"image"}]),
-        ] {
-            let mut row = json!({"type":"user","message":{"content":content}});
-            assert!(d.push(&row).is_empty());
-            row["isReplay"] = false.into();
-            assert!(d.push(&row).is_empty());
-            row["isReplay"] = true.into();
-            row["parent_tool_use_id"] = "child".into();
-            assert!(d.push(&row).is_empty());
-            row["parent_tool_use_id"] = Value::Null;
-            assert_eq!(d.push(&row), [json!({"type":"echo"})]);
+    fn only_a_model_turn_needs_an_answer() {
+        for (turns, status) in [(0, "completed"), (1, "failed")] {
+            let row = json!({"type":"result","subtype":"success","result":"","num_turns":turns});
+            assert_eq!(Decoder::default().push(&row)[0]["status"], status);
         }
-        let row = json!({"type":"user","isReplay":true,"uuid":"u","message":{"content":"PRIVATE"}});
-        assert_eq!(d.push(&row), [json!({"type":"echo"})]);
-        assert!(d.push(&row).is_empty());
-        assert!(d.push(&json!({"type":"user","message":{"content":[{"type":"tool_result","content":"PRIVATE"}]}})).is_empty());
     }
 
     #[test]

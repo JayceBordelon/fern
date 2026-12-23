@@ -1,7 +1,10 @@
 //! A mailbox belongs to exactly one process. The worker directory owns its
 //! sending end. The monitor owns the reader and always joins its writer.
 use super::*;
-use crate::daemon::messages::{message, message_text};
+use crate::{
+    daemon::messages::{message, message_text},
+    store::messages::{Question, sender},
+};
 use std::collections::VecDeque;
 use tokio::{io::AsyncWriteExt, process::ChildStdin, sync::mpsc};
 
@@ -11,6 +14,7 @@ const CAPACITY: usize = 32;
 pub(super) struct Delivery {
     pub seq: i64,
     pub text: String,
+    pub answer: bool,
 }
 
 impl Delivery {
@@ -18,34 +22,41 @@ impl Delivery {
     pub(super) fn from_message(msg: &Value) -> Self {
         let seq = msg["seq"].as_i64().unwrap();
         let body = text(&msg["text"]);
-        let from = text(&msg["from"]);
-        let text = if from == "lead" {
-            body.to_owned()
-        } else {
-            let kind = text(&msg["kind"]);
-            let reply = match kind {
-                "question" => crate::prompts::fill(
-                    include_str!("../../../prompts/reply-question.txt"),
-                    &[("FERN_FROM", from), ("FERN_SEQ", &seq.to_string())],
-                ),
-                "answer" => crate::prompts::fill(
-                    include_str!("../../../prompts/reply-answer.txt"),
-                    &[("FERN_RE", &msg["re"].to_string())],
-                ),
-                // A child's final reply goes to the agent that queued it.
-                "done" if msg["parent"] == true => format!(
-                    "\n{}",
-                    include_str!("../../../prompts/reply-done.txt").trim_end()
-                ),
-                _ => String::new(),
-            };
-            let body = match msg["parent"] == true {
-                true => crate::tasks::cut(body.to_owned(), crate::tasks::MAX_RESULT),
-                false => body.to_owned(),
-            };
-            format!("[{kind} #{seq} from {from}]{reply}\n{body}")
+        let from = sender(msg);
+        let kind = text(&msg["kind"]);
+        let reply = match kind {
+            "question" => crate::prompts::fill(
+                include_str!("../../../prompts/reply-question.txt"),
+                &[("FERN_FROM", from), ("FERN_SEQ", &seq.to_string())],
+            ),
+            // The asker knows an escalated question by its first number.
+            "answer" => crate::prompts::fill(
+                include_str!("../../../prompts/reply-answer.txt"),
+                &[(
+                    "FERN_RE",
+                    &msg["asked"]
+                        .as_i64()
+                        .or(msg["re"].as_i64())
+                        .unwrap_or_default()
+                        .to_string(),
+                )],
+            ),
+            // A child's final reply goes to the agent that queued it.
+            "done" if msg["parent"] == true => format!(
+                "\n{}",
+                include_str!("../../../prompts/reply-done.txt").trim_end()
+            ),
+            _ => String::new(),
         };
-        Self { seq, text }
+        let body = match msg["parent"] == true {
+            true => crate::tasks::cut(body.to_owned(), crate::tasks::MAX_RESULT),
+            false => body.to_owned(),
+        };
+        Self {
+            seq,
+            answer: kind == "answer",
+            text: format!("[{kind} #{seq} from {from}]{reply}\n{body}"),
+        }
     }
 
     pub(super) fn join(items: &[Self]) -> String {
@@ -55,6 +66,12 @@ impl Delivery {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+}
+
+/// Message numbers as people read them.
+pub(super) fn numbers(seqs: &[i64]) -> String {
+    let named: Vec<_> = seqs.iter().map(|seq| format!("#{seq}")).collect();
+    named.join(", ")
 }
 
 #[derive(Clone, Default)]
@@ -130,6 +147,10 @@ impl Mailbox {
         self.pending.iter().map(|d| d.seq)
     }
 
+    pub(super) fn unread(&self) -> impl Iterator<Item = &Delivery> {
+        self.pending.iter()
+    }
+
     pub(super) fn finish(self) -> Vec<Delivery> {
         self.pending.into()
     }
@@ -148,14 +169,31 @@ impl Worker {
     /// Streaming Claude acknowledges the initial record and then each message
     /// in FIFO order. Codex and agy take only the initial record per process.
     pub(super) fn received(&mut self) {
+        self.output.answered = false;
         let inbox = self.inbox.as_mut().unwrap();
         let count = inbox.initial.take().unwrap_or(1);
         for item in inbox.pending.drain(..count.min(inbox.pending.len())) {
             self.delivered_seq = Some(item.seq);
-            if self.question.is_some_and(|seq| seq < item.seq) {
-                self.question = None;
-            }
+            self.unanswered.push(item.seq);
         }
+    }
+
+    /// Whether a turn that ends with `unread` mail ended to wait for an answer. Such a turn is not
+    /// the result of what the agent read.
+    pub(super) fn asks<'a>(&self, unread: impl IntoIterator<Item = &'a Delivery>) -> bool {
+        !self.questions.is_empty() || unread.into_iter().any(|item| item.answer)
+    }
+
+    /// What wakes this agent: what a restart owes it, held messages, then `text`.
+    fn wake_prompt(&self, text: &str) -> String {
+        self.owed
+            .as_deref()
+            .filter(|owed| !owed.is_empty())
+            .into_iter()
+            .chain(self.held.iter().map(|d| d.text.as_str()))
+            .chain([text])
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 }
 
@@ -217,8 +255,9 @@ impl Daemon {
         receipt: Value,
     ) -> Result<Value> {
         let streaming = self.workers.with(run, id, |w| {
-            w.question = Some(seq);
-            w.harness() == "claude"
+            w.questions.push(seq);
+            w.asking = w.harness() != "claude";
+            !w.asking
         })?;
         if streaming {
             return Ok(receipt);
@@ -261,15 +300,16 @@ impl Daemon {
             "Only a running worker can use tell_worker."
         );
         let mut row = message(run, id, to, kind, body);
-        if kind == "answer" {
-            row["msg"]["re"] = args["re"]
+        let answers = if kind == "answer" {
+            let re = args["re"]
                 .as_i64()
                 .filter(|&n| n > 0)
-                .context("Set re to the question sequence.")?
-                .into();
+                .context("Set re to the question sequence.")?;
+            Some(self.answer_to(run, id, to, re, &mut row).await?)
         } else {
             ensure!(args.get("re").is_none(), "Use re only with an answer.");
-        }
+            None
+        };
         // Parent and child talk directly, without a copy for the Orchestrator or a peer limit.
         if self.workers.child_of(run, to, id) || self.workers.child_of(run, id, to) {
             row["msg"]["parent"] = true.into();
@@ -281,42 +321,83 @@ impl Daemon {
             recipients.push(self.workers.with(run, id, |w| w.resume_info())?);
         }
         row["resume"] = recipients.into();
-        let mut slot = self.reserve_delivery(run, to, body, true).await?;
+        let slot = self.reserve_delivery(run, to, body, true).await?;
         let mut msg = row["msg"].clone();
         let seq = self
             .record(|_| Ok(vec![row]))
             .await?
             .context("Missing message sequence")?;
         msg["seq"] = seq.into();
-        let item = Delivery::from_message(&msg);
-        if let Reservation::Resume(launch) = &mut slot {
-            // The question number is known only after the transaction. No bytes
-            // have been written to the reserved process yet.
-            launch.input = self.workers.with(run, to, |w| {
-                let mut batch = w.held.clone();
-                batch.push(item.clone());
-                harness::worker_input(w.harness(), to, &w.prompt(&Delivery::join(&batch)))
-            })?;
-        }
-        let delivery = match self.deliver(run, to, slot, item).await {
+        let delivery = match self
+            .deliver(run, to, slot, Delivery::from_message(&msg))
+            .await
+        {
             Ok(delivery) => delivery,
             Err(e) => {
-                self.store
-                    .reject_delivery(run.into(), to.into(), seq)
-                    .await?;
+                self.take_back(run, to, seq).await?;
                 if kind == "question" {
-                    self.store
-                        .reject_delivery(run.into(), id.into(), seq)
-                        .await?;
+                    self.take_back(run, id, seq).await?;
                 }
                 return Err(e);
             }
         };
+        self.close_question(run, to, answers)?;
         let receipt = json!({"seq":seq,"delivery":delivery});
         if kind == "question" {
             return self.wait_for_answer(run, id, seq, to, receipt).await;
         }
         Ok(receipt)
+    }
+
+    /// Makes `row` the answer to a question that `from` may still answer.
+    async fn answer_to(
+        &self,
+        run: &str,
+        from: &str,
+        to: &str,
+        re: i64,
+        row: &mut Value,
+    ) -> Result<Question> {
+        let question = self
+            .store
+            .question(run.into(), from.into(), to.into(), re)
+            .await?;
+        row["msg"]["re"] = question.re.into();
+        if question.asked != question.re {
+            row["msg"]["asked"] = question.asked.into();
+        }
+        Ok(question)
+    }
+
+    /// Closes all that an agent asked, because no answer can change its result any more.
+    pub(crate) async fn close_questions(&self, run: &str, id: &str) -> Result<()> {
+        let closed = self.store.close_questions(run.into(), id.into()).await?;
+        self.workers.with(run, id, |w| w.questions.clear())?;
+        for row in closed {
+            self.publish_row(row).await;
+        }
+        Ok(())
+    }
+
+    /// Records that a message never reached `id`, and tells viewers.
+    async fn take_back(&self, run: &str, id: &str, seq: i64) -> Result<()> {
+        let rows = self
+            .store
+            .reject_delivery(run.into(), id.into(), seq, now_ms())
+            .await?;
+        for row in rows {
+            self.publish_row(row).await;
+        }
+        Ok(())
+    }
+
+    /// Only an accepted answer closes a question. The asker's others stay open.
+    fn close_question(&self, run: &str, id: &str, question: Option<Question>) -> Result<()> {
+        if let Some(question) = question {
+            self.workers
+                .with(run, id, |w| w.questions.retain(|&q| q != question.asked))?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn escalate_questions(&self, now: i64) -> Result<()> {
@@ -352,10 +433,15 @@ impl Daemon {
         self: &Arc<Self>,
         w: &Worker,
         status: &'static str,
-        text: &str,
+        why: &str,
     ) -> Result<()> {
+        let mut text = why.to_owned();
+        for item in &w.held {
+            text.push_str(&format!("\nUndelivered {}", item.text));
+        }
+        let text = text.as_str();
         let session = w.output.session.is_some();
-        let settled = self
+        let mut settled = self
             .settle(
                 &w.run,
                 &w.id,
@@ -366,24 +452,27 @@ impl Daemon {
             .await?;
         // A parked agent that fails has nobody left to wait for.
         let row = (!settled.requeued).then(|| self.result_row(w, status, text));
+        let code = match status {
+            "stopped" => "cancelled",
+            _ => failure_code(why),
+        };
+        let notes = std::mem::take(&mut settled.notes);
         let seq = self
-            .record(|i| {
-                let mut rows = i.worker_end(
-                    &w.run,
-                    &w.id,
-                    source(w.harness()),
-                    Some("unknown"),
-                    now_ms(),
-                );
+            .record_with(std::mem::take(&mut settled.rows), |i| {
+                let mut rows = notes;
+                rows.extend(i.worker_end(&w.run, &w.id, source(w.harness()), Some(code), now_ms()));
                 rows.extend(row.clone());
                 Ok(rows)
             })
             .await?;
         self.workers.with(&w.run, &w.id, |item| {
             item.status = status;
-            item.question = None;
+            item.questions.clear();
+            item.held.clear();
             item.parked = false;
             item.output.error = Some(text.to_owned());
+            // Its client was not running, so this is no failure of its model.
+            item.failure_record = FailureRecord::Automatic;
         })?;
         if let (Some(seq), Some(row)) = (seq, row) {
             self.hand_to_creator(w, row, seq).await;
@@ -418,17 +507,24 @@ impl Daemon {
                     .context("Set re to the sequence number of a question.")
             })
             .transpose()?;
+        ensure!(
+            target != "*" || (re.is_none() && !user),
+            "Answer one worker's question, not everyone."
+        );
+        ensure!(!user || re.is_some(), "Answer one worker's question.");
+        ensure!(
+            wake || re.is_none(),
+            "An answer always wakes its worker. Leave out wake."
+        );
+        let kind = if re.is_some() { "answer" } else { "note" };
+        let mut row = message(run, "lead", target, kind, text);
         if user {
-            ensure!(
-                target != "*" && re.is_some(),
-                "Answer one worker's question."
-            );
+            row["msg"]["by"] = "user".into();
         }
-        if let Some(seq) = re {
-            self.store
-                .validate_reply(run.into(), target.into(), seq)
-                .await?;
-        }
+        let mut answers = match re {
+            Some(re) => Some(self.answer_to(run, LEAD, target, re, &mut row).await?),
+            None => None,
+        };
         let ids = if target == "*" {
             self.workers
                 .list()
@@ -459,12 +555,6 @@ impl Daemon {
             !ready.is_empty(),
             "No workers can receive the message. {reports:?}"
         );
-        let kind = if re.is_some() { "answer" } else { "note" };
-        let mut row = message(run, "lead", target, kind, text);
-        row["msg"]["re"] = re.into();
-        if user {
-            row["msg"]["by"] = "user".into();
-        }
         row["resume"] = ready
             .iter()
             .map(|(id, slot)| {
@@ -478,35 +568,29 @@ impl Daemon {
             })
             .collect::<Result<Vec<_>>>()?
             .into();
+        let mut msg = row["msg"].clone();
         let seq = self
             .record(|_| Ok(vec![row]))
             .await?
             .context("Missing message sequence")?;
+        msg["seq"] = seq.into();
+        let item = Delivery::from_message(&msg);
         for (id, launch) in ready {
-            let status = if matches!(launch, Reservation::Hold) {
-                "idle"
-            } else {
-                "working"
+            let status = match launch {
+                Reservation::Hold => self.workers.with(run, &id, |w| w.status)?,
+                _ => "working",
             };
-            match self
-                .deliver(
-                    run,
-                    &id,
-                    launch,
-                    Delivery {
-                        seq,
-                        text: text.into(),
-                    },
-                )
-                .await
-            {
-                Ok(delivery) => reports
-                    .push(json!({"worker":id, "status":status, "delivery":delivery, "seq":seq})),
+            match self.deliver(run, &id, launch, item.clone()).await {
+                Ok(delivery) => {
+                    self.close_question(run, &id, answers.take())?;
+                    let mut report =
+                        json!({"worker":id, "status":status, "delivery":delivery, "seq":seq});
+                    self.name_open_questions(run, &id, &mut report).await?;
+                    reports.push(report)
+                }
                 Err(e) => {
                     // The lead gets an explicit rejection. Do not retry it on reconnect.
-                    self.store
-                        .reject_delivery(run.into(), id.clone(), seq)
-                        .await?;
+                    self.take_back(run, &id, seq).await?;
                     if target != "*" {
                         return Err(e);
                     }
@@ -521,6 +605,23 @@ impl Daemon {
         }
     }
 
+    /// Says what a worker still waits to hear from the Orchestrator.
+    async fn name_open_questions(&self, run: &str, id: &str, report: &mut Value) -> Result<()> {
+        let open = self.workers.open_questions(run, id);
+        if open.is_empty() {
+            return Ok(());
+        }
+        let open = self.store.asked_lead(run.into(), id.into(), open).await?;
+        if let Some(oldest) = open.first() {
+            report["next"] = format!(
+                "{id} still waits for your answer to question #{oldest}. Call worker_send with re {oldest}."
+            )
+            .into();
+            report["open_questions"] = json!(open);
+        }
+        Ok(())
+    }
+
     // Reserve a mailbox slot or open the resume process before freezing
     // the recipient list. Input waits until the message is durable.
     async fn reserve_delivery(
@@ -530,6 +631,7 @@ impl Daemon {
         text: &str,
         wake: bool,
     ) -> Result<Reservation> {
+        self.has_folder(run, id)?;
         let Some(worker) = self.workers.with(run, id, |w| -> Result<_> {
             if let Some(inbox) = &w.inbox {
                 ensure!(!w.cancel.is_cancelled(), "{id} is stopping.");
@@ -546,25 +648,15 @@ impl Daemon {
         else {
             return Ok(Reservation::Live);
         };
-        if !wake && worker.status == "idle" {
+        if !wake && matches!(worker.status, "idle" | "waiting") {
             ensure!(
                 worker.held.len() < CAPACITY,
                 "Worker inbox is full. Wake the worker first."
             );
             return Ok(Reservation::Hold);
         }
-        // A message that wakes an agent a restart left waiting still tells it what happened.
-        let prompt = worker
-            .owed
-            .as_deref()
-            .filter(|owed| !owed.is_empty())
-            .into_iter()
-            .chain(worker.held.iter().map(|d| d.text.as_str()))
-            .chain([text])
-            .collect::<Vec<_>>()
-            .join("\n\n");
         Ok(Reservation::Resume(Box::new(
-            self.launch(&worker, &prompt).await?,
+            self.launch(&worker, &worker.wake_prompt(text)).await?,
         )))
     }
 
@@ -576,13 +668,19 @@ impl Daemon {
         item: Delivery,
     ) -> Result<&'static str> {
         match launch {
-            Reservation::Resume(launch) => {
+            Reservation::Resume(mut launch) => {
+                // The folder can go while the message is stored. The process has read nothing yet.
+                self.has_folder(run, id)?;
                 let mut w = self.workers.with(run, id, |w| w.clone())?;
+                // The message number is known only after the transaction. No bytes have been
+                // written to the reserved process yet.
+                launch.input =
+                    harness::worker_input(w.harness(), id, &w.prompt(&w.wake_prompt(&item.text)));
                 let mut batch = std::mem::take(&mut w.held);
                 batch.push(item);
-                self.activate(w, *launch, "worker.followed_up", &batch)
+                let reopened = self.reopened(run, id).await?;
+                self.activate(w, *launch, "worker.followed_up", &batch, reopened)
                     .await?;
-                self.reopen_task(run, id).await?;
                 return Ok("resumed");
             }
             Reservation::Hold => {
@@ -610,6 +708,7 @@ mod tests {
         let delivery = |seq| Delivery {
             seq,
             text: "text".into(),
+            answer: false,
         };
         for n in 1..=32 {
             assert_eq!(mailbox.send(delivery(n)).unwrap(), "pending");
@@ -638,6 +737,7 @@ mod tests {
         let worker = Worker {
             id: "w1".into(),
             run: "r".into(),
+            cwd: ".".into(),
             status: "working",
             inbox: Some(Mailbox::default()),
             ..Default::default()
@@ -687,6 +787,15 @@ mod tests {
                 .collect::<Vec<_>>())?,
             [msg["seq"].as_i64().unwrap()]
         );
+        // The person learns who answered first, and nothing about any other failure.
+        let mut again = json!({"run":"r","worker":"w1","message":"No","re":re});
+        let error = local::request("reply", again.clone()).await.unwrap_err();
+        let first = format!("already answered by the user in #{}", msg["seq"]);
+        assert!(error.to_string().contains(&first), "{error}");
+        assert!(error.is::<local::Settled>());
+        again["worker"] = "w2".into();
+        let error = local::request("reply", again).await.unwrap_err();
+        assert!(!error.is::<local::Settled>());
         ipc.abort();
         app.store.close().await
     }

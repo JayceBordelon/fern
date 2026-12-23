@@ -12,9 +12,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    panic::AssertUnwindSafe,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -47,7 +49,7 @@ pub(crate) use relay::Connection;
 mod files;
 mod signals;
 mod task_list;
-use crate::tasks::LEAD;
+use crate::{store::tasks::Task, tasks::LEAD};
 use signals::Turn;
 
 struct Log {
@@ -59,6 +61,10 @@ struct Log {
 pub(crate) struct Daemon {
     pub(crate) instance: String,
     log: Mutex<Log>,
+    /// The runs as the log last knew them, so a slow database never holds up `/status`.
+    live: std::sync::Mutex<Vec<Value>>,
+    /// Held while agents of an earlier daemon are restored. Every call but `/health` waits.
+    pub(crate) restoring: Arc<tokio::sync::RwLock<()>>,
     /// Lets one dispatch pass run at a time. Taken before the workers' changes lock.
     pub(crate) dispatching: Mutex<()>,
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
@@ -82,6 +88,8 @@ impl Daemon {
             instance: uuid::Uuid::new_v4().to_string(),
             decoding: Arc::default(),
             dispatching: Mutex::new(()),
+            live: std::sync::Mutex::default(),
+            restoring: Arc::default(),
             queue_wake: Arc::default(),
             log: Mutex::new(Log {
                 ingest: Ingest::new(windows),
@@ -105,6 +113,7 @@ impl Daemon {
         app
     }
     /// Runs a pass when something wakes the queue, and every minute to retry what was refused.
+    /// A pass that broke off is tried again sooner.
     fn start_dispatcher(self: &Arc<Self>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -112,18 +121,30 @@ impl Daemon {
         let (wake, stop) = (self.queue_wake.clone(), self.stop.clone());
         let app = Arc::downgrade(self);
         runtime.spawn(async move {
-            let mut retry = false;
+            const MINUTE: Duration = Duration::from_secs(60);
+            let mut retry = None;
+            let mut pause = Duration::from_secs(1);
             loop {
                 tokio::select! {
                     _ = stop.cancelled() => break,
                     _ = wake.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(60)), if retry => {}
+                    _ = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
                 }
                 let Some(app) = app.upgrade() else { break };
-                retry = app.dispatch().await.unwrap_or_else(|_| {
-                    eprintln!("fern: could not start queued tasks");
-                    true
-                });
+                // A panic ends its own pass, not the queue.
+                let pass = AssertUnwindSafe(app.dispatch()).catch_unwind().await;
+                retry = match pass.unwrap_or_else(|_| Err(anyhow::anyhow!("internal error"))) {
+                    Ok(again) => {
+                        pause = Duration::from_secs(1);
+                        again.then_some(MINUTE)
+                    }
+                    Err(error) => {
+                        eprintln!("fern: could not start queued tasks: {error}");
+                        let now = pause;
+                        pause = (pause * 2).min(MINUTE);
+                        Some(now)
+                    }
+                };
             }
         });
     }
@@ -131,14 +152,39 @@ impl Daemon {
         &self,
         make: impl FnOnce(&mut Ingest) -> Result<Vec<Value>>,
     ) -> Result<Option<i64>> {
+        self.record_with(Vec::new(), make).await
+    }
+    /// Stores rows together with the tasks they change, so a daemon that is killed leaves neither
+    /// an agent without its claim nor a finished task without its result.
+    pub(crate) async fn record_with(
+        &self,
+        mut tasks: Vec<Task>,
+        make: impl FnOnce(&mut Ingest) -> Result<Vec<Value>>,
+    ) -> Result<Option<i64>> {
+        let now = now_ms();
+        for task in &mut tasks {
+            task.updated_ms = now;
+        }
+        let runs: std::collections::BTreeSet<_> = tasks.iter().map(|t| t.run.clone()).collect();
+        let mut changed: Vec<_> = tasks.iter().map(|t| json!({"task":t.wire()})).collect();
         let mut log = self.log.lock().await;
         let messages = make(&mut log.ingest)?;
-        if messages.is_empty() {
+        *self.live.lock().unwrap() = log.ingest.live_runs();
+        if messages.is_empty() && tasks.is_empty() {
             return Ok(None);
         }
         let mut message_seq = None;
-        let written = self.store.write(messages).await?;
+        let written = self.store.write_with(messages, tasks).await?;
+        // A viewer meets an agent before the task it claimed, and a finished task before its result.
+        let mut rows = Vec::with_capacity(written.len() + changed.len());
         for m in written {
+            if m.get("msg").is_some() || m["event"]["kind"] == "agent_end" {
+                rows.append(&mut changed);
+            }
+            rows.push(m);
+        }
+        rows.append(&mut changed);
+        for m in rows {
             if let Some(message) = m.get("msg")
                 && message.get("copy_of").is_none()
                 && m.get("again").is_none()
@@ -161,17 +207,31 @@ impl Daemon {
             }
             let _ = self.publish.send(Arc::new(m));
         }
+        drop(log);
+        for run in runs {
+            self.publish_queue(&run).await;
+        }
         Ok(message_seq)
     }
-    /// Stores task rows and sends them in one step, so a new viewer sees each change once.
-    pub(crate) async fn store_tasks(&self, tasks: Vec<crate::store::tasks::Task>) -> Result<()> {
-        let rows: Vec<_> = tasks.iter().map(|t| json!({"task":t.wire()})).collect();
-        let _log = self.log.lock().await;
-        self.store.save_tasks(tasks).await?;
-        for row in rows {
-            let _ = self.publish.send(Arc::new(row));
+    /// Repeats a write until the ledger takes it. What an agent did must not be lost to a lock or a
+    /// full disk, so whoever saves it waits. A daemon that stops gives up and resumes later.
+    pub(crate) async fn persist<T, F: Future<Output = Result<T>>>(
+        &self,
+        mut write: impl FnMut() -> F,
+    ) -> Result<T> {
+        let mut pause = Duration::from_millis(100);
+        loop {
+            let error = match write().await {
+                Err(error) if crate::store::unavailable(&error) => error,
+                result => return result,
+            };
+            eprintln!("fern: the ledger is unavailable: {error}");
+            tokio::select! {
+                _ = self.stop.cancelled() => return Err(error),
+                _ = tokio::time::sleep(pause) => {}
+            }
+            pause = (pause * 2).min(Duration::from_secs(5));
         }
-        Ok(())
     }
     /// Flags a question for the viewers, which show it as waiting on the user.
     pub(crate) async fn refer_to_user(&self, run: &str, args: &Value) -> Result<Value> {
@@ -182,14 +242,10 @@ impl Daemon {
         let seq = args["seq"]
             .as_i64()
             .context("Set seq to the question sequence.")?;
-        let open = self
-            .workers
-            .open_question(run, agent)
-            .with_context(|| format!("{agent} has no open question."))?;
         let _log = self.log.lock().await;
         let rows = self
             .store
-            .refer_question(run.into(), agent.into(), seq, open)
+            .refer_question(run.into(), agent.into(), seq)
             .await?;
         for row in rows {
             let _ = self.publish.send(Arc::new(row));
@@ -234,6 +290,7 @@ impl Daemon {
         let now = now_ms();
         let expired: HashSet<_> = self.store.prune(now, keep).await?.into_iter().collect();
         log.ingest.prune(now, &expired);
+        *self.live.lock().unwrap() = log.ingest.live_runs();
         self.workers.prune(&expired);
         log.milestones.retain(|(id, _), _| !expired.contains(id));
         log.tasks.retain(|(id, _), _| !expired.contains(id));
@@ -252,16 +309,27 @@ impl Daemon {
         }
         Ok(())
     }
-    async fn status(&self) -> Value {
+    fn status(&self) -> Value {
         let workers = self.workers.list();
-        let mut runs = self.log.lock().await.ingest.live_runs();
+        let mut runs = self.live.lock().unwrap().clone();
+        let busy: Vec<_> = workers
+            .iter()
+            .filter(|w| matches!(w["status"].as_str(), Some("working" | "waiting")))
+            .collect();
+        // After a restart an agent can work before its run has any telemetry.
+        for w in &busy {
+            if !runs.iter().any(|r| r["run_id"] == w["run"]) {
+                runs.push(json!({"run_id":w["run"]}));
+            }
+        }
         for r in &mut runs {
             let active = r["last_ms"].as_i64().unwrap_or_default() >= now_ms() - 300_000
-                || workers.iter().any(|w| {
-                    w["run"] == r["run_id"]
-                        && matches!(w["status"].as_str(), Some("working" | "waiting"))
-                });
-            *r = json!({"run":r["run_id"],"model":r["model"],"harness":r["harness"],"status":if active{"active"}else{"idle"}});
+                || busy.iter().any(|w| w["run"] == r["run_id"]);
+            let orchestrator = r["run_id"]
+                .as_str()
+                .is_some_and(|run| self.lead_connected(run));
+            *r = json!({"run":r["run_id"],"model":r["model"],"harness":r["harness"],
+                "status":if active{"active"}else{"idle"},"orchestrator":orchestrator});
         }
         json!({"runs":runs,"workers":workers})
     }
@@ -481,6 +549,14 @@ async fn require_native(request: axum::extract::Request, next: axum::middleware:
     if !native_caller(request.headers()) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    next.run(request).await
+}
+async fn restored(
+    State(app): State<App>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    drop(app.restoring.read().await);
     next.run(request).await
 }
 async fn rpc(State(app): State<App>, mut headers: HeaderMap, Json(msg): Json<Value>) -> Response {
@@ -839,6 +915,11 @@ async fn consent(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         .consent(&body)
         .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response())
 }
+// The page opens on the sharing choice saved on this machine, and off when there is none.
+async fn callback(State(app): State<App>, Query(q): Query<Params>) -> Response {
+    app.callbacks
+        .arrive(&q, crate::account::saved_share_failures().await)
+}
 async fn health(State(app): State<App>) -> Response {
     reply(
         json!({"fern":VERSION,"protocol":crate::local::PROTOCOL,"note":app.note,"viewers":app.publish.receiver_count()}),
@@ -846,22 +927,49 @@ async fn health(State(app): State<App>) -> Response {
 }
 pub(crate) fn routes(app: App) -> Router {
     Router::new()
-        .route("/health",get(health))
-        .route("/status",get(|State(a):State<App>|async move{reply(a.status().await)}))
-        .route("/stop",post(stop))
-        .route("/stream",get(stream))
-        .route("/mcp",post(rpc))
-        .route("/hook",post(hook))
-        .route("/usage",get(|State(a):State<App>|async move{reply(a.usage.current().await)}).post(note_usage))
-        .route("/usage/refresh",post(refresh_usage))
-        .route("/failures",get(|State(a):State<App>|async move{reply(a.sync.counts().await)}))
-        .route("/sync",get(|State(a):State<App>|async move{a.sync.status().await.map(reply).map_err(bad)}))
-        .route("/sync/pull",post(|State(a):State<App>|async move{a.sync.pull().await.map(reply).map_err(bad)}))
-        .route("/auth/wait",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.wait(&q)}))
+        .route(
+            "/status",
+            get(|State(a): State<App>| async move { reply(a.status()) }),
+        )
+        .route("/stop", post(stop))
+        .route("/stream", get(stream))
+        .route("/mcp", post(rpc))
+        .route("/hook", post(hook))
+        .route(
+            "/usage",
+            get(|State(a): State<App>| async move { reply(a.usage.current().await) })
+                .post(note_usage),
+        )
+        .route("/usage/refresh", post(refresh_usage))
+        .route(
+            "/failures",
+            get(|State(a): State<App>| async move { reply(a.sync.counts().await) }),
+        )
+        .route(
+            "/sync",
+            get(
+                |State(a): State<App>| async move { a.sync.status().await.map(reply).map_err(bad) },
+            ),
+        )
+        .route(
+            "/sync/pull",
+            post(|State(a): State<App>| async move { a.sync.pull().await.map(reply).map_err(bad) }),
+        )
+        .route(
+            "/auth/wait",
+            get(
+                |State(a): State<App>, Query(q): Query<Params>| async move { a.callbacks.wait(&q) },
+            ),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), restored))
+        .route("/health", get(health))
         .route_layer(axum::middleware::from_fn(require_native))
         // Browser sign-in has its own state and consent checks.
-        .route("/auth/callback",get(|State(a):State<App>,Query(q):Query<Params>|async move{a.callbacks.arrive(&q)}))
-        .route("/auth/consent",post(consent).layer(DefaultBodyLimit::max(1024)))
+        .route("/auth/callback", get(callback))
+        .route(
+            "/auth/consent",
+            post(consent).layer(DefaultBodyLimit::max(1024)),
+        )
         .with_state(app)
 }
 
@@ -922,11 +1030,15 @@ pub async fn run() -> Result<()> {
         });
     let store = Store::open(&crate::state_dir().join("fern.db")).await?;
     let app = Daemon::new(store, catalog, note);
-    app.initialize_workers().await?;
+    let restoring = app.restoring.clone().write_owned().await;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
     let result = async {
-        let main = serve(app.clone(), logs, http);
+        let restore = async {
+            let _restoring = restoring;
+            app.initialize_workers().await
+        };
+        let main = serve(app.clone(), logs, http, restore);
         tokio::pin!(main);
         tokio::select! {
             result = &mut main => result,
@@ -944,9 +1056,16 @@ pub async fn run() -> Result<()> {
     let (result, _) = tokio::join!(result, signal);
     result
 }
-async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
+/// Answers `/health` at once, because a client that starts the daemon waits only a few seconds.
+async fn serve(
+    app: App,
+    logs: TcpListener,
+    http: TcpListener,
+    restore: impl Future<Output = Result<()>>,
+) -> Result<()> {
     let service = Router::new()
         .route("/v1/logs", post(otlp))
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), restored))
         .route_layer(axum::middleware::from_fn(require_native))
         .layer(DefaultBodyLimit::max(crate::wire::LIMIT))
         .with_state(app.clone());
@@ -961,6 +1080,10 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
             result
         });
     }
+    let restored = restore.await;
+    if restored.is_err() {
+        app.stop.cancel();
+    }
     let s = app.clone();
     let sync = tokio::spawn(async move {
         let _ = s.sync.pull().await;
@@ -974,17 +1097,28 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
             }
         }
     });
+    // Git can take a minute to check an old worktree. Questions and a stop must not wait for it.
+    let s = app.clone();
+    let sweep = tokio::spawn(async move {
+        let mut hourly = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            hourly.tick().await;
+            if let Err(e) = s.sweep().await {
+                eprintln!("fern: pruning failed: {e}")
+            }
+        }
+    });
     let mut questions = tokio::time::interval(Duration::from_secs(1));
-    let mut sweep = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
             _=app.stop.cancelled()=>break,
             _=questions.tick()=>if let Err(e)=app.escalate_questions(crate::now_ms()).await{eprintln!("fern: could not escalate a question: {e}")},
-            _=sweep.tick()=>if let Err(e)=app.sweep().await{eprintln!("fern: pruning failed: {e}")},
         }
     }
-    sync.abort();
-    let _ = sync.await;
+    for task in [sync, sweep] {
+        task.abort();
+        let _ = task.await;
+    }
     app.usage.stop().await;
     app.shutdown_workers().await;
     let _ = tokio::time::timeout(Duration::from_millis(400), async {
@@ -997,7 +1131,8 @@ async fn serve(app: App, logs: TcpListener, http: TcpListener) -> Result<()> {
     .await;
     servers.shutdown().await;
     app.sync.stop().await?;
-    app.store.close().await
+    app.store.close().await?;
+    restored
 }
 #[cfg(test)]
 mod tests {

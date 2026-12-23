@@ -1,5 +1,6 @@
 import {outline, branches, busy, closed} from "./outline.js"
-import {edges} from "./edges.js"
+import {createEdges} from "./edges.js"
+import {createFlights} from "./flights.js"
 import {element, icon, label, lab, mark, leafToggle, person} from "./marks.js"
 import {createDetails} from "./details.js"
 import {branchPreferences} from "./layout.js"
@@ -8,27 +9,31 @@ const $ = id => document.getElementById(id)
 const span = (name,text) => element("span",name,text)
 const summary = list => list.filter(Boolean).join(" · ")
 
-function badge(item, nested) {
-  if (item.userQuestion || nested.some(row => row.userQuestion)) return element("b","badge","?")
-  if (item.state === "failed" || nested.some(row => row.state === "failed")) return element("b","badge bad","!")
-  if (!closed(item)) return null
-  if (item.state !== "done") return element("b","badge stopped","×")
-  const check = element("b","badge ok")
-  check.append(icon("check"))
-  return check
+// The badge stays in place and eases in and out. Its last sign fades with it.
+function sign(badge, item, nested) {
+  const kind = item.userQuestion || nested.some(row => row.userQuestion) ? "ask" :
+    item.state === "failed" || nested.some(row => row.state === "failed") ? "bad" :
+    !closed(item) ? "" : item.state === "done" ? "ok" : "stopped"
+  badge.classList.toggle("on",!!kind)
+  if (!kind || badge.dataset.kind === kind) return
+  badge.dataset.kind = kind
+  badge.replaceChildren(kind === "ask" ? "?" : kind === "bad" ? "!" : icon(kind === "ok" ? "check" : "x"))
 }
 
 // The row and its disc survive state changes, retitles and temporary folds.
 function update(entry, item) {
-  const {row,face,copy,toggle} = entry
+  const {row,face,copy,toggle,badge} = entry
   const {key,title,role,model,via,state,id,status,extra,folded} = item
-  row.style.setProperty("--depth",Math.min(4,item.depth))
-  row.setAttribute("aria-level",item.depth+1)
+  if (entry.depth !== item.depth) {
+    entry.depth = item.depth
+    row.style.setProperty("--depth",Math.min(4,item.depth))
+    row.setAttribute("aria-level",item.depth+1)
+  }
   if (item.type) {
     row.dataset.type = item.type
     row.classList.add("secondary")
     row.setAttribute("aria-expanded",item.expanded)
-    face.replaceChildren(icon(item.type === "history" ? "check" : "bud"))
+    face.replaceChildren(icon(item.type === "more" ? "curled" : item.done ? "check" : "x"))
     copy.textContent = title
     label(row,(item.expanded ? "Hide " : "Show ")+title)
     return
@@ -38,7 +43,6 @@ function update(entry, item) {
     " · "+nested.filter(busy).length+" working" : ""
   const progress = state !== "queued" && !closed(item) && !folded && state !== "failed" && item.progress
   const branch = !!item.children.length
-  const alert = badge(item,nested)
   const description = summary([title,id,key === "lead" ? null : role,model,via && "via Antigravity",
     item.sub && "Claude subagent",item.inherited && "Inherited",status,extra,progress,item.step,item.say,
     item.questionText,item.result && item.result !== extra && item.result,rollup,nested.some(t => t.userQuestion) && "Question",
@@ -46,13 +50,18 @@ function update(entry, item) {
   const signature = [description,item.family,state,branch,!!item.userQuestion].join("|")
   if (entry.signature === signature) return
   entry.signature = signature
+  sign(badge,item,nested)
   row.dataset.id = item.agent || ""
   row.dataset.state = state
   row.dataset.family = item.family
   row.classList.toggle("needs",!!item.userQuestion)
   label(row,description)
-  face.replaceChildren(mark(item.family))
-  if (alert) face.append(alert)
+  if (entry.family !== item.family) {
+    const logo = mark(item.family)
+    logo.classList.toggle("swap",!!entry.family)
+    entry.family = item.family
+    face.replaceChildren(logo,badge)
+  }
   const first = span("row1")
   first.append(span("ell",title))
   if (id) first.append(element("code","",id))
@@ -68,8 +77,10 @@ function update(entry, item) {
   if (key === "lead") second.append(" · ",span("state",status))
   else {
     const third = span("row3")
-    third.append(span("state",status))
-    if (extra) third.append(span("extra","· "+extra))
+    const words = span("words")
+    words.append(span("state",status))
+    if (extra) words.append(" · "+extra)
+    third.append(words)
     if (progress) third.append(span("progress",progress))
     copy.append(third)
   }
@@ -77,7 +88,7 @@ function update(entry, item) {
   if (branch) {
     row.setAttribute("aria-expanded",!folded)
     toggle.setAttribute("aria-expanded",!folded)
-    toggle.replaceChildren(icon(folded ? "bud" : "leafOpen"))
+    toggle.replaceChildren(icon(folded ? "curled" : "frond"))
     label(toggle,(folded ? "Expand " : "Collapse ")+title)
     if (!toggle.parentNode) row.append(toggle)
   } else {
@@ -119,16 +130,21 @@ export function createTree({reply,changes,hasWorktree}) {
   const tree = $("tree"), scroll = $("tree-scroll"), jump = $("offscreen")
   const motion = matchMedia("(prefers-reduced-motion: reduce)")
   const cache = new Map(), hold = new Map(), timers = new Set(), announced = new Set()
-  const draw = edges(tree,cache)
-  const details = createDetails({cache,focus,changes,trace,hasWorktree})
-  let run, prefs, data, rows = [], current = "lead", question, route, routeTimer
+  const edges = createEdges(tree,cache,later)
+  const flights = createFlights({tree,cache,later,animated:() => !motion.matches})
+  const details = createDetails({cache,focus,changes,hasWorktree})
+  let run, prefs, data, rows = [], current = "lead", question, glide, pointed = 0
+  let geometry, scrollTop = 0, height = 0, heading
   function later(ms,fn) {
     const timer = setTimeout(() => {
       timers.delete(timer)
       fn()
     },ms)
     timers.add(timer)
-    return timer
+    return () => {
+      clearTimeout(timer)
+      timers.delete(timer)
+    }
   }
   function reset(next) {
     for (const timer of timers) clearTimeout(timer)
@@ -136,25 +152,28 @@ export function createTree({reply,changes,hasWorktree}) {
     hold.clear()
     announced.clear()
     details.reset()
+    flights.reset()
+    edges.reset()
+    geometry = heading = glide = null
     for (const {row} of cache.values()) row.remove()
     cache.clear()
-    data = question = route = null
+    data = question = null
     rows = []
     run = next
     prefs = branchPreferences(run)
     scroll.scrollTop = 0
     current = "lead"
   }
-  function trace(message,animate) {
-    clearTimeout(routeTimer)
-    timers.delete(routeTimer)
-    route = message
-    if (data) draw(rows,data.agents,message,animate && !motion.matches)
-    if (message && !details.selected()) routeTimer = later(1500,() => trace(null))
-  }
   function transient(row,name,duration) {
     row.classList.add(name)
     later(duration,() => row.classList.remove(name))
+  }
+  // Never move a different target under the pointer or keyboard. A pointer at
+  // rest or focus on another row must not keep finished tasks around.
+  function locked(row) {
+    const over = tree.querySelector(".node:hover")
+    const near = over && row && over.offsetTop >= row.offsetTop && performance.now()-pointed < 2500
+    return near || details.open() || flights.holds(row?.dataset.key) || !!row?.contains(document.activeElement)
   }
   function settle(item) {
     const key = item.key
@@ -163,14 +182,17 @@ export function createTree({reply,changes,hasWorktree}) {
     function release() {
       if (!active()) return
       const row = cache.get(key)?.row
-      // Never move a different target under the pointer or keyboard.
-      const locked = () => tree.matches(":hover") || tree.contains(document.activeElement) || details.open()
-      if (locked()) return later(250,release)
-      if (!motion.matches) row?.classList.add("leaving")
+      if (locked(row)) return later(250,release)
+      if (!motion.matches) {
+        row?.classList.add("leaving")
+        measure()
+      }
       later(motion.matches ? 0 : 240,() => {
-        row?.classList.remove("leaving")
-        if (!active()) return
-        if (locked()) return release()
+        if (!active() || locked(row)) {
+          row?.classList.remove("leaving")
+          measure()
+          return release()
+        }
         hold.delete(key)
         paint()
       })
@@ -179,6 +201,11 @@ export function createTree({reply,changes,hasWorktree}) {
   }
   function header() {
     const {all,count,slots,queued,paused,finished,done} = data
+    const signature = [count,slots,queued,paused,finished,done,question?.key,question?.role,question?.id,
+      prefs.history.size,prefs.folded.size,all.length,all.some(t => t.children.length),
+      ...data.running.map(t => t.family+"/"+t.model)].join("|")
+    if (heading === signature) return
+    heading = signature
     $("agent-count").textContent = count || ""
     $("agent-count").title = "Assigned agents, including Claude subagents"
     $("running").textContent = slots+" running"
@@ -207,7 +234,7 @@ export function createTree({reply,changes,hasWorktree}) {
   }
   function entry(item) {
     if (!cache.has(item.key)) {
-      const row = element("div","node"), face = span("face"), copy = span("copy")
+      const row = element("div","node"), face = span("face"), copy = span("copy"), badge = element("b","badge")
       const toggle = element("button","toggle")
       toggle.tabIndex = -1
       face.setAttribute("aria-hidden","true")
@@ -215,41 +242,133 @@ export function createTree({reply,changes,hasWorktree}) {
       row.dataset.key = item.key
       row.append(face,copy)
       if (item.type) row.append(leafToggle())
-      cache.set(item.key,{row,face,copy,toggle})
+      cache.set(item.key,{row,face,copy,toggle,badge})
     }
     return cache.get(item.key)
   }
-  function measure() {
+  // Read layout in one batch after structural changes. During a glide only
+  // the row transforms change, so the SVG can follow the cached coordinates.
+  function measure(ease,places,fresh = []) {
     if (!data) return
-    draw(rows,data.agents,route,false)
+    if (tree.offsetWidth) {
+      geometry = edges.measure(rows)
+      scrollTop = scroll.scrollTop
+      height = scroll.clientHeight
+      rings()
+      if (places) slide(places)
+      // New rows appear in order, once the rows below have made room.
+      for (const [i,row] of fresh.entries()) {
+        const delay = (glide ? 140 : 0)+Math.min(i*40,200)
+        row.style.setProperty("--delay",delay+"ms")
+        transient(row,"growing",260+delay)
+      }
+      draw(ease)
+    } else {
+      geometry = null
+      flights.hide()
+    }
     offscreen()
     details.place()
   }
-  function paint() {
+  // Keep one row of overscan. A large broadcast should only animate rings
+  // that the user can see, including the sticky Orchestrator.
+  function rings() {
+    if (!geometry) return
+    for (const [key,spot] of geometry) {
+      const outside = key !== "lead" && (spot.bottom < scrollTop-80 || spot.top > scrollTop+height+80)
+      const entry = cache.get(key)
+      if (entry.outside === outside) continue
+      entry.outside = outside
+      entry.row.classList.toggle("outside",outside)
+    }
+  }
+  function draw(ease) {
+    if (!geometry) return
+    const spots = glide ? new Map(geometry) : geometry
+    if (glide) for (const key of glide.keys()) {
+      const spot = spots.get(key)
+      if (!spot) continue
+      const dy = shift(key)
+      spots.set(key,{...spot,y:spot.y+dy,bottom:spot.bottom+dy,text:{...spot.text,y:spot.text.y+dy}})
+    }
+    edges.draw(rows,spots,ease)
+    flights.place(spots,data.agents,scrollTop,height)
+  }
+  // A folded row fades above the rows that close its gap.
+  function vanish(row,top) {
+    row.inert = true
+    row.style.top = top+"px"
+    tree.append(row)
+    later(120,() => { if (row.inert) row.remove() })
+  }
+  // Rows glide to a new place together with their lines and messages.
+  function shift(key) {
+    if (!glide?.has(key)) return 0
+    const {animation,by} = glide.get(key)
+    return by*(1-(animation.effect.getComputedTiming().progress ?? 1))
+  }
+  function follow(token) {
+    if (glide !== token || !token) return
+    const moving = [...glide.values()].some(({animation}) => animation.playState !== "finished")
+    if (!moving) glide = null
+    draw()
+    if (moving) requestAnimationFrame(() => follow(token))
+  }
+  function slide(places) {
+    const next = new Map()
+    for (const [key,top] of places) {
+      const by = geometry.has(key) ? top-geometry.get(key).top : 0
+      if (Math.abs(by) >= .5) next.set(key,by)
+    }
+    for (const {animation} of glide?.values() || []) animation.cancel()
+    glide = next.size ? new Map([...next].map(([key,by]) => [key,{by,animation:cache.get(key).row.animate(
+      [{transform:"translateY("+by+"px)"},{transform:"none"}],{duration:240,easing:"cubic-bezier(.4,0,.2,1)"})}])) : null
+    if (glide) requestAnimationFrame(((token) => () => follow(token))(glide))
+  }
+  function paint(still) {
     const before = rows.find(row => row.key === current)
+    const ease = !still && !motion.matches && rows.length > 0 && !!geometry
+    const previous = rows, fresh = []
     rows = branches(data.root,prefs,hold)
+    const changed = !geometry || previous.length !== rows.length || rows.some((item,i) => {
+      const old = previous[i]
+      return old.key !== item.key || old.depth !== item.depth || old.folded !== item.folded ||
+        old.agent !== item.agent || old.parent?.key !== item.parent?.key || old.family !== item.family ||
+        (old.state === "queued") !== (item.state === "queued")
+    })
+    const places = ease && changed ? new Map([...geometry].map(([key,spot]) => [key,spot.top+shift(key)])) : null
     const visible = new Set(rows.map(item => item.key))
     let parent = before
     while (parent && !visible.has(parent.key)) parent = parent.parent
     current = parent?.key || "lead"
     const restore = tree.contains(document.activeElement)
-    for (const [key,{row}] of cache) if (!visible.has(key) && row.parentNode) row.remove()
+    for (const [key,{row}] of cache) if (!visible.has(key) && row.parentNode && !row.inert) {
+      if (ease && !row.classList.contains("leaving")) vanish(row,places.get(key))
+      else row.remove()
+      row.classList.remove("leaving")
+    }
     rows.forEach((item,index) => {
       const node = entry(item)
+      if (node.row.inert) {
+        node.row.inert = false
+        node.row.style.top = ""
+      }
       update(node,item)
-      node.row.tabIndex = item.key === current ? 0 : -1
-      const next = tree.children[index+1]
+      const tab = item.key === current ? 0 : -1
+      if (node.row.getAttribute("tabindex") !== String(tab)) node.row.tabIndex = tab
+      const next = tree.children[index+2]
       if (next !== node.row) tree.insertBefore(node.row,next || null)
+      if (ease && !geometry.has(item.key)) fresh.push(node.row)
     })
     if (restore && !tree.contains(document.activeElement)) focus(current)
     header()
-    measure()
+    if (changed) measure(ease,places,fresh)
   }
   function render(view) {
     if (!prefs || view.run !== run) reset(view.run)
     const previous = data
     data = outline(view)
-    const changes = [], siblings = new Map()
+    const changes = []
     for (const item of data.all) {
       const old = previous?.nodes.get(item.key)
       if (!closed(item)) hold.delete(item.key)
@@ -277,19 +396,15 @@ export function createTree({reply,changes,hasWorktree}) {
     else if (changes.length) {
       $("tree-status").textContent = changes.map(row => summary([row.title,row.status,row.extra])).join(". ")
     }
-    paint()
+    paint(view.replay)
     for (const item of changes) {
       const row = cache.get(item.key)?.row
       if (!row?.isConnected) continue
       if (motion.matches) transient(row,"flash",closed(item) ? 1200 : 1500)
-      else if (item.state === "queued") {
-        const delay = siblings.get(item.parent) || 0
-        siblings.set(item.parent,delay+60)
-        row.style.setProperty("--delay",delay+"ms")
-        transient(row,"growing",180+delay)
-      } else if (previous?.nodes.get(item.key)?.state === "queued") transient(row,"arriving",420)
+      else if (previous?.nodes.has(item.key)) transient(row,"changed",260)
     }
-    details.render(data,view.traffic,view.replay)
+    flights.send(view.arrivals || [],view.rejections)
+    details.render(data,view.traffic)
     offscreen()
     return question
   }
@@ -372,7 +487,17 @@ export function createTree({reply,changes,hasWorktree}) {
   }
   $("rail-reply").onclick = reply
   jump.onclick = () => focus(question.key)
-  scroll.onscroll = offscreen
+  document.addEventListener("visibilitychange",() => {
+    if (document.hidden) flights.hide()
+    else measure()
+  })
+  scroll.onscroll = () => {
+    scrollTop = scroll.scrollTop
+    rings()
+    flights.scroll(scrollTop,height)
+    offscreen()
+  }
+  tree.onpointermove = tree.onpointerdown = () => { pointed = performance.now() }
   // The jump button can change the viewport it describes. Write in the
   // next frame, outside ResizeObserver's delivery cycle.
   let pending = false

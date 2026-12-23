@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs"
 import assert from "node:assert/strict"
 import {test} from "node:test"
 import {chrome,desktop} from "./sidebar-page.mjs"
@@ -9,6 +10,8 @@ function geometry() {
   const scroll = $("tree-scroll"), tree = $("tree")
   const rows = Array.from(tree.querySelectorAll(".node"))
   const box = scroll.getBoundingClientRect()
+  if ($("offscreen").hidden && box.bottom !== $("sidebar").getBoundingClientRect().bottom)
+    issues.push("tree does not fill sidebar")
   scroll.scrollTop = 0
   let last = 0
   for (const row of rows) {
@@ -98,13 +101,10 @@ for (const [width,height] of [[580,480],[1024,700],[1440,900]]) {
     await evaluate('document.querySelector("[data-type=more]").click()')
     await measure("all queued")
     await run('const css=document.createElement("style")\n'+
-      'css.textContent="* {scrollbar-width:auto!important} * {scrollbar-color:auto!important} #tree-scroll, #activity, #transcript {scrollbar-gutter:stable} ::-webkit-scrollbar {width:15px!important}"\n'+
+      'css.textContent="* {scrollbar-width:auto!important} * {scrollbar-color:auto!important} #tree-scroll, #transcript {scrollbar-gutter:stable} ::-webkit-scrollbar {width:15px!important}"\n'+
       'document.head.append(css)\nawait frame()')
     assert.equal(await evaluate('$("tree-scroll").offsetWidth-$("tree-scroll").clientWidth'),15)
     await measure("forced 15px scrollbar")
-    await evaluate('$("activity-toggle").click()')
-    await measure("message list")
-    await evaluate('$("activity-toggle").click()')
     await evaluate('$("fold").click()')
     await measure("folded")
     assert.ok(await evaluate('document.querySelector(".node .badge") !== null'))
@@ -130,7 +130,7 @@ test("Pickup holds position and settlement waits for focus, a card and the point
   await evaluate('window.original=document.querySelector("[data-key=t2]"),window.topY=original.offsetTop')
   await evaluate('task(2,{claimed_by:"w2",state:"in_progress"}),agent(2),frame()')
   assert.equal(await evaluate('document.querySelector("[data-key=t2]") === original && original.offsetTop === topY'),true)
-  assert.equal(await evaluate('document.querySelectorAll(".travel").length'),1)
+  assert.equal(await evaluate('document.querySelectorAll(".moving .stalk").length'),1)
   await evaluate('original.focus(),keypress(original,"Enter")')
   assert.equal(await evaluate('$("card").hidden'),false)
   await evaluate('task(2,{state:"done",claimed_by:"w2",result:"Passed"}),frame()')
@@ -226,7 +226,7 @@ test("Only a referred question adds chat context, preserved until cleared, relay
   await evaluate('$("composer").requestSubmit(),frame()')
   assert.match(await evaluate('calls.filter(c=>c.name==="chat_action").at(-1).args.action.text'),/> Use miles\?\n\nYes, exactly\.$/)
   assert.equal(await evaluate('$("messages").textContent.includes("relayed")'),false)
-  await evaluate('mail({from:"lead",to:"w1",kind:"answer",re:q,text:"Yes"}),frame()')
+  await evaluate('chat("sent",{turn:"answer"}),mail({from:"lead",to:"w1",kind:"answer",re:q,text:"Yes"}),frame()')
   assert.equal(await evaluate('$("question").hidden'),true)
   assert.match(await evaluate('$("messages").textContent'),/relayed your answer to w1/)
   await evaluate('window.q=mail({from:"w1",to:"lead",kind:"question",text:"Use feet?",referred:true}),frame()')
@@ -234,7 +234,99 @@ test("Only a referred question adds chat context, preserved until cleared, relay
   await evaluate('keypress($("message"),"j",true),$("message").value="Keep this draft"')
   await evaluate('mail({from:"lead",to:"w1",kind:"answer",re:q,text:"No"}),frame()')
   assert.equal(await evaluate('$("message").value'),"Keep this draft")
+  assert.match(await evaluate('$("question").textContent'),/The Orchestrator answered first/)
+  await evaluate('$("question").querySelector("button").click()')
   assert.equal(await evaluate('$("question").hidden'),true)
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
+test("An answer that comes too late says who was first and still reaches the Orchestrator",options,async t => {
+  const {evaluate} = await desktop(t,1024,700,true)
+  const ask = async (n,text) => {
+    await evaluate(`window.q=mail({from:"w${n}",to:"lead",kind:"question",text:"${text}",referred:true}),frame()`)
+    await evaluate('$("question").querySelector("button").click()')
+  }
+  const type = text => evaluate(`$("message").value="${text}",$("message").oninput()`)
+  const said = () => evaluate('$("messages").textContent')
+  await evaluate("begin()")
+  await evaluate('for (const n of [1,2,3]) agent(n),task(n,{state:"in_progress",claimed_by:"w"+n}); frame()')
+
+  // Answered while the user still types. The draft keeps its question.
+  await ask(1,"Use miles?")
+  await type("Yes")
+  await evaluate('mail({from:"lead",to:"w1",kind:"answer",re:q,text:"No"}),frame()')
+  assert.match(await evaluate('$("question").textContent'),/Use miles\?.*The Orchestrator answered first/)
+  await evaluate('$("composer").requestSubmit(),frame()')
+  assert.match(await evaluate('$("outbox").textContent'),/Use miles\?.*Yes/)
+  assert.equal(await evaluate('$("question").hidden'),true)
+  assert.doesNotMatch(await said(),/relayed/)
+
+  // Answered while the reply waits in the queue.
+  await ask(2,"Use feet?")
+  await type("Feet")
+  await evaluate('$("composer").requestSubmit(),frame()')
+  await evaluate('mail({from:"w3",to:"w2",kind:"answer",re:q,text:"Meters"}),frame()')
+  assert.match(await said(),/w3 answered w2 before your reply arrived/)
+  assert.doesNotMatch(await said(),/relayed/)
+
+  // The worker finished without waiting for the reply.
+  await ask(3,"Use yards?")
+  await type("Yards")
+  await evaluate('$("composer").requestSubmit(),frame()')
+  await evaluate('mail({from:"w3",to:"lead",kind:"done",status:"idle",text:"Done"}),frame()')
+  assert.match(await said(),/w3 finished before your reply arrived/)
+
+  // The daemon refused the Orchestrator's answer, so it is no answer at all.
+  await ask(1,"Use knots?")
+  await type("Knots")
+  await evaluate('$("composer").requestSubmit(),frame()')
+  await evaluate('mail({from:"lead",to:"w1",kind:"answer",re:q,text:"Knots",rejected:["w1"]}),frame()')
+  assert.doesNotMatch(await said(),/relayed|answered w1/)
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
+test("A long chat takes updates without restyling the page",options,async t => {
+  const {evaluate,send} = await desktop(t,1200,800)
+  await evaluate("begin()")
+  await evaluate(`(()=>{
+    chat("done",{status:"completed"})
+    const items = Array.from({length:2000},(_,i) => ({id:"m"+i,role:i%2 ? "assistant" : "user",text:"Message **"+i+"**\\n\\n- one\\n- two"}))
+    chat("ready",{thread:"00000000-0000-4000-a000-000000000001",run,items})
+    frame()
+    chat("sent",{turn:"t"})
+    document.body.offsetHeight
+  })()`)
+  assert.ok(await evaluate("document.querySelectorAll('#chat *').length") > 6000)
+  await send("Performance.enable")
+  const styled = async () => (await send("Performance.getMetrics")).metrics.find(m => m.name === "RecalcStyleDuration").value*1000
+  const before = await styled()
+  await evaluate(`(()=>{
+    for (let i = 0; i < 40; i++) {
+      const status = i%2 ? "completed" : "inProgress"
+      chat("item",{item:{role:"activity",id:"t/tool"+(i>>1),kind:"commandExecution",text:"ls",status}})
+      document.body.offsetHeight
+    }
+  })()`)
+  // A :has() rule over every element cost 18 ms for each update here. It costs under 1 ms without.
+  const each = (await styled()-before)/40
+  assert.ok(each < 6,each+" ms of style per update")
+})
+
+test("Ending a client while it opens still closes its terminal",options,async t => {
+  const {evaluate} = await desktop(t,1024,700)
+  await evaluate(`(()=>{
+    const invoke = window.__TAURI__.core.invoke
+    window.opened = new Promise(resolve => { window.open_now = resolve })
+    window.__TAURI__.core.invoke = (name,args) => name === "console_open" ?
+      (calls.push({name,args}),opened) : invoke(name,args)
+    $("launch").requestSubmit()
+  })()`)
+  const closes = () => evaluate('calls.filter(c=>c.name==="console_close").length')
+  await evaluate('new Promise(done=>{const wait=()=>calls.some(c=>c.name==="console_open")?done():setTimeout(wait,5);wait()})')
+  await evaluate('$("end-client").click(),$("confirm-close").close("end"),frame()')
+  assert.equal(await closes(),1)
+  await evaluate('open_now(run),frame()')
+  assert.equal(await closes(),2)
   assert.deepEqual(await evaluate("errors"),[])
 })
 
@@ -298,7 +390,7 @@ test("Opening a diff during reduced-motion updates leaves the other rows flat",o
   assert.deepEqual(await evaluate("errors"),[])
 })
 
-test("The four exchanges show arrowheads, retain a chosen path and offer only confirmed worktrees",options,async t => {
+test("An agent card names the recipients and offers only confirmed worktrees",options,async t => {
   const {evaluate} = await desktop(t,1024,700)
   await evaluate("begin()")
   await evaluate(`(async()=>{
@@ -311,17 +403,11 @@ test("The four exchanges show arrowheads, retain a chosen path and offer only co
     mail({from:"w3",to:"w2",kind:"note",text:"Check the heights"})
     mail({from:"w2",to:"w1",kind:"question",text:"Units?"})
     await frame()
-    $("activity-toggle").click()
-    document.querySelectorAll(".event")[1].click()
+    document.querySelector("[data-key=t3]").click()
   })()`)
-  assert.equal(await evaluate('document.querySelectorAll(".event").length'),4)
-  assert.ok(await evaluate('[...document.querySelectorAll(".event .route-line svg")].every(svg=>svg.clientWidth>0)'))
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".lit")].map(el=>el.dataset.id)'),["w2","w3"])
-  await evaluate('mail({from:"w1",to:"lead",kind:"note",text:"Done"}),frame()')
-  assert.equal(await evaluate('document.querySelector(".flight").dataset.from'),"w3")
-  assert.equal(await evaluate('document.querySelectorAll(".route-head").length'),1)
-  assert.equal(await evaluate('document.querySelectorAll(".travel").length'),0)
-  await evaluate('document.querySelector("#activity .preview").click(),frame()')
+  assert.match(await evaluate('$("card").innerText'),/Messages/)
+  assert.equal(await evaluate('document.querySelectorAll("#card .route-line .to").length'),3)
+  assert.match(await evaluate('document.querySelector("#card .route-line").innerText'),/w2/)
   assert.ok(await evaluate('$("changes").hidden && $("card").innerText.includes("Check the heights")'))
   await evaluate('$("close-card").click(),agent(3,{workspace:"own"}),frame()')
   await evaluate('document.querySelector("[data-key=t3]").click(),$("changes").click()')
@@ -329,4 +415,33 @@ test("The four exchanges show arrowheads, retain a chosen path and offer only co
   assert.equal(await evaluate('requests.at(-1).view'),"diff")
   assert.equal(await evaluate('requests.at(-1).title'),"Task 3")
   assert.deepEqual(await evaluate("errors"),[])
+})
+
+test("The viewer button has its own icon and says whether it opens or closes",options,async t => {
+  const expand = [...readFileSync(new URL("../ui/viewer.js",import.meta.url),"utf8").matchAll(/(?:expand|restore):"([^"]+)"/g)].map(([,path]) => path)
+  assert.equal(expand.length,2)
+  for (const width of [1440,700]) {
+    const {evaluate,shot} = await desktop(t,width,800)
+    const look = () => evaluate(`(()=>{
+      const shape = id => Array.from($(id).querySelectorAll("svg")).filter(svg=>svg.getClientRects().length).map(svg=>svg.innerHTML)
+      const svg = Array.from($("viewer-toggle").querySelectorAll("svg")).find(svg=>svg.getClientRects().length), style = getComputedStyle(svg)
+      return {icon:shape("viewer-toggle"),side:shape("sidebar-toggle"),
+        size:style.width,stroke:style.strokeWidth,fill:style.fill,near:(({width,strokeWidth}) => [width,strokeWidth])(getComputedStyle($("recents").querySelector("svg"))),name:$("viewer-toggle").ariaLabel,title:$("viewer-toggle").title,open:$("viewer-toggle").ariaExpanded}
+    })()`)
+    const closed = await look()
+    await evaluate('$("viewer-toggle").click()')
+    const open = await look()
+    for (const state of [closed,open]) {
+      assert.equal(state.icon.length,1)
+      assert.ok(!state.side.includes(state.icon[0]))
+      // The viewer draws its own expand and restore corners.
+      for (const corners of expand) assert.ok(!state.icon[0].includes(corners))
+      assert.deepEqual([state.size,state.stroke],state.near)
+    }
+    assert.notEqual(open.icon[0],closed.icon[0])
+    assert.notEqual(open.fill,closed.fill)
+    assert.deepEqual([closed.name,closed.open,open.name,open.open],["Open file viewer","false","Close file viewer","true"])
+    assert.match(open.title,/^Close file viewer \((?:⌘|Ctrl\+)\\\)$/)
+    await shot("viewer-icon-"+width)
+  }
 })

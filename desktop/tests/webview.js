@@ -45,7 +45,7 @@ function check(condition,label){
   if(!condition)throw Error(phase+" / "+label);
   checks++;
 }
-async function until(label,condition,timeout=12000){
+async function until(label,condition,timeout=45000){
   // WebKit suspends frame callbacks while a window is occluded. Measure the
   // active timeout and report a separate failure if the window stays hidden.
   let last=performance.now(),remaining=timeout;

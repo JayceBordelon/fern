@@ -1,6 +1,7 @@
 import {button, element, parseDiff, visibleText} from "./diff.js"
 import {createEdits} from "./edits.js"
 import {affects, historyFor, initialMode} from "./viewer.history.js"
+import {family, minified, pictured, rendered} from "./viewer.types.js"
 import {createDocument} from "./viewer.reader.js"
 
 const paths = {
@@ -83,6 +84,8 @@ export function createViewer(mount, {invoke, onState, describe}) {
   const edits = createEdits(invoke)
   mount.tabIndex = -1
   let run, key, opener, version = 0, after = -1, timer, saving, busy = false, dirty = false
+  // A file from the Orchestrator that waits because the user is reading or typing.
+  let offer = null, touched = false, opening = 0
   let history = historyFor(null)
   const current = () => history.current()
   const head = element("header", "viewer-bar")
@@ -95,6 +98,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
   const modes = element("div", "viewer-modes")
   const path = element("span", "viewer-path")
   const choices = element("div", "viewer-choices")
+  const waiting = element("div", "viewer-offer")
   const list = element("div", "viewer-files")
   const pane = element("div", "viewer-document")
   const footer = element("footer", "viewer-info")
@@ -105,11 +109,13 @@ export function createViewer(mount, {invoke, onState, describe}) {
   choices.setAttribute("role", "group")
   choices.setAttribute("aria-label", "View as")
   modes.append(path, choices)
+  path.setAttribute("role", "group")
   path.tabIndex = pane.tabIndex = 0
   pane.setAttribute("role", "region")
   pane.setAttribute("aria-label", "Document")
   footer.setAttribute("aria-live", "polite")
-  mount.replaceChildren(head, modes, list, pane, footer)
+  waiting.setAttribute("role", "status")
+  mount.replaceChildren(head, waiting, modes, list, pane, footer)
   mount.hidden = true
 
   function remember() {
@@ -139,7 +145,15 @@ export function createViewer(mount, {invoke, onState, describe}) {
     back.disabled = index <= 0
     forward.disabled = index >= entries.length - 1
     icon(expand, wide ? "restore" : "expand", wide ? "Restore viewer" : "Expand viewer")
-    onState({open, wide})
+    waiting.replaceChildren()
+    waiting.hidden = !offer
+    if (offer) {
+      const label = offer.path ? basename(offer.path) : authorName(offer.agent) + " · Changes"
+      const text = element("span", "", "The Orchestrator suggests ")
+      text.append(element("strong", "", label))
+      waiting.append(text, button("viewer-accept", "Show", accept), icon(button("viewer-icon", "", decline), "close", "Not now"))
+    }
+    onState({open, wide, offer:!!offer})
     if (open && mount.contains(active) && active.disabled) focus(pane)
     history.save()
   }
@@ -149,6 +163,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     clearTimeout(timer)
     timer = null
     busy = dirty = false
+    pane.removeAttribute("aria-busy")
     counts.clear()
     reader.clear()
     list.replaceChildren()
@@ -161,7 +176,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     save()
     clear()
     run = next
-    key = opener = null
+    key = opener = offer = null
     after = -1
     edits.reset(run)
     history = historyFor(run)
@@ -174,6 +189,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     save()
     clear()
     history.state.open = history.state.wide = false
+    offer = null
     update()
     if (opener?.isConnected) focus(opener)
     if (!opener || document.activeElement !== opener) document.getElementById("viewer-toggle")?.focus()
@@ -195,7 +211,43 @@ export function createViewer(mount, {invoke, onState, describe}) {
     return load()
   }
 
-  async function open(request, expanded = history.state.wide) {
+  function accept() {
+    const request = offer
+    offer = null
+    return open(request)
+  }
+
+  function decline() {
+    offer = null
+    update()
+    focus(pane)
+  }
+
+  // The Orchestrator opens what matters by itself. It never replaces what the user opened or
+  // has started to read, never takes the keyboard, and never covers a message being written.
+  function suggest(request) {
+    if (request.run && request.run !== run) return
+    const item = current(), field = document.activeElement
+    const reading = opening > 0 || !mount.hidden && item && (touched || !item.shown)
+    const writing = mount.hidden && innerWidth < 960 && field?.matches("textarea, input") && field.value
+    if (!reading && !writing) return open(request, undefined, true)
+    if (reading && item && !request.line && request.path === item.path && (request.agent || "lead") === (item.agent || "lead") && initialMode(request) === item.mode) return
+    offer = request
+    update()
+  }
+  for (const kind of ["pointerdown", "wheel", "keydown"]) mount.addEventListener(kind, () => { touched = true }, {passive:true})
+
+  async function open(request, expanded = history.state.wide, quiet = false) {
+    if (quiet) return enter(request, expanded, quiet)
+    opening++
+    try {
+      return await enter(request, expanded, quiet)
+    } finally {
+      opening--
+    }
+  }
+
+  async function enter(request, expanded, quiet) {
     if (request?.run && request.run !== run) return
     save()
     if (request?.key != null) key = request.key
@@ -216,23 +268,29 @@ export function createViewer(mount, {invoke, onState, describe}) {
       } catch (reason) {
         result = {notice:String(reason)}
       } finally {
-        if (token === version) busy = false
+        if (token === version) {
+          busy = false
+          pane.removeAttribute("aria-busy")
+        }
       }
       if (token !== version) return
     }
-    if (!mount.contains(document.activeElement)) {
+    if (!mount.contains(document.activeElement) && !quiet) {
       opener = document.activeElement === document.body ? null : document.activeElement
     }
     if (request || !current()) history.push(request || {})
     history.state.open = true
     history.state.wide = expanded
+    if (quiet) offer = null
+    touched = false
     update()
-    focus(mount)
+    if (!quiet) focus(mount)
     return load(false, result)
   }
 
   function fileRequest(item) {
-    return {run, key, path:item.path, agent:item.agent, view:item.mode}
+    // A picture has no text diff, so a change to it shows the file.
+    return {run, key, path:item.path, agent:item.agent, view:item.mode === "diff" && item.path && pictured(item.path) ? "render" : item.mode}
   }
 
   async function reveal(browser) {
@@ -269,9 +327,11 @@ export function createViewer(mount, {invoke, onState, describe}) {
     path.textContent = path.title = full
     path.setAttribute("aria-label", full)
     choices.replaceChildren()
-    const render = /\.(?:svg|html?|md|markdown)$/i.test(full)
-    const diff = initialMode(item.request) === "diff" || item.mode === "diff" || !render && !/\.(?:png|jpe?g|webp|gif)$/i.test(full)
-    const options = diff ? [["diff","Diff"],["file","File"]] : render ? [["render","Render"],["file","Source"]] : []
+    const wants = initialMode(item.request) === "diff" || item.mode === "diff"
+    // Indented JSON reads the same either way, so it needs no second view.
+    const plain = family(full) === "json" && !minified(result.text || "")
+    const options = pictured(full) || result.kind === "binary" ? [] : wants || plain || !rendered(full)
+      ? [["diff","Diff"],[item.mode === "render" ? "render" : "file","File"]] : [["render","Render"],["file","Source"]]
     for (const [mode, label] of options) {
       const option = button("viewer-mode", label, () => {
         if (mode !== item.mode) change(mode)
@@ -325,6 +385,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
     const item = current()
     const token = ++version
     busy = true
+    pane.setAttribute("aria-busy", "true")
     if (!live) {
       if (pane.contains(document.activeElement) || footer.contains(document.activeElement) || document.activeElement === folder) focus(pane)
       reader.clear()
@@ -374,6 +435,7 @@ export function createViewer(mount, {invoke, onState, describe}) {
       focus(next || pane)
     }
     busy = false
+    pane.removeAttribute("aria-busy")
     save()
     if (dirty) schedule()
   }
@@ -405,6 +467,6 @@ export function createViewer(mount, {invoke, onState, describe}) {
     event.stopPropagation()
     close()
   }, true)
-  document.addEventListener("fern-view", event => open(event.detail))
-  return {open, toggle:() => mount.hidden ? open() : close(), wide, close, reset, file}
+  document.addEventListener("fern-view", ({detail}) => detail.from === "lead" ? suggest(detail) : open(detail))
+  return {open, toggle:() => mount.hidden ? offer ? accept() : open() : close(), wide, close, reset, file}
 }
