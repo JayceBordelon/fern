@@ -1,0 +1,35 @@
+diff --git a/src/migration/backfill.ts b/src/migration/backfill.ts
+new file mode 100644
+--- /dev/null
++++ b/src/migration/backfill.ts
+@@ -0,0 +1,30 @@
++import { regions } from "../db/regions"
++import { checkpoint } from "./change-log"
++import type { Migration } from "./migrate"
++import { tables } from "./tables"
++
++// Copies all rows in batches while writes continue. Returns the log position it
++// started at. replay() applies every later write from there.
++export async function backfill({ tenant, from, to }: Migration) {
++  const position = await checkpoint(tenant, from)
++  const [source, target] = [regions[from], regions[to]]
++  for (const table of tables) {
++    let last = "00000000-0000-0000-0000-000000000000"
++    for (;;) {
++      const batch = await source`
++        select id, md5(t::text) as checksum, to_jsonb(t) as row from ${source(table)} t
++        where tenant_id = ${tenant} and id > ${last}
++        order by id limit 500`
++      if (batch.length === 0) break
++      const inserted = await target`
++        insert into ${target(table)} as t ${target(batch.map(({ row }) => row))}
++        on conflict (id) do nothing returning id, md5(t::text) as checksum`
++      const checksums = new Map(batch.map(({ id, checksum }) => [id, checksum]))
++      for (const { id, checksum } of inserted) {
++        if (checksums.get(id) !== checksum) throw new Error(`Checksum mismatch in ${table}, row ${id}`)
++      }
++      last = batch.at(-1)!.id
++    }
++  }
++  return position
++}

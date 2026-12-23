@@ -1,3 +1,8 @@
 .vercel
 .env*
 docs/
+/index.md
+/privacy.*
+/terms.*
+/llms.txt
+/demo.js

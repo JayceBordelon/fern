@@ -1,0 +1,101 @@
+diff --git a/src/migration/migrate.ts b/src/migration/migrate.ts
+--- a/src/migration/migrate.ts
++++ b/src/migration/migrate.ts
+@@ -1,23 +1,21 @@
+-import { directory, type Region } from "../db/regions"
++import type { Region } from "../db/regions"
+ import { stores } from "../db/stores"
+ import { handle } from "../jobs/run"
+ import { backfill } from "./backfill"
+-import { cutOver } from "./cutover"
+ import { replay } from "./replay"
+ 
+ export interface Migration {
+   tenant: string
+   from: Region
+   to: Region
+ }
+ 
+ // Migrates a tenant to another region while it keeps taking writes.
+ export async function migrateTenant(migration: Migration) {
+   const { tenant, from, to } = migration
+   const position = await backfill(migration)
+   for (const store of stores) await store.backfill?.(tenant, from, to)
+   await replay(migration, position)
+-  await cutOver(directory, migration)
+ }
+ 
+ handle("migrate-region", ({ tenant_id }) => migrateTenant({ tenant: tenant_id, from: "us", to: "eu" }))
+diff --git a/src/migration/replay.ts b/src/migration/replay.ts
+--- a/src/migration/replay.ts
++++ b/src/migration/replay.ts
+@@ -1,13 +1,24 @@
+-import { regions } from "../db/regions"
+-import { applyChanges, readChanges } from "./change-log"
++import { directory, regions } from "../db/regions"
++import { applyChanges, blockWrites, checkpoint, readChanges } from "./change-log"
++import { cutOver } from "./cutover"
+ import type { Migration } from "./migrate"
+ 
+-// Replays writes that committed during the backfill. Cutover comes next.
+-export async function replay({ tenant, from, to }: Migration, position: bigint) {
+-  for (;;) {
+-    const batch = await readChanges(regions[from], tenant, position)
+-    if (batch.length === 0) return
+-    await applyChanges(regions[to], batch)
+-    position = batch.at(-1)!.id
++// Replays writes that committed during the backfill, then cuts over.
++export async function replay(migration: Migration, position: bigint) {
++  const { tenant, from, to } = migration
++  // Writes continue during these rounds, so each batch is smaller than the last.
++  // Every round ends at a position no open transaction can commit behind.
++  for (let round = 0; round < 3; round++) {
++    const end = await checkpoint(tenant, from)
++    await applyChanges(regions[to], await readChanges(regions[from], tenant, position, end))
++    position = end
+   }
++
++  // Block writes of this tenant, drain the log and flip the region in one
++  // transaction. Blocked writes continue in the new region after commit.
++  await directory.begin(async sql => {
++    await blockWrites(sql, tenant)
++    await applyChanges(regions[to], await readChanges(regions[from], tenant, position))
++    await cutOver(sql, migration)
++  })
+ }
+diff --git a/src/migration/rollback.ts b/src/migration/rollback.ts
+--- a/src/migration/rollback.ts
++++ b/src/migration/rollback.ts
+@@ -1,16 +1,14 @@
+ import { directory } from "../db/regions"
+ import { handle } from "../jobs/run"
+-import { cutOver } from "./cutover"
+ import type { Migration } from "./migrate"
+ import { replay } from "./replay"
+ 
+ // Replays writes made after cutover back to the source, which still has all
+ // rows from before.
+ export async function rollBack({ tenant, from, to }: Migration) {
+   const reverse = { tenant, from: to, to: from }
+   const [row] = await directory`select rollback_position from tenants where id = ${tenant}`
+   await replay(reverse, row.rollback_position)
+-  await cutOver(directory, reverse)
+ }
+ 
+ handle("roll-back-region", ({ tenant_id }) => rollBack({ tenant: tenant_id, from: "us", to: "eu" }))
+diff --git a/test/cutover-race.test.ts b/test/cutover-race.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/cutover-race.test.ts
+@@ -0,0 +1,11 @@
++import { expect, test } from "vitest"
++import { migrateTenant } from "../src/migration/migrate"
++import { lostWrites, seedTenant, startClients } from "./helpers"
++
++// Regression: writes committed between the last replay batch and cutover were lost.
++test.each(Array.from({ length: 200 }, (_, i) => i))("migration %i loses no writes under load", async () => {
++  const tenant = await seedTenant("us", { documents: 400 })
++  const clients = startClients(tenant, 24)
++  await migrateTenant({ tenant, from: "us", to: "eu" })
++  expect(await lostWrites(await clients.stop(), "eu")).toEqual([])
++})

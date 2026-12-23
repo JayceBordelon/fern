@@ -19,6 +19,9 @@
     frame.contentWindow?.postMessage(msg, location.origin);
   }
 
+  // The frame reaches a little past the text, so its focus outlines are not cut off.
+  frame.style.width = "calc(100% + 12px)";
+  frame.style.margin = "-6px -6px 0";
   frame.src = SRC + "?embed&theme=" + theme() + hashFor(place());
   syncLink();
 

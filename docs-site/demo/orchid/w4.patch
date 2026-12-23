@@ -1,0 +1,139 @@
+diff --git a/migrations/0096_change_log.sql b/migrations/0096_change_log.sql
+new file mode 100644
+--- /dev/null
++++ b/migrations/0096_change_log.sql
+@@ -0,0 +1,26 @@
++create table changes (
++  id bigint generated always as identity primary key,
++  tenant_id uuid not null,
++  "table" text not null,
++  row_id uuid not null,
++  row jsonb
++);
++create index on changes (tenant_id, id);
++
++-- Appends every write to the log in the same transaction. `row` is null for a delete.
++create function log_change() returns trigger language plpgsql as $$
++begin
++  insert into changes (tenant_id, "table", row_id, row)
++  values (coalesce(new.tenant_id, old.tenant_id), tg_table_name,
++    coalesce(new.id, old.id), to_jsonb(new));
++  return null;
++end $$;
++
++do $$
++declare name text;
++begin
++  foreach name in array array['documents', 'comments', 'invites', 'invoices', 'audit_log'] loop
++    execute format('create trigger log_change after insert or update or delete on %I
++      for each row execute function log_change()', name);
++  end loop;
++end $$;
+diff --git a/src/migration/change-log.ts b/src/migration/change-log.ts
+new file mode 100644
+--- /dev/null
++++ b/src/migration/change-log.ts
+@@ -0,0 +1,43 @@
++import type { ISql, Sql } from "postgres"
++import { directory, regions, type Region } from "../db/regions"
++
++export interface Change {
++  id: bigint
++  table: string
++  row_id: string
++  row: Record<string, string> | null
++}
++
++// FOR UPDATE conflicts with FOR SHARE in withTenant(): it waits for open write
++// transactions and blocks new ones until this transaction ends.
++export async function blockWrites(sql: ISql, tenant: string) {
++  await sql`set local lock_timeout = '500ms'`
++  await sql`select from tenants where id = ${tenant} for update`
++}
++
++export async function head(sql: ISql, tenant: string) {
++  const [log] = await sql<{ id: bigint }[]>`
++    select coalesce(max(id), 0) as id from changes where tenant_id = ${tenant}`
++  return log.id
++}
++
++// A position that no open transaction can still commit behind. max(id) alone is
++// not safe: identity values are assigned before commit.
++export const checkpoint = (tenant: string, region: Region) =>
++  directory.begin(async sql => {
++    await blockWrites(sql, tenant)
++    return head(regions[region], tenant)
++  })
++
++export const readChanges = (sql: Sql, tenant: string, after: bigint, until?: bigint) =>
++  sql<Change[]>`
++    select id, "table", row_id, row from changes
++    where tenant_id = ${tenant} and id > ${after}
++    ${until === undefined ? sql`` : sql`and id <= ${until}`}
++    order by id`
++
++// Applies entries in ID order in one transaction. Idempotent.
++export const applyChanges = (sql: Sql, changes: Change[]) =>
++  sql.begin(sql => changes.map(({ table, row_id, row }) => row
++    ? sql`insert into ${sql(table)} ${sql(row)} on conflict (id) do update set ${sql(row)}`
++    : sql`delete from ${sql(table)} where id = ${row_id}`))
+diff --git a/src/migration/migrate.ts b/src/migration/migrate.ts
+new file mode 100644
+--- /dev/null
++++ b/src/migration/migrate.ts
+@@ -0,0 +1,23 @@
++import { directory, type Region } from "../db/regions"
++import { stores } from "../db/stores"
++import { handle } from "../jobs/run"
++import { backfill } from "./backfill"
++import { cutOver } from "./cutover"
++import { replay } from "./replay"
++
++export interface Migration {
++  tenant: string
++  from: Region
++  to: Region
++}
++
++// Migrates a tenant to another region while it keeps taking writes.
++export async function migrateTenant(migration: Migration) {
++  const { tenant, from, to } = migration
++  const position = await backfill(migration)
++  for (const store of stores) await store.backfill?.(tenant, from, to)
++  await replay(migration, position)
++  await cutOver(directory, migration)
++}
++
++handle("migrate-region", ({ tenant_id }) => migrateTenant({ tenant: tenant_id, from: "us", to: "eu" }))
+diff --git a/src/migration/tables.ts b/src/migration/tables.ts
+new file mode 100644
+--- /dev/null
++++ b/src/migration/tables.ts
+@@ -0,0 +1,3 @@
++// Tenant tables in Postgres, parents before children. Pending jobs are moved by
++// src/jobs, not copied.
++export const tables = ["documents", "comments", "invites", "invoices", "audit_log"] as const
+diff --git a/test/migration.test.ts b/test/migration.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/migration.test.ts
+@@ -0,0 +1,19 @@
++import { expect, test } from "vitest"
++import { regionOf } from "../src/db/tenant"
++import { saveDocument } from "../src/documents/save"
++import { migrateTenant } from "../src/migration/migrate"
++import { rollBack } from "../src/migration/rollback"
++import { documents, seedTenant } from "./helpers"
++
++test("migrates a tenant, takes writes in the new region and rolls back", async () => {
++  const tenant = await seedTenant("us", { documents: 1200 })
++  const migration = { tenant, from: "us", to: "eu" } as const
++  await migrateTenant(migration)
++  expect(await regionOf(tenant)).toBe("eu")
++  expect(await documents(tenant, "eu")).toHaveLength(1200)
++
++  await saveDocument(tenant, crypto.randomUUID(), "Written after cutover")
++  await rollBack(migration)
++  expect(await regionOf(tenant)).toBe("us")
++  expect(await documents(tenant, "us")).toHaveLength(1201)
++})

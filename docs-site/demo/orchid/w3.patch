@@ -1,0 +1,200 @@
+diff --git a/migrations/0095_region.sql b/migrations/0095_region.sql
+new file mode 100644
+--- /dev/null
++++ b/migrations/0095_region.sql
+@@ -0,0 +1,2 @@
++alter table tenants
++  add column region text not null default 'us' check (region in ('us', 'eu'));
+diff --git a/src/audit/log.ts b/src/audit/log.ts
+--- a/src/audit/log.ts
++++ b/src/audit/log.ts
+@@ -1,6 +1,7 @@
+-import { sql } from "../db/pool"
++import { withTenant } from "../db/tenant"
+ 
+ export type AuditEvent = "member.added" | "member.removed" | "plan.changed"
+ 
+ export const audit = (tenant: string, who: string, event: AuditEvent) =>
+-  sql`insert into audit_log (tenant_id, who, event) values (${tenant}, ${who}, ${event})`
++  withTenant(tenant, sql => sql`
++    insert into audit_log (tenant_id, who, event) values (${tenant}, ${who}, ${event})`)
+diff --git a/src/billing/invoices.ts b/src/billing/invoices.ts
+--- a/src/billing/invoices.ts
++++ b/src/billing/invoices.ts
+@@ -1,4 +1,6 @@
+-import { sql } from "../db/pool"
++import { regions } from "../db/regions"
++import { regionOf } from "../db/tenant"
+ 
+-export const invoices = (tenant: string) =>
+-  sql`select * from invoices where tenant_id = ${tenant} order by issued_at desc limit 24`
++export const invoices = async (tenant: string) =>
++  regions[await regionOf(tenant)]`
++    select * from invoices where tenant_id = ${tenant} order by issued_at desc limit 24`
+diff --git a/src/comments/add.ts b/src/comments/add.ts
+--- a/src/comments/add.ts
++++ b/src/comments/add.ts
+@@ -1,5 +1,6 @@
+-import { sql } from "../db/pool"
++import { withTenant } from "../db/tenant"
+ 
+ export const addComment = (tenant: string, document: string, who: string, body: string) =>
+-  sql`insert into comments (tenant_id, document_id, who, body)
+-    values (${tenant}, ${document}, ${who}, ${body})`
++  withTenant(tenant, sql => sql`
++    insert into comments (tenant_id, document_id, who, body)
++    values (${tenant}, ${document}, ${who}, ${body})`)
+diff --git a/src/db/pool.ts b/src/db/pool.ts
+deleted file mode 100644
+--- a/src/db/pool.ts
++++ /dev/null
+@@ -1,3 +0,0 @@
+-import postgres from "postgres"
+-
+-export const sql = postgres(process.env.DATABASE_URL!)
+diff --git a/src/db/regions.ts b/src/db/regions.ts
+new file mode 100644
+--- /dev/null
++++ b/src/db/regions.ts
+@@ -0,0 +1,12 @@
++import postgres from "postgres"
++
++const connect = (url: string) => postgres(url, { types: { bigint: postgres.BigInt } })
++
++// One database per region. `directory` maps each tenant to its region and has its
++// own pool: writes blocked by a cutover must not hold the connections it needs.
++export const regions = {
++  us: connect(process.env.DATABASE_US_URL!),
++  eu: connect(process.env.DATABASE_EU_URL!),
++}
++export const directory = connect(process.env.DATABASE_US_URL!)
++export type Region = keyof typeof regions
+diff --git a/src/db/stores.ts b/src/db/stores.ts
+new file mode 100644
+--- /dev/null
++++ b/src/db/stores.ts
+@@ -0,0 +1,13 @@
++import type { Region } from "./regions"
++
++// A store outside Postgres that a tenant migration has to cover.
++export interface TenantStore {
++  // Before cutover, while writes continue.
++  backfill?(tenant: string, from: Region, to: Region): Promise<void>
++  // During cutover, while writes of this tenant are blocked.
++  drain?(tenant: string, from: Region, to: Region): Promise<void>
++  // After the migration is verified.
++  purge?(tenant: string, region: Region): Promise<void>
++}
++
++export const stores: TenantStore[] = []
+diff --git a/src/db/tenant.ts b/src/db/tenant.ts
+new file mode 100644
+--- /dev/null
++++ b/src/db/tenant.ts
+@@ -0,0 +1,22 @@
++import type { TransactionSql } from "postgres"
++import { directory, regions, type Region } from "./regions"
++
++type Work<T> = (sql: TransactionSql, region: Region) => Promise<T>
++
++// Every write goes through here. FOR SHARE on the tenant row pins its region
++// until commit, so a cutover waits for open write transactions.
++export const withTenant = <T>(tenant: string, work: Work<T>) =>
++  directory.begin(async sql => {
++    const [row] = await sql<{ region: Region }[]>`
++      select region from tenants where id = ${tenant} for share`
++    if (!row) throw new Error(`Unknown tenant ${tenant}`)
++    return regions[row.region].begin(sql => work(sql, row.region))
++  })
++
++// For reads. Takes no lock, so a read during a cutover can be stale.
++export async function regionOf(tenant: string) {
++  const [row] = await directory<{ region: Region }[]>`
++    select region from tenants where id = ${tenant}`
++  if (!row) throw new Error(`Unknown tenant ${tenant}`)
++  return row.region
++}
+diff --git a/src/documents/save.ts b/src/documents/save.ts
+--- a/src/documents/save.ts
++++ b/src/documents/save.ts
+@@ -1,12 +1,11 @@
+-import { sql } from "../db/pool"
++import { withTenant } from "../db/tenant"
+ 
+-export async function saveDocument(tenant: string, id: string, body: string) {
+-  await sql`
++export const saveDocument = (tenant: string, id: string, body: string) =>
++  withTenant(tenant, sql => sql`
+     insert into documents (id, tenant_id, body)
+     values (${id}, ${tenant}, ${body})
+-    on conflict (id) do update set body = excluded.body`
+-}
++    on conflict (id) do update set body = excluded.body`)
+ 
+-export async function deleteDocument(tenant: string, id: string) {
+-  await sql`delete from documents where id = ${id} and tenant_id = ${tenant}`
+-}
++export const deleteDocument = (tenant: string, id: string) =>
++  withTenant(tenant, sql => sql`
++    delete from documents where id = ${id} and tenant_id = ${tenant}`)
+diff --git a/src/jobs/queue.ts b/src/jobs/queue.ts
+--- a/src/jobs/queue.ts
++++ b/src/jobs/queue.ts
+@@ -1,14 +1,15 @@
+-import { sql } from "../db/pool"
++import { regions } from "../db/regions"
++import { withTenant } from "../db/tenant"
+ 
+-export async function enqueue(tenant: string, name: string, data: object) {
+-  await sql`insert into jobs (tenant_id, name, data) values (${tenant}, ${name}, ${sql.json({ ...data })})`
+-}
++export const enqueue = (tenant: string, name: string, data: object) =>
++  withTenant(tenant, sql => sql`
++    insert into jobs (tenant_id, name, data) values (${tenant}, ${name}, ${sql.json({ ...data })})`)
+ 
+ export async function nextJob() {
+-  const [job] = await sql`
++  const [job] = await regions.us`
+     update jobs set started_at = now() where id = (
+       select id from jobs where started_at is null
+       order by id limit 1 for update skip locked)
+     returning *`
+   return job
+ }
+diff --git a/src/members/invite.ts b/src/members/invite.ts
+--- a/src/members/invite.ts
++++ b/src/members/invite.ts
+@@ -1,7 +1,8 @@
+ import { audit } from "../audit/log"
+-import { sql } from "../db/pool"
++import { withTenant } from "../db/tenant"
+ 
+ export async function invite(tenant: string, who: string, email: string) {
+-  await sql`insert into invites (tenant_id, email) values (${tenant}, ${email})`
++  await withTenant(tenant, sql => sql`
++    insert into invites (tenant_id, email) values (${tenant}, ${email})`)
+   await audit(tenant, who, "member.added")
+ }
+diff --git a/test/region-lock.test.ts b/test/region-lock.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/region-lock.test.ts
+@@ -0,0 +1,18 @@
++import { expect, test } from "vitest"
++import { directory } from "../src/db/regions"
++import { withTenant } from "../src/db/tenant"
++import { seedTenant, sleep } from "./helpers"
++
++test("the region cannot change while a write transaction is open", async () => {
++  const tenant = await seedTenant("us")
++  const order: string[] = []
++  const write = withTenant(tenant, async () => {
++    await sleep(50)
++    order.push("write")
++  })
++  await sleep(10)
++  await directory`update tenants set region = 'eu' where id = ${tenant}`
++  order.push("cutover")
++  await write
++  expect(order).toEqual(["write", "cutover"])
++})

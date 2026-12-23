@@ -1,0 +1,93 @@
+diff --git a/src/exports/nightly.ts b/src/exports/nightly.ts
+--- a/src/exports/nightly.ts
++++ b/src/exports/nightly.ts
+@@ -1,8 +1,12 @@
+ import { presign, putFile } from "../files/store"
+ import { archive } from "./archive"
+ 
++// putFile() selects the bucket, so the archive stays in the tenant's region.
+ export async function exportTenant(tenant: string) {
+   const name = `exports/${new Date().toISOString().slice(0, 10)}.zip`
+   await putFile(tenant, name, await archive(tenant))
+-  return presign(tenant, name)
++  return name
+ }
++
++// Presigned on request. A stored URL would resolve to the old bucket after cutover.
++export const exportUrl = (tenant: string, name: string) => presign(tenant, name)
+diff --git a/src/jobs/queue.ts b/src/jobs/queue.ts
+--- a/src/jobs/queue.ts
++++ b/src/jobs/queue.ts
+@@ -1,15 +1,26 @@
+-import { regions } from "../db/regions"
++import { regions, type Region } from "../db/regions"
++import { stores } from "../db/stores"
+ import { withTenant } from "../db/tenant"
+ 
+ export const enqueue = (tenant: string, name: string, data: object) =>
+   withTenant(tenant, sql => sql`
+     insert into jobs (tenant_id, name, data) values (${tenant}, ${name}, ${sql.json({ ...data })})`)
+ 
+-export async function nextJob() {
+-  const [job] = await regions.us`
++// Each region processes its own jobs.
++export async function nextJob(region: Region) {
++  const [job] = await regions[region]`
+     update jobs set started_at = now() where id = (
+       select id from jobs where started_at is null
+       order by id limit 1 for update skip locked)
+     returning *`
+   return job
+ }
++
++// Moves pending jobs instead of copying them, so no job runs twice.
++stores.push({
++  async drain(tenant, from, to) {
++    const pending = await regions[from]`
++      delete from jobs where tenant_id = ${tenant} and started_at is null returning *`
++    if (pending.length > 0) await regions[to]`insert into jobs ${regions[to](pending)}`
++  },
++})
+diff --git a/src/redis.ts b/src/redis.ts
+--- a/src/redis.ts
++++ b/src/redis.ts
+@@ -1,3 +1,6 @@
+ import { Redis } from "ioredis"
+ 
+-export const redis = new Redis(process.env.REDIS_URL!)
++export const redis = {
++  us: new Redis(process.env.REDIS_US_URL!),
++  eu: new Redis(process.env.REDIS_EU_URL!),
++}
+diff --git a/src/webhooks/retry.ts b/src/webhooks/retry.ts
+--- a/src/webhooks/retry.ts
++++ b/src/webhooks/retry.ts
+@@ -1,9 +1,25 @@
++import type { Region } from "../db/regions"
++import { stores } from "../db/stores"
++import { withTenant } from "../db/tenant"
+ import { redis } from "../redis"
+ 
+-// Failed deliveries with their full payload, retried for up to 7 days.
++// Failed deliveries with their full payload, retried for up to 7 days. The
++// payload is tenant data, so it stays in the tenant's region.
+ const key = "webhook-retries"
+ 
+ export const scheduleRetry = (tenant: string, hook: object, at: number) =>
+-  redis.zadd(key, at, JSON.stringify({ tenant, hook }))
++  withTenant(tenant, (sql, region) => redis[region].zadd(key, at, JSON.stringify({ tenant, hook })))
+ 
+-export const dueRetries = (now: number) => redis.zrangebyscore(key, 0, now)
++export const dueRetries = (region: Region, now: number) => redis[region].zrangebyscore(key, 0, now)
++
++stores.push({
++  async drain(tenant, from, to) {
++    const entries = await redis[from].zrange(key, 0, -1, "WITHSCORES")
++    for (let i = 0; i < entries.length; i += 2) {
++      const [entry, at] = entries.slice(i, i + 2)
++      if (JSON.parse(entry).tenant !== tenant) continue
++      // zrem returns 0 if another process has already taken the entry.
++      if (await redis[from].zrem(key, entry)) await redis[to].zadd(key, at, entry)
++    }
++  },
++})

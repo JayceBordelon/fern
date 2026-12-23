@@ -1,0 +1,67 @@
+diff --git a/src/files/backfill.ts b/src/files/backfill.ts
+new file mode 100644
+--- /dev/null
++++ b/src/files/backfill.ts
+@@ -0,0 +1,31 @@
++import { CopyObjectCommand, DeleteObjectCommand, paginateListObjectsV2 } from "@aws-sdk/client-s3"
++import type { Region } from "../db/regions"
++import { stores } from "../db/stores"
++import { buckets } from "./store"
++
++async function* list(tenant: string, region: Region) {
++  const { s3: client, Bucket } = buckets[region]
++  for await (const { Contents = [] } of paginateListObjectsV2({ client }, { Bucket, Prefix: `${tenant}/` })) yield* Contents
++}
++
++// Copies objects that are missing in the target bucket or have another ETag.
++async function copyMissing(tenant: string, from: Region, to: Region) {
++  const present = new Set<string>()
++  for await (const { Key, ETag } of list(tenant, to)) present.add(Key! + ETag)
++  for await (const { Key, ETag } of list(tenant, from)) {
++    if (present.has(Key! + ETag)) continue
++    await buckets[to].s3.send(new CopyObjectCommand({
++      Bucket: buckets[to].Bucket, Key, CopySource: encodeURI(`${buckets[from].Bucket}/${Key}`),
++    }))
++  }
++}
++
++// The second pass runs while writes are blocked and copies only the delta.
++stores.push({
++  backfill: copyMissing,
++  drain: copyMissing,
++  async purge(tenant, region) {
++    const { s3, Bucket } = buckets[region]
++    for await (const { Key } of list(tenant, region)) await s3.send(new DeleteObjectCommand({ Bucket, Key }))
++  },
++})
+diff --git a/src/files/store.ts b/src/files/store.ts
+--- a/src/files/store.ts
++++ b/src/files/store.ts
+@@ -1,11 +1,22 @@
+ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3"
+ import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
++import { regionOf, withTenant } from "../db/tenant"
+ 
+-const s3 = new S3Client({ region: "us-east-1" })
+-const Bucket = "orchid-files"
++export const buckets = {
++  us: { s3: new S3Client({ region: "us-east-1" }), Bucket: "orchid-files" },
++  eu: { s3: new S3Client({ region: "eu-central-1" }), Bucket: "orchid-files-eu" },
++}
+ 
++// Runs inside withTenant(), so a cutover waits for uploads in progress.
+ export const putFile = (tenant: string, name: string, Body: Buffer) =>
+-  s3.send(new PutObjectCommand({ Bucket, Key: `${tenant}/${name}`, Body }))
++  withTenant(tenant, async (sql, region) => {
++    const { s3, Bucket } = buckets[region]
++    await s3.send(new PutObjectCommand({ Bucket, Key: `${tenant}/${name}`, Body }))
++  })
+ 
+-export const presign = (tenant: string, name: string) =>
+-  getSignedUrl(s3, new GetObjectCommand({ Bucket, Key: `${tenant}/${name}` }), { expiresIn: 3600 })
++// The URL names the bucket. One issued before cutover resolves to the old bucket
++// until it expires (1 h), so presign per request and never store a URL.
++export async function presign(tenant: string, name: string) {
++  const { s3, Bucket } = buckets[await regionOf(tenant)]
++  return getSignedUrl(s3, new GetObjectCommand({ Bucket, Key: `${tenant}/${name}` }), { expiresIn: 3600 })
++}

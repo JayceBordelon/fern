@@ -1,0 +1,549 @@
+{
+  "run": "r7c1e0b52a94d4f6e8a3b5d0c9f218e64",
+  "workspace": "/work/orchid",
+  "lead": {"model": "claude-opus-5-6", "effort": "medium"},
+  "plan": [
+    "Explore: audit data stores, trace database routing",
+    "Interface: region resolver, port all call sites",
+    "Implement: five tasks with disjoint file ownership",
+    "Verify: E2E migration under write load, independent code review"
+  ],
+  "tasks": {
+    "t1": {
+      "title": "Audit customer data stores", "kind": "explore", "role": "explorer",
+      "brief": "List every store that holds tenant data: tables, buckets, indexes, queues, caches, logs, backups. Name the code path that writes to each one.\nConstraint: read-only.\nDone when: the list is diffed against #2318.",
+      "rubric": [
+        ["N1", "research", "The list has stores or \"none\" for each of: tables, buckets, indexes, queues, caches, logs, backups.", "Read the list by kind.", "task", "tables, buckets, indexes, queues, caches, logs, backups"],
+        ["N2", "research", "Each store on the list has the file and line that writes to it.", "Open each place.", "task", "Name the code path that writes to each one."],
+        ["N3", "research", "Stores that are only in the list or only in #2318 are named.", "Compare the two.", "task", "the list is diffed against #2318"],
+        ["I1", "implementation", "The working tree is unchanged.", "git status --porcelain prints nothing.", "task", "read-only"]
+      ]
+    },
+    "t2": {
+      "title": "Trace request to database routing", "kind": "explore", "role": "explorer",
+      "brief": "Trace an API request, a background job and a script down to Postgres. Report where the connection is selected and every call site.\nConstraint: read-only.\nDone when: all call sites are counted.",
+      "rubric": [
+        ["N1", "research", "The answer names the line that creates the connection and the number of its imports, and a search shows both.", "grep -rn 'db/pool' src scripts", "task", "Report where the connection is selected and every call site."]
+      ]
+    },
+    "t3": {
+      "title": "Region resolver interface", "kind": "implement_hard", "role": "architect", "after": ["t1", "t2"],
+      "brief": "Interface: withTenant() for writes, regionOf() for reads, TenantStore for stores outside Postgres.\nConstraints: existing tenants stay in the US, the region cannot change while a write transaction is open. t4 to t8 depend on these signatures.\nOwns: src/db, and all 61 call sites.\nDone when: pnpm test passes against both databases.",
+      "rubric": [
+        ["C1", "correctness", "A tenant’s region cannot change while one of its write transactions is open.", "Run test/region-lock.test.ts and name the lock.", "task", "the region cannot change while a write transaction is open"],
+        ["A1", "api", "src/db exports withTenant(), regionOf() and TenantStore.", "Read its exports.", "task", "withTenant() for writes, regionOf() for reads, TenantStore for stores outside Postgres"],
+        ["D1", "data", "After the schema migration the existing tenants are in the US.", "Migrate a copy that has tenants.", "task", "existing tenants stay in the US"],
+        ["I1", "implementation", "src and scripts no longer import src/db/pool.ts.", "grep -rn 'db/pool' src scripts prints nothing.", "task", "all 61 call sites"],
+        ["T1", "tests", "pnpm test passes against both databases, and the diff skips no test.", "Run it. Search the diff for skip and only.", "task", "pnpm test passes against both databases"]
+      ]
+    },
+    "t4": {
+      "title": "Live tenant migration", "kind": "long_horizon", "role": "planner", "after": ["t3"],
+      "brief": "Interface: migrateTenant(), rollBack().\nConstraints: the tenant keeps taking writes, no write is lost, rollback works until the source is purged.\nOwns: src/migration and its schema migrations. Define the change log interface first, then split where files are disjoint.\nDone when: test/migration.test.ts passes.",
+      "rubric": [
+        ["C1", "correctness", "After migrateTenant() the tenant is in the EU, and its documents are there.", "pnpm test test/migration.test.ts", "task", "test/migration.test.ts passes"],
+        ["C2", "correctness", "After rollBack() a document written in the EU is in the US.", "pnpm test test/migration.test.ts", "task", "rollback works until the source is purged"],
+        ["D1", "data", "No write that a client saw confirmed is missing after cutover.", "Migrate while clients write, then look for each write in the EU.", "task", "no write is lost"],
+        ["C3", "correctness", "Inserts, updates and deletes on the tables in tables.ts go to the change log.", "Compare the triggers in 0096_change_log.sql with tables.ts.", "task", "the tenant keeps taking writes"],
+        ["I1", "implementation", "The diff changes only src/migration, its schema migrations and test.", "git diff --name-only", "task", "src/migration and its schema migrations"],
+        ["T1", "tests", "pnpm test passes, and the diff skips no test.", "Run it. Search the diff for skip and only.", "practice", "The tests pass and none is switched off"]
+      ]
+    },
+    "t5": {
+      "title": "Regional object storage and presigned URLs", "kind": "implement", "role": "coder", "after": ["t3"],
+      "brief": "Store objects in the bucket of the tenant’s region, presign URLs for that bucket, backfill objects before cutover.\nInterface: implements TenantStore.\nOwns: src/files.\nDone when: a second backfill copies only the delta.",
+      "rubric": [
+        ["C1", "correctness", "putFile() writes to the bucket of the tenant’s region.", "Upload for a tenant in the US and one in the EU, then list both buckets.", "task", "Store objects in the bucket of the tenant’s region"],
+        ["C2", "correctness", "A URL presigned after a cutover names the new bucket.", "Call presign() before and after the region flips.", "task", "presign URLs for that bucket"],
+        ["C3", "correctness", "A second backfill() copies only objects that are missing or have another ETag.", "Change 1 of 400 objects between two runs and count the copies.", "task", "a second backfill copies only the delta"],
+        ["I1", "implementation", "The diff changes only src/files.", "git diff --name-only", "task", "Owns: src/files."],
+        ["T1", "tests", "pnpm test passes, and the diff skips no test.", "Run it. Search the diff for skip and only.", "practice", "The tests pass and none is switched off"]
+      ]
+    },
+    "t6": {
+      "title": "Per-region search index", "kind": "implement", "role": "coder", "after": ["t3"],
+      "brief": "One index per region. A search never returns fewer hits after cutover than before.\nInterface: implements TenantStore.\nOwns: src/search.\nDone when: a document count mismatch aborts the cutover.",
+      "rubric": [
+        ["C1", "correctness", "search() queries the index of the tenant’s region.", "Read src/search/index.ts.", "task", "One index per region."],
+        ["C2", "correctness", "If the target index lacks a document, the cutover throws and the tenant stays in the US.", "Delete one document from the EU index, then migrate.", "task", "a document count mismatch aborts the cutover"],
+        ["C3", "correctness", "After cutover a search has as many hits as before.", "Search for one word before and after.", "task", "A search never returns fewer hits after cutover than before."],
+        ["I1", "implementation", "The diff changes only src/search.", "git diff --name-only", "task", "Owns: src/search."],
+        ["T1", "tests", "pnpm test passes, and the diff skips no test.", "Run it. Search the diff for skip and only.", "practice", "The tests pass and none is switched off"]
+      ]
+    },
+    "t7": {
+      "title": "Background jobs, webhooks, exports", "kind": "implement", "role": "coder", "after": ["t3"],
+      "brief": "Run jobs, webhook retries and exports in the tenant’s region. No job runs twice.\nInterface: implements TenantStore for pending jobs and retries.\nOwns: src/jobs, src/webhooks, src/exports, src/redis.ts.\nDone when: pending jobs and retries continue in the new region.",
+      "added": "Also covers two stores missing from #2318, found by w1: webhook retries in Redis, nightly exports in S3.",
+      "rubric": [
+        ["C1", "correctness", "A job that is pending at cutover runs once, in the new region.", "Migrate with 100 pending jobs and count the runs per region.", "task", "No job runs twice."],
+        ["C2", "correctness", "A webhook retry scheduled before cutover is sent once, from the new region.", "Migrate with 100 scheduled retries and count the requests.", "task", "pending jobs and retries continue in the new region"],
+        ["C3", "correctness", "A nightly export is stored in the bucket of the tenant’s region.", "Run one for a tenant in the EU, then list both buckets.", "task", "Run jobs, webhook retries and exports in the tenant’s region."],
+        ["I1", "implementation", "The diff changes only src/jobs, src/webhooks, src/exports and src/redis.ts.", "git diff --name-only", "task", "Owns: src/jobs, src/webhooks, src/exports, src/redis.ts."],
+        ["T1", "tests", "pnpm test passes, and the diff skips no test.", "Run it. Search the diff for skip and only.", "practice", "The tests pass and none is switched off"]
+      ]
+    },
+    "t8": {
+      "title": "Settings UI and audit log", "kind": "implement", "role": "coder", "after": ["t3"],
+      "brief": "Show the region in settings, let an admin start a migration and follow its progress, write an audit event. Includes the plan check and UI strings.\nConstraint: behind the region_migration flag.\nOwns: src/settings, src/audit, src/billing/plans.ts.\nDone when: a tenant on the team plan cannot start one.",
+      "rubric": [
+        ["C1", "correctness", "Settings shows the region the tenant is in.", "Open it for a tenant in the US and one in the EU.", "task", "Show the region in settings"],
+        ["C2", "correctness", "Starting a migration writes one audit event with the tenant and the person.", "Start one and read audit_log.", "task", "write an audit event"],
+        ["S1", "security-access", "startMigration() refuses a tenant on the team plan.", "Call it without the UI.", "task", "a tenant on the team plan cannot start one"],
+        ["S2", "security-access", "With region_migration off, startMigration() refuses a tenant on the business plan.", "Call it without the UI.", "task", "behind the region_migration flag"],
+        ["W1", "interface-states", "While a migration runs, the card shows its progress and no start button.", "Open it at a progress of 0.4.", "task", "follow its progress"],
+        ["U1", "accessibility-controls", "The button and the progress bar each have a name in the accessibility tree.", "Read the tree.", "project", "AGENTS.md"],
+        ["I1", "implementation", "The diff changes only src/settings, src/audit and src/billing/plans.ts.", "git diff --name-only", "task", "Owns: src/settings, src/audit, src/billing/plans.ts."],
+        ["T1", "tests", "pnpm test passes, and the diff skips no test.", "Run it. Search the diff for skip and only.", "practice", "The tests pass and none is switched off"]
+      ]
+    },
+    "t9": {
+      "title": "E2E migration under write load", "kind": "implement", "role": "tester", "after": ["t4", "t5", "t6", "t7", "t8"],
+      "brief": "Migrate a seeded tenant while 48 clients write to it.\nAssert: 0 lost writes, writes blocked for less than 1 s, no tenant data left in the US after purge.\nOwns: test/e2e.\nConstraint: report failures, do not fix them.",
+      "rubric": [
+        ["C1", "tests", "The test fails if a write of the 48 clients is missing after cutover.", "Read the assertion, then run the test.", "task", "0 lost writes"],
+        ["C2", "tests", "It fails if a write takes 1 s or longer.", "Read the assertion.", "task", "writes blocked for less than 1 s"],
+        ["C3", "tests", "After the purge it looks for tenant data in Postgres, S3, Elasticsearch, jobs and webhook retries.", "Read what residualData() opens.", "task", "no tenant data left in the US after purge"],
+        ["E1", "handover", "What the report says about the lost writes holds.", "Run the test again.", "practice", "What the report says is true"],
+        ["I1", "implementation", "The diff changes only test/e2e.", "git diff --name-only", "task", "Owns: test/e2e."]
+      ]
+    },
+    "t10": {
+      "title": "Independent code review", "kind": "review", "role": "reviewer", "after": ["t9"],
+      "brief": "Review the full diff. Look for tenant data left in the source region, lost writes and migrations that cannot roll back.\nConstraint: read-only. Send each finding to the agent that owns the code.\nDone when: no finding is open.",
+      "rubric": [
+        ["J1", "review", "The review names what removes the tenant’s data from the source in Postgres, S3, Elasticsearch, jobs and webhook retries.", "Open the five places.", "task", "Look for tenant data left in the source region, lost writes and migrations that cannot roll back."],
+        ["J2", "review", "It names what keeps a write from being lost at cutover.", "Open the place.", "task", "Look for tenant data left in the source region, lost writes and migrations that cannot roll back."],
+        ["J3", "review", "It names what a rollback replays and which function ends that option.", "Open both places.", "task", "Look for tenant data left in the source region, lost writes and migrations that cannot roll back."],
+        ["J4", "review", "Each finding is true and has a file, a line, a trigger and the wrong result.", "Follow each finding in the code.", "practice", "The findings are true"],
+        ["J5", "review", "Each finding is fixed and merged, or closed with a reason.", "Read the diff of each fix.", "task", "no finding is open"],
+        ["I1", "implementation", "The review changes no file.", "git status --porcelain prints nothing.", "task", "read-only"]
+      ]
+    },
+    "t11": {
+      "title": "Backfill with checksums", "kind": "implement", "role": "coder",
+      "brief": "Copy all rows of a tenant in batches while writes continue. Compare a checksum per row. Safe to rerun.\nInterface: backfill() returns the change log position it started at.\nOwns: src/migration/backfill.ts."
+    },
+    "t12": {
+      "title": "Change log replay", "kind": "implement", "role": "coder",
+      "brief": "Apply every write after the backfill’s start position, in ID order. Idempotent.\nInterface: replay(migration, position).\nOwns: src/migration/replay.ts."
+    },
+    "t13": {
+      "title": "Cutover and rollback", "kind": "implement", "role": "coder",
+      "brief": "Flip the tenant’s region. Keep the source rows until the migration is verified, then purge them. Rollback works until then.\nInterface: cutOver(), purgeSource(), rollBack().\nOwns: src/migration/cutover.ts, rollback.ts."
+    },
+    "t14": {
+      "title": "200 migrations under load", "kind": "quick", "role": "tester",
+      "brief": "Run pnpm test test/cutover-race.test.ts in this folder. It takes a few minutes.\nConstraint: change nothing.\nReport: how many of the 200 migrations lost a write, with the output of each one that did."
+    }
+  },
+  "agents": {
+    "w1": {
+      "task": "t1", "model": "claude-haiku-5-5", "effort": "medium",
+      "steps": ["Reading 94 schema migrations", "Tracing write paths", "Checking queues, logs, backups", "Diffing against #2318"],
+      "result": "11 stores hold tenant data. Two are missing from #2318: webhook retries in Redis and nightly exports in S3."
+    },
+    "w2": {
+      "task": "t2", "model": "gpt-6-luna", "effort": "high",
+      "steps": ["Tracing the API router", "Tracing jobs and scripts", "Counting call sites"],
+      "result": "All 61 call sites import one global pool from src/db/pool.ts."
+    },
+    "w3": {
+      "task": "t3", "model": "claude-opus-5-6", "effort": "high",
+      "steps": ["Defining withTenant()", "Adding the EU database", "Porting 61 call sites", "Testing the region lock"],
+      "result": "withTenant() resolves the region and holds a row lock until commit. regionOf() serves reads. All 61 call sites are ported."
+    },
+    "w4": {
+      "task": "t4", "model": "claude-opus-5-6", "effort": "medium",
+      "steps": ["Defining the change log interface", "Splitting into child tasks", "Merging three branches", "Running the migration test"],
+      "result": "Live migration and rollback work, test/migration.test.ts passes."
+    },
+    "w5": {
+      "task": "t5", "model": "gemini-4-neon", "effort": "medium",
+      "steps": ["Selecting the bucket by region", "Presigning per region", "Backfilling objects", "Copying the delta at cutover"],
+      "result": "Objects are stored and presigned in the tenant’s region. The backfill copies only missing objects."
+    },
+    "w6": {
+      "task": "t6", "model": "gpt-6.3-astra", "effort": "medium",
+      "steps": ["Creating an index per region", "Backfilling documents", "Comparing document counts"],
+      "result": "One index per region. A document count mismatch aborts the cutover."
+    },
+    "w7": {
+      "task": "t7", "model": "gpt-6.2-sol", "effort": "medium",
+      "steps": ["Dequeuing jobs per region", "Moving pending jobs", "Moving webhook retries", "Moving nightly exports"],
+      "result": "Jobs, webhook retries and exports run in the tenant’s region. Pending jobs move during cutover."
+    },
+    "w8": {
+      "task": "t8", "model": "claude-sonnet-5-6", "effort": "medium",
+      "steps": ["Adding the region to settings", "Polling migration progress", "Writing audit events"],
+      "result": "Settings shows the region and starts a migration behind region_migration.",
+      "again": {"steps": ["Logging completion and rollback"], "result": "The audit log records completion and rollback."}
+    },
+    "w9": {
+      "task": "t11", "model": "gpt-6.2-sol", "effort": "medium",
+      "steps": ["Copying in batches of 500", "Comparing row checksums", "Making reruns idempotent"],
+      "result": "Backfill in batches of 500 with an MD5 checksum per row. Reruns skip existing rows."
+    },
+    "w10": {
+      "task": "t12", "model": "gemini-4-hydrogen", "effort": "medium",
+      "steps": ["Reading the change log", "Applying entries in order", "Testing deletes"],
+      "result": "Replays the change log in ID order until it is empty. Idempotent."
+    },
+    "w11": {
+      "task": "t13", "model": "claude-sonnet-5-6", "effort": "medium",
+      "steps": ["Flipping the region", "Implementing rollback", "Purging the source"],
+      "result": "Cutover is one UPDATE. Rollback replays the target’s change log to the source."
+    },
+    "w12": {
+      "task": "t9", "model": "gpt-6.3-astra", "effort": "medium",
+      "steps": ["Seeding a test tenant", "Migrating under write load", "Comparing every write"],
+      "result": "14 of 48,210 writes lost, all committed between the last replay batch and cutover. The test fails until that is fixed."
+    },
+    "w13": {
+      "task": "t4", "model": "claude-opus-5-6", "effort": "high",
+      "steps": ["Reproducing the lost writes", "Adding log checkpoints", "Cutting over in one transaction", "Running 200 migrations under load"],
+      "result": "Drain and cutover share one transaction. 200 migrations under load, 0 writes lost."
+    },
+    "w14": {
+      "task": "t14", "model": "claude-haiku-5-5", "effort": "medium",
+      "steps": ["Running the migrations", "Counting lost writes"],
+      "result": "200 of 200 migrations passed, 0 writes lost."
+    },
+    "w15": {
+      "task": "t10", "model": "gemini-4-carbon", "effort": "medium",
+      "steps": ["Reading the full diff", "Tracing the rollback path", "Checking audit events"],
+      "result": "1 finding, missing audit events, fixed by w8. No open findings."
+    }
+  },
+  "grades": {
+    "t1": [[
+      ["N1", "pass", "7 of 7 kinds, 11 stores."],
+      ["N2", "pass", "11 of 11. Webhook retries: src/webhooks/retry.ts:7, exports: src/exports/nightly.ts:6."],
+      ["N3", "pass", "2 are missing from #2318: webhook retries in Redis and nightly exports in S3."],
+      ["I1", "pass", "No output."]
+    ]],
+    "t2": [[
+      ["N1", "pass", "src/db/pool.ts:3, 61 imports."]
+    ]],
+    "t3": [[
+      ["C1", "pass", "src/db/tenant.ts:11 holds the tenant row FOR SHARE. Order in the test: write, then cutover."],
+      ["A1", "pass", "src/db/tenant.ts:8 and :17, src/db/stores.ts:4."],
+      ["D1", "pass", "migrations/0095_region.sql:2 sets the default \"us\"."],
+      ["I1", "pass", "No match. 61 call sites are ported."],
+      ["T1", "pass", "1,204 passed, 0 skipped."]
+    ]],
+    "t4": [[
+      ["C1", "pass", "1,200 of 1,200 documents in the EU."],
+      ["C2", "pass", "1,201 of 1,201 documents in the US, with the new one."],
+      ["D1", "pass", "0 of 1,940 missing with 4 clients."],
+      ["C3", "pass", "migrations/0096_change_log.sql:22 and src/migration/tables.ts:3 name the same tables."],
+      ["I1", "pass", "12 files."],
+      ["T1", "pass", "1,207 passed, 0 skipped."]
+    ], [
+      ["D1", "fail", "14 of 48,210 missing with 48 clients, all committed between the last replay batch and cutover.", "w12"]
+    ], [
+      ["D1", "fail", "src/migration/replay.ts:9 returns on an empty log, then src/migration/migrate.ts:20 flips the region. Nothing blocks writes in between.", "lead", "Writes committed between the last replay batch and cutover are lost, 14 of 48,210 with 48 clients. Block the tenant’s writes, drain the log and flip the region in one transaction. Reproduce it with pnpm test test/e2e."]
+    ], [
+      ["C1", "pass", "1,200 of 1,200 documents in the EU."],
+      ["C2", "pass", "1,201 of 1,201 documents in the US, with the new one."],
+      ["D1", "pass", "0 of 48,210 missing with 48 clients. src/migration/replay.ts:19 to :23 drains the log and flips the region in one transaction."],
+      ["C3", "pass", "migrations/0096_change_log.sql:22 and src/migration/tables.ts:3 name the same tables."],
+      ["I1", "pass", "13 files."],
+      ["T1", "pass", "1,408 passed, 0 skipped."]
+    ]],
+    "t5": [[
+      ["C1", "pass", "src/files/store.ts:13. One file in each bucket."],
+      ["C2", "pass", "src/files/store.ts:20 reads the region per call. The bucket is orchid-files-eu."],
+      ["C3", "pass", "400 copies, then 1."],
+      ["I1", "pass", "2 files."],
+      ["T1", "pass", "1,204 passed, 0 skipped."]
+    ]],
+    "t6": [[
+      ["C1", "pass", "src/search/index.ts:10 selects the client with regionOf()."],
+      ["C2", "pass", "src/search/backfill.ts:25: \"Search index has 1199 of 1200 documents\". The tenant is still in the US."],
+      ["C3", "pass", "312 hits before, 312 after."],
+      ["I1", "pass", "2 files."],
+      ["T1", "pass", "1,204 passed, 0 skipped."]
+    ]],
+    "t7": [[
+      ["C1", "pass", "100 runs in the EU, 0 in the US. src/jobs/queue.ts:23 moves the rows."],
+      ["C2", "pass", "100 requests from the EU, 0 from the US. src/webhooks/retry.ts:22 adds an entry only after zrem removed it."],
+      ["C3", "pass", "1 archive in the EU, 0 in the US. src/exports/nightly.ts:7 calls putFile()."],
+      ["I1", "pass", "4 files."],
+      ["T1", "pass", "1,204 passed, 0 skipped."]
+    ]],
+    "t8": [[
+      ["C1", "pass", "src/settings/region.tsx:10: \"United States\" and \"European Union\"."],
+      ["C2", "pass", "src/settings/migrate.ts:12. 1 row, region.migration_started."],
+      ["S1", "pass", "src/settings/migrate.ts:11 throws \"Region migration is not enabled\"."],
+      ["S2", "pass", "src/settings/migrate.ts:8 reads the flag. Same error."],
+      ["W1", "pass", "src/settings/region.tsx:11 and :12."],
+      ["U1", "pass", "\"Migrate to the EU\" and \"Migration to the EU\"."],
+      ["I1", "pass", "6 files."],
+      ["T1", "pass", "1,204 passed, 0 skipped."]
+    ], [
+      ["C1", "pass", "src/settings/region.tsx:10: \"United States\" and \"European Union\"."],
+      ["C2", "pass", "src/settings/migrate.ts:13. 1 row, region.migration_started."],
+      ["S1", "pass", "src/settings/migrate.ts:12 throws \"Region migration is not enabled\"."],
+      ["S2", "pass", "src/settings/migrate.ts:9 reads the flag. Same error."],
+      ["W1", "pass", "src/settings/region.tsx:11 and :12."],
+      ["U1", "pass", "\"Migrate to the EU\" and \"Migration to the EU\"."],
+      ["I1", "pass", "6 files."],
+      ["T1", "pass", "1,204 passed, 0 skipped."]
+    ]],
+    "t9": [[
+      ["C1", "pass", "test/e2e/migration.test.ts:14. My run fails there."],
+      ["C2", "pass", "test/e2e/migration.test.ts:15, 1,000 ms."],
+      ["C3", "pass", "It opens all five."],
+      ["E1", "pass", "My run lost writes too, 11 of 47,932, in the same gap."],
+      ["I1", "pass", "1 file."]
+    ]],
+    "t10": [[
+      ["J1", "pass", "src/migration/cutover.ts:23, src/files/backfill.ts:29, src/search/backfill.ts:28, src/jobs/queue.ts:23, src/webhooks/retry.ts:22."],
+      ["J2", "pass", "src/migration/replay.ts:20 locks the tenant row until the transaction ends at :23."],
+      ["J3", "pass", "src/migration/rollback.ts:11 replays writes since cutover. purgeSource() ends it, src/migration/cutover.ts:19."],
+      ["J4", "pass", "1 finding: src/settings/migrate.ts:12 logs the start. Completion and rollback are not logged."],
+      ["J5", "pass", "w8 logs both, src/settings/migrate.ts:17 and :18. Merged."],
+      ["I1", "pass", "No output."]
+    ]]
+  },
+  "chapters": [
+    {
+      "name": "Ask", "lasts": 8.6,
+      "beats": [
+        [0.2, "prompt", "Take issue #2318 and get it ready to merge."],
+        [0.25, "turn"],
+        [0.5, "run", "gh issue view 2318", "1.2s", 0.5],
+        [0.8, "read", "docs/architecture.md"],
+        [1.0, "grep", "tenant_id", "src"],
+        [1.4, "say", "#2318 needs EU data residency per tenant. Tenant data is in Postgres, S3, Redis and Elasticsearch, so most modules change."],
+        [2.3, "guide", "routing_guide"],
+        [2.5, "guide", "rubric_guide"],
+        [2.7, "plan", 0],
+        [2.8, "drawer", true],
+        [3.0, "queue", ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]],
+        [4.2, "step", "w1"],
+        [4.9, "step", "w2"],
+        [5.7, "step", "w1"],
+        [6.2, "drawer", false],
+        [6.3, "say", "I put Haiku 5.5 and Luna 6 on the read-only tasks and Opus 5.6 on the interface that t4 to t8 depend on."],
+        [6.8, "step", "w2"],
+        [7.5, "step", "w1"],
+        [7.9, "rest"],
+        [8.2, "step", "w2"]
+      ]
+    },
+    {
+      "name": "Explore", "lasts": 6.4,
+      "beats": [
+        [0.0, "finish", "w1"],
+        [0.1, "turn"],
+        [0.5, "read", "src/webhooks/retry.ts"],
+        [0.8, "grade", "t1"],
+        [1.4, "say", "w1 found two stores missing from #2318: webhook retries in Redis and nightly exports in S3. Both go into t7."],
+        [2.6, "finish", "w2"],
+        [2.9, "grep", "db/pool", "src scripts"],
+        [3.3, "grade", "t2"],
+        [3.7, "plan", 1],
+        [4.2, "step", "w3"],
+        [4.6, "rest"],
+        [5.0, "step", "w3"],
+        [5.8, "step", "w3"]
+      ]
+    },
+    {
+      "name": "Interface", "lasts": 6.0,
+      "beats": [
+        [0.0, "finish", "w3"],
+        [0.1, "turn"],
+        [0.4, "read", "src/db/tenant.ts"],
+        [0.7, "run", "pnpm test", "1m 12s", 0.6],
+        [1.4, "grade", "t3"],
+        [1.7, "merge", "w3"],
+        [2.1, "say", "t3 passes all criteria and is merged. t4 to t8 own disjoint paths, so they run in parallel, each in its own worktree."],
+        [2.8, "plan", 2],
+        [3.1, "release", ["t4", "t5", "t6", "t7", "t8"]],
+        [3.9, "step", "w4"],
+        [5.0, "tell", "*", "Wrap every write in withTenant(). It locks the region until commit."],
+        [5.6, "rest"],
+        [5.7, "drawer", true]
+      ]
+    },
+    {
+      "name": "Implement", "lasts": 17.7,
+      "beats": [
+        [0.4, "step", "w5"],
+        [0.6, "step", "w4"],
+        [0.9, "step", "w8"],
+        [1.0, "spawn", "w4", ["t11", "t12", "t13"]],
+        [1.6, "step", "w6"],
+        [2.0, "park", "w4"],
+        [2.1, "step", "w7"],
+        [2.4, "step", "w9"],
+        [2.6, "open", "t7"],
+        [2.9, "mail", "w5", "w7", "note", "Presigned URLs issued before cutover still resolve to the US bucket until they expire (1 h). Re-sign in every export."],
+        [3.4, "glance"],
+        [3.6, "step", "w10"],
+        [4.2, "step", "w11"],
+        [4.9, "step", "w5"],
+        [5.6, "step", "w8"],
+        [6.3, "step", "w7"],
+        [7.0, "step", "w9"],
+        [7.8, "open", "t4"],
+        [8.1, "mail", "w6", "w4", "question", "Backfill the index before or after cutover?"],
+        [8.6, "glance"],
+        [9.0, "step", "w10"],
+        [9.8, "mail", "w4", "w6", "answer", "Before. I cut over reads once document counts match."],
+        [10.2, "glance"],
+        [10.6, "step", "w6"],
+        [11.3, "step", "w11"],
+        [12.0, "shut"],
+        [12.1, "drawer", false],
+        [12.2, "ask", "w4", "Can I block writes for up to 1 s during cutover?"],
+        [12.3, "turn"],
+        [12.6, "say", "w4 needs a decision: can it block the tenant’s writes for up to 1 s during cutover?"],
+        [13.4, "refer", "w4"],
+        [14.0, "rest"],
+        [14.2, "step", "w5"],
+        [14.8, "step", "w8"],
+        [15.5, "reply", "w4", "Yes, up to 1 s."],
+        [15.6, "turn"],
+        [15.9, "answer", "w4", "Yes, up to 1 s, and only for the tenant being migrated."],
+        [16.5, "say", "Forwarded to w4."],
+        [16.9, "step", "w7"],
+        [17.1, "rest"],
+        [17.2, "step", "w9"],
+        [17.4, "step", "w6"],
+        [17.6, "step", "w10"]
+      ]
+    },
+    {
+      "name": "Merge", "lasts": 11.6,
+      "beats": [
+        [0.0, "finish", "w6"],
+        [0.1, "turn"],
+        [0.2, "drawer", true],
+        [0.4, "run", "pnpm test", "1m 06s", 0.3],
+        [0.8, "grade", "t6"],
+        [1.0, "merge", "w6"],
+        [1.1, "finish", "w5"],
+        [1.5, "run", "pnpm test", "1m 05s", 0.3],
+        [1.7, "finish", "w9"],
+        [1.9, "grade", "t5"],
+        [2.0, "finish", "w8"],
+        [2.1, "merge", "w5"],
+        [2.6, "run", "pnpm test", "1m 07s", 0.3],
+        [2.7, "finish", "w11"],
+        [3.0, "grade", "t8"],
+        [3.1, "finish", "w7"],
+        [3.2, "merge", "w8"],
+        [3.5, "finish", "w10"],
+        [3.7, "run", "pnpm test", "1m 06s", 0.3],
+        [4.0, "resume", "w4"],
+        [4.1, "grade", "t7"],
+        [4.3, "merge", "w7"],
+        [4.4, "step", "w4"],
+        [4.9, "step", "w4"],
+        [5.3, "finish", "w4"],
+        [5.6, "read", "src/migration/replay.ts"],
+        [5.9, "run", "pnpm test", "1m 14s", 0.4],
+        [6.4, "grade", "t4"],
+        [6.7, "merge", "w4"],
+        [6.8, "drawer", false],
+        [7.1, "say", "t4 to t8 pass their criteria and are merged. t9 now migrates a seeded tenant under write load."],
+        [7.7, "plan", 3],
+        [8.2, "release", ["t9"]],
+        [8.9, "rest"],
+        [9.1, "step", "w12"],
+        [9.9, "step", "w12"],
+        [10.7, "step", "w12"]
+      ]
+    },
+    {
+      "name": "Verify", "lasts": 11.7,
+      "beats": [
+        [0.0, "finish", "w12"],
+        [0.1, "turn"],
+        [0.4, "say", "t9 finds a bug in t4: `14 of 48,210` writes lost, all committed between the last replay batch and cutover."],
+        [1.6, "run", "pnpm test test/e2e", "1m 38s", 0.6],
+        [2.3, "grade", "t9"],
+        [2.6, "merge", "w12"],
+        [3.0, "grade", "t4"],
+        [3.3, "read", "src/migration/replay.ts"],
+        [3.6, "read", "src/migration/migrate.ts"],
+        [4.0, "grade", "t4"],
+        [4.4, "drawer", true],
+        [5.0, "open", "t4"],
+        [6.0, "glance", "li"],
+        [7.9, "retry", "t4"],
+        [8.1, "glance", ".revision"],
+        [8.4, "step", "w13"],
+        [9.6, "step", "w13"],
+        [10.9, "shut"],
+        [11.0, "drawer", false],
+        [11.1, "say", "t4 goes back. Opus 5.6 missed this race at medium effort, so the next agent runs at high effort."]
+      ]
+    },
+    {
+      "name": "Fix", "lasts": 13.2,
+      "beats": [
+        [0.1, "step", "w13"],
+        [0.6, "rest"],
+        [1.0, "step", "w13"],
+        [1.2, "spawn", "w13", ["t14"]],
+        [1.8, "park", "w13"],
+        [2.0, "step", "w14"],
+        [2.3, "drawer", true],
+        [2.9, "step", "w14"],
+        [3.5, "finish", "w14"],
+        [3.8, "resume", "w13"],
+        [4.3, "finish", "w13"],
+        [4.4, "turn"],
+        [4.5, "drawer", false],
+        [4.7, "show", "w13", "src/migration/replay.ts"],
+        [5.0, "say", "`replay()` returned once the log was empty, then cutover ran in its own transaction. Writes committed in between were lost.\n\nNow one transaction blocks writes, drains the log and flips the region."],
+        [7.0, "scroll"],
+        [11.8, "run", "pnpm test test/e2e", "1m 41s", 0.6],
+        [12.5, "grade", "t4"],
+        [12.8, "merge", "w13"]
+      ]
+    },
+    {
+      "name": "Review", "lasts": 11.3,
+      "beats": [
+        [0.0, "hide"],
+        [0.3, "say", "`0 of 48,210` writes lost, writes blocked for `340 ms`, no tenant data left in the US. t10 goes to Carbon, which wrote none of this code."],
+        [1.4, "release", ["t10"]],
+        [2.1, "rest"],
+        [2.4, "step", "w15"],
+        [3.3, "step", "w15"],
+        [4.2, "step", "w15"],
+        [4.7, "drawer", true],
+        [4.8, "mail", "w15", "w8", "note", "The audit log records who started a migration, but not its completion or rollback."],
+        [5.2, "open", "t8"],
+        [5.8, "glance"],
+        [6.0, "step", "w8"],
+        [7.4, "finish", "w8"],
+        [7.5, "turn"],
+        [7.8, "run", "pnpm test", "1m 21s", 0.4],
+        [8.3, "grade", "t8"],
+        [8.5, "glance", ".verdict"],
+        [8.6, "merge", "w8"],
+        [9.6, "finish", "w15"],
+        [9.9, "grade", "t10"],
+        [10.3, "shut"],
+        [10.4, "drawer", false],
+        [10.5, "plan", 4]
+      ]
+    },
+    {
+      "name": "Ship", "lasts": 10.7,
+      "beats": [
+        [0.0, "approve", "gh pr create --title \"EU data residency with live tenant migration\" --body-file pr.md", "1.9s", 0.5],
+        [0.6, "say", "**#2318 is ready to merge.**\n\n- Region per tenant, `us` or `eu`, resolved in `withTenant()`.\n- Live migration: `0 of 48,210` writes lost, writes blocked for `340 ms`. Rollback works until purge.\n- `region_migration` is off in production until you enable it.", "**#2318 is ready to merge, but the PR is not open.** You declined `gh pr create`. Tell me when to open it.\n\n- Region per tenant, `us` or `eu`, resolved in `withTenant()`.\n- Live migration: `0 of 48,210` writes lost, writes blocked for `340 ms`. Rollback works until purge.\n- `region_migration` is off in production until you enable it."],
+        [2.4, "rest"],
+        [10.7, "end"]
+      ]
+    }
+  ]
+}

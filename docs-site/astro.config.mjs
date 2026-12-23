@@ -1,11 +1,12 @@
 import { copyFileSync, readFileSync } from 'node:fs'
 import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
+import { agentPages } from './src/plugins/agent-pages.mjs'
 import { remarkFernDocs } from './src/plugins/remark-fern-docs.mjs'
 
-// Use site/fern-mark.svg for the favicon in both dev and static builds.
+// Use the brand mark for the favicon in both dev and static builds.
 function fernAssets() {
-  const source = new URL('../site/fern-mark.svg', import.meta.url)
+  const source = new URL('../assets/fern-mark.svg', import.meta.url)
   return {
     name: 'fern-assets',
     hooks: {
@@ -50,10 +51,11 @@ export default defineConfig({
       title: 'fern',
       disable404Route: true, // Vercel serves site/404.html for the whole domain.
       favicon: '/fern-mark.svg',
+      // The wordmark already spells the name, so the title is only read aloud.
       logo: {
-        dark: '../site/fern-mark.svg',
-        light: './src/assets/fern-mark-light.svg',
-        alt: 'Fern',
+        dark: '../assets/fern-wordmark-dark.svg',
+        light: '../assets/fern-wordmark-light.svg',
+        replacesTitle: true,
       },
       pagefind: true,
       social: [
@@ -66,6 +68,7 @@ export default defineConfig({
       editLink: {
         baseUrl: 'https://github.com/JayceBordelon/fern/edit/main/docs-site/',
       },
+      routeMiddleware: './src/route-data.mjs',
       customCss: ['./src/styles/fern.css'],
       components: {
         ThemeProvider: './src/components/ThemeProvider.astro',
@@ -102,11 +105,15 @@ export default defineConfig({
       },
       sidebar: [
         'index',
+        'learning',
+        'app',
         'how-it-works',
         { label: 'Guides', items: ['messages', 'multi-model'] },
         { label: 'Settings', items: ['config', 'account'] },
+        { label: 'Privacy and terms', items: ['privacy', 'terms'] },
       ],
     }),
     fernAssets(),
+    agentPages(),
   ],
 })

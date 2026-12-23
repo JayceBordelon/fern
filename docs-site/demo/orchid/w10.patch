@@ -1,0 +1,41 @@
+diff --git a/src/migration/replay.ts b/src/migration/replay.ts
+new file mode 100644
+--- /dev/null
++++ b/src/migration/replay.ts
+@@ -0,0 +1,13 @@
++import { regions } from "../db/regions"
++import { applyChanges, readChanges } from "./change-log"
++import type { Migration } from "./migrate"
++
++// Replays writes that committed during the backfill. Cutover comes next.
++export async function replay({ tenant, from, to }: Migration, position: bigint) {
++  for (;;) {
++    const batch = await readChanges(regions[from], tenant, position)
++    if (batch.length === 0) return
++    await applyChanges(regions[to], batch)
++    position = batch.at(-1)!.id
++  }
++}
+diff --git a/test/replay.test.ts b/test/replay.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/replay.test.ts
+@@ -0,0 +1,18 @@
++import { expect, test } from "vitest"
++import { deleteDocument, saveDocument } from "../src/documents/save"
++import { backfill } from "../src/migration/backfill"
++import { replay } from "../src/migration/replay"
++import { documents, seedTenant } from "./helpers"
++
++test("replays inserts, updates and deletes in order", async () => {
++  const tenant = await seedTenant("us")
++  const migration = { tenant, from: "us", to: "eu" } as const
++  const [updated, deleted] = [crypto.randomUUID(), crypto.randomUUID()]
++  const position = await backfill(migration)
++  await saveDocument(tenant, updated, "v1")
++  await saveDocument(tenant, deleted, "v1")
++  await saveDocument(tenant, updated, "v2")
++  await deleteDocument(tenant, deleted)
++  await replay(migration, position)
++  expect(await documents(tenant, "eu")).toMatchObject([{ id: updated, body: "v2" }])
++})

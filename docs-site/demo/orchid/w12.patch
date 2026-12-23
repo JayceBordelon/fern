@@ -1,0 +1,25 @@
+diff --git a/test/e2e/migration.test.ts b/test/e2e/migration.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/e2e/migration.test.ts
+@@ -0,0 +1,20 @@
++import { expect, test } from "vitest"
++import { purgeSource } from "../../src/migration/cutover"
++import { migrateTenant } from "../../src/migration/migrate"
++import { lostWrites, maxWriteLatency, residualData, seedTenant, startClients } from "../helpers"
++
++test("live migration under write load", async () => {
++  const tenant = await seedTenant("us", { documents: 20_000, files: 400, exports: 12 })
++  const clients = startClients(tenant, 48)
++  await migrateTenant({ tenant, from: "us", to: "eu" })
++  const writes = await clients.stop()
++  const [lost, slowest] = [await lostWrites(writes, "eu"), maxWriteLatency(writes)]
++  console.log(`${lost.length} of ${writes.length} writes lost, slowest write ${slowest} ms`)
++
++  expect(lost).toEqual([])
++  expect(slowest).toBeLessThan(1000)
++
++  // Postgres, S3, Elasticsearch, jobs and webhook retries.
++  await purgeSource(tenant, "us")
++  expect(await residualData(tenant, "us")).toEqual([])
++})

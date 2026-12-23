@@ -9,7 +9,10 @@
   --fern-code-bg: #0c1218;
   --fern-line: #1f262d;
   --fern-line-strong: #2c353e;
-  --fern-dim: #6f7472;
+  --fern-dim: #8b8f88;
+  --fern-control: #6f7472;
+  --fern-hover: var(--fern-surface-raised);
+  --fern-press: #1f262d;
   --fern-secondary: #a4a7a4;
   --fern-text: #c5c9c7;
   --fern-heading: #e4e8e6;
@@ -19,7 +22,7 @@
   --fern-crozier: #c8a66b;
   --fern-ember: #e06c75;
   --fern-accent-tint: rgba(47, 107, 63, 0.22);
-  --fern-accent-border: rgba(123, 216, 143, 0.35);
+  --fern-accent-border: rgba(123, 216, 143, 0.7);
   --fern-nav-bg: rgba(9, 14, 19, 0.86);
 
   /* Starlight gray ramp aligned to Kanso Zen */
@@ -85,6 +88,7 @@
 
   /* Balanced reading geometry */
   --sl-nav-height: 3.5rem;
+  --sl-menu-button-size: 2.125rem;
   --sl-sidebar-width: 16.25rem;
   --sl-content-width: 46rem;
 }
@@ -99,6 +103,8 @@
   --fern-line: #d4e3d8;
   --fern-line-strong: #b9d2bf;
   --fern-dim: #5c6c62;
+  --fern-control: #6f8076;
+  --fern-press: #d4e3d8;
   --fern-secondary: #3e4d44;
   --fern-text: #1c2620;
   --fern-heading: #090e13;
@@ -108,7 +114,7 @@
   --fern-crozier: #8c6927;
   --fern-ember: #b83c47;
   --fern-accent-tint: #dff2e4;
-  --fern-accent-border: rgba(35, 87, 51, 0.35);
+  --fern-accent-border: rgba(35, 87, 51, 0.7);
   --fern-nav-bg: rgba(247, 251, 248, 0.88);
 
   --sl-color-white: var(--fern-heading);
@@ -178,53 +184,48 @@ header.header {
   border-bottom: 1px solid var(--sl-color-hairline);
 }
 
-/* Brand mark and lowercase monospace wordmark */
+/* The wordmark and a small docs tag */
 .site-title {
-  gap: 0.55rem !important;
-  font-family: var(--sl-font-mono);
-  font-size: 1.05rem !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.02em;
-  color: var(--fern-frond) !important;
-}
-
-:root[data-theme='light'] .site-title {
-  color: var(--fern-heading) !important;
+  gap: 0.6rem !important;
 }
 
 .site-title img {
-  height: 1.5rem !important;
+  height: 1.75rem !important;
   width: auto;
 }
 
+/* The offset puts the tag on the wordmark's baseline, however tall the link grows. */
 .site-title::after {
   content: 'docs';
+  position: relative;
+  top: 0.15rem;
   font-family: var(--sl-font-mono);
   font-size: 0.6875rem;
   font-weight: 500;
   letter-spacing: 0.04em;
-  color: var(--fern-dim);
+  color: var(--fern-secondary);
   padding: 0.1rem 0.4rem;
   border: 1px solid var(--sl-color-hairline);
   border-radius: 5px;
   line-height: 1.35;
 }
 
-/* Search button and modal styled as a terminal palette */
-site-search button[data-open-modal] {
-  height: 2.125rem;
-  border-radius: 7px;
-  border: 1px solid var(--sl-color-hairline);
-  background-color: var(--fern-surface);
-  color: var(--fern-secondary);
-  font-family: var(--sl-font-mono);
-  font-size: 0.8rem;
-  transition: border-color 140ms ease, color 140ms ease;
+/* The wordmark is a picture, so hover shows on the tag beside it. */
+@media (hover: hover) {
+  .site-title:hover::after {
+    color: var(--fern-sprout);
+    border-color: var(--fern-frond);
+  }
 }
 
-site-search button[data-open-modal]:hover {
-  border-color: var(--fern-moss);
-  color: var(--fern-text);
+/* Search button and modal styled as a terminal palette */
+site-search button[data-open-modal] {
+  justify-content: center;
+  min-width: var(--sl-menu-button-size);
+  height: var(--sl-menu-button-size);
+  border-radius: 7px;
+  font-family: var(--sl-font-mono);
+  font-size: 0.8rem;
 }
 
 site-search kbd {
@@ -244,16 +245,29 @@ site-search dialog {
 
 site-search .pagefind-ui__search-input {
   background-color: var(--fern-bg) !important;
-  border: 1px solid var(--sl-color-hairline) !important;
+  border: 1px solid var(--fern-control);
   border-radius: 7px !important;
   color: var(--fern-text) !important;
   font-family: var(--sl-font-mono) !important;
   font-size: 0.875rem !important;
 }
 
-site-search .pagefind-ui__search-input:focus {
-  border-color: var(--fern-frond) !important;
-  outline: none !important;
+site-search .pagefind-ui__search-input::placeholder {
+  color: var(--fern-dim);
+  opacity: 1;
+}
+
+site-search :is(button[data-close-modal], .pagefind-ui__search-clear) {
+  border-radius: 7px;
+  color: var(--fern-secondary);
+}
+
+site-search .pagefind-ui__search-clear::before {
+  background-color: currentColor;
+}
+
+site-search .pagefind-ui__result-nested::before {
+  background: var(--fern-control);
 }
 
 site-search mark {
@@ -265,23 +279,24 @@ site-search mark {
 
 /* Right header utilities */
 .social-icons a {
+  border-radius: 6px;
   color: var(--fern-secondary);
-  transition: color 140ms ease;
-}
-
-.social-icons a:hover {
-  color: var(--fern-frond);
   opacity: 1;
 }
 
 starlight-theme-select label {
   color: var(--fern-secondary);
   font-family: var(--sl-font-mono);
+}
+
+starlight-theme-select select {
+  border-radius: 6px;
   font-size: 0.8rem;
 }
 
-starlight-theme-select select:hover {
-  color: var(--fern-frond);
+starlight-theme-select option {
+  color: var(--fern-text);
+  background-color: var(--fern-surface);
 }
 
 /* Left sidebar navigation */
@@ -299,8 +314,10 @@ starlight-theme-select select:hover {
 }
 
 .sidebar-content summary {
+  border-radius: 6px;
   padding-block: 0.2rem;
   padding-inline: 0.55rem;
+  color: var(--fern-dim);
 }
 
 .sidebar-content .group-label .large {
@@ -309,19 +326,12 @@ starlight-theme-select select:hover {
   font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: var(--fern-dim);
+  color: inherit;
 }
 
 .sidebar-content summary .caret {
-  color: var(--fern-dim);
-  opacity: 0.35;
   width: 0.85rem;
   height: 0.85rem;
-  transition: opacity 120ms ease, transform 0.2s ease-in-out;
-}
-
-.sidebar-content summary:hover .caret {
-  opacity: 0.85;
 }
 
 .sidebar-content ul ul {
@@ -339,42 +349,22 @@ starlight-theme-select select:hover {
 .sidebar-content a {
   display: block;
   padding: 0.375rem 0.65rem;
-  border-radius: 6px;
   border-inline-start: 2px solid transparent;
+  border-radius: 6px;
   font-size: 0.8625rem;
   line-height: 1.4;
   color: var(--fern-secondary);
-  transition: color 120ms ease, background-color 120ms ease;
 }
 
-.sidebar-content a:hover {
-  color: var(--fern-heading);
-  background-color: var(--fern-surface);
-}
-
-.sidebar-content a[aria-current='page'],
-.sidebar-content a[aria-current='page']:hover {
-  color: var(--fern-frond);
-  background-color: var(--fern-accent-tint);
+.sidebar-content a[aria-current='page'] {
   border-inline-start-color: var(--fern-frond);
   font-weight: 500;
 }
 
 /* Mobile menu button aligned to header chrome */
 starlight-menu-button button {
-  border-radius: 7px !important;
-  border: 1px solid var(--sl-color-hairline) !important;
-  background-color: var(--fern-surface) !important;
-  color: var(--fern-secondary) !important;
-  box-shadow: none !important;
-  transition: border-color 140ms ease, color 140ms ease;
-}
-
-starlight-menu-button button:hover,
-starlight-menu-button button:focus-visible,
-starlight-menu-button[aria-expanded='true'] button {
-  border-color: var(--fern-moss) !important;
-  color: var(--fern-frond) !important;
+  border-radius: 7px;
+  box-shadow: none;
 }
 
 /* Right table of contents */
@@ -401,18 +391,12 @@ starlight-toc a {
   margin-inline-start: -1px;
   padding-block: 0.25rem;
   font-size: 0.8125rem;
+  border-radius: 0 4px 4px 0;
   color: var(--fern-dim);
-  transition: color 120ms ease, border-color 120ms ease;
-}
-
-starlight-toc a:hover {
-  color: var(--fern-text);
 }
 
 starlight-toc a[aria-current='true'] {
-  color: var(--fern-frond);
   border-inline-start-color: var(--fern-frond);
-  font-weight: 500;
 }
 
 /* Page header and markdown prose */
@@ -463,12 +447,6 @@ h1#_top {
   text-decoration-color: var(--fern-accent-border);
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
-  transition: color 120ms ease, text-decoration-color 120ms ease;
-}
-
-.sl-markdown-content a:not(:where(.not-content *)):hover {
-  color: var(--fern-sprout);
-  text-decoration-color: currentColor;
 }
 
 .sl-markdown-content code:not(:where(pre *, .not-content *)) {
@@ -479,6 +457,10 @@ h1#_top {
   border: 1px solid var(--sl-color-hairline);
   border-radius: 5px;
   padding: 0.12em 0.4em;
+}
+
+.sl-markdown-content code .flag {
+  white-space: nowrap;
 }
 
 .sl-markdown-content li::marker {
@@ -568,25 +550,16 @@ h1#_top {
 }
 
 .expressive-code .copy button {
-  opacity: 1 !important;
-  background-color: var(--fern-code-bg) !important;
-  transition: border-color 120ms ease, color 120ms ease;
+  opacity: 1;
+}
+
+.expressive-code .copy button div,
+.expressive-code .copy button::before {
+  display: none;
 }
 
 .expressive-code .copy button::after {
-  opacity: 0.72;
-  transition: opacity 120ms ease, background-color 120ms ease;
-}
-
-.expressive-code .copy button:hover::after,
-.expressive-code .copy button:focus-visible::after {
-  opacity: 1;
-  background-color: var(--fern-frond);
-}
-
-.expressive-code .copy button:hover::before,
-.expressive-code .copy button:focus-visible::before {
-  border-color: var(--fern-moss);
+  background-color: currentColor;
 }
 
 /* Footer: edit link and prev/next pagination cards */
@@ -596,28 +569,18 @@ footer .meta {
 }
 
 footer .meta a {
+  min-height: 1.5rem;
+  color: var(--fern-frond);
+  text-decoration: underline 1px var(--fern-accent-border);
+  text-underline-offset: 3px;
   font-family: var(--sl-font-mono);
   font-size: 0.8125rem;
-  color: var(--fern-secondary);
-  transition: color 120ms ease;
-}
-
-footer .meta a:hover {
-  color: var(--fern-frond);
 }
 
 .pagination-links a {
-  border: 1px solid var(--sl-color-hairline);
   border-radius: 8px;
-  background-color: var(--fern-surface);
   box-shadow: none;
   padding: 0.9rem 1.1rem;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.pagination-links a:hover {
-  border-color: var(--fern-moss);
-  background-color: var(--fern-surface-raised);
 }
 
 .pagination-links .link-title {
@@ -654,10 +617,213 @@ footer .meta a:hover {
   font-size: var(--sl-text-body-sm);
 }
 
-/* Accessible frond focus outlines */
+/*
+ * Interaction states. Controls of one kind share one block, so they rest, hover and press alike.
+ * Hover fills with --fern-hover, a press fills deeper, and focus always draws the same outline.
+ */
+
+/* Boxed controls */
+:is(
+  site-search button[data-open-modal],
+  starlight-menu-button button,
+  mobile-starlight-toc .toggle,
+  .expressive-code .copy button,
+  .pagefind-ui .pagefind-ui__button,
+  .pagination-links a
+) {
+  border: 1px solid var(--fern-control);
+  color: var(--fern-secondary);
+  background-color: var(--fern-surface);
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+
+  @media (hover: hover) {
+    &:hover {
+      border-color: var(--fern-frond);
+      color: var(--fern-heading);
+      background-color: var(--fern-hover);
+    }
+  }
+
+  &:active {
+    border-color: var(--fern-frond);
+    color: var(--fern-heading);
+    background-color: var(--fern-press);
+  }
+}
+
+@media (hover: hover) {
+  site-search .pagefind-ui__search-input:hover {
+    border-color: var(--fern-frond);
+  }
+}
+
+/* Rows and buttons without a border */
+:is(
+  .sidebar-content a,
+  .sidebar-content summary,
+  starlight-toc a,
+  mobile-starlight-toc a,
+  .social-icons a,
+  starlight-theme-select select,
+  site-search button[data-close-modal],
+  .pagefind-ui .pagefind-ui__search-clear,
+  .pagefind-ui__result-inner > .pagefind-ui__result-title,
+  .pagefind-ui .pagefind-ui__result-nested
+) {
+  transition: color 120ms ease, background-color 120ms ease;
+
+  @media (hover: hover) {
+    &:hover {
+      color: var(--fern-heading);
+      background-color: var(--fern-hover);
+    }
+  }
+
+  &:active {
+    color: var(--fern-heading);
+    background-color: var(--fern-press);
+  }
+}
+
+/* The current page or section, and the button of an open menu */
+:is(
+  .sidebar-content a[aria-current='page'],
+  starlight-toc a[aria-current='true'],
+  mobile-starlight-toc a[aria-current='true'],
+  mobile-starlight-toc details[open] .toggle,
+  starlight-menu-button[aria-expanded='true'] button
+) {
+  color: var(--fern-frond);
+  background-color: var(--fern-accent-tint);
+
+  @media (hover: hover) {
+    &:hover {
+      color: var(--fern-sprout);
+      background-color: color-mix(in srgb, var(--fern-frond) 20%, var(--fern-bg));
+    }
+  }
+
+  &:active {
+    color: var(--fern-sprout);
+    background-color: color-mix(in srgb, var(--fern-frond) 32%, var(--fern-bg));
+  }
+}
+
+starlight-menu-button[aria-expanded='true'] button,
+mobile-starlight-toc details[open] .toggle {
+  border-color: var(--fern-frond);
+}
+
+/* Text links */
+:is(.sl-markdown-content a:not(:where(.not-content *)), footer .meta a, .site-title) {
+  border-radius: 3px;
+  transition: color 120ms ease, background-color 120ms ease, text-decoration-color 120ms ease;
+
+  @media (hover: hover) {
+    &:hover {
+      color: var(--fern-sprout);
+      text-decoration-color: currentColor;
+    }
+  }
+
+  &:active {
+    color: var(--fern-sprout);
+    background-color: var(--fern-press);
+    text-decoration-color: currentColor;
+  }
+}
+
+/* Focus */
 :focus-visible {
   outline: 2px solid var(--fern-frond);
   outline-offset: 2px;
+}
+
+/* A search result is one row, so the row carries the outline of its link. */
+.pagefind-ui :is(.pagefind-ui__result-title, .pagefind-ui__result-nested, .pagefind-ui__result-link) {
+  outline: none;
+}
+
+.pagefind-ui__result-inner > :is(.pagefind-ui__result-title, .pagefind-ui__result-nested):has(:focus-visible) {
+  outline: 2px solid var(--fern-frond);
+}
+
+/* These touch the edge of the screen or of a scrolling parent, which would cut an outer outline. */
+mobile-starlight-toc :is(summary, a):focus-visible,
+.pagefind-ui__result-inner > * {
+  outline-offset: -2px;
+}
+
+/* Touch screens */
+@media (pointer: coarse) {
+  :root {
+    --sl-menu-button-size: 2.75rem;
+  }
+
+  :is(.sidebar-content, starlight-toc) :is(a, summary),
+  .site-title,
+  footer .meta a,
+  mobile-starlight-toc a,
+  starlight-theme-select select,
+  .pagefind-ui .pagefind-ui__button {
+    min-height: 2.75rem;
+  }
+
+  :is(.sidebar-content, starlight-toc, mobile-starlight-toc) a {
+    display: flex;
+    align-items: center;
+  }
+
+  .social-icons a {
+    justify-content: center;
+    min-width: 2.75rem;
+  }
+
+  .expressive-code .copy {
+    --button-spacing: 0.15rem;
+  }
+
+  .expressive-code .copy button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+/* Forced colors drop fills, so mark the current row with system colors and keep the masked icons. */
+@media (forced-colors: active) {
+  .sidebar-content a:not([aria-current='page']),
+  starlight-toc a:not([aria-current='true']) {
+    border-inline-start-color: Canvas;
+  }
+
+  :is(.sidebar-content a[aria-current='page'], starlight-toc a[aria-current='true']) {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background-color: Highlight;
+  }
+
+  .expressive-code .copy button::after,
+  .pagefind-ui__form::before,
+  .pagefind-ui__search-clear::before,
+  .pagefind-ui__result-title::before,
+  .pagefind-ui__result-nested::before,
+  mobile-starlight-toc a[aria-current='true']::after {
+    forced-color-adjust: none;
+    background-color: CanvasText !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  :root[data-theme='light'] {
+    --fern-dim: var(--fern-secondary);
+    --sl-color-hairline: var(--fern-control);
+  }
+}
+
+::selection {
+  color: var(--fern-bg);
+  background-color: var(--fern-frond);
 }
 
 @media (prefers-reduced-motion: reduce) {

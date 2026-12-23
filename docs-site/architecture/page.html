@@ -1,14 +1,31 @@
 <!doctype html>
-<!-- Built from docs-site/architecture/page.html by docs-site/architecture/build.mjs. Edit those, then run: node docs-site/architecture/build.mjs -->
+<!-- Built from docs-site/architecture/page.html and flows.mjs by build.mjs. Edit those, then run: node docs-site/architecture/build.mjs -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How Fern’s processes talk to each other</title>
-<meta name="description" content="An architecture diagram of Fern: Desktop, the Orchestrator, the daemon and the workers, and every way they exchange messages.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18' fill='none' stroke='%237BD88F' stroke-width='7' stroke-linecap='round'/%3E%3Ccircle cx='39.82' cy='27.18' r='4.3' fill='%23C8A66B'/%3E%3C/svg%3E">
+<title>Message flow in Fern</title>
+<meta name="description" content="An animated diagram of Fern: the app, the Orchestrator, the daemon and the agents, and the messages between them.">
+<link rel="icon" href="data:image/svg+xml,{{icon}}">
 <script>
-  // Inside the docs site the frame takes its theme from the docs page and hides the page chrome.
+  // The pace of the animation in milliseconds. The styles follow the first three.
+  const pace = {
+    grow: 640, // a plant, from its seed to its name
+    open: 200, // words and marks open or close
+    glow: 360, // one pulse of whoever has the turn
+    lead: 100, // a plant answers at once, its words follow
+    words: 480, // the words stand before anything else happens
+    hop: {least: 180, unit: .5, most: 480}, // one hop, with some time for each unit of its path
+    land: .86, // the share of a hop after which the next thing starts
+    hold: 40, // the stop between two hops
+    next: 380, // from one change to the next
+    step: {least: 1500, word: 100}, // a whole step, counted from its start
+    beat: {least: 440, most: 580}, // the rest after its last motion
+    calm: {least: 1100, word: 190}, // the same with reduced motion
+  };
+  for (const name of ["grow", "open", "glow"]) document.documentElement.style.setProperty("--" + name, pace[name] + "ms");
+
+  // Inside the docs site the frame takes its theme from the docs page and shows only the diagram.
   (() => {
     const query = new URLSearchParams(location.search);
     if (!query.has("embed")) return;
@@ -20,574 +37,486 @@
 /* Colors are Fern’s own tokens (cli/assets/palette.json). Light mixes follow desktop/ui/themes.css. */
 :root {
   color-scheme: light dark;
-  --ink: #090e13; --paper: #f2f4f4; --mist: #b1c9c5; --slate: #36484c; --shoot: #b8f2c2; --leaf: #7bd88f; --tan: #c8a66b;
+  --ink: #090e13; --paper: #f2f4f4; --mist: #b1c9c5; --moss: #2f6b3f; --shoot: #b8f2c2; --leaf: #7bd88f; --tan: #c8a66b;
 
-  --midnight: light-dark(color-mix(in srgb, var(--paper) 94%, var(--mist)), #101e31);
-  --sky: light-dark(color-mix(in srgb, var(--paper) 88%, var(--mist)), #0d202b);
-  --forest: light-dark(color-mix(in srgb, var(--paper) 84%, var(--shoot)), #0b2225);
-  --ground: light-dark(var(--paper), #090e13);
-  --glow: light-dark(color-mix(in srgb, var(--paper) 52%, var(--shoot)), #16433e);
-
+  --page: light-dark(#f7fbf8, var(--ink));
   --title: light-dark(var(--ink), var(--paper));
   --text: light-dark(#1f2d30, #c5c9c7);
   --soft: light-dark(#4b5759, #a9b1af);
   --line: light-dark(color-mix(in srgb, var(--paper) 62%, var(--mist)), #22323a);
   --track: light-dark(color-mix(in srgb, var(--mist) 78%, #6f7472), #36484c);
-  --wire: light-dark(#5f7174, #7f9594);
-
   --box: light-dark(color-mix(in srgb, var(--paper) 96%, var(--shoot)), #0a1b23);
   --part: light-dark(color-mix(in srgb, var(--paper) 74%, var(--shoot)), #14313a);
-  --daemon: light-dark(color-mix(in srgb, var(--paper) 46%, var(--shoot)), #17443d);
-  --inside: light-dark(color-mix(in srgb, var(--paper) 92%, var(--shoot)), #0c232a);
-  --disk: light-dark(color-mix(in srgb, var(--paper) 66%, var(--tan)), #33332c);
-  --disk-edge: light-dark(color-mix(in srgb, var(--tan) 80%, var(--ink)), #7d6d4c);
 
-  --frond: light-dark(#2f6b3f, #7bd88f);
-  --sprout: light-dark(#1f4530, #b8f2c2);
-  --crozier: light-dark(#9a7a41, #c8a66b);
+  --frond: light-dark(var(--moss), var(--leaf));
+  --stem: light-dark(color-mix(in srgb, var(--moss) 84%, var(--paper)), color-mix(in srgb, var(--leaf) 80%, var(--ink)));
+  --rhizome: light-dark(color-mix(in srgb, color-mix(in srgb, var(--leaf) 66%, var(--moss)) 52%, var(--paper)), color-mix(in srgb, var(--leaf) 36%, var(--ink)));
+  --soil: light-dark(color-mix(in srgb, var(--tan) 15%, transparent), color-mix(in srgb, var(--tan) 8%, transparent));
+  --seed: light-dark(color-mix(in srgb, var(--tan) 76%, var(--ink)), var(--tan));
   --cream: light-dark(#675740, #ffefbd);
-  --ember: light-dark(#a04e56, #ff958c);
   --opus: light-dark(color-mix(in srgb, #a582f5 58%, var(--ink)), #a582f5);
   --gpt: light-dark(color-mix(in srgb, #ea5fd2 56%, var(--ink)), #ea5fd2);
   --gemini: light-dark(color-mix(in srgb, #6f9cf7 54%, var(--ink)), #6f9cf7);
 
-  --ui: -apple-system, BlinkMacSystemFont, "DejaVu Sans", sans-serif;
-  --prose: Georgia, "DejaVu Serif", serif;
+  /* Control borders keep 3 to 1. A pointer adds the wash, a press the stain. */
+  --edge: light-dark(color-mix(in srgb, var(--soft) 70%, var(--page)), color-mix(in srgb, var(--soft) 58%, var(--page)));
+  --wash: color-mix(in srgb, var(--frond) 12%, transparent);
+  --stain: color-mix(in srgb, var(--frond) 26%, transparent);
+  --tap: 36px;
+  --cell: 32px;
+  --pick: 28px;
+
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --ease: cubic-bezier(.3, .7, .3, 1);
 }
 :root[data-theme=light] { color-scheme: light; }
 :root[data-theme=dark] { color-scheme: dark; }
+@media (prefers-contrast: more) { :root { --soft: var(--text); --edge: var(--text); --track: var(--soft); --line: var(--soft); } }
+@media (max-width: 639px), (pointer: coarse) { :root { --tap: 44px; --cell: 44px; --pick: 44px; } }
+.h-cream { --hue: var(--cream); }
 .h-frond { --hue: var(--frond); }
 .h-opus { --hue: var(--opus); }
 .h-gpt { --hue: var(--gpt); }
 .h-gemini { --hue: var(--gemini); }
 
 * { box-sizing: border-box; }
-html { background: var(--ground); }
-body {
-  margin: 0;
-  color: var(--text);
-  font: 400 15px/1.5 var(--ui);
-  font-variant-numeric: tabular-nums;
-  background:
-    radial-gradient(1000px 560px at 28% 620px, color-mix(in srgb, var(--glow) 78%, transparent), transparent 74%),
-    linear-gradient(180deg, var(--midnight), var(--sky) 520px, var(--forest) 980px, var(--ground) 1600px);
-  background-repeat: no-repeat;
-}
-h1, h2, h3, p, ul, ol, dl, dd, figure, table { margin: 0; padding: 0; }
-ul, ol { list-style: none; }
+body { margin: 0; background: var(--page); color: var(--text); font: 400 15px/1.5 var(--ui); font-variant-numeric: tabular-nums; }
+h1, h2, h3, p, ol, figure, table, fieldset { margin: 0; padding: 0; border: 0; }
+ol { list-style: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--sprout); outline-offset: 3px; border-radius: 6px; }
+:is(a, button, label) { -webkit-tap-highlight-color: transparent; transition: color .12s, background-color .12s, border-color .12s, transform .12s; }
+::selection { background: color-mix(in srgb, var(--frond) 32%, var(--page)); color: var(--title); }
+:focus-visible { outline: 2px solid var(--frond); outline-offset: 2px; border-radius: 6px; }
 code { font: .9em var(--code); color: var(--title); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.wrap { max-width: 1440px; margin: 0 auto; padding-inline: 48px; }
-[hidden] { display: none !important; }
+.wrap { max-width: 1000px; margin: 0 auto; padding: 0 24px; }
 
-/* Header */
-header { display: grid; grid-template-columns: 461px minmax(0, 1fr) auto; gap: 0 40px; align-items: start; padding-top: 26px; }
-h1 { position: relative; padding-left: 74px; font: 400 35px/1.14 var(--prose); letter-spacing: -.012em; color: var(--title); text-wrap: balance; }
-h1 svg { position: absolute; left: 0; top: 5px; height: 71px; }
-.lede { font: 400 16px/1.55 var(--prose); max-width: 70ch; padding-top: 3px; text-wrap: pretty; }
-#theme { display: flex; align-items: center; gap: 7px; color: var(--soft); font-size: 13px; padding: 6px 2px; }
-#theme:hover { color: var(--title); }
-#theme svg { width: 16px; }
+header { display: flex; align-items: center; gap: 4px; padding: 20px 0 10px; font-size: 14px; }
+header .mark { flex: none; height: 30px; margin-right: 8px; }
+h1 { flex: 1; font-size: 24px; text-wrap: balance; line-height: 1.25; font-weight: 600; letter-spacing: -.01em; color: var(--title); }
+header :is(a, button) { display: grid; place-items: center; min-height: var(--tap); min-width: 58px; border-radius: 9px; color: var(--soft); text-decoration: none; }
+header :is(a, button):active { background: var(--stain); color: var(--title); }
 
-/* The stage: diagram beside its guide */
-.stage { display: grid; grid-template: "map tabs" auto "map guide" 1fr / minmax(0, 850px) minmax(414px, 1fr); gap: 0 48px; margin-top: 18px; }
-figure { grid-area: map; min-width: 0; }
-.scroll { overflow-x: auto; }
-#diagram { display: block; width: 100%; height: auto; min-width: 660px; overflow: visible; }
+/* Tabs */
+.tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--line); }
+.tabs button { position: relative; min-height: var(--tap); padding: 0 0 6px; font-size: 14px; font-weight: 500; color: var(--soft); white-space: nowrap; }
+.tabs button::after { content: ""; position: absolute; inset: auto 0 -1.5px; height: 2.5px; border-radius: 2px; background: var(--edge); opacity: 0; transition: opacity .12s; }
+.tabs [aria-selected=true] { color: var(--title); }
+.tabs [aria-selected=true]::after { opacity: 1; background: var(--frond); }
+.tabs button:active { color: var(--frond); }
+.short { display: none; }
 
-#diagram text { font: 400 12.2px var(--ui); fill: var(--soft); }
-#diagram .t { font-weight: 600; font-size: 13px; fill: var(--title); }
-#diagram .big { font-size: 14.5px; }
-#diagram .c { font: 500 11.6px var(--code); fill: var(--text); }
-.proc > rect, .proc > path { fill: var(--box); stroke: var(--track); }
-.daemon > rect { fill: var(--daemon); stroke: color-mix(in srgb, var(--frond) 55%, transparent); stroke-width: 1.25; }
-#diagram .daemon .s, #diagram .daemon .c { fill: var(--text); }
-.part rect { fill: var(--part); stroke: var(--track); }
-.part:is([data-node=bus], [data-node=ledger], [data-node=supervisor], [data-node=tools]) rect { fill: var(--inside); stroke: color-mix(in srgb, var(--frond) 38%, transparent); }
-.disk path { fill: var(--disk); stroke: var(--disk-edge); }
-#diagram .disk :is(.s, .c) { fill: var(--text); }
-.agent .disc { fill: color-mix(in srgb, var(--hue) 17%, var(--box)); stroke: var(--hue); stroke-width: 1.5; }
-#diagram .letter { font-weight: 700; font-size: 13px; fill: var(--hue); }
-.agent .mark { fill: var(--hue); stroke: var(--hue); stroke-width: 1.4; stroke-linecap: round; }
-.agent .ring { fill: none; stroke: var(--cream); stroke-width: 2.2; opacity: 0; }
-.badge { opacity: 0; }
-.badge circle { fill: var(--cream); stroke: var(--box); stroke-width: 2; }
-#diagram .badge .ask { font-weight: 800; font-size: 11px; fill: light-dark(var(--paper), var(--ink)); }
-.asking .ring, .asking .badge { opacity: 1; }
-.gone .disc { fill: var(--box); stroke-dasharray: 2.5 3; }
-#diagram .gone .letter { opacity: .72; }
+/* The garden */
+.garden { position: relative; margin-top: 8px; -webkit-user-select: none; user-select: none; }
+.scene { display: block; width: 100%; height: auto; overflow: visible; }
+.narrow { display: none; }
+.scene text { font: 400 12.5px var(--ui); fill: var(--soft); }
+.scene .t { font-weight: 600; font-size: 13.5px; fill: var(--title); }
+.scene .big { font-size: 14.5px; }
+.scene path { stroke-linecap: round; stroke-linejoin: round; }
+.soil { fill: var(--soil); }
+.ground { fill: none; stroke: color-mix(in srgb, var(--tan) 48%, transparent); stroke-width: 1.4; }
+.base { transition: transform calc(var(--grow) * .6) var(--ease); }
+.low .base { transform: translateY(var(--cut)); }
+.root { fill: none; stroke: var(--rhizome); stroke-width: 13; }
+.hairs { fill: none; stroke: var(--rhizome); stroke-width: 1.7; }
+.stem { fill: none; stroke: var(--stem); stroke-width: 3.4; }
+.leaf { fill: var(--stem); }
 
-.line { fill: none; stroke: var(--wire); stroke-width: 1.5; stroke-linecap: round; }
-.tip { fill: var(--wire); }
-.pipe .line { stroke-width: 2.6; }
-.sock .line { stroke-width: 2.4; stroke-dasharray: .1 5.4; }
-.side .line { stroke-width: 1; }
-.side .tip { opacity: .85; }
-.daemon-line, .stem path { fill: none; stroke: color-mix(in srgb, var(--frond) 78%, var(--daemon)); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
-.stem circle { fill: var(--crozier); }
+.frame { fill: var(--box); stroke: var(--track); stroke-width: 1.2; transition: stroke var(--open) var(--ease); }
+.side { fill: color-mix(in srgb, var(--part) 70%, transparent); }
+.mini { opacity: 0; transition: opacity var(--open) var(--ease); }
+.mini path { fill: none; stroke: var(--track); stroke-width: 1.3; }
+.mini circle { fill: var(--hue); }
+.lead { fill: var(--frond); }
+.mine, .bars { fill: none; stroke: var(--track); stroke-width: 4; }
+.mine { stroke: color-mix(in srgb, var(--frond) 46%, var(--box)); stroke-width: 9; }
+.field { fill: none; stroke: var(--track); }
+.caret { stroke: var(--frond); stroke-width: 1.5; }
+.app.lit .frame { stroke: var(--lit); stroke-width: 2; }
+.mini.on { opacity: 1; }
 
-/* While a flow is open, whatever it does not use steps back */
-.node, .wire, .stem { transition: opacity .18s; }
-.flowing .wire:not(.in) { opacity: .68; }
-.flowing .stem path { stroke: color-mix(in srgb, var(--frond) 40%, var(--daemon)); }
-.tip.now { fill: var(--lit); opacity: 1; }
-.flowing .node:not(.in):not(.proc):not(.disk) { opacity: .74; }
-.flowing .disk:not(.in) { opacity: .8; }
-.part.now rect { stroke: var(--lit); stroke-width: 1.8; }
-.disk.now path { stroke: var(--lit); stroke-width: 1.8; }
-.agent.now .disc { stroke-width: 2.8; }
-.flow { display: none; }
-.flow.active { display: inline; }
-.off { display: none !important; }
-.route { fill: none; stroke: var(--hue); stroke-width: 3.2; stroke-linecap: round; opacity: 0; }
-.route.now { opacity: 1; }
-.bead circle { fill: var(--box); stroke: var(--wire); stroke-width: 1.4; }
-#diagram .bead text { font: 650 11px var(--ui); fill: var(--text); }
-.bead.past circle { stroke: var(--hue); }
-.bead.now circle { fill: var(--hue); stroke: var(--hue); r: 11px; }
-#diagram .bead.now text { fill: light-dark(#fff, var(--ink)); font-weight: 750; }
-.pulse .glow { fill: var(--hue); opacity: .24; }
-.pulse .dot { fill: var(--hue); }
-.pulse .hole { fill: var(--box); stroke: var(--hue); }
+/* A plant grows from its seed: first the stem, then the head, then its name. The script sets --grow, --open and --glow. */
+.plant { transition: transform calc(var(--grow) * .6) var(--ease); }
+.snap * { transition: none !important; }
+.plant .stem { stroke-dasharray: 1 1.4; stroke-dashoffset: 1.03; transition: stroke-dashoffset calc(var(--grow) * .8) var(--ease), opacity calc(var(--grow) * .6); }
+.plant .head, .leaf { transform: scale(0); transition: transform calc(var(--grow) * .4) var(--ease); }
+.plant .words { opacity: 0; transition: opacity var(--open); }
+.up .stem { stroke-dashoffset: 0; }
+.up .head { transform: none; transition-delay: calc(var(--grow) * .45); }
+.up .words { opacity: 1; transition-delay: calc(var(--grow) * .7); }
+.leaf.open { transform: none; transition: transform calc(var(--grow) * .64) var(--ease) calc(var(--grow) * .1 * var(--i, 0)); }
+.disc { fill: color-mix(in srgb, var(--hue) 16%, var(--box)); stroke: var(--hue); stroke-width: 2; transition: fill var(--open), stroke-width var(--open); }
+.scene .id { font-weight: 700; font-size: 12px; fill: var(--hue); }
+.scene .three { font-size: 10.5px; }
+.mark { color: var(--frond); }
+.badge { opacity: 0; transition: opacity var(--open); }
+.badge circle { fill: var(--cream); stroke: var(--page); stroke-width: 2; }
+.badge path { fill: none; stroke: var(--page); stroke-width: 1.9; }
+.scene .badge text { font-weight: 800; font-size: 11px; fill: var(--page); }
+.ticked circle { fill: var(--frond); }
+.asking .asked, .done .ticked { opacity: 1; }
+.rest .disc { fill: var(--box); stroke-dasharray: 3 3.6; }
+.rest .stem { opacity: .5; }
+.ripple { fill: none; stroke: var(--lit); stroke-width: 2; opacity: 0; }
+.lit .disc { stroke-width: 3; }
+.lit .ripple { animation: ripple var(--glow) var(--ease); }
+@keyframes ripple { from { opacity: .7; } to { opacity: 0; transform: scale(1.75); } }
 
-/* Legend */
-.legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 12px; color: var(--soft); font-size: 12.5px; line-height: 20px; }
-.legend + .legend { margin-top: 6px; }
-.legend li { display: flex; align-items: center; gap: 7px; }
-.legend svg { width: 26px; height: 16px; flex: none; overflow: visible; }
-.legend .proc rect { stroke: var(--wire); stroke-width: 1.2; }
-.legend .disk rect { fill: var(--disk); stroke: var(--disk-edge); stroke-width: 1.2; }
-.legend .agent { --hue: var(--wire); }
-.legend .k { --hue: var(--text); }
+.seed { fill: var(--seed); opacity: 0; transition: opacity var(--open); }
+.tag { opacity: 0; transition: opacity calc(var(--open) * .5); }
+.scene .b { font-weight: 700; fill: var(--cream); }
+:is(.seeded, .up) .seed, .seeded .tag { opacity: 1; transition-duration: var(--open); }
+.seeded.lit .seed { animation: stir var(--glow) var(--ease); }
+@keyframes stir { 40% { fill: var(--frond); } }
+.plot { opacity: 0; transition: opacity var(--open); }
+.plot path { fill: color-mix(in srgb, var(--tan) 46%, var(--page)); }
+.plotted .plot { opacity: 1; transition: opacity calc(var(--grow) * .4) calc(var(--grow) * .7); }
 
-/* Guide */
-.tabs { grid-area: tabs; display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); }
-.tabs button { position: relative; padding: 5px 0 11px; font-size: 14px; font-weight: 500; color: var(--soft); white-space: nowrap; }
-.tabs button:hover { color: var(--title); }
-.tabs [aria-selected=true] { color: var(--title); font-weight: 600; }
-.tabs [aria-selected=true]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1.5px; height: 2.5px; border-radius: 2px; background: var(--frond); }
-.guide { grid-area: guide; padding-top: 16px; }
-.guide > section > p:first-child { max-width: 60ch; text-wrap: pretty; }
+/* One message: a bubble folds into a bead, grows a vine to the one it is for, and opens again there.
+   The leaves of the vine point where the message goes. */
+.trails path { fill: none; stroke: var(--hue); stroke-width: 3.4; }
+.trails .blade { fill: var(--hue); stroke: none; transform: scale(0); transition: transform calc(var(--open) * 1.2) var(--ease); }
+.trails .blade.open { transform: none; }
+.trails .gone { opacity: 0; transition: opacity var(--open); }
+.bead { opacity: 0; }
+.bead.on { opacity: 1; }
+.bead circle { fill: var(--hue); stroke: var(--page); stroke-width: 1.6; }
+.bead .halo { opacity: .26; stroke: none; }
+.saved { opacity: 0; transition: opacity var(--open); }
+.saved.on { opacity: 1; }
+.saved circle { fill: var(--page); stroke: var(--hue); stroke-width: 2.6; }
+.scene .saved text { fill: var(--text); }
+#say { --tip: 50%; position: absolute; left: 0; top: 0; width: max-content; max-width: 232px; padding: 6px 12px 7px; border-radius: 11px; background: var(--box); border: 1.5px solid color-mix(in srgb, var(--hue) 72%, var(--box)); font-size: 13.5px; line-height: 1.32; color: var(--title); opacity: 0; scale: .94; transition: scale calc(var(--open) * .5), opacity calc(var(--open) * .5); pointer-events: none; }
+#say.small { scale: .3; transition: none; }
+#say.open { opacity: 1; scale: 1; transition: scale calc(var(--open) * 1.2) var(--ease), opacity calc(var(--open) * .7); }
+#say.fold { scale: .3; transition: scale calc(var(--open) * .8) ease-in, opacity calc(var(--open) * .6) calc(var(--open) * .2); }
+#say b { display: block; font-size: 12px; font-weight: 600; color: var(--hue); }
+#say::after { content: ""; position: absolute; width: 9px; height: 9px; background: inherit; border: inherit; border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
+#say.up { transform-origin: var(--tip) calc(100% + 6px); }
+#say.up::after { left: calc(var(--tip) - 4.5px); bottom: -6px; }
+#say.right { transform-origin: -6px var(--tip); padding: 5px 10px 6px; font-size: 13px; }
+#say.right::after { left: -6px; top: calc(var(--tip) - 4.5px); rotate: 135deg; }
 
-.pieces { margin-top: 14px; }
-.pieces button { display: block; width: 100%; text-align: left; padding: 9px 12px; margin: 0 -12px; border-radius: 10px; }
-.pieces strong { display: block; color: var(--title); font-weight: 600; }
-.pieces span { display: block; color: var(--soft); font-size: 14px; line-height: 1.46; }
-.pieces button:is(:hover, .lit) { background: color-mix(in srgb, var(--part) 80%, transparent); }
-.pieces button:is(:hover, .lit) span { color: var(--text); }
-.gist { font: 400 17px/1.5 var(--prose); color: var(--title); margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); max-width: 48ch; }
+/* Steps: a vine with one bud for each */
+.guide { position: relative; margin-top: 12px; }
+.guide > section[hidden] { display: none; }
+.body, #p-overview { text-wrap: pretty; }
+.title { font-size: 17px; line-height: 1.35; font-weight: 600; color: var(--title); }
+.title code { margin-left: 6px; padding: 2px 7px; border-radius: 6px; background: var(--part); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.js .steps { display: grid; grid-template-columns: repeat(var(--count), minmax(0, var(--cell))) 1fr; margin-left: calc(11px - var(--cell) / 2); }
+.js .steps li { display: contents; }
+.js .steps li.off { display: none; }
+.js .steps button { grid-row: 1; position: relative; height: var(--tap); }
+.js .steps button::before { content: ""; position: absolute; left: 0; right: 0; top: calc(50% - 1.2px); height: 2.4px; background: var(--track); }
+.js .steps .head::before { left: 50%; }
+.js .steps .tail::before { right: 50%; }
+.js .steps .past::before { background: var(--stem); }
+.js .steps .now:not(.head)::before { background: linear-gradient(90deg, var(--stem) 50%, var(--track) 50%); }
+.js .steps .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.bud { position: absolute; left: calc(50% - 6px); top: calc(50% - 6px); width: 12px; height: 12px; border-radius: 50%; background: var(--page); border: 2.4px solid var(--edge); font: 700 12px/19px var(--ui); text-align: center; transition: background-color .12s, border-color .12s, transform .12s; }
+.past .bud { background: var(--stem); border-color: var(--stem); border-radius: 50% 0; }
+.js .steps .now .bud { left: calc(50% - 11px); top: calc(50% - 11px); width: 22px; height: 22px; background: var(--hue); border-color: var(--hue); color: var(--page); }
+.js .steps .now .bud::before { content: attr(data-n); }
+.steps button:focus-visible { outline: none; }
+.steps button:focus-visible .bud { outline: 2px solid var(--frond); outline-offset: 2px; }
+.steps button:active .bud { background: var(--frond); border-color: var(--frond); }
+.steps .now:active .bud { transform: scale(.9); background: var(--hue); border-color: var(--hue); }
+.js .steps .body { grid-area: 2 / 1 / 3 / -1; visibility: hidden; padding: 4px 0 0 calc(var(--cell) / 2 - 11px); max-width: 68ch; }
+.js .steps .now + .body { visibility: visible; }
+.js #p-overview { padding: 4px 220px 0 0; }
 
-.choices { display: grid; gap: 8px; margin-top: 12px; }
-.choices fieldset { border: 0; margin: 0; padding: 0; display: flex; align-items: center; gap: 12px; }
-.choices legend { float: left; width: 84px; padding: 0; font-size: 13px; color: var(--soft); }
-.choices div { display: flex; border: 1px solid var(--track); border-radius: 9px; padding: 2px; }
-.choices label { position: relative; font-size: 13px; line-height: 24px; padding: 0 11px; border-radius: 7px; color: var(--soft); cursor: pointer; white-space: nowrap; }
-.choices label:hover { color: var(--title); }
-.choices input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.choices label:has(:checked) { background: var(--part); color: var(--title); font-weight: 600; }
-.choices label:has(:focus-visible) { outline: 2px solid var(--sprout); outline-offset: 2px; }
+/* The whole job: the stages on one vine, each with its tasks */
+.plan { margin-top: 26px; }
+.plan ol { display: grid; grid-template-columns: repeat(4, auto); margin-top: 12px; }
+.plan h2 { margin: 0; font-size: 17px; line-height: 1.35; }
+.plan > p { text-wrap: pretty; }
+.plan h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 24px; font-weight: 600; color: var(--title); }
+.plan h3::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2.4px solid var(--edge); }
+.plan h3::after { content: ""; flex: 1; height: 2.4px; margin-right: 8px; background: var(--track); }
+.plan li p { padding-right: 16px; font-size: 13px; color: var(--soft); }
+.plan ul { margin: 5px 0 0; padding: 0; list-style: none; }
+.plan ul li { display: flex; gap: 6px; padding: 2px 16px 2px 0; font-size: 13.5px; line-height: 19px; }
+.plan b { font-weight: 600; color: var(--title); }
+.plan small { display: block; margin-top: -2px; font-size: 12.5px; line-height: 19px; color: var(--soft); }
+.plan svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--stem); stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+.plan .leaf-shape { fill: var(--stem); stroke-width: 1; }
+.is-done h3::before { background: var(--stem); border-color: var(--stem); border-radius: 50% 0; }
+.is-done h3::after { background: var(--stem); }
+.is-work h3::before { background: var(--frond); border-color: var(--frond); }
+.is-seed h3::after { background: none; }
+.is-seed .leaf-shape { fill: var(--seed); stroke: none; }
+/* The vine and the plants unfold stage by stage. The words are there from the start. */
+.plan h3::after { transform-origin: 0; animation: reach calc(var(--grow) * .35) var(--ease) calc(var(--grow) * (.25 + var(--i) * .22)) backwards; }
+.plan svg { transform-origin: 50% 100%; animation: sprout calc(var(--grow) * .45) var(--ease) calc(var(--grow) * (.1 + var(--i) * .22)) backwards; }
+@keyframes reach { from { transform: scaleX(0); } }
+@keyframes sprout { from { transform: scale(0); } }
 
-.steps { counter-reset: step; margin-top: 12px; position: relative; }
-.steps li { position: relative; }
-.steps li:not(.last)::before { content: ""; position: absolute; left: 10.5px; top: 27px; bottom: -5px; width: 1px; background: var(--track); }
-.steps button { display: grid; grid-template-columns: 22px 1fr; gap: 0 12px; align-items: start; width: 100%; text-align: left; padding: 5px 0; color: var(--soft); font-size: 14.5px; line-height: 22px; border-radius: 8px; }
-.steps button:hover { color: var(--title); }
-.num { width: 22px; height: 22px; border-radius: 50%; border: 1.4px solid var(--wire); font: 650 11.5px/19px var(--ui); text-align: center; color: var(--text); background: var(--box); }
-html:not(.js) .num::before { counter-increment: step; content: counter(step); }
-.past .num { border-color: var(--hue); }
-.steps .now button { color: var(--title); font-weight: 600; }
-.steps .now .num { background: var(--hue); border-color: var(--hue); color: light-dark(#fff, var(--ink)); }
-.steps .body { display: none; padding: 0 0 10px 34px; font-size: 14.5px; line-height: 1.5; max-width: 56ch; }
-.steps .now .body, html:not(.js) .steps .body { display: block; }
-.via { display: flex; align-items: center; gap: 8px; margin-top: 7px; font: 500 12px/18px var(--code); color: var(--soft); }
-.k { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--hue); }
-.k-question { width: 11px; height: 11px; background: none; border: 2.4px solid var(--hue); }
-.k-answer { width: 12px; height: 12px; background: radial-gradient(circle, var(--hue) 0 2.6px, transparent 3.1px); border: 1.7px solid var(--hue); }
-.k-done { width: 13px; height: 13px; }
-.nav { display: flex; gap: 10px; margin-top: 10px; padding-left: 34px; }
-.nav button { font-size: 14px; font-weight: 600; line-height: 20px; padding: 7px 15px; border-radius: 10px; border: 1px solid var(--track); color: var(--text); }
-.nav button:hover { border-color: var(--frond); color: var(--title); }
-.nav .next { background: var(--frond); border-color: var(--frond); color: light-dark(#fff, var(--ink)); }
-.nav .next:hover { background: var(--sprout); border-color: var(--sprout); color: light-dark(#fff, var(--ink)); }
-.nav [disabled] { opacity: .45; pointer-events: none; }
-html:not(.js) :is(.tabs, .nav, .choices, #theme) { display: none; }
-html:not(.js) .name[data-when]::after { content: attr(data-when); }
+.choices { display: flex; flex-wrap: wrap; gap: 10px 28px; margin-top: 14px; font-size: 13px; }
+.choices fieldset { min-width: 0; }
+.choices legend { float: left; margin-right: 10px; padding: 0; line-height: calc(var(--pick) + 6px); color: var(--soft); }
+.choices div { display: flex; gap: 2px; border: 1px solid var(--edge); border-radius: 10px; padding: 2px; }
+.choices label { position: relative; display: grid; place-items: center; min-height: var(--pick); padding: 0 11px; border-radius: 7px; color: var(--soft); white-space: nowrap; }
+.choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.choices label:has(:checked) { background: var(--part); color: var(--title); box-shadow: inset 0 0 0 1.5px var(--frond); }
+.choices label:active { background: var(--stain); color: var(--title); }
+.choices label:has(:focus-visible) { outline: 2px solid var(--frond); outline-offset: 3px; z-index: 1; }
 
-/* Reference: one stem, a leaf at every section */
-.ref { position: relative; margin-top: 64px; padding-left: 34px; }
-.ref::before { content: ""; position: absolute; left: 7px; top: 10px; bottom: 60px; width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--frond) 52%, transparent); }
-.ref > section { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 16px 48px; padding-bottom: 60px; }
-.ref h2 { position: relative; font: 400 23px/1.22 var(--prose); color: var(--title); }
-.ref h2 svg { position: absolute; left: -27px; top: 3px; width: 23px; height: 19px; fill: var(--frond); }
-.about { font-size: 14px; line-height: 1.5; color: var(--soft); margin-top: 8px; }
-.ref h3 { font-size: 14px; font-weight: 600; color: var(--title); margin-bottom: 8px; }
-.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 56px; }
+.nav { position: absolute; right: 0; top: 0; display: flex; gap: 8px; }
+.nav button { height: var(--tap); min-width: var(--tap); border-radius: 10px; border: 1px solid var(--edge); display: grid; grid-auto-flow: column; place-content: center; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; }
+.nav button:active { background: var(--stain); border-color: var(--frond); color: var(--title); transform: scale(.96); }
+.nav svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.nav #play { width: 104px; background: var(--frond); border-color: var(--frond); color: var(--page); }
+.nav #play:active { background: color-mix(in srgb, var(--frond) 68%, var(--title)); border-color: transparent; }
+.nav #play svg { fill: currentColor; }
+#play :is(.pause, .again), .playing #play .go, .over #play .go { display: none; }
+.playing #play .pause, .over #play .again { display: block; }
+.nav #play .again { fill: none; }
 
-table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.48; }
-th { text-align: left; vertical-align: bottom; font-weight: 600; color: var(--soft); font-size: 13px; padding: 0 24px 8px 0; }
-td { vertical-align: top; padding: 9px 24px 9px 0; border-top: 1px solid var(--line); }
-td:last-child, th:last-child { padding-right: 0; }
-td code { overflow-wrap: anywhere; }
-td:first-child { color: var(--title); }
-td strong { font-weight: 600; }
-.channels td:first-child :is(strong, code, span) { display: block; white-space: nowrap; line-height: 21px; }
-.channels td:first-child span { font: 12.5px/21px var(--code); color: var(--soft); }
-.channels :is(th, td):nth-child(1) { width: 19%; }
-.channels :is(th, td):nth-child(2) { width: 24%; }
-.channels :is(th, td):nth-child(3) { width: 30%; }
-.harnesses { table-layout: fixed; }
-.harnesses :is(th, td) { padding-right: 20px; }
-.harnesses th:first-child { width: 13%; }
-.files { table-layout: fixed; }
-.files :is(th, td):nth-child(1) { width: 24%; }
-.files :is(th, td):nth-child(2) { width: 44%; }
-.channels { border-bottom: 1px solid var(--line); }
-.after { font-size: 14px; line-height: 1.55; margin-top: 14px; max-width: 80ch; }
-.after strong { color: var(--title); font-weight: 600; }
-
-.wire-format { background: color-mix(in srgb, var(--box) 86%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 14px 20px; }
-.wire-format div { display: grid; grid-template-columns: minmax(0, 25em) minmax(0, 1fr); gap: 0 28px; align-items: baseline; padding: 3px 0; }
-.wire-format code { white-space: pre-wrap; font-size: 13px; line-height: 1.5; color: var(--text); }
-.wire-format code b { font-weight: 500; color: var(--frond); }
-.wire-format code i { font-style: normal; color: var(--cream); }
-.wire-format span { font-size: 14px; color: var(--soft); }
-.extras { margin-top: 18px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 20px; font-size: 14px; }
-.extras dd { color: var(--text); }
-
-.wake li { display: grid; grid-template-columns: minmax(0, 290px) minmax(0, 1fr); gap: 0 40px; }
-.wake p { align-self: center; padding: 11px 0; font-size: 14.5px; text-wrap: pretty; }
-.time { position: relative; min-height: 72px; border-right: 1px solid var(--line); background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 25% 100%; }
-.time > * { position: absolute; left: calc(var(--a) / 60 * 100%); top: var(--y); }
-.time .k { translate: -50% -50%; }
-.time .k-question { background: var(--ground); }
-.held { right: calc((60 - var(--b)) / 60 * 100%); border-top: 2px dotted var(--wire); translate: 0 -1px; }
-.up { top: 9px; bottom: 9px; width: 2.6px; translate: -50%; border-radius: 2px; background: var(--frond); }
-.up svg { position: absolute; left: 1px; top: -5px; width: 19px; height: 15px; fill: var(--frond); }
-.axis { min-height: 0; height: 26px; background: none; border: 0; font-size: 12.5px; color: var(--soft); }
-.axis span { top: 7px; translate: -50%; white-space: nowrap; }
-.axis span:first-child { translate: 0; }
-.axis span:last-child { translate: -100%; }
-
-.tools { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 20px; font-size: 14px; line-height: 1.48; align-items: baseline; }
-.tools dd { color: var(--text); }
-.tools em { font-style: normal; color: var(--soft); }
-
-.checked { font-size: 13px; color: var(--soft); padding: 0 0 48px 34px; }
-
-/* A laptop half screen: one column. The steps move above the diagram, so the text and the path stay together. */
-@media (max-width: 1359px) {
-  .wrap { padding-inline: 24px; }
-  header { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; padding-top: 20px; }
-  h1 { font-size: 30px; padding-left: 42px; }
-  h1 svg { height: 38px; top: -3px; }
-  #theme { grid-area: 1 / 2; }
-  .lede { grid-area: 2 / 1 / 3 / -1; font-size: 15.5px; line-height: 1.5; padding: 0; max-width: 100ch; }
-  .stage { grid-template: none / minmax(0, 1fr); margin: 12px auto 0; max-width: 940px; }
-  .stage > *, .guide > * { grid-area: auto; }
-  .tabs { justify-content: flex-start; gap: 28px; }
-  .guide { display: contents; }
-  .guide > section { order: 1; padding-top: 12px; }
-  figure { order: 2; padding-top: 12px; }
-  .guide > #p-overview { order: 3; padding-top: 24px; }
-  .pieces { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; }
-  .gist { max-width: 66ch; }
-  .choices { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 10px; }
-  .choices legend { width: auto; }
-  .js .walk { display: grid; }
-  .js .walk > p:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .js .walk > :is(.steps, .nav) { grid-area: 2 / 1; margin: 0; }
-  .js .nav { justify-self: end; align-self: start; padding: 0; position: relative; }
-  .nav button { padding: 5px 14px; }
-  .js .steps { display: flex; flex-wrap: wrap; align-content: flex-start; min-height: 146px; }
-  .js .steps li { display: contents; }
-  .js .steps li::before { content: none; }
-  .js .steps button { display: block; width: auto; padding: 3px 8px 3px 0; }
-  .js .steps .num { display: block; width: 26px; height: 26px; line-height: 23px; font-size: 13px; }
-  .js .steps .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .js .steps .body { order: 1; flex: 0 0 100%; padding: 10px 0 0; max-width: none; }
-  .js .steps .body p:first-child { max-width: 88ch; }
-  .js .steps .body::before { content: attr(data-title); display: block; font-weight: 600; font-size: 16px; color: var(--title); margin-bottom: 2px; }
-  .ref { margin-top: 48px; }
-  .ref > section { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-bottom: 48px; }
-  .about { max-width: 70ch; margin-top: 4px; }
-  .pair { gap: 24px 36px; }
+@media (hover: hover) {
+  header :is(a, button):hover:not(:active) { background: var(--wash); color: var(--title); }
+  .tabs button:hover:not(:active) { color: var(--title); }
+  .tabs button:hover::after { opacity: 1; }
+  .steps button:hover:not(:active) .bud { border-color: var(--frond); transform: scale(1.3); }
+  .steps .past:hover:not(:active) .bud { background: var(--frond); }
+  .js .steps .now:hover:not(:active) .bud { border-color: var(--hue); transform: scale(1.12); }
+  .choices label:hover:not(:active, :has(:checked)) { background: var(--wash); color: var(--title); }
+  .nav button:hover:not(:active) { background: var(--wash); border-color: var(--frond); color: var(--title); }
+  .nav #play:hover:not(:active) { background: color-mix(in srgb, var(--frond) 84%, var(--title)); border-color: transparent; color: var(--page); }
 }
-/* The diagram shrinks with the window. Its words shrink less. */
-@media (max-width: 860px) {
-  #diagram text { font-size: 13px; }
-  #diagram .t { font-size: 13.8px; }
-  #diagram .big { font-size: 15.2px; }
-  #diagram .c { font-size: 12.5px; }
-  #diagram .bead text { font-size: 11.8px; }
-  figcaption { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 12px; }
-  .legend { display: contents; }
+.nav [aria-disabled=true]:is(*, :hover, :active):not(#play) { background: none; border-color: var(--line); color: var(--edge); transform: none; cursor: default; }
+html:not(.js) :is(.tabs, .nav, .choices, #say, header button, .bud) { display: none; }
+html:not(.js) .name { display: none; }
+html:not(.js) .steps { padding: 10px 0; }
+
+/* Reference */
+.ref { padding-bottom: 40px; }
+.ref section { margin-top: 44px; }
+h2 { font-size: 18px; line-height: 1.3; font-weight: 600; color: var(--title); margin-bottom: 10px; }
+.ref p { margin-top: 12px; color: var(--soft); font-size: 14px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.45; }
+th { text-align: left; font-weight: 500; font-size: 13px; color: var(--soft); padding: 0 24px 7px 0; }
+tbody th { padding: 22px 0 7px; }
+thead + tbody th { padding-top: 8px; }
+tbody th code { font-size: 13px; color: var(--soft); }
+td { vertical-align: top; padding: 8px 24px 8px 0; border-top: 1px solid var(--line); }
+td:first-child { color: var(--title); font-weight: 500; }
+td code:not(:last-child) { margin-right: .6em; }
+td small { display: block; font: 12.5px/1.5 var(--code); color: var(--soft); }
+
+@media (max-width: 639px) {
+  .wrap { padding: 0 16px; }
+  h1 { font-size: 20px; }
+  .tabs { gap: 0; }
+  .tabs button { flex: auto; }
+  .long { display: none; }
+  .short { display: inline; }
+  /* Each row becomes a short list. build.mjs copies the column names into data-th. */
+  .ref :is(table, tbody, tr, td) { display: block; }
+  .ref thead { display: none; }
+  .ref tr { padding: 9px 0; border-top: 1px solid var(--line); }
+  .ref td { position: relative; padding: 2px 0; border: 0; }
+  .ref td[data-th] { padding-left: 92px; }
+  .ref td[data-th]::before { content: attr(data-th); position: absolute; left: 0; color: var(--soft); }
+  .ref th { display: block; padding: 14px 0 4px; }
+  .pairs tr { min-height: 40px; }
+  .ref .pairs td[data-th] { padding-left: 124px; }
+  .ref .pairs td::before { content: none; }
+  .ref .pairs td:first-child { float: left; width: 116px; }
 }
-@media (max-width: 719px) {
-  .wrap { padding-inline: 16px; }
-  .tabs { gap: 18px; overflow-x: auto; }
-  .pieces, .pair, .wake li, .wire-format div { grid-template-columns: minmax(0, 1fr); }
-  .js .walk > .nav { grid-area: 3 / 1; justify-self: start; margin-top: 10px; }
-  .ref table { display: block; overflow-x: auto; }
+@media (max-width: 639px) {
+  .garden { max-width: 440px; margin-inline: auto; }
+  .wide { display: none; }
+  .narrow { display: block; }
+  .guide { display: flex; flex-direction: column; }
+  .js #p-overview { padding-right: 0; }
+  .plan ol { grid-template-columns: 1fr 1fr; row-gap: 14px; }
+  .plan li p, .plan ul li { padding-right: 6px; }
+  .choices { justify-content: space-between; gap: 10px 8px; }
+  .choices legend { float: none; margin: 0 0 4px; line-height: inherit; }
+  .nav { position: static; margin-top: 14px; }
+  .nav #play { flex: 1; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
-/* Embedded in the docs: the page around the diagram supplies the title and theme, and the frame fits its content. */
-html.embed { background: transparent; overflow: hidden; }
-html.embed body { background: none; }
-html.embed .wrap { padding-inline: 0; }
-html.embed header, html.embed .ref, html.embed .checked { display: none; }
-html.embed .stage { margin: 0; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; } }
+
+html.embed { overflow: hidden; }
+html.embed body { background: transparent; }
+html.embed .wrap { padding: 6px; } /* Room for focus outlines. embed.js makes the frame as much larger. */
+html.embed :is(header, .ref) { display: none; }
 </style>
 </head>
 <body>
-<header class="wrap">
-  <h1><svg viewBox="8 6 46 52" aria-hidden="true"><g transform="translate(0.4 0)"><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="var(--frond)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="var(--frond)"/><circle cx="39.82" cy="27.18" r="4.3" fill="var(--crozier)"/></g></svg>How Fern’s processes talk to each other</h1>
-  <p class="lede">Fern is several programs working side by side on your computer. You talk to the Orchestrator in Desktop. It asks the daemon, a small background program, to start workers, and each worker is a separate coding agent. Workers never talk to anyone directly. Every message goes to the daemon, which saves it and then passes it on.</p>
-  <button id="theme" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.6a6.4 6.4 0 0 1 0 12.8Z" fill="currentColor"/></svg><span>Light</span></button>
+<div class="wrap">
+<header>
+  <svg class="mark" viewBox="6 3 44 56" aria-hidden="true">{{mark}}</svg>
+  <h1>Message flow in Fern</h1>
+  <a href="/docs/how-it-works/">Docs</a>
+  <button id="theme" type="button">Light</button>
 </header>
 
-<main class="wrap">
-<div class="stage">
-  <div class="tabs" role="tablist" aria-label="What to show on the diagram">
+<main>
+  <div class="tabs" role="tablist" aria-label="Flows">
     <button type="button" role="tab" id="t-overview" aria-controls="p-overview" aria-selected="true">Overview</button>
-    <button type="button" role="tab" id="t-start" aria-controls="p-start" aria-selected="false" tabindex="-1">Start a worker</button>
-    <button type="button" role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Ask a question</button>
-    <button type="button" role="tab" id="t-peer" aria-controls="p-peer" aria-selected="false" tabindex="-1">Worker to worker</button>
+    <button type="button" role="tab" id="t-start" aria-controls="p-start" aria-selected="false" tabindex="-1"><span class="long">Start a task</span><span class="short">Start</span></button>
+    <button type="button" role="tab" id="t-split" aria-controls="p-split" aria-selected="false" tabindex="-1"><span class="long">Fan out a task</span><span class="short">Fan out</span></button>
+    <button type="button" role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1"><span class="long">Ask a question</span><span class="short">Ask</span></button>
+    <button type="button" role="tab" id="t-peer" aria-controls="p-peer" aria-selected="false" tabindex="-1"><span class="long">Agent to agent</span><span class="short">Agents</span></button>
   </div>
 
-  <figure>
-    <div class="scroll">
-{{svg}}
-    </div>
-    <figcaption>
-      <ul class="legend" aria-label="Legend: lines">
-        <li><svg viewBox="0 0 26 16" class="pipe"><path class="line" d="M1 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>stdio, parent and child</li>
-        <li><svg viewBox="0 0 26 16" class="http"><path class="line" d="M1 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>Local HTTP</li>
-        <li><svg viewBox="0 0 26 16" class="sock"><path class="line" d="M1.5 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>Private Unix socket</li>
-        <li><svg viewBox="0 0 26 16" class="side"><path class="line" d="M1 8H15"/><path class="tip" d="M0 0C-2.4-4.3-7.6-5-12-1L-12 1C-7.6 5-2.4 4.3 0 0Z" transform="translate(26 8)"/></svg>Git and usage reports</li>
-      </ul>
-      <ul class="legend" aria-label="Legend: shapes and messages">
-        <li><svg viewBox="0 0 26 16" class="proc"><rect x="1" y="1" width="24" height="14" rx="4"/></svg>Program</li>
-        <li><svg viewBox="0 0 18 16" class="agent" style="width:18px"><circle class="disc" cx="9" cy="8" r="7"/></svg>Agent</li>
-        <li><svg viewBox="0 0 26 16" class="disk"><rect x="1" y="2" width="24" height="12" rx="2.5"/></svg>Folder on disk</li>
-        <li><i class="k k-note"></i>Note</li>
-        <li><i class="k k-question"></i>Question</li>
-        <li><i class="k k-answer"></i>Answer</li>
-        <li><i class="k k-done"></i>Result</li>
-        <li>Color shows who sent it</li>
-      </ul>
-    </figcaption>
+  <figure class="garden">
+{{scenes}}
+    <div id="say" aria-hidden="true"><b></b><span></span></div>
   </figure>
 
   <div class="guide">
     <section id="p-overview" role="tabpanel" aria-labelledby="t-overview">
-      <p>Point at a piece to see what it talks to, or open a flow to follow one message.</p>
-      <ul class="pieces">
-        <li><button type="button" data-nodes="desktop code chat inbox live" data-wires="chat-orch inbox-chat mail activity reply"><strong>Fern Desktop</strong><span>The app. It runs the Orchestrator, shows the team, decides when worker mail should wake the Orchestrator, and shows who changed which code.</span></button></li>
-        <li><button type="button" data-nodes="orch" data-wires="chat-orch orch-relay usage"><strong>Orchestrator</strong><span>The agent you chat with, in Claude Code, Codex or Antigravity. It plans, hands out work and puts the results together.</span></button></li>
-        <li><button type="button" data-nodes="relay w1-relay w2-relay w3-relay" data-wires="orch-relay register call mcp-w1 mcp-w2 mcp-w3 call-w1 call-w2 call-w3"><strong>Relay</strong><span>A small helper beside every agent. It turns the agent’s calls to Fern tools into HTTP requests and adds the token that says who is calling.</span></button></li>
-        <li><button type="button" data-nodes="daemon bus ledger supervisor tools" data-wires="mail activity reply register call usage usage-w3 git pipe-w1 pipe-w2 pipe-w3 call-w1 call-w2 call-w3 tools-supervisor supervisor-ledger ledger-bus"><strong>Daemon</strong><span>One background process per computer. Desktop starts it when it is not running. It saves every message, runs the workers and passes mail along.</span></button></li>
-        <li><button type="button" data-nodes="w1 w2 w3 w1-relay w2-relay w3-relay tree project" data-wires="pipe-w1 pipe-w2 pipe-w3 mcp-w1 mcp-w2 mcp-w3 call-w1 call-w2 call-w3 usage-w3 git"><strong>Worker</strong><span>A separate agent with one task. It has its own process and session. If it writes code, it gets its own copy of the project by default, usually a git worktree.</span></button></li>
-      </ul>
-      <p class="gist">Every agent is wired the same way. Whoever started it talks to it over stdio, in both directions. When it calls a Fern tool, the call goes through its relay to the daemon.</p>
+      <p class="title">All messages go through the daemon</p>
+      <p>Closing the app stops nothing. Press Play to trace a message.</p>
     </section>
-
-    <section id="p-start" class="walk" role="tabpanel" aria-labelledby="t-start">
-      <p>The Orchestrator hands off a task, keeps working, and gets the result back.</p>
+    <section id="p-start" role="tabpanel" aria-labelledby="t-start">
       <ol class="steps">
 {{start}}
       </ol>
     </section>
-
-    <section id="p-ask" class="walk" role="tabpanel" aria-labelledby="t-ask">
-      <p>A worker gets stuck and needs an answer.</p>
+    <section id="p-split" role="tabpanel" aria-labelledby="t-split">
+      <ol class="steps">
+{{split}}
+      </ol>
+    </section>
+    <section id="p-ask" role="tabpanel" aria-labelledby="t-ask">
+      <ol class="steps">
+{{ask}}
+      </ol>
       <div class="choices">
-        <fieldset><legend>Worker uses</legend><div>
+        <fieldset><legend>Harness</legend><div>
           <label><input type="radio" name="worker" value="claude" checked>Claude Code</label>
-          <label><input type="radio" name="worker" value="queue">Codex or Antigravity</label></div></fieldset>
+          <label><input type="radio" name="worker" value="queue">Codex</label></div></fieldset>
         <fieldset><legend>Answered by</legend><div>
           <label><input type="radio" name="by" value="orch" checked>Orchestrator</label>
           <label><input type="radio" name="by" value="you">You</label></div></fieldset>
       </div>
-      <ol class="steps">
-{{ask}}
-      </ol>
     </section>
-
-    <section id="p-peer" class="walk" role="tabpanel" aria-labelledby="t-peer">
-      <p>Two workers talk. You and the Orchestrator see all of it.</p>
+    <section id="p-peer" role="tabpanel" aria-labelledby="t-peer">
       <ol class="steps">
 {{peer}}
       </ol>
     </section>
-
-    <div class="nav"><button type="button" class="back">Back</button><button type="button" class="next">Next step</button></div>
+    <div class="nav">
+      <button type="button" id="back" aria-label="Back"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M9 2.5 4.5 7 9 11.5"/></svg></button>
+      <button type="button" id="play"><svg class="go" viewBox="0 0 14 14" aria-hidden="true"><path d="M4 2.6v8.8L11.2 7Z"/></svg><svg class="pause" viewBox="0 0 14 14" aria-hidden="true"><path d="M4.4 3v8M9.6 3v8"/></svg><svg class="again" viewBox="0 0 14 14" aria-hidden="true"><path d="M11.6 7A4.6 4.6 0 1 1 9.9 3.4M10.2 1v2.7H7.5"/></svg><span>Play</span></button>
+      <button type="button" id="next" aria-label="Next step"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg></button>
+    </div>
+    <section class="plan" id="plan" aria-labelledby="plan-title">
+      <h2 id="plan-title">One issue, ten tasks</h2>
+      <p>Issue #2318: EU data residency for a workspace. Each stage is blocked on the one before it.</p>
+      <ol>
+{{plan}}
+      </ol>
+    </section>
     <p class="sr" aria-live="polite" id="said"></p>
   </div>
-</div>
+</main>
 
 <div class="ref">
   <section>
-    <div>
-      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>One message</h2>
-      <p class="about">Every message between agents has this shape. It is saved first, then sent as one line of JSON on <code>/stream</code>.</p>
-    </div>
-    <div>
-      <div class="wire-format">
-        <div><code>{"msg": {</code></div>
-        <div><code>  <b>"v"</b>: 1,</code><span>Version of the format.</span></div>
-        <div><code>  <b>"seq"</b>: 812,</code><span>Its number in the ledger. An answer points back to it.</span></div>
-        <div><code>  <b>"run"</b>: "r7",</code><span>The run it belongs to. Messages never cross runs.</span></div>
-        <div><code>  <b>"from"</b>: "w2",</code><span>Who sent it.</span></div>
-        <div><code>  <b>"to"</b>: "lead",</code><span>Who gets it. This is how the Orchestrator is named on the wire. A star means every worker.</span></div>
-        <div><code>  <b>"kind"</b>: <i>"question"</i>,</code><span>Note, question, answer or done. A done message is a result.</span></div>
-        <div><code>  <b>"text"</b>: "Which config file should I edit?",</code><span>Up to 16 KiB. A result can be longer.</span></div>
-        <div><code>  <b>"re"</b>: null,</code><span>On an answer, the number of the question.</span></div>
-        <div><code>  <b>"ts_ms"</b>: 1797886924322</code><span>When it was sent.</span></div>
-        <div><code>}}</code></div>
-      </div>
-      <dl class="extras">
-        <dt><code>status</code></dt><dd>On a done message: idle, failed or stopped.</dd>
-        <dt><code>recipients</code></dt><dd>On a message to every worker: the ones that could take it when it was sent.</dd>
-        <dt><code>copy_of</code>, <code>recipient</code></dt><dd>On the Orchestrator’s copy of a message between two workers.</dd>
-        <dt><code>escalated_from</code></dt><dd>On a worker’s question that another worker left unanswered for 2 minutes.</dd>
-        <dt><code>by</code></dt><dd>Set to <code>user</code> when you answered from the live layer yourself.</dd>
-      </dl>
-    </div>
-  </section>
-
-  <section>
-    <div>
-      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>When the Orchestrator wakes up</h2>
-      <p class="about">Desktop applies this rule in its inbox. Your own queued messages and open approvals go first. In a terminal the daemon applies the same rule when the Orchestrator calls <code>worker_wait</code>.</p>
-    </div>
-    <ul class="wake">
-      <li><p>A question wakes it at once, and every waiting note comes along with it, in order.</p>
-        <div class="time" role="img" aria-label="Notes at 4 and 11 seconds wait. A question at 16 seconds wakes the Orchestrator, and both notes come along."><i class="held" style="--a:4;--b:16;--y:26%"></i><i class="held" style="--a:11;--b:16;--y:50%"></i><i class="up" style="--a:16"><svg viewBox="0 0 19 15" aria-hidden="true"><path d="M0 14Q1.5 1 18 1Q16.5 14 0 14Z"/></svg></i><i class="k k-note h-opus" style="--a:4;--y:26%"></i><i class="k k-note h-opus" style="--a:11;--y:50%"></i><i class="k k-question h-gpt" style="--a:16;--y:74%"></i></div></li>
-      <li><p>Notes on their own go in one bundle, at most every 30 seconds.</p>
-        <div class="time" role="img" aria-label="Notes at 24 and 35 seconds go together at 46 seconds, 30 seconds after the last bundle."><i class="held" style="--a:24;--b:46;--y:36%"></i><i class="held" style="--a:35;--b:46;--y:62%"></i><i class="up" style="--a:46"><svg viewBox="0 0 19 15" aria-hidden="true"><path d="M0 14Q1.5 1 18 1Q16.5 14 0 14Z"/></svg></i><i class="k k-note h-opus" style="--a:24;--y:36%"></i><i class="k k-note h-opus" style="--a:35;--y:62%"></i></div></li>
-      <li><p>A result wakes it at once too, with any waiting notes.</p>
-        <div class="time" role="img" aria-label="A result at 52 seconds wakes the Orchestrator at once."><i class="up" style="--a:52"><svg viewBox="0 0 19 15" aria-hidden="true"><path d="M0 14Q1.5 1 18 1Q16.5 14 0 14Z"/></svg></i><i class="k k-done h-gemini" style="--a:52;--y:50%"></i></div></li>
-      <li aria-hidden="true"><p></p><div class="time axis"><span style="--a:0">0 s</span><span style="--a:15">15 s</span><span style="--a:30">30 s</span><span style="--a:45">45 s</span><span style="--a:60">60 s</span></div></li>
-    </ul>
-  </section>
-
-  <section>
-    <div>
-      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>The channels</h2>
-      <p class="about">Nothing here is reachable from another computer. The checks prevent mix-ups. Fern trusts every program that runs under your user account.</p>
-    </div>
-    <div>
-    <table class="channels">
-      <thead><tr><th>Channel</th><th>Who uses it</th><th>What it carries</th><th>What guards it</th></tr></thead>
+    <h2>Channels</h2>
+    <table>
+      <thead><tr><th>Channel</th><th>Between</th><th>Carries</th><th>Guard</th></tr></thead>
       <tbody>
-        <tr><td><strong>stdio</strong></td><td>Desktop and the Orchestrator, the daemon and each worker, every agent and its relay</td><td>Prompts in and events out, mostly as lines of JSON. Between an agent and its relay it is MCP.</td><td>Only the parent and the child hold the ends.</td></tr>
-        <tr><td><code>POST /mcp</code><span>127.0.0.1:4319</span></td><td>Every relay</td><td>Tool calls and their results</td><td>A run and a token on each request. A worker’s token lasts as long as its process.</td></tr>
-        <tr><td><code>GET /stream</code><span>127.0.0.1:4319</span></td><td>Desktop, on two connections</td><td>One line of JSON per event. The first connection carries all activity, the second only the Orchestrator’s mail. After a break, both pick up where they left off.</td><td>No token. Requests that name a web origin are refused, and each run has one mail reader.</td></tr>
-        <tr><td><strong>Unix socket</strong><code>ipc/desktop.sock</code></td><td>The Orchestrator’s relay, Desktop, and some <code>fern</code> commands, such as <code>files</code> and <code>history</code></td><td>The Orchestrator’s token, your own replies, worktree locations for the Code view, local history</td><td>Only your user account can open it. A worker’s shell is refused if it tries to register as the Orchestrator. Each run has one Orchestrator relay at a time.</td></tr>
-        <tr><td><code>POST /hook</code><code>POST /usage</code><span>127.0.0.1:4319</span></td><td>Claude Code, as the Orchestrator</td><td>When its session and its subagents start and stop, and your plan limits from its status line</td><td>No token. Requests that name a web origin are refused.</td></tr>
-        <tr><td><code>POST /v1/logs</code><span>127.0.0.1:4318</span></td><td>Every agent</td><td>Token counts, model and tool names, as OpenTelemetry logs</td><td>Prompts are switched off at the source. The daemon keeps only a fixed list of fields.</td></tr>
+        <tr><td><code>stdio</code></td><td>Daemon and Orchestrator, daemon and agents</td><td>Prompts in, JSON events out</td><td>Pipes between parent and child process</td></tr>
+        <tr><td><code>POST /mcp</code><small>127.0.0.1:4319</small></td><td>Orchestrator, agents and daemon</td><td>MCP tool calls</td><td>One token per run and agent</td></tr>
+        <tr><td><code>GET /stream</code><small>127.0.0.1:4319</small></td><td>Daemon and app</td><td>NDJSON: agents, tasks, milestones, messages</td><td>Rejects an <code>Origin</code> header</td></tr>
+        <tr><td>Unix socket<small>ipc/desktop.sock</small></td><td>App, Orchestrator and daemon</td><td>Your messages and approvals, the conversation, the Orchestrator’s token</td><td>Peer UID must match the daemon’s</td></tr>
+        <tr><td><code>POST /hook, /usage</code><small>127.0.0.1:4319</small></td><td>Claude Code and daemon</td><td>Subagent start and stop, plan usage</td><td>Rejects an <code>Origin</code> header</td></tr>
+        <tr><td><code>POST /v1/logs</code><small>127.0.0.1:4318</small></td><td>Orchestrator, agents and daemon</td><td>OTLP logs: token counts, model and tool names</td><td>Prompt logging off, field allowlist</td></tr>
       </tbody>
     </table>
-    <p class="after"><strong>If the daemon restarts</strong>, it reads the ledger first. Idle workers and open questions come back. A worker that was in the middle of a turn comes back as idle, and one that failed or was stopped does not come back. Only undelivered mail makes a worker start again on its own. The Orchestrator’s relay registers again on its next call.</p>
-    <p class="after"><strong>In a terminal</strong>, <code>fern status</code>, <code>failures</code> and <code>stop</code> talk to the same daemon over HTTP. You can also run the Orchestrator there, without Desktop. It uses the same relay and collects its mail with <code>worker_wait</code>, at most 20 seconds per call. With <code>FERN_CLAUDE_CHANNEL=1</code>, Claude Code gets its mail pushed instead.</p>
-    <p class="after"><strong>The Code view</strong> hears on <code>/stream</code> which files changed, because the daemon watches the project folder and each worktree. It asks the socket where each worktree is, and Desktop then reads the changes itself, with git. It does not work in a project without git.</p>
-    <p class="after"><strong>On disk</strong>, the ledger is one SQLite file, <code>fern.db</code> (schema 17), with messages, deliveries, changed files and usage. Each run also has a folder. It holds the worktrees, on branches such as <code>fern/r7/w1</code>. A project without git is copied there instead, unless the copy would exceed 100 MiB or 10,000 files and folders. Then its workers share the original. The whole run also shares a temp folder, which survives a daemon restart. Each worker builds in the folder it works in.</p>
-    </div>
+    <p>The daemon runs the Orchestrator and the agents and stores the conversation. Fern Desktop displays it, so closing the app stops nothing.</p>
+    <p>Each harness starts <code>fern mcp</code>, a stdio relay that adds the token to every tool call. Both ports bind to loopback only.</p>
   </section>
 
   <section>
-    <div>
-      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>What each harness speaks</h2>
-      <p class="about">Fern runs three coding agents. Each one takes messages in its own way, so delivery differs too.</p>
-    </div>
-    <div>
-    <table class="harnesses">
-      <thead><tr><th>Harness</th><th>As the Orchestrator, in Desktop</th><th>As a worker</th><th>New mail during a turn</th><th>A worker’s mail is delivered</th></tr></thead>
+    <h2>Harnesses</h2>
+    <table>
+      <thead><tr><th>Harness</th><th>Orchestrator</th><th>Agent</th><th>Confirmed by</th></tr></thead>
       <tbody>
-        <tr><td>Claude Code</td><td>One process for the chat, with <code>stream-json</code> both ways. Stop, or a new model or effort, starts a new one that resumes the session.</td><td>One process until it finishes, with <code>stream-json</code> both ways</td><td>It reads the mail in the same turn, in both roles. If it is already writing its last answer, the mail starts a new turn.</td><td>When Claude repeats the message on stdout</td></tr>
-        <tr><td>Codex</td><td>One <code>codex app-server</code> for the whole chat, with JSON-RPC both ways</td><td>A new <code>codex exec</code> for each turn, with text in and JSON events out</td><td>The Orchestrator gets it through <code>turn/steer</code>. A worker gets it on its next turn.</td><td>When the next process reports <code>thread.started</code></td></tr>
-        <tr><td>Antigravity</td><td>A new process for each turn, with <code>stream-json</code> both ways</td><td>A new process for each turn, with <code>stream-json</code> both ways</td><td>It waits for the next turn, in both roles.</td><td>When the next process reports <code>init</code></td></tr>
+        <tr><td>Claude Code</td><td>One process, reads messages mid-turn</td><td>One process, reads messages mid-turn</td><td>Replayed message</td></tr>
+        <tr><td>Codex</td><td>One <code>codex app-server</code>, reads messages mid&#8209;turn</td><td>One <code>codex exec</code> per turn, reads messages at the turn boundary</td><td><code>thread.started</code></td></tr>
+        <tr><td>Antigravity</td><td>One process per turn, reads messages at the turn boundary</td><td>One process per turn, reads messages at the turn boundary</td><td><code>init</code></td></tr>
       </tbody>
     </table>
-    <p class="after"><strong>A new Orchestrator process</strong> brings a new relay. It registers with the daemon, gets a new token and reaches the same workers. A saved chat keeps its run, so this also works when you reopen one.</p>
-    <p class="after"><strong>Claude Code can start a turn by itself</strong>, when its own background work ends. Desktop shows that as a separate turn.</p>
-    </div>
   </section>
 
   <section>
-    <div>
-      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>Tools</h2>
-      <p class="about">Agents act on Fern only through these. The daemon decides who sees which ones, and all three harnesses load them on the first turn.</p>
-    </div>
-    <div class="pair">
-      <div>
-        <h3>The Orchestrator can call</h3>
-        <dl class="tools">
-          <dt><code>worker_start</code></dt><dd>Start a worker and return at once.</dd>
-          <dt><code>worker_send</code></dt><dd>Message one worker or all of them, or answer a question.</dd>
-          <dt><code>worker_status</code></dt><dd>See one worker’s replies and pending mail.</dd>
-          <dt><code>worker_stop</code></dt><dd>Stop a worker.</dd>
-          <dt><code>worker_wait</code></dt><dd>Collect mail. <em>Terminal only.</em></dd>
-          <dt><code>task_list</code></dt><dd>List every worker with its model, effort and folder.</dd>
-          <dt><code>report_failure</code></dt><dd>Say a result was wrong, so routing learns from it.</dd>
-          <dt><code>routing_guide</code></dt><dd>Read advice on models. It does not change routing.</dd>
-          <dt><code>roles_list</code></dt><dd>List the worker roles.</dd>
-          <dt><code>milestones</code></dt><dd>Report progress.</dd>
-          <dt><code>handoff</code></dt><dd>Propose a connector action for you to approve. <em>Desktop only.</em></dd>
-        </dl>
-      </div>
-      <div>
-        <h3>A worker can call</h3>
-        <dl class="tools">
-          <dt><code>tell_lead</code></dt><dd>Send the Orchestrator a note or a question.</dd>
-          <dt><code>tell_worker</code></dt><dd>Send another worker a note, a question or an answer.</dd>
-          <dt><code>say</code></dt><dd>Set a one line status, up to 44 characters.</dd>
-          <dt><code>worker_state</code></dt><dd>Say it is waiting, or working again.</dd>
-          <dt><code>milestones</code></dt><dd>Report progress.</dd>
-          <dt><code>commit</code></dt><dd>Commit everything in the folder it works in.</dd>
-          <dt><code>roles_list</code></dt><dd>List the worker roles.</dd>
-        </dl>
-      </div>
-    </div>
-  </section>
-
-  <section>
-    <div>
-      <h2><svg viewBox="0 0 23 19" aria-hidden="true"><path d="M1 18Q3 3 22 2Q20 17 1 18Z"/></svg>Where to look in the code</h2>
-      <p class="about">Paths start at the root of the repository.</p>
-    </div>
-    <table class="files">
-      <thead><tr><th>Part</th><th>File</th><th>Start at</th></tr></thead>
+    <h2>Model choice</h2>
+    <table>
+      <thead><tr><th>Step</th><th>By</th><th>Rule</th></tr></thead>
       <tbody>
-        <tr><td>Chat with the Orchestrator</td><td><code>desktop/src-tauri/src/chat.rs</code><br><code>desktop/src-tauri/src/chat/stream.rs</code></td><td><code>conversation</code> for Codex, <code>drive</code> for Claude Code and Antigravity</td></tr>
-        <tr><td>How each harness is launched</td><td><code>cli/src/harness.rs</code></td><td><code>desktop_codex</code>, <code>desktop_stream</code>, <code>worker_input</code></td></tr>
-        <tr><td>Relay</td><td><code>cli/src/transport.rs</code><br><code>cli/src/daemon/relay.rs</code></td><td><code>relay</code>, <code>connect_lead</code>, <code>authorize</code></td></tr>
-        <tr><td>HTTP server and streams</td><td><code>cli/src/daemon.rs</code></td><td><code>routes</code>, <code>dispatch</code>, <code>record</code>, <code>stream</code></td></tr>
-        <tr><td>Private Unix socket</td><td><code>cli/src/local.rs</code></td><td><code>serve_one</code>, <code>request</code></td></tr>
-        <tr><td>Tool list</td><td><code>prompts/tools.json</code><br><code>cli/src/handoff.rs</code></td><td>Each tool’s <code>description</code></td></tr>
-        <tr><td>Messages and mailboxes</td><td><code>cli/src/workers/mailbox.rs</code><br><code>cli/src/daemon/messages.rs</code></td><td><code>send_worker</code>, <code>tell_worker</code>, <code>deliver</code>, <code>escalate_questions</code></td></tr>
-        <tr><td>Supervisor</td><td><code>cli/src/workers.rs</code></td><td><code>start_worker</code>, <code>launch</code>, <code>monitor</code></td></tr>
-        <tr><td>Starting and restarting the daemon</td><td><code>cli/src/transport.rs</code><br><code>cli/src/workers/recovery.rs</code></td><td><code>ensure_desktop_daemon</code>, <code>initialize_workers</code></td></tr>
-        <tr><td>Worktrees and run folders</td><td><code>cli/src/workspace.rs</code></td><td><code>plan</code>, <code>create</code>, <code>prune</code></td></tr>
-        <tr><td>Ledger</td><td><code>cli/src/store.rs</code><br><code>cli/src/store/messages.rs</code></td><td><code>write</code>, <code>check_peer</code></td></tr>
-        <tr><td>Wake rule</td><td><code>desktop/ui/inbox.js</code><br><code>cli/src/store/messages.rs</code></td><td><code>createInbox</code>, <code>pending_messages</code></td></tr>
-        <tr><td>Live layer and your replies</td><td><code>desktop/src-tauri/src/live.rs</code><br><code>desktop/ui/app.js</code>, <code>crew.js</code>, <code>live.js</code></td><td><code>roster</code>, <code>mailbox</code>, <code>reply</code>, <code>travel</code></td></tr>
-        <tr><td>Code view</td><td><code>desktop/src-tauri/src/code.rs</code><br><code>desktop/ui/code.js</code></td><td><code>code_files</code>, <code>code_preview</code></td></tr>
-        <tr><td>File watcher</td><td><code>cli/src/daemon/files.rs</code></td><td><code>watch_files</code></td></tr>
-        <tr><td>Model choice</td><td><code>cli/src/router.rs</code><br><code>cli/models.json</code></td><td><code>worker_route</code></td></tr>
-        <tr><td>Usage reports</td><td><code>cli/src/ingest.rs</code></td><td><code>decode_logs</code>, <code>apply_logs</code></td></tr>
-        <tr><td>Tests that show it working</td><td><code>cli/src/daemon/integration/delivery.rs</code></td><td><code>claude_delivery</code></td></tr>
-        <tr><td>Written guide</td><td><code>docs/messages.md</code></td><td>Messages</td></tr>
+        <tr><td>Pick</td><td>Orchestrator, or the agent that queues a child task</td><td>Names model and effort in its <code>task_queue</code> call. It weighs difficulty, model strengths, price, quota left and recent failures. A model you name wins</td></tr>
+        <tr><td>Check and launch</td><td>Daemon</td><td>Client signed in, quota left, effort supported. If not, it refuses with the reason. It never picks another model</td></tr>
+        <tr><td>After a failure</td><td>Orchestrator</td><td>Sees the recorded cause, model or prompt, at its next pick</td></tr>
       </tbody>
     </table>
+  </section>
+
+  <section>
+    <h2>One message</h2>
+    <table class="pairs">
+      <thead><tr><th>Field</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>seq</code></td><td><code>812</code></td><td>Primary key of the <code>events</code> table</td></tr>
+        <tr><td><code>run</code></td><td><code>"r7"</code></td><td>Run ID</td></tr>
+        <tr><td><code>from</code></td><td><code>"w4"</code></td><td>Sender</td></tr>
+        <tr><td><code>to</code></td><td><code>"lead"</code></td><td>Recipient: the Orchestrator, one agent or <code>"*"</code></td></tr>
+        <tr><td><code>kind</code></td><td><code>"question"</code></td><td>note, question, answer or done</td></tr>
+        <tr><td><code>text</code></td><td><code>"Can I block writes for up to 1 s?"</code></td><td>Body, up to 16 KiB</td></tr>
+        <tr><td><code>re</code></td><td><code>null</code></td><td>In an answer, the <code>seq</code> of its question</td></tr>
+        <tr><td><code>ts_ms</code></td><td><code>1797886924322</code></td><td>Unix time in milliseconds</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Source files</h2>
+    <table class="pairs">
+      <thead><tr><th>Part</th><th>Files</th><th>Start at</th></tr></thead>
+      <tbody>
+        <tr><th colspan="3" scope="rowgroup"><code>desktop/ui</code></th></tr>
+        <tr><td>Agent tree</td><td><code>tree.js</code> <code>outline.js</code> <code>flights.js</code></td><td><code>createTree</code> <code>outline</code> <code>createFlights</code></td></tr>
+        <tr><td>Conversation</td><td><code>timeline.js</code> <code>stream.js</code></td><td><code>Timeline</code> <code>Stream</code></td></tr>
+        <tr><td>User questions</td><td><code>questions.js</code></td><td><code>createQuestions</code></td></tr>
+        <tr><td>Viewer</td><td><code>viewer.js</code> <code>viewer.*.js</code></td><td><code>createViewer</code></td></tr>
+      </tbody>
+      <tbody>
+        <tr><th colspan="3" scope="rowgroup"><code>desktop/src-tauri/src</code></th></tr>
+        <tr><td>Session client</td><td><code>session.rs</code></td><td><code>session_open</code> <code>session</code></td></tr>
+        <tr><td>Agent events</td><td><code>live.rs</code></td><td><code>follow</code> <code>roster</code></td></tr>
+        <tr><td>Viewer</td><td><code>code.rs</code> <code>code/viewer.rs</code> <code>code/preview.rs</code></td><td><code>code_files</code> <code>view_load</code></td></tr>
+      </tbody>
+      <tbody>
+        <tr><th colspan="3" scope="rowgroup"><code>cli/src</code></th></tr>
+        <tr><td>Session</td><td><code>session.rs</code> <code>store/session.rs</code></td><td><code>run</code> <code>call</code> <code>session_write</code></td></tr>
+        <tr><td>Orchestrator process</td><td><code>lead.rs</code> <code>lead/stream.rs</code></td><td><code>drive</code> <code>deliver</code></td></tr>
+        <tr><td>Task queue</td><td><code>tasks.rs</code></td><td><code>task_queue</code> <code>dispatch</code> <code>settle</code> <code>resume_parents</code></td></tr>
+        <tr><td>Agent processes</td><td><code>workers.rs</code></td><td><code>claim</code> <code>launch</code> <code>monitor</code> <code>park</code></td></tr>
+        <tr><td>Messages</td><td><code>workers/mailbox.rs</code> <code>daemon/messages.rs</code></td><td><code>tell_worker</code> <code>deliver</code> <code>tell_parent</code></td></tr>
+        <tr><td>SQLite store</td><td><code>store.rs</code> <code>store/messages.rs</code></td><td><code>write</code> <code>check_peer</code></td></tr>
+        <tr><td>Harness launch</td><td><code>harness.rs</code></td><td><code>desktop_stream</code> <code>desktop_codex</code> <code>worker</code></td></tr>
+        <tr><td>MCP relay</td><td><code>transport.rs</code> <code>daemon/relay.rs</code></td><td><code>relay</code> <code>authorize</code></td></tr>
+        <tr><td>HTTP routes and streams</td><td><code>daemon.rs</code></td><td><code>routes</code> <code>stream</code></td></tr>
+        <tr><td>Unix socket</td><td><code>local.rs</code></td><td><code>serve_one</code></td></tr>
+        <tr><td>Worktrees</td><td><code>workspace.rs</code></td><td><code>plan</code> <code>create</code></td></tr>
+        <tr><td>Restart recovery</td><td><code>workers/recovery.rs</code></td><td><code>initialize_workers</code></td></tr>
+        <tr><td>OTLP ingest</td><td><code>ingest.rs</code></td><td><code>decode_logs</code> <code>apply_logs</code></td></tr>
+      </tbody>
+    </table>
+    <p>Checked against the code on 22 December 2026.</p>
   </section>
 </div>
-<p class="checked">Checked against the Fern 1.0.1 code, 21 December 2026.</p>
-</main>
+</div>
 
+<script type="application/json" id="data">{{data}}</script>
 <script>
 (() => {
   const root = document.documentElement;
@@ -600,7 +529,7 @@ html.embed .stage { margin: 0; }
   const saved = () => { try { return localStorage.getItem(key); } catch { return null; } };
   const dark = () => (root.dataset.theme || (night.matches ? "dark" : "light")) === "dark";
   const labelTheme = () => {
-    toggle.lastElementChild.textContent = dark() ? "Light" : "Dark";
+    toggle.textContent = dark() ? "Light" : "Dark";
     toggle.setAttribute("aria-label", "Switch to the " + (dark() ? "light" : "dark") + " theme");
   };
   if (!embedded && ["light", "dark"].includes(saved())) root.dataset.theme = saved();
@@ -612,109 +541,268 @@ html.embed .stage { margin: 0; }
     labelTheme();
   };
 
-  const svg = $("#diagram"), pulses = $("#pulses"), still = matchMedia("(prefers-reduced-motion: reduce)");
-  const tabs = $$("[role=tab]"), nav = $(".nav"), back = $(".back"), next = $(".next");
+  const {before, scenes, flows} = JSON.parse($("#data").textContent);
+  const still = matchMedia("(prefers-reduced-motion: reduce)"), phone = matchMedia("(max-width: 639px)");
+  const tabs = $$("[role=tab]"), order = tabs.map(tab => tab.id.slice(2)), svgs = $$(".scene"), bubble = $("#say"), guide = $(".guide");
   const state = {flow: "overview", step: 0, worker: "claude", by: "orch"};
-  const words = value => (value || "").split(" ").filter(Boolean);
-  const node = id => svg.querySelectorAll(`[data-node="${id}"]`);
-  const chosen = li => words(li.dataset.on).every(on => on === state.worker || on === state.by);
-  const steps = () => $$(`#p-${state.flow} .steps li`).filter(chosen);
+  const chosen = ({on}) => !on || on === state.worker || on === state.by;
+  const script = () => flows[state.flow === "ask" ? "ask/" + state.worker : state.flow] || [];
+  const steps = () => script().filter(chosen);
+
+  // --- The garden ---
+
+  let garden = {};
+  const harness = Object.fromEntries($$(".wide .plant:not([data-plant=orch]) .words").map(words => [words.closest("[data-plant]").dataset.plant, words.lastElementChild.textContent]));
+  function grow(next) {
+    garden = next;
+    for (const svg of svgs) {
+      svg.classList.toggle("plotted", next.plot === "on");
+      for (const id in harness) {
+        const [is = "", ...more] = (next[id] || "").split(" "), up = ["work", "rest", "done"].includes(is), asking = more.includes("ask");
+        for (const layer of svg.querySelectorAll(`[data-plant=${id}]`)) {
+          for (const [name, on] of Object.entries({up, asking, seeded: is === "seed", rest: is === "rest", done: is === "done"})) layer.classList.toggle(name, on);
+          $$(".leaf", layer).forEach((leaf, i) => leaf.classList.toggle("open", i < (+more.at(-1) || 0)));
+          const words = layer.querySelector(".words"), tag = layer.querySelector(".tag");
+          if (words && up) words.lastElementChild.textContent = asking || is === "rest" ? "waiting" : is === "work" ? harness[id] : "done";
+          if (tag && is === "seed") [tag.firstElementChild.textContent, tag.lastElementChild.textContent] = next["tag" + id.slice(1)].split(/ (.*)/);
+        }
+      }
+      // The agent tree in the app window, with child agents one level in.
+      const {x, top, first, gap, reach} = scenes[svg.dataset.scene].tree;
+      let row = first;
+      for (const mini of svg.querySelectorAll(".mini")) {
+        const id = mini.dataset.mini, inner = "inner" in mini.dataset, left = x + (inner ? reach : 0);
+        mini.classList.toggle("on", !!next[id]);
+        if (!next[id]) continue;
+        mini.firstElementChild.setAttribute("d", `M${left} ${inner ? first : top}V${row - 4}q0 4 4 4`);
+        mini.lastElementChild.setAttribute("cx", left + reach);
+        mini.lastElementChild.setAttribute("cy", row);
+        row += gap;
+      }
+    }
+  }
+  const change = more => grow({...garden, ...more});
+  const parts = move => [move.first, ...Object.values(move.drop || {}), ...(move.then || [])];
+  const gardenAt = step => Object.assign({}, before[state.flow], ...steps().slice(0, step).flatMap(s => s.moves).flatMap(parts));
+
+  // --- One message at a time ---
+
+  // Every new place takes the next turn. Whatever still moves for an older turn stops where it is.
+  let turn = 0, settled = true, playing = false;
+  const tween = (ms, draw) => new Promise(done => {
+    const mine = turn, from = performance.now();
+    const tick = now => {
+      if (mine !== turn) return;
+      const t = Math.min(1, Math.max(0, (now - from) / ms));
+      draw?.(t);
+      t < 1 ? requestAnimationFrame(tick) : done();
+    };
+    requestAnimationFrame(tick);
+  });
+  const pause = ms => still.matches ? null : tween(ms);
+  const glide = t => (1 - Math.cos(Math.PI * t)) / 2;
+  // Everything that grows or opens has come to rest.
+  const rest = () => Promise.allSettled($(".garden").getAnimations({subtree: true}).map(one => one.finished));
+  const view = () => svgs[phone.matches ? 1 : 0];
+  const shape = (name, set, into) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(set)) el.setAttribute(key, value);
+    into.append(el);
+    return el;
+  };
+  const tint = (el, hue) => { el.setAttribute("class", el.getAttribute("class").replace(/ ?h-\w+/, "") + " h-" + hue); };
 
   function clear() {
-    cancelAnimationFrame(frame);
-    pulses.replaceChildren();
-    $$(".route[style]", svg).forEach(route => route.removeAttribute("style"));
-    svg.classList.remove("flowing");
-    svg.querySelectorAll(".in, .now, .past, .asking, .gone").forEach(x => x.classList.remove("in", "now", "past", "asking", "gone"));
+    for (const svg of svgs) {
+      for (const vine of [...svg.querySelector(".trails").children]) {
+        if (still.matches) vine.remove();
+        else if (!vine.classList.contains("gone")) { vine.classList.add("gone"); setTimeout(() => vine.remove(), pace.open + 20); }
+      }
+      for (const el of svg.querySelectorAll(".lit, .bead.on, .saved.on")) el.classList.remove("lit", "on");
+    }
+    bubble.classList.remove("open", "fold");
   }
-  function light(from, name) {
-    for (const id of words(from.dataset.nodes)) node(id).forEach(x => x.classList.add(name));
-    for (const id of words(from.dataset.wires)) $("#wire-" + id).classList.add(name);
-    if (name === "now") for (const id of words(from.dataset.leaves)) $("#" + id).classList.add(name);
+  function light(id, hue) {
+    for (const svg of svgs) for (const el of svg.querySelectorAll(`[data-plant="${id}"], [data-node="${id}"]`)) {
+      el.style.setProperty("--lit", `var(--${hue})`);
+      el.classList.remove("lit");
+      el.getBoundingClientRect();
+      el.classList.add("lit");
+    }
+  }
+  // Some words depend on who answers.
+  const spoken = say => say[state.by] || say;
+  function speak({hue, who, say}, spot) {
+    const {width, side, stand, say: spots} = scenes[view().dataset.scene], scale = view().getBoundingClientRect().width / width;
+    const [at, down, beside] = spots[spot], [dx, dy] = stand[state.flow][spot.replace("bed", "w")] || [0, 0], x = (at + dx) * scale, y = (down + dy) * scale, room = width * scale;
+    bubble.className = side + " small h-" + hue;
+    bubble.style.maxWidth = side === "right" ? Math.min(232, room - x) + "px" : "";
+    [bubble.firstElementChild.textContent, bubble.lastElementChild.textContent] = [who, spoken(say)];
+    const {offsetWidth: w, offsetHeight: h} = bubble, left = side === "right" ? x : Math.max(0, Math.min(x - (beside ? 26 : w / 2), room - w));
+    const top = side === "up" ? Math.max(-6, y - h - 6) : Math.max(0, y - h / 2);
+    bubble.style.left = left + "px";
+    bubble.style.top = top + "px";
+    bubble.style.setProperty("--tip", (side === "up" ? x - left : y - top) + "px");
+    bubble.getBoundingClientRect();
+    bubble.classList.replace("small", "open");
+  }
+  // The leaflet of the message fronds in the app (desktop/ui/frond.js). It leans the way the message goes.
+  const BLADE = "{{blade}}";
+  // `land` runs just before the message arrives.
+  async function travel(d, hue, land) {
+    const svg = view(), bead = svg.querySelector(".bead"), vine = shape("g", {class: "h-" + hue}, svg.querySelector(".trails")), path = shape("path", {d}, vine);
+    const length = path.getTotalLength(), point = at => path.getPointAtLength(at), blades = [];
+    // Leaves grow on straight parts, on a side where nothing else is.
+    const near = [...svg.querySelectorAll(".up :is(.disc, .seed, .words text), .leaf.open, .seeded :is(.seed, .tag), .blade.open")].map(el => [el.getBoundingClientRect(), el.matches(".disc") ? 13 : 3]), screen = svg.getScreenCTM();
+    for (let at = 17, side = 1; at < length - 13; at += 21) {
+      const [a, {x, y}, b] = [point(at - 7), point(at), point(at + 7)], dx = (b.x - a.x) / 14, dy = (b.y - a.y) / 14;
+      if (Math.hypot(dx, dy) < .985) continue;
+      const free = side => {
+        const at = new DOMPoint(x + 5 * dx - 4 * side * dy, y + 5 * dy + 4 * side * dx).matrixTransform(screen);
+        return !near.some(([{left, right, top, bottom}, gap]) => at.x > left - gap && at.x < right + gap && at.y > top - gap && at.y < bottom + gap);
+      };
+      const way = [side, -side].find(free);
+      if (!way) continue;
+      blades.push([at, shape("path", {d: BLADE, class: "blade"}, shape("g", {transform: `translate(${x} ${y}) rotate(${Math.atan2(dx, -dy) * 180 / Math.PI}) scale(${1.25 * way} 1.25)`}, vine))]);
+      side = -way;
+    }
+    const unfold = tip => { for (const [at, blade] of blades) if (at < tip) blade.classList.add("open"); };
+    if (still.matches) { unfold(length); land(point(length)); }
+    else {
+      const {least, unit, most} = pace.hop, ms = Math.min(most, least + length * unit);
+      tint(bead, hue);
+      path.style.strokeDasharray = length + " " + length;
+      await tween(ms, t => {
+        const at = glide(t) * length, {x, y} = point(at);
+        if (land && t >= pace.land) { land(point(length)); land = null; }
+        path.style.strokeDashoffset = length - at;
+        bead.setAttribute("transform", `translate(${x} ${y})`);
+        bead.classList.add("on");
+        unfold(at - 6);
+      });
+      bead.classList.remove("on");
+    }
+  }
+  function mark({x, y}, hue, words, from) {
+    const svg = view(), el = svg.querySelector(".saved"), {saved} = scenes[svg.dataset.scene], text = el.lastElementChild;
+    // Under the app the word has a place of its own. In a fan out it moves past the stem of the child agents.
+    const [dx, dy, anchor] = saved[from] || from !== "orch" && saved[state.flow] || saved.all;
+    tint(el, hue);
+    el.setAttribute("transform", `translate(${x} ${y})`);
+    text.setAttribute("x", dx);
+    text.setAttribute("y", dy);
+    text.setAttribute("text-anchor", anchor);
+    text.textContent = words;
+    el.classList.add("on");
   }
 
-  function render(move) {
+  async function perform(step) {
+    const mine = turn, old = () => mine !== turn;
+    for (const {first, hue, who, say, at, go, ways, saved = "persisted", drop = {}, then = [], glow} of step.moves) {
+      const stops = go?.split(" ") || [], hops = ways?.[view().dataset.scene] || [], last = stops.at(-1), pulses = glow?.split(" ") || [];
+      // The words fold when somebody opens them at the end. Otherwise they stay with the one who said them.
+      const from = stops[0]?.includes("@") ? "" : stops[0] || at, heard = go && last !== "daemon" && !last.startsWith("bed"), fold = () => bubble.classList.replace("open", "fold");
+      bubble.classList.remove("open");
+      if (first) change(first);
+      if (go && from) pulses.push(from);
+      if (pulses.length) light(pulses.shift(), hue);
+      if (from) {
+        await pause(pace.lead);
+        if (old()) return;
+        speak({hue, who, say}, from);
+        for (const id of pulses) { await pause(pace.glow); if (old()) return; light(id, hue); }
+        await pause(pulses.length ? pace.glow : pace.words);
+        if (old()) return;
+        if (heard && hops.length === 1) fold();
+      }
+      for (const [i, d] of hops.entries()) {
+        const stop = stops[i + 1];
+        if (i) await pause(pace.hold);
+        if (old()) return;
+        await travel(d, hue, end => {
+          if (stop === "daemon") mark(end, hue, saved, stops[0]);
+          else if (!stop.startsWith("bed")) light(stop, hue);
+          if (drop[stop]) change(drop[stop]);
+          if (heard && i === hops.length - 1) speak({hue, who, say}, last);
+          else if (heard && !i) fold();
+        });
+        if (old()) return;
+      }
+      for (const [i, more] of then.entries()) {
+        if (i) await pause(pace.next);
+        if (old()) return;
+        change(more);
+      }
+    }
+    await rest();
+  }
+
+  // --- The page around it ---
+
+  let fresh = true;
+  async function render(tell) {
+    const mine = ++turn, began = performance.now(), {flow} = state, overview = flow === "overview", list = steps();
+    state.step = Math.max(0, Math.min(state.step, list.length - 1));
     clear();
-    const overview = state.flow === "overview";
     for (const tab of tabs) {
-      const on = tab.id === "t-" + state.flow;
+      const on = tab.id === "t-" + flow;
       tab.setAttribute("aria-selected", on);
       tab.tabIndex = on ? 0 : -1;
       $("#" + tab.getAttribute("aria-controls")).hidden = !on;
     }
-    nav.hidden = overview;
-    $$(".flow", svg).forEach(g => g.classList.toggle("active", g.dataset.flow === state.flow));
-    if (overview) return;
-
-    const walk = $(`#p-${state.flow} .steps`);
-    if (nav.previousElementSibling !== walk) walk.after(nav);
-    const all = $$("li", walk), list = steps();
-    state.step = Math.max(0, Math.min(state.step, list.length - 1));
-    svg.classList.add("flowing");
-    for (const li of all) {
-      const i = list.indexOf(li), place = {off: i < 0, past: i >= 0 && i < state.step, now: i === state.step, last: i === list.length - 1};
-      for (const x of [li, ...$$(`[data-step="${li.dataset.step}"]`, svg)])
-        for (const [name, on] of Object.entries(place)) x.classList.toggle(name, on);
-      if (i < 0) continue;
-      const button = li.querySelector("button");
-      button.firstElementChild.textContent = i + 1;
-      place.now ? button.setAttribute("aria-current", "step") : button.removeAttribute("aria-current");
-      const bead = svg.querySelector(`.bead[data-step="${li.dataset.step}"]`);
-      bead.lastElementChild.textContent = i + 1;
-      if (place.now) bead.parentNode.append(bead);
-      light(li, "in");
-    }
-    const now = list[state.step];
-    svg.style.setProperty("--lit", getComputedStyle(now).getPropertyValue("--hue"));
-    if (now.dataset.ask) node(now.dataset.ask).forEach(x => x.classList.add("asking"));
-    if (now.dataset.gone) node(now.dataset.gone).forEach(x => x.classList.add("gone"));
-    back.disabled = state.step === 0;
-    next.textContent = state.step === list.length - 1 ? "Start over" : "Next step";
-    if (move) $("#said").textContent = `Step ${state.step + 1} of ${list.length}. ${now.querySelector(".body").dataset.title}`;
-    if (!move || still.matches) return light(now, "now");
-    // The sender lights up first, everyone else when the message lands.
-    node(words(now.dataset.nodes)[0]).forEach(x => x.classList.add("now"));
-    travel($$(`.route[data-step="${now.dataset.step}"]`, svg), now);
-  }
-
-  // The line draws itself behind one pulse, once per step. The pulse has the shape of its message.
-  let frame = 0;
-  const heads = {question: [["hole", 6, 2.6]], answer: [["hole", 6.4, 1.9], ["dot", 2.8]], done: [["dot", 7.5]]};
-  function travel(routes, step) {
-    const hue = [...step.classList].find(c => c.startsWith("h-"));
-    const runs = routes.map(route => {
-      const head = document.createElementNS("http://www.w3.org/2000/svg", "g"), length = route.getTotalLength();
-      head.setAttribute("class", "pulse " + hue);
-      for (const [name, r, stroke] of [["glow", 12], ...(heads[step.dataset.kind] || [["dot", 5]])]) {
-        const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-        c.setAttribute("class", name);
-        c.setAttribute("r", r);
-        if (stroke) c.setAttribute("stroke-width", stroke);
-        head.append(c);
-      }
-      route.style.strokeDasharray = route.style.strokeDashoffset = length;
-      pulses.append(head);
-      return {route, head, length};
+    $("#plan").hidden = !overview;
+    const all = script(), items = overview ? [] : $$(`#p-${flow} .steps li`);
+    items.forEach((li, i) => {
+      const place = list.indexOf(all[i]), button = li.firstElementChild;
+      li.className = "h-" + all[i].moves[0].hue;
+      li.classList.toggle("off", place < 0);
+      for (const [name, on] of Object.entries({past: place < state.step, now: place === state.step, head: place === 0, tail: place === list.length - 1})) button.classList.toggle(name, on);
+      button.firstElementChild.dataset.n = place + 1;
+      place === state.step ? button.setAttribute("aria-current", "step") : button.removeAttribute("aria-current");
+      if (place === state.step && tell) $("#said").textContent = [`Step ${place + 1} of ${list.length}.`, li.lastElementChild.textContent, ...all[i].moves.filter(move => move.say).map(move => `${move.who}: ${spoken(move.say)}.`)].join(" ");
     });
-    const time = Math.min(2000, 420 + Math.max(...runs.map(r => r.length)) * 1.35);
-    let start = 0;
-    const draw = now => {
-      start ||= now;
-      const t = Math.min(1, (now - start) / time), eased = t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
-      for (const {route, head, length} of runs) {
-        const p = route.getPointAtLength(eased * length);
-        head.setAttribute("transform", `translate(${p.x} ${p.y})`);
-        route.style.strokeDashoffset = length * (1 - eased);
-      }
-      if (t < 1) return frame = requestAnimationFrame(draw);
-      pulses.replaceChildren();
-      for (const {route} of runs) route.removeAttribute("style");
-      light(step, "now");
-    };
-    draw(performance.now());
+    if (items.length) items[0].parentNode.style.setProperty("--count", list.length);
+    // A flow with two agents needs less of the narrow scene.
+    const low = !overview && flow !== "split";
+    for (const svg of svgs) {
+      const {width, height, cut, stand} = scenes[svg.dataset.scene];
+      svg.classList.toggle("low", low);
+      svg.setAttribute("viewBox", `0 0 ${width} ${height - (low ? cut : 0)}`);
+      for (const [id, [dx, dy]] of Object.entries(stand[flow])) for (const layer of svg.querySelectorAll(`[data-plant=${id}]`)) layer.style.transform = `translate(${dx}px, ${dy}px)`;
+    }
+    settled = false;
+    controls();
+
+    // It grows as the page opens. On a slow line the browser has already drawn it grown, then it stays that way.
+    const next = gardenAt(state.step), snap = fresh && (!overview || still.matches || performance.getEntriesByType("paint").length > 0);
+    if (snap) for (const svg of svgs) svg.classList.add("snap");
+    else if (fresh) { grow({}); await tween(30); if (mine !== turn) return; }
+    grow(next);
+    if (snap) for (const svg of svgs) { svg.getBoundingClientRect(); svg.classList.remove("snap"); }
+    fresh = false;
+    if (mine !== turn) return;
+    await (overview ? rest() : perform(list[state.step]));
+    if (mine !== turn) return;
+    settled = true;
+    if (playing && state.step >= list.length - 1) playing = false;
+    controls();
+    if (!playing) return;
+    const words = $(`#p-${flow} .now + .body`).textContent.split(/\s+/).length;
+    const {step, beat, calm} = pace, spent = performance.now() - began;
+    await tween(still.matches ? calm.least + words * calm.word : Math.max(beat.least, step.least - spent, Math.min(beat.most, words * step.word - spent)));
+    if (playing) go({step: state.step + 1});
+  }
+  function controls() {
+    const at = order.indexOf(state.flow), end = settled && state.flow !== "overview" && state.step === steps().length - 1;
+    guide.classList.toggle("playing", playing);
+    guide.classList.toggle("over", end);
+    $("#play span").textContent = playing ? "Pause" : end ? "Replay" : "Play";
+    // They keep the focus at both ends, so a keyboard never loses its place.
+    $("#back").setAttribute("aria-disabled", !at);
+    $("#next").setAttribute("aria-disabled", at === order.length - 1 && state.step === steps().length - 1);
   }
 
-  // The address keeps the place, so a step can be linked: #start/4 or #ask/queue/you/6
+  // The address keeps the place, so a step can be linked: #start/4 or #ask/queue/you/2
   function remember() {
     const {flow, worker, by, step} = state;
     const place = flow === "overview" ? "" : flow === "ask" ? `${flow}/${worker}/${by}/${step + 1}` : `${flow}/${step + 1}`;
@@ -723,46 +811,67 @@ html.embed .stage { margin: 0; }
   }
   function recall() {
     const place = location.hash.slice(1).split("/");
-    if (!["start", "ask", "peer"].includes(place[0])) { state.flow = "overview"; return; }
-    state.flow = place[0];
+    state.flow = order.includes(place[0]) ? place[0] : "overview";
     if (place[0] === "ask") {
-      if (place[1] === "queue" || place[1] === "claude") state.worker = place[1];
-      if (place[2] === "you" || place[2] === "orch") state.by = place[2];
+      if (["queue", "claude"].includes(place[1])) state.worker = place[1];
+      if (["you", "orch"].includes(place[2])) state.by = place[2];
       $(`[name=worker][value=${state.worker}]`).checked = $(`[name=by][value=${state.by}]`).checked = true;
     }
     state.step = Math.max(0, (parseInt(place.at(-1), 10) || 1) - 1);
+    playing = false;
   }
   function go(change) {
     Object.assign(state, change);
     render(true);
     remember();
   }
+  // Back and Next walk through every flow in order.
+  function walk(by) {
+    playing = false;
+    const step = state.step + by, at = order.indexOf(state.flow);
+    if (step >= 0 && step < steps().length) return go({step});
+    if (order[at + by]) go({flow: order[at + by], step: by > 0 ? 0 : 99});
+  }
+  function open(flow) {
+    playing = flow !== "overview" && !still.matches;
+    go({flow, step: 0});
+  }
 
-  $(".tabs").addEventListener("click", e => { const tab = e.target.closest("[role=tab]"); if (tab) go({flow: tab.id.slice(2), step: 0}); });
+  $(".tabs").addEventListener("click", e => { const tab = e.target.closest("[role=tab]"); if (tab) open(tab.id.slice(2)); });
   $(".tabs").addEventListener("keydown", e => {
     const move = {ArrowRight: 1, ArrowLeft: -1}[e.key];
     if (!move) return;
     e.preventDefault();
     const tab = tabs[(tabs.findIndex(t => t.tabIndex === 0) + move + tabs.length) % tabs.length];
-    go({flow: tab.id.slice(2), step: 0});
+    open(tab.id.slice(2));
     tab.focus();
   });
-  back.onclick = () => go({step: state.step - 1});
-  next.onclick = () => go({step: (state.step + 1) % steps().length});
-  $(".guide").addEventListener("click", e => {
-    const li = e.target.closest(".steps li");
-    if (li && e.target.closest("button")) go({step: steps().indexOf(li)});
+  $("#back").onclick = () => walk(-1);
+  $("#next").onclick = () => walk(1);
+  $("#play").onclick = () => {
+    if (playing) { playing = false; return controls(); }
+    playing = true;
+    if (state.flow === "overview") return go({flow: "start", step: 0});
+    if (!settled) return controls();
+    go({step: state.step === steps().length - 1 ? 0 : state.step + 1});
+  };
+  guide.addEventListener("click", e => {
+    const li = e.target.closest(".steps button")?.parentNode;
+    if (!li) return;
+    playing = false;
+    go({step: steps().indexOf(script()[[...li.parentNode.children].indexOf(li)])});
   });
-  $(".guide").addEventListener("keydown", e => {
-    if (state.flow === "overview" || e.target.matches("input")) return;
-    const move = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key], count = steps().length;
-    if (!move || state.step + move < 0 || state.step + move >= count) return;
+  guide.addEventListener("keydown", e => {
+    const by = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
+    if (!by || state.flow === "overview" || e.target.matches("input") || !steps()[state.step + by]) return;
     e.preventDefault();
-    go({step: state.step + move});
-    if (e.target.closest(".steps")) steps()[state.step].querySelector("button").focus();
+    walk(by);
+    if (e.target.closest(".steps")) $(`#p-${state.flow} .steps .now`).focus();
   });
-  $(".choices").addEventListener("change", e => go({[e.target.name]: e.target.value, step: 0}));
+  $(".choices").addEventListener("change", e => { playing = !still.matches; go({[e.target.name]: e.target.value, step: 0}); });
   addEventListener("hashchange", () => { recall(); render(true); });
+  for (const media of [phone, still]) media.addEventListener("change", () => { playing = false; render(false); });
+  new IntersectionObserver(([entry]) => { if (!entry.isIntersecting && playing) { playing = false; controls(); } }).observe($(".garden"));
 
   // Embedded in the docs: the docs page owns the theme and the address, and the frame reports its height.
   if (embedded) {
@@ -779,28 +888,6 @@ html.embed .stage { margin: 0; }
     new ResizeObserver(() => parent.postMessage({type: "fern-diagram-height", height: Math.ceil(document.body.getBoundingClientRect().height)}, location.origin)).observe(document.body);
     parent.postMessage({type: "fern-diagram-ready"}, location.origin);
   }
-
-  // Overview: point at a piece, in the list or on the diagram, to see its connections.
-  const pieces = $$(".pieces button");
-  let pinned = null;
-  function show(piece) {
-    if (state.flow !== "overview") return;
-    clear();
-    pieces.forEach(p => p.classList.toggle("lit", p === piece));
-    if (!piece) return;
-    svg.classList.add("flowing");
-    light(piece, "in");
-  }
-  for (const piece of pieces) {
-    piece.onpointerenter = piece.onfocus = () => show(piece);
-    piece.onpointerleave = piece.onblur = () => show(pinned);
-    piece.onclick = () => { pinned = pinned === piece ? null : piece; show(pinned || piece); };
-  }
-  svg.addEventListener("pointerover", e => {
-    const id = e.target.closest("[data-node]")?.dataset.node;
-    if (state.flow === "overview") show(id ? pieces.find(p => words(p.dataset.nodes).includes(id)) || pinned : pinned);
-  });
-  svg.addEventListener("pointerleave", () => show(pinned));
 
   recall();
   render(false);
