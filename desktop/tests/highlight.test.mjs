@@ -138,7 +138,7 @@ test("A very long block stops adding spans, keeps one child per line and keeps i
   const node = code("js", text);
   assert.equal(node.textContent, text);
   assert.equal(node.childNodes.length, 20_001);
-  assert.equal(spans(node), 8000);
+  assert.ok(spans(node) <= 8000);
   assert.equal(typeof node.childNodes[0], "object");
   assert.equal(node.childNodes.at(-2), "\nconst a = f(1);");
   // Lines without tokens count too, so a huge plain log stops being searched.

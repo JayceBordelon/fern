@@ -9,8 +9,8 @@ export function cleanTerminal(text) {
 }
 
 // Reindent valid JSON without changing precision, duplicate keys or escapes.
-export function prettyJSON(text) {
-  if (text.length > 65536 || !/^\s*[[{]/.test(text)) return;
+export function prettyJSON(text, limit = 65536) {
+  if (text.length > limit || !/^\s*[[{]/.test(text)) return;
   try { JSON.parse(text); } catch { return; }
   let indent = "", output = "";
   for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|\[\s*\]|\{\s*\}|[^\s]/g)) {

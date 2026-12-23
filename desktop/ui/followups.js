@@ -7,7 +7,8 @@ const pauses={
   ended:"Paused because the last turn did not finish",
   left:"Paused when you left this chat"
 };
-const moving={sending:"Sending…",steering:"Sending…"};
+// Claude takes a follow-up only between steps, which a long command can delay for minutes.
+const moving={sending:"Sending…",steering:"Goes in after the current step"};
 const holds={...pauses,...moving,
   unconfirmed:"Check the first follow-up to continue",
   missing:"Write the first follow-up again to continue",

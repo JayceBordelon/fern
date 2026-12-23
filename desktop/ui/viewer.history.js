@@ -1,3 +1,5 @@
+import {pictured, rendered} from "./viewer.types.js"
+
 // Persist only navigation data. Neither file contents nor the transient chat
 // connection key belong in storage.
 const limit = 20
@@ -5,9 +7,9 @@ const modes = new Set(["file", "diff", "render"])
 
 export function initialMode({path, view, line}) {
   if (!path || view === "diff") return "diff"
-  if (/\.(?:png|gif|jpe?g|webp)$/i.test(path)) return "render"
+  if (pictured(path)) return "render"
   if (view === "file" || line) return "file"
-  return /\.(?:md|markdown|html?|svg)$/i.test(path) ? "render" : "file"
+  return rendered(path) ? "render" : "file"
 }
 
 export function affects(item, {agent_id, path}) {
@@ -15,9 +17,9 @@ export function affects(item, {agent_id, path}) {
   return agent_id === (item.agent || "lead") && path === item.path
 }
 
-function entry({path, agent, view, title, line, endLine, hunk}) {
+function entry({path, agent, view, title, line, endLine, hunk, from}) {
   const request = {path, agent, view, title, line, endLine, hunk}
-  return {request, mode:initialMode(request), path, agent, line, endLine, hunk}
+  return {request, mode:initialMode(request), path, agent, line, endLine, hunk, shown:from === "lead"}
 }
 
 export function historyFor(run) {

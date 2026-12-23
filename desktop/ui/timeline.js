@@ -13,7 +13,8 @@ const el=(tag, value="", cls="")=>{
   return node;
 };
 const $=id=>document.getElementById(id);
-const compacting="This can take a minute or two. Stopping starts it over.";
+const compacting="This can take a minute or two.";
+const stopLater="The summary is kept, so your next message starts right away. Stop again to stop now.";
 const phases={thinking:"Thinking",writing:"Writing",planning:"Planning",compacting:"Compacting context",retrying:"Retrying"};
 const outcomes={inProgress:"Running",completed:"Succeeded",failed:"Failed",declined:"Declined",
   interrupted:"Interrupted",unknown:"No result reported"};
@@ -227,7 +228,8 @@ export class Timeline {
     this.turn=null;this.lastGroup=null;this.sequence=0;this.active=new Map();this.early="";
     this.state("");
   }
-  state(phase,waiting=false,driver=""){
+  state(phase,waiting=false,driver="",later=false){
+    this.later=later;
     if(waiting!==this.waiting){
       for(const row of this.active.values())showResult(row,waiting);
     }
@@ -235,7 +237,7 @@ export class Timeline {
     this.root.setAttribute("aria-busy",String(!!phase));
     $("thinking").hidden=!phase;
     if(!phase){
-      this.early="";
+      this.early="";this.quiet=null;
       clearInterval(this.timer);this.timer=null;
       return;
     }
@@ -252,15 +254,18 @@ export class Timeline {
     const turn=this.turn;
     const step=turn?turn.phase:this.early;
     const count=this.active.size, tool=this.active.values().next().value;
-    const label=this.phase==="stop"?"Stopping":this.waiting?"Waiting for your answer":
+    const label=this.phase==="stop"?this.later?"Stopping once the context is compacted":"Stopping":this.waiting?"Waiting for your answer":
       this.phase==="opening"?"Connecting to "+this.driver:
       step==="retrying"?"Retrying":count?tool.verb+(count>1?" +"+(count-1):""):
       phases[step]||"Working";
     set($("operation"),label+"…");
     set($("elapsed"),duration(performance.now()-this.start));
-    set($("metrics"),step==="compacting"&&this.phase!=="stop"?compacting:[turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
+    const why=this.phase==="stop"?this.later?stopLater:"":step==="compacting"?compacting:step==="retrying"?turn?turn.why:this.why:"";
+    const quiet=this.quiet!=null&&this.phase==="turn"&&!this.waiting&&!count&&
+      "No update from "+this.driver+" for "+duration(performance.now()-this.quiet);
+    set($("metrics"),why||[quiet,turn?.steps,usageText(turn?.usage)].filter(Boolean).join(" · "));
     $("thinking").classList.toggle("waiting",this.waiting && this.phase!=="stop");
-    $("escape").hidden=this.phase==="stop";
+    $("escape").hidden=this.phase==="stop"&&!this.later;
   }
   begin(prompt,model,effort){
     this.stream.clear();this.lastGroup=null;this.active.clear();
@@ -273,9 +278,13 @@ export class Timeline {
     this.tick();
   }
   update(event){
+    if(event.type==="quiet"){
+      this.quiet=event.seconds?performance.now()-event.seconds*1000:null;
+      this.tick();return;
+    }
     if(!this.turn){
       // A client can report what it is doing before it accepts the message.
-      if(event.type==="progress"&&!event.id){this.early=event.phase;this.tick();}
+      if(event.type==="progress"&&!event.id){this.early=event.phase;this.why=event.detail;this.tick();}
       return;
     }
     if(event.type==="plan")this.plan(event.steps);
@@ -284,7 +293,7 @@ export class Timeline {
       if(event.id){
         const row=this.active.get(event.id);
         if(row){row.progress=preview(event.detail);showResult(row,this.waiting);}
-      }else this.turn.phase=event.phase;
+      }else{this.turn.phase=event.phase;this.turn.why=event.detail;}
     }
     this.tick();
   }

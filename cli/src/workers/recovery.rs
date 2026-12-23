@@ -10,8 +10,9 @@ impl Worker {
             "task_id":self.task_id,"creator":self.creator,
             "size":self.size,
             "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
+            "process":self.pid.and_then(crate::process::identity),
             "attempt":self.attempt,"route":self.route,"session":self.output.session,
-            "delivered_seq":self.delivered_seq})
+            "delivered_seq":self.delivered_seq,"unanswered":self.unanswered,"briefed":self.briefed})
     }
 
     fn restore(run: &str, info: &Value) -> Result<Self> {
@@ -37,6 +38,11 @@ impl Worker {
             attempt: owned("attempt"),
             route: info["route"].clone(),
             delivered_seq: info["delivered_seq"].as_i64(),
+            unanswered: info["unanswered"]
+                .as_array()
+                .map(|seqs| seqs.iter().filter_map(Value::as_i64).collect())
+                .unwrap_or_default(),
+            briefed: info["briefed"] == true,
             status: "idle",
             start: now_ms(),
             ..Default::default()
@@ -73,64 +79,101 @@ impl Daemon {
             let (latest, messages) = batches
                 .entry(id.to_owned())
                 .or_insert_with(|| (Value::Null, Vec::new()));
-            *latest = info;
+            // Receipts reach only the session, so what it says about them is newer.
+            let session = std::mem::replace(latest, info);
+            for key in [
+                "delivered_seq",
+                "unanswered",
+                "briefed",
+                "resting",
+                "process",
+            ] {
+                if let Some(value) = session.get(key) {
+                    latest[key] = value.clone();
+                }
+            }
             messages.push(msg);
         }
+        // Clients outlive a daemon that was killed. Nobody reads them any more, and a second one in
+        // the same session and workspace would do the work twice.
+        let left = batches
+            .values()
+            .map(|(info, _)| crate::process::end_leftover(&info["process"]));
+        futures_util::future::join_all(left).await;
         for (id, (info, messages)) in batches {
             // Never replace an already registered process.
             if self.workers.with(run, &id, |_| ()).is_ok() {
                 continue;
             }
-            let mut worker = match Worker::restore(run, &info) {
-                Ok(worker) => worker,
-                Err(error) => {
-                    let mut row = message(
-                        run,
-                        &id,
-                        "lead",
-                        "done",
-                        &format!("Could not restore worker after restart. {error}"),
-                    );
-                    row["msg"]["status"] = "failed".into();
-                    self.record(|_| Ok(vec![row])).await?;
-                    continue;
-                }
-            };
-            let mut pending = Vec::new();
-            for msg in messages {
-                let seq = msg["seq"].as_i64().unwrap();
-                if msg["kind"] == "question" && msg["from"] == id {
-                    worker.question = Some(seq);
-                    worker.status = "waiting";
-                } else {
-                    pending.push(Delivery::from_message(&msg));
-                }
+            // One that cannot be read must not cost the others their recovery.
+            if let Err(error) = self.recover_worker(run, id.clone(), info, messages).await {
+                eprintln!("fern: could not recover {id} of {run}: {error}");
             }
-            if info["held"] == true {
-                worker.status = "idle";
-                worker.held = std::mem::take(&mut pending);
+        }
+        Ok(())
+    }
+
+    async fn recover_worker(
+        self: &Arc<Self>,
+        run: &str,
+        id: String,
+        info: Value,
+        messages: Vec<Value>,
+    ) -> Result<()> {
+        let mut worker = match Worker::restore(run, &info) {
+            Ok(worker) => worker,
+            Err(error) => {
+                let mut row = message(
+                    run,
+                    &id,
+                    "lead",
+                    "done",
+                    &format!("Could not restore worker after restart. {error}"),
+                );
+                row["msg"]["status"] = "failed".into();
+                row["msg"]["replies_to"] = info["unanswered"].clone();
+                self.record(|_| Ok(vec![row])).await?;
+                return Ok(());
             }
-            self.restore_task(worker.agent()).await;
-            let key = (run.to_owned(), id);
-            self.workers.all.lock().unwrap().insert(key, worker.clone());
-            let working = self.restore_progress(&worker).await?;
-            let resume = async {
-                self.never_resumes(&worker)?;
-                if !pending.is_empty() {
-                    self.resume_owed(&worker, pending.clone(), "").await?;
-                } else if working && worker.question.is_none() && worker.held.is_empty() {
-                    self.resume_interrupted(&worker).await?;
-                }
-                Ok::<_, anyhow::Error>(())
+        };
+        let mut pending = Vec::new();
+        for msg in messages {
+            let seq = msg["seq"].as_i64().unwrap();
+            if msg["kind"] == "question" && msg["from"] == id {
+                worker.questions.push(seq);
+                worker.status = "waiting";
+            } else {
+                pending.push(Delivery::from_message(&msg));
             }
-            .await;
-            if let Err(error) = resume {
-                let mut reason = format!("Could not resume after restart. {error}");
-                for item in pending {
-                    reason.push_str(&format!("\nUndelivered #{} {}", item.seq, item.text));
-                }
-                self.end_waiting(&worker, "failed", &reason).await?;
+        }
+        if info["held"] == true {
+            worker.held = std::mem::take(&mut pending);
+        }
+        // It waits for its answers unless the daemon stopped while it read something newer.
+        let waits = !worker.questions.is_empty()
+            && (info["resting"] == true || worker.unanswered.last() < worker.questions.last());
+        self.restore_task(worker.agent()).await;
+        let key = (run.to_owned(), id);
+        self.workers.all.lock().unwrap().insert(key, worker.clone());
+        let working = self.restore_progress(&worker).await?;
+        let resume = async {
+            self.never_resumes(&worker)?;
+            if !pending.is_empty() {
+                self.resume_owed(&worker, pending.clone(), "").await?;
+            } else if waits {
+                self.rest(run, &worker.id, &worker.questions).await;
+            } else if working {
+                self.resume_interrupted(&worker).await?;
             }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if let Err(error) = resume {
+            let mut reason = format!("Could not resume after restart. {error}");
+            for item in pending {
+                reason.push_str(&format!("\nUndelivered {}", item.text));
+            }
+            self.end_waiting(&worker, "failed", &reason).await?;
         }
         Ok(())
     }
@@ -183,7 +226,10 @@ impl Daemon {
             w.owed = Some(prompt.to_owned());
             w.held.extend(pending);
         })?;
-        if !self.resume_worker(&w.run, &w.id, prompt).await? {
+        if !self
+            .resume_worker(&w.run, &w.id, prompt, Vec::new())
+            .await?
+        {
             self.kick();
         }
         Ok(())
@@ -196,16 +242,20 @@ mod tests {
 
     #[tokio::test]
     async fn startup_reports_broken_inboxes_without_a_lead_or_the_changes_lock() -> Result<()> {
-        let app = Daemon::new(
-            crate::store::Store::open(":memory:".as_ref()).await?,
-            HashMap::new(),
-            None,
-        );
-        for (run, id) in [("one", "w1"), ("two", "w2")] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fern.db");
+        let store = crate::store::Store::open(&path).await?;
+        let app = Daemon::new(store, HashMap::new(), None);
+        for (run, id) in [("one", "w0"), ("one", "w1"), ("two", "w2")] {
             let mut row = message(run, "lead", id, "note", "queued work");
             row["resume"] = json!([{"id":id}]);
             app.record(|_| Ok(vec![row])).await?;
         }
+        // Not even the report about the first one can be stored. The others must not pay for it.
+        rusqlite::Connection::open(&path)?.execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN new.agent_id = 'w0'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )?;
         let guard = app.workers.changes.lock().await;
         timeout(Duration::from_secs(2), app.initialize_workers()).await??;
         drop(guard);
@@ -221,7 +271,11 @@ mod tests {
             );
             drop(app.connect_lead(run, false, std::process::id() as i32)?);
         }
-        assert!(app.store.pending_runs().await?.is_empty());
+        assert_eq!(
+            app.store.pending_runs().await?,
+            ["one"],
+            "for the next start"
+        );
         app.store.close().await
     }
 }

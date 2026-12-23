@@ -7,6 +7,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 const START_TIMEOUT: &str = "Timed out waiting for the harness to start.";
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
 const START_LIMIT: Duration = Duration::from_secs(90);
+// Rows to read before looking for an action.
+const BURST: usize = 256;
 // Claude repeats its compaction status about every 30 seconds.
 const COMPACT_LIMIT: Duration = Duration::from_secs(300);
 
@@ -64,8 +66,39 @@ fn user_message(driver: &str, content: Value) -> Value {
     if driver == "agy" {
         json!({"event":"user","message":{"content":content}})
     } else {
-        json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null})
+        json!({"type":"user","uuid":Uuid::new_v4(),"message":{"role":"user","content":content},"parent_tool_use_id":null})
     }
+}
+
+fn main_thread(row: &Value) -> bool {
+    row["parent_tool_use_id"].is_null() && row["agent_id"].is_null()
+}
+
+/// Whether this row proves that Claude has the message. Claude names it when it starts the
+/// request, in the replay once the model answers, and in the result of a local command.
+fn took(row: &Value, id: &str) -> bool {
+    if !main_thread(row) {
+        return false;
+    }
+    let names = |list: &Value| {
+        list.as_array()
+            .is_some_and(|ids| ids.iter().any(|x| x == id))
+    };
+    if names(&row["user_message_uuids"]) {
+        return true;
+    }
+    // Claude replays tool results and its own notices too, under other IDs.
+    let content = &row["message"]["content"];
+    row["type"] == "user"
+        && row["isReplay"] == true
+        && (row["uuid"].is_null() || row["uuid"] == id)
+        && (content.is_string()
+            || content.as_array().is_some_and(|parts| {
+                !parts.is_empty()
+                    && parts
+                        .iter()
+                        .all(|p| p["type"] == "text" || p["type"] == "image")
+            }))
 }
 
 // A steer outside its live turn goes back to the queue.
@@ -253,30 +286,71 @@ async fn send_control(input: &mut (impl AsyncWrite + Unpin), reply: Value) -> Re
         .map_err(|_| "The approval channel closed.".into())
 }
 
-// How long to wait for the next row while Claude compacts, or once it has finished.
-fn compaction(driver: &str, row: &Value) -> Option<Duration> {
-    if driver != "claude" || row["type"] != "system" || row["subtype"] != "status" {
+// How long to wait for the next row once Claude reports that it is compacting or retrying.
+fn patience(driver: &str, row: &Value) -> Option<Duration> {
+    if driver != "claude" || row["type"] != "system" {
         return None;
     }
-    if row["status"] == "compacting" {
-        return Some(COMPACT_LIMIT);
+    match row["subtype"].as_str()? {
+        "status" if row["status"] == "compacting" => Some(COMPACT_LIMIT),
+        "status" => row["compact_result"].is_string().then_some(START_LIMIT),
+        "api_retry" => {
+            let delay = row["retry_delay_ms"].as_u64().unwrap_or_default();
+            Some(START_LIMIT + Duration::from_millis(delay.min(600_000)))
+        }
+        _ => None,
     }
-    row["compact_result"].is_string().then_some(START_LIMIT)
 }
 
-async fn request_interrupt(input: &mut ChildStdin) -> Result<String> {
+async fn request(input: &mut ChildStdin, request: Value) -> Result<String> {
     let id = Uuid::new_v4().to_string();
-    let request =
-        json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}});
-    write(input, request).await?;
+    write(
+        input,
+        json!({"type":"control_request","request_id":id,"request":request}),
+    )
+    .await?;
     Ok(id)
 }
 
+async fn request_interrupt(input: &mut ChildStdin) -> Result<String> {
+    request(input, json!({"subtype":"interrupt"})).await
+}
+
+// Claude compacts before its next answer once the chat is this full.
+fn full(usage: &Value) -> bool {
+    let count = |key: &str| usage[key].as_u64().filter(|n| *n > 0);
+    usage["isAutoCompactEnabled"] == true
+        && count("totalTokens")
+            .zip(count("autoCompactThreshold"))
+            .is_some_and(|(total, limit)| total >= limit)
+}
+
+fn compaction(state: &str) -> Value {
+    json!({"type":"compaction","state":state})
+}
+
+// Let go of the idle client, and of the compaction that ends with it.
+fn retire(idle: &mut Option<ClaudeLead>, emit: &impl Fn(Value)) {
+    if idle.take().is_some_and(|lead| lead.compact.is_some()) {
+        emit(compaction("done"));
+    }
+}
+
+fn answers(row: &Value, request: Option<&String>) -> bool {
+    row["type"] == "control_response"
+        && request.is_some_and(|id| row["response"]["request_id"] == **id)
+}
+
+// Claude writes these rows itself, for a local command or an error.
+fn synthetic(row: &Value) -> bool {
+    row["type"] == "assistant" && row["message"]["model"] == "<synthetic>"
+}
+
+// A finished task only opens a turn once Claude starts to work on it.
 fn background_row(row: &Value, idle: bool) -> bool {
-    row["parent_tool_use_id"].is_null()
-        && row["agent_id"].is_null()
-        && (row["type"] == "system"
-            && (row["subtype"] == "task_notification" || idle && row["subtype"] == "init")
+    main_thread(row)
+        && !synthetic(row)
+        && (idle && row["type"] == "system" && row["subtype"] == "init"
             || matches!(
                 row["type"].as_str(),
                 Some("stream_event" | "assistant" | "control_request")
@@ -293,6 +367,10 @@ struct ClaudeLead {
     stderr: stderr::Stderr,
     input: ChildStdin,
     lines: FramedRead<ChildStdout, LinesCodec>,
+    // The open question about how full the chat is.
+    probe: Option<String>,
+    // The compaction that Fern started between turns.
+    compact: Option<String>,
 }
 
 pub(super) async fn drive(
@@ -321,10 +399,31 @@ pub(super) async fn drive(
                 biased;
                 line = lead.lines.try_next() => {
                     let Ok(Some(raw)) = line else {
-                        idle = None;
+                        retire(&mut idle, emit);
                         continue;
                     };
                     let Ok(row) = serde_json::from_str::<Value>(&raw) else {continue};
+                    if answers(&row, lead.probe.as_ref()) {
+                        lead.probe = None;
+                        // The next message would wait a minute or more for this. Do it now.
+                        if full(&row["response"]["response"]) {
+                            let command = user_message(driver, "/compact".into());
+                            let id = command["uuid"].as_str().map(str::to_owned);
+                            if send_control(&mut lead.input, command).await.is_ok() {
+                                lead.compact = id;
+                                emit(compaction("started"));
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(id) = lead.compact.as_deref() {
+                        // Its rows belong to no turn.
+                        if row["type"] == "result" && took(&row, id) {
+                            lead.compact = None;
+                            emit(compaction("done"));
+                        }
+                        continue;
+                    }
                     if !background_row(&row, true) {
                         continue;
                     }
@@ -333,7 +432,7 @@ pub(super) async fn drive(
                     None
                 }
                 _ = lead.child.wait() => {
-                    idle = None;
+                    retire(&mut idle, emit);
                     continue;
                 }
                 action = rx.recv() => action,
@@ -381,7 +480,7 @@ pub(super) async fn drive(
                 }
             }
             Some(Action::Stop) => {
-                idle = None;
+                retire(&mut idle, emit);
                 continue;
             }
             Some(other) => {
@@ -394,13 +493,22 @@ pub(super) async fn drive(
             }
             None => return Ok(()),
         };
-        let previous = idle
-            .take()
-            .filter(|lead| lead.model == model && lead.effort == effort);
+        if idle
+            .as_ref()
+            .is_some_and(|lead| lead.model != model || lead.effort != effort)
+        {
+            retire(&mut idle, emit);
+        }
+        let previous = idle.take();
         let reused = previous.is_some();
+        // The compaction this message waits behind.
+        let mut behind = None;
+        let mut probe = None;
         let mut prepared;
         let (mut child, mut group, mut stderr, mut input, mut lines) = if let Some(lead) = previous
         {
+            behind = lead.compact;
+            probe = lead.probe;
             (lead.child, lead.group, lead.stderr, lead.input, lead.lines)
         } else {
             prepared = match desktop_stream(StreamTurn {
@@ -447,7 +555,10 @@ pub(super) async fn drive(
         let timeout = time::Instant::now() + START_LIMIT;
         let mut awaiting = message.is_some();
         let mut interrupt = None;
+        // The message on the pipe that Claude has not taken yet.
+        let mut wanted = None;
         if let Some(message) = message {
+            wanted = message["uuid"].as_str().map(str::to_owned);
             match send_initial(&mut input, message, &mut rx, timeout, emit).await {
                 Err(reason) if reused && reason == GONE => {
                     // The idle lead exited between the liveness check and the first write.
@@ -481,6 +592,7 @@ pub(super) async fn drive(
         let mut steer: Option<String> = None;
         let mut unconfirmed = None;
         let mut progress = progress::Progress::default();
+        let mut quiet = progress::Quiet::new();
         let mut shown = show::Calls::default();
         let mut claude = claude::Decoder::default();
         let mut agy = agy::Decoder::default();
@@ -497,11 +609,36 @@ pub(super) async fn drive(
         } else {
             timeout
         };
+        let mut rows = 0usize;
+        let mut waiting = None;
+        // Stop waits for a compaction, because the next message would need it again.
+        let mut compacting = false;
+        let mut deferred = false;
+        // The request to take the message back from behind a compaction.
+        let mut cancel: Option<String> = None;
+        let mut withdrawn = false;
+        if behind.is_some() && awaiting {
+            let status = json!({"type":"system","subtype":"status","status":"compacting"});
+            for update in progress.push(driver, &status) {
+                emit(update);
+            }
+            compacting = true;
+            deadline = time::Instant::now() + COMPACT_LIMIT;
+        }
         let mut done = 'response: loop {
+            // A client that never pauses must not keep Stop waiting.
+            rows += 1;
+            if rows.is_multiple_of(BURST) {
+                match rx.try_recv() {
+                    Ok(action) => waiting = Some(action),
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                    Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
+                }
+            }
             tokio::select! {
                 // Finish rows already on the pipe before accepting a late stop or interrupt.
                 biased;
-                next=async { if let Some(raw)=first.take(){Ok(Some(raw))}else{lines.try_next().await} }=>{
+                next=async { if let Some(raw)=first.take(){Ok(Some(raw))}else{lines.try_next().await} }, if waiting.is_none()=>{
                     let raw=match next {
                         Ok(Some(raw))=>raw,
                         Ok(None) if reused && awaiting && !started && interrupt.is_none() => {
@@ -517,15 +654,60 @@ pub(super) async fn drive(
                     let Ok(row @ Value::Object(_))=serde_json::from_str(&raw) else {
                         break json!({"type":"done","status":"failed","message":"The harness returned malformed JSON."});
                     };
+                    // A late answer about how full the chat was says nothing about this turn.
+                    if answers(&row,probe.as_ref()) {
+                        probe=None;
+                        continue;
+                    }
                     started=true;
-                    // Claude compacts a long chat before it echoes the new input. That can outlast
-                    // the start limit, so each status it sends restarts the wait.
-                    if awaiting && interrupt.is_none() && let Some(limit)=compaction(driver,&row) {
+                    if let Some(event)=quiet.heard() {emit(event);}
+                    // Claude can compact a long chat or retry before it takes the new input. That can
+                    // outlast the start limit, so each status it sends restarts the wait.
+                    if awaiting && interrupt.is_none() && cancel.is_none() && let Some(limit)=patience(driver,&row) {
                         deadline=time::Instant::now()+limit;
+                    }
+                    if driver=="claude" && row["type"]=="system" && row["subtype"]=="status" && main_thread(&row) {
+                        if row["status"]=="compacting" {
+                            compacting=true;
+                        }else if row["compact_result"].is_string() {
+                            compacting=false;
+                            if deferred && interrupt.is_none() {
+                                interrupt=Some(request_interrupt(&mut input).await?);
+                                deadline=time::Instant::now()+INTERRUPT_TIMEOUT;
+                            }
+                        }
+                    }
+                    if answers(&row,cancel.as_ref()) {
+                        if row["response"]["response"]["cancelled"]==true {
+                            // Claude never took the message, and the compaction goes on.
+                            withdrawn=true;
+                            break json!({"type":"done","status":"interrupted"});
+                        }
+                        resume=None;
+                        group.stop(&mut child).await;
+                        break json!({"type":"done","status":"interrupted"});
+                    }
+                    if behind.as_deref().is_some_and(|id|row["type"]=="result" && took(&row,id)) {
+                        behind=None;
+                    }
+                    if wanted.as_deref().is_some_and(|id|took(&row,id)) {
+                        wanted=None;
+                        if awaiting {
+                            awaiting=false;
+                            unconfirmed=None;
+                            emit(json!({"type":"sent","turn":turn,"steer":steer.take()}));
+                        }else if let Some(id)=steer.take(){
+                            emit(steered(&id,&turn,true));
+                        }
+                    }
+                    // /clear starts a new conversation in the same process.
+                    if driver=="claude" && row["type"]=="conversation_reset" && main_thread(&row) {
+                        session=None;
+                        continue;
                     }
                     // A task can finish between writing stdin and Claude consuming it.
                     // Keep its output in its own turn until the real replay arrives.
-                    if reused && awaiting && !background && background_row(&row,false) {
+                    if driver=="claude" && awaiting && !background && background_row(&row,false) {
                         background=true;
                         emit(json!({"type":"background","turn":turn}));
                     }
@@ -575,7 +757,14 @@ pub(super) async fn drive(
                         || (driver=="agy" && row["step_update"]["tool_info"]["name"]==fern::handoff::TOOL) {
                         emit(json!({"type":"handoff_request","source":row}));
                     }
-                    for update in progress.push(driver,&row){emit(update);}
+                    let early=awaiting && !background && driver=="claude";
+                    // The result repeats this text once it names the message.
+                    if early && synthetic(&row) && row["error"].is_null() && row["isApiErrorMessage"]!=true {
+                        continue;
+                    }
+                    for update in progress.push(driver,&row){
+                        if !early || update["type"]!="usage" {emit(update);}
+                    }
                     let events=if driver=="claude"{claude.push(&row)}else{agy.push(&row)};
                     for mut event in events {
                         match event["type"].as_str(){
@@ -592,17 +781,7 @@ pub(super) async fn drive(
                                 }
                                 session=Some(id);
                             }
-                            Some("echo")=>{
-                                if awaiting {
-                                    awaiting=false;
-                                    unconfirmed=None;
-                                    emit(json!({"type":"sent","turn":turn,"steer":steer.take()}));
-                                }else if let Some(id)=steer.take(){
-                                    emit(steered(&id,&turn,true));
-                                }
-                                continue;
-                            }
-                            Some("done") if awaiting && !background && driver=="claude"=>{
+                            Some("done") if early=>{
                                 // An error can precede any consumption. Keep it for EOF.
                                 if event["status"]=="failed" {unconfirmed=Some(event);}
                                 claude=claude::Decoder::default();
@@ -637,7 +816,13 @@ pub(super) async fn drive(
                         emit(event);
                     }
                 },
+                _=time::sleep_until(quiet.due()),if !quiet.told=>emit(quiet.tell()),
                 _=time::sleep_until(deadline),if !started || awaiting && !background || interrupt.is_some()=>{
+                    if cancel.take().is_some(){
+                        resume=None;
+                        group.stop(&mut child).await;
+                        break json!({"type":"done","status":"interrupted"});
+                    }
                     if interrupt.is_none(){
                         if let Some(event)=unconfirmed {break event;}
                         return Err(START_TIMEOUT.into());
@@ -645,19 +830,31 @@ pub(super) async fn drive(
                     interrupt=None;
                     deadline=interrupt_failed();
                 },
-                action=rx.recv()=>match action {
+                action=async { if waiting.is_some(){waiting.take()}else{rx.recv().await} }=>match action {
                     None=>return Ok(()),
                     Some(Action::Steer{text,images,turn:expected,id})=>{
                         let live=driver=="claude" && !awaiting && steer.is_none() && interrupt.is_none()
                             && expected==turn && pending.is_empty() && permissions::identifier(&id)
                             && input_fits(&text,&images) && (!text.trim().is_empty() || !images.is_empty());
                         if live && let Ok(content)=images::claude(&text,&images) {
-                            write(&mut input,user_message(driver,content)).await
+                            let message=user_message(driver,content);
+                            wanted=message["uuid"].as_str().map(str::to_owned);
+                            write(&mut input,message).await
                                 .map_err(|_|"Claude could not receive the follow-up.")?;
                             steer=Some(id);
                         }else{
                             emit(steered(&id,&expected,false));
                         }
+                    }
+                    // Claude has not taken the message yet. Take it back and keep the compaction.
+                    Some(Action::Stop|Action::Interrupt) if awaiting && behind.is_some() && cancel.is_none() && interrupt.is_none()=>{
+                        let ask=json!({"subtype":"cancel_async_message","message_uuid":wanted});
+                        cancel=Some(request(&mut input,ask).await?);
+                        deadline=time::Instant::now()+Duration::from_secs(2);
+                    }
+                    Some(Action::Stop|Action::Interrupt) if driver=="claude" && compacting && !awaiting && !deferred && interrupt.is_none()=>{
+                        deferred=true;
+                        emit(json!({"type":"stopping","after":"compaction"}));
                     }
                     Some(Action::Interrupt) if driver=="claude"=>{
                         if interrupt.is_some(){continue;}
@@ -667,6 +864,7 @@ pub(super) async fn drive(
                         deadline=time::Instant::now()+INTERRUPT_TIMEOUT;
                     }
                     Some(Action::Stop|Action::Interrupt)=>{
+                        resume=None;
                         group.stop(&mut child).await;
                         break json!({"type":"done","status":"interrupted"});
                     }
@@ -705,8 +903,19 @@ pub(super) async fn drive(
             && time::timeout(Duration::from_millis(250), child.wait())
                 .await
                 .is_ok();
-        if claude.finished() && session.is_some() && !exited {
+        if withdrawn || claude.finished() && session.is_some() && !exited {
             stderr.settle(&mut done);
+            // Ask how full the chat is while nothing waits for it.
+            let ask = driver == "claude" && done["status"] == "completed" && resume.is_none();
+            let probe = if ask {
+                let usage = request(&mut input, json!({"subtype":"get_context_usage"}));
+                time::timeout(Duration::from_secs(2), usage)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            } else {
+                None
+            };
             idle = Some(ClaudeLead {
                 model,
                 effort,
@@ -715,6 +924,8 @@ pub(super) async fn drive(
                 stderr,
                 input,
                 lines,
+                probe,
+                compact: behind.filter(|_| withdrawn),
             });
             emit(done);
             continue;
@@ -767,17 +978,46 @@ mod tests {
     }
 
     #[test]
-    fn compaction_extends_the_start_limit_only_while_it_reports() {
+    fn compaction_and_retries_extend_the_start_limit_while_they_report() {
         let status = |status: Value| json!({"type":"system","subtype":"status","status":status});
         let compacting = status("compacting".into());
-        assert_eq!(compaction("claude", &compacting), Some(COMPACT_LIMIT));
-        assert_eq!(compaction("agy", &compacting), None);
-        assert_eq!(compaction("claude", &status("requesting".into())), None);
-        assert_eq!(compaction("claude", &status(Value::Null)), None);
+        assert_eq!(patience("claude", &compacting), Some(COMPACT_LIMIT));
+        assert_eq!(patience("agy", &compacting), None);
+        assert_eq!(patience("claude", &status("requesting".into())), None);
+        assert_eq!(patience("claude", &status(Value::Null)), None);
         for result in ["success", "failed"] {
             let mut done = status(Value::Null);
             done["compact_result"] = result.into();
-            assert_eq!(compaction("claude", &done), Some(START_LIMIT));
+            assert_eq!(patience("claude", &done), Some(START_LIMIT));
+        }
+        let retry = json!({"type":"system","subtype":"api_retry","retry_delay_ms":35_000});
+        let limit = START_LIMIT + Duration::from_secs(35);
+        assert_eq!(patience("claude", &retry), Some(limit));
+    }
+
+    #[test]
+    fn only_rows_that_name_the_message_prove_that_claude_has_it() {
+        let text = json!([{"type":"text","text":"x"}]);
+        for content in [json!("x"), text.clone(), json!([{"type":"image"}])] {
+            let replay =
+                json!({"type":"user","isReplay":true,"uuid":"m","message":{"content":content}});
+            assert!(took(&replay, "m"));
+            for (key, value) in [
+                ("isReplay", json!(false)),
+                ("uuid", json!("other")),
+                ("agent_id", json!("child")),
+                ("parent_tool_use_id", json!("child")),
+                ("message", json!({"content":[{"type":"tool_result"}]})),
+            ] {
+                let mut row = replay.clone();
+                row[key] = value;
+                assert!(!took(&row, "m"), "{key}");
+            }
+        }
+        for kind in ["system", "result"] {
+            let row = json!({"type":kind,"user_message_uuids":["other","m"]});
+            assert!(took(&row, "m"));
+            assert!(!took(&row, "n"));
         }
     }
 

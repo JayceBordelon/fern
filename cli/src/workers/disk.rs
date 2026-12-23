@@ -1,8 +1,26 @@
 //! Check the actual working directory. The daemon and the workspace can
 //! live on different volumes, and reserved blocks are unavailable to users.
+use crate::tasks::reason;
 use anyhow::{Context, Result, ensure};
 
 const GB: u64 = 1_000_000_000;
+
+/// A launch that can go ahead later, and why it has to wait.
+#[derive(Debug)]
+struct Waits(&'static str, String);
+
+impl std::fmt::Display for Waits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for Waits {}
+
+/// The public reason if `error` only means that a launch has to wait.
+pub(super) fn waits(error: &anyhow::Error) -> Option<&'static str> {
+    error.downcast_ref::<Waits>().map(|waits| waits.0)
+}
 
 fn threshold(value: Option<&str>) -> Result<u64> {
     value
@@ -18,9 +36,14 @@ fn threshold(value: Option<&str>) -> Result<u64> {
 fn check(free: u64, minimum: u64) -> Result<()> {
     ensure!(
         free >= minimum,
-        "Cannot start or resume worker. Workspace volume has {:.3} GB free ({free} bytes), below the required {} GB ({minimum} bytes).",
-        free as f64 / GB as f64,
-        minimum / GB
+        Waits(
+            reason::DISK,
+            format!(
+                "Cannot start or resume worker. Workspace volume has {:.3} GB free ({free} bytes), below the required {} GB ({minimum} bytes).",
+                free as f64 / GB as f64,
+                minimum / GB
+            )
+        )
     );
     Ok(())
 }
@@ -47,11 +70,13 @@ async fn minimum() -> Result<u64> {
 }
 
 pub(super) async fn guard(cwd: &str) -> Result<()> {
-    let minimum = minimum().await?;
-    let cwd = cwd.to_owned();
-    let volume = tokio::task::spawn_blocking(move || rustix::fs::statvfs(cwd))
+    let minimum = minimum()
+        .await
+        .map_err(|error| Waits(reason::SETTINGS, format!("{error:#}")))?;
+    let dir = cwd.to_owned();
+    let volume = tokio::task::spawn_blocking(move || rustix::fs::statvfs(dir))
         .await?
-        .context("Cannot check free space on the workspace volume.")?;
+        .with_context(|| format!("Cannot use the directory {cwd}."))?;
     check(volume.f_bavail.saturating_mul(volume.f_frsize), minimum)
 }
 

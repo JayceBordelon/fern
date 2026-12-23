@@ -176,7 +176,7 @@ test("Worker access and status labels follow the Rust module",()=>{
 test("The stylesheet takes every color from the palette and styles each tone",()=>{
   const css=readFileSync(new URL("../ui/connections.css",import.meta.url),"utf8").replace(/\/\*[^]*?\*\//g,"");
   const {tones,desktop}=JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url)));
-  const known=[...Object.keys(tones),...Object.keys(desktop.colors),"mono","dot"];
+  const known=[...Object.keys(tones),...Object.keys(desktop.colors),"mono","dot","edge"];
   for(const [,name] of css.matchAll(/var\(--([\w-]+)/g))assert.ok(known.includes(name),name);
   for(const [,body] of css.matchAll(/\{([^}]*)\}/g))assert.doesNotMatch(body,/#[\da-f]{3}|rgb|hsl/i);
   const ui=setup();

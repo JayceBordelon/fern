@@ -29,8 +29,9 @@ test("The window installs the palette used for theme contrast checks", async () 
 });
 
 const scope = (own, parent) => ({own, parent});
-const dark = scope(inline);
-const day = scope(light("body"), scope({...inline, ...themes.find(([name]) => name === ":root[data-appearance=light]")[1]}));
+const code = rules("../ui/markdown.css").find(([name]) => name === "body")[1];
+const dark = scope({...inline, ...code});
+const day = scope({...code, ...light("body")}, scope({...inline, ...themes.find(([name]) => name === ":root[data-appearance=light]")[1]}));
 
 // Resolve a color like a browser. A name belongs to the nearest element that sets it.
 function color(source, where, open = []) {
@@ -96,13 +97,17 @@ test("Syntax colors stay readable and tell their kinds apart in both themes", ()
     return [...selector.matchAll(/\.tok-(\w+)/g)].map(([, kind]) => [kind, body.color]);
   }));
   assert.deepEqual(Object.keys(shades).sort(),
-    ["comment", "error", "good", "key", "keyword", "name", "number", "string", "warn"]);
+    ["comment", "error", "good", "key", "keyword", "name", "number", "string", "type", "warn"]);
   for (const [theme, where] of [["dark", dark], ["light", day]]) {
     const kinds = {...shades, plain: "var(--title)"};
-    if (theme === "light") kinds.number = light(".tok-number").color;
     const page = color("color-mix(in srgb,var(--background) 62%,var(--grove))", where);
     const values = Object.entries(kinds).map(([kind, source]) => [kind, color(source, where)]);
-    for (const [kind, value] of values) assert.ok(contrast(value, page) >= 4.5, `${theme} ${kind}`);
+    // Code also sits on added, removed and marked lines, which the viewer tints.
+    const tint = (name, share) => color(`color-mix(in srgb,var(--${name}) ${share}%,var(--background))`, where);
+    const pages = {page, added:tint("frond", 9), removed:tint("warning", 9), marked:tint("crozier", 15)};
+    for (const [surface, behind] of Object.entries(pages)) {
+      for (const [kind, value] of values) assert.ok(contrast(value, behind) >= 4.5, `${theme} ${kind} on ${surface}`);
+    }
     const distinct = values.filter(([kind]) => !["good", "warn"].includes(kind));
     for (const [i, [kind, value]] of distinct.entries()) {
       for (const [other, second] of distinct.slice(i + 1)) {
@@ -124,12 +129,17 @@ test("Every model family's color stays readable in the live layer, in both theme
     for (const [theme, where, body] of [["dark", dark, base], ["light", day, {...base, ...paper}]]) {
       const item = scope({"--hue": hue, ...body}, where);
       const tint = color("var(--tint)", item), mark = color("var(--mark)", item);
+      const frond = scope({...own(".flight"),...theme === "light" && own("[data-appearance=light] .flight"),
+        ...theme === "light" && hue === "var(--frond)" && own("[data-appearance=light] [data-family=lead].flight")},item)
+      for (const ink of ["--fresh","--leaf-ink"]) {
+        assert.ok(contrast(color(`var(${ink})`,frond),color("var(--dusk)",where)) >= 3,`${theme} ${hue} ${ink}`)
+      }
       // A monogram on its disc, and chips and state pills on the page behind the layer.
       assert.ok(contrast(tint, color("var(--disc)", item)) >= 4.5, `${theme} ${hue} monogram`);
       for (const surface of surfaces) {
         const ground = color(`var(--${surface})`, where);
         assert.ok(contrast(tint, ground) >= 4.5, `${theme} ${hue} text on ${surface}`);
-        // Rings, stems and pulses are marks, so they need 3:1.
+        // Rings, stems and fronds are marks, so they need 3:1.
         assert.ok(contrast(mark, ground) >= 3, `${theme} ${hue} mark on ${surface}`);
       }
     }

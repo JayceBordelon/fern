@@ -31,23 +31,43 @@ async fn follow(
 }
 
 #[tauri::command]
-async fn live_reply(
-    live: State<'_, Live>,
-    run: String,
-    worker: String,
-    message: String,
-    re: i64,
-) -> Result<i64, String> {
-    live.reply(&run, &worker, &message, re).await
-}
-
-#[tauri::command]
 async fn render_failed(driver: String) {
     diagnostics::record(&driver, "render", "markdown_fallback").await;
 }
 #[tauri::command]
 async fn recent_failures() -> serde_json::Value {
     diagnostics::recent().await
+}
+
+// The policy covers frames too. The viewer writes an HTML page into one and shows a PDF in
+// another, each from bytes it already holds.
+fn navigable(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" && url.host_str() == Some("localhost")
+        || url.as_str() == "about:srcdoc"
+        || url.as_str().starts_with("data:application/pdf;base64,")
+}
+
+#[test]
+fn only_the_app_and_its_own_previews_can_load() {
+    let open = |url: &str| navigable(&url.parse().unwrap());
+    for good in [
+        "tauri://localhost/index.html",
+        "about:srcdoc",
+        "data:application/pdf;base64,JVBERi0=",
+    ] {
+        assert!(open(good), "{good}");
+    }
+    for bad in [
+        "https://example.org",
+        "tauri://other/index.html",
+        "about:blank",
+        "data:text/html,hi",
+        "data:application/pdfx;base64,a",
+        "file:///etc/hosts",
+        "blob:tauri://localhost/1",
+    ] {
+        assert!(!open(bad), "{bad}");
+    }
 }
 
 fn configure() -> Result<(), String> {
@@ -99,7 +119,6 @@ fn main() {
             dock::dock_icon,
             render_failed,
             follow,
-            live_reply,
             code::viewer::view_load,
             code::viewer::view_reveal,
             code::code_files,
@@ -107,7 +126,6 @@ fn main() {
             history::local_data,
             history::discover_connections,
             chat::chat_action,
-            chat::task_action,
             chat::chat_handoff,
             chat::chat_close,
             chat::chat_info,
@@ -122,7 +140,7 @@ fn main() {
                     "window.fernPalette = {};",
                     include_str!("../../../cli/assets/palette.json")
                 ))
-                .on_navigation(|url| url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+                .on_navigation(navigable)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
             // Without a render device, emulating GPU composition on the CPU

@@ -17,6 +17,11 @@ use std::{
 };
 
 pub(crate) const LEAD: &str = "lead";
+/// Breaks the next dispatch pass of a test.
+#[cfg(test)]
+pub(crate) static FAULT: std::sync::Mutex<Option<Fault>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+pub(crate) type Fault = fn() -> Result<()>;
 const MAX_BATCH: usize = 20;
 const MAX_BRIEF: usize = 16 * 1024;
 /// What `queue_extend` adds after the user agrees in chat.
@@ -32,6 +37,7 @@ pub(crate) mod reason {
     pub const BUSY: &str = "Waiting for a free agent";
     pub const STARTS: &str = "Start limit reached";
     pub const DISK: &str = "Low disk space";
+    pub const SETTINGS: &str = "Settings cannot be read";
     pub const USAGE: &str = "Usage lookup failed";
     pub const NO_ROUTE: &str = "No route available";
     pub const LAUNCH_FAILED: &str = "Launch failed";
@@ -301,6 +307,10 @@ pub(crate) struct Settled {
     pub orphans: Vec<String>,
     /// The task went back to the queue, so there is no result to send yet.
     pub requeued: bool,
+    /// The changed tasks and what the Orchestrator hears about them. The caller stores them with
+    /// the end of the agent.
+    pub rows: Vec<Task>,
+    pub notes: Vec<Value>,
 }
 
 /// What one item of `task_queue` asks for, checked before anything is stored.
@@ -529,11 +539,20 @@ impl Daemon {
             "queue_extend" => {
                 only_fields(args, &[])?;
                 self.store.extend_starts(run.into(), EXTENSION).await?;
-                self.publish_queue(run).await?;
+                self.publish_queue(run).await;
                 self.kick();
                 Ok(json!({"starts_left": self.starts_left(run).await?}))
             }
             _ => bail!("No tool named {name}."),
+        }
+    }
+
+    /// Starts what a stored change made ready. The change stands, so trouble here must not make its
+    /// caller repeat it. The dispatcher tries again.
+    async fn start_queued(self: &Arc<Self>) {
+        if let Err(error) = self.dispatch().await {
+            eprintln!("fern: could not start queued tasks: {error}");
+            self.kick();
         }
     }
 
@@ -613,27 +632,19 @@ impl Daemon {
             lost.push(task);
         }
         let notes = dependents(&tasks, &mut lost);
-        self.save_tasks(lost).await?;
-        self.tell(notes).await?;
+        self.save_with(lost, notes).await?;
         self.kick();
         Ok(())
     }
 
     /// Stores changed rows and sends each one to viewers in the order they were stored.
-    pub(crate) async fn save_tasks(&self, mut tasks: Vec<Task>) -> Result<()> {
-        if tasks.is_empty() {
-            return Ok(());
-        }
-        let now = now_ms();
-        for task in &mut tasks {
-            task.updated_ms = now;
-        }
-        let runs: HashSet<_> = tasks.iter().map(|t| t.run.clone()).collect();
-        self.store_tasks(tasks).await?;
-        for run in runs {
-            self.publish_queue(&run).await?;
-        }
-        Ok(())
+    pub(crate) async fn save_tasks(&self, tasks: Vec<Task>) -> Result<()> {
+        self.save_with(tasks, Vec::new()).await
+    }
+
+    /// Stores changed rows together with what the Orchestrator hears about them.
+    async fn save_with(&self, tasks: Vec<Task>, notes: Vec<Value>) -> Result<()> {
+        self.record_with(tasks, |_| Ok(notes)).await.map(drop)
     }
 
     pub(crate) async fn starts_left(&self, run: &str) -> Result<i64> {
@@ -648,10 +659,11 @@ impl Daemon {
             "running":self.workers.busy(Some(run)),"starts_left":self.starts_left(run).await?}}))
     }
 
-    pub(crate) async fn publish_queue(&self, run: &str) -> Result<()> {
-        let row = self.queue_row(run).await?;
-        self.publish_row(row).await;
-        Ok(())
+    pub(crate) async fn publish_queue(&self, run: &str) {
+        match self.queue_row(run).await {
+            Ok(row) => self.publish_row(row).await,
+            Err(error) => eprintln!("fern: could not read the task queue: {error}"),
+        }
     }
 
     /// Whether an agent may still queue work of its own.
@@ -808,7 +820,7 @@ impl Daemon {
             self.save_tasks(rows).await?;
             ids
         };
-        self.dispatch().await?;
+        self.start_queued().await;
         let tasks = self.store.tasks(Some(run.into())).await?;
         let rows: Vec<_> = ids
             .iter()
@@ -919,7 +931,7 @@ impl Daemon {
             self.save_tasks(vec![task]).await?;
             id
         };
-        self.dispatch().await?;
+        self.start_queued().await;
         self.task_state(run, &id).await
     }
 
@@ -999,7 +1011,7 @@ impl Daemon {
             self.save_tasks(vec![task]).await?;
             id
         };
-        self.dispatch().await?;
+        self.start_queued().await;
         self.task_state(run, &id).await
     }
 
@@ -1032,8 +1044,7 @@ impl Daemon {
             agents.sort_by_key(|(depth, root, _)| (!root, usize::MAX - depth));
             let cancelled: Vec<_> = rows.iter().map(|t| t.id.clone()).collect();
             let notes = dependents(&tasks, &mut rows);
-            self.save_tasks(rows).await?;
-            self.tell(notes).await?;
+            self.save_with(rows, notes).await?;
             (agents, cancelled)
         };
         for (_, _, agent) in agents {
@@ -1049,13 +1060,6 @@ impl Daemon {
         task.claimed_by
             .clone()
             .filter(|agent| self.workers.task_of(&task.run, agent).as_ref() == Some(&task.id))
-    }
-
-    async fn tell(&self, notes: Vec<Value>) -> Result<()> {
-        if !notes.is_empty() {
-            self.record(|_| Ok(notes)).await?;
-        }
-        Ok(())
     }
 
     /// The rows of a task and its descendants that are not finished, marked cancelled.
@@ -1136,6 +1140,8 @@ impl Daemon {
             // An agent's own task ends with its turn.
             task.extra.verdict = Some((summary.into(), failed));
             self.save_tasks(vec![task]).await?;
+            // Nothing it asked can change the result any more.
+            self.close_questions(run, caller).await?;
             return Ok(json!({"task":id,"recorded":true,"next":"Finish your turn."}));
         }
         task.state = if failed { State::Failed } else { State::Done };
@@ -1151,8 +1157,8 @@ impl Daemon {
         });
         let mut rows = vec![task];
         let notes = dependents(&tasks, &mut rows);
-        self.save_tasks(rows).await?;
-        self.tell(row.into_iter().chain(notes).collect()).await?;
+        self.save_with(rows, row.into_iter().chain(notes).collect())
+            .await?;
         self.kick();
         Ok(reply)
     }
@@ -1161,6 +1167,11 @@ impl Daemon {
     /// order. One pass runs at a time.
     pub(crate) async fn dispatch(self: &Arc<Self>) -> Result<bool> {
         let _one = self.dispatching.lock().await;
+        #[cfg(test)]
+        {
+            let fault = FAULT.lock().unwrap().take();
+            fault.map_or(Ok(()), |fault| fault())?;
+        }
         // Without tasks there is nothing to lock the workers for.
         if self.store.tasks(None).await?.is_empty() {
             return Ok(false);
@@ -1177,7 +1188,15 @@ impl Daemon {
             };
             let Some(task) = next else { break };
             let key = (task.run.clone(), task.id.clone());
-            match self.claim(&task).await? {
+            // One task that cannot be read must not hold up the others. Without a database nothing
+            // can start, and the pass is tried again.
+            let claim = match self.claim(&task).await {
+                Err(error) if !crate::store::unavailable(&error) => {
+                    Claim::Failed(error.to_string(), None)
+                }
+                claim => claim?,
+            };
+            match claim {
                 Claim::Started | Claim::Gone => {}
                 Claim::Refused(why) => {
                     refused.insert(key, why);
@@ -1280,7 +1299,9 @@ impl Daemon {
                 break;
             }
             if let Some(prompt) = self.workers.owed(&run, &agent) {
-                deferred |= !self.resume_worker(&run, &agent, &prompt).await?;
+                deferred |= !self
+                    .resume_worker(&run, &agent, &prompt, Vec::new())
+                    .await?;
                 continue;
             }
             let tasks = self.store.tasks(Some(run.clone())).await?;
@@ -1302,17 +1323,13 @@ impl Daemon {
                     t
                 })
                 .collect();
-            if self.resume_worker(&run, &agent, &prompt).await? {
-                self.save_tasks(told).await?;
-            } else {
-                deferred = true;
-            }
+            deferred |= !self.resume_worker(&run, &agent, &prompt, told).await?;
         }
         Ok(deferred)
     }
 
-    /// Applies the end of an agent to the task it was working on. The caller holds the changes
-    /// lock. `status` is `idle`, `failed` or `stopped`.
+    /// Works out what the end of an agent means for its task. The caller holds the changes lock.
+    /// `status` is `idle`, `failed` or `stopped`.
     pub(crate) async fn settle(
         &self,
         run: &str,
@@ -1375,7 +1392,7 @@ impl Daemon {
         task.finished_ms = (!state.open()).then(now_ms);
         // The Orchestrator hears through its inbox.
         task.extra.reported = task.created_by == LEAD;
-        let mut rows = Vec::new();
+        let rows = &mut settled.rows;
         if matches!(state, State::Failed | State::Cancelled) {
             for child in tasks.iter().filter(|t| t.parent.as_deref() == Some(&id)) {
                 if child.state.open() {
@@ -1385,13 +1402,11 @@ impl Daemon {
             settled.orphans = rows.iter().filter_map(|t| self.agent_of(t)).collect();
         }
         rows.push(task);
-        let notes = dependents(&tasks, &mut rows);
-        self.save_tasks(rows).await?;
+        settled.notes = dependents(&tasks, rows);
         if settled.requeued {
+            self.close_questions(run, agent).await?;
             self.store.forget_session(run.into(), agent.into()).await?;
         }
-        self.tell(notes).await?;
-        self.kick();
         Ok(settled)
     }
 
@@ -1422,23 +1437,24 @@ impl Daemon {
     }
 
     /// A follow-up to a finished agent puts its task back in progress.
-    pub(crate) async fn reopen_task(&self, run: &str, agent: &str) -> Result<()> {
+    pub(crate) async fn reopened(&self, run: &str, agent: &str) -> Result<Vec<Task>> {
         let Some(id) = self.workers.task_of(run, agent) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        let tasks = self.store.tasks(Some(run.into())).await?;
-        if let Some(task) = find(&tasks, &id).filter(|t| {
-            matches!(t.state, State::Done | State::Failed) && t.claimed_by.as_deref() == Some(agent)
-        }) {
-            let mut task = task.clone();
+        let mut tasks = self.store.tasks(Some(run.into())).await?;
+        tasks.retain(|t| {
+            t.id == id
+                && matches!(t.state, State::Done | State::Failed)
+                && t.claimed_by.as_deref() == Some(agent)
+        });
+        for task in &mut tasks {
             task.state = State::InProgress;
             task.reason = None;
             task.result = None;
             task.finished_ms = None;
             task.extra.reported = false;
-            self.save_tasks(vec![task]).await?;
         }
-        Ok(())
+        Ok(tasks)
     }
 
     /// A launch that produced nothing is tried again once on the same route, then fails.
@@ -1471,8 +1487,7 @@ impl Daemon {
         }
         let mut rows = vec![next];
         notes.extend(dependents(&tasks, &mut rows));
-        self.save_tasks(rows).await?;
-        self.tell(notes).await?;
+        self.save_with(rows, notes).await?;
         // A parent may be waiting on exactly this, and this pass has already looked.
         self.kick();
         Ok(())

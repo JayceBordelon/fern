@@ -184,7 +184,7 @@ const UPSERT: &str = "INSERT OR REPLACE INTO tasks (run_id, task_id, parent_task
     updated_ms, extra) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
     ?19,?20,?21,?22,?23,?24,?25,?26,?27)";
 
-fn save(tx: &Transaction<'_>, t: &Task) -> Result<()> {
+pub(super) fn save(tx: &Transaction<'_>, t: &Task) -> Result<()> {
     tx.prepare_cached(UPSERT)?.execute(params![
         t.run,
         t.id,
@@ -267,16 +267,9 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn save_tasks(&self, tasks: Vec<Task>) -> Result<()> {
-        self.call(move |db| {
-            let tx = db.conn.transaction()?;
-            for task in &tasks {
-                save(&tx, task)?;
-            }
-            tx.commit()?;
-            Ok(())
-        })
-        .await
+    #[cfg(test)]
+    async fn save_tasks(&self, tasks: Vec<Task>) -> Result<()> {
+        self.write_with(Vec::new(), tasks).await.map(drop)
     }
 
     /// Allocates the next agent number of a run.

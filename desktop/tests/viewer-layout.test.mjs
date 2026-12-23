@@ -74,7 +74,7 @@ test("Source selection, long lines, late reads, restart, focus and narrow layout
     check($(".source-text").textContent.startsWith("  const"), "lost indentation")
     check($(".viewer-status").textContent === "Lines 140 to 144", "initial selection")
     check(pane.scrollWidth === pane.clientWidth && $("#viewer").scrollWidth === 360 - 1, "line overflow")
-    check(getComputedStyle($(".source-line")).lineHeight === "20px", "narrow line height")
+    check(getComputedStyle($(".source-line")).lineHeight === "24px", "narrow line height")
     $('[data-line="142"] .line-numbers').click()
     $('[data-line="149"] .line-numbers').dispatchEvent(new MouseEvent("click",{bubbles:true, shiftKey:true}))
     check($(".viewer-status").textContent === "Lines 142 to 149", "shift selection")
@@ -377,7 +377,7 @@ test("The inline timeline diff still scrolls sideways", options, async t => {
     await reader.show({path:"long.diff.ts"})
     const scroll = reader.node.querySelector(".source-scroll")
     check(scroll.scrollWidth > scroll.clientWidth, "the chat wrapped")
-    check([...scroll.querySelectorAll(".source-line")].every(row => row.offsetHeight === 22), "the chat changed its line height")
+    check([...scroll.querySelectorAll(".source-line")].every(row => row.offsetHeight === 24), "the chat changed its line height")
   })
 })
 
@@ -593,5 +593,169 @@ test("One line of two MiB opens, scrolls and resizes without a freeze", options,
       // About a fifth of a second on a laptop. Leave room for a busy CI machine.
       check(performance.now() - start < 5000, "froze for " + (performance.now() - start) + " ms")
     }
+  })
+})
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+test("Each file type gets a preview, and a damaged one gets a card", options, async t => {
+  const {run, shot} = await page(t)
+  const font = readFileSync(new URL("../node_modules/temml/dist/Temml.woff2", import.meta.url)).toString("base64")
+  await run(async ({font, pixel}) => {
+    const {viewer, $, check, data, waitFor, pane} = fixture
+    const status = () => $(".viewer-status").textContent
+    const card = {type:"PNG image", size:15, hex:btoa("\x89PNG\0<b>hi</b>")}
+    const all = selector => [...pane.querySelectorAll(selector)]
+    let ran = 0
+    window.addEventListener("message", () => ran++)
+
+    data.set("a.csv", {kind:"table", text:"Name,Units\n<b>Ada</b>,12\nBo,\n", size:30})
+    await viewer.open({path:"a.csv"})
+    check(all("tbody tr").length === 2 && $("td").textContent === "<b>Ada</b>" && $("td.number").textContent === "12", "table")
+    check(status() === "2 rows × 2 columns", status())
+    data.set("big.csv", {kind:"table", text:"a,b,c\n".repeat(40000), size:240000})
+    await viewer.open({path:"big.csv"})
+    check(all("tr").length === 2000 && status().startsWith("First 1,999 rows of 39,999 rows"), status())
+    data.set("a.xlsx", {kind:"table", rows:[["Item"],["Ink","4"]], total:2, size:9})
+    await viewer.open({path:"a.xlsx"})
+    check(all("th")[2].textContent === "" && all("td")[1].textContent === "4" && !all(".viewer-mode").length, "workbook")
+
+    const script = '<img src=x onerror="parent.postMessage(1,\'*\')"><script>parent.postMessage(1,"*")</' + 'script>'
+    data.set("a.ipynb", {kind:"notebook", size:9, text:JSON.stringify({metadata:{kernelspec:{language:"python"}}, cells:[
+      {cell_type:"markdown", source:["# Title\n", script]},
+      {cell_type:"code", execution_count:7, source:"import os", outputs:[
+        {output_type:"stream", text:[script]}, {output_type:"display_data", data:{"image/png":pixel}},
+        {output_type:"display_data", data:{"image/png":'x" onerror="1'}}, {output_type:"execute_result", data:{"text/html":script}},
+        {output_type:"error", ename:"E", evalue:"bad", traceback:["\x1b[31mE\x1b[0m: bad"]}, null]}, null]})})
+    await viewer.open({path:"a.ipynb"})
+    check($("h1").textContent === "Title" && $(".notebook-code .tok-keyword").textContent === "import" && $(".notebook-count").textContent === "[7]", "notebook")
+    check(all("img").length === 1 && $(".failed pre").textContent === "E: bad\n", "notebook output")
+    check($(".notebook-output pre").textContent.includes("<script>") && $(".notebook-note"), "notebook markup")
+    data.set("bad.ipynb", {kind:"notebook", text:"{", size:1})
+    await viewer.open({path:"bad.ipynb"})
+    check($(".code-notice").textContent.includes("damaged"), "damaged notebook")
+
+    data.set("min.json", {kind:"json", text:JSON.stringify({id:1, list:Array(200).fill("item")}), size:1600})
+    await viewer.open({path:"min.json"})
+    check($('[data-line="2"]').textContent.includes('"id": 1') && status().endsWith("formatted"), "formatted JSON")
+    check(all(".tok-key").length && $(".viewer-mode").textContent === "Render", "JSON view")
+    data.set("short.json", {kind:"json", text:'{\n"id":1\n}', size:12})
+    await viewer.open({path:"short.json"})
+    check($(".viewer-mode").textContent === "Diff" && $('[aria-pressed="true"].viewer-mode').textContent === "File", "short JSON")
+
+    data.set("a.zip", {kind:"archive", entries:[["src/",0],["src/<i>.rs",1200]], total:5000, partial:true, size:4000})
+    await viewer.open({path:"a.zip"})
+    check(all("li")[1].textContent === "src/<i>.rs1.2 KB" && status() === "First 2 of 5,000 items · 4 KB", status())
+    data.set("a.docx", {kind:"document", text:"One\n<b>Two</b>", size:9})
+    await viewer.open({path:"a.docx"})
+    check(all("p")[1].textContent === "<b>Two</b>", "document")
+
+    data.set("a.woff2", {...card, kind:"font", data:"data:font/woff2;base64," + font})
+    await viewer.open({path:"a.woff2"})
+    await waitFor(() => $(".viewer-font"))
+    check(document.fonts.size === 1, "font")
+    for (const [path, kind, mime] of [["bad.woff2","font","font/woff2"],["bad.png","image","image/png"],["bad.mp3","audio","audio/mpeg"],["bad.mp4","video","video/mp4"]]) {
+      data.set(path, {...card, kind, data:"data:" + mime + ";base64,AAAA"})
+      await viewer.open({path})
+      await waitFor(() => $(".viewer-card"))
+      check($(".viewer-card pre").textContent.includes("89 50 4e 47") && $(".viewer-card p"), path)
+    }
+    check(document.fonts.size === 0, "font stayed behind")
+    data.set("a.pdf", {...card, kind:"pdf", data:"data:application/pdf;base64,AAAA"})
+    await viewer.open({path:"a.pdf"})
+    check($("iframe").src.startsWith("data:application/pdf;base64,"), "PDF")
+    data.set("a.bin", {...card, kind:"binary", type:"ELF executable", notice:"Too large to preview.", size:37e6})
+    await viewer.open({path:"a.bin"})
+    check($(".viewer-card").textContent.includes("ELF executable37 MBToo large") && !$(".viewer-card b"), "binary")
+    data.set("cut.log", {kind:"source", text:"INFO one\n", clipped:true, encoding:"Latin-1", size:37e6})
+    await viewer.open({path:"cut.log"})
+    check(status() === "1 line · Latin-1 · first 9 bytes of 37 MB", status())
+    check(!ran, "a preview ran a script")
+  }, {font, pixel:PIXEL})
+  await shot("preview-cut")
+})
+
+test("A sound plays from its own bytes under the window policy", options, async t => {
+  const {run} = await page(t)
+  await run(async () => {
+    const {viewer, data, $, waitFor, check} = fixture
+    const samples = 8000, bytes = new Uint8Array(44 + samples), view = new DataView(bytes.buffer)
+    const text = (at, value) => [...value].forEach((c, i) => { bytes[at + i] = c.charCodeAt(0) })
+    text(0, "RIFF"); view.setUint32(4, 36 + samples, true); text(8, "WAVEfmt "); view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 8000, true); view.setUint32(28, 8000, true)
+    view.setUint16(32, 1, true); view.setUint16(34, 8, true); text(36, "data"); view.setUint32(40, samples, true)
+    data.set("a.wav", {kind:"audio", type:"WAV audio", size:bytes.length, data:"data:audio/wav;base64," + btoa(String.fromCharCode(...bytes))})
+    await viewer.open({path:"a.wav"})
+    await waitFor(() => $(".viewer-status").textContent === "WAV · 0:01")
+    check($("audio").controls && $("audio").paused, "played by itself")
+  })
+})
+
+test("The Orchestrator opens files without taking over what the user reads or types", options, async t => {
+  const {run, shot} = await page(t)
+  await run(async () => {
+    const {viewer, $, check, data, waitFor} = fixture
+    const name = () => $(".viewer-name").textContent, bar = $(".viewer-offer")
+    const show = detail => document.dispatchEvent(new CustomEvent("fern-view", {detail:{run:"r", from:"lead", ...detail}}))
+    for (const path of ["one.rs","two.rs","mine.rs"]) data.set(path, {kind:"source", text:"fn main() {}\n".repeat(90)})
+    const field = document.createElement("textarea")
+    $("main").append(field)
+    field.value = "Half a message"
+    field.focus()
+    show({path:"one.rs"})
+    await waitFor(() => name() === "one.rs")
+    check(document.activeElement === field && bar.hidden, "took the keyboard")
+    show({path:"two.rs"})
+    await waitFor(() => name() === "two.rs")
+    await viewer.open({path:"mine.rs"})
+    show({path:"one.rs"})
+    check(name() === "mine.rs" && bar.textContent.includes("one.rs") && !bar.hidden, "replaced the user's file")
+    show({path:"mine.rs"})
+    check(bar.textContent.includes("one.rs"), "offered the open file")
+  })
+  await shot("offer")
+  await run(async () => {
+    const {viewer, $, check, waitFor, pane} = fixture
+    const name = () => $(".viewer-name").textContent, bar = $(".viewer-offer")
+    const show = path => document.dispatchEvent(new CustomEvent("fern-view", {detail:{run:"r", from:"lead", path}}))
+    $(".viewer-accept").click()
+    await waitFor(() => name() === "one.rs")
+    check(bar.hidden, "offer stayed")
+    // Its own file gives way until the user starts to read it.
+    show("two.rs")
+    await waitFor(() => name() === "two.rs")
+    pane.dispatchEvent(new WheelEvent("wheel", {bubbles:true}))
+    show("one.rs")
+    check(name() === "two.rs" && !bar.hidden, "moved while reading")
+    $('[aria-label="Not now"]').click()
+    check(bar.hidden && name() === "two.rs" && document.activeElement === pane, "dismiss")
+    show("one.rs")
+    viewer.close()
+    check($("#viewer").hidden && bar.hidden, "close keeps the offer")
+  })
+  const narrow = await page(t, 700)
+  await narrow.run(async () => {
+    const {viewer, $, check, data, waitFor} = fixture
+    data.set("one.rs", {kind:"source", text:"fn main() {}"})
+    const field = document.createElement("textarea")
+    $("main").append(field)
+    field.value = "Half a message"
+    field.focus()
+    document.dispatchEvent(new CustomEvent("fern-view", {detail:{run:"r", from:"lead", path:"one.rs"}}))
+    check($("#viewer").hidden, "covered the message")
+    viewer.toggle()
+    await waitFor(() => $(".viewer-name").textContent === "one.rs")
+  })
+})
+
+test("Colors in the middle of a long file follow the lines above", options, async t => {
+  const {run} = await page(t)
+  await run(async () => {
+    const {viewer, $, check, data} = fixture
+    data.set("long.py", {kind:"source", text:'text = """\n' + "import this\n".repeat(5000) + '"""\n' + "import os\n".repeat(3000)})
+    await viewer.open({path:"long.py", line:4000})
+    check($(".at-line .source-text > span > span").className === "tok-string", "lost the open string")
+    await viewer.open({path:"long.py", line:7000})
+    check($(".at-line .source-text > span > span").className === "tok-keyword", "string ran on")
   })
 })

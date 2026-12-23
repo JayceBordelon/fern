@@ -447,6 +447,42 @@ isolated_test!(
 );
 
 isolated_test!(
+    a_new_orchestrator_takes_over_the_agents_of_one_that_left,
+    async {
+        let app = open(":memory:").await;
+        let gone = connect(&app, "r");
+        let tasks = ["hold-for-go one", "hold-for-go two"].map(task);
+        queue(&app, "r", tasks.into()).await;
+        for id in ["w1", "w2"] {
+            session(&app, "r", id).await;
+        }
+        let run = || app.status()["runs"][0].clone();
+        assert_eq!(run()["orchestrator"], true);
+        drop(gone);
+        let left = run();
+        assert_eq!(
+            (&left["run"], &left["status"], &left["orchestrator"]),
+            (&json!("r"), &json!("active"), &json!(false))
+        );
+        go("w1");
+        until(&app, "r", "t1", "state", "done").await;
+
+        let _lead = connect(&app, "r");
+        assert_eq!(run()["orchestrator"], true);
+        let results = inbox(&app, "r").await;
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(
+            (&results[0]["from"], &results[0]["kind"]),
+            (&json!("w1"), &json!("done"))
+        );
+        lead(&app, "r", "task_cancel", json!({"task":"t2"}))
+            .await
+            .unwrap();
+        until(&app, "r", "t2", "status", "stopped").await;
+    }
+);
+
+isolated_test!(
     viewers_see_tasks_live_and_on_replay_but_inboxes_do_not,
     async {
         let app = open(":memory:").await;
@@ -619,6 +655,72 @@ isolated_test!(queueing_tools_stop_at_the_depth_limit, async {
         assert!(has("task_done") && has("tell_parent"));
         assert!(!has("queue_extend") && !has("refer_to_user") && !has("worker_stop"));
     }
+});
+
+isolated_test!(an_agent_without_its_folder_takes_no_message, async {
+    repo().await;
+    stub(
+        r#"#!/bin/sh
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
+for last; do [ "$last" = --resume ] && : > "$FERN_HOME/launched"; done
+echo '{"type":"system","subtype":"init","session_id":"test-session"}'
+IFS= read -r record || exit 2
+echo "$record" >> "$FERN_HOME/$FERN_AGENT.read"
+printf '{"isReplay":true,%s\n' "${record#?}"
+case "$record" in *hold-for-go*) while [ ! -f "$FERN_HOME/$FERN_AGENT.go" ]; do /bin/sleep 0.02; done ;; esac
+echo '{"type":"result","result":"done"}'
+"#,
+    );
+    let app = open("gone.db").await;
+    let _lead = connect(&app, "r");
+    let tasks = ["before", "during", "hold-for-go live"].map(writer);
+    queue(&app, "r", tasks.into()).await;
+    for id in ["w1", "w2"] {
+        until(&app, "r", id.replace('w', "t").as_str(), "state", "done").await;
+        soon("the end of its process", || !app.workers.running("r", id)).await;
+    }
+    session(&app, "r", "w3").await;
+    let folder = |id: &str| crate::workspace::run_dir("r").unwrap().join(id);
+    let send = |id: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let args = json!({"worker":id,"message":"one more thing"});
+            lead(&app, "r", "worker_send", args).await
+        })
+    };
+    let refused = |id: &str, sent: Result<Value>| {
+        let error = sent.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("The folder of {id} is gone")),
+            "{error}"
+        );
+        let read = fs::read_to_string(format!("{id}.read")).unwrap();
+        assert!(!read.contains("one more thing"), "{read}");
+    };
+
+    // Gone before the message, and gone under a process that still runs.
+    for id in ["w1", "w3"] {
+        fs::remove_dir_all(folder(id)).unwrap();
+        refused(id, send(id).await.unwrap());
+    }
+    assert!(!Path::new("launched").exists());
+
+    // Gone after its client was launched and before that client reads anything.
+    let ledger = rusqlite::Connection::open("gone.db").unwrap();
+    ledger.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let sent = send("w2");
+    soon("the launch", || Path::new("launched").exists()).await;
+    fs::remove_dir_all(folder("w2")).unwrap();
+    ledger.execute_batch("ROLLBACK").unwrap();
+    refused("w2", sent.await.unwrap());
+    let status = lead(&app, "r", "worker_status", json!({"worker":"w2"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&status["status"], &status["pending"]),
+        (&json!("idle"), &json!([]))
+    );
+    app.shutdown_workers().await;
 });
 
 /// Makes the working directory a repository that ignores everything in it.

@@ -1,85 +1,76 @@
-import {route} from "./outline.js"
-
-function svg(tag, name, d) {
+export function svg(tag, attributes = {}) {
   const node = document.createElementNS("http://www.w3.org/2000/svg",tag)
-  if (name) node.setAttribute("class",name)
-  if (d) node.setAttribute("d",d)
+  for (const [name,value] of Object.entries(attributes)) node.setAttribute(name,value)
   return node
 }
 
+// Leave room for a sprout between the turn and the disc.
+export const corner = (parent,child) => Math.max(0,Math.min(10,child.x-child.r-parent.x-4))
+
 // Offset coordinates stay relative to the tree while it scrolls. The root
 // sticks at the top, so use its normal flow position for the first segment.
-export function edges(tree, cache) {
-  const layer = svg("svg")
-  layer.id = "edges"
-  layer.setAttribute("aria-hidden","true")
+export function createEdges(tree, cache, later) {
+  const layer = svg("svg",{id:"edges","aria-hidden":"true"})
   tree.append(layer)
-  let previous, flight, shape
-  return function draw(rows, agents, message, animate) {
-    if (!tree.offsetWidth) return
-    const centers = new Map(), tails = new Map()
-    const paths = []
-    for (const item of rows) {
-      const {row,face} = cache.get(item.key)
-      const x = row.offsetLeft + face.offsetLeft + face.offsetWidth/2
-      const y = (item.parent ? row.offsetTop : tree.clientTop + 4) + face.offsetTop + face.offsetHeight/2
-      const r = face.offsetWidth/2
-      centers.set(item.key,{x,y,r})
-      if (!item.parent) continue
-      const p = centers.get(item.parent.key)
-      const start = tails.get(item.parent.key) ?? p.y
-      const turn = Math.max(0,Math.min(13,x-r-p.x))
-      const d = "M"+p.x+" "+start+" V"+(y-turn)+" Q"+p.x+" "+y+" "+(p.x+turn)+" "+y+" H"+(x-r)
-      paths.push([item.state === "queued" ? "edge unclaimed" : "edge", d])
-      tails.set(item.parent.key,y-turn)
+  const paths = new Map()
+  function measure(rows) {
+    const spots = new Map()
+    for (const [order,item] of rows.entries()) {
+      const {row,face,copy} = cache.get(item.key)
+      const top = item.parent ? row.offsetTop : tree.clientTop+4
+      const left = row.offsetLeft+copy.offsetLeft
+      spots.set(item.key,{key:item.key,order,top,depth:item.depth,parent:item.parent?.key,
+        x:row.offsetLeft+face.offsetLeft+face.offsetWidth/2,
+        y:top+face.offsetTop+face.offsetHeight/2,
+        r:item.type ? 11 : face.offsetWidth/2,
+        text:{x:left,y:top+copy.offsetTop,width:copy.offsetWidth,height:copy.offsetHeight},
+        bottom:top+row.offsetHeight})
     }
-    const next = JSON.stringify([paths,rows.map(row => row.key)])
-    if (shape !== next) {
-      layer.replaceChildren(...paths.map(([name,d]) => svg("path",name,d)))
-      shape = next
-    } else if (message === previous && !animate) return
-    previous = message
-    flight?.remove()
-    const trace = message && route(message,agents,centers)
-    for (const row of rows) cache.get(row.key).row.classList.toggle("lit",!!trace?.ends.has(row.key))
-    if (!trace) return
-    flight = svg("g","flight")
-    flight.dataset.from = message.from
-    flight.dataset.to = Array.isArray(message.to) ? "*" : message.to
-    flight.dataset.kind = message.kind
-    flight.dataset.family = message.from === "lead" ? "lead" : agents.get(message.from).family
-    for (const {keys,peer} of trace.paths) {
-      const points = keys.map(key => centers.get(key))
-      const first = points[0], last = points.at(-1), parent = points.at(-2)
-      let d = "M"+first.x+" "+first.y
-      let direction = 1
-      for (const [i,p] of points.entries()) {
-        if (!i) continue
-        const prev = points[i-1], child = points[i+1]
-        if (prev.y < p.y) {
-          d += " V"+(p.y-direction*12)+" Q"+prev.x+" "+p.y+" "+p.x+" "+p.y
-          direction = 1
-        } else if (child && child.y > p.y) {
-          // Cross the sibling fork without travelling to the parent's disc.
-          direction = Math.sign(child.y-prev.y)
-          d += " Q"+p.x+" "+prev.y+" "+p.x+" "+(prev.y+direction*12)
-        } else {
-          d += " Q"+p.x+" "+prev.y+" "+p.x+" "+(prev.y-12)+" V"+p.y
-        }
-      }
-      const up = parent.y > last.y
-      const x = up ? last.x : parent.x
-      const y = last.y + (up ? 1 : -1)*(keys.at(-1) === "lead" ? 38 : last.r+10)
-      const arrow = peer && last.x > parent.x
-        ? "M"+(last.x-last.r-11)+" "+(last.y-4)+" l7 4 -7 4Z"
-        : "M"+(x-4)+" "+y+(up ? " l4 -7 4 7Z" : " l4 7 4 -7Z")
-      flight.append(svg("path",peer ? "route peer" : "route",d),svg("path","route-head",arrow))
-      if (animate) {
-        const pulse = svg("path","travel",d)
-        pulse.setAttribute("pathLength","1")
-        flight.append(pulse)
-      }
-    }
-    layer.append(flight)
+    return spots
   }
+  function draw(rows, spots, ease) {
+    const claimed = new Map(), tails = new Map()
+    // A branch stays solid past queued tasks when a claimed one follows them.
+    for (const item of rows) if (item.parent && item.state !== "queued") {
+      const parent = spots.get(item.parent.key), spot = spots.get(item.key)
+      claimed.set(parent.key,spot.y-corner(parent,spot))
+    }
+    for (const [key,path] of paths) if (!spots.has(key)) {
+      paths.delete(key)
+      if (!ease) path.remove()
+      else {
+        path.classList.add("leaving")
+        later(240,() => path.remove())
+      }
+    }
+    for (const item of rows) {
+      if (!item.parent) continue
+      const queued = item.state === "queued"
+      const parent = spots.get(item.parent.key), {x,y,r} = spots.get(item.key)
+      const turn = corner(parent,{x,r}), bend = y-turn
+      const solid = claimed.get(parent.key) ?? parent.y
+      const start = queued ? Math.min(bend,Math.max(tails.get(parent.key) ?? parent.y,solid)) : parent.y
+      const row = cache.get(item.key).row
+      if (!paths.has(item.key)) {
+        const path = svg("path")
+        paths.set(item.key,path)
+        layer.append(path)
+      }
+      const path = paths.get(item.key)
+      const d = "M"+parent.x+" "+start+"V"+bend+"Q"+parent.x+" "+y+" "+(parent.x+turn)+" "+y+"H"+(x-r)
+      if (path.getAttribute("d") !== d) path.setAttribute("d",d)
+      const classes = ["edge",queued && "unclaimed",
+        ...["growing","leaving"].filter(name => row.classList.contains(name))].filter(Boolean).join(" ")
+      if (path.getAttribute("class") !== classes) {
+        path.setAttribute("class",classes)
+        path.style.setProperty("--delay",row.style.getPropertyValue?.("--delay") || "0ms")
+      }
+      if (queued) tails.set(parent.key,bend)
+    }
+  }
+  function reset() {
+    paths.clear()
+    layer.replaceChildren()
+  }
+  return {measure,draw,reset}
 }

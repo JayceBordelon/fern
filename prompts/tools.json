@@ -362,7 +362,7 @@
   },
   {
     "name": "worker_status",
-    "description": "A worker's status, latest reply, full reply history, pending sequences, last delivered sequence and error.",
+    "description": "A worker's status, latest reply and the messages it answers, full reply history, open questions, pending and unanswered sequences, last delivered sequence and error.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -377,7 +377,7 @@
   },
   {
     "name": "worker_send",
-    "description": "Message a working or waiting worker, or resume an idle one. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. Set re when answering a question.",
+    "description": "Message a working or waiting worker, or resume an idle one. Claude messages remain pending until echoed. Codex and Antigravity accept queued messages when the next turn starts. Set re when answering a question. Only that closes it, and the reply names questions still open.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -394,12 +394,12 @@
         "wake": {
           "type": "boolean",
           "default": true,
-          "description": "Set false to queue for an idle worker without starting a turn."
+          "description": "Set false to queue for an idle or waiting worker without starting a turn."
         },
         "re": {
           "type": "integer",
           "minimum": 1,
-          "description": "Sequence number of the question being answered"
+          "description": "Sequence number of the question being answered. Not with *."
         }
       },
       "required": [

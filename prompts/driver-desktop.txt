@@ -1,1 +1,1 @@
-Fern Desktop has a viewer on the right. When a file, an agent's changes or a rendered result matters, offer to show it. Call show when the user asks or agrees. Do not paste a whole file that show can open.
+Fern Desktop has a viewer on the right. Open a critical change, finished page or file the user must judge there yourself with show. Do not ask first. Open one at a time and say in one line what is open. Skip routine edits. Do not paste a file show can open.

@@ -99,7 +99,9 @@ pub struct Open {
 impl Open {
     fn prepare(&mut self) -> Result<String> {
         if !self.workspace.is_absolute() || !self.workspace.is_dir() {
-            return Err("Choose an existing workspace folder.".into());
+            return Err(
+                "This folder is missing. Restore it, or start a new chat in another one.".into(),
+            );
         }
         self.workspace = self
             .workspace
@@ -418,29 +420,6 @@ pub async fn chat_close(chat: State<'_, Chat>, key: u64) -> Result<()> {
         *session = None;
     }
     Ok(())
-}
-
-// The tree may read the task list for this chat. Never forward a caller's
-// operation or an override for the run to the private daemon socket.
-fn task_query(run: &str, op: &str, args: &Value) -> Result<Value> {
-    if op != "tasks" || !args.as_object().is_some_and(|fields| fields.is_empty()) {
-        return Err("Only reading this run's tasks is supported.".into());
-    }
-    Ok(json!({"run":run}))
-}
-
-#[tauri::command]
-pub async fn task_action(
-    chat: State<'_, Chat>,
-    run: String,
-    op: String,
-    args: Value,
-) -> Result<Value> {
-    chat.workspace(&run, None).await?;
-    let query = task_query(&run, &op, &args)?;
-    fern::local::request("tasks", query)
-        .await
-        .map_err(|_| "Could not read this run's tasks.".into())
 }
 
 #[tauri::command]
@@ -899,7 +878,7 @@ fn ask(
             permissions::decide(message, None, false, &HashMap::new())
         }
         "item/tool/requestUserInput" => {
-            let qs = p["questions"].as_array()?;
+            let qs = p["questions"].as_array().map_or(&[][..], Vec::as_slice);
             if duplicate
                 || full
                 || qs.is_empty()
@@ -907,6 +886,9 @@ fn ask(
                     .iter()
                     .any(|q| q["isSecret"] == true || !q["id"].is_string())
             {
+                emit(
+                    json!({"type":"notice","approval":true,"message":"Fern could not show a question from Codex, so it went unanswered. Answer it in chat or in the interactive client."}),
+                );
                 json!({"answers":{}})
             } else {
                 let ids = qs
@@ -984,6 +966,7 @@ async fn conversation(
     let mut turn = String::new();
     let mut items = TurnItems::default();
     let mut progress = progress::Progress::default();
+    let mut quiet = progress::Quiet::new();
     let mut servers = Servers::default();
     let mut listing = Some(3);
     let mut starting = None;
@@ -999,6 +982,7 @@ async fn conversation(
             _=time::sleep_until(deadline),if thread.is_empty() || starting.is_some() || stopping=>{
                 return Err("Codex timed out. Reopen the conversation to check its last turn.".into());
             }
+            _=time::sleep_until(quiet.due()),if !turn.is_empty() && !quiet.told=>emit(quiet.tell()),
             action=rx.recv()=>{
                 let Some(action)=action else{return Ok(())};
                 match action {
@@ -1047,6 +1031,7 @@ async fn conversation(
             }
             line=lines.try_next()=>{
                 let raw=line.map_err(|_|GONE)?.ok_or(GONE)?;
+                if let Some(event)=quiet.heard() {emit(event);}
                 if raw.trim().is_empty(){continue;}
                 let msg:Value=serde_json::from_str(&raw).map_err(|_|"Invalid Codex response.")?;
                 let p=&msg["params"];

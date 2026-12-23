@@ -14,29 +14,31 @@
 #sidebar {
   grid-column:1; display:flex; flex-direction:column; min-width:0; min-height:0; container:side / inline-size;
   background:var(--dusk); box-shadow:inset -1px 0 var(--rule);
-  --edge:color-mix(in srgb,var(--detail) 60%,var(--track))
+  --edge:color-mix(in srgb,var(--detail) 45%,var(--track)); --ease:cubic-bezier(.4,0,.2,1)
 }
+/* One left and one right edge for the header, counts and tree. */
+#sidebar>* { --pad:18px }
 #sidebar h1 { display:flex; align-items:center; gap:6px; color:var(--title); font-size:15px; font-weight:640; margin-left:3px }
 #sidebar h1 .sym { color:var(--frond); width:19px; height:19px }
 #agent-count { font:500 12px var(--mono); margin-left:3px; color:var(--secondary) }
-#fold { margin-left:auto }
-#sidebar .bar { padding-inline:10px }
+#fold { margin-left:auto; margin-right:-1px }
+#sidebar .bar { padding-inline:calc(var(--pad) - 8px) }
 #outline { display:flex; min-height:0; flex-direction:column; flex:1 }
-#counts { display:flex; flex:none; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:3px 7px; margin:0 17px; padding:0 1px 11px; color:var(--detail); border-bottom:1px solid var(--rule); font-size:12.5px }
+#counts { display:flex; flex:none; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:3px 7px; margin:0 calc(var(--pad) - 6px); padding:0 6px 11px; color:var(--detail); border-bottom:1px solid var(--rule); font-size:12.5px }
 #counts>span,#counts button { display:inline-flex; align-items:center; gap:6px; white-space:nowrap }
-#counts>span::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--frond) }
+#counts>span::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--frond); transition:background-color .24s var(--ease) }
 #counts .queued::before { background:none; border:1.5px dashed var(--detail) }
-#counts button { min-height:25px; gap:3px; padding:2px 1px 2px 5px }
+#counts button { min-height:25px; gap:3px; padding:2px 0 2px 5px }
 #counts button .sym { width:15px; stroke-width:2 }
 #counts button:enabled { color:var(--mint) }
 #counts .zero::before { background:var(--ash) }
 #counts .queued.zero::before { background:none }
 #counts button:disabled { color:var(--secondary) }
-#models { display:none; flex:none; justify-content:space-around; flex-wrap:wrap; gap:3px 8px; font-size:12px; padding:5px 0 9px; margin:0 17px; color:var(--secondary); border-bottom:1px solid var(--rule) }
+#models { display:none; flex:none; flex-wrap:wrap; gap:3px 14px; font-size:12px; line-height:16px; padding:5px 6px 9px; margin:0 calc(var(--pad) - 6px); color:var(--secondary); border-bottom:1px solid var(--rule) }
 #models .maker { display:flex; align-items:center; gap:4px 7px; flex-wrap:wrap }
 #models [data-family] { display:inline-flex; align-items:center; gap:3px; color:var(--tint); white-space:nowrap }
-#models b { font:500 11.5px var(--mono); color:var(--text) }
-#models.dense { font-size:11.5px; column-gap:6px }
+#models b { font:500 11.5px/16px var(--mono); color:var(--text) }
+#models.dense { font-size:11.5px; column-gap:10px }
 #models.dense .maker { column-gap:5px }
 #models.dense [data-family] { gap:2px }
 #models.dense b { font-size:11px }
@@ -47,49 +49,97 @@
   }
 }
 #tree-scroll { flex:1; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; overflow-anchor:none; scroll-padding-block:70px 7px }
-#tree { position:relative; --indent:27px; --start:12px; --size:32px; padding:4px 0 14px }
-#edges { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible; fill:none; stroke-linecap:round; stroke-linejoin:round }
-.edge { stroke:var(--edge); stroke-width:1.5 }
-.edge.unclaimed { stroke-dasharray:3 4; stroke:var(--secondary) }
-.route { stroke:var(--tint); stroke-width:2.5 }
-.route.peer { stroke-dasharray:4 5 }
-.route-head { fill:var(--tint); stroke:var(--tint); stroke-width:1.1 }
-.travel { stroke-width:5; stroke:var(--tint); stroke-dasharray:.025 1; filter:drop-shadow(0 0 4px var(--mark)); animation:travel .85s ease-in-out forwards }
-@keyframes travel { from { stroke-dashoffset:0 } to { stroke-dashoffset:-1 } }
+#tree { position:relative; z-index:0; --indent:27px; --start:calc(var(--pad) - 7px); --size:32px; padding:4px 0 14px }
+#edges,#flights { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible; fill:none; stroke-linecap:round; stroke-linejoin:round }
+#flights { z-index:3 }
+.edge { stroke:var(--edge); stroke-width:2; transition:stroke .3s var(--ease),opacity .24s var(--ease) }
+.edge.unclaimed { stroke-dasharray:2 5; stroke:var(--secondary) }
+.edge.growing { animation:appear .24s var(--ease) var(--delay) backwards }
+.edge.leaving { opacity:0 }
+/* The hollow seed marks the sender. The rim and both leaves wait for
+   the end of the single growing stroke, including a broadcast's delay. */
+.flight { --leaf-ink:var(--tint); --fresh:color-mix(in srgb,var(--mark) 65%,var(--tint)); transition:opacity var(--leave) var(--ease) }
+[data-appearance=light] .flight { --leaf-ink:var(--mark) }
+[data-appearance=light] [data-family=lead].flight { --leaf-ink:var(--moss); --fresh:var(--fern) }
+.flight .batch { fill:var(--title); stroke:var(--dusk); stroke-width:3px; paint-order:stroke; font:650 10px var(--mono) }
+.flight.answered { opacity:.43 }
+.flight.leaving,.flight.superseded { opacity:0 }
+.shoot { --start:calc(var(--delay) - var(--age,0ms)) }
+.shoot .lip { stroke:var(--leaf-ink); stroke-width:2.6 }
+.shoot .seed { stroke:var(--leaf-ink); stroke-width:1.75; fill:var(--dusk) }
+.shoot .bud { fill:var(--leaf-ink) }
+.shoot .stalk { stroke:var(--fresh); stroke-width:2 }
+.shoot.peer .stalk { stroke-width:1.5 }
+.shared .source,.relay .source,.shared .fronds { display:none }
+.answered .source { transition:opacity .26s var(--ease); opacity:0 }
+.moving .seed { animation:unfold .2s var(--ease) var(--start) backwards }
+.moving .stalk { stroke-dasharray:1 2; animation:draw var(--travel) var(--ease) var(--start) backwards }
+.moving .target { animation:appear .2s var(--ease) calc(var(--start) + var(--travel)) backwards }
+.moving .bud { animation:unfold .2s var(--ease) calc(var(--start) + var(--travel)) backwards }
+.fronds .blade { fill:var(--fresh); transition:transform .22s var(--ease) var(--close),opacity .22s var(--ease) var(--close) }
+.fronds g:nth-child(even) .blade { fill:var(--leaf-ink) }
+.moving .blade { animation:unfold .2s var(--ease) calc(var(--start) + var(--travel)*var(--open) + 24ms) backwards }
+.leaving .blade { opacity:0; transform:rotate(-38deg) scale(.35) }
+.shoot .curl { stroke:var(--leaf-ink); stroke-width:1.65; opacity:0 }
+.leaving .curl { animation:unfold .16s ease-out forwards }
+.leaving .bud { opacity:0; transition:opacity .24s var(--ease) }
+@keyframes unfold { from { opacity:0; transform:scale(.18) } to { opacity:1; transform:scale(1) } }
+@keyframes draw { from { stroke-dashoffset:1 } to { stroke-dashoffset:0 } }
+@keyframes appear { from { opacity:0 } }
+@keyframes vanish { to { opacity:0 } }
 .node {
-  display:flex; align-items:center; min-width:0; position:relative; margin-inline:7px; padding-right:9px;
-  padding-left:calc(var(--start) + var(--depth)*var(--indent)); cursor:pointer; gap:11px; min-height:74px; padding-block:8px;
-  font-size:13px; border-radius:10px; outline-offset:-2px
+  display:flex; align-items:center; min-width:0; position:relative; margin-inline:7px; padding-right:calc(var(--pad) - 7px);
+  padding-left:calc(var(--start) + var(--depth)*var(--indent)); cursor:pointer; gap:11px; --inset:10px; padding-block:var(--inset);
+  font-size:13px; border-radius:10px; outline-offset:-2px; transition:background-color .16s var(--ease)
 }
-.node[data-key=lead] { --hue:var(--frond); min-height:60px; position:sticky; top:0; z-index:2; border-radius:0; background:var(--dusk) }
-.node[data-key=lead][aria-expanded=true]::after { content:""; height:calc(50% - var(--size)/2); width:1.5px; position:absolute; left:calc(var(--start) + var(--size)/2 - .75px); bottom:0; background:var(--edge) }
+.node[data-key=lead] { --hue:var(--frond); --inset:12px; position:sticky; top:0; z-index:2; border-radius:0; background:var(--dusk) }
+.node[data-key=lead][aria-expanded=true]::after { content:""; height:calc(50% - var(--size)/2); width:2px; position:absolute; left:calc(var(--start) + var(--size)/2 - 1px); bottom:0; background:var(--edge) }
 .node:hover,.node.chosen { background-color:var(--wash) }
-.node[data-key=lead]:hover,.node[data-key=lead].chosen { background-color:var(--sky) }
+/* The Orchestrator row covers the rows that scroll under it, so it mixes the same tints into its own fill. */
+.node[data-key=lead]:hover { background-color:color-mix(in srgb,var(--detail) 8%,var(--dusk)) }
+.node[data-key=lead].chosen { background-color:var(--sky) }
+.node.chosen:hover { background-color:color-mix(in srgb,var(--detail) 12%,transparent) }
+.node[data-key=lead].chosen:hover { background-color:color-mix(in srgb,var(--detail) 12%,var(--dusk)) }
+.node:active,.node[data-key=lead]:active,.node.chosen:active,.node[data-key=lead].chosen:active { background-color:var(--forest) }
 
-.face { display:grid; place-items:center; position:relative; flex:none; width:var(--size); height:var(--size); color:var(--tint); border-radius:50%; background:var(--disc); font:600 12px/1 var(--mono); box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--mark) 65%,transparent) }
+/* Every state draws on the rim, so a disc keeps its size and stays off the lines. */
+.face {
+  display:grid; place-items:center; position:relative; flex:none; width:var(--size); height:var(--size); color:var(--tint);
+  border-radius:50%; background:var(--disc); font:600 12px/1 var(--mono); --rim:color-mix(in srgb,var(--mark) 60%,var(--disc));
+  border:2px solid var(--rim); transition:border-color .3s var(--ease),background-color .3s var(--ease)
+}
 /* Preserve the full SVG view boxes, including the clear space in the Blossom file. */
 .lab { display:inline-block; flex:none; vertical-align:middle; background:center/contain no-repeat; width:14px; height:14px }
 .lab.claude { background-image:url(logos/claude.svg) }
-.lab.openai { background-image:url(logos/openai.svg); background-size:100%; width:26px; height:26px; margin:-6px }
+/* The Blossom is white inside wide clear space. A plate covers only the mark. */
+.lab.openai { background-image:url(logos/openai.svg),radial-gradient(closest-side,var(--plate,transparent) 64%,transparent 67%); background-size:100%; width:26px; height:26px; margin:-6px }
 .lab.gemini { background-image:url(logos/gemini.svg) }
-.face .lab { width:59%; height:59%; margin:0 }
-.face .openai { width:100%; height:100% }
-.face :is(.claude,.gemini) { width:68%; height:68% }
+.face .lab { width:calc(100% - 6px); height:calc(100% - 6px); margin:0; transition:opacity .3s var(--ease) }
+.face .openai { width:calc(100% + 4px); height:calc(100% + 4px); margin:-2px }
+.face .swap { animation:appear .24s var(--ease) }
 [data-state=queued] .lab { opacity:.68 }
 .face .sym { color:var(--mark); width:18px; height:18px }
-.face::after { content:""; pointer-events:none; position:absolute; inset:-3.5px; border-radius:50% }
-[data-state=working] .face::after { border:1.7px solid transparent; border-top-color:var(--mark); border-right-color:color-mix(in srgb,var(--mark) 40%,transparent); animation:turn 2.1s linear infinite }
+.face::before,.face::after { content:""; pointer-events:none; position:absolute; inset:-2px; border-radius:50%; opacity:0; border:2px solid transparent; transition:opacity .3s var(--ease) }
+.face::before { border-color:var(--mark); box-shadow:0 0 10px color-mix(in srgb,var(--mark) 45%,transparent) }
+/* Pause the arc instead of removing it, so it fades where it stopped. */
+.face::after { border-top-color:var(--mark); border-right-color:color-mix(in srgb,var(--mark) 50%,transparent); animation:turn 2.4s linear infinite paused }
+:is([data-state=starting],[data-state=working])>.face { --rim:color-mix(in srgb,var(--mark) 32%,var(--disc)) }
+:is([data-state=starting],[data-state=working])>.face::after { opacity:1; animation-play-state:running }
 @keyframes turn { to { transform:rotate(1turn) } }
-.node.needs .face::after { border:1.5px solid var(--cream) }
-[data-state=failed] .face { box-shadow:inset 0 0 0 1.5px var(--warning) }
-[data-state=queued] .face { box-shadow:none; border:1.5px dashed var(--tint); background:var(--dusk); color:var(--detail); font-weight:500 }
-.node.lit .face::after { animation:none; border:2px solid var(--tint) }
-.node.lit .face { box-shadow:inset 0 0 0 1px var(--tint),0 0 16px color-mix(in srgb,var(--mark) 28%,transparent) }
-.badge { position:absolute; z-index:1; right:-4px; bottom:-4px; display:grid; place-items:center; width:14px; height:14px; border-radius:50%; font:800 10px/1 var(--ui); background:var(--cream); color:var(--background); box-shadow:0 0 0 2px var(--dusk) }
-.badge.bad { background:var(--warning) }
-.badge.ok { background:var(--frond) }
-.badge.stopped { background:var(--secondary) }
-.badge.ok .sym { width:12px; stroke-width:3; color:var(--background) }
+[data-state=queued]>.face { --rim:color-mix(in srgb,var(--tint) 75%,var(--dusk)); border-style:dashed; background:var(--dusk); color:var(--detail) }
+[data-state=failed]>.face { --rim:var(--warning) }
+.node.needs>.face { --rim:var(--cream) }
+.node.lit>.face::before { opacity:1 }
+.node.lit>.face::after { opacity:0 }
+.node.receiver>.face::before,.node.receiver>.face::after { transition-delay:var(--arrival) }
+.node.outside>.face::before,.node.outside>.face::after { transition:none; animation-play-state:paused }
+.badge { position:absolute; z-index:1; right:-6px; bottom:-6px; display:grid; place-items:center; width:14px; height:14px; border-radius:50%; font:800 10px/1 var(--ui); background:var(--cream); color:var(--background); box-shadow:0 0 0 2px var(--dusk); opacity:0; transform:scale(.7); transition:opacity .24s var(--ease),transform .24s var(--ease),background-color .24s var(--ease) }
+.badge.on { opacity:1; transform:none }
+.badge[data-kind=bad] { background:var(--warning) }
+.badge[data-kind=ok] { background:var(--frond) }
+.badge[data-kind=stopped] { background:var(--secondary) }
+.badge .sym { width:12px; stroke-width:3; color:var(--background) }
+.badge[data-kind=stopped] .sym { width:10px; stroke-width:3.5 }
 .copy { min-width:0; flex:1; display:grid; gap:1px; font-size:12px; line-height:17px; color:var(--secondary) }
 .row1,.row2,.row3 { display:flex; align-items:center; min-width:0; gap:5px }
 .row1 { color:var(--title); font-size:13.5px; line-height:18px; font-weight:615 }
@@ -101,25 +151,26 @@
 .row2 .model { font-weight:580; color:var(--tint) }
 .row2 abbr { font-size:10.5px; font-weight:600; color:var(--sparkle); text-decoration:none; border:1px solid var(--track); padding-inline:3px; border-radius:4px; line-height:14px }
 .row3 { color:var(--detail) }
-.row3 .extra { overflow-wrap:anywhere; min-width:0 }
-.progress { margin-left:auto; font:500 11px/16px var(--mono); flex:none; border-radius:4px; padding:0 4px; color:var(--tint); background:color-mix(in srgb,var(--mark) 13%,transparent) }
+.row3 .words { overflow-wrap:anywhere; min-width:0 }
+.progress { margin-left:auto; font:500 11px/16px var(--mono); flex:none; border-radius:4px; padding:0 4px; color:var(--tint); background:color-mix(in srgb,var(--mark) 9%,transparent) }
+[data-appearance=light] :is([data-family=other],[data-family=pending]) .progress { color:var(--detail) }
 .state { color:var(--detail) }
 .node.needs .state { color:var(--cream) }
 [data-state=failed] .state { color:var(--warning) }
 [data-state=done] .state,[data-key=lead][data-state=working] .state { color:var(--mint) }
 [data-state=queued] .row1 { color:var(--text); font-weight:540 }
 /* Leave the full 24 px target clear of overlay scrollbars. */
-.node:has(.toggle) .row1 { padding-right:29px }
-.node .toggle { position:absolute; top:6px; right:9px; width:24px; height:24px; min-height:0; color:var(--detail); padding:0 }
+.node:has(.toggle) .row1 { padding-right:27px }
+.node .toggle { position:absolute; top:calc(var(--inset) - 3px); right:calc(var(--pad) - 11px); width:24px; height:24px; min-height:0; color:var(--detail); padding:0 }
 .node[data-key=lead] .toggle { top:calc(50% - 12px) }
 .node .toggle .sym { width:18px; height:18px; stroke-width:2 }
 .node .toggle[aria-expanded=true] { color:var(--mint) }
-.node .toggle:hover { background:var(--grove); color:var(--sprout) }
-.secondary { min-height:40px; color:var(--detail); gap:9px }
-.secondary .face { box-shadow:none; background:var(--dusk); color:inherit; width:var(--size); height:22px; border-radius:5px }
-.secondary .face svg { color:inherit; width:16px }
-.secondary .face .sym { color:var(--frond) }
-.secondary .leaf-toggle { margin-left:auto }
+.secondary { min-height:40px; color:var(--detail) }
+.secondary .face { border:0; background:none; color:inherit; width:var(--size); height:22px; border-radius:5px }
+.secondary .face::before,.secondary .face::after { content:none }
+.secondary .face .sym { width:16px; color:var(--frond) }
+.secondary .face:has([d^="m6 6"]) .sym { color:var(--secondary) }
+.secondary .leaf-toggle { margin-left:auto; margin-right:-1px }
 #offscreen { flex:none; align-self:center; font-size:12px; color:var(--cream); border:1px solid var(--track); margin:5px; background:var(--sky); gap:5px }
 #offscreen .sym { width:18px; height:18px }
 #rail { flex:1; display:flex; flex-direction:column; align-items:center; gap:10px; padding-block:12px }
@@ -130,59 +181,36 @@
 #rail .needs b { border-radius:50%; color:var(--background); background:var(--cream); width:17px; height:17px }
 [data-rail] #sidebar .bar { justify-content:center }
 [data-rail] #sidebar :is(h1,#agent-count,#fold) { display:none }
-.node.arriving .face { animation:bloom .32s ease-out }
-.node.arriving .row2 { animation:fadein .16s ease-out }
-.node.growing .copy { animation:grow .18s ease-out backwards; animation-delay:var(--delay) }
-.node.growing .face { animation:bloom .18s ease-out backwards; animation-delay:var(--delay) }
+.node.growing :is(.face,.copy,.toggle,.leaf-toggle) { animation:appear .24s var(--ease) var(--delay) backwards }
+.node[inert] { position:absolute; left:0; right:0; z-index:-1; animation:vanish .12s var(--ease) forwards }
+.node.changed .row3 { animation:appear .24s var(--ease) }
 .node.flash .state { text-decoration:underline 2px var(--frond) }
-.node.leaving { animation:leave .24s ease-in forwards }
-@keyframes grow { from { opacity:0; transform:translateX(-5px) } }
-@keyframes bloom { from { transform:scale(.7); opacity:.25 } }
-@keyframes fadein { from { opacity:.3 } }
-@keyframes leave { to { opacity:0; transform:translateY(-4px) } }
+.node.leaving { opacity:0; transition:opacity .24s var(--ease) }
 @container side (max-width:304px) {
-  #tree { --indent:23px; --size:30px; --start:8px }
-  .node { gap:9px }
-  .node[data-state] { padding-block:6px; min-height:70px }
-  .node .toggle { top:4px }
+  #sidebar>* { --pad:15px }
+  #tree { --indent:25px; --size:30px }
+  .node { gap:9px; --inset:8px }
   .row3 { font-size:11.5px }
   .row3 .progress { padding-inline:3px }
-  #outline:has(#activity-toggle[aria-expanded=true]) .node[data-state]:not([data-key=lead]) { min-height:66px }
-  #outline:has(#activity-toggle[aria-expanded=true]) .node:not([data-key=lead]) .toggle { top:2px }
-  .node[data-key=lead] { min-height:56px }
+  .node[data-key=lead] { --inset:10px }
   .row1 { font-size:13px }
   .row2,.row3 { column-gap:4px }
-  #counts { font-size:12px; margin-inline:14px }
+  #counts { font-size:12px }
 }
 @container side (max-width:266px) {
-  #tree { --indent:20px; --start:6px }
-  #counts { font-size:11.5px; margin-inline:10px; gap:4px }
+  #sidebar>* { --pad:11px }
+  #tree { --indent:23px; --size:28px }
+  #counts { font-size:11.5px; gap:4px }
   #counts>span { gap:4px }
 }
-#activity { margin:0 12px 12px; border-top:1px solid var(--rule); color:var(--detail); font-size:12px; max-height:41%; overflow:auto; flex:none }
-#activity-toggle { width:100%; padding:4px 5px; justify-content:start; gap:5px; min-height:39px; flex-wrap:wrap }
-#activity-toggle .route-line { margin-left:auto }
-#activity-toggle strong { font-size:13px; color:var(--title) }
-#activity-toggle>.glyph { margin-left:auto; width:18px; height:18px }
-#activity-toggle[aria-expanded=true] .glyph>.sym { color:var(--mint) }
 .person,.route-line { display:inline-flex; align-items:center; vertical-align:middle; gap:4px; flex-wrap:wrap }
 .person { font-weight:510 }
 .person code { font-size:11px }
 .route-line { color:var(--text); font-weight:460; gap:5px }
-.route-line .sym { width:15px; height:16px; color:var(--detail) }
-.event { justify-content:start; padding:4px 6px; width:100%; gap:5px; font-size:12px; min-height:31px; flex-wrap:wrap }
-.event>:is(.glyph,.kind) { color:var(--tint); flex:none }
-.event>.glyph>.sym { width:16px; stroke-width:2 }
-.event .kind { font-weight:610 }
-.event .route-line { margin-left:auto }
-.event[aria-pressed=true] { background:var(--disc); color:var(--title) }
+.route-line .to { font-size:11.5px; color:var(--secondary) }
 #question .person { flex:none; font-weight:630 }
 #question .person code { color:var(--cream) }
-#card .route-line { margin-left:8px }
 #card .meta .lab { margin-right:6px }
-#activity .preview { min-height:48px; text-align:left; font-weight:430; line-height:1.5; width:100%; justify-content:space-between; color:var(--title); margin-top:4px; padding:6px 7px }
-#activity .preview span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
-#activity .preview .sym { width:18px; height:18px; color:var(--secondary) }
 #card { position:absolute; z-index:12; border-color:color-mix(in srgb,var(--mark) 26%,var(--track)); width:min(360px,94%); max-height:min(520px,90%) }
 #card p { white-space:pre-wrap }
 #card:focus { outline:none }
@@ -192,22 +220,6 @@
 #card section p { margin-top:2px; color:var(--title) }
 #card h3 { margin:14px 0 6px; padding-top:12px; border-top:1px solid var(--rule); color:var(--text); font-weight:620; font-size:13px }
 #card .actions:has([hidden]) { display:none }
-@container side (max-width:304px) {
-  #activity { margin:0 8px 6px }
-  #activity-toggle { min-height:34px }
-  #activity-toggle:has(.kind) { font-size:11.5px; padding-inline:2px; gap:3px }
-  #activity-toggle .route-line .sym { width:13px }
-  .event,#activity-toggle { padding-inline:4px; gap:4px }
-  .event>.glyph>.sym { display:none }
-  .route-line { gap:3px }
-  .person { gap:3px }
-  #activity .preview { margin-top:0; min-height:44px; padding:4px }
-}
-@container side (max-width:275px) {
-  #activity-toggle:has(.kind) { display:grid; grid-template-columns:1fr auto; justify-items:start }
-  #activity-toggle .route-line { grid-row:2; margin-left:0 }
-  #activity-toggle>.glyph { grid-column:2; grid-row:1/3 }
-}
 #sidebar { overflow-wrap:anywhere }
 #sidebar button:focus-visible { outline-offset:-2px }
 #sidebar .copy { grid-template-columns:minmax(0,1fr) }
@@ -221,16 +233,15 @@
 #sidebar #tree-scroll { min-height:0 }
 #sidebar .face .lab { pointer-events:none }
 #sidebar .face .glyph { display:contents }
-#sidebar .face .badge svg { height:12px }
+#sidebar .face .badge .glyph { display:grid }
 #sidebar .row1 .ell { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #sidebar .person, #card .person { min-width:0; max-width:100% }
 #sidebar .person span, #card .person span { min-width:0 }
-#sidebar .route-line, #card .route-line { max-width:100%; min-width:0 }
-#sidebar .route-line .person { flex-wrap:nowrap }
-#card .route-line { margin-left:0 }
+#card .route-line { max-width:100%; min-width:0 }
 #card section strong { margin-right:8px }
 #card .actions button { padding:6px 10px; background:var(--frond); color:var(--background); font-weight:650 }
 #card .actions button:hover { background:var(--sprout) }
+#card .actions button:active { color:var(--background); background:color-mix(in srgb,var(--frond) 90%,var(--background)) }
 #card p { margin-top:8px }
 #card h2 { font-size:17px; font-weight:630; line-height:1.3; color:var(--title); margin-right:26px }
 #card .close-card { position:absolute; right:9px; top:10px; width:29px; height:29px }
@@ -273,8 +284,9 @@
 #chat .identity-line .lab { width:17px; height:17px }
 #chat .identity-line .openai { width:30px; height:30px }
 #chat #messages .crew-cause {
-  gap:6px; min-height:22px; padding:1px 9px 1px 7px; border-radius:11px;
+  gap:6px; min-height:24px; padding:1px 9px 1px 7px; border-radius:11px;
   font-size:11.5px; font-weight:500; color:var(--secondary); background:color-mix(in srgb,var(--mark) 10%,transparent);
 }
 #chat #messages .crew-cause::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--mark); }
 #chat #messages .crew-cause:hover { color:var(--title); background:color-mix(in srgb,var(--mark) 18%,transparent); }
+#chat #messages .crew-cause:active { color:var(--title); background:color-mix(in srgb,var(--mark) 28%,transparent) }

@@ -526,13 +526,15 @@ fn format_status(data: &StatusData, now: i64, columns: usize) -> String {
                             let model = model
                                 .map(|id| format!(" · {}", model_name(id)))
                                 .unwrap_or_default();
+                            let alone = status == "active" && run["orchestrator"] == false;
                             format!(
-                                "{run_id}  {harness}{model}  {}",
+                                "{run_id}  {harness}{model}  {}{}",
                                 if status == "active" {
                                     accent(status)
                                 } else {
                                     dim(status)
-                                }
+                                },
+                                if alone { ", no Orchestrator" } else { "" }
                             )
                         })
                         .collect::<Vec<_>>()
@@ -1848,7 +1850,9 @@ mod tests {
             session: Ok(Some(json!({"email":"person@example.com"}))),
             health: Some(json!({"fern":"old","viewers":2})),
             daemon: Some(json!({
-                "runs":[{"run":"r1","harness":"claude-code","model":"claude-opus-5-5","status":"active"}],
+                "runs":[{"run":"r1","harness":"claude-code","model":"claude-opus-5-5","status":"active","orchestrator":true},
+                    {"run":"r2","harness":"codex","model":null,"status":"active","orchestrator":false},
+                    {"run":"r3","harness":"codex","model":null,"status":"idle","orchestrator":false}],
                 "workers":[{"id":"w1","harness":"codex","model":"gpt-6.3-astra","status":"working"}]
             })),
             usage: Some(
@@ -1877,6 +1881,12 @@ mod tests {
         assert!(formatted.contains("CLI is v"));
         assert!(formatted.contains("viewers  2"));
         assert!(formatted.contains("r1  claude-code · Opus 5.5  active"));
+        assert!(formatted.contains("r2  codex  active, no Orchestrator"));
+        assert!(
+            formatted
+                .lines()
+                .any(|line| line.ends_with("r3  codex  idle"))
+        );
         assert!(formatted.contains("w1  codex · Astra 6.3  working"));
         assert!(formatted.contains("uploaded 2m ago"));
         assert!(formatted.contains("local db 50.0 KB"));

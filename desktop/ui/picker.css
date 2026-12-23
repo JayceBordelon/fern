@@ -9,7 +9,7 @@ button.picker {
   max-width: 100%;
   min-height: 32px;
   padding: 0 10px;
-  border: 1px solid var(--track);
+  border: 1px solid var(--edge);
   border-radius: 7px;
   background: var(--sky);
   color: var(--detail);
@@ -28,10 +28,9 @@ button.picker:enabled:hover, button.picker[aria-expanded=true] {
   border-color: var(--frond);
   background: var(--forest);
 }
-button.picker:focus-visible { outline: 2px solid var(--sprout); outline-offset: 2px; }
+button.picker:enabled:active { color: var(--mint); background: var(--grove); }
 button.picker[aria-invalid=true] { border-color: var(--warning); }
 button.picker:disabled {
-  cursor: default;
   background: var(--dusk);
   color: color-mix(in srgb, var(--detail) 65%, var(--dusk));
 }
@@ -84,6 +83,7 @@ dialog .picker, #prompt-box .picker { width: 100%; }
   background: var(--grove);
   box-shadow: inset 2px 0 var(--frond);
 }
+.picker-option:not([aria-disabled=true]):active { color: var(--title); background: var(--glow); }
 .picker-option[aria-disabled=true] {
   cursor: default;
   color: color-mix(in srgb, var(--detail) 65%, var(--sky));

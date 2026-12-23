@@ -1,6 +1,6 @@
 {
   "name": "show",
-  "description": "Open a file, an agent's changes or a rendered result in the viewer on the right of Fern Desktop. Give path, agent or both. Call it when the user asks or agrees. Opening changes only the view.",
+  "description": "Open a file, an agent's changes or a rendered result in the viewer on the right of Fern Desktop. Give path, agent or both. Call it yourself, without asking, when the user should see something: a critical change, a finished page or anything they must judge. Open one thing at a time, the most important one. Skip routine edits. Fern never replaces what the user is reading and offers yours beside it. Opening changes only the view.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,

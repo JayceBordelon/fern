@@ -1,19 +1,24 @@
 // Viewer content is returned only to the requesting window. No snapshots on disk.
-use super::{Code, Side, TIMEOUT, git, registered};
+use super::preview::{Kind, Unpacked};
+use super::{Code, Side, TIMEOUT, git, preview, registered};
 use crate::chat::{Chat, reference};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    fs,
+    io::{BufReader, Read, Seek},
     path::{Path, PathBuf},
     time::Duration,
 };
 use tauri::State;
 
-const IMAGE_LIMIT: usize = 8 * 1024 * 1024;
 const MISSING: &str = "File removed or outside this workspace.";
 const PRIVATE: &str = "Private file.";
-const BINARY: &str = "Binary file.";
+const DAMAGED: &str = "Could not read this archive.";
+const LARGE: &str = "Too large to preview.";
+// A notebook keeps its pictures inside its text.
+const NOTEBOOK_LIMIT: usize = 16 * 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Deserialize)]
@@ -37,17 +42,6 @@ fn extension(path: &str) -> String {
         .and_then(|v| v.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
-}
-
-fn image_type(ext: &str) -> Option<&'static str> {
-    Some(match ext {
-        "png" => "png",
-        "jpg" | "jpeg" => "jpeg",
-        "gif" => "gif",
-        "webp" => "webp",
-        "svg" => "svg+xml",
-        _ => return None,
-    })
 }
 
 impl File {
@@ -86,41 +80,109 @@ impl File {
             return Err(MISSING.into());
         }
         result["reveal"] = true.into();
+        let found = match git::open_file(&self.root, &self.path) {
+            Ok(Some(file)) => self.show(file, source).ok_or(MISSING)?,
+            Ok(None) => return Err(MISSING.into()),
+            Err(reason) => json!({"kind":"notice","notice":reason}),
+        };
+        for (key, value) in found.as_object().into_iter().flatten() {
+            result[key] = value.clone();
+        }
+        Ok(result)
+    }
+
+    // An extension picks the preview. Without a known one, the first bytes do.
+    fn show(&self, mut file: fs::File, source: bool) -> Option<Value> {
+        let size = file.metadata().ok()?.len();
         let ext = extension(&self.path);
-        let image = image_type(&ext).filter(|_| !source || ext != "svg");
-        let cap = if image.is_some() {
-            IMAGE_LIMIT
+        let limit = if ext == "ipynb" {
+            NOTEBOOK_LIMIT
         } else {
             git::LIMIT
         };
-        let bytes = git::read_file(&self.root, &self.path, cap);
-        match bytes {
-            Ok(Some(data)) => {
-                if let Some(mime) = image {
-                    result["kind"] = "image".into();
-                    result["data"] =
-                        format!("data:image/{mime};base64,{}", STANDARD.encode(data)).into();
-                } else if !data.contains(&0)
-                    && let Ok(text) = String::from_utf8(data)
-                {
-                    result["kind"] = match ext.as_str() {
-                        "html" | "htm" if !source => "html",
-                        "md" | "markdown" if !source => "markdown",
-                        _ => "source",
+        let mut head = Vec::new();
+        file.by_ref()
+            .take(limit as u64)
+            .read_to_end(&mut head)
+            .ok()?;
+        file.rewind().ok()?;
+        let named = preview::by_extension(&ext).filter(|_| !source || ext != "svg");
+        let mut shown = match named {
+            Some(kind) => self.present(kind, &ext, file, size, &head),
+            None => self.text(
+                head,
+                size > limit as u64,
+                source,
+                |head| match preview::by_content(head) {
+                    (_, Some(kind)) => self.present(kind, "", file, size, head),
+                    (name, None) => preview::binary(name, head),
+                },
+            ),
+        };
+        shown["size"] = size.into();
+        Some(shown)
+    }
+
+    fn text(
+        &self,
+        bytes: Vec<u8>,
+        capped: bool,
+        source: bool,
+        otherwise: impl FnOnce(&[u8]) -> Value,
+    ) -> Value {
+        let (text, encoding) = match preview::text(bytes, capped) {
+            Ok(text) => text,
+            Err(bytes) => return otherwise(&bytes),
+        };
+        // Half a page or half a record would only mislead, so a cut file shows its source.
+        let kind = match extension(&self.path).as_str() {
+            "csv" | "tsv" if !source => "table",
+            _ if source || capped => "source",
+            "html" | "htm" => "html",
+            "md" | "markdown" => "markdown",
+            "ipynb" => "notebook",
+            "json" | "geojson" | "webmanifest" => "json",
+            _ => "source",
+        };
+        json!({"kind":kind,"text":text,"encoding":encoding,"clipped":capped})
+    }
+
+    fn present(&self, kind: Kind, ext: &str, mut file: fs::File, size: u64, head: &[u8]) -> Value {
+        let named = match (preview::by_content(head).0, kind) {
+            ("Binary file", Kind::Media(kind, _)) => format!("{} {kind}", ext.to_uppercase()),
+            (name, _) => name.to_owned(),
+        };
+        let fallback = |notice: &str| {
+            let mut card = preview::binary(&named, head);
+            card["notice"] = notice.into();
+            card
+        };
+        match kind {
+            Kind::Media(..) if size > preview::MEDIA_LIMIT => fallback(LARGE),
+            Kind::Media(kind, mime) => {
+                let mut bytes = Vec::new();
+                match file.take(preview::MEDIA_LIMIT).read_to_end(&mut bytes) {
+                    Ok(_) => {
+                        // The card stands in when the webview cannot decode the file.
+                        let mut shown = preview::binary(&named, head);
+                        shown["kind"] = kind.into();
+                        shown["data"] =
+                            format!("data:{mime};base64,{}", STANDARD.encode(bytes)).into();
+                        shown
                     }
-                    .into();
-                    result["text"] = text.into();
-                } else {
-                    result["notice"] = BINARY.into();
+                    Err(_) => fallback(MISSING),
                 }
             }
-            Ok(None) => return Err(MISSING.into()),
-            Err(reason) => result["notice"] = reason.into(),
+            Kind::Zip => preview::zip(&mut file, ext).unwrap_or_else(|| fallback(DAMAGED)),
+            Kind::Tar => preview::tar(BufReader::new(file)).unwrap_or_else(|| fallback(DAMAGED)),
+            Kind::Gzip => match preview::gzip(file, git::LIMIT) {
+                Some(Unpacked::Listing(list)) => list,
+                Some(Unpacked::Bytes(bytes, capped)) => self.text(bytes, capped, true, |head| {
+                    preview::binary(preview::by_content(head).0, head)
+                }),
+                None => fallback(DAMAGED),
+            },
         }
-        if result["notice"].is_string() {
-            result["kind"] = "notice".into();
-        }
-        Ok(result)
     }
 }
 
@@ -257,39 +319,250 @@ mod tests {
         assert!(changed["text"].is_null() && changed["notice"].is_string());
     }
 
-    #[test]
-    fn caps_include_the_last_byte_and_svg_source_uses_the_text_cap() {
+    fn view(name: &str, bytes: &[u8], source: bool) -> Value {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let read = |name: &str, bytes: &[u8], source| {
-            fs::write(root.join(name), bytes).unwrap();
-            File::resolve(&root, "lead", name)
-                .unwrap()
-                .read(source)
-                .unwrap()
-        };
-        let bytes = vec![b'a'; IMAGE_LIMIT + 1];
-        assert_eq!(read("a.ts", &bytes[..git::LIMIT], false)["kind"], "source");
+        fs::write(root.join(name), bytes).unwrap();
+        let file = File::resolve(&root, "lead", name).unwrap();
+        file.read(source).unwrap()
+    }
+
+    fn deflate(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        flate2::read::DeflateEncoder::new(bytes, flate2::Compression::fast())
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        flate2::read::GzEncoder::new(bytes, flate2::Compression::fast())
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    fn zip(files: &[(&str, &str)]) -> Vec<u8> {
+        let (mut out, mut table) = (Vec::new(), Vec::new());
+        let short = |out: &mut Vec<u8>, n: usize| out.extend((n as u16).to_le_bytes());
+        let long = |out: &mut Vec<u8>, n: usize| out.extend((n as u32).to_le_bytes());
+        for (name, text) in files {
+            let (start, packed) = (out.len(), deflate(text.as_bytes()));
+            for (out, magic) in [(&mut out, b"PK\x03\x04"), (&mut table, b"PK\x01\x02")] {
+                let entry = magic == b"PK\x01\x02";
+                out.extend(magic);
+                out.extend(&[0; 4][..if entry { 4 } else { 2 }]);
+                short(out, 0);
+                short(out, 8);
+                out.extend([0; 8]);
+                long(out, packed.len());
+                long(out, text.len());
+                short(out, name.len());
+                short(out, 0);
+                if entry {
+                    out.extend([0; 10]);
+                    long(out, start);
+                }
+                out.extend(name.as_bytes());
+            }
+            out.extend(packed);
+        }
+        let start = out.len();
+        out.extend(&table);
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        short(&mut out, files.len());
+        short(&mut out, files.len());
+        long(&mut out, table.len());
+        long(&mut out, start);
+        short(&mut out, 0);
+        out
+    }
+
+    fn tar(files: &[(&str, u8, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, kind, body) in files {
+            let mut head = [0; 512];
+            head[..name.len()].copy_from_slice(name.as_bytes());
+            head[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
+            head[156] = *kind;
+            head[257..263].copy_from_slice(b"ustar\0");
+            out.extend(head);
+            out.extend(*body);
+            out.resize(out.len().next_multiple_of(512), 0);
+        }
+        out.extend([0; 1024]);
+        out
+    }
+
+    #[test]
+    fn media_keeps_its_bytes_and_names_what_it_is() {
+        for (name, kind, start) in [
+            ("a.avif", "image", "data:image/avif;base64,"),
+            ("a.HEIC", "image", "data:image/heic;base64,"),
+            ("a.pdf", "pdf", "data:application/pdf;base64,"),
+            ("a.mp3", "audio", "data:audio/mpeg;base64,"),
+            ("a.mov", "video", "data:video/quicktime;base64,"),
+            ("a.woff2", "font", "data:font/woff2;base64,"),
+        ] {
+            let shown = view(name, b"\0bytes", false);
+            assert_eq!(shown["kind"], kind, "{name}");
+            assert!(shown["data"].as_str().unwrap().starts_with(start));
+            assert!(shown["hex"].is_string() && shown["size"] == 6);
+        }
+        // Without an extension the first bytes decide.
         assert_eq!(
-            read("a.html", &bytes[..git::LIMIT + 1], false)["kind"],
-            "notice"
+            view("picture", b"\x89PNG\r\n\x1a\n\0", false)["kind"],
+            "image"
         );
-        assert_eq!(
-            read("a.svg", &bytes[..git::LIMIT + 1], true)["kind"],
-            "notice"
-        );
-        let image = read("a.svg", &bytes[..IMAGE_LIMIT], false);
-        assert!(
-            image["data"]
-                .as_str()
+        assert_eq!(view("video.ts", b"G\0\0\0", false)["kind"], "binary");
+        assert_eq!(view("video.ts", b"let a", false)["kind"], "source");
+    }
+
+    #[test]
+    fn text_opens_in_common_encodings_and_only_whole_files_render() {
+        for (name, kind) in [
+            ("Makefile", "source"),
+            ("a.csv", "table"),
+            ("a.ipynb", "notebook"),
+            ("a.json", "json"),
+            ("a.md", "markdown"),
+        ] {
+            assert_eq!(view(name, b"{}", false)["kind"], kind, "{name}");
+            assert_eq!(view(name, b"{}", true)["kind"], "source", "{name}");
+        }
+        assert_eq!(view("a.txt", b"\xef\xbb\xbfhi", false)["text"], "hi");
+        let wide = view("a.txt", b"\xff\xfeh\0i\0", false);
+        assert!(wide["text"] == "hi" && wide["encoding"] == "UTF-16");
+        let old = view("a.c", b"// caf\xe9\n", false);
+        assert!(old["text"] == "// caf\u{e9}\n" && old["encoding"] == "Latin-1");
+        assert_eq!(view("a.c", b"caf\xe9\x01", false)["kind"], "binary");
+        // A cut lands on a whole line and never inside a character.
+        let mut long = "é\n".repeat(git::LIMIT / 3 + 9);
+        let shown = view("a.md", long.as_bytes(), false);
+        assert!(shown["kind"] == "source" && shown["clipped"] == true);
+        assert!(shown["text"].as_str().unwrap().ends_with("é\n"));
+        long = "é".repeat(git::LIMIT);
+        long.insert(0, 'a');
+        assert_eq!(view("a.log", long.as_bytes(), false)["kind"], "source");
+    }
+
+    #[test]
+    fn archives_are_listed_without_being_unpacked() {
+        let files = [("src/", ""), ("src/../../a.rs", "fn main() {}")];
+        for name in ["a.zip", "a.jar", "unnamed"] {
+            let shown = view(name, &zip(&files), false);
+            assert_eq!(shown["kind"], "archive", "{name}");
+            assert_eq!(preview::sizes(&shown)["src/../../a.rs"], 12);
+            assert_eq!(shown["total"], 2);
+        }
+        let long = "deep/".repeat(40) + "name";
+        let pax = format!("210 path={long}\n");
+        let plain = tar(&[
+            ("a.txt", b'0', b"hello"),
+            ("dir/", b'5', b""),
+            ("pax", b'x', pax.as_bytes()),
+            ("short", b'0', b"abc"),
+        ]);
+        for (name, bytes) in [("a.tar", plain.clone()), ("a.tar.gz", gzip(&plain))] {
+            let shown = view(name, &bytes, false);
+            let sizes = preview::sizes(&shown);
+            assert!(sizes["a.txt"] == 5 && sizes[&long] == 3, "{shown}");
+            assert_eq!(shown["partial"], false);
+        }
+        let log = view("a.log.gz", &gzip(b"one\ntwo\n"), false);
+        assert!(log["kind"] == "source" && log["text"] == "one\ntwo\n");
+    }
+
+    #[test]
+    fn damaged_and_oversized_files_fall_back_to_a_card() {
+        for name in ["a.zip", "a.tar", "a.tar.gz", "a.docx"] {
+            let shown = view(name, b"\0not an archive", false);
+            assert_eq!(shown["kind"], "binary", "{name}");
+            assert_eq!(shown["notice"], DAMAGED, "{name}");
+        }
+        let whole = zip(&[("a", "text"), ("b", "text")]);
+        for cut in 0..whole.len() - 2 {
+            assert_ne!(view("a.zip", &whole[..cut], false)["kind"], "archive");
+        }
+        // Every changed byte has to end in a listing or a card, never in a panic or a long wait.
+        for i in 0..whole.len() {
+            let mut bad = whole.clone();
+            bad[i] = 0xff;
+            assert!(view("a.docx", &bad, false)["kind"].is_string());
+        }
+        // A small bomb inflates only up to the cap.
+        let bomb = view("a.txt.gz", &gzip(&vec![b'a'; 3 * git::LIMIT]), false);
+        assert_eq!(bomb["text"].as_str().unwrap().len(), git::LIMIT);
+        assert_eq!(bomb["clipped"], true);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["a.mp4", "a.pdf", "a.bin"] {
+            let file = fs::File::create(root.join(name)).unwrap();
+            file.set_len(preview::MEDIA_LIMIT + 1).unwrap();
+            let shown = File::resolve(&root, "lead", name)
                 .unwrap()
-                .starts_with("data:image/svg+xml;base64,")
+                .read(false)
+                .unwrap();
+            assert_eq!(shown["kind"], "binary", "{name}");
+            assert!(shown["data"].is_null() && shown["size"] == preview::MEDIA_LIMIT + 1);
+        }
+    }
+
+    #[test]
+    fn office_files_show_their_words_and_first_sheet() {
+        let body = "<w:p><w:r><w:t>One &amp; two</w:t></w:r><w:r><w:t xml:space=\"preserve\"> more</w:t></w:r></w:p><w:p/><w:p><w:t>&lol;</w:t></w:p>";
+        let word = view("a.docx", &zip(&[("word/document.xml", body)]), false);
+        assert_eq!(word["text"], "One & two more\n&lol;");
+        let slides = [
+            ("ppt/slides/slide10.xml", "<a:p><a:t>Last</a:t></a:p>"),
+            ("ppt/slides/slide2.xml", "<a:p><a:t>First</a:t></a:p>"),
+        ];
+        assert_eq!(
+            view("a.pptx", &zip(&slides), false)["text"],
+            "First\n\nLast"
         );
-        assert_eq!(read("a.jpg", &bytes, false)["kind"], "notice");
-        assert_eq!(read("a.HTML", b"<b>hi</b>", false)["kind"], "html");
-        assert_eq!(read("a.HTML", b"<b>hi</b>", true)["kind"], "source");
-        let binary = read("a.dat", &[0, 1, 2], false);
-        assert_eq!(binary["notice"], BINARY);
+        let sheet = [
+            (
+                "xl/sharedStrings.xml",
+                "<si><t>Name</t></si><si><r><t>A</t></r><r><t>da</t></r></si>",
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                "<row><c r=\"A1\" t=\"s\"><v>0</v></c></row><row><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"C2\"><v>7</v></c></row>",
+            ),
+        ];
+        let shown = view("a.xlsx", &zip(&sheet), false);
+        assert_eq!(shown["rows"], json!([["Name"], ["Ada", "", "7"]]));
+    }
+
+    #[test]
+    fn private_files_stay_private_in_every_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in [".env", "id_ecdsa", "a.p12", "server.key", "vault.kdbx"] {
+            fs::write(root.join(name), [0, 1]).unwrap();
+            let file = File::resolve(&root, "lead", name).unwrap();
+            assert_eq!(file.read(false).unwrap_err(), PRIVATE, "{name}");
+        }
+    }
+
+    #[test]
+    fn svg_source_uses_the_text_cap_and_html_only_renders_whole() {
+        let bytes = vec![b'a'; git::LIMIT + 1];
+        assert_eq!(view("a.ts", &bytes[1..], false)["clipped"], false);
+        let cut = view("a.html", &bytes, false);
+        assert!(cut["kind"] == "source" && cut["clipped"] == true);
+        assert_eq!(view("a.svg", &bytes, true)["kind"], "source");
+        assert_eq!(view("a.svg", &bytes, false)["kind"], "image");
+        assert_eq!(view("a.HTML", b"<b>hi</b>", false)["kind"], "html");
+        assert_eq!(view("a.HTML", b"<b>hi</b>", true)["kind"], "source");
+        let binary = view("a.dat", &[0, 1, 2], false);
+        assert!(binary["kind"] == "binary" && binary["hex"] == "AAEC");
         assert_eq!(binary["reveal"], true);
+        assert_eq!(
+            view("a.db", b"SQLite format 3\0", false)["type"],
+            "SQLite database"
+        );
     }
 }

@@ -1,13 +1,12 @@
 # Contributing
 
-Everyone is welcome, people and coding agents alike.
+Everyone is welcome, people and coding agents alike. There is no promise of review or merge: the maintainer merges what fits the design.
 
-## What you can do
+## Ways to help
 
-- Fork the repo and change anything.
-- Open issues for bugs, ideas or questions.
-- Open pull requests with one focused change. See [release rules](AGENTS.md#releases) for maintainer releases.
-- Check out and test anyone's pull request:
+- Open an issue for a bug, idea or question.
+- Open a pull request with one focused change.
+- Review or test other pull requests:
 
 ```sh
 gh pr checkout <n>
@@ -15,45 +14,47 @@ gh pr checkout <n>
 git fetch origin pull/<n>/head:pr-<n> && git checkout pr-<n>
 ```
 
-Reviews, comments and test reports on other people's pull requests are welcome too.
-
-## What to expect
-
-There is no promise of review, approval or merge. The maintainer merges what fits the design.
-
 ## Set up
 
-Install Rust 1.90 or newer with rustup and a C compiler for bundled SQLite. From the repository root run
+1. Install Rust 1.90 or newer with rustup, and a C compiler for bundled SQLite.
+2. Run `./scripts/setup`, then `cargo run -- --help`.
+3. To run the app, follow [local builds](desktop/README.md#local-builds).
 
-```sh
-./scripts/setup
-cargo run -- --help
-```
+Claude Code, Codex and Antigravity need their own installs.
 
-## Before you open a pull request
+## Where things are
 
-Keep Cargo’s default `target/` directory in each checkout. If `CARGO_TARGET_DIR` points several worktrees at the same directory, Cargo can reuse a test binary compiled from a different revision. The package registry and download cache can stay shared.
+| Folder | Holds |
+|---|---|
+| `cli/` | The `fern` binary: command line, relay and daemon |
+| `desktop/` | The Tauri app |
+| `prompts/`, `defaults/` | Text and roles sent to agents |
+| `server/` | Hosted API and database |
+| `docs/`, `docs-site/` | User docs and their site |
+| `site/` | Landing page |
 
-1. Run `./scripts/check`. It checks formatting, runs Clippy and the Rust tests, builds a release archive, unpacks it and tests that binary in a terminal. The archive and checksums appear in `dist/`. Nothing is installed.
-2. Follow [DESIGN.md](DESIGN.md) for tokens, glyphs and motion.
-3. For server changes, also run the [local server tests](server/README.md#test-locally).
+## Before a pull request
 
-CI runs `./scripts/ci <part>` as parallel jobs, adds the Desktop checks and skips jobs that a change cannot affect. `ci-ok` sums up the result. To run the Linux parts in the same image, with Docker running:
+1. Run `./scripts/check`. It checks formatting, runs Clippy and the tests, and tests a release archive it leaves in `dist/`. Nothing gets installed.
+2. For anything drawn, follow [DESIGN.md](DESIGN.md).
+3. For server changes, run the [server tests](server/README.md#test-locally).
+4. Keep Cargo's `target/` per checkout. A shared `CARGO_TARGET_DIR` can reuse a test binary built from another revision.
 
-```sh
-./scripts/ci docker all
-```
+## CI
 
-Name one part instead of `all` to run less, such as `desktop-check`. It works on a copy of your checkout. The image is pulled, or built locally when it cannot be. Docker uses your machine's CPU architecture, so an Apple Silicon Mac runs the arm64 image. macOS cannot run in Docker: its CI job runs `./scripts/ci lint` and `./scripts/ci test`, which you can run directly on a Mac.
+- GitHub runs `./scripts/ci <part>` in parallel and skips what a change can't affect. `ci-ok` sums up the result.
+- Linux-only checks run there, so Docker is optional. `./scripts/ci docker all` runs them on a copy of your checkout. Name a part, such as `desktop-check`, to run less.
+- macOS can't run in Docker: on a Mac, run `./scripts/ci lint` and `./scripts/ci test`.
+- `gh workflow run ci.yml --ref <branch>` rehearses a release without publishing.
 
-To rehearse a release without publishing it, run `gh workflow run ci.yml --ref <branch>`.
+## Manual live runs
 
-The loopback tests use private homes, ephemeral ports and fake providers. For a manual live run, check ports 4318 and 4319 first. Use private `HOME` and `FERN_HOME` directories. Set `FERN_OTLP_PORT` and `FERN_HTTP_PORT` to two different free loopback ports for the CLI and daemon.
+Follow the [safety rules](AGENTS.md#safety) and use a private `HOME` too.
 
-## Runtime
+## Websites and diagrams
 
-Cargo builds one `fern` executable for the launcher, MCP relay and daemon. SQLite runs on its own thread. Claude Code and Codex replace the launcher process. The Antigravity launcher stays to remove its temporary workspace when the session exits. Coding harnesses still need their own installations.
+- Edit `site/index.html` and `site/404.html` directly.
+- Preview the docs with `bun install --cwd docs-site --frozen-lockfile`, then `bun run --cwd docs-site dev`. `docs-site/.bun-version` pins Bun.
+- Redraw the docs diagrams with `node docs-site/src/diagrams/build.mjs`.
 
-## Website
-
-Edit `site/index.html` and `site/404.html` directly. The separate docs site uses Bun. Preview it with `bun install --cwd docs-site --frozen-lockfile` and `bun run --cwd docs-site dev`.
+Maintainers release with [these rules](AGENTS.md#releases).

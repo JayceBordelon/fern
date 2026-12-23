@@ -631,7 +631,7 @@ test("Styles use only palette colors and states the outbox reports",()=>{
   const {tones,desktop}=JSON.parse(read("../../cli/assets/palette.json"));
   assert.doesNotMatch(css,/#[\da-f]{3,8}\s*[;,)}]|rgba?\(|hsla?\(/i);
   for(const [,name] of css.matchAll(/var\(--([\w-]+)/g))
-    assert.ok(Object.hasOwn(tones,name)||Object.hasOwn(desktop.colors,name),name);
+    assert.ok(name==="edge"||Object.hasOwn(tones,name)||Object.hasOwn(desktop.colors,name),name);
   for(const [,name] of css.matchAll(/data-(?:hold|status)=(\w+)/g))assert.match(source,new RegExp("\\b"+name+":\""));
 });
 

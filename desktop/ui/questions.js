@@ -6,17 +6,19 @@ const $ = id => document.getElementById(id)
 // brings an open one into the conversation before prompting the person.
 export function createQuestions(focusChat) {
   const chip = $("question"), input = $("message")
+  // The user's answers by question, until the Orchestrator relays them or someone is faster.
   const sent = new Map()
   let current, context
   function show() {
-    chip.hidden = !current
+    const open = context || current
+    chip.hidden = !open
     chip.toggleAttribute("data-context",!!context)
     input.placeholder = context ? "Reply via the Orchestrator…" : "How can I help?"
     if (context) input.setAttribute("aria-describedby","reply-context")
     else input.removeAttribute("aria-describedby")
     chip.replaceChildren()
-    if (!current) return
-    const {row,question} = current
+    if (!open) return
+    const {row,question} = open
     const title = element("strong")
     title.append(person(row)," asks")
     const body = element(context ? "div" : "button",context ? "" : "ask")
@@ -24,7 +26,7 @@ export function createQuestions(focusChat) {
     chip.append(body)
     if (context) {
       body.id = "reply-context"
-      body.append(element("span","via","Via Orchestrator"))
+      body.append(element("span","via",context.late || "Via Orchestrator"))
       const close = element("button","icon")
       label(close,"Clear reply context","Clear reply context (Esc)")
       close.append(icon("x"))
@@ -44,14 +46,13 @@ export function createQuestions(focusChat) {
     return true
   }
   function reply() {
-    context = current
+    context = current && {...current}
     show()
     focusChat()
   }
   function update(item,row) {
     if (current?.question.seq === item?.question.seq && current?.row?.role === row?.role &&
         current?.row?.family === row?.family) return
-    if (context && context.question.seq !== item?.question.seq) context = null
     current = row && item ? {row,question:item.question} : null
     show()
   }
@@ -60,21 +61,42 @@ export function createQuestions(focusChat) {
     current = context = null
     show()
   }
-  function answer(msg) {
-    if (msg.kind !== "answer" || msg.from !== "lead" || sent.get(msg.re) !== msg.to) return
-    sent.delete(msg.re)
-    const receipt = element("div","turn-end","Orchestrator relayed your answer to "+msg.to)
-    $("messages").append(receipt)
+  // An answer goes through the Orchestrator, so someone else can be faster. The daemon then
+  // refuses the late one, which only the Orchestrator would see.
+  function settle(msg) {
+    // An answer that the daemon refused reached nobody.
+    if (msg.rejected?.length) return
+    const closes = (seq,row) => msg.kind === "answer" ? msg.re === seq :
+      msg.kind === "done" && msg.from === row.agent && msg.seq > seq
+    const who = msg.from === "lead" ? "The Orchestrator" : msg.from
+    if (context && closes(context.question.seq,context.row)) {
+      context.late = who+(msg.kind === "done" ? " already finished" : " answered first")
+      if (!input.value.trim()) context = null
+      show()
+    }
+    for (const [seq,{row,delivered}] of sent) {
+      if (!closes(seq,row)) continue
+      sent.delete(seq)
+      const text = msg.kind === "done" ? who+" finished before your reply arrived" :
+        msg.from === "lead" && delivered ? "Orchestrator relayed your answer to "+row.id :
+        who+" answered "+row.id+" before your reply arrived"
+      $("messages").append(element("div","turn-end",text))
+    }
   }
   document.addEventListener("fern-quote",({detail}) => {
     if (!context) return
     const {row,question} = context
     const quote = row.role+" "+row.id+" asks (#"+question.seq+")\n"+question.text
     detail.text = quote.replace(/^/gm,"> ")+"\n\n"+detail.text
+    const answer = {row,delivered:false}
     detail.accept = () => {
-      sent.set(question.seq,row.agent)
+      if (!context?.late) sent.set(question.seq,answer)
       clear()
     }
+    detail.settled = result => {
+      answer.delivered = result === "sent" || result === "steered"
+      if (result === "removed" && sent.get(question.seq) === answer) sent.delete(question.seq)
+    }
   })
-  return {reply,clear,update,reset,answer}
+  return {reply,clear,update,reset,settle}
 }

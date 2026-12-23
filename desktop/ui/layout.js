@@ -42,7 +42,7 @@ export function createLayout({createViewer,invoke,tree,reply,clearReply}) {
   for (const key of ["side","view"]) if (Number.isFinite(saved[key])) prefs[key] = saved[key]
   const body = document.body, sideButton = $("sidebar-toggle"), viewButton = $("viewer-toggle")
   const mac = /Mac/.test(navigator.platform), mod = mac ? "⌘" : "Ctrl+"
-  let drawer = false, state = {open:false,wide:false}
+  let drawer = false, state = {open:false,wide:false,offer:false}
   const viewer = createViewer($("viewer"),{invoke,describe:tree.describe,onState(next) {
     state = next
     if (state.open) {
@@ -76,7 +76,8 @@ export function createLayout({createViewer,invoke,tree,reply,clearReply}) {
     const sideName = rail ? "Show sidebar" : "Collapse sidebar"
     label(sideButton,sideName,sideName+" ("+mod+"B)")
     viewButton.setAttribute("aria-expanded",state.open)
-    const viewName = state.open ? "Close viewer" : "Open viewer"
+    const viewName = state.open ? "Close file viewer" : state.offer ? "Open file viewer, a file is waiting" : "Open file viewer"
+    viewButton.toggleAttribute("data-offer",!!state.offer && !state.open)
     label(viewButton,viewName,viewName+" ("+mod+"\\)")
   }
   function toggleSide() {
@@ -112,10 +113,12 @@ export function createLayout({createViewer,invoke,tree,reply,clearReply}) {
     } else {
       control.setPointerCapture(event.pointerId)
       control.classList.add("sizing")
+      document.body.classList.add("sizing")
       control.onpointermove = e => adjust(e.clientX-event.clientX)
       control.onlostpointercapture = () => {
         control.onpointermove = null
         control.classList.remove("sizing")
+        document.body.classList.remove("sizing")
         write(layoutKey,prefs)
       }
       return
@@ -126,8 +129,8 @@ export function createLayout({createViewer,invoke,tree,reply,clearReply}) {
     const node = $(id)
     node.onpointerdown = node.ondblclick = node.onkeydown = resize
   }
-  for (const [id,name] of [["sidebar-toggle","leftPanel"],["viewer-toggle","rightPanel"],["recents","clock"],
-    ["sprout","leaf"],["rail-leaf","leaf"],["close-card","x"]]) $(id).append(icon(name))
+  for (const [id,name] of [["sidebar-toggle","leftPanel"],["viewer-toggle","openFile"],["viewer-toggle","closeFile"],["recents","clock"],
+    ["sprout","fern"],["rail-leaf","fern"],["close-card","x"]]) $(id).append(icon(name))
   sideButton.onclick = $("rail-show").onclick = toggleSide
   viewButton.onclick = () => viewer.toggle()
   addEventListener("resize",() => {

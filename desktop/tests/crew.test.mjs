@@ -186,15 +186,19 @@ test("A delayed answer marks history even when the mailbox already closed the qu
   assert.equal(w.state,"done");
 });
 
-test("An early mailbox replay keeps only the questions from a queued resume",()=>{
-  const crew=new Crew(run);
-  for(const seq of [2,5])crew.message(msg(seq,"w1","lead","question","Choice?"),{replay:true});
-  for(const [seq,kind] of [[1,"agent_start"],[3,"agent_end"],[4,"agent_start"]]){
-    crew.row({event:{run_id:run,agent_id:"w1",kind,seq}});
+test("A queued resume keeps questions until a result closes them, even when mail ran ahead",()=>{
+  for(const done of [true,false]){
+    const crew=new Crew(run)
+    crew.message(msg(2,"w1","lead","question","Choice?"),{replay:true})
+    if(done)crew.message(msg(4,"w1","lead","done","Finished",{status:"idle"}),{replay:true})
+    crew.message(msg(6,"w1","lead","question","Next?"),{replay:true})
+    for(const [seq,kind] of [[1,"agent_start"],[3,"agent_end"],[5,"agent_start"]]){
+      crew.row({event:{run_id:run,agent_id:"w1",kind,seq}})
+    }
+    assert.deepEqual(crew.view().questions.map(w=>w.question.seq),done?[6]:[2,6])
+    assert.equal(crew.worker("w1").state,"waiting")
   }
-  assert.deepEqual(crew.view().questions.map(w=>w.question.seq),[5]);
-  assert.equal(crew.workers.get("w1").state,"waiting");
-});
+})
 
 test("Broadcast history and traffic follow the recipients recorded at send time",()=>{
   const broadcast=msg(5,"lead","*","note","Update",{recipients:["w1","w3"]});
@@ -292,6 +296,14 @@ test("Questions and results wake the lead at once, and notes wait for a wake or 
   assert.match(sent[3][0],/The user answered question #9 directly\.\n\nw2 · Coder · done \(idle\) · #16\nKept it\.$/);
 });
 
+test("A relayed result names its task and the messages it replies to",()=>{
+  const heading=fields=>format([msg(16,"w2","lead","done","Kept it.",{status:"idle",...fields})]).split("\n")[2];
+  assert.equal(heading({replies_to:[9,11]}),"w2 · done (idle) · #16 · replies to #9, #11");
+  assert.equal(heading({replies_to:[],task:"t3"}),"w2 · done (idle) · #16 · replies to t3");
+  assert.equal(heading({replies_to:[9],task:"t3"}),"w2 · done (idle) · #16 · replies to t3, #9");
+  assert.equal(heading({replies_to:[]}),"w2 · done (idle) · #16");
+});
+
 test("Restart replays unconfirmed messages, once per run and sequence",()=>{
   const sent=[], saved=new Map();
   const inbox=createInbox({...clock(),deliver:(text,batch)=>sent.push(batch.map(m=>m.seq)),
@@ -336,6 +348,48 @@ test("An answer closes a saved gap, survives a retry and belongs to only its own
   assert.equal(inbox.add({...ask,seq:7}),false)
   inbox.reset("another")
   assert.ok(inbox.add({...ask,seq:7,run:"another"}))
+})
+
+test("A rejected reply restores a skipped question after a mailbox reset or restart",()=>{
+  const question=msg(3,"w1","lead","question","Ready?")
+  for(const restart of [false,true]){
+    let saved
+    const create=()=>createInbox({...clock(),deliver:()=>1,store:(run,seq,state)=>saved={seq,...state}})
+    let inbox=create()
+    inbox.reset(run)
+    inbox.add(question)
+    inbox.answered(3)
+    assert.deepEqual(inbox.held(),[])
+    inbox.reset(null)
+    if(restart)inbox=create()
+    inbox.reset(run,saved)
+    assert.equal(inbox.add(question,true),false)
+    inbox.reopen(3,question)
+    assert.deepEqual(saved.answered,[])
+    assert.deepEqual(inbox.held(),[question])
+    inbox.reset(run,saved)
+    assert.ok(inbox.add(question))
+    inbox.poke()
+    inbox.finish(1,"sent")
+    inbox.answered(3)
+    inbox.reopen(3,question)
+    assert.deepEqual(inbox.held(),[],"already delivered to the lead")
+  }
+})
+
+test("A closed question never wakes the lead on replay or retry",()=>{
+  const question=msg(3,"w1","lead","question","Ready?")
+  const inbox=createInbox({...clock(),deliver:()=>1})
+  inbox.reset(run)
+  assert.equal(inbox.add({...question,closed:true},true),false)
+  inbox.settle()
+  assert.equal(inbox.poke(),false)
+  inbox.reset(run)
+  inbox.add(question)
+  inbox.poke()
+  inbox.add({...question,closed:true})
+  inbox.finish(1,"retry")
+  assert.deepEqual(inbox.held(),[])
 })
 
 test("Replayed mail waits for the snapshot even on a timer or manual flush",()=>{
@@ -435,9 +489,9 @@ test("Escalating a peer question clears its peer status and preserves a complete
   const escalate=seq=>crew.message(msg(seq+1,"w1","lead","question","Ready?",{escalated_from:seq}))
   ask(2)
   const worker=crew.worker("w1")
-  assert.equal(worker.peerQuestion,2)
+  assert.equal(worker.question.peer,"w2")
   escalate(2)
-  assert.equal(worker.peerQuestion,null)
+  assert.equal(worker.question.peer,undefined)
   assert.equal(worker.question.seq,3)
   ask(4)
   crew.message(msg(5,"w1","lead","done","Done",{status:"idle"}))
@@ -446,7 +500,7 @@ test("Escalating a peer question clears its peer status and preserves a complete
   assert.equal(worker.end,end)
   assert.equal(worker.state,"done")
   assert.equal(worker.reply.text,"Done")
-  assert.equal(worker.question.seq,6)
+  assert.equal(worker.question,null)
 })
 
 test("Reading an alias never adds a worker, and s1 and s2 hold as agents join",()=>{
@@ -470,3 +524,181 @@ test("Reading an alias never adds a worker, and s1 and s2 hold as agents join",(
   assert.equal(crew.alias("b07e2d9f4a6c81e3"),"s2");
   assert.equal(crew.alias("afdd8e1eb5321a4c"),"s1");
 });
+
+test("A restart keeps all unanswered questions, including a second peer question",()=>{
+  const crew=new Crew(run)
+  const start=seq=>crew.row({event:{run_id:run,agent_id:"w1",kind:"agent_start",seq}})
+  start(1)
+  crew.message(msg(2,"w1","lead","question","Color?",{referred:true}))
+  crew.message(msg(3,"w1","w2","question","Width?"))
+  crew.message(msg(4,"w1","w3","question","Height?"))
+  start(5)
+  const w=crew.worker("w1")
+  assert.equal(w.state,"waiting")
+  assert.equal(w.question.referred,true)
+  assert.deepEqual([...w.questions.keys()],[2,3,4])
+  crew.message(msg(6,"lead","w1","answer","Green",{re:2}))
+  crew.message(msg(7,"w3","w1","answer","Ten",{re:4}))
+  assert.equal(w.question.peer,"w2")
+  assert.equal(w.state,"waiting")
+  crew.message(msg(9,"w1","lead","question","Contrast?"))
+  start(8)
+  assert.deepEqual([...w.questions.keys()],[3,9])
+})
+
+test("Answering either number settles the peer question and its escalation only",()=>{
+  for(const [from,re] of [["w2",1],["lead",3]]){
+    const closed=[]
+    const crew=new Crew(run,{onClose:seq=>closed.push(seq)})
+    crew.message(msg(1,"w1","w2","question","Color?"))
+    crew.message(msg(2,"w1","lead","question","Width?",{referred:true}))
+    const escalated=msg(3,"w1","lead","question","Color?",{escalated_from:1,referred:true})
+    crew.message(escalated)
+    crew.message(msg(4,from,"w1","answer","Green",{re}))
+    crew.message(escalated)
+    assert.deepEqual(closed,[3])
+    assert.deepEqual(crew.view().questions.map(q=>q.question.seq),[2])
+    assert.deepEqual(crew.worker("w1").history.filter(m=>m.answered).map(m=>m.seq),[1,3])
+    assert.ok(crew.worker("w2").history[0].answered)
+    assert.equal(crew.worker("w1").state,"waiting")
+  }
+})
+
+test("An undelivered answer leaves the user referral and question open, including on replay",()=>{
+  for(const replay of [true,false]){
+    const delivered=[]
+    const crew=new Crew(run,{onMessage:m=>delivered.push(m.kind)})
+    crew.message(msg(1,"w1","lead","question","Color?",{referred:true}),{replay})
+    const answer=msg(2,"lead","w1","answer","Green",{re:1,by:"user",rejected:["w1"]})
+    assert.deepEqual(crew.message(answer,{replay}),[])
+    assert.equal(crew.view().questions[0].question.referred,true)
+    assert.equal(crew.worker("w1").history[0].answered,undefined)
+    assert.deepEqual(delivered,replay?[]:["question"])
+    assert.equal(crew.traffic.length,1)
+    crew.message(msg(3,"lead","w1","answer","Blue",{re:1}))
+    assert.deepEqual(crew.view().questions,[])
+  }
+})
+
+test("task_done closes questions before the end of the turn without marking them answered",()=>{
+  const crew=new Crew(run)
+  crew.row({event:{run_id:run,agent_id:"w1",kind:"agent_start",seq:1}})
+  const q=msg(2,"w1","lead","question","Go?",{referred:true})
+  const peer=msg(3,"w1","w2","question","When?")
+  for(const question of [q,peer])crew.message(question)
+  for(const question of [q,peer])crew.message({...question,closed:true})
+  const w=crew.worker("w1")
+  assert.equal(w.end,null)
+  assert.equal(w.state,"working")
+  assert.equal(w.question,null)
+  assert.equal(w.history.some(m=>m.answered),false)
+  assert.deepEqual(crew.view().questions,[])
+  const reopened=new Crew(run)
+  reopened.message({...q,closed:true},{replay:true})
+  assert.deepEqual(reopened.view().questions,[])
+})
+
+test("A first result confirms one task delivery and later replies keep their own message numbers",()=>{
+  const sent=[]
+  const crew=new Crew(run,{onMessage:m=>sent.push(m)})
+  crew.row({task:{run_id:run,task_id:"t1",state:"done",claimed_by:"w1",created_by:"lead"}})
+  crew.message(msg(2,"w1","lead","done","Done",{status:"idle",task:"t1",replies_to:[]}))
+  crew.message(msg(3,"lead","w1","note","One change"))
+  crew.message(msg(4,"w1","lead","done","Changed",{status:"idle",replies_to:[3]}))
+  assert.deepEqual(sent.map(m=>m.seq),[2,3,4])
+  assert.equal(crew.traffic[0].task,"t1")
+  assert.equal(crew.traffic[2].task,undefined)
+  assert.deepEqual(crew.worker("w1").reply.replies_to,[3])
+})
+
+test("A live rejection restores the question and referral after the answer cleared both copies",()=>{
+  for(const [from,re] of [["w2",1],["lead",2]]){
+    const inbox=createInbox({...clock(),deliver:()=>1})
+    inbox.reset(run)
+    const crew=new Crew(run,{onClose:seq=>inbox.answered(seq),onReopen:(seq,q)=>inbox.reopen(seq,q)})
+    const original=msg(1,"w1","w2","question","Color?")
+    const passed=msg(2,"w1","lead","question","Color?",{escalated_from:1})
+    const answer=msg(3,from,"w1","answer","Green",{re,...(re===2?{asked:1}:{})})
+    inbox.add(passed)
+    for(const q of [original,passed])crew.message({...q,referred:true})
+    crew.message(answer)
+    for(const q of [original,passed])crew.message(q)
+    assert.deepEqual(inbox.held(),[])
+    assert.deepEqual(crew.view().questions,[])
+    crew.message({...answer,rejected:["w1"]})
+    for(const q of [original,passed])crew.message({...q,referred:true})
+    assert.deepEqual(crew.view().questions.map(({question:q})=>[q.seq,q.referred]),[[2,true]])
+    assert.deepEqual(inbox.held().map(q=>q.seq),[2])
+    assert.deepEqual(crew.traffic.map(m=>m.seq),[1,2])
+    for(const id of ["w1","w2"])assert.ok(crew.worker(id).history.every(m=>!m.answered && m.seq!==3))
+    crew.message(msg(4,"w2","w1","answer","Blue",{re:1}))
+    crew.message({...answer,rejected:["w1"]})
+    assert.equal(crew.worker("w1").question,null)
+    assert.deepEqual(inbox.held(),[])
+  }
+})
+
+test("A rejected answer alone can reopen a question after history rolls over, until closure",()=>{
+  const crew=new Crew(run)
+  const question=msg(1,"w1","w2","question","Units?")
+  const answer=msg(2,"w2","w1","answer","Meters",{re:1})
+  crew.message(question)
+  crew.message(answer)
+  for(let seq=3;seq<70;seq++)crew.message(msg(seq,"w2","w1","note","Update"))
+  crew.message({...answer,rejected:["w1"]})
+  assert.equal(crew.worker("w1").question?.text,"Units?")
+  assert.equal(crew.worker("w1").state,"waiting")
+  crew.message({...answer,seq:70})
+  crew.message({...question,closed:true})
+  crew.message({...answer,seq:70,rejected:["w1"]})
+  assert.equal(crew.worker("w1").question,null)
+})
+
+test("Closed questions keep their answer, and rejected questions and broadcasts lose only failed deliveries",()=>{
+  const crew=new Crew(run)
+  const question=msg(1,"w1","w2","question","Units?")
+  crew.message(question)
+  crew.message(msg(2,"w2","w1","answer","Meters",{re:1}))
+  crew.message({...question,closed:true})
+  assert.equal(crew.worker("w1").history[0].answered,true)
+  const failed={...question,seq:3}
+  crew.message(failed)
+  crew.message({...failed,rejected:["w2"]})
+  assert.equal(crew.worker("w1").question,null)
+  const note=msg(4,"lead","*","note","Ready",{recipients:["w1","w2","w3"]})
+  crew.message(note)
+  for(const rejected of [["w2"],["w2","w3"]])crew.message({...note,rejected})
+  assert.deepEqual(crew.traffic.map(m=>m.seq),[1,2,4])
+  assert.deepEqual(crew.traffic.at(-1).to,["w1"])
+  assert.deepEqual(crew.worker("w2").history.map(m=>m.seq),[1,2])
+  assert.deepEqual(crew.worker("w3").history,[])
+  crew.message({...note,rejected:note.recipients})
+  assert.deepEqual(crew.traffic.map(m=>m.seq),[1,2])
+})
+
+test("A rejected answer on restart undoes the lead's saved receipt in either replay order",()=>{
+  for(const mailFirst of [true,false]){
+    const q=msg(3,"w1","lead","question","Ready?",{referred:true})
+    const answer=msg(4,"lead","w1","answer","Yes",{re:3})
+    let saved
+    const start=()=>{
+      const inbox=createInbox({...clock(),deliver:()=>1,store:(run,seq,state)=>saved={seq,...state}})
+      inbox.reset(run,saved)
+      const crew=new Crew(run,{onClose:seq=>inbox.answered(seq),onReopen:(seq,q)=>inbox.reopen(seq,q)})
+      return {inbox,crew}
+    }
+    const first=start()
+    first.crew.message(q)
+    first.crew.message(answer)
+    assert.deepEqual(saved.answered,[3])
+    const {inbox,crew}=start()
+    if(mailFirst)inbox.add(q,true)
+    crew.message(q,{replay:true})
+    crew.message({...answer,rejected:["w1"]},{replay:true})
+    if(!mailFirst)inbox.add(q,true)
+    inbox.settle()
+    assert.deepEqual(saved.answered,[])
+    assert.deepEqual(inbox.held().map(m=>m.seq),[3])
+    assert.ok(crew.worker("w1").question.referred)
+  }
+})

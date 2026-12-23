@@ -107,10 +107,15 @@ test("Compaction before the first turn is named and explained, then clears",t=>{
   assert.equal(nodes.operation.textContent,"Working…");
   tl.update({type:"progress",phase:"compacting"});
   assert.equal(nodes.operation.textContent,"Compacting context…");
-  assert.match(nodes.metrics.textContent,/minute or two.*starts it over/);
+  assert.equal(nodes.metrics.textContent,"This can take a minute or two.");
   tl.state("stop");
   assert.equal(nodes.operation.textContent,"Stopping…");
   assert.equal(nodes.metrics.textContent,"");
+  // Stop waits for the summary, because the next message would need it again.
+  tl.state("stop",false,"Claude Code",true);
+  assert.equal(nodes.operation.textContent,"Stopping once the context is compacted…");
+  assert.match(nodes.metrics.textContent,/Stop again to stop now/);
+  assert.equal(nodes.escape.hidden,false);
   tl.state("");tl.state("turn");
   assert.equal(nodes.operation.textContent,"Working…");
   tl.begin("test","Astra","High");
@@ -118,6 +123,37 @@ test("Compaction before the first turn is named and explained, then clears",t=>{
   assert.match(nodes.metrics.textContent,/minute or two/);
   tl.update({type:"progress",phase:""});
   assert.equal(nodes.operation.textContent,"Working…");
+  assert.equal(nodes.metrics.textContent,"");
+});
+test("A retry says why, before and during the turn, and the reason leaves with it",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  tl.finish("completed");tl.state("");tl.state("turn");
+  for(const begin of [false,true]){
+    if(begin)tl.begin("test","Opus","High");
+    tl.update({type:"progress",phase:"retrying",detail:"Claude is overloaded. Attempt 1 of 10."});
+    assert.equal(nodes.operation.textContent,"Retrying…");
+    assert.equal(nodes.metrics.textContent,"Claude is overloaded. Attempt 1 of 10.");
+    tl.update({type:"progress",phase:"retrying",detail:"Claude is overloaded. Attempt 2 of 10."});
+    assert.match(nodes.metrics.textContent,/Attempt 2/);
+    tl.update({type:"progress",phase:"thinking"});
+    assert.equal(nodes.metrics.textContent,"");
+  }
+});
+test("Silence is named after a while, except while a tool runs or the person decides",t=>{
+  const {timeline:tl,nodes}=setup(t);
+  t.mock.timers.enable({apis:["Date"]});
+  tl.finish("completed");tl.state("");tl.state("turn",false,"Claude Code");
+  tl.begin("test","Opus","High");
+  tl.update({type:"quiet",seconds:60});
+  assert.match(nodes.metrics.textContent,/No update from Claude Code for 1m/);
+  tl.state("turn",true,"Claude Code");
+  assert.doesNotMatch(nodes.metrics.textContent,/No update/);
+  tl.state("turn",false,"Claude Code");
+  tl.put({role:"activity",id:"a",kind:"commandExecution",text:"sleep",status:"inProgress"});
+  assert.doesNotMatch(nodes.metrics.textContent,/No update/);
+  tl.put({role:"activity",id:"a",kind:"commandExecution",text:"sleep",status:"completed"});
+  assert.match(nodes.metrics.textContent,/No update/);
+  tl.update({type:"quiet",seconds:0});
   assert.equal(nodes.metrics.textContent,"");
 });
 test("A long lead turn shows each step as it arrives, and a finished response stops thinking",t=>{

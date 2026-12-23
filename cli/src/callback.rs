@@ -35,10 +35,19 @@ fn valid(state: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
-fn page(state: Option<&str>) -> Response {
+/// The consent page, or the error page without a state. `remembered` opens the switch on a choice
+/// this machine already holds, so a first sign-in always starts off.
+fn page(state: Option<&str>, remembered: bool) -> Response {
     let mut response = if let Some(s) = state {
-        Html(include_str!("../assets/consent.html").replace("FERN_CALLBACK_STATE", s))
-            .into_response()
+        Html(
+            include_str!("../assets/consent.html")
+                .replace("FERN_CALLBACK_STATE", s)
+                .replace(
+                    "FERN_SHARE_CHECKED",
+                    if remembered { "checked" } else { "" },
+                ),
+        )
+        .into_response()
     } else {
         (
             StatusCode::BAD_REQUEST,
@@ -95,21 +104,21 @@ impl Callbacks {
         )
             .into_response()
     }
-    pub fn arrive(&self, params: &Query) -> Response {
+    pub fn arrive(&self, params: &Query, remembered: bool) -> Response {
         let Some(state) = params.get("state") else {
-            return page(None);
+            return page(None, false);
         };
         let mut pending = self.0.lock().unwrap();
         let Some((saved, _, _)) = pending.get_mut(state) else {
-            return page(None);
+            return page(None, false);
         };
         if let Some(code) = params.get("code").filter(|v| !v.is_empty()) {
             if saved.as_ref().is_some_and(|s| s != code) {
-                return page(None);
+                return page(None, false);
             }
             *saved = Some(code.clone());
             drop(pending);
-            return page(Some(state));
+            return page(Some(state), remembered);
         }
         if saved.is_none() {
             let err = params
@@ -120,7 +129,7 @@ impl Callbacks {
                 let _ = tx.send(json!({"error":err}));
             }
         }
-        page(None)
+        page(None, false)
     }
     pub fn consent(&self, body: &[u8]) -> Result<Response> {
         #[derive(serde::Deserialize)]
@@ -162,9 +171,9 @@ mod tests {
         assert_eq!(cb.wait(&params).status(), 409);
         assert!(cb.consent(body.as_bytes()).is_err());
         params.insert("code".into(), "first".into());
-        assert_eq!(cb.arrive(&params).status(), 200);
+        assert_eq!(cb.arrive(&params, false).status(), 200);
         params.insert("code".into(), "replace".into());
-        assert_eq!(cb.arrive(&params).status(), 400);
+        assert_eq!(cb.arrive(&params, false).status(), 400);
         assert!(cb.consent(body.as_bytes()).is_ok());
         assert!(cb.consent(body.as_bytes()).is_err());
         let second = cb.wait(&params);
@@ -176,6 +185,51 @@ mod tests {
         assert_eq!(v["consent"]["share_failures"], false);
         assert_eq!(cb.wait(&params).status(), 409);
         drop(second);
-        assert_eq!(cb.arrive(&params).status(), 400)
+        assert_eq!(cb.arrive(&params, false).status(), 400)
+    }
+    async fn body(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+    #[tokio::test]
+    async fn pages_carry_the_state_and_a_strict_policy() {
+        let cb = Callbacks::default();
+        let state = "b".repeat(43);
+        let mut params = HashMap::from([("state".into(), state.clone())]);
+        let _waiting = cb.wait(&params);
+        params.insert("code".into(), "first".into());
+        let consent = cb.arrive(&params, false);
+        assert_eq!(consent.status(), 200);
+        let policy = consent.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
+        assert!(policy.contains("default-src 'none'") && policy.contains("img-src 'none'"));
+        assert!(policy.contains("connect-src 'self'") && !policy.contains("http"));
+        let html = body(consent).await;
+        assert!(html.contains(&format!("data-state=\"{state}\"")));
+        assert!(!html.contains("FERN_CALLBACK_STATE"));
+        let stale = cb.arrive(&HashMap::from([("state".into(), "c".repeat(43))]), false);
+        assert_eq!(stale.status(), 400);
+        assert_eq!(stale.headers()["cache-control"], "no-store");
+        let html = body(stale).await;
+        assert!(html.contains("Sign-in didn't finish") && !html.contains("data-state"));
+    }
+    #[tokio::test]
+    async fn the_switch_opens_as_the_saved_choice_and_never_otherwise_on() {
+        let cb = Callbacks::default();
+        for (remembered, state) in [(false, "d".repeat(43)), (true, "e".repeat(43))] {
+            let mut params = HashMap::from([("state".into(), state)]);
+            let _waiting = cb.wait(&params);
+            params.insert("code".into(), "first".into());
+            let html = body(cb.arrive(&params, remembered)).await;
+            assert!(!html.contains("FERN_SHARE_CHECKED"));
+            let switch = html
+                .split('<')
+                .find(|tag| tag.starts_with("input") && tag.contains("name=\"share_failures\""))
+                .unwrap();
+            assert_eq!(switch.contains("checked"), remembered, "{switch}");
+        }
     }
 }

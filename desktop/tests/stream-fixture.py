@@ -2,6 +2,7 @@
 """Deterministic, offline stdio stand-in for the three chat transports."""
 import json
 import os
+import select
 import subprocess
 import sys
 import time
@@ -15,6 +16,39 @@ thread = {"codex": "00000000-0000-4000-a000-000000000001", "claude": "00000000-0
           "agy": "00000000-0000-4000-a000-000000000003"}[driver]
 turn = 0
 live = False
+
+class Lines:
+    """Standard input by line, which can also say whether a line is waiting."""
+    def __init__(self):
+        self.rest = b""
+    def readline(self):
+        while True:
+            while b"\n" not in self.rest:
+                chunk = os.read(0, 65536)
+                if not chunk:
+                    line, self.rest = self.rest, b""
+                    return line.decode()
+                self.rest += chunk
+            line, _, self.rest = self.rest.partition(b"\n")
+            if b'"get_context_usage"' not in line:
+                return line.decode() + "\n"
+            # Claude Code 2.1.354 says how full the chat is whenever it is asked.
+            answer = dict(request_id=json.loads(line)["request_id"],subtype="error",error="Unknown request")
+            if Path("usage").exists():
+                answer.update(subtype="success",response=dict(totalTokens=int(Path("usage").read_text()),
+                              autoCompactThreshold=967000,isAutoCompactEnabled=True))
+            send(dict(type="control_response",response=answer))
+    def __iter__(self):
+        return self
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+    def waiting(self, seconds):
+        return b"\n" in self.rest or bool(select.select([0], [], [], max(0, seconds))[0])
+
+sys.stdin = Lines()
 review = None
 total_usage = {}
 
@@ -401,10 +435,166 @@ for line in sys.stdin:
         def notification():
             send(dict(type="system",subtype="task_notification",session_id=thread,status="completed"))
             send(dict(type="system",subtype="init",session_id=thread))
+        def requesting():
+            send(dict(type="system",subtype="status",status="requesting",session_id=thread,
+                      user_message_uuids=[request["uuid"]]))
+        def local(command, result, **fields):
+            # Claude answers these itself. It names the message only in the result.
+            send(dict(type="result",session_id=thread,subtype="success",result=result,is_error=False,
+                      num_turns=0,local_command=command,user_message_uuids=[request["uuid"]],
+                      usage=dict(input_tokens=0,output_tokens=0),**fields))
+        if value == "/context":
+            send({"type":"system","subtype":"init","session_id":thread})
+            send(dict(type="assistant",session_id=thread,message=dict(id="c",model="<synthetic>",
+                      content=[dict(type="text",text="Context usage")])))
+            local("context", "Context usage")
+            continue
+        if value == "/compact" and not Path("usage").exists():
+            for status in ("compacting", None):
+                send(dict(type="system",subtype="status",session_id=thread,status=status,
+                          compact_result=None if status else "success"))
+            send({"type":"system","subtype":"init","session_id":thread})
+            send(dict(type="user",isReplay=True,uuid="other",session_id=thread,
+                      message=dict(role="user",content="<local-command-stdout>Compacted</local-command-stdout>")))
+            local("compact", "")
+            continue
+        if value == "/clear":
+            send(dict(type="conversation_reset",session_id=thread,trigger="clear",
+                      user_message_uuid=request["uuid"]))
+            thread = "00000000-0000-4000-a000-000000000004"
+            send({"type":"system","subtype":"init","session_id":thread})
+            local("clear", "")
+            continue
+        if value.startswith("leftover"):
+            # A task that died with the last process opens its own turn. Claude folds it into
+            # the new message, and closes it with an empty result first.
+            notification()
+            send(dict(type="result",session_id=thread,subtype="success",result="",is_error=False,num_turns=0,
+                      origin=dict(kind="task-notification"),usage=dict(input_tokens=0,output_tokens=0)))
+            send({"type":"system","subtype":"init","session_id":thread})
+            requesting()
+            replay(request)
+            finish("Real answer")
+            continue
+        if value == "overload":
+            # Claude echoes the input only once the model starts to answer.
+            send({"type":"system","subtype":"init","session_id":thread})
+            requesting()
+            for attempt in (1, 2):
+                send(dict(type="system",subtype="api_retry",session_id=thread,attempt=attempt,max_retries=10,
+                          retry_delay_ms=500,error_status=529,error="overloaded"))
+            replay(request)
+            finish("Late answer")
+            continue
+        if value == "replays":
+            replay(request)
+            extra = json.loads(sys.stdin.readline())
+            # Claude replays its own notices too. They do not prove that the follow-up arrived.
+            send(dict(type="user",isReplay=True,uuid="notice",origin=dict(kind="task-notification"),
+                      session_id=thread,message=dict(role="user",content="<task-notification>")))
+            finish("First answer")
+            replay(extra)
+            send({"type":"system","subtype":"init","session_id":thread})
+            finish("Second answer")
+            continue
+        if value == "flood":
+            replay(request)
+            row = (json.dumps(dict(type="system",subtype="noise",session_id=thread))+"\n").encode()*500
+            while True:
+                os.write(1,row)
         if value == "behind":
             # The new user input is already on stdin when the background turn starts.
             notification()
             finish("Background answer")
+        full = not Path("usage").exists() or int(Path("usage").read_text()) >= 967000
+        if value.startswith("packed") and full or value == "/compact" and Path("usage").exists():
+            # Claude Code 2.1.354 names the message, then compacts for a minute or more. An interrupt
+            # discards the summary. Messages that arrive meanwhile join the turn, unless withdrawn.
+            manual = value.startswith("/")
+            named = [request["uuid"]]
+            def status(**fields):
+                send(dict(type="system",subtype="status",session_id=thread,**fields))
+            if not manual:
+                send(dict(type="system",subtype="init",session_id=thread,user_message_uuids=named))
+                requesting()
+            Path("pid").write_text(str(os.getpid()))
+            with open("compactions","a") as log:
+                log.write("started\n")
+            status(status="compacting")
+            waited, stopped, until = [], False, time.time() + (4 if "slow" in value or Path("slow").exists() else 0.4)
+            while time.time() < until and sys.stdin.waiting(until-time.time()):
+                row = json.loads(sys.stdin.readline())
+                ask = row.get("request",{})
+                if row["type"] == "user":
+                    waited.append(row)
+                elif ask.get("subtype") == "cancel_async_message":
+                    gone = [m for m in waited if m["uuid"] == ask["message_uuid"]]
+                    waited = [m for m in waited if m not in gone]
+                    send(dict(type="control_response",response=dict(request_id=row["request_id"],
+                              subtype="success",response=dict(cancelled=bool(gone),message_uuid=ask["message_uuid"]))))
+                elif ask.get("subtype") == "interrupt":
+                    send(dict(type="control_response",response=dict(request_id=row["request_id"],
+                              subtype="success",response=dict(still_queued=[]))))
+                    stopped = True
+                    break
+            def interrupted():
+                send(dict(type="user",session_id=thread,message=dict(role="user",content=[
+                    dict(type="text",text="[Request interrupted by user]")])))
+                send(dict(type="result",session_id=thread,subtype="error_during_execution",is_error=True,
+                          num_turns=2,user_message_uuids=named,usage=dict(input_tokens=0,output_tokens=0)))
+            if stopped:
+                status(status=None,compact_result="failed")
+                if not manual:
+                    replay(request)
+                interrupted()
+                continue
+            Path("usage").write_text("2600")
+            with open("compactions","a") as log:
+                log.write("finished\n")
+            status(status=None,compact_result="success")
+            summary = dict(type="user",session_id=thread,message=dict(role="user",
+                           content="This session is being continued from a previous conversation."))
+            if manual:
+                send(dict(type="system",subtype="init",session_id=thread,user_message_uuids=named))
+                send(dict(type="system",subtype="compact_boundary",session_id=thread))
+                send(summary)
+                send(dict(type="user",isReplay=True,uuid="other",session_id=thread,
+                          message=dict(role="user",content="<local-command-stdout>Compacted </local-command-stdout>")))
+                replay(dict(request,message=dict(role="user",content="<command-name>/compact</command-name>")))
+                local("compact", "")
+                if not waited:
+                    continue
+                # What waited behind the command opens its own turn.
+                heads = [waited.pop(0)]
+                named = [heads[0]["uuid"]]
+                send(dict(type="system",subtype="init",session_id=thread,user_message_uuids=named))
+                status(status="requesting",user_message_uuids=named)
+                replay(heads[0])
+            else:
+                heads = [request]
+                replay(request)
+                send(dict(type="system",subtype="compact_boundary",session_id=thread))
+                send(summary)
+            for row in waited:
+                replay(row)
+                named.append(row["uuid"])
+                status(status="requesting",user_message_uuids=named)
+            # An interrupt can land between the summary and the answer.
+            if sys.stdin.waiting(0.05):
+                row = json.loads(sys.stdin.readline())
+                assert row["request"]["subtype"] == "interrupt"
+                send(dict(type="control_response",response=dict(request_id=row["request_id"],
+                          subtype="success",response=dict(still_queued=[]))))
+                interrupted()
+                continue
+            text = "Answered " + " + ".join(m["message"]["content"] for m in heads + waited)
+            send({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":text}]}})
+            send(dict(type="result",session_id=thread,subtype="success",result=text,is_error=False,
+                      num_turns=1,user_message_uuids=named,usage=dict(input_tokens=10,output_tokens=5)))
+            continue
+        if value == "fill":
+            # The reply that takes the chat over the limit where the next message compacts.
+            Path("usage").write_text("990000")
         if value.startswith("compact"):
             # Claude compacts a long chat before it echoes the input.
             send({"type":"system","subtype":"init","session_id":thread})

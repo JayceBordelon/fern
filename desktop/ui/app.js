@@ -37,6 +37,10 @@ let crew = new Crew(), followed = "", connection = "connecting", generation = 0,
 let own = null, leadState = "idle", frame = 0, poking = 0;
 let mailReady = false, initialRoster = true
 
+// A single frame can receive more messages than the details card retains.
+let arrivals = []
+const rejections = new Map()
+document.addEventListener("visibilitychange",() => { if (document.hidden) arrivals = [] })
 let replay = true, chatKey
 const invoke = (name,args) => bridge.core.invoke(name,args)
 const questions = createQuestions(() => layout.focusChat())
@@ -62,18 +66,24 @@ function syncInbox() {
 
 function paint() {
   frame = 0;
-  if (connection === "live") liveThrough = crew.received
+  if (connection === "live") liveThrough = Math.max(crew.received,crew.sent)
   const view = crew.view(connection,liveThrough)
   view.lead = {state:leadState,model:$("model").value,harness:$("chat-driver").value,
     effort:$("effort").value,own:!!own && own === followed}
   view.question = view.questions.find(item => view.lead.own && item.question.referred)
   view.replay = replay || connection !== "live"
+  view.arrivals = arrivals
+  view.rejections = rejections
+  arrivals = []
   const row = tree.render(view)
+  rejections.clear()
   questions.update(view.question,row)
   replay = false
 }
 document.addEventListener("fern-sync",redraw)
 function redraw() {
+  // A background window may not paint until the user returns.
+  if (document.hidden) replay = true
   if (!frame) frame = requestAnimationFrame(paint);
 }
 // Let the chat finish handling its own event before asking it to take another message.
@@ -139,7 +149,15 @@ async function follow(run) {
   const token = ++generation;
   clearTimeout(poking);
   followed = run;
-  crew = new Crew(run);
+  arrivals = []
+  rejections.clear()
+  crew = new Crew(run,{
+    onClose:seq => inbox.answered(seq),
+    onReopen:(seq,question) => inbox.reopen(seq,question),
+    onMessage(message) {
+      if (connection === "live" && !document.hidden && !$("outline").hidden) arrivals.push(message)
+    }
+  })
   liveThrough = -1;
   connection = "connecting";
   mailReady = false
@@ -223,11 +241,11 @@ async function start() {
   });
   await bridge.event.listen("live-msg", ({payload}) => {
     if (payload.run !== followed) return;
-    if (payload.msg.from === "lead" && payload.msg.kind === "answer") inbox.answered(payload.msg.re);
-    const {from, kind, by, to, text, re, seq} = payload.msg
-    if (from === "lead" && kind === "answer" && by === "user") directNote(to, text, re, seq)
-    const changes = crew.message(payload.msg,{replay:payload.replay,initialRoster})
-    if (changes.length) questions.answer(payload.msg)
+    const {from, kind, by, to, text, re, seq, rejected} = payload.msg
+    if (rejected?.length && !payload.replay) rejections.set(seq,rejected)
+    if (from === "lead" && kind === "answer" && by === "user" && !rejected?.includes(to)) directNote(to, text, re, seq)
+    crew.message(payload.msg,{replay:payload.replay,initialRoster})
+    questions.settle(payload.msg)
     redraw();
   });
   await bridge.event.listen("live-mail", ({payload}) => {

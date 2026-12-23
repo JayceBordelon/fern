@@ -1,6 +1,6 @@
 ---
 name: Idea
-about: A feature, a change, or new silly words
+about: A feature or a change
 labels: idea
 ---
 

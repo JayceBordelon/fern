@@ -20,14 +20,22 @@
 .codeblock { margin:12px 0; border:1px solid var(--track); border-radius:10px; overflow:hidden; font-size:13px; }
 .codebar { display:flex; align-items:center; justify-content:space-between; padding:3px 8px 3px 15px; background:var(--sky); font-size:12px; color:var(--detail); }
 .assistant .codeblock pre { overflow:auto; padding:15px; margin:0; background:color-mix(in srgb,var(--background) 62%,transparent); }
-/* Color only. A weight, slant or box would move text while it streams. */
-.tok-comment { color:var(--secondary); }
-.tok-keyword,.tok-good,:is(code,pre) .added { color:var(--frond); }
-.tok-name { color:var(--sprout); }
-.tok-string { color:var(--crozier); }
-.tok-number,.tok-warn { color:var(--cream); }
-.tok-key,:is(code,pre) .hunk { color:var(--sparkle); }
-.tok-error,:is(code,pre) .removed { color:var(--warning); }
+/* Color only. A weight, slant or box would move text while it streams. The roles sit on the
+   body, so each theme can mix its own. */
+body {
+  --code-comment:color-mix(in srgb,var(--secondary) 55%,var(--dim)); --code-keyword:var(--frond);
+  --code-name:color-mix(in srgb,var(--stars) 78%,var(--title)); --code-type:var(--cream);
+  --code-string:var(--crozier); --code-number:color-mix(in srgb,var(--violet) 56%,var(--title)); --code-key:var(--sparkle);
+  --code-error:var(--warning);
+}
+.tok-comment { color:var(--code-comment); }
+.tok-keyword,.tok-good,:is(code,pre) .added { color:var(--code-keyword); }
+.tok-name { color:var(--code-name); }
+.tok-type,.tok-warn { color:var(--code-type); }
+.tok-string { color:var(--code-string); }
+.tok-number { color:var(--code-number); }
+.tok-key,:is(code,pre) .hunk { color:var(--code-key); }
+.tok-error,:is(code,pre) .removed { color:var(--code-error); }
 .equation { padding:12px; font-size:18px; overflow:auto; }
 
 .assistant hr { border:0; border-top:1px solid var(--track); margin:1.1em 0; }

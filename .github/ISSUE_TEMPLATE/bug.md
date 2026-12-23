@@ -1,6 +1,6 @@
 ---
 name: Bug
-about: Something draws wrong or breaks
+about: Something looks wrong or breaks
 labels: bug
 ---
 
@@ -8,4 +8,4 @@ What happened:
 
 What you expected:
 
-Terminal, OS and Claude Code version:
+Fern version, OS, and client with its version (Claude Code, Codex or Antigravity):

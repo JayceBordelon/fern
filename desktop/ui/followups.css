@@ -8,7 +8,6 @@
 .followups ol { min-height:0; margin:0; padding:0; overflow:auto; list-style:none; counter-reset:followup; }
 .followups li { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 9px; padding:5px 0; border-top:1px solid var(--line); counter-increment:followup; }
 .followups li::before { content:counter(followup); min-width:1ch; color:var(--secondary); font-size:12px; }
-.followups li:focus-visible { outline-offset:-2px; }
 .followups .entry { flex:1 1 200px; min-width:0; }
 .followups p { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; color:var(--title); line-height:1.5; }
 .followups small { display:block; overflow-wrap:anywhere; color:var(--secondary); font-size:12px; }
@@ -16,8 +15,7 @@
 .followups [data-status=unconfirmed] small { color:var(--warning); }
 .followups .actions { margin:0 0 0 auto; gap:2px; }
 #chat .followups button { min-height:27px; padding:4px 8px; font-size:12px; }
-#chat .followups textarea { flex:1 0 calc(100% - 3ch); padding:7px 9px; background:var(--background); border:1px solid var(--track); border-radius:8px; font-size:14px; resize:vertical; }
-#chat .followups textarea:focus { border-color:var(--frond); outline:0; }
+#chat .followups textarea { flex:1 0 calc(100% - 3ch); padding:7px 9px; background:var(--background); border:1px solid var(--edge); border-radius:8px; font-size:14px; resize:vertical; }
 @media(prefers-reduced-motion:no-preference) {
   .followups:not([hidden]),.followups li { animation:appear .18s ease-out; }
 }
