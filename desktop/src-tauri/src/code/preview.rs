@@ -1,5 +1,6 @@
 //! What a file holds, read within fixed limits. Every byte here is untrusted. Archives are only
 //! listed, or read into memory up to a cap, and nothing is ever written to disk.
+use super::git;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::read::{DeflateDecoder, GzDecoder};
 use serde_json::{Value, json};
@@ -16,6 +17,9 @@ const COLUMNS: usize = 100;
 const WALK: u64 = 256 * 1024 * 1024;
 const DIRECTORY: u64 = 8 * 1024 * 1024;
 const PART: u64 = 16 * 1024 * 1024;
+const PARTS: u64 = 4 * PART;
+// The viewer shows the first 500 characters of a cell.
+const CELL: usize = 2048;
 const NAME: u64 = 4096;
 const HEX: usize = 256;
 
@@ -169,6 +173,47 @@ pub fn binary(name: &str, head: &[u8]) -> Value {
     json!({"kind":"binary","type":name,"hex":STANDARD.encode(&head[..head.len().min(HEX)])})
 }
 
+/// What a preview may still take of the parts it is built from. A few bytes of a file can stand for
+/// gigabytes, so all of them share the limit of one text file.
+struct Room {
+    text: usize,
+    read: u64,
+    cut: bool,
+}
+
+impl Room {
+    fn new() -> Self {
+        Self {
+            text: git::LIMIT,
+            read: PARTS,
+            cut: false,
+        }
+    }
+
+    /// The start of a text that still fits. After the first one that does not, none does.
+    fn fit<'a>(&mut self, text: &'a str) -> &'a str {
+        let start = until(text, self.text);
+        self.text -= start.len();
+        if start.len() < text.len() {
+            (self.text, self.cut) = (0, true);
+        }
+        start
+    }
+
+    fn full(&self) -> bool {
+        self.cut && self.text == 0
+    }
+}
+
+/// The start of a text in at most this many bytes, never ending inside a character.
+fn until(text: &str, len: usize) -> &str {
+    let mut end = len.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 fn listing(entries: Vec<Value>, total: usize, partial: bool) -> Value {
     json!({"kind":"archive","entries":entries,"total":total,"partial":partial})
 }
@@ -241,18 +286,26 @@ pub fn zip(file: &mut (impl Read + Seek), ext: &str) -> Option<Value> {
     if office.is_some() {
         return office;
     }
-    let shown = found.entries.len();
-    let entries = found
-        .entries
-        .into_iter()
-        .map(|e| json!([e.name, e.size]))
-        .collect();
-    let total = found.total.max(shown);
-    Some(listing(entries, total, total > shown))
+    let total = found.total.max(found.entries.len());
+    let (mut entries, mut room) = (Vec::new(), Room::new());
+    for entry in &found.entries {
+        let name = room.fit(&entry.name);
+        if room.cut {
+            break;
+        }
+        entries.push(json!([name, entry.size]));
+    }
+    let partial = total > entries.len();
+    Some(listing(entries, total, partial))
 }
 
 /// One file of a zip, inflated in memory up to a cap.
-fn part(file: &mut (impl Read + Seek), found: &Directory, name: &str) -> Option<String> {
+fn part(
+    file: &mut (impl Read + Seek),
+    found: &Directory,
+    name: &str,
+    room: &mut Room,
+) -> Option<String> {
     let entry = found.entries.iter().find(|e| e.name == name)?;
     file.seek(SeekFrom::Start(entry.offset)).ok()?;
     let mut head = [0; 30];
@@ -263,15 +316,19 @@ fn part(file: &mut (impl Read + Seek), found: &Directory, name: &str) -> Option<
     let skip = number(&head, 26, 2)? + number(&head, 28, 2)?;
     file.seek(SeekFrom::Current(skip as i64)).ok()?;
     let packed = file.take(entry.packed);
+    let cap = PART.min(room.read);
     let mut out = Vec::new();
     match entry.method {
-        0 => packed.take(PART).read_to_end(&mut out).ok()?,
+        0 => packed.take(cap + 1).read_to_end(&mut out).ok()?,
         8 => DeflateDecoder::new(packed)
-            .take(PART)
+            .take(cap + 1)
             .read_to_end(&mut out)
             .ok()?,
         _ => return None,
     };
+    room.cut |= out.len() as u64 > cap;
+    out.truncate(cap as usize);
+    room.read -= out.len() as u64;
     Some(String::from_utf8_lossy(&out).into())
 }
 
@@ -309,9 +366,12 @@ fn words(
     paragraph: &str,
     run: &str,
 ) -> Option<Value> {
-    let mut text = String::new();
+    let (mut text, mut room) = (String::new(), Room::new());
     for name in names {
-        let xml = part(file, found, name)?;
+        if room.full() {
+            break;
+        }
+        let xml = part(file, found, name, &mut room)?;
         // An empty run name takes every text inside a paragraph.
         let mut inside = false;
         for (tag, after) in tags(&xml) {
@@ -319,18 +379,21 @@ fn words(
                 inside = !tag.ends_with('/');
             } else if tag.strip_prefix('/').is_some_and(|t| is(t, paragraph)) {
                 inside = false;
-                text.push('\n');
+                text.push_str(room.fit("\n"));
             }
             if is(tag, "w:tab") || is(tag, "text:tab") {
-                text.push('\t');
+                text.push_str(room.fit("\t"));
             }
             if if run.is_empty() { inside } else { is(tag, run) } {
-                text.push_str(&after);
+                text.push_str(room.fit(&after));
+            }
+            if room.full() {
+                break;
             }
         }
-        text.push('\n');
+        text.push_str(room.fit("\n"));
     }
-    Some(json!({"kind":"document","text":text.trim_end()}))
+    Some(json!({"kind":"document","text":text.trim_end(),"clipped":room.cut}))
 }
 
 fn slides(file: &mut (impl Read + Seek), found: &Directory) -> Option<Value> {
@@ -358,19 +421,19 @@ fn column(cell: &str) -> usize {
 
 /// The first sheet of a workbook as it was last calculated.
 fn sheet(file: &mut (impl Read + Seek), found: &Directory) -> Option<Value> {
-    let mut shared = Vec::new();
-    if let Some(xml) = part(file, found, "xl/sharedStrings.xml") {
+    let (mut shared, mut room) = (Vec::<String>::new(), Room::new());
+    if let Some(xml) = part(file, found, "xl/sharedStrings.xml", &mut room) {
         for (tag, text) in tags(&xml) {
             if is(tag, "si") {
                 shared.push(String::new());
             } else if is(tag, "t")
                 && let Some(last) = shared.last_mut()
             {
-                last.push_str(&text);
+                last.push_str(until(&text, CELL - last.len()));
             }
         }
     }
-    let xml = part(file, found, "xl/worksheets/sheet1.xml")?;
+    let xml = part(file, found, "xl/worksheets/sheet1.xml", &mut room)?;
     let mut rows: Vec<Vec<String>> = Vec::new();
     let (mut total, mut at, mut lookup) = (0, 0, false);
     for (tag, text) in tags(&xml) {
@@ -382,19 +445,27 @@ fn sheet(file: &mut (impl Read + Seek), found: &Directory) -> Option<Value> {
         } else if is(tag, "c") {
             at = attribute(tag, "r").map_or(at + 1, column);
             lookup = attribute(tag, "t") == Some("s");
-        } else if (is(tag, "v") || is(tag, "t")) && (1..=COLUMNS).contains(&at) && total <= ROWS {
+        } else if (is(tag, "v") || is(tag, "t")) && at > 0 && total <= ROWS {
+            if at > COLUMNS {
+                room.cut = true;
+                continue;
+            }
             let value = if lookup {
                 let shared = text.parse().ok().and_then(|i: usize| shared.get(i));
-                shared.cloned().unwrap_or_default()
+                shared.map_or("", String::as_str)
             } else {
-                text
+                &text
             };
             let row = rows.last_mut()?;
             row.resize(row.len().max(at), String::new());
-            row[at - 1].push_str(&value);
+            let cell = &mut row[at - 1];
+            cell.push_str(room.fit(until(value, CELL - cell.len())));
+            if room.full() {
+                break;
+            }
         }
     }
-    Some(json!({"kind":"table","rows":rows,"total":total}))
+    Some(json!({"kind":"table","rows":rows,"total":total,"clipped":room.cut}))
 }
 
 /// Reads at most `left` more bytes, so neither a bomb nor a huge archive can hold up a preview.
@@ -436,7 +507,7 @@ pub fn tar(input: impl Read) -> Option<Value> {
         let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
         String::from_utf8_lossy(&bytes[..end]).into_owned()
     };
-    let mut entries = Vec::new();
+    let (mut entries, mut room) = (Vec::new(), Room::new());
     let mut long: Option<String> = None;
     let mut complete = false;
     while entries.len() < ENTRIES {
@@ -476,6 +547,10 @@ pub fn tar(input: impl Read) -> Option<Value> {
                         format!("{prefix}/{name}")
                     }
                 });
+                let name = room.fit(until(&name, NAME as usize));
+                if room.cut {
+                    break;
+                }
                 entries.push(json!([name, size]));
             }
         }

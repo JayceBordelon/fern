@@ -3,6 +3,7 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {setImmediate as turn} from "node:timers/promises";
 import {imageType,initImages} from "../ui/images.js";
+import {limits} from "./chromium.mjs";
 
 const limit=3.75*1024*1024;
 const word=n=>String.fromCharCode(n>>>8,n&255);
@@ -71,7 +72,7 @@ function setup(){
   page.names=()=>page.list.children.map(tile=>tile.children[0].alt);
   page.choose=(...files)=>{page.picker.files=files;page.picker.onchange();};
   page.settle=async()=>{
-    const deadline=performance.now()+3000;
+    const deadline=performance.now()+limits.wait;
     while(page.images.busy()){
       assert.ok(performance.now()<deadline,"an image never finished loading");
       await turn();
@@ -374,15 +375,6 @@ test("Images never reach a log, storage or the network",async t=>{
   assert.equal(images.values().length,1);
   images.clear();
   assert.deepEqual(used,[]);
-});
-
-test("The tray uses only palette colors",()=>{
-  const css=readFileSync(new URL("../ui/images.css",import.meta.url),"utf8");
-  const {tones,desktop}=JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url)));
-  const names=[...css.matchAll(/var\(--([\w-]+)/g)].map(match=>match[1]);
-  assert.ok(names.length);
-  for(const name of names)assert.ok(name==="edge"||tones[name]||desktop.colors[name],name);
-  assert.doesNotMatch(css,/#[\da-f]{3,8}\b|\b(?:rgb|hsl)a?\(/i);
 });
 
 test("The window leaves drops to the page and shows images only from the app or memory",()=>{

@@ -51,6 +51,11 @@ test("History is bounded and restores the current run without file bytes or sess
   assert.equal(reopened.current().endLine, 7)
   assert.equal(reopened.current().top, 190)
   assert.ok(reopened.state.open && reopened.state.wide)
+  // The app ended while it showed this file, so the next start only keeps it in the history.
+  reopened.state.reading = true
+  reopened.save()
+  const safe = historyFor("first")
+  assert.deepEqual([safe.state.open, safe.current().path], [false, "changed.js"])
   assert.equal(historyFor("second").current(), undefined)
   assert.equal(historyFor(null).state.open, false)
 })

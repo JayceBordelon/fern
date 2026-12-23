@@ -20,12 +20,13 @@ The base URL is `https://<project-ref>.supabase.co/functions/v1/api`. Every rout
 |---|---|
 | `GET /v1/preferences` | Returns `{document, updated_at}`, or 404 |
 | `PUT /v1/preferences` | Stores `preferences.json` and returns `{document, updated_at}` |
-| `POST /v1/failures` | Always 403 `sharing_disabled` in this release. See [Privacy](#privacy) |
+| `POST /v1/failures` | Closed in this release: 403 `sharing_disabled` for every report the API can read. See [Privacy](#privacy) |
 | `GET /v1/failures?since=ISO` | Returns `{failures}` for the router, newest first, without `prompt` and `output` |
 | `GET /v1/export` | Returns `{preferences, failures}`. `?page=1` pages failures by 100 |
 | `DELETE /v1/account` | Deletes the user and every row, 204 |
 
 - Send uncompressed JSON. Unknown fields and query parameters are refused.
+- A request that can't be read gets its own error first, also on the closed route: 401 without a valid token, 415 for another content type or a compressed body, 413 over the size limit and 400 for invalid JSON, fields or parameters.
 - Preferences bodies are capped at 16 KiB and failure batches at 4 MiB.
 - `prompt` and `output` travel as base64.
 
@@ -86,11 +87,17 @@ With `functions serve` running, in another terminal:
 
 ```sh
 cd server
-deno test --allow-net --allow-env --env-file=<(bunx supabase status -o env) supabase/functions/tests
+deno test --config supabase/functions/api/deno.json --frozen --allow-net --allow-env --env-file=<(bunx supabase status -o env) supabase/functions/tests
 ```
 
 - `config.toml` reads the Google credentials from the environment, so set both to any value before `start` and `functions serve`.
-- Deno writes `deno.lock` at the repo root. Leave it uncommitted.
+- Every import names an exact version, and `functions/api/deno.lock` holds what those packages need. `--frozen` fails instead of changing it.
+- To change a version, edit `functions/api/deno.json` or the test import, then commit the lock file this writes:
+
+```sh
+deno cache --config supabase/functions/api/deno.json supabase/functions/api/index.ts supabase/functions/tests/*.ts
+```
+
 - Stop `functions serve`, then `bunx supabase stop`.
 
 ## Deploy
@@ -106,6 +113,7 @@ bunx supabase functions deploy api
 ```
 
 - Without `--remote`, `db push` targets the local stack.
+- Keep Docker running for `functions deploy`. It bundles with `deno.lock`. Without Docker the CLI warns, uploads the sources without the lock file, and Supabase picks the versions that `deno.json` does not name.
 - The function needs no secrets of its own: Supabase provides `SUPABASE_URL`, `SUPABASE_DB_URL`, the API keys and the JWKS.
 - Only when `config.toml` changed (Google provider or redirect URLs), run `bunx supabase config diff`, then `config push`:
 

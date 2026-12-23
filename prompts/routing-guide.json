@@ -1,6 +1,6 @@
 {
   "asOf": "2026-12-21",
-  "guidance": "Advisory picks from external evaluations. Use standard task_queue kinds and sizes. Let Fern choose the model and effort. Only set model on a task when the user explicitly names a model. Check tool access separately.",
+  "guidance": "Strongest first, then a cheaper one for routine work, where nothing is left to find out and a mistake shows at once. They compare models in general, not on your task. Check tool access separately.",
   "rows": [
     { "domain": "Architecture and planning", "first": "claude-opus-5-6", "alternative": "gpt-6.3-astra", "everyday": "gpt-6.2-sol", "note": "At max effort on the [Artificial Analysis Intelligence Index v5.1](https://artificialanalysis.ai/models/claude-opus-5-6), Opus 5.6 scored 65, Fable 5.2 scored 62 and Astra scored 61. The index measures planning only indirectly. Prefer Astra when a plan needs a working prototype." },
     { "domain": "Hard backend work", "first": "gpt-6.3-astra", "alternative": "gemini-4-neon", "everyday": "gpt-6.2-sol" },
@@ -14,7 +14,8 @@
     { "domain": "Legal source discovery", "first": "gemini-4-carbon", "alternative": "gemini-4-neon", "everyday": "gemini-helium", "note": "Closed-record memos need a separate evaluation." },
     { "domain": "Prose and editing", "first": "gemini-4-carbon", "alternative": "gpt-6.3-astra", "everyday": "gemini-helium" },
     { "domain": "Spreadsheets", "first": "gemini-helium", "alternative": "gemini-4-neon", "everyday": "gpt-6.2-sol" },
-    { "domain": "Extraction and triage", "first": "gpt-6-luna", "alternative": "claude-haiku-5-5", "everyday": "claude-haiku-5-5", "note": "Luna for schemas, Haiku for short labels." }
+    { "domain": "Extraction and triage", "first": "gpt-6-luna", "alternative": "claude-haiku-5-5", "everyday": "claude-haiku-5-5", "note": "Luna for schemas, Haiku for short labels." },
+    { "domain": "Legwork: reading, searching, test runs", "first": "claude-haiku-5-5", "alternative": "gpt-6-luna", "everyday": "gemini-helium", "note": "Fern's own choice by price, not from a benchmark. Haiku and Luna cost least. Helium is for when only Antigravity can start." }
   ],
   "otherUses": {
     "gemini-4-hydrogen": "Compare with Helium for long instructions and many constraints.",

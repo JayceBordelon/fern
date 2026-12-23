@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
 import {describe,test} from "node:test"
-import {chrome,desktop} from "./sidebar-page.mjs"
+import {desktop,options} from "./sidebar-page.mjs"
 import {scenes} from "./state-scenes.mjs"
 import {probe} from "./state-probe.mjs"
 
-const options = {skip:chrome ? false : "Set CHROME_BIN to run Chromium",timeout:60000}
 export const forced = {normal:[],hover:["hover"],pressed:["hover","active"],focus:["focus","focus-visible"],
   both:["hover","focus","focus-visible"]}
 
@@ -13,6 +12,8 @@ export async function walk(page,visit) {
   await send("DOM.enable")
   await send("CSS.enable")
   await evaluate(probe)
+  // Otherwise the clock of a turn gets wider, or a message ends, between two readings of a scene.
+  await page.hold()
   for (const [scene,enter] of Object.entries(scenes)) {
     await evaluate("("+(/^(?:async )?(?:\(|function)/.test(enter) ? enter : (""+enter).replace(/^(async )?/,"$1function "))+")()")
     await evaluate("frame()")
@@ -26,6 +27,7 @@ export async function walk(page,visit) {
     seek((await send("DOM.getDocument",{depth:-1})).root)
     const force = names => Promise.all(nodes.map(({nodeId}) => send("CSS.forcePseudoState",{nodeId,forcedPseudoClasses:names})))
     await visit({scene,controls,nodes,force})
+    await page.pass(5000)
   }
 }
 
@@ -94,9 +96,9 @@ if (process.env.NODE_TEST_CONTEXT) describe("Interaction states",{concurrency:4}
     const page = await desktop(t,1440,900)
     await page.send("DOM.enable")
     await page.send("CSS.enable")
-    await page.evaluate("begin().then(() => { $('viewer-toggle').click(); $('recents').disabled = $('compose').disabled = false; return frame() })")
+    await page.evaluate("begin().then(() => { $('viewer-toggle').click(); return frame() })")
     const {root} = await page.send("DOM.getDocument",{depth:-1})
-    const buttons = ["#recents","#compose","#settings","#viewer-toggle","#sidebar-toggle",".viewer-bar [aria-label='Close viewer']"]
+    const buttons = ["#settings","#viewer-toggle","#sidebar-toggle",".viewer-bar [aria-label='Close viewer']"]
     for (const state of ["hover","active"]) {
       const looks = []
       for (const selector of buttons) {

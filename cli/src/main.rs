@@ -1,12 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use fern::{
-    VERSION, account, client, commands, daemon, daemon_url, ensure_daemon, harness, transport,
+    VERSION, account, args::Args, client, commands, daemon, daemon_url, ensure_daemon, harness,
+    println, transport,
 };
 use serde_json::json;
 use std::{
     env,
     ffi::OsString,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     os::unix::{
         fs::PermissionsExt,
         process::{CommandExt, ExitStatusExt},
@@ -20,82 +21,12 @@ use tokio::process::Command;
 mod models;
 
 const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help.txt"));
-// Flags that take no value. Other supported options take the next argument.
-const BOOLEAN: [&str; 8] = [
-    "claude-channel",
-    "no-orchestrator",
-    "new",
-    "continue",
-    "resume",
-    "help",
-    "version",
-    "clear",
-];
-#[derive(Default)]
-struct Args {
-    positional: Vec<String>,
-    rest: Vec<String>,
-    flags: std::collections::HashMap<String, String>,
-}
-impl Args {
-    fn has(&self, key: &str) -> bool {
-        self.flags.contains_key(key)
-    }
-    fn get(&self, key: &str) -> Option<&str> {
-        self.flags.get(key).map(String::as_str)
-    }
-    fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
-        let mut parsed = Self::default();
-        let mut it = args.into_iter();
-        while let Some(arg) = it.next() {
-            if arg == "--" {
-                parsed.rest = it.collect();
-                break;
-            }
-            let key = match arg.as_str() {
-                "-v" => "version",
-                "-h" => "help",
-                s if s.starts_with("--") => &s[2..],
-                s if s.starts_with('-') && s != "-" => bail!("unknown option {s}."),
-                _ => {
-                    parsed.positional.push(arg);
-                    continue;
-                }
-            };
-            let value = if BOOLEAN.contains(&key) {
-                String::new()
-            } else if matches!(
-                key,
-                "attach"
-                    | "driver"
-                    | "model"
-                    | "run"
-                    | "agent"
-                    | "worker-cwd"
-                    | "after"
-                    | "share-failures"
-            ) {
-                it.next()
-                    .filter(|v| !v.starts_with('-'))
-                    .with_context(|| format!("--{key} needs a value"))?
-            } else {
-                bail!("unknown option --{key}. Put harness flags after --.");
-            };
-            parsed.flags.insert(key.into(), value);
-        }
-        ensure!(
-            !parsed.has("claude-channel") || parsed.positional.first().is_some_and(|s| s == "mcp"),
-            "--claude-channel is only for fern mcp. Set FERN_CLAUDE_CHANNEL=1 for a terminal Claude Orchestrator."
-        );
-        Ok(parsed)
-    }
-}
-struct Desktop<'a> {
-    workspace: &'a Path,
-    attach: Option<&'a str>,
+fn desktop_command(
+    workspace: &Path,
     solo: bool,
-}
-fn desktop_command(mode: Desktop<'_>, bin: Option<OsString>, fern: Option<&Path>) -> Command {
+    bin: Option<OsString>,
+    fern: Option<&Path>,
+) -> Command {
     const APP: &str = "fern-desktop";
     let program = bin
         .filter(|path| !path.is_empty())
@@ -107,23 +38,22 @@ fn desktop_command(mode: Desktop<'_>, bin: Option<OsString>, fern: Option<&Path>
         })
         .unwrap_or_else(|| APP.into());
     let mut command = Command::new(program);
-    if mode.solo {
+    if solo {
         command.arg("--no-orchestrator");
     }
-    command.arg("--workspace").arg(mode.workspace);
-    if let Some(run) = mode.attach {
-        command.args(["--attach", run]);
-    }
     command
+        .arg("--workspace")
+        .arg(workspace)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
 }
-fn launch_desktop(mode: Desktop<'_>) -> Result<()> {
+fn launch_desktop(workspace: &Path, solo: bool) -> Result<()> {
     let mut command = desktop_command(
-        mode,
+        workspace,
+        solo,
         env::var_os("FERN_DESKTOP_BIN"),
         env::current_exe().ok().as_deref(),
     );
@@ -142,24 +72,9 @@ async fn pull() {
         .send()
         .await;
 }
-fn desktop_driver(args: &Args) -> Result<(String, String, String)> {
-    let harness = args.get("driver").context("Missing harness")?;
-    let model = args.get("model").context("Missing model")?;
-    ensure!(
-        fern::router::driver_model(harness, model),
-        "Unavailable model for this harness"
-    );
-    let run = args.get("run").context("Missing run")?;
-    ensure!(
-        run.len() == 33 && run.starts_with('r') && run[1..].bytes().all(|v| v.is_ascii_hexdigit()),
-        "Invalid run"
-    );
-    Ok((harness.to_owned(), model.to_owned(), run.to_owned()))
-}
-
 async fn start(args: &Args) -> Result<i32> {
     let desktop = if args.positional.first().is_some_and(|s| s == "session") {
-        Some(desktop_driver(args)?)
+        Some(args.session()?)
     } else {
         None
     };
@@ -313,11 +228,7 @@ async fn run() -> Result<i32> {
     }
     match command {
         None | Some("session") => return start(&args).await,
-        Some("desktop") => launch_desktop(Desktop {
-            workspace: &env::current_dir()?,
-            attach: args.get("attach"),
-            solo: args.has("no-orchestrator"),
-        })?,
+        Some("desktop") => launch_desktop(&env::current_dir()?, args.has("no-orchestrator"))?,
         Some("config") => match &args.positional[1..] {
             [set, key, value] if set == "set" && key == "workspace" => {
                 println!("{}", fern::workspace::set_root(Path::new(value))?.display());
@@ -361,10 +272,16 @@ async fn run() -> Result<i32> {
         Some("tasks") => {
             let run = args.get("run").context("Use fern tasks --run <run>")?;
             ensure_daemon().await?;
-            let rows = fern::local::request("tasks", json!({"run":run})).await?;
+            let agent = std::env::var_os("FERN_AGENT").is_some();
+            let rows = fern::local::request("tasks", json!({"run":run,"agent":agent})).await?;
             for row in rows.as_array().context("Invalid task list")? {
                 println!("{row}");
             }
+        }
+        Some(name @ ("status" | "stop" | "logout"))
+            if args.positional.len() > 1 || !args.flags.is_empty() || !args.rest.is_empty() =>
+        {
+            bail!("Use fern {name}.")
         }
         Some("status") => commands::status().await?,
         Some("failures") => commands::failures().await?,
@@ -489,7 +406,9 @@ fn exit_code(result: Result<i32>) -> std::process::ExitCode {
         Ok(code) => std::process::ExitCode::from(code as u8),
         Err(err) => {
             let message = format!("{err:#}");
-            eprintln!(
+            // Nobody may read the errors either.
+            let _ = writeln!(
+                io::stderr(),
                 "fern: {}",
                 message.strip_prefix("fern: ").unwrap_or(&message)
             );
@@ -500,31 +419,6 @@ fn exit_code(result: Result<i32>) -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn desktop_routes_are_catalog_scoped() {
-        for (driver, model, ok) in [
-            ("codex", "gpt-6.3-astra", true),
-            ("claude", "claude-opus-5-5", true),
-            ("agy", "agy:claude-opus-5-5", true),
-            ("claude", "gpt-6.3-astra", false),
-            ("agy", "gemini-4-argon", false),
-        ] {
-            let args = Args::parse(
-                [
-                    "session",
-                    "--driver",
-                    driver,
-                    "--model",
-                    model,
-                    "--run",
-                    "r00000000000000000000000000000000",
-                ]
-                .map(str::to_owned),
-            )
-            .unwrap();
-            assert_eq!(desktop_driver(&args).is_ok(), ok);
-        }
-    }
     #[test]
     fn preserve_harness_flags_and_explicit_session() {
         let args = Args::parse(
@@ -543,40 +437,14 @@ mod tests {
         assert_eq!(args.rest, ["--version", "--full", "a b"]);
     }
     #[test]
-    fn desktop_chat_passes_workspace_and_optional_run() {
-        let command = |attach| {
-            desktop_command(
-                Desktop {
-                    workspace: Path::new("/my project"),
-                    solo: false,
-                    attach,
-                },
-                None,
-                None,
-            )
-        };
-        assert_eq!(
-            command(None).as_std().get_args().collect::<Vec<_>>(),
-            ["--workspace", "/my project"]
-        );
-        let solo = desktop_command(
-            Desktop {
-                workspace: Path::new("/project"),
-                attach: None,
-                solo: true,
-            },
-            None,
-            None,
-        );
-        assert_eq!(
-            solo.as_std().get_args().collect::<Vec<_>>(),
-            ["--no-orchestrator", "--workspace", "/project"]
-        );
-        let attached = command(Some("r123"));
-        assert_eq!(
-            attached.as_std().get_args().collect::<Vec<_>>(),
-            ["--workspace", "/my project", "--attach", "r123"]
-        );
+    fn desktop_passes_the_workspace_and_whether_to_orchestrate() {
+        for (solo, args) in [
+            (false, &["--workspace", "/my project"][..]),
+            (true, &["--no-orchestrator", "--workspace", "/my project"]),
+        ] {
+            let command = desktop_command(Path::new("/my project"), solo, None, None);
+            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), args);
+        }
     }
     #[test]
     fn desktop_prefers_override_then_executable_sibling_then_path() {
@@ -584,32 +452,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fern = dir.path().join("fern");
         let sibling = dir.path().join("fern-desktop");
-        let command = |bin| {
-            desktop_command(
-                Desktop {
-                    workspace: dir.path(),
-                    attach: Some("r123"),
-                    solo: false,
-                },
-                bin,
-                Some(&fern),
-            )
-        };
+        let command = |bin| desktop_command(dir.path(), false, bin, Some(&fern));
         fs::write(&sibling, "").unwrap();
         assert_eq!(command(None).as_std().get_program(), "fern-desktop");
         fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(command(None).as_std().get_program(), sibling.as_os_str());
         let custom = command(Some("/my build/desktop".into()));
         assert_eq!(custom.as_std().get_program(), "/my build/desktop");
-        assert_eq!(
-            custom.as_std().get_args().collect::<Vec<_>>(),
-            [
-                "--workspace",
-                dir.path().to_str().unwrap(),
-                "--attach",
-                "r123"
-            ]
-        );
     }
     #[test]
     fn unknown_flags_fail_before_consuming_a_command() {
@@ -623,9 +472,14 @@ mod tests {
                     .contains(&format!("unknown option {flag}"))
             );
         }
-        assert!(Args::parse(["--attach"].map(str::to_owned)).is_err());
+        assert!(Args::parse(["--driver"].map(str::to_owned)).is_err());
         assert!(Args::parse(["--claude-channel"].map(str::to_owned)).is_err());
         assert!(Args::parse(["mcp", "--claude-channel"].map(str::to_owned)).is_ok());
+        let words = HELP.split(|c: char| c != '-' && !c.is_ascii_alphanumeric());
+        for flag in words.filter(|word| word.len() > 2 && word.starts_with("--")) {
+            let known = Args::parse(["mcp", flag, "value"].map(str::to_owned));
+            assert!(known.is_ok(), "fern --help offers {flag}");
+        }
     }
     #[test]
     fn short_flags_and_bare_dashes_preserve_positionals() {

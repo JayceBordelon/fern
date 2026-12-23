@@ -1,9 +1,7 @@
 import {readFileSync} from "node:fs"
 import assert from "node:assert/strict"
 import {test} from "node:test"
-import {chrome,desktop} from "./sidebar-page.mjs"
-
-const options = {skip:chrome ? false : "Set CHROME_BIN to run Chromium",timeout:30000}
+import {desktop,options} from "./sidebar-page.mjs"
 
 function geometry() {
   const issues = []
@@ -109,8 +107,6 @@ for (const [width,height] of [[580,480],[1024,700],[1440,900]]) {
     await measure("folded")
     assert.ok(await evaluate('document.querySelector(".node .badge") !== null'))
     assert.equal(await evaluate("document.getAnimations().length"),0)
-    assert.equal(await evaluate('$("recents").title'),"Finish this reply first")
-    assert.equal(await evaluate('$("compose").title'),"Finish this reply first")
     await evaluate('$("sidebar-toggle").click()')
     assert.equal(await evaluate('$("sidebar").offsetWidth'),52)
     assert.equal(await evaluate('$("sidebar-toggle").getAttribute("aria-expanded")'),"false")
@@ -119,38 +115,71 @@ for (const [width,height] of [[580,480],[1024,700],[1440,900]]) {
     assert.equal(await evaluate('$("question").hasAttribute("data-context")'),true)
     await evaluate('keypress($("message"),"Escape")')
     assert.equal(await evaluate('$("question").hasAttribute("data-context")'),false)
-    assert.equal(await evaluate('calls.some(c=>c.args?.action?.type === "stop")'),false)
+    assert.equal(await evaluate('daemon.calls.some(({op})=>op==="stop")'),false)
   })
 }
 
 test("Pickup holds position and settlement waits for focus, a card and the pointer",options,async t => {
-  const {evaluate,send} = await desktop(t,1024,700,false)
+  const {evaluate,send,hold} = await desktop(t,1024,700,false)
   await evaluate("begin()")
   await evaluate('task(1),task(2),task(3),frame()')
+  // The only check of the height of a row and of the space between two.
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#tree .node"),row => [row.offsetTop,row.offsetHeight])'),
+    [[4,56],[60,70],[130,70],[200,70]])
   await evaluate('window.original=document.querySelector("[data-key=t2]"),window.topY=original.offsetTop')
+  await hold()
   await evaluate('task(2,{claimed_by:"w2",state:"in_progress"}),agent(2),frame()')
   assert.equal(await evaluate('document.querySelector("[data-key=t2]") === original && original.offsetTop === topY'),true)
   assert.equal(await evaluate('document.querySelectorAll(".moving .stalk").length'),1)
   await evaluate('original.focus(),keypress(original,"Enter")')
   assert.equal(await evaluate('$("card").hidden'),false)
+  // The messages at the row leave too, so from here only the card holds it. Without a hold a
+  // finished row leaves within half a second.
   await evaluate('task(2,{state:"done",claimed_by:"w2",result:"Passed"}),frame()')
-  const wait = ms => new Promise(resolve => setTimeout(resolve,ms))
-  await wait(1530)
+  await evaluate("pass(5000)")
+  assert.equal(await evaluate('document.querySelectorAll(".flight").length'),0)
   assert.ok(await evaluate("original.isConnected"))
   await evaluate('keypress($("card"),"Escape")')
   assert.ok(await evaluate("document.activeElement === original"))
-  await wait(350)
+  await evaluate("pass(600)")
   assert.ok(await evaluate("original.isConnected"))
   const {x,y} = await evaluate("original.getBoundingClientRect().toJSON()")
   await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:x+20,y:y+10})
   await evaluate('$("message").focus()')
-  await wait(400)
+  await evaluate("pass(600)")
   assert.ok(await evaluate("original.isConnected"))
+  // A row that is on its way out comes back when it gets the focus.
+  const state = () => evaluate('[original.isConnected,original.classList.contains("leaving")]')
   await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:800,y:120})
-  await wait(750)
+  await evaluate("pass(250)")
+  assert.deepEqual(await state(),[true,true])
+  await evaluate("original.focus(),pass(600)")
+  assert.deepEqual(await state(),[true,false])
+  await evaluate('$("message").focus(),pass(600)')
   assert.equal(await evaluate("original.isConnected"),false)
+  // Nothing else holds this row, but its result is still on the way.
+  await evaluate('window.third=document.querySelector("[data-key=t3]"),task(3,{claimed_by:"w3",state:"in_progress"}),agent(3),frame()')
+  await evaluate('task(3,{state:"done",claimed_by:"w3",result:"Passed"}),frame()')
+  await evaluate("pass(1700)")
+  assert.deepEqual(await evaluate('[document.querySelectorAll(".flight").length > 0,third.isConnected]'),[true,true])
+  await evaluate("pass(5000)")
+  assert.equal(await evaluate("third.isConnected"),false)
   await evaluate('$("all-done").click()')
   assert.ok(await evaluate("original.isConnected && original.textContent.includes('Passed')"))
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
+test("With nothing running, the count gives the first queued task's reason as its row does",options,async t => {
+  const {evaluate} = await desktop(t,1024,700,false)
+  await evaluate("begin()")
+  const shown = steps => evaluate(steps+",frame().then(() => [$('models').textContent,"+
+    "document.querySelector('#tree .node[data-state=queued] .words')?.textContent])")
+  for (const [steps,reason] of [
+    ['task(1,{after:["t4"]}),task(2,{reason:"Agent limit reached"}),task(4,{state:"in_progress",claimed_by:"lead"})',"After t4"],
+    ['task(1,{state:"done"})',"Agent limit reached"],
+    ['row("queue",{paused:"Paused after 3 failures",running:0}),task(2)',"Paused"]
+  ]) assert.deepEqual(await shown(steps),[reason,"Queued · "+reason])
+  assert.equal((await shown('task(2,{state:"done"})'))[0],"No running agents")
   assert.deepEqual(await evaluate("errors"),[])
 })
 
@@ -205,10 +234,7 @@ test("Resize, persisted preferences, keyboard traversal and viewer expansion",op
 })
 
 test("Only a referred question adds chat context, preserved until cleared, relayed or resolved",options,async t => {
-  const {evaluate} = await desktop(t,1024,700,true,{model:"claude-opus-5-5",effort:"high"})
-  assert.equal(await evaluate('$("model").value'),"claude-opus-5-6")
-  assert.equal(await evaluate('$("effort").value'),"high")
-  assert.match(await evaluate('$("receipt").textContent'),/Opus 5.6/)
+  const {evaluate} = await desktop(t,1024,700,true)
   await evaluate("begin()")
   await evaluate('agent(1),task(1,{state:"in_progress",claimed_by:"w1"}),row("worker_state",{agent_id:"w1",state:"waiting",reason:"CI"}),frame()')
   assert.match(await evaluate('$("tree").textContent'),/Waiting on CI/)
@@ -224,9 +250,9 @@ test("Only a referred question adds chat context, preserved until cleared, relay
   await evaluate('$("message").value="Yes, exactly.",$("message").oninput(),$("question").querySelector("button").click()')
   assert.equal(await evaluate('$("message").value'),"Yes, exactly.")
   await evaluate('$("composer").requestSubmit(),frame()')
-  assert.match(await evaluate('calls.filter(c=>c.name==="chat_action").at(-1).args.action.text'),/> Use miles\?\n\nYes, exactly\.$/)
+  assert.match(await evaluate('daemon.calls.findLast(({op})=>op==="send").text'),/> Use miles\?\n\nYes, exactly\.$/)
   assert.equal(await evaluate('$("messages").textContent.includes("relayed")'),false)
-  await evaluate('chat("sent",{turn:"answer"}),mail({from:"lead",to:"w1",kind:"answer",re:q,text:"Yes"}),frame()')
+  await evaluate('mail({from:"lead",to:"w1",kind:"answer",re:q,text:"Yes"}),frame()')
   assert.equal(await evaluate('$("question").hidden'),true)
   assert.match(await evaluate('$("messages").textContent'),/relayed your answer to w1/)
   await evaluate('window.q=mail({from:"w1",to:"lead",kind:"question",text:"Use feet?",referred:true}),frame()')
@@ -285,31 +311,46 @@ test("An answer that comes too late says who was first and still reaches the Orc
   assert.deepEqual(await evaluate("errors"),[])
 })
 
+// The cost only shows with thousands of elements on the page.
 test("A long chat takes updates without restyling the page",options,async t => {
-  const {evaluate,send} = await desktop(t,1200,800)
-  await evaluate("begin()")
+  const {evaluate,send,hold} = await desktop(t,1200,800)
+  // The clock stands still, so the page draws the whole conversation in one go instead of over many frames.
+  await hold()
   await evaluate(`(()=>{
-    chat("done",{status:"completed"})
-    const items = Array.from({length:2000},(_,i) => ({id:"m"+i,role:i%2 ? "assistant" : "user",text:"Message **"+i+"**\\n\\n- one\\n- two"}))
-    chat("ready",{thread:"00000000-0000-4000-a000-000000000001",run,items})
-    frame()
-    chat("sent",{turn:"t"})
+    daemon.down = true
+    for (let i = 0; i < 1000; i++) daemon.past([{type:"turn",id:"q"+i,text:"Message "+i},
+      {type:"item",item:{id:"a"+i,role:"assistant",text:"Message **"+i+"**\\n\\n- one\\n- two"}},{type:"done",status:"completed",ms:10}])
+    daemon.start = () => 0
+    daemon.back()
+    return until(() => document.querySelectorAll("#messages .user").length === 1000)
+  })()`)
+  await evaluate(`(()=>{
+    chat("turn",{id:"t",text:"Next"})
     document.body.offsetHeight
   })()`)
   assert.ok(await evaluate("document.querySelectorAll('#chat *').length") > 6000)
   await send("Performance.enable")
   const styled = async () => (await send("Performance.getMetrics")).metrics.find(m => m.name === "RecalcStyleDuration").value*1000
-  const before = await styled()
-  await evaluate(`(()=>{
+  const cost = async code => {
+    const before = await styled()
+    await evaluate("(()=>{"+code+"})()")
+    return await styled()-before
+  }
+  const each = await cost(`
     for (let i = 0; i < 40; i++) {
       const status = i%2 ? "completed" : "inProgress"
       chat("item",{item:{role:"activity",id:"t/tool"+(i>>1),kind:"commandExecution",text:"ls",status}})
       document.body.offsetHeight
-    }
-  })()`)
-  // A :has() rule over every element cost 18 ms for each update here. It costs under 1 ms without.
-  const each = (await styled()-before)/40
-  assert.ok(each < 6,each+" ms of style per update")
+    }`)/40
+  const page = await cost(`
+    const sheet = document.createElement("style")
+    document.head.append(sheet)
+    for (let i = 0; i < 5; i++) {
+      sheet.textContent = "#chat * { outline-offset:"+i+"px }"
+      document.body.offsetHeight
+    }`)/5
+  // With a :has() rule over every element an update costs 80% of restyling the page, without one 2%.
+  assert.ok(each < page/8,each+" ms of style per update, "+page+" ms for the page")
 })
 
 test("Ending a client while it opens still closes its terminal",options,async t => {
@@ -322,7 +363,7 @@ test("Ending a client while it opens still closes its terminal",options,async t 
     $("launch").requestSubmit()
   })()`)
   const closes = () => evaluate('calls.filter(c=>c.name==="console_close").length')
-  await evaluate('new Promise(done=>{const wait=()=>calls.some(c=>c.name==="console_open")?done():setTimeout(wait,5);wait()})')
+  await evaluate('until(() => calls.some(c => c.name === "console_open"))')
   await evaluate('$("end-client").click(),$("confirm-close").close("end"),frame()')
   assert.equal(await closes(),1)
   await evaluate('open_now(run),frame()')
@@ -356,7 +397,7 @@ test("Chat routes workspace links and live requests to the viewer without replay
   await evaluate('chat("view_request",{replay:true,request:{path:"old.md"}})')
   assert.deepEqual(await evaluate("requests.map(({path,line,endLine})=>[path,line,endLine])"),
     [["src/main.rs",3,6],["out.html",2,5]])
-  assert.ok(await evaluate("requests.every(request=>request.run===run && request.key)"))
+  assert.ok(await evaluate("requests.every(request=>request.run===run)"))
   await evaluate('document.dispatchEvent(new CustomEvent("fern-link",{detail:{href:"https://example.com"}}))')
   assert.ok(await evaluate('$("reference").open'))
   assert.deepEqual(await evaluate("errors"),[])
@@ -417,6 +458,30 @@ test("An agent card names the recipients and offers only confirmed worktrees",op
   assert.deepEqual(await evaluate("errors"),[])
 })
 
+test("The card of a finished agent says when its worktree is gone and offers what is left",options,async t => {
+  const {evaluate} = await desktop(t,1024,700)
+  await evaluate("begin()")
+  for (const [n,folder,group,line,offered] of [
+    [1,"Uncommitted changes.",{removed:false,files:{a:"M"}},"Worktree kept. Uncommitted changes.",true],
+    [2,null,{removed:true,files:{a:"M"}},"Worktree removed, branch kept.",true],
+    [3,null,{removed:true,notice:"Worktree and branch removed."},"Worktree and branch removed.",false]
+  ]) {
+    const card = await evaluate(`(async()=>{
+      daemon.groups = [${JSON.stringify({author:"w"+n,...group})}]
+      agent(${n},{workspace:"own"})
+      task(${n},{claimed_by:"w${n}",state:"in_progress"})
+      await frame()
+      document.querySelector("[data-key=t${n}]").click()
+      task(${n},{claimed_by:"w${n}",state:"done",folder:${JSON.stringify(folder)}})
+      await until(() => $("card-body").textContent.includes(${JSON.stringify(line)}))
+      return {body:$("card-body").innerText,offered:!$("changes").hidden}
+    })()`)
+    assert.equal(card.offered,offered,line)
+    assert.equal(card.body.split("\n").filter(text => /removed|kept/.test(text)).length,1)
+  }
+  assert.deepEqual(await evaluate("errors"),[])
+})
+
 test("The viewer button has its own icon and says whether it opens or closes",options,async t => {
   const expand = [...readFileSync(new URL("../ui/viewer.js",import.meta.url),"utf8").matchAll(/(?:expand|restore):"([^"]+)"/g)].map(([,path]) => path)
   assert.equal(expand.length,2)
@@ -426,7 +491,7 @@ test("The viewer button has its own icon and says whether it opens or closes",op
       const shape = id => Array.from($(id).querySelectorAll("svg")).filter(svg=>svg.getClientRects().length).map(svg=>svg.innerHTML)
       const svg = Array.from($("viewer-toggle").querySelectorAll("svg")).find(svg=>svg.getClientRects().length), style = getComputedStyle(svg)
       return {icon:shape("viewer-toggle"),side:shape("sidebar-toggle"),
-        size:style.width,stroke:style.strokeWidth,fill:style.fill,near:(({width,strokeWidth}) => [width,strokeWidth])(getComputedStyle($("recents").querySelector("svg"))),name:$("viewer-toggle").ariaLabel,title:$("viewer-toggle").title,open:$("viewer-toggle").ariaExpanded}
+        size:style.width,stroke:style.strokeWidth,fill:style.fill,near:(({width,strokeWidth}) => [width,strokeWidth])(getComputedStyle($("settings").querySelector("svg"))),name:$("viewer-toggle").ariaLabel,title:$("viewer-toggle").title,open:$("viewer-toggle").ariaExpanded}
     })()`)
     const closed = await look()
     await evaluate('$("viewer-toggle").click()')

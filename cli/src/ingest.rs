@@ -1601,13 +1601,23 @@ mod tests {
     }
 
     #[test]
-    fn dedupe_number_text_matches_javascript_json_number_ranges() {
-        let number = |value| Number::from_f64(value).unwrap();
-        assert_eq!(js_number(&number(1e-6)), "0.000001");
-        assert_eq!(js_number(&number(1e-7)), "1e-7");
-        assert_eq!(js_number(&number(1e20)), "100000000000000000000");
-        assert_eq!(js_number(&number(1e21)), "1e+21");
-        assert_eq!(js_number(&number(-0.0)), "0");
+    fn dedupe_keys_hash_the_text_javascript_would_write() {
+        let cases = [
+            (json!(1e-6), "0.000001"),
+            (json!(1e-7), "1e-7"),
+            (json!(1e20), "100000000000000000000"),
+            (json!(1e21), "1e+21"),
+            (json!(-0.0), "0"),
+            (
+                json!(["r", null, [["ok", true], ["n", 1.0]], {"a": "\"", "b": []}]),
+                r#"["r",null,[["ok",true],["n",1]],{"a":"\"","b":[]}]"#,
+            ),
+        ];
+        for (value, wanted) in cases {
+            let mut text = String::new();
+            json_stringify(&value, &mut text);
+            assert_eq!(text, wanted, "ingest.rs, dedupe text of {value}");
+        }
     }
 
     fn claude_main_request(run: &str, session: &str) -> Vec<u8> {
@@ -1791,6 +1801,42 @@ mod tests {
             .unwrap();
         assert_eq!(events(&next)[0]["run_id"], "r7");
         assert_eq!(events(&next)[0]["agent_id"], MAIN);
+    }
+
+    #[test]
+    fn a_hook_names_the_owner_of_a_new_session_and_keeps_a_known_one() {
+        // Telemetry that names neither a run nor an agent.
+        let bare = || {
+            let attrs = vec![
+                log_attr_string("event.name", "api_request"),
+                log_attr_string("session.id", "s1"),
+                log_attr_string("model", "claude-opus-5-5"),
+                log_attr_string("query_source", "sdk"),
+            ];
+            let service = vec![attr_string("service.name", "claude-code")];
+            request(service, vec![log_record(None, attrs, None)])
+        };
+        let hook = json!({"session_id":"s1","hook_event_name":"Stop"});
+        for (name, known, worker, owner) in [
+            ("the Orchestrator's hook", None, None, MAIN),
+            ("an agent's hook", None, Some("w1"), "w1"),
+            (
+                "a hook of a session that has an owner",
+                Some("w2"),
+                None,
+                "w2",
+            ),
+        ] {
+            let mut ingest = Ingest::new(HashMap::new());
+            if let Some(agent) = known {
+                ingest.worker_session("r1", agent, "s1");
+            }
+            ingest.hook_from(&hook, Some("r1"), worker, 1).unwrap();
+            let output = ingest.logs(&bare(), "", 2).unwrap();
+            let event = events(&output)[0];
+            assert_eq!(event["run_id"], "r1", "ingest.rs, run after {name}");
+            assert_eq!(event["agent_id"], owner, "ingest.rs, agent after {name}");
+        }
     }
 
     #[test]

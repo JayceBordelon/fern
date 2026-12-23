@@ -12,6 +12,7 @@ use std::{
     ptr,
     sync::{Arc, Mutex, Weak},
     thread,
+    time::Duration,
 };
 
 const LIMIT: usize = 128 * 1024;
@@ -62,7 +63,7 @@ impl Console {
                         emit(json!({"key":key,"type":"output","bytes":bytes}));
                     })
                     .or_else(|_| child.stop());
-                drop(terminal);
+                drop((terminal, child));
                 let _ = done.send(());
                 let code = status.map_or(1, |s| {
                     s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
@@ -109,9 +110,7 @@ impl Console {
         let session = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(session) = session {
             drop(session.wake);
-            let _ = session
-                .stopped
-                .recv_timeout(std::time::Duration::from_millis(500));
+            let _ = session.stopped.recv_timeout(Duration::from_millis(500));
         }
     }
 
@@ -172,7 +171,7 @@ fn spawn(mut command: Command, cols: u16, rows: u16) -> io::Result<(File, Group)
     command
         .stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)
-        .stderr(slave);
+        .stderr(slave.try_clone()?);
     // SAFETY: stdio is already installed. Only make the two system calls and
     // capture errno in the forked child, without allocating or taking locks.
     unsafe {
@@ -183,22 +182,37 @@ fn spawn(mut command: Command, cols: u16, rows: u16) -> io::Result<(File, Group)
             Ok(())
         });
     }
-    Ok((master, Group(command.spawn()?)))
+    let child = command.spawn()?;
+    Ok((master, Group { child, slave }))
 }
 
 // Keep signalling and reaping with one owner, even if the I/O thread fails to start.
-struct Group(Child);
+struct Group {
+    child: Child,
+    // macOS throws unread output away soon after the last program closes the terminal.
+    // With this descriptor open it stays, and the exit of the program waits until it is read.
+    slave: File,
+}
 
 impl Group {
     fn stop(&mut self) -> io::Result<ExitStatus> {
-        if let Some(status) = self.0.try_wait()? {
+        if let Some(status) = self.child.try_wait()? {
             return Ok(status);
         }
         // SAFETY: setsid made this unreaped child the leader of a private group.
-        if unsafe { libc::killpg(self.0.id() as libc::pid_t, libc::SIGKILL) } < 0 {
-            self.0.kill()?;
+        if unsafe { libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL) } < 0 {
+            self.child.kill()?;
         }
-        self.0.wait()
+        loop {
+            // Nobody reads the rest, so discard it or the exit never completes. Again each
+            // time, because a background process can still write.
+            // SAFETY: the descriptor is live. A failure leaves nothing to discard.
+            unsafe { libc::tcflush(self.slave.as_raw_fd(), libc::TCOFLUSH) };
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(status);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -226,9 +240,9 @@ impl Terminal {
             revents: 0,
         });
         loop {
-            // A descendant may hold the slave open. Once the child exits, drain
-            // any available bytes without waiting for another hangup.
-            let status = child.0.try_wait()?;
+            // The slave stays open here, and maybe in a descendant. Once the child exits,
+            // drain any available bytes without waiting for a hangup.
+            let status = child.child.try_wait()?;
             let timeout = if status.is_some() { 0 } else { 100 };
             // SAFETY: both poll entries are initialized and borrowed for this call.
             let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
@@ -280,8 +294,9 @@ impl Terminal {
 mod tests {
     use super::*;
     use std::{
+        fs,
         sync::mpsc::{self, Receiver},
-        time::Duration,
+        time::Instant,
     };
 
     fn open(console: &Console, key: u64, program: &str, arg: &str) -> Receiver<Value> {
@@ -344,6 +359,165 @@ mod tests {
         let console = Console::default();
         let rx = open(&console, 1, "/usr/bin/printf", r"\377\000\101");
         assert_eq!(finish(rx, 1, 0), [255, 0, b'A']);
+    }
+
+    /// A program in a terminal that nobody reads until the test does.
+    fn unread(program: &str, args: &[&str]) -> (Terminal, Group) {
+        let mut command = Command::new(program);
+        command.env_clear().args(args);
+        let (master, child) = spawn(command, 80, 24).unwrap();
+        let pending = Mutex::default();
+        (Terminal { master, pending }, child)
+    }
+
+    fn until(what: &str, mut seen: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !seen() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never saw {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The process id that a shell prints on its first line.
+    fn first_line(terminal: &Terminal) -> libc::pid_t {
+        let mut line = Vec::new();
+        until("a process id", || {
+            let mut byte = [0];
+            while (&terminal.master).read(&mut byte).is_ok_and(|n| n == 1) {
+                line.extend(byte);
+                if byte == *b"\n" {
+                    return true;
+                }
+            }
+            false
+        });
+        String::from_utf8(line).unwrap().trim().parse().unwrap()
+    }
+
+    fn alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn end(pid: libc::pid_t) {
+        // SAFETY: the test started this process. That it is already gone is fine.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    #[test]
+    fn a_late_reader_gets_all_output_and_then_the_end() {
+        let numbers: String = (1..=100).map(|n| format!("{n}\r\n")).collect();
+        let cases = [
+            (
+                "raw bytes",
+                "/usr/bin/printf",
+                r"\377\000\101",
+                &b"\xff\0A"[..],
+            ),
+            ("a hundred lines", "/usr/bin/seq", "100", numbers.as_bytes()),
+        ];
+        let started = cases.map(|(_, program, arg, _)| unread(program, &[arg]));
+        // Not a wait: macOS threw the output away about 0.6 s after the program had closed the
+        // terminal, so reading starts later than that.
+        thread::sleep(Duration::from_millis(1200));
+        for ((name, _, _, wanted), (terminal, mut child)) in cases.into_iter().zip(started) {
+            let (reader, _wake) = io::pipe().unwrap();
+            let output = std::cell::RefCell::new(Vec::new());
+            let status = terminal.drive(reader, &mut child, |bytes| {
+                output.borrow_mut().extend_from_slice(bytes);
+            });
+            assert_eq!(status.unwrap().code(), Some(0), "pty.rs, {name}");
+            assert_eq!(output.into_inner(), wanted, "pty.rs, {name}");
+        }
+    }
+
+    #[test]
+    fn nothing_waits_for_output_that_nobody_reads() {
+        // `-m` gives the background process a group of its own, which a stop does not reach.
+        let job = "sleep 30 & echo $!; exec yes";
+        let writer = "sh -c 'echo $$; exec yes' & exec sleep 30";
+        let mut failed = Vec::new();
+        for (name, script) in [
+            ("a program", "echo $$; exec yes"),
+            ("a program and a silent background process", job),
+            ("a silent program and a background process", writer),
+        ] {
+            let (terminal, mut child) = unread("/bin/sh", &["-mc", script]);
+            let leader = child.child.id() as libc::pid_t;
+            let other = first_line(&terminal);
+            let (done, stopped) = mpsc::channel();
+            thread::spawn(move || {
+                let status = child.stop();
+                drop(child);
+                let _ = done.send(status.unwrap().signal());
+            });
+            let signal = stopped.recv_timeout(Duration::from_secs(5));
+            let left = alive(leader);
+            if other != leader {
+                end(other);
+            }
+            if signal != Ok(Some(libc::SIGKILL)) || left {
+                failed.push(format!(
+                    "{name}: expected the end by signal 9, got {signal:?}, still there: {left}"
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "pty.rs\n{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn a_program_killed_while_output_waits_still_ends() {
+        let (terminal, mut child) = unread("/usr/bin/yes", &[]);
+        until("output", || {
+            (&terminal.master).read(&mut [0]).is_ok_and(|n| n == 1)
+        });
+        end(child.child.id() as libc::pid_t);
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let (reader, _wake) = io::pipe().unwrap();
+            let status = terminal.drive(reader, &mut child, |_| {});
+            let _ = done.send(status.unwrap().signal());
+        });
+        let signal = ended.recv_timeout(Duration::from_secs(5));
+        assert_eq!(signal, Ok(Some(libc::SIGKILL)));
+    }
+
+    #[test]
+    fn a_background_process_does_not_hold_the_console() {
+        let (tx, rx) = mpsc::channel();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' HUP; sleep 30 & echo $!"]);
+        let send = move |event| drop(tx.send(event));
+        let console = Console::default();
+        console.open(1, command, 80, 24, send).unwrap();
+        let output = finish(rx, 1, 0);
+        let pid = String::from_utf8(output).unwrap().trim().parse().unwrap();
+        assert!(alive(pid), "pty.rs: the background process ended too");
+        end(pid);
+    }
+
+    #[test]
+    fn a_console_leaves_no_descriptor_in_a_program_or_in_fern() {
+        let open_files = || fs::read_dir("/dev/fd").unwrap().count();
+        let before = open_files();
+        // What a program finds without a terminal, because the test may have inherited some.
+        let plain = Command::new("/bin/ls").arg("/dev/fd").output().unwrap();
+        let names = |bytes: Vec<u8>| -> Vec<String> {
+            let text = String::from_utf8(bytes).unwrap();
+            text.split_whitespace().map(str::to_owned).collect()
+        };
+        let plain = names(plain.stdout);
+        let consoles: Vec<_> = (0..50).map(|_| Console::default()).collect();
+        let opened: Vec<_> = (0..)
+            .zip(&consoles)
+            .map(|(key, console)| (key, open(console, key, "/bin/ls", "/dev/fd")))
+            .collect();
+        for (key, rx) in opened {
+            let found = names(finish(rx, key, 0));
+            assert_eq!(found, plain, "pty.rs, console {key}");
+        }
+        drop(consoles);
+        assert_eq!(open_files(), before, "pty.rs, open files after 50 consoles");
     }
 
     #[test]

@@ -30,8 +30,6 @@ work = Path(tempfile.mkdtemp(dir=dist, prefix=".chat-test-"))
 copy = work / "desktop"
 rust = copy / "src-tauri"
 src = rust / "src"
-home = work / "home"
-home.mkdir()
 for folder in ["cli", "assets", "prompts", "defaults"]:
     (work / folder).symlink_to(desktop.parent / folder)
 shutil.copytree(desktop / "ui", copy / "ui")
@@ -48,45 +46,81 @@ def swap(path, before, after, expected=1):
     path.write_text(text.replace(before, after))
 
 
+main = src / "main.rs"
 if not args.native:
+    clients = work / "clients"
+    clients.mkdir()
     for driver in ["codex", "claude", "agy"]:
-        shutil.copyfile(desktop / "tests" / "stream-fixture.py", work / driver)
-        (work / driver).chmod(0o700)
-    # The offline bridge cannot read worktrees or load files.
-    shutil.copyfile(desktop / "tests" / "pane.mjs", copy / "ui" / "viewer.js")
+        shutil.copyfile(desktop.parent / "cli" / "tests" / "fixtures" / "stream-fixture.py", clients / driver)
+        (clients / driver).chmod(0o700)
     shutil.copyfile(desktop / "tests" / "frame-probe.js", copy / "ui" / "probe.js")
     swap(copy / "ui" / "app.js", "const bridge = window.__TAURI__;",
          'import {probeBridge as bridge} from "./probe.js";')
-    # Disable native client launches. Route each chat protocol to a private stand-in.
-    swap(src / "main.rs", "            console::console_open,", "")
-    # Stand-ins must never talk to the installed daemon or inspect configured MCP servers.
-    swap(src / "history.rs", "const FIXTURE: bool = false;", "const FIXTURE: bool = true;")
-    swap(src / "live.rs", "    fern::daemon_url()\n}", '    "http://127.0.0.1:1"\n}')
-    quote = lambda path: json.dumps(str(path), ensure_ascii=False)
-    swap(src / "diagnostics.rs", "fern::state_dir()", f"std::path::PathBuf::from({quote(home)})", expected=2)
-    swap(src / "chat.rs", '"workspace":workspace', '"workspace":'+quote(home))
-    fields = ",".join(f"{name}: Some({quote(work/name)}.into())" for name in ["codex","claude","agy"])
-    swap(src / "chat.rs", "    wait_for_service(&tools, emit).await?;", "    let tools=Tools{"+fields+",..tools};")
+    # The app, its daemon and its terminal find only the stand-ins.
+    found = ",".join(json.dumps(str(path), ensure_ascii=False)+".into()" for path in [clients, "/usr/bin", "/bin"])
+    swap(src / "paths.rs", "    find_in(dirs, &app, &excluded)", "    find_in(vec!["+found+"], &app, &[])")
+    swap(main, "fn main() {", (desktop / "tests" / "fixture.rs").read_text()+"\nfn main() {\n    isolate();")
 if args.self_test:
     shutil.copyfile(desktop / "tests" / "webview.js", copy / "ui" / "webview.js")
-    swap(copy / "ui/chat.js", "  const info=await invoke(\"chat_info\");",
-         "  localStorage.removeItem(routeKey);\n  const info=await invoke(\"chat_info\");")
+    # An earlier run left its settings in the webview.
+    clear = "localStorage.clear();" if args.native else 'if(!await invoke("fixture_stage"))localStorage.clear();'
+    swap(copy / "ui/chat.js", "async function start(){\n", "async function start(){\n  "+clear+"\n")
     swap(copy / "ui" / "index.html", "</head>", '<script type="module" src="./webview.js"></script>\n</head>')
-    swap(src / "main.rs", "fn main() {", """#[tauri::command]
+    swap(main, "fn main() {", """#[tauri::command]
 fn fixture_done(ok: bool, summary: String) {
     println!("WEBVIEW {summary}");
+    """ + ("" if args.native else "clean_up();") + """
     std::process::exit(if ok { 0 } else { 1 });
 }
 fn main() {""")
-    swap(src / "main.rs", "            render_failed,", "            fixture_done, render_failed,")
-    swap(src / "main.rs", "            let window = app.config()", "            let mut window = app.config()")
-    swap(src / "main.rs", "            let _view = WebviewWindowBuilder::from_config", """            if std::env::args_os().any(|s| s == "--narrow") {
+    swap(main, "            render_failed,", "            fixture_done, render_failed,")
+    swap(main, "            let window = app.config()", "            let mut window = app.config()")
+    swap(main, "            let view = WebviewWindowBuilder::from_config", """            if std::env::args_os().any(|s| s == "--narrow") {
                 window.width = 620.;
                 window.height = 540.;
             }
-            let _view = WebviewWindowBuilder::from_config""")
-    # macOS suspends animation frames when the benchmark is behind another window.
-    swap(src / "main.rs", "            Ok(())", "            #[cfg(target_os = \"macos\")]\n            _view.set_always_on_top(true)?;\n            _view.set_focus()?;\n            Ok(())")
+            let view = WebviewWindowBuilder::from_config""")
+    if not args.native:
+        swap(main, "fn main() {", (desktop / "tests" / "journeys.rs").read_text()+"\nfn main() {")
+        swap(main, "            fixture_done, render_failed,",
+             "            fixture_stage, fixture_reopen, fixture_launch, fixture_exported, fixture_terminal, fixture_done, render_failed,")
+        swap(main, "            app.state::<pty::Console>().shutdown();", "            app.state::<pty::Console>().shutdown();\n            reopen();")
+        # The page waits for an answer that changes nothing on it.
+        swap(copy / "ui/chat.js", "const invoke=(name,params)=>window.__TAURI__.core.invoke(name,params);",
+             """const invoke=async(name,params)=>{
+  const reply=await window.__TAURI__.core.invoke(name,params);
+  document.dispatchEvent(new CustomEvent("fixture-answer",{detail:params?.body?.op}));
+  return reply;
+};""")
+        # Nobody can answer the dialog of the system. Everything behind it is real.
+        swap(src / "history.rs", """rfd::AsyncFileDialog::new()
+        .set_title("Export event log")
+        .set_file_name("fern-activity.jsonl")
+        .save_file()
+        .await
+""", """Some(rfd::FileHandle::from(fern::state_dir().join("export.jsonl")))
+""")
+    if args.native:
+        # macOS suspends animation frames when the benchmark is behind another window.
+        swap(main, "            only.listen(", "            #[cfg(target_os = \"macos\")]\n            view.set_always_on_top(true)?;\n            view.set_focus()?;\n            only.listen(")
+    elif mac:
+        # Nobody has to see this window. It stays beside the screen, takes no focus and has no icon in
+        # the Dock. WebKit draws it as if it were in front, even while the screen is locked.
+        swap(main, "            let view = WebviewWindowBuilder::from_config", """            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            (window.x, window.y, window.visible) = (Some(-20000.), Some(0.), false);
+            let view = WebviewWindowBuilder::from_config""")
+        swap(main, "            only.listen(", """            view.with_webview(|view| unsafe {
+                use objc2::{msg_send, runtime::AnyObject};
+                let page = &*view.inner().cast::<AnyObject>();
+                let _: () = msg_send![page, _setWindowOcclusionDetectionEnabled: false];
+                let window = &*view.ns_window().cast::<AnyObject>();
+                let _: () = msg_send![window, orderBack: std::ptr::null::<AnyObject>()];
+            })?;
+            only.listen(""")
+        # A second launch would take the focus.
+        swap(main, "                let _ = view.set_focus();\n", "")
+    else:
+        swap(main, "            only.listen(", "            view.set_focus()?;\n            only.listen(")
 
 if args.visual:
     if not args.self_test or not mac:
@@ -96,12 +130,11 @@ if args.visual:
                     "-o",str(native)],check=True)
     swap(rust / "build.rs", "fn main() {", """fn main() {
     println!("cargo:rustc-link-arg={}/snapshot.o",env!("CARGO_MANIFEST_DIR"));""")
-    swap(src / "main.rs", "fn main() {", (desktop / "tests/snapshot.rs").read_text()+"\nfn main() {")
-    swap(src / "main.rs", "fixture_done, render_failed,", "fixture_snapshot, fixture_done, render_failed,")
+    swap(main, "fn main() {", (desktop / "tests/snapshot.rs").read_text()+"\nfn main() {")
+    swap(main, "fixture_done, render_failed,", "fixture_snapshot, fixture_done, render_failed,")
     swap(copy / "ui/webview.js", "const visual=false;", "const visual=true;")
 
 if args.native:
-    main = src / "main.rs"
     swap(main, "fn main() {", (desktop / "tests/native.rs").read_text()+"\nfn main() {\n    guard_native_test();")
     swap(main, "fixture_snapshot, fixture_done,", "native_event, fixture_snapshot, fixture_done,")
     swap(main, "fn fixture_done(ok:", "fn fixture_done(app: tauri::AppHandle, ok:")
@@ -121,36 +154,30 @@ data = json.loads(config.read_text())
 data["identifier"] = identifier
 data["app"]["windows"][0]["title"] = name
 if args.self_test:
-    data["app"]["windows"][0].update(resizable=False, maximizable=False)
+    # WebKit would stop the timers of a page that nobody sees.
+    data["app"]["windows"][0].update(resizable=False, maximizable=False, backgroundThrottling="disabled")
 config.write_text(json.dumps(data))
 target = Path(os.environ.get("CARGO_TARGET_DIR", desktop / "src-tauri" / "target")).resolve()
 profile = "release" if args.release else "debug"
 command = ["cargo","build","--locked","--offline","-j2"]
 if args.release:
     command.append("--release")
-subprocess.run(command,cwd=rust,
-               env={**os.environ,"CARGO_TARGET_DIR":str(target)},check=True)
+build = {**os.environ,"CARGO_TARGET_DIR":str(target)}
+subprocess.run(command,cwd=rust,env=build,check=True)
+subprocess.run(command+["--bin","fern"],cwd=desktop.parent,env=build,check=True)
 app = work / (name+".app")
 bin_dir = app / "Contents" / "MacOS" if mac else work / "bin"
 bin_dir.mkdir(parents=True)
 binary = bin_dir / "fern-desktop"
 shutil.copy2(target / profile / "fern-desktop", binary)
-if str(rust if args.native else work / "codex").encode() not in binary.read_bytes():
+if str(rust if args.native else clients).encode() not in binary.read_bytes():
     sys.exit("Could not verify isolation of the compiled chat fixture.")
+engine = bin_dir / "fern"
+shutil.copy2(target / profile / "fern", engine)
 if not mac:
-    shutil.copy2(work / "codex", bin_dir / "fern")
     print(binary)
     sys.exit(0)
-stub = bin_dir / "fern"
-if args.native:
-    subprocess.run(command+["--bin","fern"],cwd=desktop.parent,
-                   env={**os.environ,"CARGO_TARGET_DIR":str(target)},check=True)
-    shutil.copy2(target / profile / "fern", stub)
-else:
-    # The fixture needs an executable sibling for discovery. Never copy a live CLI.
-    subprocess.run(["/usr/bin/clang","-x","c","-","-o",str(stub)],
-                   input=b"int main(void) { return 1; }",check=True)
-subprocess.run(["codesign","--force","--sign","-","--timestamp=none",str(stub)],check=True)
+subprocess.run(["codesign","--force","--sign","-","--timestamp=none",str(engine)],check=True)
 (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
     "CFBundleIdentifier":identifier, "CFBundleName":name, "CFBundlePackageType":"APPL",
     "CFBundleExecutable":"fern-desktop", "CFBundleVersion":"1", "NSHighResolutionCapable":True

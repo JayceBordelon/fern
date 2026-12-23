@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, MutexGuard, oneshot};
 use crate::account::{self, NOTICE_VERSION, SHARING, SUPABASE_URL};
 use crate::failures::to_router_failure;
 use crate::router::failure_cutoff;
-use crate::store::Store;
+use crate::store::{KEPT_FAILURES, Store};
 
 const FLUSH_ROWS: i64 = 100;
 const BASE_BACKOFF_MS: i64 = 2_000;
@@ -78,6 +78,8 @@ impl Drop for Ticket {
 #[derive(Default)]
 struct State {
     recent: BTreeMap<String, Value>,
+    /// The stored failures are in `recent`, which happens once in the life of the daemon.
+    restored: bool,
     loaded: bool,
     last_user: Option<String>,
     last_notice: Option<f64>,
@@ -237,11 +239,27 @@ impl Syncer {
 
     pub async fn note_failure(&self, failure: Value, id: &str) {
         self.sharing_snapshot().await;
-        self.state
-            .lock()
-            .await
-            .recent
-            .insert(id.to_owned(), failure);
+        // Held until the record is stored, so of two reports the same one wins here and on disk.
+        let _snapshot_guard = self.snapshot_lock.lock().await;
+        let user = {
+            let mut state = self.state.lock().await;
+            state.recent.insert(id.to_owned(), failure.clone());
+            if state.recent.len() > KEPT_FAILURES {
+                let last = |f: &Value| f["at"].as_i64().max(f["quotaUntil"].as_i64());
+                let oldest = state.recent.iter().min_by_key(|(_, f)| last(f));
+                let oldest = oldest.map(|(id, _)| id.clone());
+                oldest.and_then(|id| state.recent.remove(&id));
+            }
+            state.last_user.clone()
+        };
+        let now = self.now();
+        let saved = self
+            .store
+            .save_failure(user, id.to_owned(), failure, failure_cutoff(now), now)
+            .await;
+        if let Err(error) = saved {
+            eprintln!("fern: could not store a failure, so a restart forgets it: {error}");
+        }
     }
 
     pub async fn counts(&self) -> Value {
@@ -412,10 +430,32 @@ impl Syncer {
         state.last_user.clone_from(&user);
         state.last_notice = notice;
         state.last_share = share;
+        let restored = state.restored;
+        drop(state);
+        if !restored {
+            self.restore_failures(user.clone()).await;
+        }
         SharingSnapshot {
             session,
             user,
             share,
+        }
+    }
+
+    /// Loads what an earlier daemon stored for this account. The caller holds `snapshot_lock`.
+    async fn restore_failures(&self, user: Option<String>) {
+        let now = self.now();
+        let stored = self.store.failures(user, failure_cutoff(now), now).await;
+        match stored {
+            Ok(stored) => {
+                let mut state = self.state.lock().await;
+                for (id, failure) in stored {
+                    // After a failed read, this daemon can know a later report of the same failure.
+                    state.recent.entry(id).or_insert(failure);
+                }
+                state.restored = true;
+            }
+            Err(error) => eprintln!("fern: could not read the stored failures: {error}"),
         }
     }
 

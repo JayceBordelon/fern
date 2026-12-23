@@ -90,10 +90,10 @@ struct State {
 
 #[derive(Clone, Default)]
 struct Logins {
-    claude: bool,
     codex: Option<PathBuf>,
     agy: Option<PathBuf>,
-    timeouts: Vec<(&'static str, String)>,
+    /// Why each client that is missing above cannot be used.
+    missing: Vec<(&'static str, &'static str)>,
 }
 
 impl Default for Inner {
@@ -118,22 +118,23 @@ impl Default for Inner {
 }
 
 impl Usage {
-    /// Quotas from a new read. A provider whose read failed is left out until a later one succeeds.
+    /// Quotas from a new read.
     #[cfg(test)]
     async fn available(&self) -> Result<Value> {
-        self.route(None, None).await
+        self.pools(None).await
     }
 
-    /// Quotas for routing, from a read of the last few seconds when there is one.
-    pub(crate) async fn available_for(&self, model: Option<&str>) -> Result<Value> {
+    /// Quotas by pool, from a read of the last few seconds when there is one. The pool of a client
+    /// that cannot be used holds the reason in place of its quotas.
+    pub(crate) async fn recent(&self) -> Result<Value> {
         let recent = lock(&self.inner.recent)
             .clone()
             .filter(|(at, _)| at.elapsed() < SHARED)
             .map(|(_, logins)| logins);
-        self.route(model, recent).await
+        self.pools(recent).await
     }
 
-    async fn route(&self, model: Option<&str>, recent: Option<Logins>) -> Result<Value> {
+    async fn pools(&self, recent: Option<Logins>) -> Result<Value> {
         if lock(&self.inner.state).stopped {
             return Ok(json!({}));
         }
@@ -151,32 +152,29 @@ impl Usage {
         if state.stopped {
             return Ok(json!({}));
         }
-        Self::routes(&state, logins, model)
+        Ok(Self::by_pool(&state, &logins))
     }
 
-    fn routes(state: &State, logins: Logins, model: Option<&str>) -> Result<Value> {
-        let mut available = serde_json::Map::new();
-        if logins.claude {
-            available.insert("claude".to_owned(), rows_value(&state.pools.claude));
-        }
-        if logins.codex.is_some() && state.codex_valid {
-            available.insert("codex".to_owned(), rows_value(&state.pools.codex));
-        }
-        if logins.agy.is_some() && state.agy_valid {
-            available.insert("gemini".to_owned(), rows_value(&state.pools.gemini));
-            available.insert("3p".to_owned(), rows_value(&state.pools.third_party));
-        }
-        // Surface discovery failures for the requested model without disabling
-        // unrelated clients during automatic routing.
-        for (name, reason) in logins.timeouts {
-            if model.map_or_else(
-                || available.is_empty(),
-                |m| crate::router::driver_model(name, m),
-            ) {
-                bail!("{reason}");
+    fn by_pool(state: &State, logins: &Logins) -> Value {
+        let pool = |client: &str, read: bool, rows: &[QuotaRow]| {
+            let name = crate::commands::driver_name(client);
+            match logins
+                .missing
+                .iter()
+                .find(|(missing, _)| *missing == client)
+            {
+                Some((_, why)) => format!("{name} {why}").into(),
+                None if !read => format!("{name} did not report its quota").into(),
+                None => rows_value(rows),
             }
-        }
-        Ok(Value::Object(available))
+        };
+        let pools = &state.pools;
+        json!({
+            "claude": pool("claude", true, &pools.claude),
+            "codex": pool("codex", state.codex_valid, &pools.codex),
+            "gemini": pool("agy", state.agy_valid, &pools.gemini),
+            "3p": pool("agy", state.agy_valid, &pools.third_party),
+        })
     }
 
     pub async fn refresh(&self) -> Result<()> {
@@ -356,22 +354,24 @@ async fn check_logins(
         Ok(status.map(|s| (exe, s)))
     };
     let (claude, codex, agy) = tokio::join!(check("claude"), check("codex"), check("agy"));
-    let mut timeouts = Vec::new();
-    let mut record = |name, result: Result<_>| match result {
-        Ok(login) => login,
-        Err(error) => {
-            if error.is::<tokio::time::error::Elapsed>() {
-                timeouts.push((name, error.to_string()));
+    let mut missing = Vec::new();
+    let mut record = |name, result: Result<_>| {
+        let why = match result {
+            Ok(Some(login)) => return Some(login),
+            Ok(None) => "is not signed in",
+            Err(error) if error.is::<tokio::time::error::Elapsed>() => {
+                "did not answer the version check"
             }
-            None
-        }
+            Err(_) => "is not installed",
+        };
+        missing.push((name, why));
+        None
     };
     let claude = record("claude", claude);
     let logins = Logins {
-        claude: claude.is_some(),
         codex: record("codex", codex).map(|(path, _)| path),
         agy: record("agy", agy).map(|(path, _)| path),
-        timeouts,
+        missing,
     };
     {
         let mut state = lock(state);
@@ -1064,32 +1064,35 @@ mod tests {
         );
     }
 
+    /// A client of its own for one test, and the folder it lives in.
     #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn codex_fixture_runs_initialize_read_and_cleanup() {
+    fn client(name: &str, script: &str) -> (tempfile::TempDir, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("codex");
-        std::fs::write(
-            &executable,
-            r#"#!/bin/sh
-read -r initialize
+        let executable = directory.path().join(name);
+        std::fs::write(&executable, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (directory, executable)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_codex_read_follows_the_protocol_and_keeps_what_only_an_update_said() {
+        let (_directory, executable) = client(
+            "codex",
+            r#"read -r initialize
 case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
 read -r initialized
 case "$initialized" in *'"method":"initialized"'*) ;; *) exit 3 ;; esac
 read -r request
 case "$request" in *'"method":"account/rateLimits/read"'*) ;; *) exit 4 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"windowDurationMins":300,"usedPercent":15}}}}'
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":20},"secondary":{"windowDurationMins":10080,"usedPercent":50}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"windowDurationMins":300,"usedPercent":15},"secondary":{"windowDurationMins":10080,"usedPercent":50}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"other","planType":"pro","secondary":{"windowDurationMins":10080,"usedPercent":99}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":20}}}}'
 "#,
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&executable, permissions).unwrap();
-
+        );
         let snapshots = codex_read(&executable, &CancellationToken::new())
             .await
             .unwrap();
@@ -1097,9 +1100,97 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
             .iter()
             .try_fold(Vec::new(), |rows, snapshot| codex_windows(snapshot, &rows))
             .unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].used, 20);
-        assert_eq!(rows[1].used, 50);
+        assert_eq!(
+            rows_value(&rows),
+            json!([
+                {"plan":"ChatGPT Plus", "window":"5h", "used":20, "resets_at":null},
+                {"plan":"ChatGPT Plus", "window":"week", "used":50, "resets_at":null}
+            ])
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_codex_that_refuses_is_not_given_time_to_close() {
+        let (_directory, executable) = client(
+            "codex",
+            r#"read -r initialize
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"down"}}'
+read -r closed
+/bin/sleep 1
+: > "$0.closed"
+"#,
+        );
+        codex_read(&executable, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        // With time to close it would have come to its last line, a second after its input ended.
+        assert!(!executable.with_extension("closed").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_client_that_stays_after_its_answer_is_ended() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id().unwrap() as libc::pid_t;
+        // The clock jumps over the time the client has to close.
+        tokio::join!(cleanup_child(&mut child), async {
+            tokio::time::pause();
+            tokio::time::advance(CLEANUP_TIMEOUT).await;
+            tokio::time::resume();
+        });
+        // SAFETY: signal 0 only asks whether the process still exists.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        let _ = child.start_kill();
+        assert!(!there, "the client is still running");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_login_check_and_a_codex_read_never_see_another_account() {
+        assert!(
+            std::env::var("NEXTEST_EXECUTION_MODE").is_ok_and(|mode| mode == "process-per-test"),
+            "Run cargo nextest. This test changes its environment."
+        );
+        let secrets = [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_PROFILE",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+        ];
+        // SAFETY: the main thread only waits for this test, which has started no thread yet.
+        unsafe {
+            for name in secrets.into_iter().chain(["CLAUDE_CODE_KEPT"]) {
+                std::env::set_var(name, "from-the-shell");
+            }
+        }
+        let script = "/usr/bin/env > \"$0.$1\"\necho '{\"loggedIn\":true}'\n";
+        let (directory, claude) = client("claude", script);
+        for name in ["codex", "agy"] {
+            std::os::unix::fs::symlink(&claude, directory.path().join(name)).unwrap();
+        }
+        let fixture = Fixture { dir: directory };
+        fixture.usage().available().await.unwrap();
+
+        let mut leaks = Vec::new();
+        for call in [
+            "claude.auth",
+            "codex.login",
+            "agy.login",
+            "codex.app-server",
+        ] {
+            let seen = std::fs::read_to_string(fixture.dir.path().join(call)).expect(call);
+            assert!(seen.contains("CLAUDE_CODE_KEPT=from-the-shell"), "{call}");
+            leaks.extend(
+                secrets
+                    .iter()
+                    .filter(|name| seen.contains(&format!("{name}=")))
+                    .map(|name| format!("{call} saw {name}")),
+            );
+        }
+        assert!(leaks.is_empty(), "{leaks:#?}");
     }
 
     #[cfg(unix)]
@@ -1123,8 +1214,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
     async fn a_batch_of_launches_shares_one_read_until_it_is_old() {
         let fixture = Fixture::new();
         let usage = fixture.usage();
-        for model in [None, Some("gpt-6-luna"), Some("claude-haiku-5-5")] {
-            let available = usage.available_for(model).await.unwrap();
+        for _ in 0..3 {
+            let available = usage.recent().await.unwrap();
             assert_eq!(available["codex"][0]["used"], json!(20));
         }
         assert_eq!(fixture.count("codex app-server"), 1);
@@ -1132,43 +1223,37 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
 
         lock(&usage.inner.recent).as_mut().unwrap().0 -= SHARED;
         fixture.set_mode("moved");
-        let later = usage.available_for(None).await.unwrap();
+        let later = usage.recent().await.unwrap();
         assert_eq!(later["codex"][0]["used"], json!(40));
         usage.stop().await;
     }
 
     #[test]
-    fn a_version_timeout_explains_a_missing_route_without_blocking_other_clients() {
+    fn a_client_that_cannot_be_used_leaves_the_others_alone() {
         let usage = Usage::default();
         let state = lock(&usage.inner.state);
-        let reason = "unknown version for codex. The --version check timed out";
-        let mut logins = Logins {
-            timeouts: vec![("codex", reason.into())],
-            ..Default::default()
-        };
-        let route = |logins: &Logins, model| Usage::routes(&state, logins.clone(), model);
-        assert_eq!(route(&logins, None).unwrap_err().to_string(), reason);
-        logins.claude = true;
-        assert_eq!(
-            route(&logins, Some("gpt-6-luna")).unwrap_err().to_string(),
-            reason
-        );
-        for model in [None, Some("claude-haiku-5-5")] {
-            assert_eq!(route(&logins, model).unwrap(), json!({"claude":[]}));
+        for why in ["is not installed", "did not answer the version check"] {
+            let logins = Logins {
+                missing: vec![("codex", why)],
+                ..Default::default()
+            };
+            let pools = Usage::by_pool(&state, &logins);
+            assert_eq!(pools["codex"], format!("Codex {why}"));
+            assert_eq!(pools["claude"], json!([]));
         }
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn failed_provider_is_left_out_and_its_rows_are_dropped() {
+    async fn a_provider_that_failed_says_so_and_its_rows_are_dropped() {
         let fixture = Fixture::new();
         let usage = fixture.usage();
-        assert!(usage.available().await.unwrap().get("codex").is_some());
+        assert!(usage.available().await.unwrap()["codex"].is_array());
 
         fixture.set_mode("codex-fail");
         let failed = usage.available().await.unwrap();
-        assert!(failed.get("codex").is_none());
-        assert!(failed.get("gemini").is_some());
+        assert_eq!(failed["codex"], "Codex did not report its quota");
+        assert!(failed["gemini"].is_array());
         let rows = usage.current().await["rows"].clone();
         assert!(
             rows.as_array()
@@ -1239,14 +1324,18 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"windo
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn logout_drops_every_row_and_routing_offers_none() {
+    async fn logout_drops_every_row_and_names_who_is_signed_out() {
         let fixture = Fixture::new();
         let usage = fixture.usage();
         usage.available().await.unwrap();
         assert_eq!(usage.current().await["rows"].as_array().unwrap().len(), 4);
 
         fixture.set_mode("out");
-        assert_eq!(usage.available().await.unwrap(), json!({}));
+        assert_eq!(
+            usage.available().await.unwrap(),
+            json!({"claude":"Claude Code is not signed in","codex":"Codex is not signed in",
+                "gemini":"Antigravity is not signed in","3p":"Antigravity is not signed in"})
+        );
         assert_eq!(usage.current().await, json!({"version": 1, "rows": []}));
         usage.stop().await;
     }

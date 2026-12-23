@@ -4,6 +4,14 @@ import {pathToFileURL} from "node:url"
 import {homedir,tmpdir} from "node:os"
 import {delimiter,join} from "node:path"
 
+// Runs the code of every page this many times slower, to find tests that need a fast machine.
+// It leaves Node and the browser itself alone. On a Mac, `taskpolicy -b npm test` slows those too.
+const slowness = process.env.FERN_TEST_THROTTLE
+
+// These end a test that hangs, so no test may come near them on a machine eight times slower than a
+// laptop: one test, and one wait for the page, in milliseconds.
+export const limits = {test:240000,wait:60000}
+
 export function findChromium(){
   if(process.env.CHROME_BIN)return process.env.CHROME_BIN
   const cache=process.platform==="darwin"?join(homedir(),"Library/Caches"):process.env.XDG_CACHE_HOME||join(homedir(),".cache")
@@ -31,6 +39,9 @@ export function findChromium(){
     } catch {return false}
   })
 }
+
+export const chrome = findChromium()
+export const options = {skip:chrome ? false : "Set CHROME_BIN to run Chromium",timeout:limits.test}
 
 // Use the browser's private pipe so tests can wait for real frames and capture
 // the exact viewport without exposing a debugging port.
@@ -70,6 +81,7 @@ export async function browser(t, chrome, html, width, height, reduce) {
   const attached = await send("Target.attachToTarget",{targetId,flatten:true})
   sessionId = attached.sessionId
   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false})
+  if (slowness) await send("Emulation.setCPUThrottlingRate",{rate:Number(slowness)})
   await send("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:reduce?"reduce":"no-preference"}]})
   await send("Page.navigate",{url:pathToFileURL(page).href})
   const evaluate = async expression=>{
@@ -80,6 +92,17 @@ export async function browser(t, chrome, html, width, height, reduce) {
   await evaluate('new Promise(resolve=>document.readyState==="complete"?resolve():addEventListener("load",()=>resolve()))')
   return {
     evaluate, send,
+    // Look on every frame until the condition holds, and read a value in that same frame.
+    async until(condition, value = condition) {
+      const [met,seen] = await evaluate(`(async()=>{
+        for (const end=Date.now()+${limits.wait};;await new Promise(requestAnimationFrame)) {
+          const met = !!(${condition})
+          if (met || Date.now()>end) return [met,${value}]
+        }
+      })()`)
+      if (!met) throw new Error(`Still not true after ${limits.wait} ms: ${condition}\n${value} is ${JSON.stringify(seen)}`)
+      return seen
+    },
     async shot(name) {
       const dir = process.env.FERN_CODE_SHOTS
       if (!dir) return

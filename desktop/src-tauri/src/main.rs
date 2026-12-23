@@ -1,4 +1,4 @@
-mod capture;
+mod awake;
 mod chat;
 mod code;
 mod console;
@@ -10,7 +10,9 @@ mod paths;
 #[cfg(feature = "preview-ledger")]
 mod prices;
 mod pty;
+mod session;
 mod translated;
+mod window;
 
 use live::Live;
 use tauri::{Emitter, State, WebviewWindow, WebviewWindowBuilder, webview::NewWindowResponse};
@@ -95,14 +97,19 @@ fn configure() -> Result<(), String> {
 }
 
 fn main() {
-    if let Err(message) = configure() {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("Fern could not start")
-            .set_description(message)
-            .show();
-        return;
-    }
+    let claim = || window::claim(&fern::state_dir(), chat::asked_workspace().as_deref());
+    let only = match configure().and_then(|()| claim()) {
+        Ok(Some(only)) => only,
+        Ok(None) => return,
+        Err(message) => {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Fern could not start")
+                .set_description(message)
+                .show();
+            return;
+        }
+    };
     let mut context = tauri::generate_context!();
     context.package_info_mut().version = fern::VERSION.parse().expect("release version");
     context.config_mut().version = Some(fern::VERSION.into());
@@ -111,12 +118,14 @@ fn main() {
         .manage(pty::Console::default())
         .manage(chat::Chat::default())
         .manage(code::Code::default())
+        .manage(session::Bridge::default())
         .invoke_handler(tauri::generate_handler![
             console::console_open,
             console::console_input,
             console::console_resize,
             console::console_close,
             recent_failures,
+            awake::awake,
             dock::dock_icon,
             render_failed,
             translated::translated,
@@ -128,18 +137,16 @@ fn main() {
             code::code_preview,
             history::local_data,
             history::discover_connections,
-            chat::chat_action,
-            chat::chat_handoff,
-            chat::chat_close,
+            session::session,
+            session::session_open,
             chat::chat_info,
-            chat::chat_open,
             chat::reference::open_page,
             chat::reference::open_reference,
             chat::choose_workspace
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let window = app.config().app.windows[0].clone();
-            let _view = WebviewWindowBuilder::from_config(app, &window)?
+            let view = WebviewWindowBuilder::from_config(app, &window)?
                 .initialization_script(format!(
                     "window.fernPalette = {};",
                     include_str!("../../../cli/assets/palette.json")
@@ -156,7 +163,7 @@ fn main() {
                     .iter()
                     .any(|path| std::path::Path::new(path).exists())
             {
-                _view.with_webview(|view| {
+                view.with_webview(|view| {
                     use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
                     if let Some(settings) = WebViewExt::settings(&view.inner()) {
                         settings
@@ -164,6 +171,11 @@ fn main() {
                     }
                 })?;
             }
+            only.listen(move |workspace| {
+                let _ = view.unminimize();
+                let _ = view.set_focus();
+                let _ = view.emit("launched-again", workspace);
+            });
             Ok(())
         })
         .build(context)
@@ -172,7 +184,6 @@ fn main() {
         if matches!(event, tauri::RunEvent::Exit) {
             use tauri::Manager;
             app.state::<pty::Console>().shutdown();
-            tauri::async_runtime::block_on(app.state::<chat::Chat>().shutdown());
         }
         #[cfg(target_os = "macos")]
         dock::on_event(app, event);

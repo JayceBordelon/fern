@@ -203,6 +203,26 @@ test("Flush finishes each dirty row immediately and clear discards pending and v
   assert.equal(frames.size, 0);
 });
 
+test("Backticks that may become a fence wait for the next character, and show if the reply ends with them", () => {
+  const {stream, motion, paints} = setup();
+  motion.reduced = true;
+  const shown = () => paints.at(-1)?.[1];
+  for (const [deltas, wanted] of [
+    [["Run:\n", "`", "`"], "Run:\n"], [["Run:\n", "``", "`ts\n"], "Run:\n```ts\n"], [["```ts\na\n", "  ``"], "```ts\na\n"],
+    [["\n", "`", "src`"], "\n`src`"], [["Use `"], "Use `"], [["a\n``", "b"], "a\n``b"],
+  ]) {
+    stream.clear();
+    for (const delta of deltas) stream.append("a", delta);
+    assert.equal(shown(), wanted);
+    stream.flush();
+    assert.equal(shown(), wanted);
+    stream.flush(true);
+    assert.equal(shown(), deltas.join(""));
+  }
+  stream.replace("b", "Done\n``");
+  assert.deepEqual(paints.at(-1), ["b", "Done\n``"]);
+});
+
 test("Reduced motion drains a running reveal and paints new text synchronously", () => {
   const {stream, motion, frames, paints, tick} = setup();
   const text = "still streaming ".repeat(10);

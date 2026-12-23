@@ -142,10 +142,11 @@ pub(super) fn track(
         )?;
     }
     // Terminal failures and explicit stops report undelivered messages to
-    // the lead. They must never cause a silent retry after a restart.
+    // the lead. They must never cause a silent retry after a restart. An
+    // agent that the restart itself ended can still be woken by a message.
     if msg["kind"] == "done" {
         stop_escalation(tx, Some(run), msg["from"].as_str())?;
-        if msg["status"] != "idle" {
+        if msg["status"] != "idle" && msg["interrupted"] != true {
             tx.execute(
                 "DELETE FROM worker_sessions WHERE run_id = ?1 AND agent_id = ?2",
                 params![run, msg["from"].as_str()],
@@ -465,15 +466,17 @@ impl Store {
         .await
     }
 
-    /// Notes that an agent ended its turn to wait, so a restart does not wake it.
-    pub(crate) async fn rest(&self, run: String, id: String) -> Result<()> {
+    /// What the Orchestrator wrote to an agent, one text after the other.
+    pub(crate) async fn told(&self, run: String, agent: String) -> Result<String> {
         self.call(move |db| {
-            db.conn.execute(
-                "UPDATE worker_sessions SET resume = json_set(resume,'$.resting',json('true'))
-                 WHERE run_id = ?1 AND agent_id = ?2",
-                params![run, id],
+            let mut texts = db.conn.prepare(
+                "SELECT json_extract(message,'$.text') FROM events
+                 WHERE run_id = ?1 AND message IS NOT NULL
+                 AND json_extract(message,'$.from') = 'lead'
+                 AND json_extract(message,'$.to') IN (?2, '*') ORDER BY seq",
             )?;
-            Ok(())
+            let texts = texts.query_map([run, agent], |r| r.get::<_, String>(0))?;
+            Ok(texts.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
         })
         .await
     }
@@ -547,8 +550,9 @@ impl Store {
     /// What each agent has not read yet, and its own questions that are still open.
     pub(crate) async fn worker_pending(&self, run: String) -> Result<Vec<(Value, Value)>> {
         self.call(move |db| {
+            // A message to everyone comes once for each agent, so without the list of all of them.
             let mut stmt = db.conn.prepare(&format!(
-                "SELECT i.resume, i.seq, q.message FROM worker_inbox i JOIN events q USING(seq)
+                "SELECT i.resume, i.seq, json_remove(q.message,'$.recipients') FROM worker_inbox i JOIN events q USING(seq)
                  WHERE i.run_id = ?1
                  AND NOT (q.kind = 'question' AND q.agent_id = i.agent_id AND {ANSWER} IS NOT NULL)
                  ORDER BY i.seq"
@@ -1004,46 +1008,58 @@ mod tests {
         Ok(open)
     }
 
-    /// Every message query a busy daemon runs on its one store thread, with how long each took.
+    /// The processor time of this process. Other programs on a busy machine do not add to it.
+    fn busy() -> Duration {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the clock only writes to `time`.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+        assert_eq!(read, 0);
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+
+    /// Every message query a busy daemon runs on its one store thread, with the time each took.
     async fn message_queries(store: &Store, open: &[i64]) -> Result<Vec<(&'static str, Duration)>> {
         let mut took = Vec::new();
         let run = || "r".to_owned();
         let first = open[0];
         // The first open question is from w1 to w2.
-        let start = Instant::now();
+        let start = busy();
         store
             .question(run(), "w2".into(), "w1".into(), first)
             .await?;
-        took.push(("question", start.elapsed()));
-        let start = Instant::now();
+        took.push(("question", busy() - start));
+        let start = busy();
         assert_eq!(store.worker_pending(run()).await?.len(), 44);
-        took.push(("worker_pending", start.elapsed()));
-        let start = Instant::now();
+        took.push(("worker_pending", busy() - start));
+        let start = busy();
         read(store, "w2", first).await;
-        took.push(("worker_receipt", start.elapsed()));
-        let start = Instant::now();
+        took.push(("worker_receipt", busy() - start));
+        let start = busy();
         let ids = store.asked_lead(run(), "w1".into(), vec![first]).await?;
         assert!(ids.is_empty());
-        took.push(("asked_lead", start.elapsed()));
-        let start = Instant::now();
+        took.push(("asked_lead", busy() - start));
+        let start = busy();
         let referred = store.refer_question(run(), "w1".into(), first).await?;
         assert_eq!(referred.len(), 1);
-        took.push(("refer_question", start.elapsed()));
-        let start = Instant::now();
+        took.push(("refer_question", busy() - start));
+        let start = busy();
         let sent = write(store, answer("w2", "w1", first)).await?;
-        took.push(("answer", start.elapsed()));
-        let start = Instant::now();
+        took.push(("answer", busy() - start));
+        let start = busy();
         store.reject_delivery(run(), "w1".into(), sent, 1).await?;
-        took.push(("reject_delivery", start.elapsed()));
-        let start = Instant::now();
+        took.push(("reject_delivery", busy() - start));
+        let start = busy();
         store.pending_messages(run(), i64::MAX).await?;
-        took.push(("pending_messages", start.elapsed()));
-        let start = Instant::now();
+        took.push(("pending_messages", busy() - start));
+        let start = busy();
         store.write(vec![done("w2", &[first, open[7]])]).await?;
-        took.push(("done", start.elapsed()));
-        let start = Instant::now();
+        took.push(("done", busy() - start));
+        let start = busy();
         store.close_questions(run(), "w1".into()).await?;
-        took.push(("close_questions", start.elapsed()));
+        took.push(("close_questions", busy() - start));
         Ok(took)
     }
 

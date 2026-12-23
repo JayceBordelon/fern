@@ -62,7 +62,6 @@ export function initRecall({mount,request,recipient,transcript,stats}){
     void request({op:"impact_record",outcome,tokens}).catch(()=>{});
   }
   function delivered(pick){
-    clear();
     if(!pick)return;
     if(!pick.selected.length){count("skip");return;}
     count("used",pick.tokens);

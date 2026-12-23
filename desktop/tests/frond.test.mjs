@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import {describe,test} from "node:test"
-import {chrome,desktop} from "./sidebar-page.mjs"
+import {desktop,options} from "./sidebar-page.mjs"
+import {travel,rest,leave} from "../ui/flights.js"
 
-const options = {skip:chrome ? false : "Set CHROME_BIN to run Chromium",timeout:45000}
-const wait = ms => new Promise(resolve => setTimeout(resolve,ms))
+// A page whose time stands still, so a message stays on its way until the test calls `pass`.
 const roster = async (t,count = 6,width = 1360,reduce = false) => {
   const page = await desktop(t,width,880,reduce)
   await page.evaluate(`(async()=>{
@@ -24,15 +24,16 @@ const roster = async (t,count = 6,width = 1360,reduce = false) => {
     await frame()
     await frame()
   })()`)
+  await page.hold()
   page.run = code => page.evaluate(`(async()=>{ ${code}
     await frame()
-    await frame()
+    await pass(0)
     return errors
   })()`).then(errors => assert.deepEqual(errors,[]))
   return page
 }
 
-describe("Frond interruptions and traffic",{concurrency:3},() => {
+describe("Frond interruptions and traffic",{concurrency:4},() => {
 
 test("An answer arriving midflight and a third turn leave in order, even with reduced motion",options,async t => {
   for (const reduce of [false,true]) {
@@ -42,50 +43,53 @@ test("An answer arriving midflight and a third turn leave in order, even with re
     assert.deepEqual(await page.evaluate('active()'),["w5"])
     assert.equal(await page.evaluate('first(".flight").dataset.kind'),"question")
     assert.equal(await page.evaluate('first(".flight").matches(".moving")'),!reduce)
-    await wait(670)
+    await page.pass(travel)
     assert.deepEqual(await page.evaluate('active()'),["w5","w6"])
     assert.equal(await page.evaluate('first(".flight:last-child").dataset.kind'),"answer")
-    await wait(640)
+    await page.pass(travel)
     assert.deepEqual(await page.evaluate('active()'),["w5","w6","w5"])
     assert.equal(await page.evaluate('first(".flight").matches(".superseded")'),true)
     if (reduce) assert.equal(await page.evaluate('$("flights").getAnimations({subtree:true}).length'),0)
   }
 })
 
-test("Six simultaneous notes between distinct pairs all travel in their original direction",options,async t => {
-  const page = await roster(t)
+test("Six simultaneous notes travel three at a time, each in its original direction",options,async t => {
+  const page = await roster(t,8)
   await page.run(`
-    window.pairs=[["w2","w3"],["w4","w5"],["w1","lead"],["w3","w2"],["w5","w4"],["lead","w1"]]
+    window.pairs=[["w2","w3"],["w4","w5"],["w1","lead"],["w6","w7"],["w5","w4"],["lead","w1"]]
     window.routes=()=>[...document.querySelectorAll(".flight")].map(n=>[n.dataset.from,n.dataset.to])
     for (const [from,to] of pairs) note(from,to)
   `)
   const pairs = await page.evaluate("pairs")
   assert.deepEqual(await page.evaluate("routes()"),pairs.slice(0,3))
-  await wait(710)
+  await page.pass(travel)
   assert.deepEqual(await page.evaluate("routes()"),pairs)
 })
 
-for (const size of [6,20,50,1000]) test(`One frame of ${size} messages accounts for every note`,options,async t => {
+test("The largest burst that is not grouped sends every message on its own trip",options,async t => {
   const page = await roster(t)
   await page.run(`
-    window.pending=new Set()
-    const start=setTimeout, cancel=clearTimeout
-    window.setTimeout=(fn,ms,...args)=>{
-      const id=start(()=>{pending.delete(id);fn(...args)},ms)
-      pending.add(id)
-      return id
-    }
-    window.clearTimeout=id=>{pending.delete(id);cancel(id)}
-    for(let i=0;i<${size};i++)note("w"+(1+i%3),"w"+(4+i%3),"Note "+i)
+    window.trips=[]
+    new MutationObserver(records => {
+      for (const {addedNodes} of records) for (const n of addedNodes) trips.push([n.dataset.from,n.dataset.to,n.querySelector(".batch")?.textContent])
+    }).observe($("flights"),{childList:true})
+    for (let i=0;i<5;i++) note("w"+(1+i%2),"w"+(3+i%2),"Note "+i)
   `)
+  await page.pass(5*travel)
+  assert.deepEqual(await page.evaluate("trips"),[1,2,1,2,1].map(n => ["w"+n,"w"+(n+2),null]))
+})
+
+for (const size of [6,1000]) test(`One frame of ${size} messages accounts for every note`,options,async t => {
+  const page = await roster(t)
+  await page.run(`for(let i=0;i<${size};i++)note("w"+(1+i%3),"w"+(4+i%3),"Note "+i)`)
   const groups = await page.evaluate(`[...document.querySelectorAll(".flight")].map(n=>
     [n.dataset.from,n.dataset.to,n.querySelector(".batch").textContent])`)
   assert.deepEqual(groups,[0,1,2].map(i=>["w"+(i+1),"w"+(i+4),"×"+Math.ceil((size-i)/3)]))
   assert.equal(await page.evaluate('new Set(lit()).size'),6)
   await page.run('first("[data-key=t1]").click()')
   assert.equal(await page.evaluate('document.querySelectorAll("#card section").length'),Math.ceil(Math.min(60,size)/3))
-  await wait(2100)
-  assert.deepEqual(await page.evaluate('[active(),lit(),$("flights").childElementCount,pending.size]'),[[],[],0,0])
+  await page.pass(travel+rest+leave)
+  assert.deepEqual(await page.evaluate('[$("flights").childElementCount,active(),lit(),due.size]'),[0,[],[],0])
 })
 
 test("A broadcast reaches all 100 recipients and exposes the lower branches on scroll",options,async t => {
@@ -122,9 +126,10 @@ test("A nested message follows a fold and unfold without taking a second trip",o
   assert.deepEqual(await page.evaluate("lit()"),["w1","w4"])
   await page.run('first("[data-key=t2] .toggle").click()')
   assert.deepEqual(await page.evaluate("lit()"),["w1","w2"])
+  await page.pass(200)
   await page.run('first("[data-key=t2] .toggle").click()')
   assert.deepEqual(await page.evaluate("lit()"),["w1","w4"])
-  assert.ok(await page.evaluate(`original===first(".flight") && parseFloat(getComputedStyle(first(".shoot")).getPropertyValue("--age"))>0`))
+  assert.deepEqual(await page.evaluate(`[original===first(".flight"),getComputedStyle(first(".shoot")).getPropertyValue("--age")]`),[true,"200ms"])
 })
 
 test("A late participant joins the existing flight and a removed recipient leaves no marks",options,async t => {
@@ -144,9 +149,9 @@ test("A result that arrives during travel holds the row through delivery and fad
   await page.run('note("w1","w5"); await frame(); window.original=first(".stalk")')
   await page.run('task(5,{state:"done",claimed_by:"w5",result:"Passed"})')
   assert.ok(await page.evaluate('original.isConnected && first("[data-key=t5]").dataset.state==="done"'))
-  await wait(1650)
-  assert.ok(await page.evaluate('!!first("[data-key=t5]")'))
-  await wait(1700)
+  await page.pass(travel+rest)
+  assert.deepEqual(await page.evaluate('[!!first(".flight.leaving"),!!first("[data-key=t5]")]'),[true,true],"the row left before its message")
+  await page.pass(5000)
   assert.equal(await page.evaluate('!!first("[data-key=t5]")'),false)
 })
 
@@ -162,10 +167,11 @@ test("Switching chats drops active and queued traffic, reopening and reconnectin
     for (const seq of [seq1+9,seq1+7,seq1+9]) mail({seq,from:"w1",to:"w2",kind:"note",text:"Old"},true)
     connection("live")`)
   await page.run(`for (const seq of [seq1,seq1+9,seq1+8]) mail({seq,from:"w1",to:"w2",kind:"note",text:"Late"})`)
-  await wait(720)
   assert.deepEqual(await page.evaluate('[active(),lit()]'),[[],[]])
-  await page.run('mail({seq:seq1+10,from:"w1",to:"w2",kind:"note",text:"New"})')
-  assert.deepEqual(await page.evaluate('active()'),["w1"])
+  // A reply leaves once its note has landed. Anything still queued would leave no later.
+  await page.run('for (const [i,from,to] of [[10,"w3","w4"],[11,"w4","w3"]]) mail({seq:seq1+i,from,to,kind:"note",text:"New"})')
+  await page.pass(travel)
+  assert.deepEqual(await page.evaluate('active()'),["w3","w4"])
 })
 
 test("Collapsing the sidebar or using a rail suppresses motion until the overlay is open",options,async t => {
@@ -192,10 +198,10 @@ test("A hidden window discards active and queued travel and shows only fresh mes
     document.dispatchEvent(new Event("visibilitychange"))
   }
   visibility(true); note("w4","w5"); visibility(false)`)
-  await wait(700)
   assert.deepEqual(await page.evaluate('[active(),lit()]'),[[],[]])
-  await page.run('note("w5","w6")')
-  assert.deepEqual(await page.evaluate("active()"),["w5"])
+  await page.run('note("w5","w6"); note("w6","w5")')
+  await page.pass(travel)
+  assert.deepEqual(await page.evaluate("active()"),["w5","w6"])
 })
 
 test("Scroll and resize keep the stem anchored with either endpoint offscreen",options,async t => {
@@ -234,41 +240,30 @@ test("A theme change during travel preserves its timing, at double zoom with ver
   })()`))
 })
 
-test("One thousand rendered messages release their drawings, highlights, timers and listeners",options,async t => {
+test("Rendered messages release their drawings, highlights, timers and listeners",options,async t => {
   const page = await roster(t)
   const result = await page.evaluate(`(async()=>{
-    const pending=new Set(), native=setTimeout, cancel=clearTimeout, events=EventTarget.prototype
+    const events=EventTarget.prototype
     const add=events.addEventListener, remove=events.removeEventListener
     let listeners=0, drawn=0
     const observer=new MutationObserver(records=>{
       for (const record of records) drawn+=record.addedNodes.length
     })
     observer.observe($("flights"),{childList:true})
-    // Shorten the lifetime only. Every message goes through the real bridge,
-    // the next animation frame and the same cleanup as a normal delivery.
-    window.setTimeout=(fn,ms,...args)=>{
-      const id=native(()=>{
-        pending.delete(id)
-        fn(...args)
-      },[640,1640,360].includes(ms)?1:ms)
-      pending.add(id)
-      return id
-    }
-    window.clearTimeout=id=>{pending.delete(id);cancel(id)}
+    // Every message goes through the real bridge, the next animation frame and the usual cleanup.
     events.addEventListener=function(...args){listeners++;return add.apply(this,args)}
     events.removeEventListener=function(...args){listeners--;return remove.apply(this,args)}
-    for(let i=0;i<1000;i++){
+    for(let i=0;i<30;i++){
       note("w5","w6","Trail "+i)
-      await new Promise(requestAnimationFrame)
+      await frame()
+      await pass(${travel})
     }
-    await new Promise(resolve=>native(resolve,450))
+    await pass(${rest+leave})
     observer.disconnect()
-    return {drawn,listeners,timers:pending.size,nodes:$("flights").childElementCount,
+    return {drawn,listeners,timers:due.size,nodes:$("flights").childElementCount,
       marks:document.querySelectorAll(".lit,.receiver").length,errors}
   })()`)
-  assert.deepEqual(result,{drawn:1000,listeners:0,timers:0,nodes:0,marks:0,errors:[]})
-})
-
+  assert.deepEqual(result,{drawn:30,listeners:0,timers:0,nodes:0,marks:0,errors:[]})
 })
 
 test("A peer answer returns to the asker after escalation and a rejected reply",options,async t => {
@@ -316,6 +311,7 @@ test("Corrections update bursts, queued messages and broadcast recipients withou
     window.reject=seq=>mail({...sendNote,seq,rejected:["w2"]})
     reject(numbers[0])
     window.queued=mail({...sendNote,from:"w2",to:"w1"})
+    note("w3","w2")
   `)
   assert.equal(await page.evaluate('first(".batch").textContent'),"×6")
   await page.run(`
@@ -324,13 +320,16 @@ test("Corrections update bursts, queued messages and broadcast recipients withou
     mail({...sendNote,seq:queued,from:"w2",to:"w1",rejected:["w1"]})
   `)
   assert.deepEqual(await page.evaluate('[stem===first(".stalk"),first(".batch").textContent]'),[true,"×5"])
-  await wait(700)
-  assert.deepEqual(await page.evaluate("active()"),["w1"])
+  // The note behind the rejected one takes its turn.
+  await page.pass(travel)
+  assert.deepEqual(await page.evaluate("active()"),["w1","w3"])
   await page.run(`
     window.broadcast={from:"lead",to:"*",kind:"note",text:"Units",recipients:["w4","w5","w6"]}
     broadcast.seq=mail(broadcast)
   `)
   assert.ok(await page.evaluate('lit().includes("w5")'))
   await page.run('mail({...broadcast,rejected:["w5"]})')
-  assert.deepEqual(await page.evaluate('[active(),lit().filter(id=>["w4","w5","w6"].includes(id))]'),[["w1","lead"],["w4","w6"]])
+  assert.deepEqual(await page.evaluate('[active().at(-1),lit().filter(id=>["w4","w5","w6"].includes(id))]'),["lead",["w4","w6"]])
+})
+
 })

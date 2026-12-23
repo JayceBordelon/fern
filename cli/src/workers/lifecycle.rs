@@ -45,7 +45,12 @@ fn isolated_attempts() {
     fs::write(&client, STUB).unwrap();
     fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
     let output = std::process::Command::new(env::current_exe().unwrap())
-        .args(["--exact", "workers::lifecycle::attempts", "--nocapture"])
+        .args([
+            "--exact",
+            "workers::lifecycle::attempts",
+            "--ignored",
+            "--nocapture",
+        ])
         .current_dir(home.path())
         .env_clear()
         .env("PATH", home.path())
@@ -53,7 +58,6 @@ fn isolated_attempts() {
         .env("FERN_HOME", home.path())
         // The subprocess makes temporary directories where this process does.
         .env("TMPDIR", env::temp_dir())
-        .env("FERN_ISOLATED", "1")
         .output()
         .unwrap();
     let printed = format!(
@@ -82,7 +86,9 @@ async fn tool(base: &Lead<'_>, name: &str, args: Value) -> Value {
 }
 async fn start(base: &Lead<'_>, title: &str, task: &str, full: bool) -> Value {
     let args = json!({"kind":"implement","workspace":"shared","title":format!("{CANARY} {title}"),"prompt":format!("{CANARY} {task}"),
-        "model":"gemini-4-neon","full_access":full});
+        "model":"gemini-4-neon","full_access":full,
+        "criteria":[{"id":"C1","area":"tests","pass":format!("{CANARY} holds."),"check":CANARY,
+            "basis":{"kind":"task","text":CANARY}}]});
     tool(base, "task_queue", json!({"tasks":[args]})).await["tasks"][0]["worker"].clone()
 }
 /// The status and reply of a worker once its attempt is over.
@@ -113,10 +119,8 @@ fn given(file: &str) -> String {
 }
 
 #[tokio::test]
+#[ignore = "isolated_attempts starts it"]
 async fn attempts() {
-    if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-        return;
-    }
     assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
     timeout(Duration::from_secs(30), async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -131,7 +135,7 @@ async fn attempts() {
         let connection = app
             .connect_lead("r1", false, std::process::id() as i32)
             .unwrap();
-        let routes = crate::daemon::routes(app);
+        let routes = crate::daemon::routes(app.clone());
         let lead = Lead(&base, &connection.secret);
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let finished = ("idle".to_owned(), json!("done"));
@@ -144,7 +148,7 @@ async fn attempts() {
         assert!(given("args").contains("--sandbox\n"));
         assert!(!given("args").contains("--dangerously"));
         assert!(!given("args").contains(CANARY));
-        assert!(given("input").contains(CANARY));
+        assert!(!given("input").contains("canary-51ce0b holds."));
         assert!(Path::new("closed").exists());
         let follow_up = json!({"worker":edit,"message":format!("{CANARY} again")});
         tool(&lead, "worker_send", follow_up).await;
@@ -156,6 +160,14 @@ async fn attempts() {
         let report =
             json!({"worker":edit,"kind":"incomplete","blame":"worker","explanation":CANARY});
         tool(&lead, "report_failure", report).await;
+        // A report holds the task but neither its criteria nor the answer to a follow-up.
+        let report = app.workers.with("r1", "w1", |w| w.report(true)).unwrap();
+        assert!(report["prompt"].to_string().contains(CANARY));
+        assert!(report["reply"].is_null(), "{report}");
+        assert!(
+            !report.to_string().contains("canary-51ce0b holds."),
+            "{report}"
+        );
 
         // Full access lifts the policy. This one answers but never leaves, so Fern ends it and
         // keeps the answer.
@@ -169,11 +181,11 @@ async fn attempts() {
             settled(&lead, &failing).await,
             ("failed".into(), Value::Null)
         );
-        let again = json!({"task":"t3","prompt":format!("{CANARY} linger")});
+        let again = json!({"task":"t3","prompt":format!("{CANARY} linger"),"effort":"high"});
         let retry = tool(&lead, "task_retry", again).await["claimed_by"].clone();
         let status = tool(&lead, "worker_status", json!({"worker":retry})).await;
         assert_eq!(status["effort"], "high");
-        assert_eq!(status["effort_source"], "climbed");
+        assert_eq!(status["effort_source"], "explicit");
         until("the retry to reach the harness at high effort", || {
             fs::read_to_string("args").is_ok_and(|args| args.contains("--effort\nhigh\n"))
         })

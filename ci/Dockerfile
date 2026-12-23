@@ -27,6 +27,18 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
   && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
   && rustup component add clippy rustfmt
 
+# The test runner. ci.yml installs the same version on macOS.
+RUN case "$(uname -m)" in \
+    x86_64) sum=4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31 ;; \
+    aarch64) sum=991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80 ;; \
+    *) exit 1 ;; \
+  esac \
+  && curl -fsSL --retry 5 -o /tmp/nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-$(uname -m)-unknown-linux-gnu.tar.gz" \
+  && echo "$sum  /tmp/nextest.tar.gz" | sha256sum -c - \
+  && tar -xzf /tmp/nextest.tar.gz -C /usr/local/cargo/bin \
+  && rm /tmp/nextest.tar.gz \
+  && cargo nextest --version
+
 # Headless Chromium for the layout tests. A container has no user namespaces for its sandbox, and
 # the tests only load local fixtures. WebKit's sandbox is off for the webview self test likewise.
 RUN PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx -y playwright@1.66.1 install --with-deps chromium \

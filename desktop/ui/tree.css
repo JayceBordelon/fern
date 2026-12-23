@@ -284,9 +284,9 @@
 #chat .identity-line .lab { width:17px; height:17px }
 #chat .identity-line .openai { width:30px; height:30px }
 #chat #messages .crew-cause {
-  gap:6px; min-height:24px; padding:1px 9px 1px 7px; border-radius:11px;
+  display:inline-flex; align-items:center; gap:6px; min-height:24px; padding:1px 9px 1px 7px; border-radius:11px;
   font-size:11.5px; font-weight:500; color:var(--secondary); background:color-mix(in srgb,var(--mark) 10%,transparent);
 }
 #chat #messages .crew-cause::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--mark); }
-#chat #messages .crew-cause:hover { color:var(--title); background:color-mix(in srgb,var(--mark) 18%,transparent); }
-#chat #messages .crew-cause:active { color:var(--title); background:color-mix(in srgb,var(--mark) 28%,transparent) }
+#chat #messages button.crew-cause:hover { color:var(--title); background:color-mix(in srgb,var(--mark) 18%,transparent); }
+#chat #messages button.crew-cause:active { color:var(--title); background:color-mix(in srgb,var(--mark) 28%,transparent) }

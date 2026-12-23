@@ -1,4 +1,9 @@
 use std::{path::PathBuf, sync::OnceLock};
+
+// First, so that every module prints through it.
+#[macro_use]
+pub mod output;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct Ports {
@@ -54,6 +59,16 @@ pub fn daemon_url() -> &'static str {
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
+
+/// The number of something only the user can answer. None is ever given twice, also not after a
+/// restart, so a late answer finds nothing. A page reads numbers this small exactly.
+pub(crate) fn request_number() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    static NEXT: OnceLock<AtomicU64> = OnceLock::new();
+    let first = || AtomicU64::new(uuid::Uuid::new_v4().as_u64_pair().0 >> 12);
+    NEXT.get_or_init(first).fetch_add(1, SeqCst)
+}
+
 /// The day a moment falls on where this computer is. Later days have higher numbers.
 pub(crate) fn local_day(ms: i64) -> i32 {
     use chrono::{Datelike, TimeZone};
@@ -108,6 +123,7 @@ pub fn client() -> &'static reqwest::Client {
     })
 }
 
+pub mod args;
 pub mod chip;
 pub mod connections;
 pub mod impact;
@@ -120,15 +136,19 @@ pub use transport::ensure_daemon;
 pub mod callback;
 
 pub mod account;
+mod awake;
 pub mod commands;
 pub mod daemon;
 pub mod failures;
 pub mod handoff;
 pub mod harness;
 pub mod ingest;
+pub mod lead;
 mod process;
 mod prompts;
 pub mod router;
+mod rubric;
+mod session;
 pub mod store;
 pub mod sync;
 mod tasks;

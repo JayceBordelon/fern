@@ -93,7 +93,7 @@ def children():
     lines = subprocess.check_output(["ps", "-axo", "ppid=,pid=,comm="], text=True)
     return {int(pid): Path(name).name for ppid, pid, name in
             (line.split(None, 2) for line in lines.splitlines() if len(line.split()) >= 3)
-            if ppid == str(view.pid)}
+            if ppid == str(daemon.pid)}
 
 
 def stream(run):
@@ -119,12 +119,12 @@ def observe():
                     (home / (data["name"]+".html")).write_text(data["html"])
                 continue
             print(json.dumps(event, ensure_ascii=False), file=out)
-            if kind == "chat" and data["type"] == "item" and data["item"].get("role") == "activity":
+            if kind == "session-event" and data["type"] == "item" and data["item"].get("role") == "activity":
                 item = data["item"]
                 if report.setdefault("first_tool_id", item["id"]) == item["id"]:
                     report.setdefault("first_tool", item["text"])
                     report["first_tool_status"] = item["status"]
-            if kind == "chat" and data["type"] == "ready" and "run" not in report:
+            if kind == "session-event" and data["type"] == "session" and "run" not in report:
                 run = data["run"]
                 if not re.fullmatch("r[0-9a-f]{32}", run):
                     raise RuntimeError("Invalid run")

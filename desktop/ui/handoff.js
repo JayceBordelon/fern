@@ -8,8 +8,8 @@
 // The card calls
 //   answer({request,client})  with the client the person allowed, or null to decline.
 //   stop({request})  to end a running handoff.
-//   deliver(text)  with the outcome, worded for the driver. Show it to the person before the driver
-//     gets it, and return something once it is on screen.
+//   deliver(text,event)  with the outcome, worded for the driver, and its last event. Show it to the
+//     person before the driver gets it, and return something once it is on screen.
 const SETTLE=400;
 const clients={codex:"Codex",claude:"Claude Code",agy:"Antigravity"};
 const nameOf=client=>Object.hasOwn(clients,client)?clients[client]:"The other client";
@@ -34,7 +34,7 @@ function outcome({client,server,operation,status,reason,other,tools},text){
     case "busy":return "Too many requests were already waiting, so "+call+" did not run.";
     case "unreported":return tools?.length
       ?name+" does not list "+operation+" on "+server+", so nothing ran. It lists "+tools.join(", ")+"."
-      :name+" lists no connected server named "+server+", so nothing ran. Settings > Connections shows the names each client uses.";
+      :name+" lists no connected server named "+server+", so nothing ran. Settings > MCP servers shows the names each client uses.";
     case "strayed":return name+" started "+(other||"something else")+" instead, so Fern ended its session. The approved call did not run. Fern cannot undo what had already started.";
     case "skipped":return name+" finished without calling "+call+".";
     case "stopped":return "The handoff was stopped before "+call+" ran.";
@@ -56,6 +56,16 @@ export function report(event,text){
 export function createHandoffs({mount,answer,stop,deliver,error,text,changed=()=>{},now=()=>performance.now()}){
   const entries=new Map(), seen=new Map();
   let card=null, settled=-Infinity;
+  // Say when the call does not fit above its buttons, and let the keyboard scroll it then. The line itself
+  // takes room, so it is left out while measuring.
+  const measure=()=>{
+    if(!card)return;
+    const {call,rest}=card;
+    rest.hidden=true;
+    rest.hidden=call.scrollHeight<=call.clientHeight;
+    call.tabIndex=rest.hidden?-1:0;
+  };
+  const sizes=new ResizeObserver(measure);
   mount.className="handoffs";
   mount.hidden=true;
   mount.setAttribute("role","region");
@@ -73,13 +83,20 @@ export function createHandoffs({mount,answer,stop,deliver,error,text,changed=()=
     settled=now()+SETTLE;
     card=entry?build(entry):null;
     mount.hidden=!card;
+    mount.parentElement?.classList.toggle("calling",!!card);
     mount.replaceChildren(...card?[card.node]:[]);
+    sizes.disconnect();
+    if(card)sizes.observe(card.call);
+    measure();
     if(card && inside)card.node.focus({preventScroll:true});
     changed();
   }
 
   function build(entry){
-    const node=el("div"), waiting=el("span","","queue"), actions=el("div","","actions"), buttons=[];
+    const node=el("div"), call=el("div","","call"), waiting=el("span","","queue"), actions=el("div","","actions"), buttons=[];
+    const rest=el("span","Scroll to read the rest of the call.","rest");
+    rest.hidden=true;
+    actions.append(rest);
     const button=(label,cls,act)=>{
       const press=el("button",label,cls);
       press.type="button";
@@ -92,8 +109,11 @@ export function createHandoffs({mount,answer,stop,deliver,error,text,changed=()=
     node.setAttribute("role","group");
     const title=entry.state==="ask"?ask(entry,button):running(entry,button,lock);
     node.setAttribute("aria-label",title[0].textContent);
-    node.append(waiting,...title,actions);
-    const current={entry,state:entry.state,node,lock,count(){
+    call.setAttribute("role","group");
+    call.setAttribute("aria-label","The call");
+    call.append(waiting,...title);
+    node.append(call,actions);
+    const current={entry,state:entry.state,node,call,rest,lock,count(){
       const rest=entries.size-1;
       waiting.textContent=rest?rest+" more waiting":"";
     }};
@@ -117,7 +137,7 @@ export function createHandoffs({mount,answer,stop,deliver,error,text,changed=()=
       el("p",driver+" says it cannot reach this tool. "+name+" uses its own sign-in, in a new session in this workspace. "+entry.clients.map(c=>entry.routes[c]).join(" or ")+". Native rules may allow actions before Fern can stop them."),
       facts,
       el("pre",entry.arguments),
-      ...entry.repeat?[el("p","You declined this same call earlier in this chat.","repeat")]:[],
+      ...entry.repeat?[el("p","You declined this same call earlier in this session.","repeat")]:[],
       el("p",(known.length?known.map(nameOf).join(" and ")+" listed this tool earlier. Fern checks again before the call.":
         "Fern first checks that "+(only?name:"the client")+" lists this tool. If it does not, nothing runs.")+
         " This allows the exact call above, once. Fern ends the session if it starts anything else. You see the reply first and choose whether "+driver+" gets it.","scope")
@@ -155,7 +175,7 @@ export function createHandoffs({mount,answer,stop,deliver,error,text,changed=()=
   function finish(event){
     const summary=report(event,text);
     let queued;
-    try{queued=deliver(summary);}catch{ /* Show the outcome instead of losing it. */ }
+    try{queued=deliver(summary,event);}catch{ /* Show the outcome instead of losing it. */ }
     if(!queued)error(summary);
   }
 
@@ -165,6 +185,8 @@ export function createHandoffs({mount,answer,stop,deliver,error,text,changed=()=
       if(state==="ask")entries.set(request,{...event});
       else if(state==="done"){entries.delete(request);finish(event);}
       else if(entries.has(request))Object.assign(entries.get(request),{state,client:event.client});
+      // A window that opens during a handoff gets the whole call with its state.
+      else if(event.operation)entries.set(request,{...event});
       show();
     },
     observe(snapshot){

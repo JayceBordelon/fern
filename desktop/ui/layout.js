@@ -129,7 +129,7 @@ export function createLayout({createViewer,invoke,tree,reply,clearReply}) {
     const node = $(id)
     node.onpointerdown = node.ondblclick = node.onkeydown = resize
   }
-  for (const [id,name] of [["sidebar-toggle","leftPanel"],["viewer-toggle","openFile"],["viewer-toggle","closeFile"],["recents","clock"],
+  for (const [id,name] of [["sidebar-toggle","leftPanel"],["viewer-toggle","openFile"],["viewer-toggle","closeFile"],
     ["sprout","fern"],["rail-leaf","fern"],["close-card","x"]]) $(id).append(icon(name))
   sideButton.onclick = $("rail-show").onclick = toggleSide
   viewButton.onclick = () => viewer.toggle()

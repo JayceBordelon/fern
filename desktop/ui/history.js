@@ -38,7 +38,7 @@ export function initHistory(request){
         after=Math.max(after,Number(item.seq)||0);
       }
       more.hidden=rows.length<40||after===previous;
-      status.textContent=list.children.length?list.children.length+" events":"No matching activity.";
+      status.textContent=list.children.length?list.children.length+" events":"No matching events.";
     }catch(e){if(token===epoch)status.textContent=String(e);}
   }
   $("history-panel").ontoggle=()=>{if($("history-panel").open)void load();};

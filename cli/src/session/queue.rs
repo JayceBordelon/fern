@@ -1,0 +1,568 @@
+//! Messages the client does not have yet. One goes into the running turn if the client takes
+//! follow-ups, and otherwise the next one opens a turn as soon as the last has ended.
+use super::*;
+use crate::store::session::{Pause, Waiting};
+
+const FULL: usize = 32;
+/// Codex can still confirm a follow-up after its turn has ended.
+const LATE: Duration = Duration::from_secs(15);
+
+/// What the client has and did not confirm yet.
+pub(super) enum Flight {
+    Message(String),
+    Letter(reports::Letter),
+}
+
+impl Flight {
+    fn id(&self) -> &str {
+        match self {
+            Self::Message(id) => id,
+            Self::Letter(letter) => &letter.id,
+        }
+    }
+}
+
+/// What the windows know about the list: each message with its status, and why none goes out.
+pub(super) type Listed = (Vec<(String, &'static str)>, Option<&'static str>);
+
+impl Hub {
+    pub(super) async fn send(&mut self, body: &Value) -> Answer {
+        let (id, text) = (text(&body["id"]), text(&body["text"]));
+        let images: Vec<String> = match &body["images"] {
+            Value::Null => Vec::new(),
+            list => serde_json::from_value(list.clone())
+                .map_err(|_| fault("invalid", "The images are not data URLs."))?,
+        };
+        let known = self.app.store.session_has(&self.session.run, &id).await;
+        if known.map_err(unsaved)? || self.waiting.iter().any(|m| m.id == id) {
+            return Ok(json!({}));
+        }
+        let wire = body["wire"].as_str().map(str::to_owned);
+        self.check(&id, wire.as_ref().unwrap_or(&text), &images)?;
+        if self.waiting.len() >= FULL {
+            return Err(fault("full", "32 messages already wait. Remove one first."));
+        }
+        if self.empty {
+            let mut next = self.session.clone();
+            let root = next.workspace.clone().unwrap_or_default();
+            (next.base, next.untracked) = base::base(&root, &next.run).await;
+            self.change(next).await?;
+        }
+        let first = body["now"] == true;
+        let position = match first {
+            true => self.waiting.first().map_or(0, |m| m.position - 1),
+            false => self.waiting.last().map_or(0, |m| m.position + 1),
+        };
+        let message = Waiting {
+            id,
+            position,
+            at_ms: now_ms(),
+            text,
+            wire,
+            images,
+            sent: false,
+            paused: None,
+        };
+        self.asleep = false;
+        let idle = self.turn.is_none() && self.flight.is_none();
+        if idle && (first || self.waiting.iter().all(|m| m.paused.is_some())) {
+            self.start(message).await?;
+            return Ok(json!({}));
+        }
+        // The app hears "yes" only once the message is on disk.
+        self.store(vec![message.clone()]).await?;
+        self.waiting
+            .insert(if first { 0 } else { self.waiting.len() }, message);
+        if first && self.turn.is_some() {
+            self.halt(Action::Interrupt).await;
+        }
+        Ok(json!({}))
+    }
+
+    pub(super) async fn stop(&mut self) -> Answer {
+        if self.turn.is_none() && self.flight.is_none() {
+            return Err(fault("gone", ENDED));
+        }
+        self.pause(Pause::Stopped).await;
+        self.halt(Action::Stop).await;
+        Ok(json!({}))
+    }
+
+    async fn halt(&mut self, action: Action) {
+        if let Some(turn) = &mut self.turn {
+            turn.stopping = true;
+        }
+        let asked = self
+            .client
+            .as_ref()
+            .is_some_and(|c| c.ready && c.actions.try_send(action).is_ok());
+        if !asked {
+            // The client is still starting and has not read the message.
+            self.disconnect();
+            self.finish("interrupted", None, Some(false)).await;
+        }
+    }
+
+    pub(super) async fn edit(&mut self, body: &Value) -> Answer {
+        let at = self.find(body)?;
+        let mut message = self.waiting[at].clone();
+        if let Some(text) = body["text"].as_str() {
+            self.check(&message.id, text, &message.images)?;
+            message.text = text.into();
+            message.wire = None;
+            self.store(vec![message.clone()]).await?;
+            self.waiting[at] = message;
+            self.listed = None;
+            self.editing.remove(&self.waiting[at].id);
+        } else if body["cancel"] == true {
+            self.editing.remove(&message.id);
+        } else {
+            self.editing.insert(message.id);
+        }
+        Ok(json!({}))
+    }
+
+    pub(super) async fn remove(&mut self, body: &Value) -> Answer {
+        let at = self.find(body)?;
+        let change = Change {
+            left: vec![self.waiting[at].id.clone()],
+            ..Default::default()
+        };
+        self.write(change).await.map_err(unsaved)?;
+        self.editing.remove(&self.waiting.remove(at).id);
+        Ok(json!({}))
+    }
+
+    pub(super) async fn again(&mut self, body: &Value) -> Answer {
+        let at = self.find(body)?;
+        let mut message = self.waiting[at].clone();
+        if !message.sent {
+            return Err(fault("gone", "This message still waits."));
+        }
+        (message.sent, message.paused) = (false, None);
+        self.store(vec![message.clone()]).await?;
+        self.waiting[at] = message;
+        self.asleep = false;
+        Ok(json!({}))
+    }
+
+    pub(super) async fn resume(&mut self) -> Answer {
+        let mut messages = self.waiting.clone();
+        for message in &mut messages {
+            message.paused = None;
+        }
+        self.store(messages.clone()).await?;
+        self.waiting = messages;
+        self.asleep = false;
+        Ok(json!({}))
+    }
+
+    /// A message the user can still change.
+    fn find(&self, body: &Value) -> Result<usize, Fault> {
+        let at = self.waiting.iter().position(|m| m.id == body["id"]);
+        at.filter(|&at| !self.flies(&self.waiting[at].id))
+            .ok_or_else(|| fault("gone", "The Orchestrator already has this message."))
+    }
+
+    async fn store(&mut self, waits: Vec<Waiting>) -> Result<(), Fault> {
+        let change = Change {
+            waits,
+            ..Default::default()
+        };
+        self.write(change).await.map_err(unsaved)
+    }
+
+    /// Holds back what waits now. A message that comes later is a new decision.
+    pub(super) async fn pause(&mut self, why: Pause) {
+        let mut changed = Vec::new();
+        for message in self.waiting.iter_mut().filter(|m| m.paused.is_none()) {
+            message.paused = Some(why);
+            changed.push(message.clone());
+        }
+        if !changed.is_empty()
+            && let Err(fault) = self.store(changed).await
+        {
+            self.tell(json!({"type":"notice","message":fault.message}));
+        }
+    }
+
+    // ---- handing over
+
+    /// Hands over what can go now: the user's next message, or else what agents wrote. Then it tells
+    /// the windows what waits.
+    pub(super) async fn flow(&mut self) {
+        let next = self.waiting.iter().position(|m| m.paused.is_none());
+        let next = next
+            .filter(|&at| !self.waiting[at].sent && !self.editing.contains(&self.waiting[at].id));
+        let takes =
+            self.flight.is_none() && self.turn.as_ref().is_none_or(|turn| self.steerable(turn));
+        if takes && let Some(at) = next {
+            let message = self.waiting[at].clone();
+            let handed = match self.turn {
+                None => self.start(message).await,
+                Some(_) => self.steer(at, message).await,
+            };
+            if let Err(fault) = handed {
+                self.waiting[at].paused = Some(Pause::Failed);
+                self.tell(json!({"type":"notice","message":fault.message}));
+            }
+        } else if takes && self.listens() {
+            self.report().await;
+        }
+        self.list();
+    }
+
+    /// Whether this message is on its way and not confirmed yet.
+    fn flies(&self, id: &str) -> bool {
+        matches!(&self.flight, Some(Flight::Message(flight)) if flight == id)
+    }
+
+    fn steerable(&self, turn: &Turn) -> bool {
+        // An open approval needs its own answer, and Stop always wins.
+        turn.name.is_some()
+            && !turn.stopping
+            && !turn.refused
+            && self.open.is_empty()
+            && self.session.driver != "agy"
+    }
+
+    /// Opens a turn with a message. The client and the windows get it once it is on disk.
+    async fn start(&mut self, message: Waiting) -> Result<(), Fault> {
+        let row = self.enter(&message, "turn").await?;
+        self.begin(row);
+        let wire = message.wire.unwrap_or_else(|| message.text.clone());
+        if let Some(turn) = &mut self.turn {
+            turn.said = Some(message.text);
+            turn.again = Some((wire.clone(), message.images.clone()));
+        }
+        self.pass(wire, message.images);
+        Ok(())
+    }
+
+    /// Moves a message from the list into the conversation, as one step on disk.
+    async fn enter(&mut self, message: &Waiting, kind: &str) -> Result<Value, Fault> {
+        let s = &self.session;
+        let mut row = json!({"type":kind,"id":message.id,"at_ms":now_ms(),"text":message.text,
+            "images":message.images.len()});
+        if kind == "turn" {
+            row["model"] = s.model.clone().into();
+            row["effort"] = s.effort.clone().into();
+            row["from"] = "user".into();
+        }
+        let seq = self.seq + 1;
+        self.unsaved.insert(seq, row.clone());
+        let change = Change {
+            left: vec![message.id.clone()],
+            ..Default::default()
+        };
+        if let Err(error) = self.write(change).await {
+            self.unsaved.remove(&seq);
+            return Err(unsaved(error));
+        }
+        self.waiting.retain(|m| m.id != message.id);
+        Ok(row)
+    }
+
+    /// Puts a message into the running turn. A crash leaves it in doubt, never unsent.
+    async fn steer(&mut self, at: usize, message: Waiting) -> Result<(), Fault> {
+        let sent = Waiting {
+            sent: true,
+            ..message.clone()
+        };
+        self.store(vec![sent]).await?;
+        self.waiting[at].sent = true;
+        self.flight = Some(Flight::Message(message.id.clone()));
+        let turn = self.turn.as_ref().and_then(|turn| turn.name.clone());
+        let action = Action::Steer {
+            text: message.wire.unwrap_or(message.text),
+            images: message.images,
+            turn: turn.unwrap_or_default(),
+            id: message.id.clone(),
+        };
+        let client = self.client.as_ref();
+        if client.is_none_or(|c| c.actions.try_send(action).is_err()) {
+            self.steered(&message.id, false).await;
+        }
+        Ok(())
+    }
+
+    /// Asking this turn again would be refused again.
+    pub(super) fn refused(&mut self) {
+        self.flight = None;
+        if let Some(turn) = &mut self.turn {
+            turn.refused = true;
+        }
+    }
+
+    /// The client says whether the running turn took a message. Codex can say so late.
+    pub(super) async fn steered(&mut self, id: &str, taken: bool) {
+        let flight = self.flight.take_if(|flight| flight.id() == id);
+        if flight.is_some() {
+            // The time was for this answer, not for what the next turn gets.
+            self.late = None;
+        }
+        match flight {
+            Some(Flight::Letter(letter)) if taken => return self.took(letter.through).await,
+            Some(_) if !taken => self.refused(),
+            _ => {}
+        }
+        let Some(at) = self.waiting.iter().position(|m| m.id == id) else {
+            return;
+        };
+        let mut message = self.waiting[at].clone();
+        let stored = if taken {
+            let entered = self.enter(&message, "said").await;
+            if let Ok(row) = &entered {
+                self.seq += 1;
+                self.tell(numbered(self.seq, row));
+                self.learn(message.text).await;
+            }
+            entered.map(drop)
+        } else {
+            message.sent = false;
+            self.waiting[at].sent = false;
+            self.store(vec![message]).await
+        };
+        if let Err(fault) = stored {
+            self.tell(json!({"type":"notice","message":fault.message}));
+        }
+    }
+
+    /// Claude read a follow-up after its turn had ended, so it opens the next one.
+    pub(super) async fn carried(&mut self) {
+        let id = match self.flight.take() {
+            Some(Flight::Letter(letter)) => return self.open_with(letter, false).await,
+            Some(Flight::Message(id)) => id,
+            None => return,
+        };
+        let message = self.waiting.iter().find(|m| m.id == id);
+        let Some(message) = message.cloned() else {
+            return;
+        };
+        match self.enter(&message, "turn").await {
+            Ok(row) => {
+                self.begin(row);
+                self.turn.as_mut().unwrap().said = Some(message.text);
+            }
+            Err(fault) => self.tell(json!({"type":"notice","message":fault.message})),
+        }
+    }
+
+    /// The turn is over. A follow-up without an answer stays in doubt, unless one can still come.
+    pub(super) fn settle(&mut self) {
+        self.late = None;
+        if self.flight.is_some() && self.client.is_some() && self.session.driver == "codex" {
+            self.late = Some(time::Instant::now() + LATE);
+        } else {
+            self.flight = None;
+        }
+    }
+
+    /// No answer came in time, so what the client had stays in doubt.
+    pub(super) fn overdue(&mut self) {
+        (self.late, self.flight) = (None, None);
+    }
+
+    // ---- what the windows see
+
+    fn list(&mut self) {
+        if self.waiting.is_empty() && self.listed.is_none() {
+            return;
+        }
+        let status = |m: &Waiting| match m.sent {
+            true if self.flies(&m.id) => "steering",
+            true => "unconfirmed",
+            false => "queued",
+        };
+        let each = self.waiting.iter().map(|m| (m.id.clone(), status(m)));
+        let listed = (each.collect(), self.hold());
+        if self.listed.as_ref() == Some(&listed) {
+            return;
+        }
+        let items: Vec<_> = self.waiting.iter().map(|m| {
+            json!({"id":m.id,"at_ms":m.at_ms,"text":m.text,"images":m.images.len(),"status":status(m)})
+        }).collect();
+        self.set(
+            "waiting",
+            json!({"type":"waiting","items":items,"hold":listed.1}),
+        );
+        self.listed = Some(listed);
+        if self.waiting.is_empty() {
+            self.listed = None;
+            self.drop_present(&["waiting"]);
+        }
+    }
+
+    /// Why the first message does not go out now.
+    fn hold(&self) -> Option<&'static str> {
+        let Some(next) = self.waiting.iter().find(|m| m.paused.is_none()) else {
+            return self.waiting.first()?.paused.map(Pause::name);
+        };
+        if self.flies(&next.id) {
+            Some("steering")
+        } else if next.sent {
+            Some("unconfirmed")
+        } else if self.editing.contains(&next.id) {
+            Some("editing")
+        } else if self.turn.is_none() && self.flight.is_none() {
+            None
+        } else if self.open.is_empty() {
+            Some("busy")
+        } else {
+            Some("approval")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{daemon::messages::message, store::Store};
+
+    /// A session whose client is this test, which gets what the daemon would send to Codex.
+    struct Codex {
+        hub: Hub,
+        inbox: mpsc::Receiver<Action>,
+        /// The ID of the last follow-up.
+        id: String,
+        _root: tempfile::TempDir,
+    }
+
+    impl Codex {
+        async fn start() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(":memory:".as_ref()).await.unwrap();
+            let session = Session {
+                workspace: Some(root.path().into()),
+                driver: "codex".into(),
+                model: "gpt-6.3-astra".into(),
+                effort: "high".into(),
+                ..first()
+            };
+            store.session(session.clone()).await.unwrap();
+            let app = Daemon::new(store, Default::default(), None);
+            let mut hub = Hub::new(app, session, mpsc::unbounded_channel().0);
+            let (actions, inbox) = mpsc::channel(16);
+            hub.client = Some(Client {
+                number: 1,
+                actions,
+                task: tokio::spawn(std::future::pending()),
+                ready: true,
+                first: None,
+            });
+            hub.identify();
+            Self {
+                hub,
+                inbox,
+                id: String::new(),
+                _root: root,
+            }
+        }
+
+        /// What Codex gets once everything that can go has gone.
+        async fn gets(&mut self) -> Vec<String> {
+            let mut all = Vec::new();
+            loop {
+                self.hub.flow().await;
+                let Ok(action) = self.inbox.try_recv() else {
+                    return all;
+                };
+                let (how, text) = match action {
+                    Action::Send { text, .. } => ("opens", text),
+                    Action::Steer { text, id, .. } => {
+                        self.id = id;
+                        ("joins", text)
+                    }
+                    _ => panic!("another action"),
+                };
+                let agents = text.starts_with("<fern");
+                all.push(format!("{} {how}", if agents { "letter" } else { &text }));
+            }
+        }
+
+        async fn send(&mut self, text: &str) {
+            let sent = self.hub.send(&json!({"id":text,"text":text})).await;
+            assert!(sent.is_ok(), "{text}");
+        }
+
+        async fn starts(&mut self, turn: &str) {
+            self.hub.hear(json!({"type":"sent","turn":turn})).await;
+        }
+
+        async fn answers(&mut self, ok: bool) {
+            let steered = json!({"type":"steered","id":self.id,"ok":ok});
+            self.hub.hear(steered).await;
+        }
+
+        async fn ends(&mut self) {
+            let done = json!({"type":"done","status":"completed"});
+            self.hub.hear(done).await;
+        }
+
+        async fn waits(&mut self, time: Duration) {
+            time::advance(time).await;
+            if self.hub.late.is_some_and(|at| at <= time::Instant::now()) {
+                self.hub.overdue();
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn codex_gets_a_follow_up_once_whenever_it_answers() {
+        // The first follow-up gets its answer only after its turn. The time for that must not end
+        // the wait for the second one, which goes into the next turn.
+        for (late, from, answer, then) in [
+            (true, "agent", Some(true), &[][..]),
+            (true, "agent", Some(false), &["letter opens"]),
+            (true, "user", Some(true), &[]),
+            (true, "user", Some(false), &["second opens"]),
+            (false, "agent", Some(true), &[]),
+            (false, "user", Some(false), &["second opens"]),
+            // Nobody knows whether Codex has it. The user decides about a message of their own.
+            (false, "user", None, &[]),
+            (false, "agent", None, &["letter opens"]),
+        ] {
+            let case = format!("{late} {from} {answer:?}");
+            let mut codex = Codex::start().await;
+            codex.send("one").await;
+            assert_eq!(codex.gets().await, ["one opens"], "{case}");
+            codex.starts("t1").await;
+            codex.send("first").await;
+            assert_eq!(codex.gets().await, ["first joins"], "{case}");
+            codex.ends().await;
+            assert!(codex.gets().await.is_empty(), "{case}");
+            codex.answers(late).await;
+            if late {
+                codex.send("two").await;
+            }
+            let opens = if late { "two opens" } else { "first opens" };
+            assert_eq!(codex.gets().await, [opens], "{case}");
+            codex.starts("t2").await;
+
+            let joins = if from == "user" {
+                codex.send("second").await;
+                "second joins"
+            } else {
+                let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+                let row = message(&run, "w1", "lead", "question", "Which one?");
+                app.record(|_| Ok(vec![row])).await.unwrap();
+                codex.hub.mail = Some(time::Instant::now());
+                "letter joins"
+            };
+            assert_eq!(codex.gets().await, [joins], "{case}");
+            codex.waits(LATE).await;
+            assert!(codex.gets().await.is_empty(), "{case}: sent again");
+            if let Some(ok) = answer {
+                codex.answers(ok).await;
+                assert!(codex.gets().await.is_empty(), "{case}: sent again");
+            }
+            codex.ends().await;
+            if answer.is_none() {
+                assert!(codex.gets().await.is_empty(), "{case}: too early");
+                codex.waits(LATE).await;
+            }
+            assert_eq!(codex.gets().await, then, "{case}");
+            codex.hub.app.store.close().await.unwrap();
+        }
+    }
+}

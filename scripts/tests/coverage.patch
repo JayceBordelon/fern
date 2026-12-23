@@ -1,0 +1,88 @@
+diff --git a/cli/src/daemon/integration.rs b/cli/src/daemon/integration.rs
+index 1c6e7e7..8d76d63 100644
+--- a/cli/src/daemon/integration.rs
++++ b/cli/src/daemon/integration.rs
+@@ -150,6 +150,9 @@ fn private_home(test: &str) -> (tempfile::TempDir, Vec<(&'static str, OsString)>
+     vars.push(("TMPDIR", env::temp_dir().into()));
+     vars.push(("FIXTURE_BIN", env::current_exe().unwrap().into()));
+     vars.push(("FERN_ISOLATED", "1".into()));
++    for name in ["LLVM_PROFILE_FILE", "FERN_BREAK"] {
++        if let Some(value) = env::var_os(name) { vars.push((name, value)); }
++    }
+     if test.ends_with("low_disk") {
+         vars.push(("FERN_MIN_FREE_GB", "999999".into()));
+     }
+diff --git a/cli/src/workers/lifecycle.rs b/cli/src/workers/lifecycle.rs
+index 27e3c4a..07fe47e 100644
+--- a/cli/src/workers/lifecycle.rs
++++ b/cli/src/workers/lifecycle.rs
+@@ -53,6 +53,7 @@ fn isolated_attempts() {
+         ])
+         .current_dir(home.path())
+         .env_clear()
++        .env("LLVM_PROFILE_FILE", env::var_os("LLVM_PROFILE_FILE").unwrap_or_default()).env("FERN_BREAK", env::var_os("FERN_BREAK").unwrap_or_default())
+         .env("PATH", home.path())
+         .env("HOME", home.path())
+         .env("FERN_HOME", home.path())
+diff --git a/cli/tests/daemon.rs b/cli/tests/daemon.rs
+--- a/cli/tests/daemon.rs
++++ b/cli/tests/daemon.rs
+@@ -109,6 +109,7 @@
+         command
+             .args(args)
+             .env_clear()
++            .envs(["LLVM_PROFILE_FILE", "FERN_BREAK"].map(|name| (name, env::var_os(name).unwrap_or_default())))
+             .env(
+                 "PATH",
+                 format!("{}:/usr/bin:/bin", self.dir.path().display()),
+diff --git a/cli/tests/harness_versions.rs b/cli/tests/harness_versions.rs
+index f779b8a..b6c1ee9 100644
+--- a/cli/tests/harness_versions.rs
++++ b/cli/tests/harness_versions.rs
+@@ -64,7 +64,7 @@ async fn newest_harness_and_model_minimum() {
+         std::os::unix::fs::symlink(home, &root).unwrap();
+         let path = env::join_paths(["a", "b", "c"].map(|d| root.join(d))).unwrap();
+         let status = Command::new(env::current_exe().unwrap())
+-            .env_clear()
++            .env_clear().env("LLVM_PROFILE_FILE", std::env::var_os("LLVM_PROFILE_FILE").unwrap_or_default())
+             .env("PATH", path)
+             .env("HOME", &root)
+             .env("FERN_HOME", &root)
+diff --git a/cli/tests/throwaway/mod.rs b/cli/tests/throwaway/mod.rs
+--- a/cli/tests/throwaway/mod.rs
++++ b/cli/tests/throwaway/mod.rs
+@@ -35,6 +35,7 @@
+         command
+             .args(args)
+             .env_clear()
++            .envs(["LLVM_PROFILE_FILE", "FERN_BREAK"].map(|name| (name, env::var_os(name).unwrap_or_default())))
+             // No other program is on the path, so no real client is asked for its sign-in.
+             .env("PATH", self.dir.path())
+             .env("HOME", self.dir.path())
+diff --git a/desktop/tests/chromium.mjs b/desktop/tests/chromium.mjs
+index 31e1006..563a3ff 100644
+--- a/desktop/tests/chromium.mjs
++++ b/desktop/tests/chromium.mjs
+@@ -45,6 +45,11 @@ export async function browser(t, chrome, html, width, height, reduce) {
+   ],{stdio:["ignore","ignore","ignore","pipe","pipe"],env:{...process.env,HOME:root,FERN_HOME:join(root,"fern")}})
+   const closed = new Promise(resolve=>child.once("exit",resolve))
+   t.after(async()=>{
++    if(process.env.NODE_V8_COVERAGE)try{
++      const cover=await send("Profiler.takePreciseCoverage",{})
++      mkdirSync(process.env.NODE_V8_COVERAGE,{recursive:true})
++      writeFileSync(join(process.env.NODE_V8_COVERAGE,"coverage-page-"+process.pid+"-"+Date.now()+Math.random()+".json"),JSON.stringify(cover))
++    }catch{}
+     child.kill()
+     await closed
+     // Chrome helpers can still be writing the profile just after the browser exits.
+@@ -71,6 +76,10 @@ export async function browser(t, chrome, html, width, height, reduce) {
+   sessionId = attached.sessionId
+   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false})
+   await send("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:reduce?"reduce":"no-preference"}]})
++  if(process.env.NODE_V8_COVERAGE){
++    await send("Profiler.enable",{})
++    await send("Profiler.startPreciseCoverage",{callCount:true,detailed:true})
++  }
+   await send("Page.navigate",{url:pathToFileURL(page).href})
+   const evaluate = async expression=>{
+     const {result,exceptionDetails} = await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true})

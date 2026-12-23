@@ -433,7 +433,11 @@ mod tests {
             })
             .await?
             .unwrap();
-        assert_eq!(app.store.worker_pending("run".into()).await?.len(), 1);
+        let pending = app.store.worker_pending("run".into()).await?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1["text"], "broadcast");
+        // A thousand agents with unread mail to all of them made this list hundreds of megabytes.
+        assert_eq!(pending[0].1.get("recipients"), None);
         let deleted = app
             .store
             .ledger(json!({"op":"delete","profile_id":"local","workspace_id":workspace}))

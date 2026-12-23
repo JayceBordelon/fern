@@ -71,10 +71,10 @@ function questionField(form,q){
   };
 }
 
-export function createApprovals({mount,thread,grants,send,changed,error,now=()=>performance.now()}){
+export function createApprovals({mount,thread,send,changed,error,now=()=>performance.now()}){
   const entries=new Map(), single=new Set();
   const inline=new Map();
-  let review=null, allowed=[], settled=-Infinity;
+  let review=null, settled=-Infinity;
 
   function ask(entry){
     const {request,questions}=entry;
@@ -85,14 +85,19 @@ export function createApprovals({mount,thread,grants,send,changed,error,now=()=>
     skip.onclick=()=>void submit(true);
     form.onsubmit=event=>{event.preventDefault();void submit(false);};
     actions.append(note,skip,reply);form.append(actions);thread.append(form);
-    const close=answers=>{
+    let given=null;
+    // "resolved" can come before the answer to ours, and that one says whether ours counted.
+    const end=()=>{
       inline.delete(request);
+      if(!given)close();
+    };
+    const close=answers=>{
       form.replaceChildren();form.inert=false;form.onsubmit=null;
       for(const q of questions)form.append(el("strong",q.question),el("p",answers?.[q.id]||(answers?"Skipped":"Closed")));
     };
-    inline.set(request,close);
+    inline.set(request,end);
     async function submit(skipped){
-      if(form.inert||inline.get(request)!==close)return;
+      if(form.inert||inline.get(request)!==end)return;
       const answers={};
       if(!skipped||fields.length>1)for(const [i,field] of fields.entries()){
         const value=field(skipped);
@@ -100,13 +105,14 @@ export function createApprovals({mount,thread,grants,send,changed,error,now=()=>
         if(!value){note.textContent="Answer each question or skip.";return;}
         answers[questions[i].id]=value;
       }
-      form.inert=true;
-      try{
-        await send(entry,{type:"respond",request,answers});
-        if(inline.get(request)===close){close(answers);changed();}
-      }catch(reason){
-        if(inline.get(request)===close){form.inert=false;error(reason);}
-      }
+      form.inert=true;given=answers;
+      let failure=null;
+      try{await send(entry,{type:"respond",request,answers});}
+      catch(reason){failure=reason;}
+      if(inline.get(request)!==end){close(failure?.code==="gone"?null:answers);return;}
+      if(failure){form.inert=false;given=null;error(failure);return;}
+      inline.delete(request);
+      close(answers);changed();
     }
   }
 
@@ -160,10 +166,10 @@ export function createApprovals({mount,thread,grants,send,changed,error,now=()=>
     const each=button("",()=>{single.add(entry.batch);show();});
     each.textContent="Review one by one";
     if(entry.session){
-      const covers=el("p","Allow for this chat: "+entry.session,"scope");
+      const covers=el("p","Allow for this session: "+entry.session,"scope");
       covers.id="session-scope";form.append(covers);
       const chat=button("session",()=>decide("session"));
-      chat.textContent="Allow for this chat";chat.setAttribute("aria-describedby",covers.id);
+      chat.textContent="Allow for this session";chat.setAttribute("aria-describedby",covers.id);
     }
     if(entry.note)form.append(el("p",entry.note,"scope"));
     // Enter in a field submits, so only the narrowest answer is a submit button.
@@ -186,10 +192,10 @@ export function createApprovals({mount,thread,grants,send,changed,error,now=()=>
   }
 
   async function decide(choice){
-    const current=review, held=allowed, {rows,fields}=current;
+    const current=review, {rows,fields}=current;
     const values=choice==="deny"?[]:fields.map(([id,input])=>[id,input.value]).filter(([,value])=>value);
     const answers=Object.fromEntries(values);
-    let sent=0, failure=null;
+    let failure=null;
     current.sending=true;
     try{
       for(const entry of rows){
@@ -198,42 +204,26 @@ export function createApprovals({mount,thread,grants,send,changed,error,now=()=>
         if(entries.get(request)!==entry)continue;
         await send(entry,entry.type==="questions"?{type:"respond",request,answers}
           :{type:"decide",request,allow:choice!=="deny",choice,answers});
-        sent++;
         if(entries.get(request)===entry)entries.delete(request);
       }
     }catch(reason){failure=reason;}
     current.sending=false;
-    // The turn can end first. The grant still lasts, unless its chat is gone too.
-    if(choice==="session" && sent && held===allowed){allowed.push(rows[0]);list();}
     if(review!==current)return;
     show();changed();
     if(failure)error(failure);
   }
 
-  // Codex drops these with its process, so the list ends with the chat too.
-  function list(){
-    if(!grants)return;
-    const lines=allowed.map(entry=>{
-      const line=el("div",entry.command||entry.reason);
-      line.append(el("small",entry.session));
-      return line;
-    });
-    grants.replaceChildren(...lines.length?lines:[el("p","You have not allowed anything for this whole chat.")]);
-  }
-
   function clear(){
-    for(const close of inline.values())close();
+    for(const end of inline.values())end();
     entries.clear();single.clear();show();
   }
-  function reset(){clear();allowed=[];list();}
-  list();
   return {
     add(entry){
       if(entry.claude&&entry.type==="questions"){ask(entry);return;}
       entries.set(entry.request,entry);show();
     },
     remove(request){inline.get(request)?.();if(entries.delete(request))show();},
-    clear,reset,
+    clear,
     get size(){return entries.size+inline.size;}
   };
 }

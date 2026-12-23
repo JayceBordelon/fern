@@ -1,185 +1,232 @@
-// Names and status from the snapshots in cli/src/connections.rs. Each client keeps its own servers,
-// sign-ins and approvals, so this panel can ask what is there and never change it.
-const clients={codex:"Codex",claude:"Claude Code",agy:"Antigravity"};
-// Whether a standard and a full access worker reach your servers. WORKERS in Rust decides this.
-const workers={codex:[false,false],claude:[false,true],agy:[true,true]};
+// Each client keeps its own servers and sign-ins. Keep display names local to Settings.
+// Handoffs use the original names and tool lists from cli/src/connections.rs.
+import {element as el,mark} from "./marks.js";
+
+const clients={
+  claude:{name:"Claude Code",family:"opus",login:"Use `/mcp` in Claude Code to sign in."},
+  codex:{name:"Codex",family:"gpt",login:"Sign in with `codex mcp login <server-id>`."},
+  agy:{name:"Antigravity",family:"gemini",login:"Sign in with `/mcp` for user servers or `/plugin` for plugins."},
+};
+const access={
+  none:"Fern agents can't use these servers.",
+  full:"Only Fern agents with full access can use these servers.",
+  all:"Fern agents can use these servers.",
+};
 const states={
   connected:["Connected","on"],
-  configured:["On, not tested",""],
-  auth:["Sign-in needed","act"],
-  approval:["Approval needed","act"],
-  unchecked:["Folder not trusted","act"],
-  denied:["Declined","off"],
-  disabled:["Off","off"],
-  failed:["Not working","bad"],
+  configured:["On, not tested"],
+  auth:["Sign-in required","act"],
+  approval:["Approval required","act","Open Claude Code in this workspace and approve the MCP server."],
+  unchecked:["Workspace untrusted","act","Open Claude Code in this workspace and review the trust prompt."],
+  denied:["Rejected"],
+  disabled:["Disabled"],
+  failed:["Failed to connect","bad","Check the MCP server with `/mcp` in Claude Code, then retry."],
 };
-const problems={missing:"Not installed",timeout:"No answer in time",config:"Bad settings file",workspace:"No workspace",failed:"No answer"};
-const setup={
-  codex:"Add a server with `codex mcp add`, then sign in with `codex mcp login`.",
-  claude:"Add a server with `claude mcp add`. Open Claude Code in this workspace to trust the folder and approve its servers, then use `/mcp` to sign in.",
-  agy:"Add a server with `agy mcp add`, then use `/mcp` in Antigravity to sign in.",
+const problems={
+  missing:["Not installed","Install the client, then check again."],
+  timeout:["Check timed out","Retry the check when the client is ready."],
+  config:["Invalid MCP config","Fix the JSON in `~/.gemini/config/mcp_config.json`, then retry."],
+  workspace:["No workspace","Choose a workspace, then check again."],
+  failed:["No response","Open the client in this workspace, then retry the check."],
 };
+const codexNames={codex_apps:"Codex apps",codex_app:"Codex app",cua_repl:"Computer use",node_repl:"Node.js REPL"};
+
+function display(harness,{name,plugin}){
+  if(harness==="claude"){
+    if(name.startsWith("claude.ai "))return [name.slice(10),"claude.ai connector"];
+    const match=/^plugin:([^:]+):([^:]+)$/.exec(name);
+    if(match)return [words(match[2]),match[1]===match[2]?"plugin":words(match[1])+" plugin"];
+  }
+  if(harness==="codex" && Object.hasOwn(codexNames,name))
+    return [codexNames[name],name==="codex_apps"?"built in":""];
+  // Antigravity lists the user config and enabled plugins in separate commands.
+  if(harness==="agy")return [words(name),plugin?"plugin":"user"];
+  return [words(name),""];
+}
+function words(name){
+  return name.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
+}
+
+// Only these fixed instructions contain code. Never use a command or error from a client.
+function hint(text,cls=""){
+  const p=el("p",cls);
+  p.append(...text.split("`").map((part,i)=>i%2?el("code","",part):part));
+  return p;
+}
 
 const seen=new Map(), checking=new Set();
 let epoch=0, draw=()=>{};
 
-const el=(tag,text="",cls="")=>{
-  const node=document.createElement(tag);
-  node.textContent=text;
-  if(cls)node.className=cls;
-  return node;
-};
-const heading=(text,scope)=>{
-  const node=el("th",text);
-  node.setAttribute("scope",scope);
-  if(scope==="rowgroup")node.colSpan=4;
-  return node;
-};
-const row=(...cells)=>{
-  const node=el("tr");
-  node.append(...cells);
-  return node;
-};
-
 function keep(snapshot,harness){
   if(!Object.hasOwn(clients,harness))return;
-  const {state="ok",complete=true,checked_ms:at=Date.now(),workspace,rosetta}=snapshot;
-  // Servers can differ by folder, so never compare two workspaces.
+  const {state="ok",complete=true,checked_ms:at=Date.now(),workspace,rosetta,workers}=snapshot;
+  const problem=state==="ok"?null:Object.hasOwn(problems,state)?problems[state]:problems.failed;
+  // Sessions omit the workspace ID. A check supplies it until the chat changes.
   for(const [other,view] of seen)if(workspace && view.workspace && view.workspace!==workspace)seen.delete(other);
-  const servers=new Map();
+  const previous=seen.get(harness), servers=new Map();
   for(const server of Array.isArray(snapshot.servers)?snapshot.servers:[]){
-    // Fern adds its own server to every chat itself.
-    if(typeof server?.name==="string" && server.name!=="fern")servers.set(server.name,server);
+    if(problem || typeof server?.name!=="string" || server.name==="fern")continue;
+    const {name,status,tools}=server;
+    const [label,source]=display(harness,server);
+    let [text,tone="",step]=Object.hasOwn(states,status)?states[status]:["Unknown"];
+    if(status==="auth")step=clients[harness].login;
+    if(status==="configured" && harness==="codex")text="No tools reported";
+    // Claude's list checks health but only a session reports tools.
+    const count=status==="connected"?(Array.isArray(tools)?tools.length:previous?.servers.get(name)?.count):undefined;
+    servers.set(name,{id:name,label,source,text,tone,step,count,status});
   }
-  // Only a check looks at the program itself, so a later answer from a chat keeps what it found.
-  seen.set(harness,{state,complete,at,workspace,servers,rosetta:rosetta??seen.get(harness)?.rosetta});
+  const rows=[...servers.values()].sort((a,b)=>Number(!!b.step)-Number(!!a.step)||a.label.localeCompare(b.label));
+  seen.set(harness,{problem,complete,at,servers,rows,workers,pluginsUnavailable:snapshot.plugins_unavailable,
+    workspace:workspace??previous?.workspace,rosetta:rosetta??previous?.rosetta});
 }
 
-function note(harness){
-  if(checking.has(harness))return "Checking…";
-  const view=seen.get(harness);
-  if(!view)return "Not checked";
-  if(view.state!=="ok")return problems[view.state]||problems.failed;
-  // The answer can come from a check or from a chat that opened.
-  const time=new Date(view.at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
-  return "As of "+time+(view.complete?"":", some not shown")+(view.rosetta?". Intel version":"");
+function summary(view){
+  if(!view)return ["Not checked"];
+  const {rows,problem}=view;
+  if(problem)return [problem[0],"bad"];
+  if(!view.complete)return ["Partial list","act"];
+  if(!rows.length)return ["No MCP servers"];
+  const needs=rows.filter(row=>row.step).length;
+  const connected=rows.filter(row=>row.status==="connected").length;
+  const count=connected?connected+" connected":"";
+  if(needs)return [needs+(needs===1?" requires action":" require action"),"act",count];
+  return [count||rows.length+" listed"];
 }
 
-// A label, and a tone when the client reported this server.
-function cell(harness,name){
-  const view=seen.get(harness), server=view?.servers.get(name);
-  if(!server){
-    if(view?.state==="missing")return [problems.missing];
-    return [view?.state!=="ok"?"Not checked":view.complete?"Not set up":"Not listed"];
+function serverRow({id,label,source,text,tone,step,count}){
+  const row=el("li"), name=el("span","server-name",label), report=el("span","server-report");
+  const status=el("span","server-status",text);
+  if(source)name.append(el("span","source",source));
+  if(id!==label){
+    name.title=id;
+    name.append(el("span","sr","Server ID "+id));
   }
-  const {status,tools}=server;
-  const [label,tone]=Object.hasOwn(states,status)?states[status]:["Unknown",""];
-  if(status==="configured" && harness==="codex")return ["No tools reported",tone];
-  if(status==="connected" && tools)return [label+" · "+tools.length+(tools.length===1?" tool":" tools"),tone];
-  return [label,tone];
+  status.dataset.tone=tone;
+  report.append(status);
+  if(count!=null)report.append(el("span","tools",count+(count===1?" tool":" tools")));
+  row.append(name,report);
+  if(step)row.append(hint(step,"step"));
+  return row;
 }
 
-function outcome(harness){
-  const {rosetta}=seen.get(harness), name=clients[harness];
-  return answer(harness)+(rosetta?" This "+name+" is built for Intel, so macOS can warn about Fern when it starts. Install its Apple silicon version. The Intel one stops working in macOS 28.":"");
-}
-function answer(harness){
-  const {state,servers}=seen.get(harness), name=clients[harness];
-  if(state==="missing")return name+" was not found. Install it, then check again.";
-  if(state==="timeout")return name+" did not answer in time. Try again.";
-  if(state==="config")return "Antigravity could not read its settings file ~/.gemini/config/mcp_config.json. Fix or remove it, then check again.";
-  if(state==="workspace")return "Choose a workspace, then check again.";
-  if(state!=="ok")return "Could not check "+name+". Open "+name+" in this workspace to see why.";
-  const waiting=[...servers.values()].filter(({status})=>states[status]?.[1]==="act").length;
-  return name+" lists "+servers.size+(servers.size===1?" server.":" servers.")+
-    (waiting?" "+waiting+(waiting===1?" needs":" need")+" you. See Set up access.":"");
+function content(harness,view){
+  const parts=[], {name,login}=clients[harness], rows=view?.rows??[];
+  if(view?.rosetta)parts.push(hint("This version of "+name+" is built for Intel. macOS may warn about Fern when it starts. Install the Apple silicon version before macOS 28.","notice"));
+  if(view?.problem){
+    parts.push(hint(view.problem[1].replace("the client",name)));
+    return parts;
+  }
+  if(view?.pluginsUnavailable)parts.push(hint("Could not read Antigravity plugins. Check `agy plugin list --json`.","notice"));
+  else if(view && !view.complete)parts.push(hint("Some MCP servers may be missing. Check the list in "+name+".","notice"));
+  if(rows.length){
+    const list=el("ul");
+    list.setAttribute("role","list");
+    list.append(...rows.map(serverRow));
+    parts.push(list);
+  }
+  const empty=view?.complete && !rows.length;
+  parts.push(hint((empty?"No MCP servers. Use":"Add an MCP server with")+" `"+harness+" mcp add`."+
+    (empty||rows.some(row=>row.status==="auth")?"":" "+login)));
+  if(Object.hasOwn(access,view?.workers))parts.push(hint(access[view.workers],"workers"));
+  return parts;
 }
 
-// Show a snapshot. Call this with nothing when the chat or workspace changes, because the old
-// answers no longer apply and a check still running must not bring them back.
+// Reset on a new chat or workspace. A late reply must not bring the old answers back.
 export function observeConnections(snapshot){
   if(snapshot)keep(snapshot,snapshot.harness);
   else{
     epoch++;
     seen.clear();checking.clear();
   }
-  draw();
+  draw(!snapshot);
 }
 
-// `refresh(harness)` runs only when the user presses a check button. It resolves to a snapshot.
-// A rejection shows as a failed check, without its text.
 export function initConnections(root,refresh){
-  const names=Object.keys(clients);
-  const table=el("table"), head=el("thead"), servers=el("tbody"), access=el("tbody");
-  const status=el("p"), actions=el("div","","actions"), guide=el("details"), list=el("dl");
-  const notes={}, buttons={};
+  const sections=new Map(), instructions=el("p","","Checks run on demand and can start MCP servers. Check only trusted workspaces.");
+  instructions.id="connection-warning";
+  const lead=el("div","connection-intro");
+  lead.append(el("p","","Each client manages MCP authentication. Fern shows server IDs, origins, status and tool counts."),instructions);
 
-  head.append(row(heading("Server","col"),...names.map(harness=>{
-    const node=heading(clients[harness],"col");
-    node.append(notes[harness]=el("small"));
-    return node;
-  })));
-  access.append(row(heading("In Fern workers","rowgroup")),...["Standard","Full access"].map((title,full)=>
-    row(heading(title,"row"),...names.map(harness=>el("td",!workers[harness][full]?"Fern tools only":
-      full?"Your servers, without prompts":"Your servers. Calls that would ask are declined.")))));
-  table.setAttribute("aria-label","Servers by client, in chats and in workers");
-  table.append(head,servers,access);
+  function section(harness){
+    const {name,family}=clients[harness], node=el("section"), header=el("div","client-head");
+    const toggle=el("button","client-toggle"), button=el("button","client-check","Check");
+    const title=el("strong","",name), totals=el("span","totals"), time=el("span","checked");
+    const body=el("div","client-servers"), live=el("span","sr");
+    node.dataset.client=harness;
+    body.id="connections-"+harness;
+    title.id=body.id+"-name";
+    node.setAttribute("aria-labelledby",title.id);
+    toggle.type=button.type="button";
+    toggle.setAttribute("aria-controls",body.id);
+    toggle.append(mark(family),title,totals);
+    const open=value=>{
+      toggle.setAttribute("aria-expanded",String(value));
+      body.hidden=!value;
+    };
+    toggle.onclick=()=>open(body.hidden);
+    button.append(el("span","sr"," "+name));
+    button.setAttribute("aria-describedby",instructions.id);
+    live.setAttribute("role","status");
+    header.append(toggle,time,button);
+    node.append(header,body,live);
 
-  async function check(harness){
-    if(checking.has(harness))return;
-    const token=epoch;
-    checking.add(harness);
-    status.textContent="Checking "+clients[harness]+"…";
-    draw();
-    let snapshot;
-    try{snapshot=await refresh(harness);}catch{ /* The reason can quote the client's setup. */ }
-    if(token!==epoch)return;
-    checking.delete(harness);
-    keep(snapshot||{state:"failed"},harness);
-    status.textContent=outcome(harness);
-    draw();
-  }
-  status.setAttribute("role","status");
-  for(const harness of names){
-    const button=buttons[harness]=el("button"), steps=el("dd");
-    button.type="button";
-    button.onclick=()=>check(harness);
-    actions.append(button);
-    // Backticks mark a command.
-    steps.append(...setup[harness].split("`").map((text,i)=>i%2?el("code",text):text));
-    list.append(el("dt",clients[harness]),steps);
-  }
-  guide.append(el("summary","Set up access"),
-    el("p","Sign-ins stay in the client you set up. To open it here, choose one of its models and use Advanced."),list);
-
-  draw=()=>{
-    if(!seen.size && !checking.size)status.textContent="";
-    for(const harness of names){
-      notes[harness].textContent=note(harness);
-      // A disabled button would drop keyboard focus in the middle of a check.
-      buttons[harness].setAttribute("aria-disabled",String(checking.has(harness)));
-      buttons[harness].textContent="Check "+clients[harness]+(seen.has(harness)?" again":"");
+    let rendered=null;
+    function render(){
+      const view=seen.get(harness), busy=checking.has(harness);
+      const [count,tone="",also]=summary(view);
+      totals.textContent=count;
+      if(also)totals.prepend(el("span","",also+" · "));
+      totals.dataset.tone=tone;
+      time.textContent=busy?"Checking…":view?"As of "+new Date(view.at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):"";
+      // aria-disabled keeps keyboard focus on Check throughout a refresh.
+      button.setAttribute("aria-disabled",String(busy));
+      body.setAttribute("aria-busy",String(busy));
+      if(view!==rendered){
+        body.replaceChildren(...content(harness,view));
+        rendered=view;
+      }
+      if(!view && !busy)live.textContent="";
     }
-    const found=new Set([...seen.values()].flatMap(view=>[...view.servers.keys()]));
-    const rows=[...found].sort((a,b)=>a.localeCompare(b)).map(name=>
-      row(heading(name,"row"),...names.map(harness=>{
-        const [label,tone]=cell(harness,name), node=el("td",label);
-        if(tone===undefined)node.className="none";
-        else node.dataset.tone=tone;
-        return node;
-      })));
-    if(!rows.length){
-      const answered=[...seen.values()].some(view=>view.state==="ok" && view.complete);
-      const empty=el("td",answered?"No servers in the clients that answered.":"Nothing reported yet.","none");
-      empty.colSpan=4;
-      rows.push(row(empty));
-    }
-    servers.replaceChildren(row(heading("In your chats","rowgroup")),...rows);
+    button.onclick=async()=>{
+      if(checking.has(harness))return;
+      const token=epoch;
+      checking.add(harness);
+      live.textContent="Checking "+name+"…";
+      render();
+      let snapshot;
+      try{snapshot=await refresh(harness);}catch{ /* The reason can quote the client's setup. */ }
+      if(token!==epoch)return;
+      checking.delete(harness);
+      keep(snapshot||{state:"failed"},harness);
+      draw();
+      live.textContent=name+". "+totals.textContent+".";
+    };
+    return {node,open,render};
+  }
+
+  for(const harness of Object.keys(clients))sections.set(harness,section(harness));
+  let current;
+  function order(){
+    const driver=document.getElementById("chat-driver").value;
+    const first=sections.has(driver)?driver:"claude";
+    if(first===current)return;
+    current=first;
+    const names=[first,...[...sections.keys()].filter(key=>key!==first)];
+    root.replaceChildren(lead,...names.map(key=>{
+      const item=sections.get(key);
+      item.open(key===first);
+      return item.node;
+    }));
+  }
+  const preferences=document.getElementById("preferences");
+  document.getElementById("connections-panel").addEventListener("toggle",order);
+  preferences.addEventListener("toggle",order);
+  // The model picker updates the hidden chat driver before the change reaches Settings.
+  preferences.addEventListener("change",order);
+  draw=reset=>{
+    if(reset)current=null;
+    order();
+    for(const item of sections.values())item.render();
   };
-  root.replaceChildren(
-    el("p","Each client keeps its own servers and sign-ins. Fern reads names and status, and never copies access from one client to another."),
-    table,actions,
-    el("p","A check runs that client in this workspace and can start the servers you set up in it. Only check a folder you trust."),
-    status,guide);
   draw();
 }

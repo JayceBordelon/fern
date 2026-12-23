@@ -15,8 +15,10 @@ export function promptKeys(field,actions,enabled) {
   }
   function select(){
     if(!enabled()||!names.length)return false;
-    const name=names[cursor];
-    hide();field.value="";field.oninput();actions[name][1]();return true;
+    const name=names[cursor], [,run,whole]=actions[name];
+    // What ends something needs its whole name first.
+    if(whole&&field.value!=="/"+name){field.value="/"+name;field.oninput();return true;}
+    hide();field.value="";field.oninput();run();return true;
   }
   function input(){
     index=history.length;

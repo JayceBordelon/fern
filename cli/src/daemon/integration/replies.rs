@@ -1,17 +1,17 @@
 //! Which message a reply belongs to, with real monitors and stub clients that a test drives.
 use super::*;
 use crate::daemon::relay::Connection;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 
 /// Reads messages one at a time. A "quiet" message gets no result of its own. A "crossing" one is
 /// only accepted after the result of what came before it.
-const CLAUDE: &str = r#"#!/bin/sh
+pub(super) const CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 echo '{"type":"system","subtype":"init","session_id":"test-session"}'
 while IFS= read -r record; do
   printf '%s\n' "$record" >> "$FERN_AGENT.input"
   task=${record%%"Do your task yourself"*}
-  case "$task" in *crossing*) echo '{"type":"result","result":"before"}'; /bin/sleep 0.2 ;; esac
+  case "$task" in *crossing*) echo '{"type":"result","result":"before"}' ;; esac
   printf '{"isReplay":true,%s\n' "${record#?}"
   case "$task" in *quiet*) continue ;; esac
   echo '{"type":"result","result":"turn"}'
@@ -19,7 +19,7 @@ done
 "#;
 
 /// Takes one batch and ends its turn when the test says so.
-const CODEX: &str = r#"#!/bin/sh
+pub(super) const CODEX: &str = r#"#!/bin/sh
 case "$1" in
   login) exit 0 ;;
   app-server)
@@ -40,24 +40,6 @@ echo '{"type":"turn.completed"}'
 
 const SONNET: &str = "claude-sonnet-5-5";
 const ASTRA: &str = "gpt-6.3-astra";
-
-macro_rules! isolated_test {
-    ($name:ident, $body:expr) => {
-        #[tokio::test]
-        async fn $name() {
-            if env::var("FERN_ISOLATED").as_deref() != Ok("1") {
-                isolated(concat!("daemon::integration::replies::", stringify!($name)));
-                return;
-            }
-            assert_eq!(env::var_os("PATH"), env::var_os("FERN_HOME"));
-            for (name, script) in [("claude", CLAUDE), ("codex", CODEX)] {
-                fs::write(name, script).unwrap();
-                fs::set_permissions(name, fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            timeout(Duration::from_secs(60), $body).await.unwrap();
-        }
-    };
-}
 
 struct Run {
     app: App,
@@ -457,8 +439,6 @@ isolated_test!(quiet_mail_waits_with_a_waiting_agent, async {
     );
     let args = json!({"worker":id,"message":"x","wake":false,"re":question});
     assert!(run.lead("worker_send", args).await.is_err());
-
-    let run = run.restart().await;
     let status = run.status(&id).await;
     assert_eq!(status["status"], "waiting");
     assert_eq!(status["question"], question);
@@ -483,98 +463,101 @@ isolated_test!(stopping_a_waiting_agent_returns_its_quiet_mail, async {
 });
 
 isolated_test!(
-    a_restart_keeps_every_open_question_and_unanswered_message,
+    a_restart_returns_what_an_agent_never_read_and_answers_the_rest,
     async {
         let run = Run::open().await;
-        let id = run.start(ASTRA, "task").await;
-        let first = run.ask(&id, "Which file?").await;
-        let second = run.ask(&id, "Which test?").await;
-        run.end(&id, "waiting").await;
-        let note = run.send(&id, "By the way.").await;
-        run.until(&id, |w| w["delivered_seq"] == note["seq"]).await;
-        run.end(&id, "waiting").await;
+        let quiet = |id: &str| json!({"worker":id,"message":"quiet mail","wake":false});
 
-        let run = run.restart().await;
-        let status = run.status(&id).await;
-        assert_eq!(status["status"], "waiting");
-        assert_eq!(status["questions"], json!([first, second]));
-        assert_eq!(status["unanswered"], json!([note["seq"]]));
-        let starts = input(&id).matches("Do your task yourself").count();
-        assert_eq!(starts, 2, "nothing woke it");
-        // The answer waits for the next turn when the daemon stops again.
-        let answer = run.answer(&id, second, "all").await.unwrap();
-        run.until(&id, |w| w["delivered_seq"] == answer["seq"])
-            .await;
+        // It works, with one message read and one still in its inbox.
+        let working = run.start(ASTRA, "working").await;
+        run.send(&working, "read").await;
+        fs::write(format!("{working}.go"), "").unwrap();
+        let read = run.until(&working, |w| !w["delivered_seq"].is_null()).await;
+        run.send(&working, "never read").await;
 
-        // It was working on that answer, so it carries on with one question still open.
-        let run = run.restart().await;
-        run.until(&id, |w| {
-            w["status"] == "working" && w["pending"] == json!([])
-        })
-        .await;
-        assert_eq!(run.status(&id).await["questions"], json!([first]));
-        run.end(&id, "waiting").await;
-        let last = run.answer(&id, first, "main.rs").await.unwrap();
-        run.end(&id, "idle").await;
-        let done = run.done(&id, 1).await;
-        assert_eq!(
-            done[0]["replies_to"],
-            json!([note["seq"], answer["seq"], last["seq"]])
-        );
-        assert_eq!(done[0]["task"], "t1");
-        let run = run.restart().await;
-        assert_eq!(run.status(&id).await["status"], "idle");
-        assert_eq!(run.status(&id).await["unanswered"], json!([]));
-    }
-);
+        // Its answer came while its turn was still running.
+        let answered = run.start(ASTRA, "answered").await;
+        let question = run.ask(&answered, "Which file?").await;
+        run.answer(&answered, question, "main.rs").await.unwrap();
 
-isolated_test!(a_restart_delivers_an_accepted_answer_once, async {
-    let run = Run::open().await;
-    let id = run.start(ASTRA, "task").await;
-    let question = run.ask(&id, "Which file?").await;
-    // The turn is still running, so the answer is accepted but not read.
-    let answer = run.answer(&id, question, "main.rs").await.unwrap();
-    assert_eq!(answer["delivery"], "queued");
-    let run = run.restart().await;
-    run.until(&id, |w| w["delivered_seq"] == answer["seq"])
-        .await;
-    assert_eq!(run.status(&id).await["questions"], json!([]));
-    let refused = run.answer(&id, question, "lib.rs").await.unwrap_err();
-    assert!(
-        refused.to_string().contains("already answered"),
-        "{refused}"
-    );
-    run.end(&id, "idle").await;
-    assert_eq!(
-        run.done(&id, 1).await[0]["replies_to"],
-        json!([answer["seq"]])
-    );
-});
+        // It waits for an answer, without a process.
+        let asking = run.start(ASTRA, "asking").await;
+        run.ask(&asking, "Which test?").await;
+        run.end(&asking, "waiting").await;
+        run.lead("worker_send", quiet(&asking)).await.unwrap();
 
-isolated_test!(
-    a_restart_keeps_quiet_mail_for_a_parent_that_waits_on_a_child,
-    async {
-        let run = Run::open().await;
+        // It had finished except for the end of its turn.
+        let reported = run.start(ASTRA, "reported").await;
+        let summary = json!({"summary":"All tests pass."});
+        run.worker(&reported, "task_done", summary).await.unwrap();
+
+        // It waits for its child, and the child works.
         let parent = run.start(ASTRA, "parent").await;
         let child =
             json!({"tasks":[{"title":"c","prompt":"child","kind":"explore","model":ASTRA}]});
         run.worker(&parent, "task_queue", child).await.unwrap();
-        run.until("w2", |w| !w["session"].is_null()).await;
+        run.until("w6", |w| !w["session"].is_null()).await;
         run.end(&parent, "waiting").await;
-        let args = json!({"worker":parent,"message":"later","wake":false});
-        let held = run.lead("worker_send", args).await.unwrap();
-        assert_eq!(held["delivery"], "queued");
-        let run = run.restart().await;
-        assert_eq!(run.status(&parent).await["status"], "waiting");
-        run.until("w2", |w| w["status"] == "working").await;
-        fs::write("w2.go", "").unwrap();
-        run.until(&parent, |w| w["delivered_seq"] == held["seq"])
-            .await;
-        run.end(&parent, "idle").await;
-        assert_eq!(
-            run.done(&parent, 1).await[0]["replies_to"],
-            json!([held["seq"]])
-        );
+        run.lead("worker_send", quiet(&parent)).await.unwrap();
+
+        let run = run.restart().await.restart().await;
+        let number = regex::Regex::new(r"#\d+").unwrap();
+        let read = json!([read["delivered_seq"]]);
+        for (id, to, answers, returned) in [
+            (
+                &working,
+                "lead",
+                &read,
+                "[note #N from the Orchestrator]\nnever read",
+            ),
+            (
+                &answered,
+                "lead",
+                &json!([]),
+                "[answer #N from the Orchestrator]",
+            ),
+            (
+                &asking,
+                "lead",
+                &json!([]),
+                "[note #N from the Orchestrator]\nquiet mail",
+            ),
+            (&reported, "lead", &json!([]), ""),
+            (
+                &parent,
+                "lead",
+                &json!([]),
+                "[note #N from the Orchestrator]\nquiet mail",
+            ),
+            (&"w6".to_owned(), parent.as_str(), &json!([]), ""),
+        ] {
+            let done = run.done(id, 1).await;
+            assert_eq!(done.len(), 1, "{done:?}");
+            let done = &done[0];
+            assert_eq!(
+                (&done["to"], &done["status"]),
+                (&json!(to), &json!("stopped"))
+            );
+            assert_eq!(&done["replies_to"], answers, "{done}");
+            let text = number
+                .replace_all(done["text"].as_str().unwrap(), "#N")
+                .into_owned();
+            assert!(text.starts_with("Interrupted by a restart."), "{text}");
+            match returned {
+                "" => assert!(!text.contains("Undelivered"), "{text}"),
+                part => assert!(text.contains(&format!("Undelivered {part}")), "{text}"),
+            }
+            assert_eq!(text.contains("All tests pass."), id == &reported, "{text}");
+            let status = run.status(id).await;
+            assert_eq!(
+                (&status["status"], &status["pid"]),
+                (&json!("idle"), &Value::Null)
+            );
+            assert_eq!(status["questions"], json!([]), "{status}");
+            assert_eq!(status["unanswered"], json!([]), "{status}");
+        }
+        let list = run.lead("task_list", json!({})).await.unwrap();
+        assert_eq!(list["tasks"].as_array().unwrap().len(), 6);
     }
 );
 
@@ -601,6 +584,27 @@ isolated_test!(a_turn_that_only_asked_is_not_the_result, async {
         assert!(asked.unwrap().get("replies_to").is_none(), "{id}");
     }
 });
+
+isolated_test!(
+    a_turn_that_asked_is_no_result_when_a_note_comes_first,
+    async {
+        let run = Run::open().await;
+        let id = run.start(ASTRA, "task").await;
+        let question = run.ask(&id, "Which file?").await;
+        let note = run.send(&id, "By the way.").await;
+        fs::write(format!("{id}.go"), "").unwrap();
+        run.until(&id, |w| w["delivered_seq"] == note["seq"]).await;
+        let rows = run.messages().await;
+        let asked = rows.iter().find(|m| m["text"] == "turn").unwrap();
+        assert!(asked.get("task").is_none(), "{asked}");
+        run.end(&id, "waiting").await;
+        let answer = run.answer(&id, question, "main.rs").await.unwrap();
+        run.end(&id, "idle").await;
+        let done = run.done(&id, 1).await;
+        assert_eq!(done[0]["replies_to"], json!([note["seq"], answer["seq"]]));
+        assert_eq!(done[0]["task"], "t1");
+    }
+);
 
 isolated_test!(viewers_see_a_question_stay_open_through_a_note, async {
     let run = Run::open().await;
@@ -718,7 +722,7 @@ isolated_test!(a_turn_that_could_not_be_stored_is_in_the_result, async {
         let done = run.done(&id, 1).await.remove(0);
         ledger.execute_batch("DROP TRIGGER refuse").unwrap();
         let text = done["text"].as_str().unwrap();
-        assert!(text.starts_with(said), "{model}: {text}");
+        assert!(text.contains(said), "{model}: {text}");
         assert!(done["task"].is_string(), "{model}: {done}");
     }
 });
@@ -752,6 +756,69 @@ isolated_test!(a_childs_note_leaves_the_links_to_its_result, async {
     }
 });
 
+isolated_test!(
+    the_orchestrator_hears_a_child_whose_parent_has_ended,
+    async {
+        let run = Run::open().await;
+        let family = async |run: &Run, child: &str| {
+            let parent = run.start(SONNET, "quiet parent").await;
+            let task = json!({"title":"c","prompt":"child","kind":"explore","model":ASTRA});
+            let queued = run.worker(&parent, "task_queue", json!({"tasks":[task]}));
+            queued.await.unwrap();
+            run.until(child, |w| !w["session"].is_null()).await;
+            parent
+        };
+        let parent = family(&run, "w2").await;
+        run.send(&parent, "go on").await;
+        fs::write("w2.go", "").unwrap();
+        run.done(&parent, 1).await;
+        let sent = run.send("w2", "Which branch?").await;
+        fs::write("w2.go", "").unwrap();
+        let done = run.done("w2", 2).await;
+        assert_eq!(done[0]["to"], json!(parent));
+        assert_eq!(done[1]["to"], "lead", "{done:?}");
+        assert_eq!(done[1]["replies_to"], json!([sent["seq"]]));
+
+        // A restart ends the parent as well, and the child never read its message.
+        family(&run, "w4").await;
+        run.send("w4", "Which file?").await;
+        let run = run.restart().await;
+        let done = run.done("w4", 1).await.remove(0);
+        assert_eq!(done["to"], "lead", "{done}");
+        assert!(
+            done["text"].as_str().unwrap().contains("Which file?"),
+            "{done}"
+        );
+    }
+);
+
+isolated_test!(
+    an_agent_that_waits_for_children_still_answers_a_message,
+    async {
+        let run = Run::open().await;
+        let parent = run.start(SONNET, "quiet parent").await;
+        let task = json!({"title":"c","prompt":"child","kind":"explore","model":ASTRA});
+        let queued = run.worker(&parent, "task_queue", json!({"tasks":[task]}));
+        queued.await.unwrap();
+        let sent = run.send(&parent, "Which branch?").await;
+        run.until(&parent, |w| w["status"] == "waiting").await;
+        let rows = run.messages().await;
+        let note = rows.iter().find(|m| m["from"] == parent).expect("no reply");
+        assert_eq!(
+            (&note["kind"], &note["text"]),
+            (&json!("note"), &json!("turn"))
+        );
+        assert_eq!(note["replies_to"], json!([sent["seq"]]));
+        assert!(note.get("task").is_none(), "the task goes on");
+        fs::write("w2.go", "").unwrap();
+        let done = run.done(&parent, 1).await.remove(0);
+        assert_eq!(
+            (&done["task"], &done["replies_to"]),
+            (&json!("t1"), &json!([]))
+        );
+    }
+);
+
 isolated_test!(what_an_agent_read_is_saved_when_it_is_cut_off, async {
     // Every process names a session of its own, so its receipt waits for the changes lock.
     let codex = fs::read_to_string("codex").unwrap();
@@ -770,18 +837,17 @@ isolated_test!(what_an_agent_read_is_saved_when_it_is_cut_off, async {
         let guard = run.app.workers.changes.lock().await;
         let sent = sending.await.unwrap().unwrap();
         run.until(&id, |w| w["delivered_seq"] == sent["seq"]).await;
+        // Its monitor gives up on the receipt and ends the client before the lock is free.
+        let client = pid(&run.app, &id).unwrap();
         if how == "stop" {
             run.app.workers.cancel_test("r", &id);
-            // Its monitor gives up on the receipt before the lock is free.
-            sleep(Duration::from_millis(200)).await;
+            reaped(client).await;
             drop(guard);
         } else {
             run.app.stop.cancel();
-            sleep(Duration::from_millis(200)).await;
+            reaped(client).await;
             drop(guard);
             run = run.restart().await;
-            run.until(&id, |w| w["status"] == "working").await;
-            fs::write(format!("{id}.go"), "").unwrap();
         }
         let done = run.done(&id, 2).await.remove(1);
         assert_eq!(done["replies_to"], json!([sent["seq"]]), "{how}");
@@ -791,3 +857,74 @@ isolated_test!(what_an_agent_read_is_saved_when_it_is_cut_off, async {
         run.app.store.close().await.unwrap();
     }
 });
+
+/// Lets the stub report a retry on its error output before it answers, then runs `last`.
+fn reconnects(last: &str) {
+    let go = "/bin/rm \"$FERN_AGENT.go\"\n";
+    assert!(CODEX.contains(go));
+    let codex = CODEX.replace(go, &format!("{go}echo Reconnecting... >&2\n"));
+    fs::write("codex", format!("{codex}{last}\n")).unwrap();
+}
+
+isolated_test!(
+    an_answer_counts_although_its_error_output_waited_for_fern,
+    async {
+        reconnects("");
+        let run = Run::open().await;
+        run.start(ASTRA, "work").await;
+        let other = rusqlite::Connection::open("replies.db").unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // Another agent's message holds the log until the ledger is free.
+        let app = run.app.clone();
+        let note = tokio::spawn(async move {
+            let args = json!({"kind":"note","text":"busy"});
+            invoke(&app, Some("r"), Some("w1"), "tell_parent", &args).await
+        });
+        while run.app.log.try_lock().is_ok() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let client = pid(&run.app, "w1").unwrap();
+        fs::write("w1.go", "").unwrap();
+        reaped(client).await;
+        // Longer than Fern waits for the output of a client that has ended.
+        for _ in 0..45 {
+            tick().await;
+        }
+        other.execute_batch("ROLLBACK").unwrap();
+        note.await.unwrap().unwrap();
+        let task = loop {
+            let mut tasks = run.app.store.tasks(Some("r".into())).await.unwrap();
+            if tasks[0].state.as_str() != "in_progress" {
+                break tasks.remove(0);
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        let ended = (task.state.as_str(), task.result.as_deref());
+        assert_eq!(ended, ("done", Some("turn")));
+    }
+);
+
+isolated_test!(
+    a_detached_process_holds_an_ended_agent_for_two_seconds,
+    async {
+        // The process has a group of its own and keeps both pipes. Parent and child both set the group,
+        // so it is set before the client ends.
+        reconnects(
+            r#"/usr/bin/perl -e 'my $new = fork // die; setpgrp $new, $new; exec "/bin/sleep", "8" if !$new'"#,
+        );
+        let run = Run::open().await;
+        run.start(ASTRA, "work").await;
+        let client = pid(&run.app, "w1").unwrap();
+        fs::write("w1.go", "").unwrap();
+        reaped(client).await;
+        let mut tenths = 0;
+        while pid(&run.app, "w1").is_some() {
+            tick().await;
+            tenths += 1;
+        }
+        assert!((19..=22).contains(&tenths), "{tenths}");
+        run.end("w1", "failed").await;
+        let error = run.status("w1").await["error"].to_string();
+        assert!(error.contains("output pipes remained open"), "{error}");
+    }
+);

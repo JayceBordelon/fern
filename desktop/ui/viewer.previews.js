@@ -289,9 +289,10 @@ function archive({pane, result, status}) {
 
 function writing({pane, result, status}) {
   const page = element("article", "viewer-writing")
-  for (const text of result.text.split("\n").slice(0, 5000)) page.append(element("p", "", visibleText(text)))
+  const all = result.text.split("\n"), shown = all.slice(0, 5000)
+  for (const text of shown) page.append(element("p", "", visibleText(text)))
   pane.append(page)
-  status.textContent = "Text only"
+  status.textContent = "Text only" + (result.clipped || shown.length < all.length ? " · first " + bytes(shown.join("\n").length) : "")
 }
 
 export const previews = {table, notebook, image:picture, audio:player, video:player, pdf, font, archive, document:writing, binary:card}

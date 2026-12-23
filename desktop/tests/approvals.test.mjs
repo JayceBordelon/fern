@@ -20,16 +20,16 @@ function element(tag){
 function setup(){
   globalThis.document={createElement:element,activeElement:null};
   globalThis.Option=function(label,value){return Object.assign(element("option"),{textContent:label,value});};
-  const mount=element("div"), thread=element("div"), grants=element("div"), sent=[], errors=[], clock={now:0};
-  const ui={mount,thread,grants,sent,errors,clock,renders:0,reply:async()=>{}};
+  const mount=element("div"), thread=element("div"), sent=[], errors=[], clock={now:0};
+  const ui={mount,thread,sent,errors,clock,renders:0,reply:async()=>{}};
   mount.hidden=true;
-  ui.prompts=createApprovals({mount,thread,grants,now:()=>clock.now,
+  ui.prompts=createApprovals({mount,thread,now:()=>clock.now,
     changed:()=>{ui.renders++;},error:reason=>errors.push(reason),
-    send:(entry,action)=>{sent.push([entry.key,action]);return ui.reply(action);}});
+    send:(entry,action)=>{sent.push(action);return ui.reply(action);}});
   ui.status=()=>mount.all(node=>node.className==="queue")[0].textContent;
   ui.buttons=()=>mount.all(node=>node.tag==="button" && !node.hidden);
   ui.labels=()=>ui.buttons().map(node=>node.textContent);
-  ui.ids=()=>sent.map(([,action])=>action.request);
+  ui.ids=()=>sent.map(action=>action.request);
   // Follow the browser: a submit button submits unless its click was prevented.
   ui.press=async(label,detail=1)=>{
     const node=ui.buttons().find(button=>button.textContent===label);
@@ -43,9 +43,9 @@ function setup(){
   return ui;
 }
 
-const tool=(request,batch,more)=>({key:7,type:"approval",kind:"mcp",request,batch,
+const tool=(request,batch,more)=>({type:"approval",kind:"mcp",request,batch,
   command:"computer-use",reason:"Click Save?",fields:[],...more});
-const decision=(request,choice)=>[7,{type:"decide",request,allow:choice!=="deny",choice,answers:{}}];
+const decision=(request,choice)=>({type:"decide",request,allow:choice!=="deny",choice,answers:{}});
 
 test("One review answers identical requests, each under its own ID and in order",async()=>{
   for(const [label,choice] of [["Allow all 3 once","once"],["Decline all 3","deny"]]){
@@ -139,43 +139,26 @@ test("Reviewing one by one separates the answers and lasts until the turn ends",
   assert.equal(ui.status(),"2 identical requests");
 });
 
-test("A whole-chat answer needs an offer, states its scope and is listed until the chat changes",async()=>{
+test("An answer for the session needs an offer and states its scope",async()=>{
   const ui=setup(), scope="Codex can run this exact command here again without asking.";
-  const run=(request,more)=>({key:7,type:"approval",kind:"command",request,command:"cargo test",path:"/work",...more});
+  const run=(request,more)=>({type:"approval",kind:"command",request,command:"cargo test",path:"/work",...more});
   ui.prompts.add(run(1,{note:"Codex can also save a lasting rule."}));
   assert.deepEqual(ui.labels(),["Decline","Allow once"]);
   assert.match(ui.mount.textContent,/lasting rule/);
-  assert.match(ui.grants.textContent,/not allowed anything/);
   await ui.press("Allow once");
-  assert.match(ui.grants.textContent,/not allowed anything/);
   ui.prompts.add(run(2,{session:scope}));
-  assert.deepEqual(ui.labels(),["Decline","Allow for this chat","Allow once"]);
+  assert.deepEqual(ui.labels(),["Decline","Allow for this session","Allow once"]);
   // Enter in a field and the first highlighted button both mean the one-time answer.
   assert.deepEqual(ui.buttons().filter(node=>node.type==="submit").map(node=>node.textContent),["Allow once"]);
   const button=ui.buttons()[1], [text]=ui.mount.all(node=>node.id===button["aria-describedby"]);
-  assert.equal(text.textContent,"Allow for this chat: "+scope);
-  await ui.press("Allow for this chat");
+  assert.equal(text.textContent,"Allow for this session: "+scope);
+  await ui.press("Allow for this session");
   assert.deepEqual(ui.sent,[decision(1,"once"),decision(2,"session")]);
-  ui.prompts.clear();
-  assert.equal(ui.grants.textContent,"cargo test"+scope);
-  ui.prompts.reset();
-  assert.match(ui.grants.textContent,/not allowed anything/);
-});
-
-test("A whole-chat answer that outlives its turn is still listed",async()=>{
-  const ui=setup();
-  let finish;
-  ui.reply=()=>new Promise(resolve=>{finish=resolve;});
-  for(const id of [1,2])ui.prompts.add(tool(id,"a",{command:"cargo test",session:"Until you switch chats."}));
-  ui.wait(400);await ui.press("Allow for this chat");
-  ui.prompts.clear();finish();await tick();
-  assert.deepEqual(ui.sent,[decision(1,"session")]);
-  assert.equal(ui.grants.textContent,"cargo testUntil you switch chats.");
 });
 
 test("Access that lasts for the turn and a refusal that ends it both say so",()=>{
   const ui=setup();
-  ui.prompts.add({key:7,type:"approval",kind:"permissions",request:1,command:"read /one"});
+  ui.prompts.add({type:"approval",kind:"permissions",request:1,command:"read /one"});
   assert.deepEqual(ui.labels(),["Decline","Allow for turn"]);
   ui.prompts.clear();
   ui.prompts.add(tool(2,"a",{stops:true}));
@@ -192,28 +175,25 @@ test("A failed answer keeps what is left, reports it and waits for the person",a
   assert.deepEqual(ui.ids(),[1,2]);
   assert.deepEqual(ui.errors,["Codex disconnected."]);
   assert.deepEqual(ui.labels(),["Decline all 2","Review one by one","Allow all 2 once"]);
-  assert.match(ui.grants.textContent,/not allowed anything/);
   ui.reply=async()=>{};
   ui.wait(400);await ui.press("Decline all 2");await tick();
   assert.deepEqual(ui.sent.slice(2),[decision(2,"deny"),decision(3,"deny")]);
   assert.ok(ui.mount.hidden);
 });
 
-test("Leaving a chat stops its batch before the same numbers appear in the next one",async()=>{
+test("A session frame stops a running batch before the same numbers appear again",async()=>{
   const ui=setup();
   let finish;
   ui.reply=()=>new Promise((resolve,reject)=>{finish={resolve,reject};});
   ui.prompts.add(tool(1,"a",{session:"scope"}));ui.prompts.add(tool(2,"a",{session:"scope"}));
-  ui.wait(400);await ui.press("Allow for this chat");
-  ui.prompts.reset();
-  for(const id of [1,2])ui.prompts.add(tool(id,"a",{key:8}));
+  ui.wait(400);await ui.press("Allow for this session");
+  ui.prompts.clear();
+  for(const id of [1,2])ui.prompts.add(tool(id,"a"));
   finish.resolve();await tick();
   assert.deepEqual(ui.sent,[decision(1,"session")]);
   assert.equal(ui.prompts.size,2);
-  assert.match(ui.grants.textContent,/not allowed anything/);
-  // The new chat is not blocked by the old answer, and its key travels with each decision.
+  // The requests that came with the frame are not blocked by the old answer.
   ui.wait(400);await ui.press("Decline all 2");
-  assert.equal(ui.sent.at(-1)[0],8);
   ui.prompts.clear();finish.reject("late failure");await tick();
   assert.deepEqual(ui.errors,[]);assert.equal(ui.sent.length,2);
 });
@@ -235,7 +215,7 @@ test("A withdrawn request leaves the review and is never answered",async()=>{
 
 test("Questions and forms send only filled fields and survive a queued request",async()=>{
   const ui=setup();
-  ui.prompts.add({key:7,type:"questions",request:1,questions:[
+  ui.prompts.add({type:"questions",request:1,questions:[
     {id:"color",question:"Which color?",options:[{label:"Green",description:"Like Fern"},{label:"Blue"}]},
     {id:"why",question:"Why?"}]});
   assert.deepEqual(ui.labels(),["Green","Blue","Skip","Reply"]);
@@ -248,7 +228,7 @@ test("Questions and forms send only filled fields and survive a queued request",
   assert.equal(ui.mount.children[0],form);assert.equal(ui.status(),"1 more waiting");
   await ui.press("Reply");
   assert.equal(why.value,"");
-  assert.deepEqual(ui.sent,[[7,{type:"respond",request:1,answers:{color:"Green"}}]]);
+  assert.deepEqual(ui.sent,[{type:"respond",request:1,answers:{color:"Green"}}]);
   // Focus follows to the next prompt, never onto a button that would allow it.
   assert.equal(document.activeElement,ui.mount.children[0]);
   const [app]=ui.mount.all(node=>node.tag==="select"), [count]=ui.mount.all(node=>node.tag==="input");
@@ -256,14 +236,14 @@ test("Questions and forms send only filled fields and survive a queued request",
   assert.ok(app.required && !count.required);assert.equal(count.step,"1");
   app.value="Preview";
   ui.wait(400);await ui.press("Allow once");
-  assert.deepEqual(ui.sent.at(-1),[7,{type:"decide",request:2,allow:true,choice:"once",answers:{app:"Preview"}}]);
-  ui.prompts.add({key:7,type:"questions",request:3,questions:[{id:"why",question:"Why?"}]});
+  assert.deepEqual(ui.sent.at(-1),{type:"decide",request:2,allow:true,choice:"once",answers:{app:"Preview"}});
+  ui.prompts.add({type:"questions",request:3,questions:[{id:"why",question:"Why?"}]});
   ui.mount.all(node=>node.tag==="input")[0].value="typed";
   await ui.press("Skip");
-  assert.deepEqual(ui.sent.at(-1),[7,{type:"respond",request:3,answers:{}}]);
+  assert.deepEqual(ui.sent.at(-1),{type:"respond",request:3,answers:{}});
 });
 
-const questions={key:7,type:"questions",claude:true,request:8,questions:[
+const questions={type:"questions",claude:true,request:8,questions:[
   {id:"0",header:"Branch",question:"Which branch?",multiSelect:false,options:[{label:"Main",description:"Stable",preview:"<main>"},{label:"Next"}]},
   {id:"1",question:"What to run?",multiSelect:true,options:[{label:"Tests"},{label:"Lint"}]}
 ]};
@@ -283,7 +263,7 @@ test("Claude questions appear in the thread, accept one or several options and a
   inputs[4].checked=true;inputs[5].checked=true;
   inputs[7].value=" <script> ";inputs[7].oninput();
   submit();submit();await tick();
-  assert.deepEqual(sent,[[7,{type:"respond",request:8,answers:{0:"Next",1:"Tests, Lint, <script>"}}]]);
+  assert.deepEqual(sent,[{type:"respond",request:8,answers:{0:"Next",1:"Tests, Lint, <script>"}}]);
   assert.equal(prompts.size,0);assert.match(thread.textContent,/Next.*Tests, Lint, <script>/);
   assert.equal(thread.all(n=>n.tag==="input").length,0);
 });
@@ -295,14 +275,14 @@ test("Claude Other and Skip are explicit, withdrawn forms cannot send or overwri
   other.value="release";other.oninput();
   ui.reply=async()=>{throw "offline";};
   form.onsubmit({preventDefault(){}});await tick();
-  assert.deepEqual(sent[0][1].answers,{0:"release"});
+  assert.deepEqual(sent[0].answers,{0:"release"});
   assert.deepEqual(ui.errors,["offline"]);assert.equal(prompts.size,1);
   const stale=form.onsubmit;
   prompts.remove(8);stale({preventDefault(){}});await tick();
   assert.equal(sent.length,1);assert.match(form.textContent,/Closed/);
   ui.reply=async()=>{};prompts.add(questions);
   thread.all(n=>n.tag==="button"&&n.textContent==="Skip unanswered")[0].onclick();await tick();
-  assert.deepEqual(sent[1][1],{type:"respond",request:8,answers:{}});
+  assert.deepEqual(sent[1],{type:"respond",request:8,answers:{}});
   assert.match(thread.textContent,/Skipped/);assert.equal(prompts.size,0);
   prompts.add(questions);prompts.clear();assert.equal(prompts.size,0);
   assert.equal(thread.all(n=>n.tag==="input").length,0);
@@ -313,6 +293,25 @@ test("Skipping unanswered Claude questions keeps the answers already chosen",asy
   prompts.add(questions);
   thread.all(n=>n.type==="checkbox")[1].checked=true;
   thread.all(n=>n.tag==="button"&&n.textContent==="Skip unanswered")[0].onclick();await tick();
-  assert.deepEqual(sent[0][1],{type:"respond",request:8,answers:{1:"Lint"}});
+  assert.deepEqual(sent[0],{type:"respond",request:8,answers:{1:"Lint"}});
   assert.match(thread.textContent,/Which branch\?Skipped.*What to run\?Lint/);
+});
+
+test("An answered question shows the answer that was sent, whichever word about its end comes first",async()=>{
+  for(const [failure,shown] of [[null,/Which branch\?Next$/],[{code:"offline"},/Which branch\?Next$/],[{code:"gone"},/Which branch\?Closed$/]]){
+    const ui=setup(), {thread,prompts}=ui;
+    prompts.add({...questions,questions:questions.questions.slice(0,1)});
+    const [form]=thread.children;
+    form.all(n=>n.type==="radio")[1].checked=true;
+    let answered;
+    ui.reply=()=>new Promise((resolve,reject)=>{answered=()=>failure?reject(failure):resolve();});
+    form.onsubmit({preventDefault(){}});
+    // The daemon tells every window before it answers this one.
+    prompts.remove(8);assert.equal(prompts.size,0);
+    // The number can already belong to another question.
+    prompts.add(questions);
+    answered();await tick();
+    assert.match(form.textContent,shown);
+    assert.equal(prompts.size,1);assert.deepEqual(ui.errors,[]);
+  }
 });

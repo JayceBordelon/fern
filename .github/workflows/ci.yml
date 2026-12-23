@@ -5,9 +5,10 @@
 # merged commit, with that version's notes from CHANGELOG.md. The install script downloads from the
 # latest release, and the Homebrew tap gets the formula through its deploy key, HOMEBREW_TAP_KEY.
 #
-# A push that releases runs every test first and publishes only if all pass. Other pushes to main only
-# lint, compile and build, since their pull requests ran the tests. A manual run tests everything and
-# rehearses the release without publishing.
+# A push that releases runs every test first and publishes only if all pass. Other pushes to main do the
+# same without the tests of fern and the app, which only compile since their pull requests ran them. The
+# exception is Linux on arm64, which is tested on main and not in pull requests. A manual run tests
+# everything and rehearses the release without publishing.
 #
 # Linux builds and tests run in the image from ci/Dockerfile, through scripts/ci.
 name: ci
@@ -49,6 +50,8 @@ jobs:
       macapp: ${{ steps.filter.outputs.macapp }}
       selftest: ${{ steps.filter.outputs.selftest }}
       server: ${{ steps.filter.outputs.server }}
+      site: ${{ steps.filter.outputs.site }}
+      install: ${{ steps.filter.outputs.install }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,10 +59,10 @@ jobs:
       - name: Find what changed
         id: filter
         run: |
-          cli=true desktop=true packaging=true macapp=true selftest=true server=true
-          [ "$GITHUB_EVENT_NAME" != schedule ] || cli=false desktop=false packaging=false macapp=false selftest=false server=false
+          cli=true desktop=true packaging=true macapp=true selftest=true server=true site=true install=true
+          [ "$GITHUB_EVENT_NAME" != schedule ] || cli=false desktop=false packaging=false macapp=false selftest=false server=false site=false install=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            cli=false desktop=false packaging=false macapp=false selftest=false server=false
+            cli=false desktop=false packaging=false macapp=false selftest=false server=false site=false install=false
             # HEAD is the merge commit, so its first parent is the base branch.
             git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
             while IFS= read -r file; do
@@ -86,9 +89,17 @@ jobs:
                 *.md) ;;
                 server/* | .github/*) server=true ;;
               esac
+              # The site is built from docs/ and the app's interface, and its tests follow the links into the repository.
+              case "$file" in
+                docs/* | docs-site/* | site/* | *.md | prompts/* | cli/models.json | cli/assets/palette.json | ci/* | .github/* | desktop/ui/* | desktop/tests/chromium.mjs) site=true ;;
+              esac
+              # The install script and the formula have their tests in the site job, and on macOS in test-darwin.
+              case "$file" in
+                site/install | packaging/homebrew/* | packaging/tests/*) site=true install=true ;;
+              esac
             done < "$RUNNER_TEMP/files"
           fi
-          printf 'cli=%s\ndesktop=%s\npackaging=%s\nmacapp=%s\nselftest=%s\nserver=%s\n' "$cli" "$desktop" "$packaging" "$macapp" "$selftest" "$server" | tee -a "$GITHUB_OUTPUT"
+          printf 'cli=%s\ndesktop=%s\npackaging=%s\nmacapp=%s\nselftest=%s\nserver=%s\nsite=%s\ninstall=%s\n' "$cli" "$desktop" "$packaging" "$macapp" "$selftest" "$server" "$site" "$install" | tee -a "$GITHUB_OUTPUT"
 
   version:
     runs-on: ubuntu-24.04
@@ -239,19 +250,46 @@ jobs:
       - name: Test the API
         run: |
           npx --yes supabase@3.8.0 status -o env > "$RUNNER_TEMP/supabase.env"
-          npx --yes deno@2.9.10 test --allow-net --allow-env --env-file="$RUNNER_TEMP/supabase.env" supabase/functions/tests
+          npx --yes deno@2.9.10 test --config supabase/functions/api/deno.json --frozen --allow-net --allow-env --env-file="$RUNNER_TEMP/supabase.env" supabase/functions/tests
 
-  # On main this only compiles, which writes the cache that pull requests read. A push that
-  # releases a new version runs the tests.
+  # Builds the landing page and the docs the way Vercel does and checks every route and link.
+  site:
+    needs: [changes, image]
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ${{ needs.image.outputs.ref }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+      options: --init
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        working-directory: docs-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npx --yes "bun@$(cat .bun-version)" install --frozen-lockfile
+      - run: npx --yes "bun@$(cat .bun-version)" run build
+      - name: Test the install script on Linux, and the Homebrew formula
+        working-directory: .
+        run: node --test packaging/tests/*.test.mjs
+
+  # On main x64 only compiles, which writes the cache that pull requests read. A push that
+  # releases a new version runs the tests. Fern has no code for one Linux CPU, so arm64 waits for main.
   test:
     needs: [changes, version, image]
     if: needs.changes.outputs.cli == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { host: ubuntu-24.04, target: linux-x64 }
-          - { host: ubuntu-24.04-arm, target: linux-arm64 }
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"host":"ubuntu-24.04","target":"linux-x64"}]'
+          || '[{"host":"ubuntu-24.04","target":"linux-x64"},{"host":"ubuntu-24.04-arm","target":"linux-arm64"}]') }}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 30
     container:
@@ -269,26 +307,40 @@ jobs:
         with:
           shared-key: test-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: ./scripts/ci test ${{ github.event_name == 'push' && needs.version.outputs.new != 'true' && '--no-run' || '' }}
+      - run: ./scripts/ci test ${{ github.event_name == 'push' && matrix.target == 'linux-x64' && needs.version.outputs.new != 'true' && '--no-run' || '' }}
 
   # The one macOS job of most pull requests. macOS cannot run in Docker.
-  # Code behind cfg(target_os = "macos") only lints here.
+  # Code behind cfg(target_os = "macos") only lints here. A change of the install script alone skips the Rust steps.
   test-darwin:
     needs: [changes, version]
-    if: needs.changes.outputs.cli == 'true'
+    if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.install == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Test the install script on macOS
+        run: node --test packaging/tests/*.test.mjs
+      - if: needs.changes.outputs.cli == 'true'
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - name: Install the test runner, the same version as in ci/Dockerfile
+        if: needs.changes.outputs.cli == 'true'
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/nextest.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-universal-apple-darwin.tar.gz
+          echo "0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/nextest"
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP/nextest"
+          echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
+      - if: needs.changes.outputs.cli == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: test-darwin-x64
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: ./scripts/ci lint
-      - run: ./scripts/ci test ${{ github.event_name == 'push' && needs.version.outputs.new != 'true' && '--no-run' || '' }}
+      - if: needs.changes.outputs.cli == 'true'
+        run: ./scripts/ci lint
+      - if: needs.changes.outputs.cli == 'true'
+        run: ./scripts/ci test ${{ github.event_name == 'push' && needs.version.outputs.new != 'true' && '--no-run' || '' }}
 
   # Pull requests that skip the tests still run the repository rules, which read docs and every tracked file.
   repository:
@@ -311,7 +363,7 @@ jobs:
         with:
           shared-key: test-linux-x64
           save-if: false
-      - run: cargo test --locked --test repository
+      - run: ./scripts/ci test --test repository
 
   package:
     needs: [changes, image]
@@ -561,7 +613,7 @@ jobs:
 
   # A skipped job here skips the release, so it publishes only after every test ran and passed.
   release:
-    needs: [version, release-check, test, test-darwin, desktop-check, desktop-selftest]
+    needs: [version, release-check, test, test-darwin, desktop-check, desktop-selftest, server, site]
     if: (github.event_name == 'push' && needs.version.outputs.new == 'true') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -660,7 +712,7 @@ jobs:
       [
         changes, version, image-build, image, lint, test, test-darwin, repository, package, package-darwin,
         desktop-check, desktop-package, desktop-package-darwin, desktop-selftest, release-check,
-        server
+        server, site
       ]
     if: always()
     runs-on: ubuntu-24.04

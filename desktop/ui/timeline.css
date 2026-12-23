@@ -5,10 +5,12 @@
 #chat.empty #dock { margin:auto; }
 #welcome h2 { margin:0; font:400 clamp(28px,3.4vw,43px)/1.2 Georgia,"DejaVu Serif",serif; letter-spacing:-.042em; }
 #messages .user { width:fit-content; max-width:87%; margin:30px 0 26px auto; background:color-mix(in srgb,var(--hills) 62%,var(--dusk)); color:var(--title); border-radius:17px; padding:11px 17px; }
-#messages .user:first-child { margin-top:0; }
+#messages .user:first-child,.past:empty + .user { margin-top:0; }
 .identity-line,.turn-end,#thinking { display:flex; align-items:center; gap:9px; color:var(--detail); font-size:12px; }
 .identity-line { margin-bottom:11px; color:var(--sprout); font-size:14px; font-weight:630; }
+.turn-end + .identity-line,.past:not(:empty) + .identity-line { margin-top:26px; }
 .identity-line span { font-size:12px; color:var(--secondary); font-weight:450; }
+#chat #thinking #replace { min-height:26px; padding:2px 10px; border:1px solid var(--edge); color:var(--title); font-size:12px; }
 .turn-end { margin:12px 0 2px; flex-wrap:wrap; gap:4px; color:var(--secondary); }
 .turn-end span { margin-right:5px; }
 .turn-error { flex-basis:100%; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
@@ -67,6 +69,7 @@
 #chat #escape { margin-left:auto; padding:0; border:0; background:none; color:inherit; font:inherit; }
 #chat #escape:hover { color:var(--sprout); background:var(--wash); }
 #chat #escape:active { color:var(--mint); background:var(--grove); }
+#escape kbd { line-height:1.3; }
 /* Escape answers nothing while a decision is open. A click still stops. */
 #thinking.waiting kbd { display:none; }
 kbd { font:inherit; font-size:11px; border-radius:5px; border:1px solid var(--track); padding:1px 5px; color:var(--detail); }
@@ -97,6 +100,7 @@ kbd { font:inherit; font-size:11px; border-radius:5px; border:1px solid var(--tr
   .tool .result { transition:color .2s; }
   #chat.empty #welcome,.tool[open]>dl,#chat #messages .assistant { animation:appear .16s ease-out; }
   #chat dialog[open],#commands,#latest,#prompt-box:not([hidden]),#thinking:not([hidden]),#messages .user,.identity-line,.turn-end,details[open]>.branches,.picker-list { animation:appear .18s ease-out; }
+  #chat #messages .past > * { animation:none; }
   #chat button:not(:disabled) { transition:background-color .15s,color .15s,border-color .15s,transform .15s; }
   #chat button:enabled:active { transform:scale(.975); }
 }
