@@ -8,8 +8,15 @@
 #viewer[hidden],#viewer [hidden] { display:none }
 #viewer:focus { outline:0 }
 #viewer :focus-visible { outline:2px solid var(--sprout); outline-offset:-2px }
-#viewer button:enabled:hover { color:var(--sprout); background:color-mix(in srgb,var(--detail) 8%,transparent) }
-#viewer button:enabled:active { background:var(--grove); color:var(--mint) }
+/* A chosen file or mode keeps its mark while the pointer, a press or the keyboard is on it. */
+#viewer button[aria-pressed=true] { color:var(--title); background:color-mix(in srgb,var(--detail) 13%,transparent) }
+@media (hover:hover) {
+  #viewer button:enabled:hover { color:var(--sprout); background:var(--wash) }
+  #viewer button[aria-pressed=true]:enabled:hover { background:color-mix(in srgb,var(--detail) 20%,transparent) }
+  #viewer .viewer-accept:enabled:hover { background:color-mix(in srgb,var(--sprout) 22%,transparent) }
+  .viewer-markdown .fern-link:hover { text-decoration-color:currentColor }
+}
+#viewer button:enabled:enabled:active { background:var(--grove); color:var(--mint) }
 #viewer button:disabled { color:var(--dim); cursor:default; background:transparent }
 .viewer-bar {
   height:56px; flex:none; gap:2px; padding:0 10px; border-bottom:1px solid var(--line);
@@ -32,7 +39,7 @@
 .viewer-path:focus-visible { white-space:normal; overflow-wrap:anywhere; max-height:5em; overflow:auto }
 .viewer-choices { display:flex; gap:2px; flex:none; margin-left:auto }
 .viewer-mode { border-radius:99px; min-height:26px; padding:3px 11px; font:500 13px/18px var(--ui) }
-.viewer-mode[aria-pressed=true] { color:var(--title); background:color-mix(in srgb,var(--detail) 13%,transparent) }
+.viewer-mode[aria-pressed=true] { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--detail) 60%,var(--background)) }
 
 .viewer-files {
   flex:none; max-height:30%; overflow:auto; overscroll-behavior:contain;
@@ -43,17 +50,18 @@
 [data-appearance=light] .viewer-author strong { color:var(--sprout) }
 .viewer-total { flex:none; margin-left:auto; font-weight:450; color:var(--secondary) }
 .viewer-file { width:100%; min-height:30px; padding:4px 7px; gap:12px; border-radius:5px; justify-content:start }
-.viewer-file[aria-pressed=true] { color:var(--title); background:color-mix(in srgb,var(--detail) 12%,transparent) }
-.viewer-file b { color:var(--crozier); font-size:12px }
-.viewer-file[data-kind=A] b,.viewer-counts .plus,.source-stats .plus { color:var(--frond) }
-.viewer-file[data-kind=D] b,.viewer-counts .minus,.source-stats .minus { color:var(--warning) }
+.viewer-file[aria-pressed=true] { box-shadow:inset 2px 0 var(--sprout) }
+/* Selected and hovered rows are tinted, so each accent leans toward the text color. */
+.viewer-file b { color:color-mix(in srgb,var(--crozier) 75%,var(--title)); font-size:12px }
+.viewer-file[data-kind=A] b,.viewer-counts .plus,.source-stats .plus { color:color-mix(in srgb,var(--frond) 75%,var(--title)) }
+.viewer-file[data-kind=D] b,.viewer-counts .minus,.source-stats .minus { color:color-mix(in srgb,var(--warning) 75%,var(--title)) }
 .viewer-counts { display:flex; margin-left:auto; gap:1ch; font-size:12px }
 .viewer-document {
-  --row-height:22px;
+  --row-height:24px;
   flex:1; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain;
   position:relative; padding-block:10px; overflow-anchor:none
 }
-#viewer .viewer-document:focus-visible { outline:1px solid var(--track); outline-offset:-1px }
+#viewer .viewer-document:focus-visible { outline:1px solid var(--detail); outline-offset:-1px }
 .viewer-info {
   justify-content:space-between; border-top:1px solid var(--line); border-bottom:0;
   min-height:37px; padding-block:4px; overflow-wrap:anywhere
@@ -63,14 +71,17 @@
 
 /* The inline timeline and viewer use the same unified diff. */
 .source-body {
-  width:max-content; min-width:100%; font:400 13px/var(--row-height,22px) var(--mono);
+  width:max-content; min-width:100%; font:400 13px/var(--row-height,24px) var(--mono);
   font-variant-ligatures:none; tab-size:4; white-space:pre; user-select:text
 }
+/* The viewer wraps to its pane. The inline timeline scrolls sideways. */
+#viewer .source-body { width:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+#viewer .source-text { flex:1; min-width:0 }
 .hunk-head,.line-note { padding:2px 14px; font-size:12px }
 .hunk-head { background:color-mix(in srgb,var(--detail) 6%,transparent); margin-bottom:5px }
 .source-hunk + .source-hunk { margin-top:14px }
 .source-hunk.fresh .hunk-head { background:color-mix(in srgb,var(--crozier) 18%,transparent); color:var(--cream) }
-.source-line { display:flex; min-height:var(--row-height,22px) }
+.source-line { display:flex; min-height:var(--row-height,24px) }
 .line-numbers {
   display:flex; flex:none; gap:1ch; padding:0 1ch; user-select:none; -webkit-user-select:none;
   color:var(--secondary); font-size:12px; background:var(--background); position:sticky; left:0
@@ -82,14 +93,18 @@
 .source-line[data-sign="-"] { --change:var(--warning) }
 .source-line:is([data-sign="+"],[data-sign="-"]) { background:color-mix(in srgb,var(--change) 9%,transparent) }
 .source-line:is([data-sign="+"],[data-sign="-"]) .line-numbers {
-  color:var(--change); background:color-mix(in srgb,var(--change) 16%,var(--background))
+  color:color-mix(in srgb,var(--change) 78%,var(--title)); background:color-mix(in srgb,var(--change) 16%,var(--background))
 }
 .source-line[role=button],.line-numbers[role=button] { cursor:pointer }
-.source-line[role=button]:hover .line-numbers,.line-numbers[role=button]:hover { color:var(--title); background:var(--line) }
+@media (hover:hover) {
+  .source-line[role=button]:hover .line-numbers,.line-numbers[role=button]:hover { color:var(--title); background:color-mix(in srgb,var(--detail) 20%,var(--background)) }
+}
 .source-line.at-line { background:color-mix(in srgb,var(--crozier) 15%,transparent); color:var(--title) }
 .source-line.at-line .line-numbers {
   color:var(--cream); background:color-mix(in srgb,var(--crozier) 22%,var(--background)); box-shadow:inset 2px 0 var(--crozier)
 }
+.source-line.at-line:where([role=button]):hover .line-numbers,.source-line.at-line .line-numbers:where([role=button]):hover { color:var(--title); background:color-mix(in srgb,var(--crozier) 34%,var(--background)) }
+.source-line[role=button]:active .line-numbers,.source-line .line-numbers[role=button]:active { color:var(--mint); background:var(--grove) }
 
 .edit-diff { margin:9px 0 14px 25px; min-height:36px }
 .source-reader { display:flex; flex-direction:column; min-height:0; min-width:0 }
@@ -109,6 +124,12 @@
   display:inline; color:var(--mint); font:inherit; text-decoration:underline 1px var(--green);
   text-underline-offset:.17em; text-align:inherit; overflow-wrap:anywhere
 }
+.viewer-markdown .codebar button { min-width:60px; min-height:24px; padding-inline:8px }
+.viewer-markdown .codeblock pre { white-space:pre-wrap }
+/* The longest word sets the narrowest column. A table scrolls only when those do not fit. */
+.viewer-markdown table :is(th,td,code,.fern-link) { overflow-wrap:break-word }
+.viewer-markdown table .long-word { overflow-wrap:anywhere }
+.viewer-markdown :is(th,td):has(.long-word) { min-width:14ch }
 .viewer-document.html { padding:0 }
 .viewer-frame { display:block; width:100%; height:100%; border:0; color-scheme:light; background:var(--snowdrop) }
 .viewer-document.art { display:flex; padding:18px; background:color-mix(in srgb,var(--line) 27%,var(--background)) }
@@ -118,12 +139,63 @@
 }
 .viewer-image.actual { max-width:none; max-height:none; cursor:zoom-out }
 
+.viewer-offer {
+  display:flex; align-items:center; gap:6px; flex:none; padding:6px 8px 6px 14px; color:var(--text); font:400 13px/1.4 var(--ui);
+  background:color-mix(in srgb,var(--sprout) 9%,var(--background)); border-bottom:1px solid var(--line)
+}
+.viewer-offer span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.viewer-offer strong { color:var(--title); font-weight:600 }
+.viewer-offer .viewer-accept { flex:none; min-height:27px; padding:3px 12px; border-radius:99px; color:var(--sprout); font:600 12.5px var(--ui); background:color-mix(in srgb,var(--sprout) 13%,transparent) }
+
+.viewer-document.flush { padding:0 }
+.viewer-table { border-collapse:separate; border-spacing:0; min-width:100%; font:400 12.5px/1.5 var(--ui); font-variant-numeric:tabular-nums }
+.viewer-table :is(td,th) {
+  max-width:36ch; padding:5px 12px; overflow:hidden; text-overflow:ellipsis; white-space:pre; text-align:left; color:var(--text);
+  font-weight:400; border:solid var(--line); border-width:0 1px 1px 0
+}
+.viewer-table .number { text-align:right }
+.viewer-table thead th { position:sticky; top:0; z-index:1; color:var(--title); font-weight:600; background:color-mix(in srgb,var(--dusk) 70%,var(--background)) }
+.viewer-table tr > th:first-child {
+  position:sticky; left:0; min-width:4ch; padding-inline:9px; text-align:right; color:var(--secondary); font-size:11.5px; font-weight:400; background:var(--background)
+}
+.viewer-table thead th:first-child { z-index:2 }
+
+.viewer-notebook { padding:4px 16px 20px }
+.notebook-cell { position:relative; margin-block:14px; padding-left:34px }
+.notebook-cell .viewer-markdown { margin:0 }
+.notebook-count { position:absolute; left:0; top:11px; width:30px; color:var(--secondary); font:400 11px/1.5 var(--mono) }
+.viewer-notebook pre,.viewer-card pre { margin:0; font:400 12.5px/1.6 var(--mono); font-variant-ligatures:none; user-select:text; tab-size:4 }
+.notebook-code { padding:10px 13px; border:1px solid var(--line); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; background:color-mix(in srgb,var(--dusk) 45%,var(--background)) }
+.notebook-output { padding:8px 13px 0; color:var(--text) }
+.notebook-output pre { max-height:420px; overflow:auto }
+.notebook-output.failed pre { color:var(--warning) }
+.notebook-output img { max-width:100%; border-radius:4px; background:var(--snowdrop) }
+.notebook-note { margin:0; color:var(--secondary); font:400 13px/1.5 var(--ui) }
+
+.viewer-card { display:flex; flex-direction:column; align-items:center; gap:4px; padding:34px 16px; color:var(--secondary); font:400 13px/1.5 var(--ui) }
+.viewer-card strong { color:var(--title); font-size:15px; font-weight:600 }
+.viewer-card p { margin:6px 0 0; max-width:46ch; text-align:center }
+.viewer-card pre { max-width:100%; margin-top:20px; padding:12px 14px; overflow-x:auto; font-size:11.5px; color:var(--detail); border:1px solid var(--line); border-radius:8px }
+.viewer-media { margin:auto; max-width:100%; max-height:100% }
+audio.viewer-media { width:min(100%,420px) }
+.viewer-font { padding:14px 22px; color:var(--title) }
+.viewer-font p { margin:0 0 16px; line-height:1.35; overflow-wrap:anywhere }
+.viewer-entries { list-style:none; margin:0; padding:0 6px; font:400 12.5px/1.5 var(--mono) }
+.viewer-entries li { display:flex; gap:14px; padding:4px 9px; border-radius:5px; color:var(--title) }
+.viewer-entries span { flex:1; min-width:0; overflow-wrap:anywhere }
+.viewer-entries :is(i,b) { font-style:normal; font-weight:400; color:var(--secondary) }
+.viewer-entries b { flex:none }
+.viewer-writing { max-width:74ch; margin:10px auto 24px; padding-inline:22px; color:var(--title); font:400 16px/1.6 Georgia,"DejaVu Serif",serif; user-select:text }
+.viewer-writing p { margin:0; min-height:1em; white-space:pre-wrap; overflow-wrap:anywhere }
+
 @container viewer (max-width:440px) {
+  .viewer-notebook { padding-inline:11px }
+  .notebook-cell { padding-left:0 }
+  .notebook-count { position:static; display:block; width:auto }
   .viewer-bar { padding-inline:7px }
   .viewer-icon { width:28px }
   .viewer-modes { padding-inline:11px; font-size:11.5px }
   .viewer-mode { padding-inline:9px; font-size:12.5px }
-  .viewer-document { --row-height:20px }
   .source-body { font-size:12px }
   .line-numbers { font-size:11px; padding-inline:.65ch; gap:.5ch }
   .source-text { padding-inline:6px 10px }
@@ -133,5 +205,11 @@
 }
 @media (prefers-reduced-motion:no-preference) {
   #viewer button { transition:color .12s,background-color .12s }
-  .hunk-head { transition:background-color .32s,color .32s }
+  .hunk-head { transition:background-color .2s,color .2s }
+}
+@media (prefers-reduced-motion:reduce) {
+  #viewer button { transition:none }
+}
+@media (prefers-contrast:more) {
+  #viewer { --secondary:var(--text); --dim:var(--detail); --line:var(--detail); --track:var(--detail); --code-comment:var(--detail) }
 }

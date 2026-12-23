@@ -1,5 +1,9 @@
 # CLI assets
 
-`palette.json` defines the colors for the CLI and README. Its `order` array maps numeric paint IDs to named tones. Keep the ordering stable when changing a color.
+`fern` embeds these at build time.
 
-The HTML files are the self-contained browser responses for local sign-in. The agent prompts, the MCP tool catalog and the model guide live in the top-level `prompts/` directory. Cargo embeds these assets in the executable.
+| File | Holds |
+|---|---|
+| `palette.json` | Every color, under the rules in [DESIGN.md](../../DESIGN.md) |
+| `help.txt` | The `fern --help` text |
+| `consent.html`, `error.html` | The browser pages for sign-in |

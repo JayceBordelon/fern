@@ -321,11 +321,27 @@ impl Place {
     }
 }
 
+fn is_worker(name: &str) -> bool {
+    name.strip_prefix('w')
+        .is_some_and(|n| n.parse::<u64>().is_ok())
+}
+
+/// Scratch work in `tmp` stays as long as an agent of the run still has its directory.
+fn has_worker(path: &Path) -> Result<bool> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if is_worker(&entry.file_name().to_string_lossy()) && entry.file_type()?.is_dir() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn disconnect(path: &Path, shutting_down: bool) -> Result<()> {
     if managed(path) {
         // Even a long-lived run needs time to reconnect before the next sweep.
         fs::File::open(path.join(MARKER))?.set_modified(SystemTime::now())?;
-        if shutting_down {
+        if shutting_down || has_worker(path)? {
             return Ok(());
         }
         let tmp = path.join("tmp");
@@ -404,10 +420,6 @@ pub(crate) async fn prune(
             if name == MARKER {
                 continue;
             }
-            let is_worker = |name: &str| {
-                name.strip_prefix('w')
-                    .is_some_and(|n| n.parse::<u64>().is_ok())
-            };
             if let Some(id) = name.strip_suffix(".copy").filter(|id| is_worker(id)) {
                 if !path.join(id).is_dir() && child.path().try_exists()? {
                     retain = true;
@@ -491,8 +503,13 @@ mod tests {
         assert_eq!(Path::new(&own.path), run.join("w2"));
         assert!(own.base.is_none() && own.branch.is_none());
         fs::write(run.join("tmp/cache"), "data")?;
+        // A finished agent can still be read and resumed while its directory is there.
+        disconnect(&run, false)?;
+        assert!(run.join("tmp/cache").exists());
+        fs::rename(run.join("w2"), root.join("gone"))?;
         disconnect(&run, false)?;
         assert!(!run.join("tmp").exists());
+        fs::rename(root.join("gone"), run.join("w2"))?;
         let future = SystemTime::now() + RETENTION + Duration::from_secs(2);
         prune(&root, future, |_| true).await?;
         prune(&root, SystemTime::now(), |_| false).await?;

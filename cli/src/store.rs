@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 mod files;
-mod messages;
+pub(crate) mod messages;
 pub(crate) mod tasks;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
@@ -135,7 +135,16 @@ impl Store {
     /// Stores wire-format messages in one transaction. Duplicate events (same `dkey`) are skipped.
     /// Returns the stored messages with event sequence numbers and any worker usage estimates.
     pub async fn write(&self, msgs: Vec<Value>) -> Result<Vec<Value>> {
-        self.call(move |db| db.write(msgs)).await
+        self.write_with(msgs, Vec::new()).await
+    }
+
+    /// Stores messages together with the tasks they change, or neither.
+    pub(crate) async fn write_with(
+        &self,
+        msgs: Vec<Value>,
+        tasks: Vec<tasks::Task>,
+    ) -> Result<Vec<Value>> {
+        self.call(move |db| db.write(msgs, &tasks)).await
     }
 
     /// Returns `(runs, agents, last_seq)` for a replay, limited to `run` when given.
@@ -237,6 +246,18 @@ impl Store {
     }
 }
 
+/// Whether the database could not be used just now, because of a lock, a full disk or the like.
+pub(crate) fn unavailable(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    let code = error
+        .chain()
+        .find_map(|e| e.downcast_ref::<rusqlite::Error>()?.sqlite_error_code());
+    matches!(
+        code,
+        Some(DatabaseBusy | DatabaseLocked | DiskFull | SystemIoFailure | CannotOpen)
+    )
+}
+
 fn closed() -> anyhow::Error {
     anyhow!("store is closed")
 }
@@ -275,6 +296,7 @@ impl Db {
         if version < SCHEMA_VERSION {
             migrate(&mut conn, version)?;
         }
+        conn.execute_batch(messages::INDEX)?;
         crate::memory::init(&conn)?;
         crate::impact::init(&conn)?;
         Ok(Self {
@@ -318,8 +340,11 @@ impl Db {
         Ok(())
     }
 
-    fn write(&mut self, msgs: Vec<Value>) -> Result<Vec<Value>> {
+    fn write(&mut self, msgs: Vec<Value>, tasks: &[tasks::Task]) -> Result<Vec<Value>> {
         let tx = self.conn.transaction()?;
+        for task in tasks {
+            tasks::save(&tx, task)?;
+        }
         let mut fresh = Vec::with_capacity(msgs.len());
         for mut msg in msgs {
             if let Some(run) = msg.get("run") {
@@ -339,6 +364,7 @@ impl Db {
                         .context("A broadcast requires recipients.")?;
                     message["recipients"] = workers.iter().map(|w| w["id"].clone()).collect();
                 }
+                messages::check_replies(&tx, message)?;
                 let seq = messages::insert(&tx, message)?;
                 messages::track(&tx, message, seq, recipients)?;
                 let copy = messages::copy_for_lead(&tx, message, seq)?;
@@ -422,6 +448,7 @@ impl Db {
                AND (seq IN (SELECT seq FROM worker_sessions)
                  OR seq IN (SELECT seq FROM worker_inbox)
                  OR seq IN (SELECT seq FROM peer_messages)
+                 OR seq IN (SELECT j.value FROM worker_sessions s, json_each(s.resume,'$.unanswered') j)
                  OR (message IS NOT NULL AND (kind = 'question'
                    OR (delivered_ms IS NULL AND json_extract(message,'$.to') = 'lead')))))",
             [cutoff],

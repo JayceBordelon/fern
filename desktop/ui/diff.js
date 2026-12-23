@@ -1,6 +1,6 @@
 // Git supplies the patch. Keep old and new coordinates separate so a removed
 // line can open the exact original, even when the whole file has gone away.
-import {paintLine, startSyntax} from "./highlight.js"
+import {fileSyntax, paintLine} from "./highlight.js"
 
 export function parseDiff(patch) {
   const hunks = []
@@ -61,7 +61,6 @@ export function button(cls, label, action) {
 }
 
 export const visibleText = text => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "�")
-const syntax = path => startSyntax(path.split("/").at(-1).split(".").at(-1))
 
 function sourceLine({sign, before, after, text}, state) {
   const row = element("div", "source-line")
@@ -79,6 +78,8 @@ function sourceLine({sign, before, after, text}, state) {
 export function renderDiff(path, hunks, latest, interactive = true) {
   const body = element("div", "source-body")
   let plus = 0, minus = 0, digits = 2, first = true
+  // The first line can name the language of a script without an extension.
+  const [top] = hunks[0]?.rows ?? [], syntax = fileSyntax(path, (top?.before ?? top?.after) === 1 ? top.text : "")
   for (const hunk of hunks) {
     const block = element("div", "source-hunk")
     block.append(element("div", "hunk-head", visibleText(hunk.header)))
@@ -86,7 +87,7 @@ export function renderDiff(path, hunks, latest, interactive = true) {
       block.classList.add("fresh")
       setTimeout(() => block.classList.remove("fresh"), 1800)
     }
-    let left = syntax(path), right = left
+    let left = syntax, right = left
     for (const entry of hunk.rows) {
       const {before, after, sign} = entry
       if (sign === "\\") {
@@ -118,9 +119,8 @@ export function renderDiff(path, hunks, latest, interactive = true) {
   return {body, plus, minus}
 }
 
-export function renderFile(path, source, line, start = 0) {
+export function renderFile(path, source, line, start = 0, state = fileSyntax(path, Array.isArray(source) ? source[0] : source)) {
   const body = element("div", "source-body full-file")
-  let state = syntax(path)
   const lines = Array.isArray(source) ? source : source.split(/\r?\n/)
   if (!Array.isArray(source) && lines.at(-1) === "") lines.pop()
   body.style.setProperty("--digits", Math.max(2, String(lines.length).length) + "ch")

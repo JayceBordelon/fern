@@ -87,6 +87,11 @@ async fn start(app: &App, model: &str, prompt: &str) -> String {
         .to_owned()
 }
 
+/// How a worker reads a note from the Orchestrator.
+fn noted(seq: &Value, text: &str) -> String {
+    format!("[note #{seq} from the Orchestrator]\n{text}")
+}
+
 /// Returns once a worker's stub has named its session.
 async fn session(app: &App, worker: &str) {
     for _ in 0..1000 {
@@ -317,15 +322,20 @@ async fn claude_delivery() {
         .await
         .unwrap();
     let answer = line.last().unwrap();
+    let yes = format!(
+        "[answer #{} from the Orchestrator] In reply to #{}.\nyes\nnow",
+        answer["seq"], question["seq"]
+    );
     assert!(answer.get("recipients").is_none());
     assert_eq!(answer["re"], question["seq"]);
     assert_eq!(answer["kind"], "answer");
-    tool(
+    let sent = tool(
         &app,
         "worker_send",
         json!({"worker":other,"message":"other"}),
     )
     .await;
+    let note = |sent: &Value, text| noted(&sent["seq"], text);
     let broadcast = tool(&app, "worker_send", json!({"worker":"*","message":"all"})).await;
     assert_eq!(broadcast["workers"].as_array().unwrap().len(), 2);
     let mut done = wait(&app).await;
@@ -338,7 +348,7 @@ async fn claude_delivery() {
         assert_eq!(m["status"], "idle");
         assert_eq!(m["text"], "received");
     }
-    for (who, expected) in [(&id, "yes\nnow"), (&other, "other")] {
+    for (who, expected) in [(&id, yes), (&other, note(&sent, "other"))] {
         assert!(fs::exists(format!("{who}.closed")).unwrap());
         let records = fs::read_to_string(format!("{who}.input")).unwrap();
         let records: Vec<Value> = records
@@ -351,7 +361,7 @@ async fn claude_delivery() {
             assert_eq!(row["message"]["role"], "user");
         }
         assert_eq!(records[1]["message"]["content"], expected);
-        assert_eq!(records[2]["message"]["content"], "all");
+        assert_eq!(records[2]["message"]["content"], note(&broadcast, "all"));
     }
     assert_eq!(app.workers.mailbox_count(), 0);
     let resumed = tool(&app, "worker_send", json!({"worker":id,"message":"again"})).await;
@@ -408,6 +418,7 @@ async fn queued_turns() {
     let app = fixture().await;
     let a = start(&app, "gpt-6.3-astra", "codex task").await;
     let b = start(&app, "gemini-4-neon", "agy task").await;
+    let mut batch = Vec::new();
     for text in ["--one", "two"] {
         let sent = tool(&app, "worker_send", json!({"worker":"*","message":text})).await;
         assert_eq!(sent["workers"].as_array().unwrap().len(), 2);
@@ -418,6 +429,7 @@ async fn queued_turns() {
                 .iter()
                 .all(|w| w["delivery"] == "queued")
         );
+        batch.push(noted(&sent["seq"], text));
     }
     assert!(!fs::exists("w1.resume").unwrap() && !fs::exists("w2.resume").unwrap());
     fs::write("release", "").unwrap();
@@ -436,14 +448,15 @@ async fn queued_turns() {
         let status = tool(&app, "worker_status", json!({"worker":id})).await;
         assert_eq!(status["history"], json!(["initial", "resumed"]));
     }
+    let batch = batch.join("\n\n");
     let input = fs::read_to_string(format!("{a}.resume")).unwrap();
-    assert!(input.starts_with("--one\n\ntwo"));
+    assert!(input.starts_with(&batch));
     let input: Value = serde_json::from_slice(&fs::read(format!("{b}.resume")).unwrap()).unwrap();
     assert!(
         input["message"]["content"]
             .as_str()
             .unwrap()
-            .starts_with("--one\n\ntwo")
+            .starts_with(&batch)
     );
     assert_eq!(app.workers.mailbox_count(), 0);
     app.store.close().await.unwrap();
@@ -705,7 +718,11 @@ async fn restart_keeps_idle_mail_asleep_until_woken() {
     assert!(
         fs::read_to_string("w1.resume")
             .unwrap()
-            .starts_with("first\n\nsecond")
+            .starts_with(&format!(
+                "{}\n\n{}",
+                noted(&sent["seq"], "first"),
+                noted(&next["seq"], "second")
+            ))
     );
     assert!(
         app.store
@@ -772,13 +789,11 @@ async fn restart_waiting_for_a_queued_answer() {
         questions[0]["seq"]
     );
     assert!(!fs::exists("w1.starts").unwrap());
-    let sent = tool(
-        &app,
-        "worker_send",
-        json!({"worker":"*","message":"reply","re":questions[0]["seq"]}),
-    )
-    .await;
-    assert_eq!(sent["workers"].as_array().unwrap().len(), 2);
+    for question in &questions {
+        let args = json!({"worker":question["from"],"message":"reply","re":question["seq"]});
+        let sent = tool(&app, "worker_send", args).await;
+        assert_eq!(sent["delivery"], "resumed");
+    }
     let mut messages = wait(&app).await;
     while messages.len() < 4 {
         messages.extend(wait(&app).await);
@@ -848,7 +863,11 @@ async fn restart_replays_only_unaccepted_messages_once_per_recipient() {
     assert!(
         fs::read_to_string("w1.resume")
             .unwrap()
-            .starts_with("broadcast\n\nprivate")
+            .starts_with(&format!(
+                "{}\n\n{}",
+                noted(&sent["seq"], "broadcast"),
+                noted(&next["seq"], "private")
+            ))
     );
     for (id, seq) in [(&a, &next["seq"]), (&b, &sent["seq"])] {
         assert_eq!(

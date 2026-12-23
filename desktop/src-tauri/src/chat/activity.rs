@@ -550,7 +550,7 @@ pub(super) fn failure(message: &str) -> Value {
     // A status, the reason to show, then the words that point to it.
     const REASONS: [&str; 13] = [
         "failed|No available route|no available route for",
-        "interrupted|Interrupted|interrupted|aborted",
+        "interrupted|Interrupted|interrupted|aborted|stopped while running",
         "interrupted|Canceled|cancel",
         "failed|Access denied|eacces|eperm|not permitted|permission denied|forbidden",
         "declined|Permission declined|declined|denied|rejected|granted|blocked",
@@ -1115,6 +1115,11 @@ mod tests {
         for (message, status, reason) in [
             (
                 "[Request interrupted by user]",
+                "interrupted",
+                "Interrupted",
+            ),
+            (
+                "The tool use was rejected (PRIVATE). Correction to the text above: this call was stopped while running, not refused before it ran.",
                 "interrupted",
                 "Interrupted",
             ),

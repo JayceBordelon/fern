@@ -3,131 +3,267 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f4f4">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090e13">
 <title>Sign in to Fern</title>
-<style>*,*::before,*::after{box-sizing:border-box}
-html{color-scheme:dark;background:#090e13}
-body{margin:0;min-height:100svh;background:#090e13;color:#c5c9c7;font-family:ui-monospace,'SFMono-Regular',Menlo,Monaco,Consolas,'Liberation Mono',monospace;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;display:flex;align-items:center;justify-content:center;padding:32px 16px 40px}
-.shell{width:100%;max-width:612px;min-width:0;display:flex;flex-direction:column;gap:22px;animation:enter 220ms ease-out both}
-@keyframes enter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
-.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 2px}
-.mark{display:block;height:26px;width:auto}
-.badge{font-size:12px;color:#6f7472;letter-spacing:0.02em}
-.badge.ok{color:#7bd88f}
-.badge.err{color:#e06c75}
-.panel{display:flex;flex-direction:column;gap:16px}
-.panel[hidden]{display:none}
-.panel:focus{outline:none}
-.intro{display:flex;flex-direction:column;gap:5px}
-h1{margin:0;font-size:17px;font-weight:600;line-height:1.3;color:#c5c9c7;letter-spacing:-0.01em}
-.lead{margin:0;font-size:13px;color:#a4a7a4}
-.choices{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;border:0}
-.choice{position:relative;display:block;cursor:pointer}
-.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);border:0;white-space:nowrap}
-.card{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:10px 2px}
-.card-title{transition:color 140ms ease}
-.choice:hover .card-title,.choice input:checked+.card .card-title{color:#7bd88f}
-.choice input:focus-visible+.card{outline:2px solid #7bd88f;outline-offset:2px;border-radius:4px}
-.card-copy{display:flex;flex-direction:column;gap:4px;min-width:0}
-.card-title{font-size:13.5px;font-weight:600;color:#c5c9c7}
-.card-desc{font-size:12.5px;line-height:1.5;color:#a4a7a4}
-.info-wrap{position:relative;display:inline-block;margin-left:8px;vertical-align:1px}
-.info{appearance:none;width:16px;height:16px;padding:0;border:1px solid #6f7472;border-radius:50%;background:none;color:#a4a7a4;font:600 10px/14px ui-monospace,monospace;cursor:help}
-.info:hover,.info:focus-visible{border-color:#7bd88f;color:#7bd88f;outline:none}
-.tip{position:absolute;left:-8px;bottom:calc(100% + 8px);z-index:2;width:min(320px,80vw);padding:10px 12px;border-radius:6px;background:#c5c9c7;color:#090e13;font-size:12px;font-weight:400;line-height:1.5;opacity:0;visibility:hidden;transform:translateY(3px);transition:opacity 120ms ease,transform 120ms ease,visibility 120ms}
-.info:hover+.tip,.info:focus-visible+.tip{opacity:1;visibility:visible;transform:none}
-.switch{flex:0 0 auto;position:relative;width:38px;height:22px;margin-top:2px;border-radius:999px;background:#1f262d;border:1px solid #6f7472;transition:background-color 140ms ease,border-color 140ms ease}
-.knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#a4a7a4;transition:transform 140ms ease,background-color 140ms ease}
-.choice input:checked+.card .switch{background:#7bd88f;border-color:#7bd88f}
-.choice input:checked+.card .knob{transform:translateX(16px);background:#090e13}
-.actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 16px;margin-top:2px}
-.btn{appearance:none;border:0;border-radius:7px;padding:10px 20px;font-family:inherit;font-size:13px;font-weight:600;line-height:1.2;color:#090e13;background:#7bd88f;cursor:pointer;transition:background-color 120ms ease,transform 80ms ease,opacity 120ms ease}
-.btn:hover:not(:disabled){background:#b8f2c2}
-.btn:active:not(:disabled){transform:translateY(1px)}
-.btn:focus-visible{outline:2px solid #b8f2c2;outline-offset:3px}
-.btn:disabled{opacity:0.6;cursor:progress}
-.note{margin:0;font-size:12px;color:#6f7472}
-.note code,.hint code{color:#7bd88f;font-family:inherit;font-size:inherit}
-.msg-err{margin:0;font-size:12.5px;color:#e06c75}
-.result{display:flex;flex-direction:column;gap:10px}
-.result:focus{outline:none}
-.result:focus-visible{outline:2px solid #7bd88f;outline-offset:2px}
-.result-head{display:flex;align-items:baseline;gap:10px}
-.mark-ok{color:#7bd88f;font-size:16px;line-height:1.3;font-weight:700}
-.mark-err{color:#e06c75;font-size:16px;line-height:1.3;font-weight:700}
-.summary{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:#a4a7a4}
-.summary-item{display:inline-flex;align-items:center;gap:6px}
-.summary-item.on{color:#c5c9c7}
-.summary-item .dot{color:#6f7472}
-.summary-item.on .dot{color:#7bd88f}
-.hint{margin:0;font-size:12px;color:#6f7472}
-@media (prefers-reduced-motion:reduce){.shell{animation:none}.card-title,.switch,.knob,.btn{transition:none}}
-@media (max-width:480px){body{padding:20px 12px 28px;align-items:flex-start}.card{gap:12px}.btn{width:100%}}</style>
+<style>
+/* tokens: the same block sits in error.html and a test keeps the two equal */
+:root {
+  color-scheme: light dark;
+  --ink: #090e13; --paper: #f2f4f4; --mist: #b1c9c5; --slate: #36484c;
+  --leaf: #7bd88f; --shoot: #b8f2c2; --moss: #2f6b3f; --ember: #e06c75; --crozier: #c8a66b;
+  --background: var(--ink); --midnight: #101e31; --sky: #0d202b; --dusk: #0a1b23;
+  --forest: #0b2225; --grove: #16433e;
+  --title: var(--paper); --detail: var(--mist); --track: var(--slate);
+  --frond: var(--leaf); --sprout: var(--shoot); --mint: #9ff2b1;
+  --word: var(--leaf); --danger: var(--ember);
+  --shadow: color-mix(in srgb, var(--ink) 56%, transparent);
+  --ui: -apple-system, BlinkMacSystemFont, "DejaVu Sans", sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --background: var(--paper);
+    --midnight: color-mix(in srgb, var(--paper) 94%, var(--mist));
+    --sky: color-mix(in srgb, var(--paper) 86%, var(--mist));
+    --dusk: color-mix(in srgb, var(--paper) 97%, var(--shoot));
+    --forest: color-mix(in srgb, var(--paper) 72%, var(--shoot));
+    --grove: color-mix(in srgb, var(--paper) 50%, var(--shoot));
+    --title: var(--ink); --detail: var(--slate);
+    --track: color-mix(in srgb, var(--paper) 70%, var(--mist));
+    --frond: var(--moss);
+    --sprout: color-mix(in srgb, var(--moss) 58%, var(--ink));
+    --mint: #245744;
+    --word: var(--ink);
+    --danger: color-mix(in srgb, var(--ember) 60%, var(--ink));
+    --shadow: color-mix(in srgb, var(--ink) 16%, transparent);
+  }
+}
+/* end tokens */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  --accent: color-mix(in srgb, var(--frond) 11%, var(--dusk));
+  --control: color-mix(in srgb, var(--detail) 70%, var(--dusk));
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: radial-gradient(ellipse at 30% 100%, var(--grove), transparent 58%),
+    linear-gradient(165deg, var(--midnight), var(--sky) 51%, var(--forest)) var(--background);
+  color: var(--detail);
+  font: 400 16px/1.55 var(--ui);
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--grove); color: var(--title); }
+h1, h2, p, ul, ol, form { margin: 0; }
+.shell { width: min(560px, 100%); display: grid; gap: 20px; }
+.brand { display: flex; padding-inline: 4px; }
+.wordmark { height: 30px; width: auto; display: block; }
+.wordmark .m { stroke: var(--frond); }
+.wordmark .leaf { fill: var(--frond); }
+.wordmark .bud { fill: var(--crozier); }
+.wordmark .w { stroke: var(--word); }
+.card {
+  display: grid;
+  gap: 28px;
+  padding: clamp(24px, 5vw, 36px);
+  border: 1px solid transparent;
+  border-radius: 21px;
+  background: var(--dusk);
+  box-shadow: 0 0 0 1px var(--track), 0 18px 50px var(--shadow);
+}
+section, .stack, .report { display: grid; gap: 14px; }
+.field { display: grid; gap: 8px; }
+section { gap: 28px; }
+h1 {
+  font: 400 clamp(28px, 6vw, 34px)/1.15 Georgia, "DejaVu Serif", serif;
+  letter-spacing: -.03em;
+  color: var(--title);
+  text-wrap: balance;
+}
+h1:focus-visible { outline: 2px solid var(--sprout); outline-offset: 6px; border-radius: 6px; }
+h2 { font-size: 18px; line-height: 1.3; font-weight: 600; color: var(--title); }
+.lead { font-size: 16px; text-wrap: pretty; }
+.head { display: flex; align-items: center; gap: 12px; }
+.icon { flex: none; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon.ok { color: var(--frond); }
+.icon.bad { color: var(--danger); }
+ul { padding: 0; list-style: none; display: grid; gap: 14px; }
+ul li { display: flex; gap: 14px; align-items: flex-start; text-wrap: pretty; }
+ul .icon { width: 22px; height: 22px; margin-top: 1px; color: var(--frond); }
+.choice { display: block; cursor: pointer; }
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-height: 64px; padding: 12px 16px;
+  border: 1px solid var(--track); border-radius: 14px;
+  background: var(--dusk); color: var(--detail);
+}
+.name { font-weight: 600; color: var(--title); }
+.switch { flex: none; display: flex; align-items: center; gap: 10px; }
+.state { display: grid; justify-items: end; min-width: 2.2em; font-size: 14px; font-weight: 600; color: var(--detail); }
+.state > * { grid-area: 1 / 1; }
+.state .on { visibility: hidden; }
+.track { position: relative; width: 46px; height: 26px; border: 2px solid var(--control); border-radius: 999px; background: var(--dusk); }
+.knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--detail); }
+.choice input:checked + .row .state .on { visibility: visible; }
+.choice input:checked + .row .state .off { visibility: hidden; }
+.choice input:checked + .row .track { background: var(--frond); border-color: var(--frond); }
+.choice input:checked + .row .knob { transform: translateX(20px); background: var(--background); }
+.choice input:focus-visible + .row { outline: 2px solid var(--sprout); outline-offset: 3px; }
+.button {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; min-height: 48px; padding: 10px 22px;
+  border: 1px solid transparent; border-radius: 10px;
+  background: var(--frond); color: var(--background);
+  font: 650 16px/1.4 var(--ui);
+  cursor: pointer;
+}
+.button:focus-visible { outline: 2px solid var(--sprout); outline-offset: 3px; }
+.button[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--frond) 24%, var(--dusk));
+  border-color: var(--control);
+  color: var(--title);
+  cursor: progress;
+}
+.note { font-size: 14px; line-height: 1.5; text-wrap: pretty; }
+.alert {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--danger) 70%, var(--dusk)); border-radius: 12px;
+  background: color-mix(in srgb, var(--danger) 12%, var(--dusk)); color: var(--title);
+}
+.alert .icon { width: 22px; height: 22px; margin-top: 2px; color: var(--danger); }
+.summary {
+  display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%;
+  padding: 8px 14px; border: 1px solid var(--control); border-radius: 999px;
+  background: var(--accent); color: var(--title); font-weight: 600;
+}
+.summary .icon { width: 20px; height: 20px; color: var(--frond); }
+@media (hover: hover) {
+  form:not([aria-busy]) .choice:hover .row { background: var(--accent); color: var(--detail); }
+  form:not([aria-busy]) .choice:hover .track { border-color: var(--frond); }
+  form:not([aria-busy]) .choice:hover input:checked + .row .track { background: var(--sprout); border-color: var(--sprout); }
+  .button:not([aria-disabled="true"]):hover { background: var(--sprout); color: var(--background); }
+}
+form:not([aria-busy]) .choice:active .row { background: color-mix(in srgb, var(--frond) 20%, var(--dusk)); color: var(--detail); }
+form:not([aria-busy]) .choice:active input:checked + .row .track { background: var(--mint); border-color: var(--mint); }
+.button:not([aria-disabled="true"]):active { background: var(--mint); color: var(--background); }
+[aria-busy] .choice { cursor: progress; }
+[aria-busy] .row { background: color-mix(in srgb, var(--track) 22%, var(--dusk)); border-color: var(--track); }
+[aria-busy] .choice input:checked + .row .track { background: color-mix(in srgb, var(--frond) 45%, var(--dusk)); border-color: var(--control); }
+[aria-busy] .choice input:checked + .row .knob { background: var(--title); }
+@media (prefers-reduced-motion: no-preference) {
+  .card { animation: appear .24s cubic-bezier(.4, 0, .2, 1); }
+  .row, .track, .button { transition: color .08s, background-color .08s, border-color .08s; }
+  .knob { transition: transform .12s, background-color .08s; }
+  @keyframes appear { from { opacity: 0; transform: translateY(5px); } }
+}
+@media (prefers-contrast: more) {
+  body { --control: var(--detail); }
+  .card, .row { border-color: var(--detail); }
+}
+@media (forced-colors: active) {
+  .card, .row, .alert, .summary { border-color: CanvasText; }
+  .track { border-color: CanvasText; }
+  .knob { background: CanvasText; }
+  .choice input:checked + .row .track { background: Highlight; border-color: Highlight; }
+  .choice input:checked + .row .knob { background: HighlightText; }
+  .button { border-color: ButtonText; }
+  .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+  .wordmark .m, .wordmark .w { stroke: CanvasText; }
+  .wordmark .leaf, .wordmark .bud { fill: CanvasText; }
+}
+</style>
 </head>
 <body>
 <main class="shell">
-<header class="top"><svg class="mark" viewBox="4 0 208.5 64" role="img" aria-label="fern"><title>fern</title><g><path d="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 49Q19.96 40.66 9.69 41.39Q15.73 49.73 26 49ZM26 40.5Q21.79 33.51 13.64 33.93Q17.85 40.92 26 40.5ZM26 33Q23.32 27.64 17.34 28Q20.02 33.36 26 33Z" fill="#7bd88f"/><circle cx="39.82" cy="27.18" r="4.3" fill="#c8a66b"/></g><path d="M82 53.5V21.5A10 10 0 0 1 92 11.5H95M74 25.5H90M104 39.5H132A14 14 0 1 0 128.4 48.87M147 53.5V38.5A13 13 0 0 1 160 25.5H162M175 53.5V25.5M175 39.5A14 14 0 0 1 203 39.5V53.5" fill="none" stroke="#7bd88f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="top-status" class="badge">sign in</span></header>
-<section id="step-consent" class="panel">
-<div class="intro">
-<h1>Let Fern learn from failures</h1>
-<p class="lead">With this on, Fern saves worker failures to your account so it skips models that stumbled on the same kind of task. Failures include the task prompt, the failure explanation and either the repository URL and commit hashes or compressed output and file changes. It is free and off by default. Leave it off and Fern works just the same.</p>
+<header class="brand"><svg class="wordmark" viewBox="4 0 160 64" role="img" aria-label="fern"><title>fern</title><g><path class="m" d="M24 53.5V21A12.5 12.5 0 0 1 36.5 8.5A8.5 8.5 0 0 1 45 17A5 5 0 0 1 40 21.2" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path class="leaf" d="M24 31.5Q18.5 20.41 7.74 26.53Q13.24 37.62 24 31.5ZM24 31.5Q32.25 39.7 40.5 31.5Q32.25 23.3 24 31.5ZM24 41.5Q20.28 32.02 11.02 36.26Q14.74 45.74 24 41.5ZM24 50.5Q21.03 42.4 13.14 45.89Q16.11 53.99 24 50.5Z"/><circle class="bud" cx="40" cy="21.2" r="4.4"/></g><path class="w" d="M55.5 39.5H83.5A14 14 0 1 0 79.9 48.87M98.5 53.5V38.5A13 13 0 0 1 111.5 25.5H113.5M126.5 53.5V25.5M126.5 39.5A14 14 0 0 1 154.5 39.5V53.5" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg></header>
+<div class="card">
+<section id="step-consent" aria-labelledby="consent-title">
+<div class="stack">
+<h1 id="consent-title">Self-improving mode</h1>
+<p class="lead">Fern learns from failures and skips models that failed at similar tasks.</p>
 </div>
-<form id="consent-form" data-state="FERN_CALLBACK_STATE" class="panel">
-<fieldset class="choices"><legend class="sr-only">Optional data choice</legend><label class="choice">
-<input class="sr-only" type="checkbox" role="switch" name="share_failures" aria-describedby="share_failures-desc share_failures-tip">
-<span class="card">
-<span class="card-copy"><span class="card-title">Share failures<span class="info-wrap"><button type="button" class="info" aria-label="What Share failures saves">?</button><span class="tip" role="tooltip" id="share_failures-tip">When a worker fails, is retried or is reported, Fern saves the task title and type, task prompt, the explanation or error, recent tool steps, model, effort and blame, plus either your repository URL and commit hashes or a compressed copy of the output and file changes (up to 64 KB). Failures stay in your account for 180 days and are off by default.</span></span></span><span class="card-desc" id="share_failures-desc">Fern saves worker failures so it routes around weak models.</span></span>
-<span class="switch" aria-hidden="true"><span class="knob"></span></span>
+<div class="report" role="group" aria-labelledby="report-title">
+<h2 id="report-title">Saved in your account only, for 180 days</h2>
+<ul class="facts">
+<li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7l4 4V20.5H7zM14 3.5v4h4M10 12h5M10 15.5h5"/></svg>Task and prompt</li>
+<li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5L21 19.5H3zM12 10v4.5M12 17v.5"/></svg>Error and recent steps</li>
+<li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7zM10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/></svg>Model and settings</li>
+<li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="6" r="2.5"/><circle cx="7" cy="18" r="2.5"/><circle cx="17" cy="9" r="2.5"/><path d="M7 8.5v7M17 11.5c0 3.5-3.5 3.5-8.5 5"/></svg>Repo link and commits, or up to 64 KB of output and changes</li>
+</ul>
+</div>
+<form id="consent-form" data-state="FERN_CALLBACK_STATE" class="stack" novalidate>
+<div class="field">
+<label class="choice">
+<input class="sr" type="checkbox" role="switch" name="share_failures" aria-describedby="share-note" FERN_SHARE_CHECKED>
+<span class="row">
+<span class="name">Share failures</span>
+<span class="switch" aria-hidden="true"><span class="state"><span class="off">Off</span><span class="on">On</span></span><span class="track"><span class="knob"></span></span></span>
 </span>
-</label></fieldset>
-<div class="actions">
-<button type="submit" class="btn" id="submit">Continue</button>
-<p class="note">Change this later with <code>fern logout</code>, then <code>fern login</code>.</p>
+</label>
+<p id="share-note" class="note">Leave it off if you just want the Orchestrator.</p>
 </div>
-<p id="err" class="msg-err" role="alert" hidden></p>
+<p id="err" class="alert" role="alert" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 7v6M12 16.5v.5"/></svg><span id="err-text"></span></p>
+<button type="submit" id="submit" class="button">Continue</button>
+<p id="status" class="sr" role="status"></p>
+<p class="note">To change this, sign out and in again.</p>
 </form>
 </section>
-<section id="step-done" class="panel" hidden tabindex="-1" aria-live="polite">
-<div class="result">
-<div class="result-head"><span class="mark-ok" aria-hidden="true">✓</span><h1>You're signed in.</h1></div>
-<p class="lead">Return to your terminal. You can close this tab.</p>
-<div class="summary"><span id="sum-share_failures" class="summary-item"><span class="dot" aria-hidden="true">○</span><span>Share failures off</span></span></div>
-</div>
-<p class="hint">Change this later with <code>fern logout</code>, then <code>fern login</code>.</p>
+<section id="step-done" aria-labelledby="done-title" hidden>
+<div class="head"><svg class="icon ok" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg><h1 id="done-title" tabindex="-1">You're signed in</h1></div>
+<p class="lead">Go back to Fern.</p>
+<p class="summary"><svg id="sum-on" class="icon" viewBox="0 0 24 24" aria-hidden="true" hidden><circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg><svg id="sum-off" class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/></svg><span id="sum-text">Share failures is off</span></p>
 </section>
+<section id="step-error" aria-labelledby="error-title" hidden>
+<div class="head"><svg class="icon bad" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7"/></svg><h1 id="error-title" tabindex="-1">Sign-in didn't finish</h1></div>
+<p class="lead">Go back to Fern and try again.</p>
+<p class="note">Settings, Advanced, Sign in.</p>
+</section>
+</div>
 </main>
 <script>(function(){
 var form=document.getElementById('consent-form')
 if(!form)return
-function setSum(id,name,on){
-var el=document.getElementById(id)
-el.className=on?'summary-item on':'summary-item'
-el.firstChild.textContent=on?'✓':'○'
-el.lastChild.textContent=name+(on?' on':' off')
+var box=form.elements.share_failures,btn=document.getElementById('submit')
+var err=document.getElementById('err'),live=document.getElementById('status')
+var busy=false
+function show(id,heading,title){
+document.getElementById('step-consent').hidden=true
+document.getElementById(id).hidden=false
+document.title=title
+document.getElementById(heading).focus()
 }
+form.addEventListener('click',function(e){if(busy&&e.target===box)e.preventDefault()})
 form.addEventListener('submit',async function(e){
 e.preventDefault()
-var btn=document.getElementById('submit'),err=document.getElementById('err')
-var share=form.elements.share_failures.checked
-btn.disabled=true
+if(busy)return
+var share=box.checked
+busy=true
+form.setAttribute('aria-busy','true')
+box.setAttribute('aria-disabled','true')
+btn.setAttribute('aria-disabled','true')
 btn.textContent='Saving…'
+live.textContent='Saving your choice'
 err.hidden=true
 try{
 var res=await fetch('/auth/consent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:form.dataset.state,share_failures:share})})
-var body=await res.json().catch(function(){return {}})
-if(!res.ok)throw new Error(body.error||'Could not finish sign-in. Run fern login in your terminal to try again.')
-document.getElementById('step-consent').hidden=true
-var done=document.getElementById('step-done')
-done.hidden=false
-setSum('sum-share_failures','Share failures',share)
-var top=document.getElementById('top-status')
-top.textContent='signed in'
-top.className='badge ok'
-done.focus()
+if(!res.ok){show('step-error','error-title','Fern sign-in did not finish');return}
+document.getElementById('sum-on').toggleAttribute('hidden',!share)
+document.getElementById('sum-off').toggleAttribute('hidden',share)
+document.getElementById('sum-text').textContent=share?'Share failures is on':'Share failures is off'
+show('step-done','done-title',"You're signed in to Fern")
 }catch(ex){
-err.textContent=ex&&ex.message?ex.message:'Could not reach the local Fern daemon. Run fern login in your terminal to try again.'
+document.getElementById('err-text').textContent='Fern could not be reached. Open Fern and choose Continue again.'
 err.hidden=false
-btn.disabled=false
+busy=false
+form.removeAttribute('aria-busy')
+box.removeAttribute('aria-disabled')
+btn.removeAttribute('aria-disabled')
 btn.textContent='Continue'
+live.textContent=''
 }})})()</script>
 </body>
 </html>

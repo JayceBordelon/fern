@@ -13,7 +13,7 @@ for(const mode of ["light","dark"])test(mode+" Dock artwork stays legible at 32 
   const {pixels}=render(mode,32);
   const pixel=(x,y)=>pixels.subarray(4*(32*y+x),4*(32*y+x+1));
   assert.equal(pixel(0,0)[3],0);
-  const stem=luminance(pixel(13,17)),tile=luminance(pixel(18,17));
+  const stem=luminance(pixel(14,22)),tile=luminance(pixel(18,22));
   assert.equal(stem<tile,mode==="light");
   assert.ok((Math.max(stem,tile)+.05)/(Math.min(stem,tile)+.05)>4.5);
 });

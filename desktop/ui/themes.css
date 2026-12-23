@@ -31,11 +31,14 @@
   --crozier:color-mix(in srgb,var(--tan) 58%,var(--ink));
   --cream:color-mix(in srgb,var(--tan) 46%,var(--ink));
   --ember:color-mix(in srgb,var(--berry) 60%,var(--ink));
-  --warning:color-mix(in srgb,var(--berry) 70%,var(--ink));
-}
-/* Tan strings and cream numbers look alike once both are dark, so numbers lean red. */
-[data-appearance=light] .tok-number { color:color-mix(in srgb,color-mix(in srgb,var(--berry) 50%,var(--tan)) 64%,var(--ink)); }
+  --warning:color-mix(in srgb,var(--berry) 67%,var(--ink));
 
+  /* Pale code colors fade on paper, so each role keeps its hue and takes ink. */
+  --code-comment:color-mix(in srgb,var(--dim) 82%,var(--ink)); --code-name:color-mix(in srgb,var(--cornflower) 57%,var(--ink));
+  --code-type:color-mix(in srgb,var(--buttercup) 42%,var(--ink)); --code-string:color-mix(in srgb,var(--buddy) 53%,var(--ink));
+  --code-number:color-mix(in srgb,var(--violet) 60%,var(--ink)); --code-key:color-mix(in srgb,var(--dewdrop) 42%,var(--ink));
+  --code-error:color-mix(in srgb,var(--berry) 58%,var(--ink));
+}
 [data-appearance=light] :is(dialog,#latest,#chat #composer,.picker-list) { box-shadow:0 8px 30px color-mix(in srgb,var(--ink) 16%,transparent); }
 [data-appearance=light] dialog::backdrop { background:color-mix(in srgb,var(--ink) 30%,transparent); }
 
@@ -49,5 +52,5 @@
 /* Terminal programs assume a dark screen, and the console paints one in every theme. */
 [data-appearance=light] #chat #terminal { background:var(--ink); }
 [data-appearance=light] #terminal-note { color:var(--mist); }
-[data-appearance=light] .lab.openai { background-color:var(--ink); border-radius:50%; }
-[data-appearance=light] .face:has(.lab) { background:var(--ink); }
+[data-appearance=light] .lab.openai { --plate:var(--ink); }
+[data-appearance=light] .face:has(.lab) { background:var(--ink); --mark:var(--hue); --disc:var(--ink); }

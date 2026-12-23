@@ -60,7 +60,7 @@ async function setup(t,driver="codex",mac=true,live=false){
     palette:"export const colors={};",
     tree:"export const createTree=()=>({render(){},reset(){}})",
     layout:"export const createLayout=()=>({viewer:{reset(){}}})",
-    questions:"export const createQuestions=()=>({update(){},answer(){},reset(){}})",
+    questions:"export const createQuestions=()=>({update(){},settle(){},reset(){}})",
     recall:"export const initRecall=()=>globalThis.recall;"
   };
   const hook=registerHooks({resolve(specifier,ctx,next){
@@ -99,7 +99,7 @@ async function setup(t,driver="codex",mac=true,live=false){
   };
   const mark=()=>JSON.parse(storage.get("fern.lead.v1")??"[]")[0]?.seq;
   if(live)t.after(()=>events["fern-follow"]({detail:""}));
-  return {field,actions,emit,key,opens,ready,nodes,signals,prepared,mail,mark,deliver:detail=>events["fern-deliver"]({detail}),escape:()=>events.keydown({key:"Escape",preventDefault(){}})};
+  return {field,actions,emit,key,opens,ready,nodes,signals,prepared,mail,mark,deliver:detail=>events["fern-deliver"]({detail}),escape:(flags={})=>events.keydown({key:"Escape",...flags,preventDefault(){}})};
 }
 
 test("Changing model uses its catalog effort and leaves the saved route alone",async t=>{
@@ -168,6 +168,131 @@ test("Claude confirms current-turn delivery only at the echo",async t=>{
   assert.equal(actions.length,1);
 });
 
+test("Compaction shows the message at once, frees the composer and never repeats it",async t=>{
+  const {actions,emit,field,key,nodes}=await setup(t,"claude");
+  emit("done",{status:"completed"});
+  await key("long chat");
+  assert.equal(actions.shift().text,"long chat");
+  assert.equal(field.readOnly,true);
+  emit("progress",{phase:"compacting"});
+  const shown=()=>nodes.messages.textContent.split("long chat").length-1;
+  assert.equal(shown(),1);
+  assert.equal(field.value,"");
+  assert.equal(field.readOnly,false);
+  assert.match(nodes.operation.textContent,/Compacting/);
+  await key("next");
+  assert.equal(actions.length,0);
+  assert.match(nodes.outbox.textContent,/next/);
+  emit("progress",{phase:""});
+  emit("sent",{turn:"two"});
+  assert.equal(shown(),1);
+  emit("delta",{id:"two/a",text:"Answer"});
+  emit("done",{status:"completed"});await settle();
+  assert.match(nodes.messages.textContent,/Answer/);
+  assert.equal(actions.shift().text,"next");
+});
+test("A message stopped or lost during compaction returns to an empty composer",async t=>{
+  for(const lost of [false,true]){
+    const {actions,emit,field,key,escape}=await setup(t,"claude");
+    emit("done",{status:"completed"});
+    await key("long chat");actions.length=0;
+    emit("progress",{phase:"compacting"});
+    if(lost)emit("closed",{message:"Gone"});
+    else{
+      escape();await settle();
+      assert.equal(actions.shift().type,"stop");
+      emit("done",{status:"interrupted"});
+    }
+    await settle();
+    assert.equal(field.value,"long chat");
+    assert.equal(field.readOnly,false);
+  }
+});
+// The freeze of 2026-12-22. Claude Code 2.1.354 names the message, then compacts for a minute.
+test("Stop during compaction waits for the summary and a second Stop ends it",async t=>{
+  for(const twice of [false,true]){
+    const {actions,emit,field,key,escape,nodes}=await setup(t,"claude");
+    emit("done",{status:"completed"});
+    await key("long chat");actions.length=0;
+    emit("sent",{turn:"two"});emit("progress",{phase:"compacting"});
+    assert.equal(nodes.messages.textContent.split("long chat").length-1,1);
+    assert.equal(field.value,"");
+    assert.equal(field.readOnly,false);
+    assert.match(nodes.operation.textContent,/Compacting/);
+    assert.doesNotMatch(nodes.metrics.textContent,/starts it over/);
+    escape();await settle();
+    // A held key repeats. It must not turn one Stop into two.
+    escape({repeat:true});await settle();
+    assert.deepEqual(actions.splice(0).map(a=>a.type),["stop"]);
+    assert.equal(nodes.escape.hidden,true);
+    emit("stopping",{after:"compaction"});
+    assert.match(nodes.operation.textContent,/Stopping once the context is compacted/);
+    assert.match(nodes.metrics.textContent,/summary is kept.*Stop again/);
+    assert.equal(nodes.escape.hidden,false);
+    // The composer stays free. What is sent now goes out as soon as the turn has stopped.
+    assert.equal(field.readOnly,false);
+    await key("instead");
+    assert.equal(field.value,"");
+    assert.match(nodes.outbox.textContent,/instead/);
+    assert.equal(actions.length,0);
+    if(twice){
+      escape({repeat:true});escape();escape();await settle();
+      assert.deepEqual(actions.splice(0).map(a=>a.type),["stop"]);
+      assert.equal(nodes.escape.hidden,true);
+      assert.equal(nodes.operation.textContent,"Stopping…");
+    }
+    emit("done",{status:"interrupted"});await settle();
+    assert.deepEqual(actions.splice(0).map(a=>[a.type,a.text]),[["send","instead"]]);
+    // A queued message that has to compact first says so too, and leaves the composer free.
+    emit("sent",{turn:"three"});emit("progress",{phase:"compacting"});await settle();
+    assert.match(nodes.operation.textContent,/Compacting/);
+    assert.equal(nodes.messages.textContent.split("instead").length-1,1);
+    assert.equal(nodes.outbox.hidden,true);
+    assert.equal(field.readOnly,false);
+  }
+});
+test("A full chat compacts between turns, and a message sent meanwhile shows at once and can come back",async t=>{
+  const {actions,emit,field,key,escape,nodes}=await setup(t,"claude");
+  emit("done",{status:"completed"});
+  emit("compaction",{state:"started"});
+  assert.match(nodes.receipt.textContent,/Compacting this long chat now/);
+  assert.equal(field.readOnly,false);
+  assert.equal(nodes.composer["aria-busy"],"false");
+  emit("compaction",{state:"done"});
+  assert.equal(nodes.receipt.textContent,"");
+  emit("compaction",{state:"started"});
+  await key("next");
+  assert.equal(actions.shift().text,"next");
+  assert.equal(nodes.receipt.textContent,"");
+  emit("progress",{phase:"compacting"});
+  assert.equal(nodes.messages.textContent.split("next").length-1,1);
+  assert.match(nodes.operation.textContent,/Compacting/);
+  assert.equal(field.value,"");
+  assert.equal(field.readOnly,false);
+  escape();await settle();
+  assert.equal(actions.shift().type,"stop");
+  emit("done",{status:"interrupted"});await settle();
+  assert.equal(field.value,"next");
+  assert.equal(field.readOnly,false);
+  assert.equal(actions.length,0);
+});
+test("A worker relay joins a compacting turn and waits while the person's message is unconfirmed",async t=>{
+  const {actions,emit,key,deliver,nodes}=await setup(t,"claude");
+  emit("done",{status:"completed"});
+  await key("long chat");actions.length=0;
+  // Before Claude has the message, a relay must not take the turn or stop it.
+  const early={run:"run",text:"w1 note",label:"For the orchestrator: w1’s note",id:null};
+  deliver(early);await settle();
+  assert.equal(early.id,null);
+  assert.equal(actions.length,0);
+  emit("sent",{turn:"two"});emit("progress",{phase:"compacting"});
+  const relay={run:"run",text:"w1 note",label:"For the orchestrator: w1’s note",id:null};
+  deliver(relay);await settle();
+  assert.ok(relay.id);
+  assert.deepEqual(actions.map(a=>[a.type,a.turn]),[["steer","two"]]);
+  assert.match(actions[0].text,/^<fern source="workers">\nw1 note/);
+  assert.equal(nodes.messages.textContent.split("long chat").length-1,1);
+});
 test("Claude's late echo opens a new turn without resending or losing either answer",async t=>{
   for(const interrupt of [false,true]){
     const {key,emit,actions,nodes}=await setup(t,"claude");
@@ -185,7 +310,7 @@ test("Claude's late echo opens a new turn without resending or losing either ans
     emit("item",{item:{role:"assistant",id:"next",text:"Next answer"}});
     emit("done",{status:"completed"});await settle();
     assert.match(nodes.messages.textContent,/Original answer.*one more.*Next answer/);
-    assert.deepEqual(actions.map(a=>a.type==="send"?a.text:a.type),interrupt?["steer","interrupt","instead"]:["steer"]);
+    assert.deepEqual(actions.map(a=>a.type==="send"?a.text:a.type),interrupt?["steer","interrupt","interrupt","instead"]:["steer"]);
   }
 });
 
@@ -234,6 +359,79 @@ test("Only the latest user steer owns the receipt across delayed Codex echoes",a
   assert.equal(nodes.receipt.textContent,"Applied to current turn input");
   emit("done",{status:"completed"});
   assert.equal(nodes.receipt.textContent,"Follow-up included in this turn.");
+});
+
+test("A follow-up confirmed after its turn ended stays visible",async t=>{
+  const {emit,actions,nodes,key}=await setup(t);
+  await key("second");
+  const [steer]=actions;
+  emit("done",{status:"completed"});await settle();
+  assert.match(nodes.outbox.textContent,/second/);
+  emit("steered",{id:steer.id,turn:"one",ok:true});await settle();
+  assert.match(nodes.messages.textContent,/second/);
+  assert.equal(nodes.outbox.hidden,true);
+  assert.equal(actions.length,1);
+});
+
+test("A follow-up that waits for a running step says so",async t=>{
+  const {emit,nodes,key}=await setup(t,"claude");
+  await key("one more");
+  assert.match(nodes.outbox.textContent,/Goes in after the current step/);
+  assert.doesNotMatch(nodes.outbox.textContent,/Sending/);
+  emit("done",{status:"completed"});
+});
+
+test("Interrupt and send also interrupts a follow-up that opens its own turn",async t=>{
+  const {emit,actions,nodes,key}=await setup(t,"claude");
+  await key("one more");
+  const steer=actions.shift();
+  await key("instead",{metaKey:true});
+  assert.equal(actions.shift().type,"interrupt");
+  emit("done",{status:"interrupted",continuing:true});
+  emit("sent",{turn:"two",steer:steer.id});await settle();
+  assert.equal(actions.shift().type,"interrupt");
+  assert.equal(nodes.operation.textContent,"Stopping…");
+  emit("done",{status:"interrupted"});await settle();
+  assert.equal(actions.shift().text,"instead");
+  assert.match(nodes.messages.textContent,/one more/);
+});
+
+test("Reconnecting to Claude keeps the conversation on screen",async t=>{
+  const {emit,nodes,ready}=await setup(t,"claude");
+  emit("item",{item:{role:"assistant",id:"a",text:"Earlier answer"}});
+  emit("closed",{message:"Gone"});await settle();
+  nodes.preferences.close=()=>{};
+  nodes.reconnect.onclick();await settle();
+  ready();await settle();
+  assert.match(nodes.messages.textContent,/start.*Earlier answer/);
+  assert.equal(nodes.messages.textContent.split("original client").length,2);
+});
+
+test("A message shown early still gets its own turn after background work",async t=>{
+  const {emit,nodes,key}=await setup(t,"claude");
+  emit("done",{status:"completed"});
+  await key("long chat");
+  emit("progress",{phase:"compacting"});
+  emit("background",{turn:"task"});
+  emit("done",{status:"completed",continuing:true});
+  emit("sent",{turn:"two"});
+  emit("progress",{phase:"thinking"});
+  assert.equal(nodes.operation.textContent,"Thinking…");
+  emit("item",{item:{role:"assistant",id:"a",text:"Answer"}});
+  emit("usage",{input:7,output:3});
+  emit("done",{status:"completed"});await settle();
+  assert.match(nodes.messages.textContent,/Answer.*Worked for.*↑ 7/);
+});
+
+test("A click stops the reply, also while an approval waits",async t=>{
+  for(const waiting of [false,true]){
+    const {emit,actions,nodes}=await setup(t,"claude");
+    if(waiting)emit("approval",{request:1,kind:"command",command:"ls"});
+    nodes.escape.onclick();await settle();
+    assert.equal(actions.shift().type,"stop");
+    nodes.escape.onclick();await settle();
+    assert.deepEqual(actions,[]);
+  }
 });
 
 test("A rejected Claude interrupt leaves the replacement editable and unsent",async t=>{

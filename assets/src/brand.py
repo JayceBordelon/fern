@@ -31,13 +31,15 @@ def leaf(bx,by,ang,length,width):
     return (f"M{f2(bx)} {f2(by)}Q{f2(c1[0])} {f2(c1[1])} {f2(tx)} {f2(ty)}"
             f"Q{f2(c2[0])} {f2(c2[1])} {f2(bx)} {f2(by)}Z")
 
-# fiddlehead: a stem that rises and curls clockwise in four shrinking quarter turns
-CURL="M26 53.5V25.5A14 14 0 0 1 40 11.5A10 10 0 0 1 50 21.5A7 7 0 0 1 43 28.5A4.5 4.5 0 0 1 39.82 27.18"
-# three leaflets stepping up the stem, each smaller than the last
-LEAVES=leaf(26,49,-155,18,5)+leaf(26,40.5,-152,14,4.2)+leaf(26,33,-150,10,3.3)
+# The fern is the f of "fern". A fiddlehead rises and curls clockwise into the hook of the letter.
+CURL="M24 53.5V21A12.5 12.5 0 0 1 36.5 8.5A8.5 8.5 0 0 1 45 17A5 5 0 0 1 40 21.2"
+# A pair of leaves is its crossbar. Two smaller ones climb the stem below.
+LEAVES=leaf(24,31.5,-163,17,9)+leaf(24,31.5,0,16.5,8.2)+leaf(24,41.5,-158,14,7.4)+leaf(24,50.5,-157,11.8,6.3)
 
 # The crozier is the tan bud at the center of the curl.
-TIP=(39.82, 27.18, 4.3)
+TIP=(40, 21.2, 4.4)
+# The middle of the drawing, for icons and avatars.
+CENTER=(28.2, 31)
 
 def mark_g(color, transform="", tip=CROZIER):
     t=f' transform="{transform}"' if transform else ""
@@ -45,14 +47,11 @@ def mark_g(color, transform="", tip=CROZIER):
     return (f'<g{t}><path d="{CURL}" fill="none" stroke="{color}" stroke-width="{SW}" '
             f'stroke-linecap="round" stroke-linejoin="round"/><path d="{LEAVES}" fill="{color}"/>{bud}</g>')
 
-# geometric monoline lowercase, baseline B, x-height H, same stroke as the mark
+# geometric monoline lowercase, baseline B, x-height H, same stroke as the mark. The mark is the f.
 B=53.5; H=28
 def letters(x):
     r=H/2
-    f=x;  fx=f
-    d_f=(f"M{f2(fx)} {f2(B)}V{f2(B-H-4)}A10 10 0 0 1 {f2(fx+10)} {f2(B-H-14)}H{f2(fx+13)}"
-         f"M{f2(fx-8)} {f2(B-H)}H{f2(fx+8)}")
-    ecx=fx+36; ecy=B-r
+    ecx=x+r; ecy=B-r
     ang=math.radians(42)
     d_e=(f"M{f2(ecx-r)} {f2(ecy)}H{f2(ecx+r)}A{f2(r)} {f2(r)} 0 1 0 "
          f"{f2(ecx+r*math.cos(ang))} {f2(ecy+r*math.sin(ang))}")
@@ -60,7 +59,7 @@ def letters(x):
     d_r=f"M{f2(rx)} {f2(B)}V{f2(B-H+13)}A13 13 0 0 1 {f2(rx+13)} {f2(B-H)}H{f2(rx+15)}"
     nx=rx+28
     d_n=f"M{f2(nx)} {f2(B)}V{f2(B-H)}M{f2(nx)} {f2(B-H+r)}A{f2(r)} {f2(r)} 0 0 1 {f2(nx+2*r)} {f2(B-H+r)}V{f2(B)}"
-    return d_f+d_e+d_r+d_n, nx+2*r
+    return d_e+d_r+d_n, nx+2*r
 
 def word_g(color, x):
     d,end=letters(x)

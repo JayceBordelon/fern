@@ -338,7 +338,7 @@ test("Streaming every character matches fresh output and keeps completed fences"
   assert.equal(first.className, "codeblock");
   assert.equal(first.children[0].className, "codebar");
   assert.deepEqual(tree(first), ["div", ["div", ["span", "js"], ["button", "Copy"]],
-    ["pre", ["code", "  <x>\n```\n"]]]);
+    ["pre", ["code", ["span", "  ", ["span", "<x"], ">"], "\n```", "\n"]]]);
   assert.deepEqual(tree(root.lastElementChild), ["div", ["div", ["span", "Code"], ["button", "Copy"]],
     ["pre", ["code", "**literal**"]]]);
   renderMarkdown(root, "Replacement");

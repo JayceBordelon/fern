@@ -31,6 +31,7 @@ test("Rows join in either order, with assigned, waiting and inherited identities
     const crew = new Crew(run)
     for (const row of rows) crew.row(row,{replay:true})
     crew.row({event:{run_id:run,agent_id:"w1",kind:"agent_start"}})
+    crew.row({event:{run_id:run,agent_id:"a01",kind:"agent_start"}})
     crew.row({worker_state:{run_id:run,agent_id:"w1",state:"waiting",reason:"CI"}})
     assert.equal(crew.row(task(4,{run_id:"r8"})),null)
     const data = outline(view(crew))
@@ -47,6 +48,41 @@ test("Rows join in either order, with assigned, waiting and inherited identities
     assert.ok(sub.inherited && sub.via)
     assert.deepEqual(list(data.running),["t3"])
   }
+})
+
+test("A subagent that never reports a start stays out of the tree and the count",() => {
+  const crew = new Crew(run)
+  const rows = () => list(outline(view(crew)).all)
+  for (const row of [task(1),agent(1),{agent:{run_id:run,agent_id:"a01",model:"claude-haiku-5-5"}},
+    {event:{run_id:run,agent_id:"a01",kind:"usage",estimated_usd:.001}}]) crew.row(row)
+  assert.deepEqual(rows(),["t1"])
+  assert.equal(outline(view(crew)).count,1)
+  crew.row({event:{run_id:run,agent_id:"a01",kind:"agent_start"}})
+  assert.deepEqual(rows(),["t1","a01"])
+  crew.row({event:{run_id:run,agent_id:"a01",kind:"agent_end",ok:1}})
+  assert.equal(outline(view(crew)).count,1)
+})
+
+test("Helpers cut off with their worker stop, even through a follow-up, and a late end corrects them",() => {
+  const crew = new Crew(run)
+  const helper = {agent:{run_id:run,agent_id:"a01",parent_id:"w1"}}
+  const nested = {agent:{run_id:run,agent_id:"a02",parent_id:"a01"}}
+  let seq = 0
+  const event = (agent_id,kind,extra) => crew.row({event:{run_id:run,agent_id,kind,seq:++seq,...extra}})
+  const states = () => ["a01","a02"].map(id => outline(view(crew)).nodes.get(id).state)
+  for (const row of [task(1),agent(1),helper,nested]) crew.row(row)
+  for (const id of ["w1","a01","a02"]) event(id,"agent_start")
+  assert.deepEqual(states(),["working","working"])
+  event("w1","agent_end",{ok:0})
+  assert.deepEqual(states(),["stopped","stopped"])
+  event("a01","agent_end",{ok:1})
+  assert.deepEqual(states(),["done","stopped"])
+  event("w1","agent_start")
+  assert.deepEqual(states(),["done","stopped"])
+  crew.row(agent(2,{parent_id:"w1"}))
+  event("w2","agent_start")
+  event("w1","agent_end",{ok:1})
+  assert.equal(crew.workers.get("w2").state,"working")
 })
 
 test("One element and avatar survive pickup, late data, result, retry and a follow-up",t => {

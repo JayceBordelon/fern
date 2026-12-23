@@ -1,5 +1,5 @@
 begin;
-select plan(75);
+select plan(81);
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-00000000000a', 'a@example.com'),
@@ -264,6 +264,20 @@ select is(
   1,
   'failures within 180 days are kept'
 );
+
+-- A daily pg_cron job runs the purge, so reports expire even when nobody uploads.
+select is((select count(*)::int from cron.job where jobname = 'fern-purge-old-failures'), 1, 'the purge job exists exactly once');
+select is((select schedule from cron.job where jobname = 'fern-purge-old-failures'), '17 3 * * *', 'the purge job runs daily');
+select is((select command from cron.job where jobname = 'fern-purge-old-failures'), 'select fern.purge_old_failures()', 'the purge job calls purge_old_failures');
+select is((select username from cron.job where jobname = 'fern-purge-old-failures'), 'postgres', 'the purge job runs as postgres');
+insert into fern.failures (id, user_id, occurred_at, output)
+select gen_random_uuid(), '00000000-0000-4000-8000-00000000000a', now() - interval '181 days', '\x1f8b0800'::bytea
+from generate_series(1, 2500);
+insert into fern.failures (id, user_id, occurred_at, output)
+values ('30000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-00000000000a', now() - interval '179 days', '\x1f8b0800'::bytea);
+select fern.purge_old_failures();
+select is((select count(*)::int from fern.failures where occurred_at < now() - interval '180 days'), 0, 'a backlog of 2500 old failures is purged in one run');
+select is((select count(*)::int from fern.failures where id = '30000000-0000-4000-8000-000000000001'), 1, 'a failure of 179 days stays');
 
 -- Anonymous role cannot touch either table.
 set local role anon;

@@ -110,9 +110,7 @@ impl Daemon {
             runtime.spawn(async move {
                 if app.has_tasks(&run).await {
                     app.kick();
-                    if app.publish_queue(&run).await.is_err() {
-                        eprintln!("fern: could not read the task queue");
-                    }
+                    app.publish_queue(&run).await;
                 }
             });
         }

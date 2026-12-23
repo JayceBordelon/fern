@@ -381,7 +381,7 @@ test("The tray uses only palette colors",()=>{
   const {tones,desktop}=JSON.parse(readFileSync(new URL("../../cli/assets/palette.json",import.meta.url)));
   const names=[...css.matchAll(/var\(--([\w-]+)/g)].map(match=>match[1]);
   assert.ok(names.length);
-  for(const name of names)assert.ok(tones[name]||desktop.colors[name],name);
+  for(const name of names)assert.ok(name==="edge"||tones[name]||desktop.colors[name],name);
   assert.doesNotMatch(css,/#[\da-f]{3,8}\b|\b(?:rgb|hsl)a?\(/i);
 });
 

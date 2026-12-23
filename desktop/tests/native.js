@@ -13,7 +13,7 @@ async function nativeSuite(){
   let frames;
   async function capturePeer(dot){
     const {from,to,kind}=dot.dataset;
-    const animation=dot.querySelector(".travel")?.getAnimations()[0]
+    const animation=dot.querySelector(".stalk")?.getAnimations()[0]
     const theme=$("appearance"), original=theme.value;
     const show=mode=>{
       theme.value=mode;
@@ -25,8 +25,11 @@ async function nativeSuite(){
     };
     // Freeze the real flight while WebKit paints the same instant in each theme.
     if(animation){
-      animation.pause();
-      animation.currentTime=animation.effect.getTiming().duration*.41;
+      const now=animation.effect.getTiming().duration*.41
+      for(const part of dot.getAnimations({subtree:true})){
+        part.pause()
+        part.currentTime=now
+      }
     }else check(dot.matches(".flight")&&matchMedia("(prefers-reduced-motion: reduce)").matches,"static peer highlight")
     try{
       await pause(240);
@@ -36,7 +39,7 @@ async function nativeSuite(){
         const ends=[from,to].map(id=>workers().find(n=>n.dataset.id===id));
         check(ends.every(n=>visible(n)&&n.classList.contains("lit")),"both peers lit")
         const [a,b]=ends.map(n=>center(n.querySelector(".face")))
-        const x=center(dot.querySelector(".route"))
+        const x=center(dot.querySelector(".stalk"))
         check(Math.min(a,b)<x&&x<Math.max(a,b)&&getComputedStyle(dot).opacity==="1","peer pulse in flight");
         check(document.documentElement.dataset.appearance===mode,"peer theme "+mode);
         await log("peer-frame",{mode,kind,from,to,a,x,b});
@@ -44,7 +47,7 @@ async function nativeSuite(){
       }
     }finally{
       show(original);
-      animation?.play();
+      for(const part of dot.getAnimations({subtree:true}))part.play()
     }
   }
   await until("composer initialization",()=>$("message")?.onkeydown);

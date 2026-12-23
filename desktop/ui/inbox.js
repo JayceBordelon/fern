@@ -6,7 +6,7 @@ const MAX_BYTES=96*1024;
 const bytes=text=>new TextEncoder().encode(text).length;
 const urgent=m=>m.kind==="question"||m.kind==="done";
 
-// What the lead reads. It names each sender and says how to answer a question.
+// What the lead reads. It names each sender, what a result replies to and how to answer a question.
 export function format(batch,describe=id=>id){
   const real=batch.filter(m=>!m.local).length;
   const intro=!real?"A note from Fern about this run.":real===1?"Fern relayed a message from a worker in this run.":
@@ -15,7 +15,8 @@ export function format(batch,describe=id=>id){
   for(const m of batch){
     if(m.local){parts.push("",m.text);continue;}
     const kind=m.kind==="done"?"done ("+(m.status||"idle")+")":m.kind;
-    parts.push("",describe(m.from)+" · "+kind+" · #"+m.seq,m.text||"(no text)");
+    const answers=[m.task,...(m.replies_to||[]).map(seq=>"#"+seq)].filter(Boolean).join(", ");
+    parts.push("",describe(m.from)+" · "+kind+" · #"+m.seq+(answers&&" · replies to "+answers),m.text||"(no text)");
     if(m.kind==="question")parts.push("Answer with worker_send {\"worker\":\""+m.from+"\",\"re\":"+m.seq+",\"message\":\"…\"}.");
   }
   return parts.join("\n");
@@ -106,6 +107,10 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
     add(m,replay=false){
       if(!run||m?.to!=="lead"||!Number.isSafeInteger(m.seq))return false;
       if(replay)replaying=true;
+      if(m.kind==="question"&&m.closed){
+        this.answered(m.seq)
+        return false
+      }
       if(answered.has(m.seq))return false;
       if(mark!==null&&m.seq<=mark&&!gaps.has(m.seq))return false;
       if(held.some(h=>h.seq===m.seq)||flight?.batch.some(h=>h.seq===m.seq))return false;
@@ -119,6 +124,13 @@ export function createInbox({deliver,describe=id=>id,store=()=>{},now=()=>Date.n
       held=held.filter(m=>m.seq!==seq);
       save()
       schedule();
+    },
+    reopen(seq,question){
+      if(!run||!answered.delete(seq))return
+      save()
+      // Mail can replay before the roster corrects a rejected reply.
+      // Keep the lead's own delivery receipt if it already read the question.
+      if(question)this.add(question)
     },
     note(text,seq){
       if(!run||reported.has(seq)||held.some(m=>m.seq===seq)||flight?.batch.some(m=>m.seq===seq))return

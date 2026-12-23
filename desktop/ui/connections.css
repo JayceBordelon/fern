@@ -15,8 +15,8 @@
 #connections [data-tone=act] { --dot:var(--cream); color:var(--cream); }
 #connections [data-tone=bad] { --dot:var(--ember); color:var(--warning); }
 #connections .actions { justify-content:flex-start; margin:0; }
-#chat #connections button { border:1px solid var(--track); color:var(--mint); }
-#chat #connections [aria-disabled=true] { background:transparent; color:var(--secondary); cursor:default; }
+#chat #connections button { border:1px solid var(--edge); }
+#chat #connections [aria-disabled=true] { background:transparent; color:var(--secondary); }
 #chat #connections [role=status] { min-height:1.35em; margin:9px 0; color:var(--title); }
 #connections dl { margin:0; padding:0; border:0; font-size:13px; line-height:1.6; }
 #connections code { padding:1px 4px; border-radius:4px; background:var(--background); color:var(--title); font:400 12px/1.5 var(--mono); user-select:all; }

@@ -19,6 +19,7 @@ function queuedReason(task, tasks, paused) {
 
 function status(row, children) {
   if (row.key === "lead" && !children.length) return "No tasks yet"
+  if (row.questionCount > 1) return "Waiting · "+row.questionCount+" questions"
   if (row.asked) return "Waiting · Asked " + (row.asked === "lead" ? "Orchestrator" : row.asked)
   if (row.state === "working") return row.key === "lead" ? "Working" : "In progress"
   if (row.state === "waiting") {
@@ -56,13 +57,13 @@ export function outline(view) {
       state = self ? "working" : ["waiting","offline","working"].includes(worker?.state) ? worker.state : "starting"
       if (connection === "disconnected") state = "offline"
     }
-    const peer = worker?.peerQuestion && worker.history.find(m => m.seq === worker.peerQuestion)
-    const asked = worker?.question ? "lead" : peer?.peer
-    if (asked && !closed({state}) && state !== "failed") state = "waiting"
+    const questions = worker?.question && !closed({state}) && state !== "failed" ? [...worker.questions.values()] : []
+    const asked = questions[0] && (questions[0].peer || "lead")
+    if (asked) state = "waiting"
     const result = clean(task?.result || worker?.reply?.text,16384)
     const row = {key,agent,id:id || key,role,sub,state,asked,children:[],task,
       title:line(task?.title || worker?.title,16384) || role,
-      questionText:worker?.question?.text || peer?.text,
+      questionCount:questions.length,questionText:questions.map(q => q.text).join(" · "),
       brief:clean(task?.brief,16384),result,progress:worker?.progress?.join("/"),
       reason:state === "queued" ? queuedReason(task,tasks,paused) : line(task?.reason || worker?.reason),
       say:worker?.say, step:worker?.step, cost:worker?.cost, effort:worker?.effort || task?.effort, source:worker?.effortSource,
@@ -119,8 +120,8 @@ export function branches(root, {folded,history,extra}, hold = new Set()) {
     if (row.folded) return
     const past = row.children.filter(settled)
     const pending = row.children.filter(child => child.state === "queued")
-    function group(type,title,expanded) {
-      list.push({type,key:type+"-"+row.key,parent:row,depth:row.depth+1,title,expanded})
+    function group(type,title,expanded,done) {
+      list.push({type,key:type+"-"+row.key,parent:row,depth:row.depth+1,title,expanded,done})
     }
     const show = history.has(row.key)
     let counted = false
@@ -132,7 +133,7 @@ export function branches(root, {folded,history,extra}, hold = new Set()) {
             const count = results.filter(t => t.state === state).length
             return count ? [count+" "+state] : []
           })
-          group("history",summary.join(" · "),show)
+          group("history",summary.join(" · "),show,results.some(t => t.state === "done"))
           counted = true
         }
         if (!show) continue
@@ -163,6 +164,7 @@ export function route(message, agents, visible) {
   const chain = row => row ? [...chain(row.parent),row] : []
   const start = chain(from)
   const targets = [message.to].flat().map(locate).filter(Boolean)
+  if (!targets.length) return null
   for (const to of targets.sort((a,b) => a.depth-b.depth)) {
     if (ends.has(to.key)) continue
     ends.add(to.key)

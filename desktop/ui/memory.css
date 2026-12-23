@@ -7,8 +7,7 @@
 #chat .memory .memory-check input { flex:none; width:16px; height:16px; margin:1px 0 0; }
 .memory .memory-check span { min-width:0; overflow-wrap:anywhere; }
 #chat .memory form { margin-top:16px; }
-#chat .memory textarea { padding:8px; background:var(--background); border:1px solid var(--track); border-radius:8px; font-size:14px; resize:vertical; }
-#chat .memory textarea:focus { border-color:var(--frond); outline:0; }
+#chat .memory textarea { padding:8px; background:var(--background); border:1px solid var(--edge); border-radius:8px; font-size:14px; resize:vertical; }
 
 #chat .memory .memory-status { color:var(--title); }
 #chat .memory .memory-status[data-bad=true] { color:var(--warning); }
@@ -26,6 +25,5 @@
 .memory details > strong { display:block; margin:7px 0 0 5px; font-weight:630; }
 .memory blockquote { margin:5px 0 0 5px; padding-left:10px; border-left:2px solid var(--glow); }
 .memory .memory-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:7px; }
-#chat .memory :is(.memory-actions button,.memory-reset) { min-height:28px; padding:4px 10px; border:1px solid var(--track); font-size:12px; }
-#chat .memory :is(.memory-actions button,.memory-reset):not(.positive) { color:var(--mint); }
+#chat .memory :is(.memory-actions button,.memory-reset) { min-height:28px; padding:4px 10px; border:1px solid var(--edge); font-size:12px; }
 #chat .memory .memory-reset { margin-top:14px; }

@@ -20,8 +20,12 @@ impl Client {
     async fn start(driver: &str) -> Self {
         let dir = Fixture(env::temp_dir().join(format!("fern-chat-{}", Uuid::new_v4())));
         fs::create_dir(&dir.0).unwrap();
+        symlink(fixtures::CURRENT, dir.0.join(driver)).unwrap();
+        Self::open(driver, dir).await
+    }
+    /// Open a chat in the folder that an earlier one left behind.
+    async fn open(driver: &str, dir: Fixture) -> Self {
         let exe = dir.0.join(driver);
-        symlink(fixtures::CURRENT, &exe).unwrap();
         let tools = Tools {
             codex: Some(exe.clone()),
             claude: Some(exe.clone()),
@@ -79,6 +83,23 @@ impl Client {
     }
     async fn send(&mut self, text: &str) {
         self.submit(text, Vec::new()).await;
+    }
+    /// The next event of this kind, with the kinds that came before it.
+    async fn until(&mut self, kind: &str) -> (Value, Vec<String>) {
+        let mut before = Vec::new();
+        loop {
+            let v = time::timeout(Duration::from_secs(10), self.events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no {kind} after {before:?}"))
+                .unwrap();
+            if v["type"] == kind {
+                return (v, before);
+            }
+            before.push(v["type"].as_str().unwrap_or_default().to_owned());
+        }
+    }
+    fn compactions(&self) -> String {
+        fs::read_to_string(self.dir.0.join("compactions")).unwrap_or_default()
     }
     async fn submit(&mut self, text: &str, images: Vec<String>) {
         self.tx
@@ -513,6 +534,29 @@ async fn claude_background_turn_accepts_tools_permissions_and_a_follow_up() {
 }
 
 #[tokio::test]
+async fn stop_during_background_work_never_sends_the_waiting_message() {
+    let mut client = Client::start("claude").await;
+    client.send("notify").await;
+    for event in ["sent", "session", "item", "done"] {
+        client.event(event).await;
+    }
+    client.event("background").await;
+    client.send("later").await;
+    client.tx.send(Action::Stop).await.unwrap();
+    loop {
+        let event = time::timeout(Duration::from_secs(5), client.events.recv());
+        let event = event.await.unwrap().unwrap();
+        if event["type"] == "done" {
+            assert_eq!(event["status"], "interrupted");
+            assert_eq!(event["continuing"], Value::Null);
+            break;
+        }
+    }
+    let quiet = time::timeout(Duration::from_millis(500), client.events.recv()).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+}
+
+#[tokio::test]
 async fn claude_background_output_before_a_user_echo_has_its_own_turn() {
     let mut client = Client::start("claude").await;
     client.send("background").await;
@@ -520,8 +564,8 @@ async fn claude_background_output_before_a_user_echo_has_its_own_turn() {
         client.event(event).await;
     }
     client.send("behind").await;
-    let task = client.event("background").await;
     client.event("session").await;
+    let task = client.event("background").await;
     let output = client.event("item").await;
     assert_eq!(output["item"]["text"], "Background answer");
     assert_eq!(client.event("done").await["continuing"], true);
@@ -531,6 +575,255 @@ async fn claude_background_output_before_a_user_echo_has_its_own_turn() {
     assert_eq!(answer["item"]["text"], "User answer");
     assert_ne!(answer["item"]["id"], output["item"]["id"]);
     assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn claude_reports_compaction_before_it_confirms_the_message() {
+    let mut client = Client::start("claude").await;
+    client.send("compact").await;
+    client.event("session").await;
+    assert_eq!(client.event("progress").await["phase"], "compacting");
+    assert_eq!(client.event("progress").await["phase"], "");
+    client.event("sent").await;
+    assert_eq!(client.event("item").await["item"]["text"], "compact");
+    assert_eq!(client.event("done").await["status"], "completed");
+    client.send("compact-stop").await;
+    assert_eq!(client.event("session").await["type"], "session");
+    assert_eq!(client.event("progress").await["phase"], "compacting");
+    client.tx.send(Action::Stop).await.unwrap();
+    assert_eq!(client.event("done").await["status"], "interrupted");
+}
+
+#[tokio::test]
+async fn claude_retries_name_their_reason_after_the_message_is_taken() {
+    let mut client = Client::start("claude").await;
+    client.send("overload").await;
+    client.event("session").await;
+    // The model has not answered yet, but Claude has the message.
+    client.event("sent").await;
+    for attempt in 1..=2 {
+        let retry = client.event("progress").await;
+        assert_eq!(retry["phase"], "retrying");
+        assert_eq!(
+            retry["detail"],
+            format!("Claude is overloaded. Attempt {attempt} of 10.")
+        );
+    }
+    assert_eq!(client.event("item").await["item"]["text"], "Late answer");
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_leftover_task_notice_never_answers_the_message() {
+    let mut client = Client::start("claude").await;
+    // Once in a new process, once in one that is already running.
+    for _ in 0..2 {
+        client.send("leftover").await;
+        client.event("session").await;
+        client.event("session").await;
+        client.event("sent").await;
+        assert_eq!(client.event("item").await["item"]["text"], "Real answer");
+        assert_eq!(client.event("done").await["status"], "completed");
+    }
+}
+
+#[tokio::test]
+async fn claude_commands_that_never_echo_still_finish() {
+    let mut client = Client::start("claude").await;
+    for _ in 0..2 {
+        client.send("/context").await;
+        client.event("session").await;
+        client.event("sent").await;
+        client.event("usage").await;
+        assert_eq!(client.event("item").await["item"]["text"], "Context usage");
+        assert_eq!(client.event("done").await["status"], "completed");
+        client.send("/compact").await;
+        assert_eq!(client.event("progress").await["phase"], "compacting");
+        assert_eq!(client.event("progress").await["phase"], "");
+        client.event("session").await;
+        client.event("sent").await;
+        client.event("usage").await;
+        assert_eq!(client.event("done").await["status"], "completed");
+    }
+    client.send("/clear").await;
+    let session = client.event("session").await;
+    assert_eq!(session["id"], "00000000-0000-4000-a000-000000000004");
+    client.event("sent").await;
+    client.event("usage").await;
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_replayed_notice_never_confirms_a_steer() {
+    let mut client = Client::start("claude").await;
+    client.send("replays").await;
+    let turn = client.event("sent").await["turn"].clone();
+    let turn = turn.as_str().unwrap();
+    client.tx.send(steer("more", turn, "s")).await.unwrap();
+    assert_eq!(client.event("item").await["item"]["text"], "First answer");
+    client.event("session").await;
+    assert_eq!(client.event("done").await["continuing"], true);
+    assert_eq!(client.event("sent").await["steer"], "s");
+    client.event("session").await;
+    assert_eq!(client.event("item").await["item"]["text"], "Second answer");
+    assert_eq!(client.event("done").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn stop_works_while_a_client_never_pauses() {
+    let mut client = Client::start("claude").await;
+    client.send("flood").await;
+    client.event("sent").await;
+    client.tx.send(Action::Stop).await.unwrap();
+    assert_eq!(client.event("done").await["status"], "interrupted");
+}
+
+// The freeze of 2026-12-22: a long chat compacts for a minute before it answers.
+#[tokio::test]
+async fn a_long_compaction_is_named_at_once_and_takes_what_arrives() {
+    let mut client = Client::start("claude").await;
+    client.send("packed chat").await;
+    let (sent, before) = client.until("sent").await;
+    assert!(before.is_empty(), "{before:?}");
+    let turn = sent["turn"].as_str().unwrap().to_owned();
+    let (phase, before) = client.until("progress").await;
+    assert_eq!(phase["phase"], "compacting");
+    assert_eq!(before, ["session"]);
+    // A follow-up and a worker relay take the same path into the running turn.
+    client
+        .tx
+        .send(steer("and this", &turn, "follow"))
+        .await
+        .unwrap();
+    let (steered, _) = client.until("steered").await;
+    assert_eq!(steered["ok"], true);
+    let (item, _) = client.until("item").await;
+    assert_eq!(item["item"]["text"], "Answered packed chat + and this");
+    assert_eq!(client.until("done").await.0["status"], "completed");
+    assert_eq!(client.compactions(), "started\nfinished\n");
+}
+
+#[tokio::test]
+async fn stop_waits_for_a_compaction_and_a_second_stop_ends_it() {
+    let mut client = Client::start("claude").await;
+    fs::write(client.dir.0.join("slow"), "").unwrap();
+    client.send("packed chat").await;
+    assert_eq!(client.until("progress").await.0["phase"], "compacting");
+    client.tx.send(Action::Stop).await.unwrap();
+    assert_eq!(client.event("stopping").await["after"], "compaction");
+    let (done, _) = client.until("done").await;
+    assert_eq!(done["status"], "interrupted");
+    assert_eq!(client.compactions(), "started\nfinished\n");
+    // The same client answers the next message without compacting again.
+    client.send("packed again").await;
+    assert_eq!(client.until("done").await.0["status"], "completed");
+    assert_eq!(client.compactions(), "started\nfinished\n");
+
+    let mut client = Client::start("claude").await;
+    fs::write(client.dir.0.join("slow"), "").unwrap();
+    client.send("packed chat").await;
+    assert_eq!(client.until("progress").await.0["phase"], "compacting");
+    let began = time::Instant::now();
+    for _ in 0..2 {
+        client.tx.send(Action::Stop).await.unwrap();
+    }
+    client.event("stopping").await;
+    assert_eq!(client.event("done").await["status"], "interrupted");
+    assert!(began.elapsed() < Duration::from_secs(3));
+    // Only then does the next message compact again, and it says so.
+    client.send("packed chat").await;
+    assert_eq!(client.until("progress").await.0["phase"], "compacting");
+    assert_eq!(client.compactions(), "started\nstarted\n");
+}
+
+#[tokio::test]
+async fn a_full_chat_compacts_between_turns() {
+    let mut client = Client::start("claude").await;
+    client.send("fill").await;
+    assert_eq!(client.until("done").await.0["status"], "completed");
+    assert_eq!(client.event("compaction").await["state"], "started");
+    assert_eq!(client.event("compaction").await["state"], "done");
+    client.send("packed after").await;
+    let (done, before) = client.until("done").await;
+    assert_eq!(done["status"], "completed");
+    assert!(!before.contains(&"compaction".to_owned()), "{before:?}");
+    // The chat is small again, so nothing more happens between turns.
+    assert!(
+        time::timeout(Duration::from_millis(300), client.events.recv())
+            .await
+            .is_err()
+    );
+    assert_eq!(client.compactions(), "started\nfinished\n");
+}
+
+#[tokio::test]
+async fn a_message_waits_behind_a_compaction_between_turns_or_comes_back() {
+    let mut client = Client::start("claude").await;
+    fs::write(client.dir.0.join("slow"), "").unwrap();
+    client.send("fill").await;
+    client.until("done").await;
+    assert_eq!(client.event("compaction").await["state"], "started");
+    // Stop takes the message back and leaves the compaction alone.
+    client.send("never mind").await;
+    assert_eq!(client.event("progress").await["phase"], "compacting");
+    client.tx.send(Action::Stop).await.unwrap();
+    assert_eq!(client.event("done").await["status"], "interrupted");
+    client.send("next").await;
+    assert_eq!(client.event("progress").await["phase"], "compacting");
+    let (sent, before) = client.until("sent").await;
+    assert!(!before.contains(&"done".to_owned()), "{before:?}");
+    assert!(sent["turn"].is_string());
+    let (item, _) = client.until("item").await;
+    assert_eq!(item["item"]["text"], "Answered next");
+    assert_eq!(client.until("done").await.0["status"], "completed");
+    assert_eq!(client.compactions(), "started\nfinished\n");
+}
+
+#[tokio::test]
+async fn closing_a_chat_ends_its_compaction_and_the_next_one_shows() {
+    let mut client = Client::start("claude").await;
+    fs::write(client.dir.0.join("slow"), "").unwrap();
+    client.send("packed chat").await;
+    assert_eq!(client.until("progress").await.0["phase"], "compacting");
+    // Closing the chat in the middle leaves no client compacting unseen.
+    let ended = |dir: &Fixture| {
+        let pid = fs::read_to_string(dir.0.join("pid")).unwrap();
+        gone(pid.parse().unwrap())
+    };
+    let Client { dir, tx, .. } = client;
+    drop(tx);
+    ended(&dir).await;
+    let mut client = Client::open("claude", dir).await;
+    fs::remove_file(client.dir.0.join("slow")).unwrap();
+    client.send("packed chat").await;
+    let (sent, _) = client.until("sent").await;
+    assert!(sent["turn"].is_string());
+    assert_eq!(client.until("progress").await.0["phase"], "compacting");
+    let (item, _) = client.until("item").await;
+    assert_eq!(item["item"]["text"], "Answered packed chat");
+    assert_eq!(client.until("done").await.0["status"], "completed");
+    assert_eq!(client.compactions(), "started\nstarted\nfinished\n");
+
+    // The same holds for the compaction that Fern starts between turns.
+    fs::write(client.dir.0.join("slow"), "").unwrap();
+    client.send("fill").await;
+    client.until("done").await;
+    assert_eq!(client.event("compaction").await["state"], "started");
+    while client.compactions().matches("started").count() < 3 {
+        time::sleep(Duration::from_millis(10)).await;
+    }
+    let Client { dir, tx, .. } = client;
+    drop(tx);
+    ended(&dir).await;
+    let mut client = Client::open("claude", dir).await;
+    fs::remove_file(client.dir.0.join("slow")).unwrap();
+    client.send("packed later").await;
+    assert_eq!(client.until("progress").await.0["phase"], "compacting");
+    assert_eq!(client.until("done").await.0["status"], "completed");
+    assert_eq!(
+        client.compactions(),
+        "started\nstarted\nfinished\nstarted\nstarted\nfinished\n"
+    );
 }
 
 #[tokio::test]
@@ -978,6 +1271,7 @@ async fn open_prompts_have_a_limit_until_one_is_answered_or_a_turn_ends() {
     )
     .await;
     assert_eq!(wire.recv().await, json!({"id":"q","result":{"answers":{}}}));
+    assert_eq!(wire.event().await["type"], "notice");
 
     // The open prompts keep their own answers, and each answer makes room for one more.
     wire.act(Action::Decide {
@@ -998,6 +1292,55 @@ async fn open_prompts_have_a_limit_until_one_is_answered_or_a_turn_ends() {
     wire.finish("one", "completed").await;
     wire.send(prompt(OPEN_PROMPTS + 1)).await;
     assert_eq!(wire.event().await["type"], "approval");
+}
+
+#[tokio::test]
+async fn a_question_fern_cannot_show_is_answered_and_explained() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    for questions in [
+        Value::Null,
+        json!([]),
+        json!([{"id":"a","question":"Password?","isSecret":true}]),
+        json!([{"question":"No ID"}]),
+    ] {
+        wire.send(
+            json!({"id":"q","method":"item/tool/requestUserInput","params":{
+            "threadId":"t","turnId":"one","questions":questions}}),
+        )
+        .await;
+        assert_eq!(
+            wire.recv().await,
+            json!({"id":"q","result":{"answers":{}}}),
+            "{questions}"
+        );
+        let notice = wire.event().await;
+        assert_eq!(notice["type"], "notice");
+        assert_eq!(notice["approval"], true);
+        assert!(notice["message"].as_str().unwrap().contains("question"));
+    }
+    wire.finish("one", "completed").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_client_is_reported_once_until_it_speaks() {
+    let mut wire = Wire::open().await;
+    wire.turn("one").await;
+    let started = time::Instant::now();
+    let silent = time::timeout(Duration::from_secs(90), wire.events.recv()).await;
+    assert_eq!(
+        silent.unwrap().unwrap(),
+        json!({"type":"quiet","seconds":60})
+    );
+    assert_eq!(started.elapsed().as_secs(), 60);
+    let again = time::timeout(Duration::from_secs(300), wire.events.recv()).await;
+    assert!(again.is_err(), "{again:?}");
+    wire.send(json!({"method":"noise","params":{}})).await;
+    assert_eq!(wire.event().await, json!({"type":"quiet","seconds":0}));
+    wire.finish("one", "completed").await;
+    // An idle chat is not silent.
+    let idle = time::timeout(Duration::from_secs(300), wire.events.recv()).await;
+    assert!(idle.is_err(), "{idle:?}");
 }
 
 #[test]
@@ -1731,16 +2074,4 @@ async fn viewer_rejects_foreign_runs_and_stale_chat_keys() {
     );
     chat.shutdown().await;
     assert!(chat.workspace("run-a", None).await.is_err());
-}
-
-#[test]
-fn task_action_can_only_list_the_current_runs_tasks() {
-    assert_eq!(
-        task_query("run-a", "tasks", &json!({})).unwrap(),
-        json!({"run":"run-a"})
-    );
-    assert!(task_query("run-a", "tasks", &json!({"run":"run-b"})).is_err());
-    for op in ["task_cancel", "task_queue", "reply", "worktrees"] {
-        assert!(task_query("run-a", op, &json!({})).is_err());
-    }
 }

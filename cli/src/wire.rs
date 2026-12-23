@@ -1,6 +1,8 @@
 //! Bound individual JSON records, including partial lines on a stalled pipe.
+use futures_util::StreamExt;
+use std::io::ErrorKind;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 // Match the largest request accepted by the local listeners. The cap is per
 // record. An arbitrary number of records may travel over the same stream.
@@ -9,6 +11,25 @@ pub(crate) type Lines<R> = FramedRead<R, LinesCodec>;
 
 pub(crate) fn lines<R: AsyncRead>(source: R) -> Lines<R> {
     FramedRead::new(source, LinesCodec::new_with_max_length(LIMIT))
+}
+
+/// The next line, past any that is too long or not text. One such line says nothing about the next.
+pub(crate) async fn next<R: AsyncRead + Unpin>(
+    lines: &mut Lines<R>,
+) -> std::io::Result<Option<String>> {
+    let mut skipped = false;
+    loop {
+        match lines.next().await {
+            Some(Ok(line)) => return Ok(Some(line)),
+            Some(Err(LinesCodecError::Io(e))) if e.kind() != ErrorKind::InvalidData => {
+                return Err(e);
+            }
+            Some(Err(_)) => skipped = true,
+            // A framed reader pauses once after each error.
+            None if std::mem::take(&mut skipped) => {}
+            None => return Ok(None),
+        }
+    }
 }
 
 pub(crate) async fn single(source: impl AsyncRead + Unpin) -> std::io::Result<String> {

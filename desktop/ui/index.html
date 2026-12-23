@@ -52,10 +52,6 @@
         <div id="tree" role="tree" aria-label="Orchestrator and tasks"></div>
       </div>
       <button id="offscreen" hidden></button>
-      <section id="activity" aria-label="Messages between agents" hidden>
-        <button id="activity-toggle" aria-controls="exchanges"></button>
-        <div id="exchanges"></div>
-      </section>
     </div>
   </aside>
   <div id="resize-side" class="split" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
@@ -70,28 +66,31 @@
       <button id="compose" class="icon" aria-label="New chat" title="New chat (⌘N)">
         <svg viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4L19 2l3 3-9 9z"/></svg>
       </button>
-      <button id="viewer-toggle" class="icon" aria-label="Open viewer" aria-controls="viewer" aria-expanded="false"></button>
+      <button id="viewer-toggle" class="icon" aria-label="Open file viewer" aria-controls="viewer" aria-expanded="false"></button>
     </nav>
     <div id="terminal" hidden><div id="screen"></div><div id="terminal-note" role="status"></div></div>
-    <div id="transcript" tabindex="0" aria-label="Conversation">
+    <div id="transcript" role="region" tabindex="0" aria-label="Conversation">
       <div id="messages" role="log" aria-label="Messages" aria-live="polite"></div>
       <div id="thinking" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M11.5 21v-8"/>
-          <path class="leaf left" d="M11.5 17Q2 17 2 8Q11.5 8 11.5 17Z"/>
-          <path class="leaf right" d="M11.5 13Q11.5 2.5 22 2.5Q22 13 11.5 13Z"/>
+          <path d="M9 21.5V8.2"/>
+          <g class="curl"><path d="M9 8.2A4.7 4.7 0 0 1 13.7 3.5 3.2 3.2 0 0 1 16.9 6.7 1.9 1.9 0 0 1 15 8.3"/><circle class="bud" cx="15" cy="8.3" r="1.75"/></g>
+          <path class="leaf" d="M9 20.3Q7.9 17.2 4.9 18.5 6 21.6 9 20.3Z"/>
+          <path class="leaf" d="M9 16.6Q7.5 12.9 3.9 14.5 5.4 18.2 9 16.6Z"/>
+          <path class="leaf" d="M9 12.5Q7 8.3 2.7 10.5 4.9 14.7 9 12.5Z"/>
+          <path class="leaf right" d="M9 12.5Q12.1 15.6 15.3 12.5 12.1 9.4 9 12.5Z"/>
         </svg>
         <span id="operation" role="status"></span>
         <span id="metrics"></span><span id="elapsed" role="timer"></span>
-        <span id="escape"><kbd>esc</kbd> stop</span>
+        <button id="escape" type="button" aria-label="Stop the reply"><kbd>esc</kbd> stop</button>
       </div>
     </div>
     <div id="dock">
       <div id="welcome">
-        <svg class="fern-mark" viewBox="0 0 60 52" aria-hidden="true">
-          <path d="M29 45V28M14 45H44" stroke="var(--frond)" stroke-width="5" stroke-linecap="round"/>
-          <path d="M29 31Q3 33 4 9Q28 9 29 31" fill="var(--sprout)"/>
-          <path d="M29 31Q27 5 55 4Q56 30 29 31" fill="var(--frond)"/>
+        <svg class="fern-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 21.5V8.2A4.7 4.7 0 0 1 13.7 3.5 3.2 3.2 0 0 1 16.9 6.7 1.9 1.9 0 0 1 15 8.3"/>
+          <path class="leaf" d="M9 12.5Q7 8.3 2.7 10.5 4.9 14.7 9 12.5ZM9 12.5Q12.1 15.6 15.3 12.5 12.1 9.4 9 12.5ZM9 16.6Q7.5 12.9 3.9 14.5 5.4 18.2 9 16.6ZM9 20.3Q7.9 17.2 4.9 18.5 6 21.6 9 20.3Z"/>
+          <circle class="bud" cx="15" cy="8.3" r="1.75"/>
         </svg>
         <h2>What are we working on?</h2>
       </div>
