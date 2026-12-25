@@ -3,13 +3,16 @@
 Only the Orchestrator's own launch reaches the real client. Every agent is played here, so a trial
 never starts real work, except with the play "real". Other plays are a word, or files to write and
 commit with what the agent then says. `starts` keeps what each agent was given: its arguments, its
-prompt, its tools and what they answer. lessons.py plays without Fern and without commits.
+prompt, its tools and what they answer. lessons.py plays without Fern and without commits. rules.py
+keeps the real client closed in and can have the Orchestrator played too.
 """
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 
 VERSIONS = {"claude": "2.1.354 (Claude Code)", "codex": "codex-cli 0.179.0", "agy": "1.6.1"}
@@ -40,11 +43,12 @@ def app_server():
         say({"id": ask["id"], "result": replies.get(ask["method"], {})})
 
 
-def tools():
-    """What Fern offers this agent, and what it says about the tasks and the models."""
+def tools(calls=()):
+    """What Fern offers this agent, and what it says about the tasks and the models. Or what it says to `calls`."""
     command = [os.environ["TRIAL_FERN"], "mcp", "--run", os.environ["FERN_RUN"], "--agent", os.environ["FERN_AGENT"]]
     asks = [("initialize", {}), ("tools/list", {})]
-    asks += [("tools/call", {"name": tool, "arguments": {}}) for tool in ("task_list", "routing_guide")]
+    calls = calls or [("task_list", {}), ("routing_guide", {})]
+    asks += [("tools/call", {"name": tool, "arguments": given}) for tool, given in calls]
     replies = []
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as relay:
         for number, (method, params) in enumerate(asks):
@@ -72,12 +76,46 @@ def goes_on(task, args):
     return text, [arg for arg in args if arg not in (last, "resume", "--resume", "--conversation")]
 
 
+def closed(program, args, env, task=None):
+    """The real client on the one model of the trial, in its sandbox and without settings of yours. `heard` keeps what
+    it says, with its cost."""
+    # No --max-budget-usd: the model reads it and then gives less work to agents.
+    args = [*args, "--setting-sources", "", "--strict-mcp-config"]
+    args[args.index("--model") + 1] = os.environ["TRIAL_MODEL"]
+    env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", GIT_CONFIG_GLOBAL=str(home / ".gitconfig"))
+    command = ["/usr/bin/sandbox-exec", "-p", os.environ["TRIAL_SANDBOX"], program, *args]
+    client = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True)
+
+    def forward():
+        for line in [task] if task else []:
+            client.stdin.write(line)
+            client.stdin.flush()
+        for line in iter(sys.stdin.readline, ""):
+            client.stdin.write(line)
+            client.stdin.flush()
+        client.stdin.close()
+
+    threading.Thread(target=forward, daemon=True).start()
+    who = os.environ.get("FERN_AGENT", "lead")
+    with open(home / "heard" / f"{who}-{os.getpid()}.jsonl", "w") as heard:
+        for line in client.stdout:
+            if '"type":"stream_event"' not in line:
+                heard.write(line)
+                heard.flush()
+            sys.stdout.write(line)
+            sys.stdout.flush()
+    # Python would wait for the thread, which may still wait for input.
+    os._exit(client.wait())
+
+
 def real(task, args):
     """The real client does this one, with your sign-in."""
     task, args = goes_on(task, args)
     program = json.loads(os.environ["TRIAL_CLIENTS"])[name]
     env = {k: v for k, v in os.environ.items() if not k.startswith("TRIAL_")}
     env.update(HOME=os.environ["TRIAL_HOME"], PATH=os.environ["TRIAL_PATH"])
+    if "TRIAL_SANDBOX" in os.environ:
+        closed(program, args, env, task)
     with subprocess.Popen([program, *args], stdin=subprocess.PIPE, env=env, text=True) as client:
         client.stdin.write(task)
         client.stdin.flush()
@@ -113,9 +151,14 @@ def agent():
     text = FAILED if failed else "Done. All checks pass."
     if isinstance(play, dict):
         text = play["says"]
-        for file, body in play["files"].items():
-            Path(file).write_text(body)
         git = ["git", "-c", "user.name=Trial", "-c", "user.email=trial@example.org"]
+        for number, (file, body) in enumerate(play["files"].items()):
+            Path(file).write_text(body)
+            if number < play.get("commits", 0):
+                subprocess.run([*git, "add", "-A"], check=True)
+                subprocess.run([*git, "commit", "-qm", file], check=True)
+        if play.get("calls"):
+            tools(play["calls"])
         if play["files"] and "commit" in play:
             subprocess.run([*git, "add", "-A"], check=True)
             subprocess.run([*git, "commit", "--allow-empty", "-qm", play["commit"]], check=True)
@@ -132,6 +175,33 @@ def agent():
     sys.exit(int(failed))
 
 
+def played_lead():
+    """Calls for each message the Fern tools that `lead` lists for it."""
+    env = {**os.environ, "FERN_HTTP_PORT": os.environ["TRIAL_PORT"]}
+    command = [os.environ["TRIAL_FERN"], "mcp", "--run", os.environ["FERN_RUN"]]
+    turns = iter(json.loads((home / "lead").read_text()))
+    say({"type": "system", "subtype": "init", "session_id": str(uuid.uuid4())})
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as relay:
+        for line in iter(sys.stdin.readline, ""):
+            row = json.loads(line)
+            if row["type"] == "control_request":
+                say({"type": "control_response", "response": {"subtype": "success", "request_id": row["request_id"], "response": {}}})
+            if row["type"] != "user":
+                continue
+            say({**row, "isReplay": True})
+            text = "Done."
+            for step in next(turns, []):
+                if isinstance(step, str):
+                    text = step
+                    continue
+                params = {"name": step[0], "arguments": step[1]}
+                relay.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}) + "\n")
+                relay.stdin.flush()
+                relay.stdout.readline()
+            say({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+            say({"type": "result", "subtype": "success", "result": text, "is_error": False, "total_cost_usd": 0})
+
+
 def orchestrator():
     """The real client, with its own sign-in. Its Fern tools go through the proxy that records them."""
     program = json.loads(os.environ["TRIAL_CLIENTS"])[name]
@@ -144,6 +214,9 @@ def orchestrator():
     extra = []
     if name == "claude":
         extra = ["--strict-mcp-config", "--no-session-persistence", "--disallowedTools", *NO_EDITS]
+    if "TRIAL_SANDBOX" in os.environ:
+        # Fern declines what it cannot show in full, such as a command with a whole commit SHA. The sandbox is enough here.
+        closed(program, [*args, *extra, "--dangerously-skip-permissions"], env)
     os.execve(program, [program, *args, *extra], env)
 
 
@@ -163,6 +236,6 @@ elif name == "codex" and args[:2] == ["debug", "models"]:
 elif name == "codex" and args[:1] == ["app-server"] and "mcp_servers.fern" not in joined:
     app_server()
 elif "mcp_servers.fern" in joined or "--mcp-config" in args or "--add-dir" in args:
-    orchestrator()
+    played_lead() if (home / "lead").exists() else orchestrator()
 else:
     sys.exit(f"no trial starts {name} {joined[:80]}")

@@ -41,3 +41,5 @@ Coverage alone never proves that a test is not needed. Break what its name claim
 ## Trials
 
 `python3 scripts/tests/lessons_test.py` tests `scripts/trials/lessons.py` with played agents. It needs no model and no build. CI does not run it.
+
+`python3 scripts/tests/rules_test.py` does the same for `scripts/trials/rules.py`. Its dry run goes through Fern and is skipped until `scripts/trials/rules.py build` has made the programs.

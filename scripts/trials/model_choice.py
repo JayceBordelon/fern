@@ -383,6 +383,7 @@ def free_port():
 class Trial:
     def __init__(self, client, case, failed=None, keep=False):
         self.client, self.case, self.failed, self.keep = client, CASES[case], failed, keep
+        self.fern_program = FERN
         # The path of a private socket must stay short.
         self.home = Path(tempfile.mkdtemp(prefix="trial-", dir=os.environ.get("TRIAL_DIR", "/private/tmp")))
         self.http, self.logs = free_port(), free_port()
@@ -400,24 +401,25 @@ class Trial:
             "TRIAL_HOME": os.environ["HOME"],
             "TRIAL_PATH": os.environ["PATH"],
             "TRIAL_PORT": str(self.proxy.door.getsockname()[1]),
-            "TRIAL_FERN": str(FERN),
+            "TRIAL_FERN": str(self.fern_program),
             "TRIAL_CLIENTS": json.dumps({name: shutil.which(name) for name in LEADS}),
         }
 
     def prepare(self):
         for name in "bin", "tmp", "workspace":
             (self.home / name).mkdir()
+        self.project.mkdir()
         for name in LEADS:
             file = self.home / "bin" / name
             fake = Path(__file__).with_name("fake_client.py")
             file.write_text(f'#!/bin/sh\nexec /usr/bin/python3 "{fake}" {name} "$@"\n')
             file.chmod(0o700)
-        for name, text in {**PROJECT, **self.case.get("files", {})}.items():
+        for name, text in {**self.case.get("project", PROJECT), **self.case.get("files", {})}.items():
             file = self.project / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(text)
         git = ["git", "-c", "user.name=Trial", "-c", "user.email=trial@example.org"]
-        for args in ["init", "-qb", "main"], ["add", "."], ["commit", "-qm", "Harbor 2.0: book slots online"]:
+        for args in ["init", "-qb", "main"], ["add", "."], ["commit", "--allow-empty", "-qm", self.case.get("commit", "Harbor 2.0: book slots online")]:
             subprocess.run([*git, *args], cwd=self.project, check=True, env={**self.env, "PATH": "/usr/bin:/bin"})
         self.codex_used(35)
         resets = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 9000))
@@ -475,7 +477,7 @@ class Trial:
     def lead(self, run):
         """Calls Fern's tools as the Orchestrator of another chat."""
         relay = subprocess.Popen(
-            [FERN, "mcp", "--run", run], env=self.env, cwd=self.project,
+            [self.fern_program, "mcp", "--run", run], env=self.env, cwd=self.project,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
 
@@ -514,14 +516,14 @@ class Trial:
         """The daemon of this trial, gone with its home at the end."""
         self.prepare()
         with open(self.home / "daemon.log", "wb") as log:
-            daemon = subprocess.Popen([FERN, "daemon"], env=self.env, cwd=self.home, stdout=log, stderr=log, start_new_session=True)
+            daemon = subprocess.Popen([self.fern_program, "daemon"], env=self.env, cwd=self.home, stdout=log, stderr=log, start_new_session=True)
         try:
             while not (self.home / "ipc/desktop.sock").exists():
                 time.sleep(0.05)
             time.sleep(0.5)
             yield
         finally:
-            subprocess.run([FERN, "daemon", "stop"], env=self.env, cwd=self.home, capture_output=True, timeout=30)
+            subprocess.run([self.fern_program, "daemon", "stop"], env=self.env, cwd=self.home, capture_output=True, timeout=30)
             try:
                 os.killpg(daemon.pid, signal.SIGKILL)
             except ProcessLookupError:
