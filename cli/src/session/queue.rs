@@ -62,6 +62,7 @@ impl Hub {
             images,
             sent: false,
             paused: None,
+            replies: Vec::new(),
         };
         self.asleep = false;
         let idle = self.turn.is_none() && self.flight.is_none();
@@ -227,15 +228,16 @@ impl Hub {
     }
 
     /// Opens a turn with a message. The client and the windows get it once it is on disk.
-    async fn start(&mut self, message: Waiting) -> Result<(), Fault> {
+    async fn start(&mut self, mut message: Waiting) -> Result<(), Fault> {
+        let wire = self.address(&mut message).await?;
         let row = self.enter(&message, "turn").await?;
         self.begin(row);
-        let wire = message.wire.unwrap_or_else(|| message.text.clone());
+        let images = message.images.clone();
         if let Some(turn) = &mut self.turn {
-            turn.said = Some(message.text);
-            turn.again = Some((wire.clone(), message.images.clone()));
+            turn.said = Some(message);
+            turn.again = Some((wire.clone(), images.clone()));
         }
-        self.pass(wire, message.images);
+        self.pass(wire, images);
         Ok(())
     }
 
@@ -264,17 +266,15 @@ impl Hub {
     }
 
     /// Puts a message into the running turn. A crash leaves it in doubt, never unsent.
-    async fn steer(&mut self, at: usize, message: Waiting) -> Result<(), Fault> {
-        let sent = Waiting {
-            sent: true,
-            ..message.clone()
-        };
-        self.store(vec![sent]).await?;
-        self.waiting[at].sent = true;
+    async fn steer(&mut self, at: usize, mut message: Waiting) -> Result<(), Fault> {
+        let wire = self.address(&mut message).await?;
+        message.sent = true;
+        self.store(vec![message.clone()]).await?;
+        self.waiting[at] = message.clone();
         self.flight = Some(Flight::Message(message.id.clone()));
         let turn = self.turn.as_ref().and_then(|turn| turn.name.clone());
         let action = Action::Steer {
-            text: message.wire.unwrap_or(message.text),
+            text: wire,
             images: message.images,
             turn: turn.unwrap_or_default(),
             id: message.id.clone(),
@@ -315,7 +315,7 @@ impl Hub {
             if let Ok(row) = &entered {
                 self.seq += 1;
                 self.tell(numbered(self.seq, row));
-                self.learn(message.text).await;
+                self.accepted(message).await;
             }
             entered.map(drop)
         } else {
@@ -342,7 +342,7 @@ impl Hub {
         match self.enter(&message, "turn").await {
             Ok(row) => {
                 self.begin(row);
-                self.turn.as_mut().unwrap().said = Some(message.text);
+                self.turn.as_mut().unwrap().said = Some(message);
             }
             Err(fault) => self.tell(json!({"type":"notice","message":fault.message})),
         }
@@ -425,6 +425,8 @@ mod tests {
         inbox: mpsc::Receiver<Action>,
         /// The ID of the last follow-up.
         id: String,
+        /// The whole text of the last message.
+        text: String,
         _root: tempfile::TempDir,
     }
 
@@ -455,6 +457,7 @@ mod tests {
                 hub,
                 inbox,
                 id: String::new(),
+                text: String::new(),
                 _root: root,
             }
         }
@@ -477,6 +480,7 @@ mod tests {
                 };
                 let agents = text.starts_with("<fern");
                 all.push(format!("{} {how}", if agents { "letter" } else { &text }));
+                self.text = text;
             }
         }
 
@@ -497,6 +501,24 @@ mod tests {
         async fn ends(&mut self) {
             let done = json!({"type":"done","status":"completed"});
             self.hub.hear(done).await;
+        }
+
+        async fn refer(&self, agent: &str, seq: i64) {
+            let args = json!({"agent":agent,"seq":seq});
+            let referred = self.hub.app.refer_to_user(&self.hub.session.run, &args);
+            referred.await.unwrap();
+        }
+
+        /// The rows of questions that wait on the user.
+        async fn referred(&self) -> String {
+            let (store, run) = (&self.hub.app.store, Some(self.hub.session.run.clone()));
+            let (_, _, last) = store.replay_start(run.clone()).await.unwrap();
+            let rows = store.replay_page(0, last, run).await.unwrap();
+            let marked = rows.iter().filter(|row| row["referred"] == true);
+            marked
+                .map(|row| row["seq"].to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
         }
 
         async fn waits(&mut self, time: Duration) {
@@ -563,6 +585,99 @@ mod tests {
             }
             assert_eq!(codex.gets().await, then, "{case}");
             codex.hub.app.store.close().await.unwrap();
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_ends_the_mark_of_the_questions_it_is_for() {
+        // Q1 and Q2 went to the Orchestrator, and Q3 to another agent. Q4 is the copy of Q3.
+        const ALL: &str = "Q1 Q2 Q3 Q4";
+        const EACH: &str = "w1 (#Q1), w2 (#Q2), w3 (#Q4)";
+        const SECOND: &str = "> Coder w2 asks (#Q2)\n> Which one?\n\nThe first";
+        for (text, how, left, named) in [
+            ("The first", "starts", "", EACH),
+            ("The first", "joins", "", EACH),
+            (SECOND, "starts", "Q1 Q3 Q4", "w2 (#Q2)"),
+            (SECOND, "joins", "Q1 Q3 Q4", "w2 (#Q2)"),
+            ("> Coder w3 asks (#Q3)\n\nA", "starts", "Q1 Q2", "w3 (#Q4)"),
+            ("> Coder w3 asks (#Q4)\n\nA", "starts", "Q1 Q2", "w3 (#Q4)"),
+            // This question does not wait on the user, and the next quote is not at the start.
+            ("> Coder w4 asks (#999)\n\nA", "starts", ALL, ""),
+            ("See\n> Coder w2 asks (#Q2)", "starts", "", EACH),
+            // Claude Code runs a command itself. A path is part of an answer.
+            ("/compact now", "starts", ALL, ""),
+            ("/src/main.rs", "starts", "", EACH),
+            // Codex does not take these.
+            ("The first", "refused", ALL, EACH),
+            ("The first", "stopped", ALL, EACH),
+            ("The first", "removed", ALL, ""),
+        ] {
+            let case = format!("{text} {how}");
+            let mut codex = Codex::start().await;
+            if !matches!(how, "starts" | "stopped") {
+                codex.send("one").await;
+                codex.gets().await;
+                codex.starts("t1").await;
+            }
+            let (app, run) = (codex.hub.app.clone(), codex.hub.session.run.clone());
+            let mut asked = Vec::new();
+            for (from, to) in [("w1", "lead"), ("w2", "lead"), ("w3", "w1")] {
+                let row = message(&run, from, to, "question", "Which one?");
+                asked.push(app.record(|_| Ok(vec![row])).await.unwrap().unwrap());
+                codex.refer(from, *asked.last().unwrap()).await;
+            }
+            app.escalate_questions(now_ms() + 600_000).await.unwrap();
+            asked.push(
+                app.store
+                    .asked_lead(run.clone(), "w3".into(), vec![asked[2]])
+                    .await
+                    .unwrap()[0],
+            );
+            codex.refer("w3", asked[3]).await;
+            app.store
+                .ack_messages(run.clone(), asked[3], 1)
+                .await
+                .unwrap();
+            let fill = |text: &str| {
+                let each = (1..).zip(&asked);
+                each.fold(text.to_owned(), |text, (n, seq)| {
+                    text.replace(&format!("Q{n}"), &seq.to_string())
+                })
+            };
+            let (text, left, named) = (fill(text), fill(left), fill(named));
+            assert_eq!(codex.referred().await, fill(ALL), "{case}");
+            if text.starts_with('/') {
+                codex.hub.session.driver = "claude".into();
+            }
+            if how == "removed" {
+                codex.hub.open.insert(1, json!({}));
+            }
+
+            let body = json!({"id":"reply","text":text});
+            assert!(codex.hub.send(&body).await.is_ok(), "{case}");
+            let got = codex.gets().await.len();
+            assert_eq!(got, usize::from(how != "removed"), "{case}");
+            if got > 0 {
+                let note = include_str!("../../../prompts/questions-replied.txt")
+                    .replace("FERN_QUESTIONS", &named);
+                let note = match &*named {
+                    "" => String::new(),
+                    _ => format!("\n\n<fern source=\"questions\">\n{note}\n</fern>"),
+                };
+                assert_eq!(codex.text, text + &note, "{case}");
+            }
+            assert_eq!(codex.referred().await, fill(ALL), "{case}: too early");
+            match how {
+                "starts" => codex.starts("t1").await,
+                "joins" => codex.answers(true).await,
+                "refused" => codex.answers(false).await,
+                "stopped" => {
+                    let done = json!({"type":"done","status":"interrupted"});
+                    codex.hub.hear(done).await;
+                }
+                _ => assert!(codex.hub.remove(&body).await.is_ok()),
+            }
+            assert_eq!(codex.referred().await, left, "{case}");
+            app.store.close().await.unwrap();
         }
     }
 }

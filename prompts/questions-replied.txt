@@ -1,0 +1,1 @@
+The user no longer sees these agent questions as waiting on them: FERN_QUESTIONS. Each agent still waits. If the message above answers a question, pass the answer on with worker_send and re set to its number. If it does not settle one, call refer_to_user for it again and tell the user in chat what is missing.

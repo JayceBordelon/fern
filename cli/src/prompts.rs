@@ -144,6 +144,10 @@ mod tests {
         ),
         (include_str!("../../prompts/reply-answer.txt"), &["FERN_RE"]),
         (
+            include_str!("../../prompts/questions-replied.txt"),
+            &["FERN_QUESTIONS"],
+        ),
+        (
             include_str!("../../prompts/question-sent.txt"),
             &["FERN_SEQ", "FERN_RECIPIENT"],
         ),

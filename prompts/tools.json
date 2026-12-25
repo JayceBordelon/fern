@@ -337,7 +337,7 @@
   },
   {
     "name": "refer_to_user",
-    "description": "Mark a worker's open question as waiting on the user. Then ask the user in chat.",
+    "description": "Mark a worker's open question as waiting on the user. Then ask the user in chat. Their next message ends the mark, so call this again if it did not settle the question.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

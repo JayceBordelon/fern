@@ -1401,6 +1401,74 @@ async fn hears(viewer: &mut reqwest::Response, last: &str) -> String {
 }
 
 #[tokio::test]
+async fn a_question_stops_waiting_on_the_user_once_the_orchestrator_has_a_reply() {
+    // Antigravity takes no follow-up, so the reply opens the next turn.
+    for (model, work) in [
+        ("claude-opus-5-6", "steer"),
+        ("gpt-6.3-astra", "hold"),
+        ("gemini-4-neon", "hold"),
+    ] {
+        let home = Home::with_chat();
+        for other in ["codex", "agy"] {
+            symlink(home.path("chat/claude"), home.path(other)).unwrap();
+        }
+        let _daemon = home.daemon();
+        let mut window = Window::open(&home).await;
+        let ok = Ok(json!({}));
+        let route = json!({"op":"route","model":model});
+        assert_eq!(window.call(route).await, ok);
+        let run = window.first["run"].as_str().unwrap().to_owned();
+        let mut lead = Lead::connect(&home, &run);
+        let task = json!({"title":"Check","prompt":"Check","kind":"explore",
+            "model":"claude-sonnet-5-5","criteria":criteria()});
+        lead.call("task_queue", json!({"tasks":[task]}));
+        soon("the token", || home.path("w1.token").exists().then_some(()));
+        let question = json!({"kind":"question","text":"Which one?"});
+        let asked = Lead::agent(&home, &run, "w1").call("tell_parent", question)["seq"].clone();
+        lead.call("worker_wait", json!({"timeout_s":0}));
+        let refer = json!({"agent":"w1","seq":asked});
+        lead.call("refer_to_user", refer.clone());
+
+        let url = format!("http://127.0.0.1:{}/stream?run={run}", home.ports[0]);
+        let mut viewer = reqwest::get(&url).await.unwrap();
+        let (marked, question) = (r#""referred":true"#, r#""kind":"question""#);
+        hears(&mut viewer, marked).await;
+        window.send("m1", "Saw the first").await;
+        let row = hears(&mut viewer, question).await;
+        assert!(!row.contains(marked), "{model}: {row}");
+        window.until("done").await;
+
+        // The Orchestrator marks it once more, and this time the reply comes while a turn runs.
+        window.send("m2", work).await;
+        if work == "hold" {
+            window.until("delta").await;
+        }
+        lead.call("refer_to_user", refer);
+        hears(&mut viewer, marked).await;
+        window.send("m3", "more").await;
+        if model == "gemini-4-neon" {
+            waits(&mut window, &["m3 queued"], json!("busy")).await;
+            assert_eq!(window.call(json!({"op":"stop"})).await, ok);
+            waits(&mut window, &["m3 queued"], json!("stopped")).await;
+            assert_eq!(window.call(json!({"op":"resume"})).await, ok);
+        }
+        let row = hears(&mut viewer, question).await;
+        assert!(!row.contains(marked), "{model}: {row}");
+
+        // A window that opens later sees neither the card nor the note, and the agent still waits.
+        let mut late = reqwest::get(&url).await.unwrap();
+        let replay = hears(&mut late, question).await;
+        assert!(!replay.contains(marked), "{model}: {replay}");
+        let later = Window::open(&home).await;
+        let said = later.rows().into_iter().filter(|r| !r["images"].is_null());
+        let said: Vec<_> = said.map(|r| r["text"].as_str().unwrap()).collect();
+        assert_eq!(said, ["Saw the first", work, "more"], "{model}");
+        let answer = json!({"worker":"w1","message":"The first","re":asked});
+        lead.call("worker_send", answer);
+    }
+}
+
+#[tokio::test]
 async fn the_queue_goes_on_while_the_client_of_the_session_is_idle() {
     const PAUSED: [&str; 2] = [r#""paused":"No"#, r#""reason":"Paused""#];
     let home = Home::with_chat();

@@ -38,6 +38,8 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 pub const GONE: &str = "The client closed the connection.";
 const LIMIT: usize = 128 * 1024;
+/// Room for the note that Fern can add below a message of the user.
+const NOTE: usize = 4096;
 /// The daemon bounds a whole JSON record, including its message.
 pub const MAX_ROW: usize = 8 * 1024 * 1024;
 const SERVER_PAGES: usize = 32;
@@ -380,7 +382,7 @@ fn worker_relay(text: &str) -> bool {
 // A relay carries one full daemon record plus its sender and answering instructions.
 /// Why this client cannot take a message, before anything is stored or sent.
 pub(crate) fn check_input(driver: &str, text: &str, images: &[String]) -> Result<()> {
-    if !input_fits(text, images) {
+    if text.len() > LIMIT {
         return Err("Keep the message under 128 KiB.".into());
     }
     match driver {
@@ -392,7 +394,8 @@ pub(crate) fn check_input(driver: &str, text: &str, images: &[String]) -> Result
 }
 
 fn input_fits(text: &str, images: &[String]) -> bool {
-    text.len() <= LIMIT || (images.is_empty() && text.len() <= MAX_ROW + 4096 && worker_relay(text))
+    text.len() <= LIMIT + NOTE
+        || (images.is_empty() && text.len() <= MAX_ROW + 4096 && worker_relay(text))
 }
 
 fn transcript(thread: &Value) -> Vec<Value> {
