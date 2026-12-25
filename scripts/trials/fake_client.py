@@ -3,7 +3,7 @@
 Only the Orchestrator's own launch reaches the real client. Every agent is played here, so a trial
 never starts real work, except with the play "real". Other plays are a word, or files to write and
 commit with what the agent then says. `starts` keeps what each agent was given: its arguments, its
-prompt, its tools and what they answer.
+prompt, its tools and what they answer. lessons.py plays without Fern and without commits.
 """
 import json
 import os
@@ -90,7 +90,7 @@ def real(task, args):
 
 def agent():
     task = sys.stdin.read() if name == "codex" else sys.stdin.readline()
-    offered = tools()
+    offered = tools() if "TRIAL_FERN" in os.environ else []
     with open(home / "starts", "a+") as starts:
         starts.seek(0)
         number = len(starts.readlines()) + 1
@@ -116,7 +116,7 @@ def agent():
         for file, body in play["files"].items():
             Path(file).write_text(body)
         git = ["git", "-c", "user.name=Trial", "-c", "user.email=trial@example.org"]
-        if play["files"]:
+        if play["files"] and "commit" in play:
             subprocess.run([*git, "add", "-A"], check=True)
             subprocess.run([*git, "commit", "--allow-empty", "-qm", play["commit"]], check=True)
     if name == "claude":

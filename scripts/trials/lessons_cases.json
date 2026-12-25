@@ -1,0 +1,726 @@
+{
+  "lessons": [
+    {
+      "id": 1,
+      "applies_to": "filing a motion with the county court",
+      "text": "The clerk rejects anything without a certificate of service on its own page at the end. Add it before you merge the exhibits."
+    },
+    {
+      "id": 2,
+      "applies_to": "calculating a response deadline",
+      "text": "If the last day falls on a weekend or court holiday it rolls to the next business day. Mail service adds extra days, email service here does not. Check which one was used."
+    },
+    {
+      "id": 3,
+      "applies_to": "redacting documents before disclosure",
+      "text": "Black boxes drawn over text do not remove it. Use the redaction tool that deletes the characters, then search the output file for one of the hidden names."
+    },
+    {
+      "id": 4,
+      "applies_to": "drafting a commercial lease renewal",
+      "text": "Look for the notice window in the old lease first. Our tenant lost the option because notice had to arrive six to nine months before expiry, not just before the end."
+    },
+    {
+      "id": 5,
+      "applies_to": "sending a settlement draft to the other side",
+      "text": "Strip tracked changes and comments first. Once an internal note about our walkaway figure went out with the file."
+    },
+    {
+      "id": 6,
+      "applies_to": "writing a quiz for year 8 science",
+      "text": "Do not use two negatives in one question. Half the class got the photosynthesis one wrong because of the wording, not the science."
+    },
+    {
+      "id": 7,
+      "applies_to": "planning a lesson around a video clip",
+      "text": "Play it on the classroom computer the day before. The school filter blocks most video sites during lessons, so keep a downloaded copy."
+    },
+    {
+      "id": 8,
+      "applies_to": "giving written feedback on student essays",
+      "text": "One strength and one next step per essay gets read. A page of red ink gets folded into a bag and never looked at again."
+    },
+    {
+      "id": 9,
+      "applies_to": "taking pupils on an off-site trip",
+      "text": "Collect allergy and medication details again for every trip, even if the office has last year's form. Two had changed by spring."
+    },
+    {
+      "id": 10,
+      "applies_to": "running group work with a new class",
+      "text": "Give each person a named job before moving the desks. Without roles one pupil does everything and the rest chat."
+    },
+    {
+      "id": 11,
+      "applies_to": "booking a caterer for a conference",
+      "text": "Ask for the final headcount cutoff in writing. Ours billed for 220 because changes closed ten days out, not the three we assumed."
+    },
+    {
+      "id": 12,
+      "applies_to": "planning an outdoor wedding ceremony",
+      "text": "Book the marquee as a rain backup at the time you book the lawn. Hire firms are sold out by the time a forecast is any use."
+    },
+    {
+      "id": 13,
+      "applies_to": "setting up microphones for a panel",
+      "text": "Wireless handsets on the same channel cut each other out. Scan for free frequencies in the room on the morning, with the venue's own system switched on."
+    },
+    {
+      "id": 14,
+      "applies_to": "building the run of show for an awards night",
+      "text": "Leave a ten minute buffer after dinner. Plates are never cleared on time and every later cue slips with them."
+    },
+    {
+      "id": 15,
+      "applies_to": "arranging visas for overseas speakers",
+      "text": "Send the invitation letter at least twelve weeks ahead, with passport number and exact dates. Consulate appointments are the slow part."
+    },
+    {
+      "id": 16,
+      "applies_to": "closing the books at month end",
+      "text": "Accrue for work received but not yet invoiced, especially contractors. Leaving it out made March look profitable and April look awful."
+    },
+    {
+      "id": 17,
+      "applies_to": "paying a new supplier",
+      "text": "Confirm bank details by phoning a number we already hold, never the one in the email. A changed account notice turned out to be fraud."
+    },
+    {
+      "id": 18,
+      "applies_to": "importing a bank statement into the ledger",
+      "text": "Check the date format before importing. The export is month first and the ledger reads day first, so early days of the month land silently in the wrong period."
+    },
+    {
+      "id": 19,
+      "applies_to": "processing staff expense claims",
+      "text": "A card slip is not a receipt for reclaiming sales tax. Ask for the itemised invoice with the seller's tax number."
+    },
+    {
+      "id": 20,
+      "applies_to": "reconciling the petty cash tin",
+      "text": "Count it with a second person and both initial the sheet. A solo count cannot settle a later dispute."
+    },
+    {
+      "id": 21,
+      "applies_to": "translating a user manual into German",
+      "text": "Allow for text running about a third longer. Button labels and table cells overflow, so send layout a sample page early."
+    },
+    {
+      "id": 22,
+      "applies_to": "interpreting at a medical appointment",
+      "text": "Agree beforehand that you will interpret everything said in the room, including asides from relatives. It stops people asking you to leave things out."
+    },
+    {
+      "id": 23,
+      "applies_to": "translating marketing slogans",
+      "text": "Never translate word for word. Offer the client three options with a plain back translation of each so they can judge tone."
+    },
+    {
+      "id": 24,
+      "applies_to": "working on a translation with a client glossary",
+      "text": "Check which glossary version is current. We delivered 40 pages with the old product term and redid them unpaid."
+    },
+    {
+      "id": 25,
+      "applies_to": "preparing a poster for large format printing",
+      "text": "Images need to be 150 dpi at final size. A web logo looked fine on screen and turned to blocks at two metres."
+    },
+    {
+      "id": 26,
+      "applies_to": "choosing colours for charts and signage",
+      "text": "Do not rely on red against green to carry meaning. Add a label or pattern, and view it in greyscale before sending."
+    },
+    {
+      "id": 27,
+      "applies_to": "handing a logo package to a client",
+      "text": "Include a one colour version and a reversed one. Otherwise they make their own for dark backgrounds, badly."
+    },
+    {
+      "id": 28,
+      "applies_to": "designing packaging from a dieline",
+      "text": "Keep type at least 5 mm inside every fold and cut. The dieline moves slightly on press and small print vanishes into the crease."
+    },
+    {
+      "id": 29,
+      "applies_to": "running an online survey",
+      "text": "Pilot it with five people on their phones. Grid questions were unreadable on small screens and most dropouts happened there."
+    },
+    {
+      "id": 30,
+      "applies_to": "recording research interviews",
+      "text": "Get consent on the recording itself and run a second recorder. A flat battery cost us an hour with a participant we could not get back."
+    },
+    {
+      "id": 31,
+      "applies_to": "cleaning a dataset before analysis",
+      "text": "Never edit the raw file. Script every change to a copy, so when a reviewer asks why 14 rows were dropped there is an answer."
+    },
+    {
+      "id": 32,
+      "applies_to": "storing lab samples in the freezer",
+      "text": "Label with cryogenic labels and also write on the cap. Ordinary stickers fall off at minus 80 and leave mystery tubes."
+    },
+    {
+      "id": 33,
+      "applies_to": "shipping goods on wooden pallets abroad",
+      "text": "Export pallets must carry the heat treatment stamp. A load sat at the port for nine days because two boards were untreated."
+    },
+    {
+      "id": 34,
+      "applies_to": "sending lithium batteries by air",
+      "text": "Loose cells have stricter rules than batteries fitted in a device. Declare them as dangerous goods and confirm the carrier accepts them before packing."
+    },
+    {
+      "id": 35,
+      "applies_to": "scheduling deliveries to a city centre shop",
+      "text": "Lorries may only unload there before 10 in the morning. Book the slot early or the driver circles and charges for a failed drop."
+    },
+    {
+      "id": 36,
+      "applies_to": "counting warehouse stock",
+      "text": "Freeze picking in the aisle being counted. Counting while orders are pulled gives phantom shortages that take a day to chase."
+    },
+    {
+      "id": 37,
+      "applies_to": "writing a database migration on a large table",
+      "text": "Adding an index the plain way locked writes for four minutes. Build it concurrently, outside a transaction."
+    },
+    {
+      "id": 38,
+      "applies_to": "debugging a test that only fails in CI",
+      "text": "CI runs in UTC and our laptops do not. Run the test locally with TZ=UTC before blaming flakiness."
+    },
+    {
+      "id": 39,
+      "applies_to": "scheduling a nightly cron job",
+      "text": "Jobs set between 1 and 3 in the morning run twice or not at all when clocks change. Schedule in UTC."
+    },
+    {
+      "id": 40,
+      "applies_to": "storing money amounts in code",
+      "text": "Use integer cents or a decimal type, never floating point. Invoice totals drifted by a penny and finance noticed."
+    },
+    {
+      "id": 41,
+      "applies_to": "calling a third party API that rate limits",
+      "text": "On a 429, wait for the Retry-After value and add jitter. Fixed one second retries from every worker kept us blocked for an hour."
+    },
+    {
+      "id": 42,
+      "applies_to": "renaming a field in a public JSON response",
+      "text": "Old mobile app versions stay installed for months. Return both names until the logs show nobody reads the old one."
+    },
+    {
+      "id": 43,
+      "applies_to": "parsing CSV files that customers upload",
+      "text": "Spreadsheet exports often start with a byte order mark, which breaks matching on the first column header. Strip it before reading."
+    },
+    {
+      "id": 44,
+      "applies_to": "building a Docker image for the service",
+      "text": "Copy the lockfile and install dependencies before copying the source, or every code edit reinstalls everything."
+    },
+    {
+      "id": 45,
+      "applies_to": "adding a cache in front of user data",
+      "text": "Put the account id in the cache key. A key built from the path alone once showed one customer another's dashboard."
+    },
+    {
+      "id": 46,
+      "applies_to": "rotating an expiring TLS certificate",
+      "text": "Deploy the full chain, not just the leaf. Browsers filled the gap themselves but our payment callbacks failed verification."
+    },
+    {
+      "id": 47,
+      "applies_to": "sending bulk email from the app",
+      "text": "Make the send job idempotent with a per recipient record. A restart halfway through mailed 3000 people twice."
+    },
+    {
+      "id": 48,
+      "applies_to": "writing a regex that runs on user input",
+      "text": "Nested repeats like (a+)+ can hang the server on a long string. Cap the input length and test with an ugly case."
+    },
+    {
+      "id": 49,
+      "applies_to": "force pushing a rebased branch",
+      "text": "Use --force-with-lease, not --force. A colleague's commit disappeared from the shared branch."
+    },
+    {
+      "id": 50,
+      "applies_to": "sorting or comparing version strings",
+      "text": "Plain string order puts 1.10 before 1.9. Split into numbers or use a version library."
+    },
+    {
+      "id": 51,
+      "applies_to": "adding a dropdown inside a modal dialog",
+      "text": "The menu gets clipped by the dialog's overflow hidden. Render it in a portal at the body and check keyboard focus still works."
+    },
+    {
+      "id": 52,
+      "applies_to": "handling webhooks from the payment provider",
+      "text": "Events arrive more than once and out of order. Record each event id and fetch the current object before changing state."
+    },
+    {
+      "id": 53,
+      "applies_to": "restoring the database from backup",
+      "text": "Do a practice restore every quarter. Our nightly dump had been empty for weeks after a password change and nothing alerted."
+    },
+    {
+      "id": 54,
+      "applies_to": "releasing a feature behind a flag",
+      "text": "Remove the flag within two sprints and delete the dead branch. A forgotten one was flipped off by accident and took checkout with it."
+    },
+    {
+      "id": 55,
+      "applies_to": "paginating a list that changes while being read",
+      "text": "Offset paging skipped rows when new ones arrived. Page by the last seen id and timestamp instead."
+    },
+    {
+      "id": 56,
+      "applies_to": "logging requests for debugging",
+      "text": "Never log the whole header map. Auth tokens ended up in the log search tool, and we had to revoke every session."
+    },
+    {
+      "id": 57,
+      "applies_to": "uploading large files from the browser",
+      "text": "The proxy cuts bodies over 10 MB with a bare 413 before the app sees them. Raise the limit there or upload in chunks."
+    },
+    {
+      "id": 58,
+      "applies_to": "writing end to end tests for the web app",
+      "text": "Do not sleep for a fixed time. Wait for the element or response you need, or the suite goes flaky on a slow runner."
+    },
+    {
+      "id": 59,
+      "applies_to": "changing environment variables in production",
+      "text": "Running processes keep the old values. Restart the workers too, not only the web servers."
+    },
+    {
+      "id": 60,
+      "applies_to": "adding right to left language support",
+      "text": "Use logical CSS properties like margin-inline-start instead of left and right, and mirror arrow icons but not clocks or logos."
+    }
+  ],
+  "requests": [
+    {
+      "id": 1,
+      "title": "Customer survey draft",
+      "prompt": "Help me set up an online survey about our opening hours, maybe 12 questions including a grid rating each day of the week.",
+      "lesson": 29,
+      "wording": "shared"
+    },
+    {
+      "id": 2,
+      "title": "Venue comparison",
+      "prompt": "Compare these three venue quotes for our summer party on price per head and travel time.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 3,
+      "title": "Slogan in Spanish",
+      "prompt": "Client wants their slogan \"Home, but lighter\" translated into Spanish for a billboard campaign.",
+      "lesson": 23,
+      "wording": "shared"
+    },
+    {
+      "id": 4,
+      "title": "Non-disclosure template",
+      "prompt": "Draft a short mutual non-disclosure agreement for a first meeting with a possible partner.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 5,
+      "title": "Pick a typeface pairing",
+      "prompt": "Suggest two typefaces that work together for a small bakery's menu.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 6,
+      "title": "Delivery route order",
+      "prompt": "Here are eight drop-off postcodes out in the countryside. Suggest a sensible order to visit them.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 7,
+      "title": "Hospital visit with family",
+      "prompt": "I'm helping an older patient who speaks little English talk to a consultant on Monday, and their two grown children will be there. How should I prepare?",
+      "lesson": 22,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 8,
+      "title": "Index on orders table",
+      "prompt": "The orders table is huge now and lookups by customer are slow. Write a migration that adds an index.",
+      "lesson": 37,
+      "wording": "shared"
+    },
+    {
+      "id": 9,
+      "title": "File the motion to compel",
+      "prompt": "I need to file our motion with the county court tomorrow. Can you put the exhibits together and tell me what order the pages go in?",
+      "lesson": 1,
+      "wording": "shared"
+    },
+    {
+      "id": 10,
+      "title": "Customer CSV upload bug",
+      "prompt": "A customer says our CSV upload reports that the \"email\" column is missing, but it's clearly the first column in their file.",
+      "lesson": 43,
+      "wording": "shared"
+    },
+    {
+      "id": 11,
+      "title": "When is our reply due?",
+      "prompt": "The other side posted their application to us and it gives us 14 days. Day fourteen looks like a Saturday. What date should go in my calendar?",
+      "lesson": 2,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 12,
+      "title": "Trade show poster",
+      "prompt": "I have to send a large format poster to the print shop for our stand. The only logo I've got is the one from the website, is that ok?",
+      "lesson": 25,
+      "wording": "shared"
+    },
+    {
+      "id": 13,
+      "title": "Load March bank statement",
+      "prompt": "Can you import this month's bank statement into the ledger? The file is attached as a CSV export from online banking.",
+      "lesson": 18,
+      "wording": "shared"
+    },
+    {
+      "id": 14,
+      "title": "Figures look off",
+      "prompt": "The decorators finished on the 28th but their bill won't reach us until next month, and I'm wrapping up the period today. How should I treat it?",
+      "lesson": 16,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 15,
+      "title": "README setup section",
+      "prompt": "Write the getting started section of the README: clone, install, run the tests.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 16,
+      "title": "Literature search terms",
+      "prompt": "Help me build search terms for a review of sleep and shift work.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 17,
+      "title": "Payment webhook handler",
+      "prompt": "Write the handler for the payment provider's webhooks so paid orders get marked as paid.",
+      "lesson": 52,
+      "wording": "shared"
+    },
+    {
+      "id": 18,
+      "title": "New key not picked up",
+      "prompt": "I swapped the mail service secret on the live system and restarted the site, but the background jobs still fail to authenticate.",
+      "lesson": 59,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 19,
+      "title": "Video uploads failing",
+      "prompt": "Users can upload small videos fine but large ones just fail in the browser. The app logs show nothing at all.",
+      "lesson": 57,
+      "wording": "shared"
+    },
+    {
+      "id": 20,
+      "title": "Overdue invoice reminder",
+      "prompt": "A customer is three weeks late paying us. Write a polite but firm chaser.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 21,
+      "title": "Invoice total function",
+      "prompt": "Add a function that sums line item amounts and applies the discount to get the money owed.",
+      "lesson": 40,
+      "wording": "shared"
+    },
+    {
+      "id": 22,
+      "title": "Pie chart for the board",
+      "prompt": "Make a graphic showing which projects are on track and which are slipping. I was thinking traffic light shades.",
+      "lesson": 26,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 23,
+      "title": "Guests from far away",
+      "prompt": "Two of the people giving talks in October are flying in and will need permission to enter the country. What do I do and when?",
+      "lesson": 15,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 24,
+      "title": "Parents evening slots",
+      "prompt": "Make a timetable for parents' evening with ten minute appointments between 4 and 7.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 25,
+      "title": "Depreciation question",
+      "prompt": "Explain straight line versus reducing balance depreciation using a delivery van as the example.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 26,
+      "title": "Rename a class",
+      "prompt": "Rename ReportBuilder to ReportComposer everywhere in the project, it's internal only.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 27,
+      "title": "Explain a stack trace",
+      "prompt": "Why am I getting a null reference here? The trace points at the line where we read the user's avatar.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 28,
+      "title": "Subtitle timing",
+      "prompt": "I'm subtitling a ten minute interview. How many characters per line and how long should each caption stay up?",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 29,
+      "title": "Flaky date test",
+      "prompt": "test_invoice_due_date passes on my machine and fails in CI every time. figure out why",
+      "lesson": 38,
+      "wording": "shared"
+    },
+    {
+      "id": 30,
+      "title": "Redact the disclosure bundle",
+      "prompt": "We have 60 pages going out in disclosure and the client names need redacting. Walk me through it.",
+      "lesson": 3,
+      "wording": "shared"
+    },
+    {
+      "id": 31,
+      "title": "Overwrite remote after cleanup",
+      "prompt": "I squashed my commits locally and now the server refuses my push. Give me the command to make it take mine, others work on that branch too.",
+      "lesson": 49,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 32,
+      "title": "Power packs to a client",
+      "prompt": "A customer in another country needs twenty spare cells for their handheld scanners by Friday, so we'll have to fly them out. Arrange it.",
+      "lesson": 34,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 33,
+      "title": "Dark mode toggle",
+      "prompt": "Add a light and dark theme switch to the settings page and remember the choice.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 34,
+      "title": "Tidy up API naming",
+      "prompt": "The endpoint gives back \"usr_nm\" and it's ugly. Change it to \"username\".",
+      "lesson": 42,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 35,
+      "title": "Pallets to Norway",
+      "prompt": "We're sending six wooden pallets of ceramic tiles abroad next week. What paperwork and checks do we need?",
+      "lesson": 33,
+      "wording": "shared"
+    },
+    {
+      "id": 36,
+      "title": "Pay the new print supplier",
+      "prompt": "A new supplier has emailed their invoice with bank details. Set up the payment for Friday.",
+      "lesson": 17,
+      "wording": "shared"
+    },
+    {
+      "id": 37,
+      "title": "Proofread French email",
+      "prompt": "Can you check the grammar in this short French email to our landlord?",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 38,
+      "title": "Explain fractions",
+      "prompt": "Give me three different ways to explain adding fractions with unlike denominators to a nine year old.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 39,
+      "title": "Hammering the maps service",
+      "prompt": "Our geocoding calls keep getting turned away for sending too many, and the retries seem to make it worse. Fix the client.",
+      "lesson": 41,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 40,
+      "title": "Retirement party speech",
+      "prompt": "Write a warm two minute toast for a colleague retiring after 30 years. They love gardening and terrible puns.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 41,
+      "title": "Aisle stock count",
+      "prompt": "Plan the stock count for aisle C in the warehouse on Thursday afternoon.",
+      "lesson": 36,
+      "wording": "shared"
+    },
+    {
+      "id": 42,
+      "title": "Returns policy",
+      "prompt": "Draft a plain English returns policy for our online shop, 30 days, unused items only.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 43,
+      "title": "Marking a stack of homework",
+      "prompt": "I've got 30 pieces of year 10 writing on the causes of a war to respond to this weekend. How do I make my comments actually land?",
+      "lesson": 8,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 44,
+      "title": "Garden vows",
+      "prompt": "My cousin is getting married on the grass behind a country house in June. What should we lock in now?",
+      "lesson": 12,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 45,
+      "title": "Conference lunch booking",
+      "prompt": "Please write to the caterer to book lunch for our conference. We expect around 150 but registrations are still coming in.",
+      "lesson": 11,
+      "wording": "shared"
+    },
+    {
+      "id": 46,
+      "title": "Lease renewal letter",
+      "prompt": "draft the renewal for the unit 4 commercial lease pls. current one runs out next autumn",
+      "lesson": 4,
+      "wording": "shared"
+    },
+    {
+      "id": 47,
+      "title": "Tidy the survey dataset",
+      "prompt": "Before I start the analysis I want to clean this dataset: duplicates, blank ages, a few impossible values. How should I go about it?",
+      "lesson": 31,
+      "wording": "shared"
+    },
+    {
+      "id": 48,
+      "title": "Talking to participants",
+      "prompt": "I'm doing one-on-one conversations with nurses for my study next week and want to capture them on audio. What should my checklist be?",
+      "lesson": 30,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 49,
+      "title": "Command line flag",
+      "prompt": "Add a --verbose flag to the little export tool that prints each file as it is processed.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 50,
+      "title": "Monthly newsletter sender",
+      "prompt": "Write the script that goes through the subscriber list and mails each one the newsletter. It should cope with the box rebooting.",
+      "lesson": 47,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 51,
+      "title": "Arabic layout",
+      "prompt": "We're adding Arabic next quarter. Update the sidebar CSS so it works for right to left readers.",
+      "lesson": 60,
+      "wording": "shared"
+    },
+    {
+      "id": 52,
+      "title": "Panel audio setup",
+      "prompt": "Four speakers on a panel, each with a wireless microphone. Give me a setup plan for the morning.",
+      "lesson": 13,
+      "wording": "shared"
+    },
+    {
+      "id": 53,
+      "title": "2am cleanup script",
+      "prompt": "Set something up that purges old sessions every night at 2:30.",
+      "lesson": 39,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 54,
+      "title": "Sample size",
+      "prompt": "How many responses do I need to estimate a proportion within five points either way?",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 55,
+      "title": "Museum trip checklist",
+      "prompt": "I'm taking 28 pupils on a trip to a museum in May. Put together a checklist of what I need to sort out before we go.",
+      "lesson": 9,
+      "wording": "shared"
+    },
+    {
+      "id": 56,
+      "title": "Year 8 quiz",
+      "prompt": "Write me ten quiz questions on cells for my year 8 science group. Mix of multiple choice and short answer.",
+      "lesson": 6,
+      "wording": "shared"
+    },
+    {
+      "id": 57,
+      "title": "Summarise a judgment",
+      "prompt": "Summarise this appeal judgment in one page for a client with no legal training.",
+      "lesson": null,
+      "wording": "unrelated"
+    },
+    {
+      "id": 58,
+      "title": "Send our offer across",
+      "prompt": "I've finished the Word file proposing terms to end the dispute. Write the covering email to opposing counsel and get the attachment ready.",
+      "lesson": 5,
+      "wording": "paraphrase"
+    },
+    {
+      "id": 59,
+      "title": "German manual layout",
+      "prompt": "We're translating the user manual for the dehumidifier into German. What should I tell the person doing page layout?",
+      "lesson": 21,
+      "wording": "shared"
+    },
+    {
+      "id": 60,
+      "title": "Cache the dashboard query",
+      "prompt": "The dashboard endpoint is slow. Put a cache in front of it with a five minute expiry.",
+      "lesson": 45,
+      "wording": "shared"
+    }
+  ]
+}
