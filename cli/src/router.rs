@@ -2,7 +2,7 @@
 //! and this module refuses what cannot run. The catalog is compiled in and every clock reading arrives
 //! as an argument, so all of it is pure computation with no I/O and no blocking.
 
-use crate::rubric::Outcome;
+use crate::{rubric::Outcome, store::attempts::Tally};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
 use regex::Regex;
@@ -481,11 +481,13 @@ impl Facts {
 
     /// What `routing_guide` returns: each model that can start now with its price, efforts, quota,
     /// recent failures and how its work was graded, one line for those that cannot, then what outside
-    /// benchmarks say. An agent gets it without `graded` and hears only what to avoid.
+    /// benchmarks say. An agent gets it without `graded` and hears only what to avoid. `tallies` say how
+    /// each model did in this project.
     pub(crate) fn guide(
         &self,
         failures: &[Value],
         graded: Option<&[Outcome]>,
+        tallies: &[Tally],
         now: i64,
     ) -> Result<String> {
         let advice: Value = serde_json::from_str(include_str!("../../prompts/routing-guide.json"))?;
@@ -591,9 +593,28 @@ impl Facts {
         if !closed.is_empty() {
             out.push_str(&format!("\nCannot start now\n{}\n", closed.join("\n")));
         }
+        let usable = |id: &str| catalog_entry(id).is_some_and(|e| self.refuses(e).is_none());
+        let mut here = tallies.iter().filter(|t| usable(&t.model)).peekable();
+        if here.peek().is_some() {
+            out.push_str("\nIn this project\n");
+        }
+        for t in here {
+            let (plural, cost) = (
+                if t.follow_ups == 1 { "" } else { "s" },
+                t.median_usd.map(|usd| format!(", median ${usd:.2}")),
+            );
+            out.push_str(&format!(
+                "{} {}: {} of {} accepted at once, {} follow-up{plural}{}\n",
+                t.model,
+                t.kind,
+                t.at_once,
+                t.graded,
+                t.follow_ups,
+                cost.unwrap_or_default()
+            ));
+        }
         static LINK: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").expect("link pattern"));
-        let usable = |id: &str| catalog_entry(id).is_some_and(|e| self.refuses(e).is_none());
         let text = |value: &Value| {
             LINK.replace_all(value.as_str().unwrap_or(""), "$1")
                 .into_owned()
@@ -893,7 +914,7 @@ mod tests {
             brief,
         ];
         let guide = facts(&plans, &failures)
-            .guide(&failures, Some(&[]), NOW)
+            .guide(&failures, Some(&[]), &[], NOW)
             .unwrap();
         let line = |start: &str| {
             let mut lines = guide.lines().filter(|line| line.starts_with(start));
@@ -949,7 +970,9 @@ mod tests {
             // Too old to say anything about the model now.
             outcome("review", NOW - 15 * DAY_MS, &["tests"]),
         ];
-        let guide = facts(&all(), &[]).guide(&[], Some(&graded), NOW).unwrap();
+        let guide = facts(&all(), &[])
+            .guide(&[], Some(&graded), &[], NOW)
+            .unwrap();
         let line = guide.lines().find(|line| line.starts_with(HAIKU)).unwrap();
         let expected = ", implement accepted at once 1 of 3, last sent back 2h ago (tests and docs), review accepted at once 1 of 1";
         assert!(line.ends_with(expected), "{line}");
@@ -959,7 +982,7 @@ mod tests {
     #[test]
     fn every_model_is_in_the_guide_once_and_can_be_chosen_by_that_name() {
         let facts = facts(&all(), &[]);
-        let guide = facts.guide(&[], Some(&[]), NOW).unwrap();
+        let guide = facts.guide(&[], Some(&[]), &[], NOW).unwrap();
         for entry in catalog()
             .unwrap()
             .routes

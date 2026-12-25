@@ -1,4 +1,3 @@
-mod awake;
 mod chat;
 mod code;
 mod console;
@@ -11,6 +10,7 @@ mod paths;
 mod prices;
 mod pty;
 mod session;
+mod settings;
 mod translated;
 mod window;
 
@@ -125,7 +125,8 @@ fn main() {
             console::console_resize,
             console::console_close,
             recent_failures,
-            awake::awake,
+            settings::awake,
+            settings::results,
             dock::dock_icon,
             render_failed,
             translated::translated,

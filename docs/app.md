@@ -148,8 +148,8 @@ How changes are measured:
 | Workspace | The session's folder, until the first message |
 | MCP servers | What each client reports, and which agents can use it |
 | Permissions | Session grants |
-| Personalization | [Saved notes and corrections](learning.md#what-you-prefer) |
-| Event log | Search, export or delete what Fern recorded in this workspace |
+| Personalization | [Saved notes and corrections](learning.md#what-you-prefer), and whether Fern keeps [results of tasks](learning.md#results-of-tasks) |
+| Event log | Search, export or delete what Fern recorded in this workspace. Deleting includes the results of its project's tasks |
 | Advanced | Accounts, preferences, failures and stopping Fern |
 | Privacy, Terms | Open [Privacy](privacy.md) or Terms in your browser |
 

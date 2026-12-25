@@ -92,13 +92,13 @@ The Orchestrator has these for every task. An agent that may queue child tasks h
 | `task_cancel` | Cancel a task and every task queued beneath it, or give up finished work that is not accepted |
 | `task_claim`, `task_done` | Take a queued task and record a result. The Orchestrator can take only one that no agent has worked on, and that work isn't graded |
 | `worker_status` | Read an agent's latest reply and what it answers, history, open questions, pending and unanswered messages or error |
-| `routing_guide` | Read which models can start now, with price, efforts, quota left and what to avoid, and how benchmarks compare them. The Orchestrator also sees recent failures and how often work was accepted at the first grading |
+| `routing_guide` | Read which models can start now, with price, efforts, quota left and what to avoid, and how benchmarks compare them. The Orchestrator also sees recent failures and how often work was accepted at the first grading, and the [results](learning.md#results-of-tasks) in this project |
 
 Only the Orchestrator:
 
 | Tool | What it does |
 |---|---|
-| `rubric_guide` | Read how to write criteria, with examples for each kind of work |
+| `rubric_guide` | Read how to write criteria, with examples for each kind of work, and which areas failed in this project |
 | `task_grade` | Record pass, fail or unknown with evidence for each criterion. With only the task, it returns the criteria and the grading rules |
 | `task_amend` | Change, add or drop a criterion, with a reason |
 | `worker_send` | [Message](messages.md#send-a-message) one agent or `*`, or answer a question with `re` |

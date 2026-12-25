@@ -3,7 +3,7 @@ title: How Fern learns
 description: What Fern keeps from your work, what changes next time and how to undo it.
 ---
 
-Fern records work that goes wrong and keeps the preferences you save. The Orchestrator reads the failures when it picks a model, and saved notes come back when they match what you type.
+Fern records how each task went and keeps the preferences you save. The Orchestrator reads the failures and results when it picks a model, and saved notes come back when they match what you type.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/learning-loop-dark.svg">
@@ -15,6 +15,7 @@ Fern records work that goes wrong and keeps the preferences you save. The Orches
 - Learning from corrections is off until you turn it on. The rest is on by default.
 - Nothing you say becomes a note until you save it.
 - Notes, corrections and ratings stay on your computer. A note you tick goes to your model provider with that message.
+- Results of tasks stay on your computer too, each in its own project.
 - Nothing is pooled between users.
 
 ## When a task goes wrong
@@ -37,6 +38,17 @@ Fern records each failure: the kind of task, the model, what happened and who wa
 
 - **Trigger:** every record blames one of the two.
 - **Changes:** only an agent's own mistake shows up for its model. A bad brief counts against the Orchestrator's model, which only **Failure history** shows. A retry that rewrites the brief and lands on the same model counts as a bad brief.
+
+## Results of tasks
+
+Fern keeps one record for each agent that worked on a task: its kind, prompt, role, model and effort, the version of Fern's prompts, the commit it started from, tokens, estimated cost and how it ended. It holds the [area](multi-model.md#acceptance) of each criterion that failed, but not the evidence.
+
+- **Results:** accepted, returned (the work went to another agent), failed, cancelled (also by a restart) or ungraded. Fern also counts how often the work went back to the same agent.
+- **Changes:** for the project of its folder, the Orchestrator sees two things. `routing_guide` shows for each model and kind of task how much was accepted at once, the follow-ups and the median cost. `rubric_guide` shows how much went back and in which areas. Fern itself decides nothing from them.
+- **Project:** a repository with its worktrees, or a folder outside Git. A second clone is a project of its own, even with the same remote.
+- **Stored:** on your computer for 180 days, at most the 2,000 newest.
+- **Default:** on. After an update from 1.1.0, the finished tasks still stored become the first records.
+- **Undo it:** turn off **Settings > Personalization > Keep results of tasks**, which deletes the records of every project. **Settings > Event log > Delete…** deletes those of the open one.
 
 ## What you prefer
 

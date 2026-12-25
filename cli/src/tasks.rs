@@ -5,7 +5,11 @@ use crate::{
     daemon::{Daemon, messages::message},
     failures, now_ms, router,
     rubric::{self, Return, Rubric, Said},
-    store::tasks::{State, Task},
+    store::{
+        attempts::Tally,
+        projects::Folder,
+        tasks::{State, Task},
+    },
     workers::Claim,
     workspace,
 };
@@ -27,6 +31,12 @@ const MAX_BATCH: usize = 20;
 const MAX_BRIEF: usize = 16 * 1024;
 /// What `queue_extend` adds after the user agrees in chat.
 const EXTENSION: i64 = 60;
+
+/// Whether **Keep results of tasks** is on, which it is unless `config.json` says otherwise.
+pub(crate) fn keeps_results() -> Result<bool> {
+    let config = workspace::config()?;
+    Ok(config.get("learning").is_none_or(|l| l["results"] != false))
+}
 
 /// Why a task waits or ended. Only these public strings, task ids and what `router::Facts` says about
 /// a model ever reach a reason.
@@ -746,13 +756,47 @@ impl Daemon {
     }
 
     /// `caller` is `lead` or an agent, which hears only what to avoid.
-    pub(crate) async fn routing_guide(&self, caller: &str) -> Result<String> {
+    pub(crate) async fn routing_guide(&self, run: &str, caller: &str) -> Result<String> {
         let facts = self.facts().await?;
-        let graded = match caller == LEAD {
-            true => Some(rubric::outcomes(&self.store.tasks(None).await?)),
-            false => None,
+        let (graded, tallies) = match caller == LEAD {
+            true => (
+                Some(rubric::outcomes(&self.store.tasks(None).await?)),
+                self.tally(run, true).await,
+            ),
+            false => (None, Vec::new()),
         };
-        facts.guide(&self.sync.failures().await, graded.as_deref(), now_ms())
+        let failures = self.sync.failures().await;
+        facts.guide(&failures, graded.as_deref(), &tallies, now_ms())
+    }
+
+    /// Answers the app's **Keep results of tasks** as `{on}`. With `on` it changes the setting first.
+    /// Turning it off deletes every result, and the lock keeps an agent that starts from adding one.
+    pub(crate) async fn keep_results(&self, request: Value) -> Result<Value> {
+        if let Some(on) = request["on"].as_bool() {
+            let _guard = self.workers.changes.lock().await;
+            let learning = workspace::config()?.remove("learning");
+            let mut learning = learning.filter(Value::is_object).unwrap_or(json!({}));
+            learning["results"] = on.into();
+            workspace::configure("learning", learning)?;
+            if !on {
+                self.store.forget_attempts().await?;
+            }
+        }
+        Ok(json!({"on":keeps_results()?}))
+    }
+
+    /// How the work in the project of a run was graded, by kind and, with `models`, also by model.
+    /// A guide without these numbers is still a guide.
+    pub(crate) async fn tally(&self, run: &str, models: bool) -> Vec<Tally> {
+        let trees = self.worktrees(run);
+        let Some(cwd) = trees["lead"]["path"].as_str() else {
+            return Vec::new();
+        };
+        let tallies = async { self.store.tally(Folder::of(cwd).await?, models).await };
+        tallies.await.unwrap_or_else(|error| {
+            eprintln!("fern: could not read the results of this project: {error}");
+            Vec::new()
+        })
     }
 
     /// Starts what a stored change made ready. The change stands, so trouble here must not make its

@@ -26,7 +26,7 @@ The app chats without a Fern account. Signing in syncs the `fern` command's defa
 | The provider of each installed client, through that client | Your sign-in with it, to read its state and plan limits | When Fern checks which models can start, and with `fern status` |
 | Your Fern account | Default model and sharing setting | While signed in |
 
-Fern never uploads your conversation, Event log, saved notes, corrections or ratings. This version uploads no [failure reports](learning.md#sharing-failure-reports) either.
+Fern never uploads your conversation, Event log, results of tasks, saved notes, corrections or ratings. This version uploads no [failure reports](learning.md#sharing-failure-reports) either.
 
 ## What stays on your computer
 
@@ -36,6 +36,7 @@ Fern never uploads your conversation, Event log, saved notes, corrections or rat
 | Details of tool calls | 30 days |
 | Messages between agents, including their replies | 30 days |
 | Finished task briefs and results, with their criteria and grades | 30 days, longer while a queued task depends on them |
+| [Results of tasks](learning.md#results-of-tasks): prompt, model, tokens, cost, how it ended and which areas failed | 180 days, at most the 2,000 newest, or until you turn this off |
 | [Failure records](learning.md#when-a-task-goes-wrong): model, kind of task, cause, fault, time and the ID of the signed-in account, never message text | 14 days by default, longer until a plan limit resets |
 | Event log, searchable and exportable in **Settings > Event log** | 30 days |
 | Telemetry events | 1 day, longer for what resumes an agent while its session is open or has open tasks |

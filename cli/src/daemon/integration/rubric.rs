@@ -689,6 +689,91 @@ isolated_test!(grades_and_the_wait_for_them_survive_a_restart, async {
     until(&app, "r", "t2", "state", "done").await;
 });
 
+isolated_test!(each_agent_leaves_one_row_with_how_its_work_went, async {
+    limits(json!({"attempts":3}));
+    let app = open("attempts.db").await;
+    let connection = connect(&app, "r");
+    app.watch_lead("r", ".", false).await;
+    let guides = async |app: &App| {
+        let routing = lead(app, "r", "routing_guide", json!({})).await.unwrap();
+        let rubric = lead(app, "r", "rubric_guide", json!({})).await.unwrap();
+        [routing, rubric].map(|guide| guide.as_str().unwrap().to_owned())
+    };
+    for guide in guides(&app).await {
+        has(&guide, &[], &["this project"]);
+    }
+
+    let one = |prompt: &str| graded(task(prompt), &["C1"]);
+    queue(
+        &app,
+        "r",
+        vec![one("edit"), one("reject"), one("linger"), one("linger")],
+    )
+    .await;
+    // The first agent gets its work back once and loses it the second time.
+    for n in 1..3 {
+        until(&app, "r", "t1", "state", "done").await;
+        fail(&app, "t1", "C1", "second look").await;
+        if n == 1 {
+            send(&app, "w1", "Fix it.").await;
+        }
+    }
+    lead(&app, "r", "task_retry", json!({"task":"t1"}))
+        .await
+        .unwrap();
+    until(&app, "r", "t1", "state", "done").await;
+    accept(&app, "r", "t1").await;
+    until(&app, "r", "t2", "state", "failed").await;
+    lead(&app, "r", "task_cancel", json!({"task":"t3"}))
+        .await
+        .unwrap();
+
+    // A restart interrupts the last one.
+    app.shutdown_workers().await;
+    drop(connection);
+    app.store.close().await.unwrap();
+    let app = open("attempts.db").await;
+    let _lead = connect(&app, "r");
+    app.watch_lead("r", ".", false).await;
+    let db = rusqlite::Connection::open("attempts.db").unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        let mut rows = db.prepare(sql).unwrap();
+        let rows = rows.query_map([], |row| row.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    let how = "SELECT concat_ws(' ', task_id, attempt, result, follow_ups, failed_areas) FROM task_attempts
+        WHERE prompt_version = '".to_owned() + env!("FERN_PROMPT_VERSION") + "' AND role = 'implementer'
+        AND model = 'claude-sonnet-5-5' AND effort = 'medium' AND finished_ms >= started_ms
+        ORDER BY task_id, attempt";
+    let went = [
+        r#"t1 1 returned 1 ["correctness"]"#,
+        "t1 2 accepted 0 []",
+        "t2 1 failed 0 []",
+        "t3 1 cancelled 0 []",
+        "t4 1 cancelled 0 []",
+    ];
+    assert_eq!(rows(&how), went);
+    let [routing, rubric] = guides(&app).await;
+    let line =
+        "\nIn this project\nclaude-sonnet-5-5 implement: 1 of 2 accepted at once, 1 follow-up\n";
+    has(&routing, &[line], &[]);
+    has(
+        &rubric,
+        &["- implement: 1 of 2 went back: correctness\n"],
+        &[],
+    );
+
+    // Turned off, Fern forgets them and writes no more.
+    let config = || fs::read_to_string(crate::config_dir().join("config.json")).unwrap();
+    for (on, tasks) in [(false, vec![]), (true, vec!["t6"])] {
+        let answer = app.keep_results(json!({ "on": on })).await.unwrap();
+        assert_eq!(answer, json!({ "on": on }));
+        has(&config(), &["attempts", &format!("\"results\": {on}")], &[]);
+        queue(&app, "r", vec![one("edit")]).await;
+        assert_eq!(rows("SELECT task_id FROM task_attempts"), tasks);
+    }
+});
+
 isolated_test!(a_wrong_criterion_is_corrected_and_blames_nobody, async {
     let app = open(":memory:").await;
     let _lead = connect(&app, "r");

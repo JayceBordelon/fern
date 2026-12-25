@@ -1,5 +1,6 @@
-//! Prepare the palette and the driver picker.
+//! Prepare the palette, the driver picker and the version of the prompts.
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path};
 
 fn main() {
@@ -12,6 +13,31 @@ fn main() {
     fs::write(out.join("help.txt"), help.trim_end()).unwrap();
     picker(&out);
     colors(&out);
+    prompt_version();
+}
+
+/// Names what the agents and the Orchestrator of this build read, so that results from before and after
+/// a change can be compared.
+fn prompt_version() {
+    let mut hash = Sha256::new();
+    for file in [
+        "prompts/driver.txt",
+        "prompts/worker.txt",
+        "prompts/tools.json",
+        "prompts/tools-orchestrator.json",
+        "prompts/show-tool.json",
+        "prompts/handoff-tool.json",
+        "defaults/roles.default.json",
+    ] {
+        let path = Path::new("..").join(file);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = fs::read(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
+        hash.update(file);
+        hash.update(text.len().to_be_bytes());
+        hash.update(text);
+    }
+    let version = format!("{:x}", hash.finalize());
+    println!("cargo:rustc-env=FERN_PROMPT_VERSION={}", &version[..6]);
 }
 
 fn picker(out: &Path) {

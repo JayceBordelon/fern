@@ -30,6 +30,7 @@
   <script type="module" src="./chat.js"></script>
   <script type="module" src="./translated.js"></script>
   <script type="module" src="./awake.js"></script>
+  <script type="module" src="./results.js"></script>
 </head>
 <body>
   <aside id="sidebar" aria-label="Agents">
@@ -116,8 +117,13 @@
     </div>
     <dialog id="erase-history" aria-labelledby="erase-title">
       <h2 id="erase-title">Delete this workspace’s events?</h2>
-      <p>This deletes every event of this workspace from the Event log, including those outside the search results, and the tasks and agent messages of its earlier sessions. The current session keeps its tasks, agents and messages. Conversations and the history kept by provider clients also stay.</p>
+      <p>This deletes every event of this workspace from the Event log, including those outside the search results, the results of its project’s tasks, and the tasks and agent messages of its earlier sessions. The current session keeps its tasks, agents and messages. Conversations and the history kept by provider clients also stay.</p>
       <form method="dialog" class="actions"><button value="cancel">Cancel</button><button value="erase" class="danger">Delete workspace events</button></form>
+    </dialog>
+    <dialog id="forget-results" aria-labelledby="forget-results-title">
+      <h2 id="forget-results-title">Delete the results of all tasks?</h2>
+      <p>Fern deletes what it kept in every project and keeps nothing for new tasks. Your tasks, conversations and notes stay.</p>
+      <form method="dialog" class="actions"><button value="cancel">Cancel</button><button value="forget" class="danger">Delete results</button></form>
     </dialog>
     <dialog id="preferences" aria-labelledby="prefs-title">
       <form method="dialog"><button aria-label="Close settings">×</button></form>
@@ -155,7 +161,12 @@
         <p>Clearing session grants restarts the client process. The session and its agents are kept. Manage permanent rules in the provider client and computer access in system settings. Fern can’t revoke those here.</p>
         <button id="end-grants" type="button" disabled>Clear session grants</button>
       </details>
-      <details id="learning-panel"><summary>Personalization</summary><div id="learning"></div><div id="memory-impact"></div></details>
+      <details id="learning-panel"><summary>Personalization</summary><div id="learning"></div><div id="memory-impact"></div>
+        <div class="memory">
+          <label class="memory-check"><input type="checkbox" id="results" disabled><span>Keep results of tasks<small>For 180 days, Fern keeps the prompt, model, cost and outcome of each task on this computer, so the Orchestrator sees what worked in this project. Turning this off deletes them.</small></span></label>
+          <p id="results-state" class="memory-status" role="status"></p>
+        </div>
+      </details>
       <details id="history-panel"><summary>Event log</summary>
         <p>This list holds event metadata only. The conversation is stored separately, in fern.db on this computer.</p>
         <form id="history-search">

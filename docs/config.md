@@ -10,10 +10,10 @@ The app's [Settings](app.md#settings) cover the model, effort, appearance, folde
 ```text
 config folder
 ├── preferences.json        default model of the fern command
-├── config.json             workspace, limits and keep awake
+├── config.json             workspace, limits, keep awake and learning
 └── session.json            your sign-in, private
 state folder
-├── fern.db                 conversation, tasks, messages, Event log, notes
+├── fern.db                 conversation, tasks and their results, messages, Event log, notes
 ├── fern.db.broken-<n>      a damaged database, moved aside
 ├── daemon.lock             locked by the running daemon
 ├── daemon.log              daemon log
@@ -70,6 +70,8 @@ An agent that writes gets its own `git worktree` and branch under `~/Fern/worksp
 Queued tasks wait while space, slots or starts run out, and show why.
 
 `config.json` also holds `awake` (`off`, `open` or `closed`, default `open`), which the [Keep awake](app.md#keep-awake) setting writes.
+
+`learning` in the same file holds `results` (`true` or `false`, default `true`), which **Keep results of tasks** writes. Use the setting to turn it off, because it also deletes the [results](learning.md#results-of-tasks) kept so far.
 
 ## Command line
 
