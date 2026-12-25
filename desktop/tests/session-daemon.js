@@ -361,6 +361,7 @@ export class Daemon {
     if (name === "code_files") return this.groups ?? []
     if (name === "local_data") return {}
     if (name === "awake") return {mode:"closed",lid:true,state:"Awake: 2 agents working."}
+    if (name === "results") return {on:args.on ?? true}
     return null
   }
 }

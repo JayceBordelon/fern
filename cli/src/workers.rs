@@ -6,8 +6,11 @@ use crate::{
     process::Descendants,
     router,
     rubric::Rubric,
-    store::tasks::{State, Task},
-    tasks::{Creator, LEAD, reason, waits_on},
+    store::{
+        projects::Folder,
+        tasks::{State, Task},
+    },
+    tasks::{Creator, LEAD, keeps_results, reason, waits_on},
     workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -882,7 +885,8 @@ impl Daemon {
         let prepared = w.prepare(&request).await?;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         place.create(&cwd).await?;
-        match self.start_prepared(w, prepared, kind).await {
+        let folder = self.project_folder(task, &cwd).await;
+        match self.start_prepared(w, prepared, kind, folder).await {
             Ok(true) => Ok(true),
             Ok(false) => {
                 place
@@ -892,6 +896,19 @@ impl Daemon {
             }
             Err(e) => Err(place.rollback(&cwd, e).await),
         }
+    }
+
+    /// The folder whose project a task belongs to: where the task above it starts that the Orchestrator
+    /// queued, because an agent can queue its own from a copy.
+    async fn project_folder(&self, task: &Task, cwd: &str) -> Result<Folder> {
+        let tasks = self.store.tasks(Some(task.run.clone())).await?;
+        let mut root = task;
+        while let Some(id) = &root.parent
+            && let Some(above) = tasks.iter().find(|t| t.id == *id)
+        {
+            root = above;
+        }
+        Folder::of(root.cwd.as_deref().unwrap_or(cwd)).await
     }
 
     /// The next number of this run, past any directory or branch an earlier one left behind.
@@ -919,6 +936,7 @@ impl Daemon {
         mut w: Worker,
         prepared: harness::Prepared,
         kind: &str,
+        folder: Result<Folder>,
     ) -> Result<bool> {
         w.repo = failures::inspect_git(&w.cwd).await.1;
         w.user = self.sync.sharing_user().await;
@@ -948,7 +966,18 @@ impl Daemon {
         task.extra.branch = w.branch.clone().filter(|_| own);
         let launch = self.launch_prepared(&w, prepared).await?;
         self.store.count_start(w.run.clone()).await?;
-        self.activate(w, launch, kind, &[], vec![task]).await?;
+        let (role, base) = (w.role.clone(), w.base.clone());
+        self.activate(w, launch, kind, &[], vec![task.clone()])
+            .await?;
+        let recorded = async {
+            match keeps_results()? {
+                true => self.store.start_attempt(task, role, base, folder?).await,
+                false => Ok(()),
+            }
+        };
+        if let Err(error) = recorded.await {
+            eprintln!("fern: could not record that a task started: {error}");
+        }
         Ok(true)
     }
 

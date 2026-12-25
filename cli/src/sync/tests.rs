@@ -567,7 +567,9 @@ async fn this_version_sends_no_reports_and_learns_from_failures_as_before() {
     assert_eq!(learned[0], learned[1]);
     assert_eq!(learned[1].0, [failure]);
     let facts = Facts::read(&available, &learned[1].0, TEST_NOW).unwrap();
-    let guide = facts.guide(&learned[1].0, Some(&[]), TEST_NOW).unwrap();
+    let guide = facts
+        .guide(&learned[1].0, Some(&[]), &[], TEST_NOW)
+        .unwrap();
     assert!(guide.contains("failed quick 0m ago"), "{guide}");
 }
 
@@ -1096,7 +1098,7 @@ async fn pull_loads_failures_for_router_once_and_retains_active_quota_resets() {
     let failures = syncer.failures().await;
     let available = json!({ "claude": [], "codex": [] });
     let facts = Facts::read(&available, &failures, TEST_NOW).unwrap();
-    let guide = facts.guide(&failures, Some(&[]), TEST_NOW).unwrap();
+    let guide = facts.guide(&failures, Some(&[]), &[], TEST_NOW).unwrap();
     let haiku = guide
         .lines()
         .find(|line| line.starts_with("claude-haiku-5-5 $"));

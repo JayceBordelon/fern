@@ -14,9 +14,11 @@ use rusqlite::{
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
+pub(crate) mod attempts;
 mod failures;
 mod files;
 pub(crate) mod messages;
+pub(crate) mod projects;
 pub(crate) mod session;
 pub(crate) mod tasks;
 pub(crate) use failures::KEPT as KEPT_FAILURES;
@@ -151,12 +153,32 @@ impl Store {
         F: FnOnce(&mut Db) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
+        self.call_then(|db| Ok((op(db)?, ())), |_, ()| Ok(())).await
+    }
+
+    /// Runs `after` once the caller has the reply of `op`, before anything else. If it fails, the
+    /// caller never knows.
+    async fn call_then<T, S, F, A>(&self, op: F, after: A) -> Result<T>
+    where
+        F: FnOnce(&mut Db) -> Result<(T, S)> + Send + 'static,
+        A: FnOnce(&mut Db, S) -> Result<()> + Send + 'static,
+        T: Send + 'static,
+    {
         let (reply, output) = oneshot::channel();
         let job = Job::Call(Box::new(move |db| {
-            // Telemetry, the ledger and memory share this thread, so a panic fails only its own request.
-            let result = catch_unwind(AssertUnwindSafe(|| op(db)))
-                .unwrap_or_else(|_| Err(anyhow!("store: request panicked")));
-            let _ = reply.send(result);
+            let state = match guarded(|| op(db)) {
+                Ok((value, state)) => {
+                    let _ = reply.send(Ok(value));
+                    state
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+            };
+            if let Err(error) = guarded(|| after(db, state)) {
+                eprintln!("fern: could not record how a task went: {error}");
+            }
         }));
         self.jobs.send(job).await.map_err(|_| closed())?;
         output.await.map_err(|_| closed())?
@@ -168,13 +190,27 @@ impl Store {
         self.write_with(msgs, Vec::new()).await
     }
 
-    /// Stores messages together with the tasks they change, or neither.
+    /// Stores messages together with the tasks they change, or neither. What they say about attempts
+    /// follows on its own, so it never delays or stops a task.
     pub(crate) async fn write_with(
         &self,
         msgs: Vec<Value>,
         tasks: Vec<tasks::Task>,
     ) -> Result<Vec<Value>> {
-        self.call(move |db| db.write(msgs, &tasks)).await
+        let write = move |db: &mut Db| {
+            let written = db.write(msgs, &tasks)?;
+            let events = written.iter().map(|msg| &msg["event"]);
+            let usage = events.filter(|e| e["kind"] == "usage" && e["agent_id"] != "main");
+            let usage: Vec<_> = usage.cloned().collect();
+            Ok((written, (usage, tasks)))
+        };
+        self.call_then(write, |db, (usage, tasks)| {
+            if usage.is_empty() && tasks.is_empty() {
+                return Ok(());
+            }
+            attempts::update(&mut db.conn, &usage, &tasks)
+        })
+        .await
     }
 
     /// Returns `(runs, agents, last_seq)` for a replay, limited to `run` when given.
@@ -283,6 +319,11 @@ impl Store {
     }
 }
 
+/// Telemetry, the ledger and memory share the store thread, so a panic fails only its own request.
+fn guarded<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err(anyhow!("store: request panicked")))
+}
+
 /// Whether the database could not be used just now, because of a lock, a full disk or the like.
 pub(crate) fn unavailable(error: &anyhow::Error) -> bool {
     use rusqlite::ErrorCode::*;
@@ -388,6 +429,7 @@ impl Db {
         tasks::prepare(&mut conn)?;
         session::prepare(&conn)?;
         failures::prepare(&conn)?;
+        attempts::prepare(&mut conn)?;
         crate::memory::init(&conn)?;
         crate::impact::init(&conn)?;
         Ok(Self {
@@ -551,6 +593,7 @@ impl Db {
         tasks::prune(&tx, now - OUTBOX_RETENTION_MS)?;
         session::prune(&tx, now - OUTBOX_RETENTION_MS)?;
         failures::prune(&tx, crate::router::failure_cutoff(now), now)?;
+        attempts::prune(&tx, now)?;
         let expired = {
             let mut stmt = tx.prepare(
                 "DELETE FROM runs WHERE started_ms < ?1

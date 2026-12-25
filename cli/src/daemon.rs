@@ -863,13 +863,14 @@ async fn call(
             );
         }
         return app
-            .routing_guide(agent.unwrap_or(LEAD))
+            .routing_guide(run, agent.unwrap_or(LEAD))
             .await
             .map(Value::String);
     }
     ensure!(agent.is_none(), "Only the Orchestrator can use {name}.");
     if name == "rubric_guide" {
-        return crate::rubric::guide(args).map(Value::String);
+        let tallies = app.tally(run, false).await;
+        return crate::rubric::guide(args, &tallies).map(Value::String);
     }
     if name == "refer_to_user" {
         return app.refer_to_user(run, args).await;

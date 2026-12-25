@@ -611,6 +611,7 @@ serve({
   open_page:({page}) => void window.open("https://fern-agent.com/"+page,"_blank","noopener"),
   discover_connections:({harness}) => ({harness,servers:[],workers:{claude:"full",codex:"none",agy:"all"}[harness]}),
   awake,
+  results:({on = true}) => ({on}),
   recent_failures:() => [],
   code_files:({author}) => files.list(author),
   code_preview:({author, path, side}) => files.read(author,path,side),

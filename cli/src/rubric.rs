@@ -2,7 +2,10 @@
 //! gets a clear task and never hears that its work is graded. Work is accepted once every criterion has
 //! a pass with evidence about the work as it is now. All of this stays on this machine: no text here
 //! reaches a log, a failure report, telemetry or sync. `tasks` stores what these rules decide.
-use crate::{store::tasks::Task, tasks::only_fields};
+use crate::{
+    store::{attempts::Tally, tasks::Task},
+    tasks::only_fields,
+};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -670,6 +673,18 @@ impl Rubric {
         self.settle();
     }
 
+    /// How often the work went back to this agent, and the areas that failed in it. A criterion that
+    /// turned out to be wrong says nothing about the work.
+    pub fn sent_back(&self, agent: &str) -> (i64, Vec<&str>) {
+        let returns = || self.returns.iter().filter(|r| r.agent == agent);
+        let back = returns().flat_map(|r| r.failed.iter().filter(|f| !self.changed(f, r.at_ms)));
+        let now = self.failed().into_iter().map(|c| c.area.as_str());
+        let mut areas: Vec<_> = back.map(|f| f.area.as_str()).chain(now).collect();
+        areas.sort_unstable();
+        areas.dedup();
+        (returns().count() as i64, areas)
+    }
+
     /// What still has to change, for the agent that goes on with its work. Nothing in it says why
     /// Fern sends it. Empty without a confirmed fail.
     pub fn follow_up(&self) -> String {
@@ -861,8 +876,8 @@ pub(crate) fn outcomes(tasks: &[Task]) -> Vec<Outcome> {
 }
 
 /// What `rubric_guide` returns: how to write criteria and which kinds and areas there are, or the
-/// criteria of one kind and of the named areas.
-pub(crate) fn guide(args: &Value) -> Result<String> {
+/// criteria of one kind and of the named areas. `tallies` tell which areas failed in this project.
+pub(crate) fn guide(args: &Value, tallies: &[Tally]) -> Result<String> {
     if !args.is_null() {
         only_fields(args, &["kind", "areas"])?;
     }
@@ -890,6 +905,19 @@ pub(crate) fn guide(args: &Value) -> Result<String> {
         out.push_str("Writing criteria\n");
         for rule in list(&LIBRARY["writing"]) {
             out.push_str(&format!("- {rule}\n"));
+        }
+        let mut back = tallies.iter().filter(|t| t.at_once < t.graded).peekable();
+        if back.peek().is_some() {
+            out.push_str("\nWhat failed in this project, by kind of task\n");
+        }
+        for t in back {
+            out.push_str(&format!(
+                "- {}: {} of {} went back: {}\n",
+                t.kind,
+                t.graded - t.at_once,
+                t.graded,
+                t.areas.join(", ")
+            ));
         }
     }
     if let Some(kind) = args["kind"].as_str() {
@@ -1402,7 +1430,7 @@ mod tests {
 
     #[test]
     fn the_guide_gives_a_kind_an_area_or_the_way_there() {
-        let guide = |args: Value| guide(&args);
+        let guide = |args: Value| guide(&args, &[]);
         let all = guide(json!({})).unwrap();
         assert!(
             all.contains("Call again with one kind") && all.contains("project"),

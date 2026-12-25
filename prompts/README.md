@@ -3,6 +3,7 @@
 The fixed text and tool catalogs Fern sends to agents. `fern` and the app embed them at build time, so an edit takes effect after the next build.
 
 - Agents get each text as written, with its `FERN_` placeholders filled in one pass, so inserted values are never expanded.
+- The driver and worker texts, the tool catalogs and the roles make up a hash that Fern keeps with the [result of each task](../docs/learning.md#results-of-tasks), so an edit starts a new series.
 - Tests read these files. Update a broken assertion in the same commit.
 - No agent hears that its work is graded. Words about it belong only in the files under Orchestrator and in `tools-orchestrator.json`.
 

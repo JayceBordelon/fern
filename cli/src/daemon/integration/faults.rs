@@ -688,7 +688,7 @@ isolated_test!(a_restart_keeps_what_failures_teach, async {
             let line = guide.lines().find(|l| l.contains("claude-sonnet-5-5"));
             line.unwrap_or_default().to_owned()
         };
-        let guide = learned(app.routing_guide(LEAD).await.unwrap());
+        let guide = learned(app.routing_guide("r", LEAD).await.unwrap());
 
         app.shutdown_workers().await;
         drop(lead);
@@ -697,7 +697,7 @@ isolated_test!(a_restart_keeps_what_failures_teach, async {
         assert_eq!(app.sync.failures().await, known);
         assert_eq!(app.sync.counts().await, counts);
         assert_eq!(refused(&app.facts().await.unwrap()), does == limit);
-        assert_eq!(learned(app.routing_guide(LEAD).await.unwrap()), guide);
+        assert_eq!(learned(app.routing_guide("r", LEAD).await.unwrap()), guide);
     }
     // The ID stays the same too, so a correction after the restart adds nothing.
     let again = report("w2", "worker", "broke_something");

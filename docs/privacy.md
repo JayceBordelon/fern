@@ -3,7 +3,7 @@ title: Privacy
 description: What leaves your computer, who gets it and how to stop it.
 ---
 
-Last changed: 23 December 2026
+Last changed: 25 December 2026
 
 Fern is a free app that runs coding agents on your computer. This page says what leaves your computer, who gets it and how to stop it.
 
@@ -18,7 +18,7 @@ Fern is a free app that runs coding agents on your computer. This page says what
 
 ## Your conversations
 
-Fern keeps the text of your conversation in a database on your computer, for as long as the session exists. After `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days.
+Fern keeps the text of your conversation in a database on your computer, for as long as the session exists. After `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days. The prompt of each task and a record of how it ended are kept for 180 days, unless you turn off **Keep results of tasks** in Settings, which deletes them.
 
 This text is never uploaded to your Fern account, never synced and never part of a failure report.
 
@@ -85,3 +85,5 @@ If your data leaks, I will tell you and the authorities as the law requires.
 ## Changes
 
 I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Fern asks you first.
+
+- **25 December 2026:** Fern keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.

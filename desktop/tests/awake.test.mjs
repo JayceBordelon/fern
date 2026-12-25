@@ -55,3 +55,34 @@ test("A new choice wins over an answer that is still on its way",async()=>{
   assert.equal(it.select.value,"closed");
   assert.equal(it.line.textContent,lines("closed",hint));
 });
+
+test("Results of tasks go only after a yes, and a failed change puts the switch back",async()=>{
+  const nodes={}, calls=[], node=fields=>({...fields,addEventListener(type,f){this["on"+type]=f;}});
+  Object.assign(nodes,{preferences:node({open:true}),results:node({checked:false,disabled:true}),"results-state":{textContent:""},
+    "forget-results":node({showModal(){this.open=true;}})});
+  let kept=true, down=false;
+  globalThis.document={getElementById:id=>nodes[id]??assert.fail(id)};
+  globalThis.window={__TAURI__:{core:{invoke:async(name,{on})=>{
+    calls.push([name,on]);
+    if(down)throw "No daemon.";
+    return {on:kept=on??kept};
+  }}}};
+  await import("../ui/results.js");
+  const box=nodes.results, dialog=nodes["forget-results"];
+  const state=()=>[box.checked,box.disabled,nodes["results-state"].textContent];
+  const choose=async on=>{box.checked=on;await box.onchange();};
+  const answer=async value=>{dialog.returnValue=value;await dialog.onclose();};
+  await nodes.preferences.ontoggle();
+  assert.deepEqual(state(),[true,false,""]);
+  await choose(false);
+  assert.ok(dialog.open&&box.checked);
+  await answer("cancel");
+  assert.deepEqual(calls,[["results",undefined]]);
+  await answer("forget");
+  assert.deepEqual([kept,...state()],[false,false,false,""]);
+  down=true;
+  await choose(true);
+  assert.deepEqual(state(),[false,false,"No daemon."]);
+  await nodes.preferences.ontoggle();
+  assert.deepEqual(state(),[false,true,"No daemon."]);
+});

@@ -201,6 +201,7 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
         Some("ledger") => app.store.ledger(request).await,
         Some("memory") => app.store.memory(request).await,
         Some("awake") => crate::awake::request(app, request).await,
+        Some("results") => app.keep_results(request).await,
         _ => bail!("Unknown local request."),
     };
     // SQL errors and rejected payloads never cross into the webview.
