@@ -692,7 +692,8 @@ impl Rubric {
     }
 
     /// What a new agent reads below its task: where the earlier work is and what still has to change.
-    pub fn earlier(&self) -> Option<String> {
+    /// With `fresh` it reads what went wrong and is not told where that work is.
+    pub fn earlier(&self, fresh: bool) -> Option<String> {
         let last = self.returns.last()?;
         // One that was corrected or dropped since is no longer asked for.
         let open = last.failed.iter().filter(|f| !self.changed(f, last.at_ms));
@@ -702,13 +703,19 @@ impl Rubric {
         }
         let branch = last.branch.as_ref();
         let branch = branch.map(|b| format!(" It is on branch {b}."));
-        let text = crate::prompts::fill(
-            include_str!("../../prompts/earlier-work.txt"),
-            &[
-                ("FERN_BRANCH", &branch.unwrap_or_default()),
-                ("FERN_OPEN", &open),
-            ],
-        );
+        let text = match fresh {
+            true => crate::prompts::fill(
+                include_str!("../../prompts/earlier-work-fresh.txt"),
+                &[("FERN_OPEN", &open)],
+            ),
+            false => crate::prompts::fill(
+                include_str!("../../prompts/earlier-work.txt"),
+                &[
+                    ("FERN_BRANCH", &branch.unwrap_or_default()),
+                    ("FERN_OPEN", &open),
+                ],
+            ),
+        };
         Some(text.trim_end().into())
     }
 
@@ -725,7 +732,11 @@ impl Rubric {
         let id = &task.id;
         let doubted = self.doubted();
         if self.accepted() && doubted.is_empty() {
-            return format!("{id} is accepted.");
+            return match self.returns.len() {
+                0 => format!("{id} is accepted."),
+                1 => format!("{id} is accepted after 1 follow-up."),
+                n => format!("{id} is accepted after {n} follow-ups."),
+            };
         }
         if self.accepted() {
             return format!(
@@ -780,7 +791,7 @@ impl Rubric {
                 )
             } else {
                 format!(
-                    "{failed} failed on both looks. Once the rest is graded, write to {} with worker_send, or call task_retry with another model or effort. Fern adds your follow_up texts and says nothing about grading. Neither should you.",
+                    "{failed} failed on both looks. Once the rest is graded, write to {} with worker_send if its approach is sound, or call task_retry, with fresh if it is not. Fern adds your follow_up texts and says nothing about grading. Neither should you.",
                     task.claimed_by.as_deref().unwrap_or("its agent")
                 )
             });
@@ -1374,7 +1385,7 @@ mod tests {
             }
         }
         two.work(from("w1", 5));
-        let earlier = two.earlier().unwrap();
+        let earlier = two.earlier(false).unwrap();
         assert!(earlier.contains("- Sort it.\n- Color it."), "{earlier}");
         let mut drop = |id: &str| {
             let args = json!({"id":id,"drop":true,"reason":"Nobody asked for it."});
@@ -1383,7 +1394,7 @@ mod tests {
         drop("C2").unwrap();
         let error = drop("C1").expect_err("refused").to_string();
         assert!(error.contains("C1 is the last criterion"), "{error}");
-        let earlier = two.earlier().unwrap();
+        let earlier = two.earlier(false).unwrap();
         assert!(
             earlier.ends_with("Sort it.") && !earlier.contains("Color"),
             "{earlier}"

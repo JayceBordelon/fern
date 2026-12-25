@@ -148,6 +148,15 @@ pub(crate) fn own(task: &str, args: &Value) -> Result<bool> {
     }
 }
 
+/// Whether a stored task works apart from the folder it was queued in.
+pub(crate) fn apart(task: &crate::store::tasks::Task) -> Result<bool> {
+    let args = match &task.workspace {
+        Some(workspace) => serde_json::json!({"workspace":workspace}),
+        None => serde_json::json!({}),
+    };
+    own(&task.kind, &args)
+}
+
 /// Opens a directory and proves it is the one `dir` names, with no link anywhere on the way.
 /// A process that starts in the returned handle is there whatever is renamed afterwards.
 pub(crate) fn pin(dir: &str) -> Result<std::fs::File> {

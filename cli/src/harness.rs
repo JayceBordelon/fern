@@ -2316,7 +2316,7 @@ mod tests {
                     }
                     for rule in [
                         "Keep connected work with one agent",
-                        "A failed task comes back to you with its model, effort and cause",
+                        "When a task fails, read why, then task_retry or task_cancel",
                         "You choose the model of every task",
                         "Effort is a separate choice",
                         "collect findings before sharing reviewers' conclusions",

@@ -258,7 +258,8 @@ isolated_test!(work_goes_on_with_exactly_what_has_to_change, async {
     let reply = grade(&app, "t1", &[("C2", "fail", "second look")]).await;
     let next = [
         "C2 failed on both looks",
-        "worker_send",
+        "worker_send if its approach is sound",
+        "task_retry, with fresh if it is not",
         "Fern adds your follow_up",
     ];
     has(reply["next"].as_str().unwrap(), &next, &[]);
@@ -295,6 +296,7 @@ isolated_test!(work_goes_on_with_exactly_what_has_to_change, async {
     );
     let reply = grade(&app, "t1", &[("C1", "pass", "still fine")]).await;
     assert_eq!(reply["accepted"], true);
+    assert_eq!(reply["next"], "t1 is accepted after 1 follow-up.");
     let returns = seen(&app, "t1").await["returns"].clone();
     assert_eq!(
         (&returns[0]["agent"], &returns[0]["attempt"]),
@@ -377,6 +379,86 @@ isolated_test!(
         }
     }
 );
+
+isolated_test!(
+    a_fresh_retry_starts_from_the_base_without_the_earlier_work,
+    async {
+        use crate::failures::git;
+        repo().await;
+        let base = git(".", &["rev-parse", "HEAD"]).await.unwrap();
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        queue(&app, "r", vec![graded(writer("hold-for-go edit"), &["C1"])]).await;
+        let run = crate::workspace::run_dir("r").unwrap();
+        let first = run.join("w1").to_str().unwrap().to_owned();
+        turn(&format!("{first}/w1.prompts"), 1).await;
+        git(&first, &["commit", "--allow-empty", "-m", "a dead end"])
+            .await
+            .unwrap();
+        go(&format!("{first}/w1"));
+        until(&app, "r", "t1", "state", "done").await;
+        fail(&app, "t1", "C1", "seen").await;
+        let word = json!({"task":"t1","fresh":"yes"});
+        let why = refused(&app, "task_retry", word).await;
+        has(&why, &["fresh must be a boolean"], &[]);
+
+        let gone = "Somebody tried this task before and the approach did not work.";
+        let earlier = "Earlier work on this task exists.";
+        // The choice holds for one agent. The one after it goes on with the work again.
+        for (n, fresh, says, none) in [
+            (2, true, gone, [earlier, "fern/r/w1"]),
+            (3, false, "It is on branch fern/r/w2.", [gone, "fern/r/w1"]),
+        ] {
+            let retry = json!({"task":"t1","fresh":fresh});
+            let next = lead(&app, "r", "task_retry", retry).await.unwrap();
+            let id = format!("w{n}");
+            assert_eq!(next["claimed_by"], id, "{next}");
+            let folder = run.join(&id).to_str().unwrap().to_owned();
+            let told = turn(&format!("{folder}/{id}.prompts"), 1).await;
+            has(&told, &[says, FIX], &none);
+            assert_eq!(git(&folder, &["rev-parse", "HEAD"]).await.unwrap(), base);
+            go(&format!("{folder}/{id}"));
+            until(&app, "r", "t1", "state", "done").await;
+            if fresh {
+                fail(&app, "t1", "C1", "seen").await;
+            }
+        }
+        let reply = grade(&app, "t1", &[("C1", "pass", "seen")]).await;
+        assert_eq!(reply["next"], "t1 is accepted after 2 follow-ups.");
+    }
+);
+
+isolated_test!(a_check_on_a_model_of_the_same_provider_is_noted, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let mut other = read_only("third look");
+    other["model"] = "gpt-6.3-astra".into();
+    let looks = [read_only("one look"), read_only("another look"), other];
+    let mut tasks = vec![graded(task("edit"), &["C1", "C2"])];
+    tasks.extend(looks);
+    queue(&app, "r", tasks).await;
+    until(&app, "r", "t1", "state", "done").await;
+    let advice = "An independent check needs another model family.";
+    for (by, note) in [
+        (
+            [Some("w2"), None],
+            "w2 and w1 both run on Anthropic models.",
+        ),
+        (
+            [Some("w3"), Some("w2")],
+            "w2, w3 and w1 all run on Anthropic models.",
+        ),
+        ([Some("w4"), None], ""),
+    ] {
+        let one = |(id, by)| json!({"id":id,"result":"unknown","evidence":"x","by":by});
+        let grades: Vec<_> = ["C1", "C2"].into_iter().zip(by).map(one).collect();
+        let args = json!({"task":"t1","grades":grades});
+        let reply = lead(&app, "r", "task_grade", args).await.unwrap();
+        let next = reply["next"].as_str().unwrap();
+        assert_eq!(next.contains(advice), !note.is_empty(), "{by:?}: {next}");
+        has(next, &[note], &[]);
+    }
+});
 
 isolated_test!(what_is_graded_stays_in_the_words_of_the_task, async {
     let app = open(":memory:").await;
@@ -851,6 +933,7 @@ isolated_test!(no_agent_ever_hears_that_its_work_is_graded, async {
             ("worker_status", json!({"worker":"w2"})),
             ("task_retry", json!({"task":"t1"})),
             ("task_retry", json!({"task":"t3"})),
+            ("task_retry", json!({"task":"t1","fresh":true})),
             ("task_claim", json!({"task":"t1"})),
             ("task_cancel", json!({"task":"t1"})),
             ("task_done", json!({"summary":"x","grades":grades})),

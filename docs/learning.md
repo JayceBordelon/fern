@@ -85,10 +85,10 @@ These ship with Fern. They don't change as you work, only when you update.
 
 - The Orchestrator follows [built-in rules](../prompts/driver.txt):
   - Connected work stays with one agent.
-  - Each task is written so that its agent can start without asking.
+  - Each task is written for somebody who knows nothing else.
   - Work is accepted only when every criterion passes, on evidence anyone can repeat.
   - The effort is the lowest it is confident in.
-  - Independent reviews stay apart until all are collected.
+  - Independent reviews go to another model family and stay apart until all are collected.
   - Failures are recorded before a retry, and your decisions are left to you.
 - Each agent gets one of 19 [roles](multi-model.md#roles), whose short instructions open its brief.
 

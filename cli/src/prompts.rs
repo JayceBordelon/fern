@@ -171,6 +171,10 @@ mod tests {
             include_str!("../../prompts/earlier-work.txt"),
             &["FERN_BRANCH", "FERN_OPEN"],
         ),
+        (
+            include_str!("../../prompts/earlier-work-fresh.txt"),
+            &["FERN_OPEN"],
+        ),
     ];
 
     /// The placeholder words in a template, in order of appearance.

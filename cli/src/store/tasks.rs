@@ -94,6 +94,8 @@ pub(crate) struct Extra {
     pub route: Option<Value>,
     /// The agent of the attempt a retry follows.
     pub previous: Option<String>,
+    /// The approach before failed, so the agent of the latest retry starts without the earlier work.
+    pub fresh: bool,
     /// The next launch repeats `route` because the last one produced nothing.
     pub same_route: bool,
     /// A launch that produced nothing has already been queued again once.
