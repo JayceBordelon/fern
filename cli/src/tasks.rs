@@ -518,15 +518,6 @@ impl Item {
         let effort = optional(args, "effort")?;
         let workspace = optional(args, "workspace")?;
         workspace::own(kind, args)?;
-        let flag = |key: &str| {
-            args.get(key)
-                .filter(|v| !v.is_null())
-                .map(|v| {
-                    v.as_bool()
-                        .with_context(|| format!("{key} must be a boolean."))
-                })
-                .transpose()
-        };
         let mut after = Vec::new();
         if let Some(list) = args.get("after").filter(|v| !v.is_null()) {
             for value in list
@@ -567,13 +558,23 @@ impl Item {
             model: model.map(Into::into),
             effort: effort.map(Into::into),
             workspace: workspace.map(Into::into),
-            full: flag("full_access")?,
+            full: flag(args, "full_access")?,
             cwd: cwd.map(Into::into),
             after,
-            hold: flag("hold")?.unwrap_or(false),
+            hold: flag(args, "hold")?.unwrap_or(false),
             title,
         })
     }
+}
+
+fn flag(args: &Value, key: &str) -> Result<Option<bool>> {
+    args.get(key)
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_bool()
+                .with_context(|| format!("{key} must be a boolean."))
+        })
+        .transpose()
 }
 
 fn writes(kind: &str, workspace: Option<&str>) -> bool {
@@ -609,6 +610,34 @@ impl Creator {
         );
         Ok(())
     }
+}
+
+/// What the Orchestrator should know about tasks that start in a worktree of their own, as `(id, folder)`:
+/// they start from the last commit, so changes after it are missing there.
+async fn uncommitted(lead: &str, tasks: Vec<(String, String)>) -> Option<String> {
+    let mut folders: Vec<(String, Vec<String>)> = Vec::new();
+    for (id, folder) in tasks {
+        match folders.iter_mut().find(|(f, _)| *f == folder) {
+            Some((_, ids)) => ids.push(id),
+            None => folders.push((folder, vec![id])),
+        }
+    }
+    let mut notes = Vec::new();
+    for (folder, ids) in folders {
+        // Without Git the task gets a copy of the folder as it is.
+        let changes = failures::git(&folder, &["status", "--porcelain"]).await;
+        if changes.is_ok_and(|out| !out.is_empty()) {
+            let folder = match Path::new(&folder) == Path::new(lead) {
+                true => "Your folder",
+                false => &folder,
+            };
+            let ids = ids.join(", ");
+            notes.push(format!(
+                "{folder} has uncommitted changes that {ids} will not see."
+            ));
+        }
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 /// Refuses models that cannot start now, all of them at once, and names those that can.
@@ -950,7 +979,7 @@ impl Daemon {
             .context("Queue 1 to 20 tasks in tasks.")?;
         let lead_cwd = std::env::current_dir()?.to_string_lossy().into_owned();
         let facts = self.facts().await?;
-        let ids = {
+        let (ids, own) = {
             let _guard = self.workers.changes.lock().await;
             ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
             let creator = self.creator(run, caller).await?;
@@ -1078,9 +1107,16 @@ impl Daemon {
                     Some(waits_on(&known, &task).unwrap_or_else(|| self.idle_reason(run)));
                 rows.push(task);
             }
+            // An agent has to commit before it may queue one of these.
+            let own: Vec<_> = rows
+                .iter()
+                .filter(|t| creator.is_none() && workspace::apart(t).unwrap_or(false))
+                .filter_map(|t| Some((t.id.clone(), t.cwd.clone()?)))
+                .collect();
             self.save_tasks(rows).await?;
-            ids
+            (ids, own)
         };
+        let note = uncommitted(&lead_cwd, own).await;
         self.start_queued().await;
         let tasks = self.store.tasks(Some(run.into())).await?;
         let rows: Vec<_> = ids
@@ -1106,7 +1142,11 @@ impl Daemon {
                 row
             })
             .collect();
-        Ok(json!({"tasks":rows}))
+        let mut reply = json!({"tasks":rows});
+        if let Some(note) = note {
+            reply["note"] = note.into();
+        }
+        Ok(reply)
     }
 
     fn idle_reason(&self, run: &str) -> String {
@@ -1226,7 +1266,10 @@ impl Daemon {
     }
 
     async fn task_retry(self: &Arc<Self>, run: &str, caller: &str, args: &Value) -> Result<Value> {
-        only_fields(args, &["task", "prompt", "model", "effort"])?;
+        let fields = ["task", "prompt", "model", "effort", "fresh"];
+        // Only the Orchestrator judges an approach, so an agent has no `fresh`.
+        only_fields(args, &fields[..if caller == LEAD { 5 } else { 4 }])?;
+        let fresh = flag(args, "fresh")?.unwrap_or(false);
         let (model, effort) = (optional(args, "model")?, optional(args, "effort")?);
         let facts = self.facts().await?;
         let id = {
@@ -1298,6 +1341,7 @@ impl Daemon {
                 rubric.work(from);
             }
             task.extra.previous = task.claimed_by.take().filter(|w| w != LEAD);
+            task.extra.fresh = fresh;
             task.extra.output = false;
             task.extra.reported = false;
             task.extra.failure_reported = false;
@@ -1516,10 +1560,37 @@ impl Daemon {
             let mut next = rubric.clone();
             next.grade(grades, LEAD, may_check, now_ms())?;
             task.extra.rubric = Some(next);
-            self.decide(&tasks, task).await?
+            let kin = self.same_provider(&task, grades);
+            let mut reply = self.decide(&tasks, task).await?;
+            if let (Some(kin), Value::String(next)) = (kin, &mut reply["next"]) {
+                next.push(' ');
+                next.push_str(&kin);
+            }
+            reply
         };
         self.start_queued().await;
         Ok(reply)
+    }
+
+    /// Agents that checked work done on a model of their own provider, as a note for the Orchestrator.
+    fn same_provider(&self, task: &Task, grades: &Value) -> Option<String> {
+        let did = task.claimed_by.as_deref()?;
+        let provider = self.workers.provider(&task.run, did)?;
+        let grades = grades.as_array()?.iter();
+        let mut agents: Vec<_> = grades
+            .filter_map(|g| g["by"].as_str())
+            .filter(|by| self.workers.provider(&task.run, by) == Some(provider))
+            .collect();
+        agents.sort_unstable();
+        agents.dedup();
+        let (last, others) = agents.split_last()?;
+        let checked = match others {
+            [] => format!("{last} and {did} both"),
+            _ => format!("{}, {last} and {did} all", others.join(", ")),
+        };
+        Some(format!(
+            "{checked} run on {provider} models. An independent check needs another model family."
+        ))
     }
 
     /// Changes, adds or drops a criterion of a task that is not accepted.

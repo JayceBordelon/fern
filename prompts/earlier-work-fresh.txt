@@ -1,0 +1,3 @@
+Somebody tried this task before and the approach did not work. Start again from your own checkout and do not copy it. What went wrong:
+
+FERN_OPEN

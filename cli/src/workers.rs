@@ -5,7 +5,6 @@ use crate::{
     failures, harness, local, now_ms,
     process::Descendants,
     router,
-    rubric::Rubric,
     store::{
         projects::Folder,
         tasks::{State, Task},
@@ -247,6 +246,14 @@ impl Worker {
     fn model(&self) -> &str {
         text(&self.route["model"])
     }
+    /// Who makes its model, whichever client runs it.
+    fn provider(&self) -> &'static str {
+        match self.harness() {
+            _ if self.model().starts_with("claude-") => "Anthropic",
+            "codex" => "OpenAI",
+            _ => "Google",
+        }
+    }
     /// One ledger line about the latest attempt, or none without a workspace to file it under. Its
     /// source is who acted: the user, the orchestrator or the worker itself. The model is always the
     /// worker's, never the driver's. Titles, prompts, replies, errors and paths stay out.
@@ -383,12 +390,10 @@ impl Worker {
 
     /// The agent record Fern stores for this worker. Each start and resume sends it again.
     fn agent(&self) -> Value {
-        let family = if self.model().starts_with("claude-") {
-            "anthropic"
-        } else if self.harness() == "codex" {
-            "openai"
-        } else {
-            "neutral"
+        let family = match self.provider() {
+            "Anthropic" => "anthropic",
+            "OpenAI" => "openai",
+            _ => "neutral",
         };
         json!({"run_id":self.run,"agent_id":self.id,"role":self.role,"title":self.title,"family":family,"model":self.model(),
             "effort":self.route["effort"],"effort_source":self.route["effort_source"],
@@ -529,6 +534,9 @@ impl Workers {
     }
     pub(crate) fn with_id(&self, run: &str, id: &str) -> bool {
         self.with(run, id, |_| ()).is_ok()
+    }
+    pub(crate) fn provider(&self, run: &str, id: &str) -> Option<&'static str> {
+        self.with(run, id, |w| w.provider()).ok()
     }
     pub(crate) fn child_of(&self, run: &str, id: &str, creator: &str) -> bool {
         self.with(run, id, |w| w.creator == creator)
@@ -734,13 +742,7 @@ impl Daemon {
         {
             return Ok(Claim::Failed(error.to_string(), None));
         }
-        let own = workspace::own(
-            &task.kind,
-            &match &task.workspace {
-                Some(workspace) => json!({"workspace":workspace}),
-                None => json!({}),
-            },
-        )?;
+        let own = workspace::apart(task)?;
         if let Err(error) = disk::guard(&cwd).await {
             return Ok(match disk::waits(&error) {
                 Some(why) => Claim::Refused(why),
@@ -845,7 +847,8 @@ impl Daemon {
         let place = workspace::Place::plan(&cwd, &run_dir, &id, own).await?;
         let mut request = format!("{}\n\n{}", text(&spec["preamble"]), task.brief);
         // Not part of `prompt`, which a failure report holds.
-        if let Some(earlier) = task.extra.rubric.as_ref().and_then(Rubric::earlier) {
+        let rubric = task.extra.rubric.as_ref();
+        if let Some(earlier) = rubric.and_then(|r| r.earlier(task.extra.fresh)) {
             request.push_str(&format!("\n\n{earlier}"));
         }
         if let Some(note) = &place.note {

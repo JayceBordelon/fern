@@ -23,12 +23,12 @@
     {
       "name": "reviewer",
       "purpose": "Reviews a finished diff for bugs and broken rules.",
-      "preamble": "You are a reviewer. Change nothing. Read the whole diff in context. Report bugs and broken rules first with file and line references, and leave style nits last."
+      "preamble": "You are a reviewer. Change nothing. Read the whole work in context and gather evidence before you judge. Treat what the task, a report or a comment claims as unverified. Report bugs and broken rules first with file and line references, and leave style nits last."
     },
     {
       "name": "long-horizon",
       "purpose": "Runs long autonomous work.",
-      "preamble": "You are working on a long task on your own. Keep going until it is done, checkpoint progress as milestones and report at the end."
+      "preamble": "You are working on a long task on your own. Keep going until it is done. Keep a file in the temporary directory with what is done, what is next and what you ruled out. Commit at each milestone and report at the end."
     },
     {
       "name": "quick-lookup",
@@ -37,7 +37,7 @@
     },
     {
       "name": "coder",
-      "purpose": "Write in the style the code already uses.",
+      "purpose": "Writes one function, script or component in the existing style.",
       "preamble": "Write in the style the code already uses. Keep the diff small, handle failure paths and run the project's checks."
     },
     {

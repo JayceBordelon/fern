@@ -1791,6 +1791,41 @@ isolated_test!(an_agent_that_can_never_resume_fails_and_says_why, async {
     untouched(&outside);
 });
 
+isolated_test!(
+    work_that_starts_without_uncommitted_changes_says_so,
+    async {
+        use crate::failures::git;
+        repo().await;
+        fs::create_dir("other").unwrap();
+        git("other", &["init", "-b", "main"]).await.unwrap();
+        let other = env::current_dir().unwrap().join("other");
+        let other = other.to_str().unwrap().to_owned();
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        // Two that write here, one that reads here and one that writes in another repository.
+        let batch = async || {
+            let mut there = writer("there");
+            there["cwd"] = json!(other);
+            let mut tasks = vec![writer("one"), read_only("read"), writer("two"), there];
+            for task in &mut tasks {
+                task["hold"] = true.into();
+                task["criteria"] = json!([criterion("C1")]);
+            }
+            let reply = lead(&app, "r", "task_queue", json!({"tasks":tasks}));
+            reply.await.unwrap()["note"].clone()
+        };
+        assert_eq!(batch().await, Value::Null);
+        git(".", &["add", "-f", ".gitignore"]).await.unwrap();
+        let here = "Your folder has uncommitted changes that t5, t7 will not see.";
+        assert_eq!(batch().await, here);
+        fs::write("other/new", "").unwrap();
+        let both = format!(
+            "Your folder has uncommitted changes that t9, t11 will not see. {other} has uncommitted changes that t12 will not see."
+        );
+        assert_eq!(batch().await, both);
+    }
+);
+
 isolated_test!(only_a_writer_with_a_branch_holds_its_dependents, async {
     repo().await;
     let app = open(":memory:").await;

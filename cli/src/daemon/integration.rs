@@ -131,6 +131,7 @@ fn private_home(test: &str) -> (tempfile::TempDir, Vec<(&'static str, OsString)>
     if test.ends_with("failed_workspace_start")
         || test.contains("::queue::")
         || test.ends_with("where_the_work_is")
+        || test.contains("::a_fresh_retry_")
         || test.contains("during_the_checkout")
     {
         let git = env::split_paths(&env::var_os("PATH").unwrap())
@@ -139,7 +140,7 @@ fn private_home(test: &str) -> (tempfile::TempDir, Vec<(&'static str, OsString)>
             .unwrap();
         std::os::unix::fs::symlink(git, home.path().join("git")).unwrap();
     }
-    if test.contains("::choice::") {
+    if test.contains("::choice::") || test.contains("_same_provider_") {
         choice::clients(home.path());
     } else if test.contains("::queued_")
         || test.ends_with("codex_reconnect")

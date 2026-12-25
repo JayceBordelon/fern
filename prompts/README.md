@@ -36,6 +36,7 @@ The "Loaded in" paths are under `cli/src/` unless noted.
 | File | Sent | Loaded in |
 |---|---|---|
 | `earlier-work.txt` | Below the task of a new agent on a retry: where the earlier work is and what still has to change | `rubric.rs` |
+| `earlier-work-fresh.txt` | Instead of that, on a retry with `fresh`: what went wrong, without the branch | `rubric.rs` |
 | `reply-question.txt`, `reply-answer.txt` | As the reply hint on a question or answer | `workers/mailbox.rs` |
 | `questions-replied.txt` | To the Orchestrator, below a message of the user: which questions stopped waiting on them | `session/replies.rs` |
 | `question-sent.txt` | As the result of asking a question | `workers/mailbox.rs` |

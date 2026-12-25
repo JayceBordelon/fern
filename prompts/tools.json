@@ -62,7 +62,7 @@
               },
               "prompt": {
                 "type": "string",
-                "description": "The task, so clear that the agent can start without asking: the goal, every requirement with its number, name or format, what is out of bounds, what to deliver and how to check it",
+                "description": "The task for someone who knows nothing else: the goal, every requirement with its number, name or format, the files that matter and why, dead ends you verified, what is out of bounds, which decisions are the agent's and which it must ask about, what to deliver and how to tell that it is done.",
                 "maxLength": 16384
               },
               "kind": {
@@ -109,7 +109,7 @@
               },
               "effort": {
                 "type": "string",
-                "description": "The lowest level you are confident in. Omit it for the model's default, which fits most work. high fits hard work, max only if a mistake could lose data or go unnoticed, the cause is still unknown after somebody looked, or a lower effort fell short.",
+                "description": "The lowest level you are confident in. Omit it for the model's default, which routing_guide names. Take max only if a mistake could lose data or go unnoticed, the cause is still unknown after somebody looked, or a lower effort fell short.",
                 "enum": [
                   "low",
                   "medium",
@@ -201,7 +201,7 @@
         },
         "prompt": {
           "type": "string",
-          "description": "The task, so clear that the agent can start without asking: the goal, every requirement with its number, name or format, what is out of bounds, what to deliver and how to check it",
+          "description": "The task for someone who knows nothing else: the goal, every requirement with its number, name or format, the files that matter and why, dead ends you verified, what is out of bounds, which decisions are the agent's and which it must ask about, what to deliver and how to tell that it is done.",
           "maxLength": 16384
         },
         "model": {
@@ -238,7 +238,7 @@
         },
         "prompt": {
           "type": "string",
-          "description": "The task, so clear that the agent can start without asking: the goal, every requirement with its number, name or format, what is out of bounds, what to deliver and how to check it",
+          "description": "The task for someone who knows nothing else: the goal, every requirement with its number, name or format, the files that matter and why, dead ends you verified, what is out of bounds, which decisions are the agent's and which it must ask about, what to deliver and how to tell that it is done.",
           "maxLength": 16384
         },
         "model": {

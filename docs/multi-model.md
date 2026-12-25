@@ -63,7 +63,7 @@ When the agent is done:
 
 1. The Orchestrator checks the work against each criterion and records pass, fail or unknown with evidence through `task_grade`.
 2. A fail counts once a second look confirms it. Unknown is not a pass.
-3. What fails goes back as an ordinary follow-up that says what is wrong, where, what is required and how to reproduce it. `worker_send` gives it to the same agent, `task_retry` to a new one.
+3. What fails goes back as an ordinary follow-up that says what is wrong, where, what is required and how to reproduce it. `worker_send` gives it to the same agent, `task_retry` to a new one. With `fresh` the new agent starts from the base again: it reads what went wrong, but not where the earlier work is.
 4. The task is accepted once every criterion passes. Only then do tasks that wait on it with `after` start.
 
 - A task has 3 attempts ([`limits.attempts`](config.md#limits)). After the last one the Orchestrator tells you what still fails and asks how to go on.
@@ -85,10 +85,10 @@ The Orchestrator has these for every task. An agent that may queue child tasks h
 
 | Tool | What it does |
 |---|---|
-| `task_queue` | Queue tasks. Returns each ID, state, position and reason, plus the agent and settings of those already started |
+| `task_queue` | Queue tasks. Returns each ID, state, position and reason, plus the agent and settings of those already started. A note names the Orchestrator's tasks that will miss uncommitted changes in their folder, because a worktree starts from the last commit |
 | `task_list` | Show tasks with state, reason and parent, and each agent's model, effort, access, workspace, progress, estimated cost and open questions |
 | `task_release` | Start a held task, or change the kind, prompt, model or effort of one that hasn't started |
-| `task_retry` | Queue a task again that failed, was interrupted, failed a criterion or was reported with `report_failure`, optionally with another prompt, model or effort |
+| `task_retry` | Queue a task again that failed, was interrupted, failed a criterion or was reported with `report_failure`, optionally with another prompt, model or effort. The Orchestrator can set `fresh`, for when the approach failed |
 | `task_cancel` | Cancel a task and every task queued beneath it, or give up finished work that is not accepted |
 | `task_claim`, `task_done` | Take a queued task and record a result. The Orchestrator can take only one that no agent has worked on, and that work isn't graded |
 | `worker_status` | Read an agent's latest reply and what it answers, history, open questions, pending and unanswered messages or error |
@@ -99,7 +99,7 @@ Only the Orchestrator:
 | Tool | What it does |
 |---|---|
 | `rubric_guide` | Read how to write criteria, with examples for each kind of work, and which areas failed in this project |
-| `task_grade` | Record pass, fail or unknown with evidence for each criterion. With only the task, it returns the criteria and the grading rules |
+| `task_grade` | Record pass, fail or unknown with evidence for each criterion. With only the task, it returns the criteria and the grading rules. A note says when an agent named in `by` runs on a model of the same provider as the one that did the work |
 | `task_amend` | Change, add or drop a criterion, with a reason |
 | `worker_send` | [Message](messages.md#send-a-message) one agent or `*`, or answer a question with `re` |
 | `worker_stop` | Stop a working or waiting agent and cancel its task tree |
@@ -141,10 +141,10 @@ The Orchestrator's [prompt](../prompts/driver.txt) tells it to:
 
 - Read `routing_guide` before it first queues, and again when a task fails or a model is refused.
 - Take the model it is confident will do the task, and a stronger one when in doubt. Price and quota left only decide between models it trusts equally.
-- Take the lowest effort it is confident in. The model's default fits most work and `high` hard work.
+- Take the lowest effort it is confident in. Defaults differ between models, and `routing_guide` names them.
 - Take `max` only if a mistake could lose data or go unnoticed, the cause is still unknown after somebody looked or a lower effort fell short.
 - Use a model or effort you name, and otherwise a preference in your notes.
-- Have an independent review done by another model than the one that did the work.
+- Have an independent review done by another model family, or at least another model, than the one that did the work.
 
 Fern only checks that the model can start:
 
