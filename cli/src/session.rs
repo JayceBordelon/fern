@@ -4,6 +4,7 @@
 pub(crate) mod base;
 mod event_log;
 mod queue;
+mod replies;
 mod reports;
 mod restart;
 
@@ -198,8 +199,8 @@ struct Turn {
     refused: bool,
     /// The last message of an agent it opened with, until the client has them.
     letter: Option<i64>,
-    /// What the user wrote, until the client has it. It can hold a lasting correction.
-    said: Option<String>,
+    /// The user's message, until the client has it.
+    said: Option<Waiting>,
     /// The message for the client, as long as another try cannot repeat any work.
     again: Option<(String, Vec<String>)>,
     /// The client reported that it used no tokens.
@@ -1087,7 +1088,7 @@ impl Hub {
                     self.took(through).await;
                 }
                 if let Some(said) = said {
-                    self.learn(said).await;
+                    self.accepted(said).await;
                 }
             }
             "steered" => {

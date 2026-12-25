@@ -834,7 +834,8 @@ for line in sys.stdin:
             if value == "late-steer":
                 send(dict(type="assistant",message=dict(id="m",content=[dict(type="text",text="First answer")])))
             extra = json.loads(sys.stdin.readline())
-            assert read(extra["message"]["content"]) == "more"
+            # Fern can add a note about questions below it.
+            assert read(extra["message"]["content"]).split("\n")[0] == "more"
             # Neither a tool result nor an agent's user row is a receipt.
             send(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="t")])))
             send(dict(type="user",agent_id="a",message=dict(content="more")))

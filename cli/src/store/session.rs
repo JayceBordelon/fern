@@ -81,6 +81,9 @@ pub(crate) struct Waiting {
     /// The message was handed over, and nothing has confirmed it.
     pub sent: bool,
     pub paused: Option<Pause>,
+    /// The questions this message replies to, chosen each time it is handed over.
+    #[serde(skip)]
+    pub replies: Vec<i64>,
 }
 
 /// What one step changes. All of it is stored, or nothing.
@@ -403,6 +406,7 @@ mod tests {
             images: vec!["data:image/png;base64,AA==".into()],
             sent: false,
             paused: (position == 0).then_some(Pause::Stopped),
+            replies: Vec::new(),
         }
     }
     fn seqs(rows: &[Value]) -> Vec<i64> {

@@ -51,6 +51,8 @@ Messages between agents that aren't parent and child:
 - A question to another agent, parent or child included, with no answer after two minutes also goes to the Orchestrator. It is the same question under a second number.
 - A question closes unanswered once its asker finishes its task or stops.
 - Only your decisions reach you: the Orchestrator marks the question with `refer_to_user`, asks in chat and passes your reply on.
+- The question stops waiting on you once the Orchestrator's client has your next message, or when it is answered or closed. A message that quotes a question, as **Reply in chat** does, counts for that one only. Any other counts for all of them, except a Claude Code command such as `/compact`.
+- It stays open for the agent. Fern adds a note for the Orchestrator below your message, which names the questions and says to pass the answer on or to call `refer_to_user` again. The chat doesn't show the note.
 - A Claude Code agent is asked to keep its turn open while it waits, and Codex and Antigravity agents end theirs. A turn that ends with a question open leaves the agent waiting without a slot.
 
 ## Delivery

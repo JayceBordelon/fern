@@ -262,6 +262,14 @@ impl Daemon {
         }
         Ok(json!({"agent":agent,"seq":seq,"referred":true}))
     }
+    /// Tells the viewers that the user replied to these questions. They stay open for who asked.
+    pub(crate) async fn end_referrals(&self, run: &str, asked: Vec<i64>) -> Result<()> {
+        let _log = self.log.lock().await;
+        for row in self.store.end_referrals(run.into(), asked).await? {
+            let _ = self.publish.send(Arc::new(row));
+        }
+        Ok(())
+    }
     pub(crate) async fn publish_row(&self, row: Value) {
         let _log = self.log.lock().await;
         let _ = self.publish.send(Arc::new(row));

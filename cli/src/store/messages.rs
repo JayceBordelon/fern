@@ -191,8 +191,8 @@ const CLOSE: &str = "json_set(json_remove(message,'$.referred'),'$.closed',json(
 /// The question `?2` of run `?1` and its copy to the Orchestrator.
 const BOTH: &str = "run_id = ?1 AND (seq = ?2 OR json_extract(message,'$.escalated_from') = ?2)";
 
-/// A question stops being referred to the user once someone answers it or its asker ends. The
-/// answer remembers it, in case it never arrives.
+/// A question stops being referred to the user once someone answers it or its asker ends, or with
+/// `end_referrals` once the user replied. The answer remembers it, in case it never arrives.
 pub(super) fn settle_referrals(tx: &Transaction<'_>, msg: &mut Value) -> Result<Vec<Value>> {
     let asker = if msg["kind"] == "done" {
         msg["from"].as_str()
@@ -404,6 +404,44 @@ impl Store {
                 .with_context(|| format!("Question #{seq} is not a question from {agent}."))?;
             open_question(&db.conn, &run, &to, &agent, seq)?;
             change(&db.conn, REFER, BOTH, params![run, original])
+        })
+        .await
+    }
+
+    /// The questions of a run that wait on the user, each with its asker. With `quoted`, only the
+    /// one with that number.
+    pub(crate) async fn referred(
+        &self,
+        run: String,
+        quoted: Option<i64>,
+    ) -> Result<Vec<(String, Question)>> {
+        self.call(move |db| {
+            let mut stmt = db.conn.prepare_cached(
+                "SELECT agent_id, max(seq), coalesce(json_extract(message,'$.escalated_from'), seq) AS asked
+                 FROM events WHERE run_id = ?1 AND message IS NOT NULL AND kind = 'question'
+                 GROUP BY asked HAVING max(json_extract(message,'$.referred'))
+                   AND (?2 IS NULL OR max(seq = ?2)) ORDER BY asked",
+            )?;
+            let found = stmt.query_map(params![run, quoted], |r| {
+                let (re, asked) = (r.get(1)?, r.get(2)?);
+                Ok((r.get(0)?, Question { re, asked }))
+            })?;
+            Ok(found.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Ends the mark of these questions, which stay open. Returns the rows to send again.
+    pub(crate) async fn end_referrals(&self, run: String, asked: Vec<i64>) -> Result<Vec<Value>> {
+        self.call(move |db| {
+            change(
+                &db.conn,
+                SETTLE,
+                "run_id = ?1 AND json_extract(message,'$.referred')
+                 AND coalesce(json_extract(message,'$.escalated_from'), seq)
+                   IN (SELECT value FROM json_each(?2))",
+                params![run, json!(asked)],
+            )
         })
         .await
     }
@@ -1045,6 +1083,12 @@ mod tests {
         let referred = store.refer_question(run(), "w1".into(), first).await?;
         assert_eq!(referred.len(), 1);
         took.push(("refer_question", busy() - start));
+        let start = busy();
+        assert_eq!(store.referred(run(), None).await?.len(), 1);
+        took.push(("referred", busy() - start));
+        let start = busy();
+        assert_eq!(store.end_referrals(run(), vec![first]).await?.len(), 1);
+        took.push(("end_referrals", busy() - start));
         let start = busy();
         let sent = write(store, answer("w2", "w1", first)).await?;
         took.push(("answer", busy() - start));

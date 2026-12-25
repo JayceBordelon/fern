@@ -2166,6 +2166,11 @@ fn a_full_question_fits_without_raising_the_user_draft_limit() {
     assert!(input_fits(&relay, &[]));
     assert!(!input_fits(&text, &[]));
     assert!(!input_fits(&relay, &["picture".into()]));
+    // Fern can still add a note below the longest message.
+    let (longest, note) = ("x".repeat(LIMIT), "x".repeat(NOTE));
+    assert!(check_input("claude", &longest, &[]).is_ok());
+    assert!(check_input("claude", &(longest.clone() + "x"), &[]).is_err());
+    assert!(input_fits(&(longest + &note), &[]));
 }
 
 #[tokio::test]
