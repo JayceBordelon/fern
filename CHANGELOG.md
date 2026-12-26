@@ -2,6 +2,28 @@
 
 Every release of Fern, newest first. The format follows Keep a Changelog, and versions follow semantic versioning.
 
+## [1.2.0] - 2026-12-25
+
+Fern records how each task went and shows the Orchestrator what worked in your project. If you also use the standalone CLI, update both to 1.2.0.
+
+**Before upgrading**, finish active work, choose **Stop Fern and all agents** under **Settings > Advanced** and quit Desktop. With only the CLI, run `fern stop`. Back up `fern.db` and any `fern.db-wal` and `fern.db-shm` files beside it, and keep the old app. The database stays at v18 and gains three tables, which 1.1.0 ignores. To [go back](https://fern-agent.com/docs/#go-back), restore the previous app and its matching backup together.
+
+### Results of tasks
+
+- Fern keeps the prompt, model, effort, tokens, estimated cost and outcome of each agent's work on a task, by project. They stay on your computer for 180 days, at most the 2,000 newest. The finished tasks still stored from 1.1.0 become the first records.
+- `routing_guide` shows the Orchestrator how much of each model's work was accepted at once in this project, and `rubric_guide` what went back and in which areas. Fern decides nothing from them.
+- This is on by default. **Settings > Personalization > Keep results of tasks** turns it off and, once you confirm, deletes every record. **Settings > Event log > Delete…** also deletes those of the open project.
+
+### Orchestrator and agents
+
+- New rules for the Orchestrator and its agents. Tasks name the files that matter and which decisions are the agent's. Reviewers treat claims as unverified, and long work keeps notes and commits at each milestone.
+- `task_retry` takes `fresh`, for when the approach failed: the new agent starts from the base and reads what went wrong, but not where the earlier work is.
+- `task_queue` names the tasks that will miss uncommitted changes in their folder. `task_grade` says when the checker and the author run on models of one provider.
+
+### Fixes
+
+- The card of an agent's question goes once the Orchestrator has your reply in chat. It used to stay until the Orchestrator answered the agent.
+
 ## [1.1.0] - 2026-12-23
 
 Fern keeps one session, and the Orchestrator chooses the model and effort of every task. Fern Desktop bundles its own daemon. If you also use the standalone CLI, update both to 1.1.0.

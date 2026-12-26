@@ -128,7 +128,7 @@ An older version may open the newer database, but it ignores what the newer vers
 2. Stop Fern and quit, as in step 1 of the upgrade.
 3. Move `fern.db`, `fern.db-wal` and `fern.db-shm` to another folder, whichever exist. Then copy the backup to their place.
 4. On a Mac, delete the new app and put back the one you kept. On Linux, unpack the archive of [the older release](https://github.com/JayceBordelon/fern/releases) as you did the new one.
-5. For a standalone `fern`, name the version: `curl -fsSL https://fern-agent.com/install | FERN_VERSION=1.0.2 sh`.
+5. For a standalone `fern`, name the version: `curl -fsSL https://fern-agent.com/install | FERN_VERSION=1.1.0 sh`.
 
 ## Remove
 
