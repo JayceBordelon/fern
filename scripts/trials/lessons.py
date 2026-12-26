@@ -151,11 +151,11 @@ def version(name):
     return hashlib.sha256(json.dumps([prompt(task, "with"), task["files"], CHECK + task["check"]]).encode()).hexdigest()[:12]
 
 
-def check(task, folder):
-    """Why the result is wrong, or None. It runs the agent's code, so it may only write to its own folder."""
+def check(task, folder, *more):
+    """Why the result is wrong, or None. `more` are further arguments of the check. It runs the agent's code, so it may only write to its own folder."""
     with tempfile.TemporaryDirectory(prefix="check-") as own:
         own = os.path.realpath(own)
-        command = [sys.executable, "-I", "-B", "-c", CHECK + task["check"], str(folder)]
+        command = [sys.executable, "-I", "-B", "-c", CHECK + task["check"], str(folder), *more]
         if shutil.which("sandbox-exec"):
             rules = f'(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "{own}"))'
             command = ["sandbox-exec", "-p", rules, *command]
@@ -256,15 +256,15 @@ def verdict(rescue, harm, without, with_lessons):
     return "Automatic delivery may go ahead: harm is not above rescue, and the cost is within the limit or buys a better result."
 
 
-def tally(runs):
+def tally(runs, variants=VARIANTS):
     """The numbers of some runs. Only pairs in which both ended with a result count."""
     pairs = {}
     for run in runs:
         if "technical" not in run:
             pairs.setdefault((run["name"], run["trial"]), {})[run["variant"]] = run
     pairs = {key: pair for key, pair in sorted(pairs.items()) if len(pair) == 2}
-    ways = [(pair["without"]["passed"], pair["with"]["passed"]) for pair in pairs.values()]
-    median = lambda key: [statistics.median(pair[variant][key] for pair in pairs.values()) if pairs else 0 for variant in VARIANTS]
+    ways = [tuple(pair[variant]["passed"] for variant in variants) for pair in pairs.values()]
+    median = lambda key: [statistics.median(pair[variant][key] for pair in pairs.values()) if pairs else 0 for variant in variants]
     return {
         "pairs": len(pairs), "passed": [sum(way[n] for way in ways) for n in (0, 1)],
         "rescue": ways.count((False, True)), "harm": ways.count((True, False)),
@@ -294,18 +294,20 @@ def summary(out):
     print("\n".join(lines))
 
 
-def paired(args):
+def run_pairs(args, tasks, variants, head, play, summary):
+    """Plays every task in both variants, what is missing in --out. `head` says what a run is, with its version.
+    `args.lost` is what runs without a file have cost."""
     args.out.mkdir(parents=True, exist_ok=True)
-    lock, spent, todo = threading.Lock(), 0, []
+    lock, spent, todo = threading.Lock(), args.lost, []
     for trial in range(1, args.times + 1):
-        for number, name in enumerate(TASKS):
+        for number, name in enumerate(tasks):
             # Neither variant is always the first.
-            for variant in VARIANTS[:: 1 if (number + trial) % 2 else -1]:
+            for variant in variants[:: 1 if (number + trial) % 2 else -1]:
                 file = args.out / f"{name}-{trial}-{variant}.json"
                 if file.exists():
                     old = json.loads(file.read_text())
                     spent += old["spent"]
-                    if (old["version"], old["model"], old["dry"]) != (version(name), args.model, args.dry):
+                    if any(old[key] != head(name, variant)[key] for key in ("version", "model", "dry")):
                         sys.exit(f"{file} is a run of another version of the task, or of another model. Choose another --out.")
                 elif not args.case or name in args.case:
                     todo.append((file, name, trial, variant))
@@ -318,12 +320,11 @@ def paired(args):
             with lock:
                 if spent >= args.usd:
                     return False
-            tries.append(attempt(name, variant, args.model, args.dry))
+            tries.append(play(name, variant))
             with lock:
                 spent += tries[-1]["usd"]
         run = {
-            "name": name, "group": TASKS[name]["group"], "field": TASKS[name]["field"], "trial": trial, "variant": variant,
-            "model": args.model, "dry": args.dry, "version": version(name), "prompt": prompt(TASKS[name], variant), **tries[-1],
+            "name": name, "trial": trial, "variant": variant, **head(name, variant), **tries[-1],
             "spent": sum(t["usd"] for t in tries), "failed before": [t["technical"] for t in tries[:-1]],
         }
         # Whole or not at all, so an interruption leaves no half file.
@@ -341,6 +342,15 @@ def paired(args):
         sys.exit(f"Stopped: the runs have cost {spent:.2f} USD, and --usd is {args.usd}.")
 
 
+def paired(args):
+    def head(name, variant):
+        task = TASKS[name]
+        return {"group": task["group"], "field": task["field"], "model": args.model, "dry": args.dry,
+            "version": version(name), "prompt": prompt(task, variant)}
+
+    run_pairs(args, TASKS, VARIANTS, head, lambda name, variant: attempt(name, variant, args.model, args.dry), summary)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", choices=["retrieval", "paired", "summary"])
@@ -353,6 +363,7 @@ def main():
     parser.add_argument("--out", type=Path, default=HERE.parents[1] / "dist/trials/lessons")
     parser.add_argument("--dry", action="store_true")
     args = parser.parse_args()
+    args.lost = 0
     if args.what == "retrieval":
         retrieval(args.cases)
     elif args.what == "paired":
