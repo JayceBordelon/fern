@@ -37,3 +37,7 @@ Coverage alone never proves that a test is not needed. Break what its name claim
 - Daemon tests clear their environment. `coverage.patch` passes the coverage and break variables on. Update it when `map.sh` can no longer apply it.
 - A process that is killed writes no coverage, so real numbers are a little higher.
 - `ui_coverage.mjs` is in `desktop/tests/`, because `scripts/` holds no JavaScript.
+
+## Trials
+
+`python3 scripts/tests/lessons_test.py` tests `scripts/trials/lessons.py` with played agents. It needs no model and no build. CI does not run it.
