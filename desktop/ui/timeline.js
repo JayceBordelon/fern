@@ -5,6 +5,7 @@ import {Stream} from "./stream.js";
 import {cleanTerminal, formatOutput} from "./outputs.js";
 import {toolIcon} from "./tool-icons.js";
 import {bindEdit} from "./edits.js"
+import {commandRow,grow} from "./command-row.js"
 
 const el=(tag, value="", cls="")=>{
   const node=document.createElement(tag);
@@ -205,8 +206,8 @@ function split(rows){
 
 // The same code draws a stored row and a live event. Playback never animates.
 export class Timeline {
-  constructor({formatError,restore,cause=()=>{},older=()=>{}}) {
-    this.formatError=formatError;this.restore=restore;this.cause=cause;this.older=older;
+  constructor({formatError,restore,cause=()=>{},older=()=>{},stop=()=>{}}) {
+    this.stop=stop;this.formatError=formatError;this.restore=restore;this.cause=cause;this.older=older;
     this.stream=this.streams();
     this.log=$("transcript");this.root=$("messages");
     // Only the user ends following. Layout moves the page too, and WebKit can go back to a position
@@ -304,7 +305,7 @@ export class Timeline {
     cancelAnimationFrame(this.drawing);this.drawing=null;this.waitingTurns=[];this.more=this.asked=false;
     this.playback={target:null,items:new Map(),stream:this.streams(),turn:null,lastGroup:null,active:new Map(),start:0,playing:true};
     Object.assign(this,{target:this.root,items:new Map(),turn:null,lastGroup:null,active:new Map(),playing:false});
-    this.sequence=0;this.early="";
+    this.sequence=0;this.early="";this.commands=new Map();
     this.state("");
   }
   // Show a stored conversation. The newest turns are there at once, the rest follows in slices.
@@ -357,7 +358,9 @@ export class Timeline {
     for(const name of Object.keys(playback))playback[name]=this[name];
     Object.assign(this,live);
     if(!ready.firstChild)return;
+    const outputs=ready.querySelectorAll(".printed pre");
     this.past.prepend(...ready.childNodes);
+    for(const output of outputs)output.scrollTop=output.scrollHeight;
     // What the reader looks at stays where it is.
     if(this.pulls())this.scroll();
     else{this.left.add(log.scrollTop);this.place(log.scrollHeight-below);}
@@ -368,18 +371,38 @@ export class Timeline {
         const own=row.from==="user", text=own?row.text||imageCount(row.images):"";
         if(own)this.put({id:"user-"+row.id,role:"user",text});
         this.begin(own?row.text:"",modelName(row.model),
-          [effortNames[row.effort],row.from==="background"&&"after background work"].filter(Boolean).join(" · "));
+          [effortNames[row.effort],({background:"after background work",command:"after your command"})[row.from]].filter(Boolean).join(" · "));
         this.start=performance.now()-Math.max(0,Date.now()-(row.at_ms??Date.now()));
         if(row.cause?.length)this.cause(this.turn.identity,row.cause);
         break;
       }
-      case "said":this.put({id:"said-"+row.id,role:"user",text:row.text||imageCount(row.images)});break;
+      case "said":
+        if(row.from==="command"){
+          this.lastGroup=null;
+          this.target.append(el("div","Added the result of "+preview(row.text)+" to this reply.","turn-end"));
+        }else this.put({id:"said-"+row.id,role:"user",text:row.text||imageCount(row.images)});break;
       case "item":this.put(row.item);break;
       case "delta":this.put({id:row.id,text:row.text,role:"assistant"},true);break;
       case "done":this.finish(row.status,row.message,row.ms);break;
+      case "command":case "output":this.command(row);break;
       case "note":this.lastGroup=null;this.target.append(el("div",row.text,"turn-end"));break;
       default:this.update(row);
     }
+  }
+  // A command outlives the turn it started in. Its row can still wait for its place on the page.
+  command(event){
+    const known=this.commands.get(event.id);
+    const row=known?.row??this.waitingTurns.flat().find(row=>row.type==="command"&&row.id===event.id);
+    if(event.type==="output"){if(row)grow(row,event);}
+    else if(row)Object.assign(row,event);
+    else{
+      const drawn={...commandRow(this.stop),row:event};
+      this.commands.set(event.id,drawn);
+      this.lastGroup=null;
+      this.target.append(drawn.node);
+      drawn.show(event);
+    }
+    known?.show(row);
   }
   state(phase,waiting=false,driver="",later=false){
     this.later=later;

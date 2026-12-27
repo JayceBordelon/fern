@@ -14,12 +14,20 @@ impl Hub {
     pub(super) async fn address(&self, message: &mut Waiting) -> Result<String, Fault> {
         let mut wire = message.wire.as_ref().unwrap_or(&message.text).clone();
         message.replies.clear();
+        message.results.clear();
+        // The result of a command answers no question.
+        if message.command.is_some() {
+            return Ok(wire);
+        }
         // Claude Code runs a command such as /compact itself, and a note would change it.
         let command = message.text.split_whitespace().next().unwrap_or_default();
         let command = command.strip_prefix('/').is_some_and(|c| !c.contains('/'));
         if command && self.session.driver == "claude" {
             return Ok(wire);
         }
+        let results;
+        (results, message.results) = self.results(wire.len()).await?;
+        wire.insert_str(0, &results);
         let run = self.session.run.clone();
         let referred = self.app.store.referred(run, quoted(&message.text)).await;
         let referred = referred.map_err(unsaved)?;
@@ -44,6 +52,12 @@ impl Hub {
 
     /// The client has this message of the user.
     pub(super) async fn accepted(&mut self, message: Waiting) {
+        if let Some(command) = message.command {
+            return self.told(vec![command]).await;
+        }
+        if !message.results.is_empty() {
+            self.told(message.results).await;
+        }
         if !message.replies.is_empty() {
             let ended = self
                 .app

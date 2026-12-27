@@ -37,7 +37,7 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, String>;
 pub const GONE: &str = "The client closed the connection.";
-const LIMIT: usize = 128 * 1024;
+pub(crate) const LIMIT: usize = 128 * 1024;
 /// Room for the note that Fern can add below a message of the user.
 const NOTE: usize = 4096;
 /// The daemon bounds a whole JSON record, including its message.

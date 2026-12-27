@@ -18,6 +18,9 @@ impl Hub {
         if self.handing() {
             return Err(fault("busy", "A handoff is running. Stop it first."));
         }
+        if !self.commands.is_empty() {
+            return Err(fault("busy", "A command is running. Stop it first."));
+        }
         match self.waiting.len() {
             0 => {}
             1 => return Err(fault("busy", "1 message waits. Send or remove it first.")),

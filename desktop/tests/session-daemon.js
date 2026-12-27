@@ -129,6 +129,22 @@ export class Daemon {
     this.items = [["f1","Then update the changelog."],["f2","And add the new flag to the settings page."]].map(([id,text]) => ({id,at_ms:Date.now(),text,images:0,status:"queued"}))
     this.hold = "busy"
   }
+  // Commands that the user typed after a `!`. The last one waits for a sign-in in the browser.
+  commanded() {
+    this.past()
+    for (const [id,command,output,end] of [
+      ["k1","git status --short"," M src/region/resolver.ts\n?? notes.md\n",{code:0}],
+      ["k2","npm test -- region","✖ keeps the order of webhooks (12 ms)\n  Expected 3 retries, saw 2.\n\n1 failing\n",{code:1}],
+      ["k3","npm run dev","Listening on port 5173\n",{status:"stopped"}],
+      ["k4","seq 100000",Array.from({length:4000},(_,i) => 96001+i).join("\n")+"\n",{code:0,cut:564894,file:"/work/you/.local/state/fern/commands/raaaa/18.log"}],
+      ["k5","docker compose logs -f","web-1  | ready\n",{status:"interrupted"}],
+      ["k6","npm login","Create your account or sign in at:\nhttps://www.example.org/login?next=/cli/8f3a.\nPress ENTER to open in the browser...",null]
+    ]) {
+      this.command({id,text:"!"+command})
+      this.print(id,output)
+      if (end) this.over(id,end)
+    }
+  }
   // Many turns, as after weeks of use.
   long(count = 2000) {
     const text = "Checked `src/region/resolver.ts` and its callers.\n\n- The cache holds 60 s\n- Reads go to the replica\n\n```ts\nexport const region = (id: string) => cache.get(id) ?? resolve(id)\n```\n\n| Store | Rows |\n|---|---|\n| orders | 48,210 |"
@@ -141,7 +157,7 @@ export class Daemon {
   send(event) { if (!this.down) this.emit?.("session-event",structuredClone(event)) }
   store(row) {
     const full = {seq:++this.seq,...row.type === "turn" && {at_ms:Date.now(),images:0,model:this.model,effort:this.effort,from:"user"},...row}
-    if (row.type === "turn") this.empty = false
+    if (["turn","command"].includes(row.type)) this.empty = false
     const old = row.type === "item" && this.rows.findLastIndex(r => r.type === "item" && r.item.id === row.item.id)
     if (old >= 0 && old !== false && this.live) this.rows[old] = full
     else this.rows.push(full)
@@ -188,6 +204,23 @@ export class Daemon {
     }
     word()
   }
+  command({id,text}) {
+    if (this.seen.has(id)) return
+    this.seen.add(id)
+    this.store({type:"command",id,at_ms:Date.now(),command:text.slice(1).trim(),status:"running",output:""})
+    this.commands()
+  }
+  ran() { return this.rows.filter(row => row.type === "command" && row.status === "running") }
+  commands() { this.send({type:"commands",running:this.ran().length}) }
+  print(id,text) {
+    this.rows.find(row => row.id === id).output += text
+    this.send({type:"output",id,text,cut:0,file:null})
+  }
+  over(id,{status = "ended",...end}) {
+    const row = Object.assign(this.rows.find(row => row.id === id),{status,...end})
+    this.commands()
+    this.send(row)
+  }
   waiting(hold = this.hold) {
     this.hold = !this.items.length ? null : hold === "busy" && this.editing.has(this.items[0].id) ? "editing" : hold
     this.send({type:"waiting",items:this.items,hold:this.hold})
@@ -224,6 +257,7 @@ export class Daemon {
     for (const event of [...this.open.values(),...this.handoffs.values()]) this.send(event)
     if (this.grants.length) this.send({type:"grants",items:this.grants})
     if (this.running) this.tools()
+    if (this.ran().length) this.commands()
     if (this.held) this.send(this.held)
     if (this.trouble) this.send({type:"trouble",...this.trouble})
   }
@@ -276,6 +310,13 @@ export class Daemon {
           this.waiting("busy")
         } else this.received({...body,images:body.images?.length})
         return {}
+      case "command": this.command(body); return {}
+      case "stop_command": {
+        const rows = this.ran().filter(row => !body.id || row.id === body.id)
+        if (!rows.length) throw fault("gone","The command has ended.")
+        for (const {id} of rows) this.over(id,{status:"stopped"})
+        return {}
+      }
       case "edit": {
         const found = item()
         if (body.text) found.text = body.text

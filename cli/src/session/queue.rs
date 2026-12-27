@@ -42,12 +42,7 @@ impl Hub {
         if self.waiting.len() >= FULL {
             return Err(fault("full", "32 messages already wait. Remove one first."));
         }
-        if self.empty {
-            let mut next = self.session.clone();
-            let root = next.workspace.clone().unwrap_or_default();
-            (next.base, next.untracked) = base::base(&root, &next.run).await;
-            self.change(next).await?;
-        }
+        self.measure().await?;
         let first = body["now"] == true;
         let position = match first {
             true => self.waiting.first().map_or(0, |m| m.position - 1),
@@ -62,7 +57,9 @@ impl Hub {
             images,
             sent: false,
             paused: None,
+            command: None,
             replies: Vec::new(),
+            results: Vec::new(),
         };
         self.asleep = false;
         let idle = self.turn.is_none() && self.flight.is_none();
@@ -78,6 +75,17 @@ impl Hub {
             self.halt(Action::Interrupt).await;
         }
         Ok(json!({}))
+    }
+
+    /// Notes what the workspace holds before the session changes anything there.
+    pub(super) async fn measure(&mut self) -> Result<(), Fault> {
+        if self.empty {
+            let mut next = self.session.clone();
+            let root = next.workspace.clone().unwrap_or_default();
+            (next.base, next.untracked) = base::base(&root, &next.run).await;
+            self.change(next).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn stop(&mut self) -> Answer {
@@ -107,6 +115,9 @@ impl Hub {
     pub(super) async fn edit(&mut self, body: &Value) -> Answer {
         let at = self.find(body)?;
         let mut message = self.waiting[at].clone();
+        if message.command.is_some() {
+            return Err(fault("invalid", "The result of a command cannot change."));
+        }
         if let Some(text) = body["text"].as_str() {
             self.check(&message.id, text, &message.images)?;
             message.text = text.into();
@@ -130,7 +141,11 @@ impl Hub {
             ..Default::default()
         };
         self.write(change).await.map_err(unsaved)?;
-        self.editing.remove(&self.waiting.remove(at).id);
+        let message = self.waiting.remove(at);
+        self.editing.remove(&message.id);
+        if let Some(command) = message.command {
+            self.told(vec![command]).await;
+        }
         Ok(json!({}))
     }
 
@@ -165,7 +180,7 @@ impl Hub {
             .ok_or_else(|| fault("gone", "The Orchestrator already has this message."))
     }
 
-    async fn store(&mut self, waits: Vec<Waiting>) -> Result<(), Fault> {
+    pub(super) async fn store(&mut self, waits: Vec<Waiting>) -> Result<(), Fault> {
         let change = Change {
             waits,
             ..Default::default()
@@ -250,6 +265,9 @@ impl Hub {
             row["model"] = s.model.clone().into();
             row["effort"] = s.effort.clone().into();
             row["from"] = "user".into();
+        }
+        if message.command.is_some() {
+            row["from"] = "command".into();
         }
         let seq = self.seq + 1;
         self.unsaved.insert(seq, row.clone());
@@ -380,7 +398,8 @@ impl Hub {
             return;
         }
         let items: Vec<_> = self.waiting.iter().map(|m| {
-            json!({"id":m.id,"at_ms":m.at_ms,"text":m.text,"images":m.images.len(),"status":status(m)})
+            json!({"id":m.id,"at_ms":m.at_ms,"text":m.text,"images":m.images.len(),"status":status(m),
+                "command":m.command.is_some()})
         }).collect();
         self.set(
             "waiting",
@@ -423,6 +442,8 @@ mod tests {
     struct Codex {
         hub: Hub,
         inbox: mpsc::Receiver<Action>,
+        /// What the commands of the user report.
+        reports: mpsc::UnboundedReceiver<(u64, Value)>,
         /// The ID of the last follow-up.
         id: String,
         /// The whole text of the last message.
@@ -443,7 +464,8 @@ mod tests {
             };
             store.session(session.clone()).await.unwrap();
             let app = Daemon::new(store, Default::default(), None);
-            let mut hub = Hub::new(app, session, mpsc::unbounded_channel().0);
+            let (events, reports) = mpsc::unbounded_channel();
+            let mut hub = Hub::new(app, session, events);
             let (actions, inbox) = mpsc::channel(16);
             hub.client = Some(Client {
                 number: 1,
@@ -456,6 +478,7 @@ mod tests {
             Self {
                 hub,
                 inbox,
+                reports,
                 id: String::new(),
                 text: String::new(),
                 _root: root,
@@ -487,6 +510,23 @@ mod tests {
         async fn send(&mut self, text: &str) {
             let sent = self.hub.send(&json!({"id":text,"text":text})).await;
             assert!(sent.is_ok(), "{text}");
+        }
+
+        /// Runs a command until it ends, or until it said something and the user stops it.
+        async fn runs(&mut self, line: &str, stopped: bool) -> Value {
+            let body = json!({"id":uuid::Uuid::new_v4(),"text":format!("!{line}")});
+            assert!(self.hub.command(&body).await.is_ok(), "{line}");
+            let seq = self.hub.seq;
+            while !self.hub.commands.is_empty() {
+                let (_, event) = self.reports.recv().await.unwrap();
+                self.hub.ran(event).await;
+                if stopped {
+                    let _ = self.hub.stop_command(&json!({}));
+                }
+            }
+            let run = &self.hub.session.run;
+            let (rows, _) = self.hub.app.store.session_page(run, seq + 1).await.unwrap();
+            rows.last().unwrap().clone()
         }
 
         async fn starts(&mut self, turn: &str) {
@@ -679,5 +719,89 @@ mod tests {
             assert_eq!(codex.referred().await, left, "{case}");
             app.store.close().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn the_orchestrator_gets_the_end_of_a_command_and_what_the_user_stopped_only_later() {
+        assert!(
+            std::env::var("NEXTEST_EXECUTION_MODE").is_ok_and(|mode| mode == "process-per-test"),
+            "Run cargo nextest. This test changes its environment."
+        );
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: the main thread only waits for this test, which has started no thread yet.
+        unsafe {
+            std::env::set_var("SHELL", "/bin/sh");
+            std::env::set_var("HOME", home.path());
+        }
+        let letter = |line: &str, end: &str, output: &str| {
+            let text = include_str!("../../../prompts/command-result.txt")
+                .replace("FERN_COMMAND", line)
+                .replace("FERN_END", end)
+                .replace("FERN_OUTPUT_NOTE\nFERN_OUTPUT", output);
+            format!("<fern source=\"command\">\n{}\n</fern>", text.trim_end())
+        };
+
+        // It opens a turn, joins the one that runs, or waits until the user has answered a request.
+        let mut codex = Codex::start().await;
+        codex.runs("echo one", false).await;
+        assert_eq!(codex.gets().await, ["letter opens"]);
+        assert_eq!(
+            codex.text,
+            letter("echo one", "Exit code: 0", "Output:\none")
+        );
+        codex.starts("t1").await;
+        codex.runs("(exit 7)", false).await;
+        assert_eq!(codex.gets().await, ["letter joins"]);
+        let silent = letter("(exit 7)", "Exit code: 7", "It printed nothing.");
+        assert_eq!(codex.text, silent);
+        codex.answers(true).await;
+        codex.hub.open.insert(1, json!({}));
+        codex.runs("echo three", false).await;
+        assert!(codex.gets().await.is_empty());
+        codex.hub.open.clear();
+        codex.ends().await;
+        assert_eq!(codex.gets().await, ["letter opens"]);
+        codex.starts("t2").await;
+        codex.ends().await;
+
+        const FOUR: &str = "sh -c 'echo four; exec sleep 60'";
+        // What the user stopped stays with Fern until their next message, and goes with only one.
+        let row = codex.runs(FOUR, true).await;
+        assert_eq!(row["status"], "stopped");
+        assert!(codex.gets().await.is_empty());
+        codex.send("Why?").await;
+        assert_eq!(codex.gets().await.len(), 1);
+        let stopped = letter(FOUR, "The user stopped it.", "Output:\nfour");
+        assert_eq!(codex.text, format!("{stopped}\n\nWhy?"));
+        codex.starts("t3").await;
+        codex.ends().await;
+        codex.send("Now?").await;
+        assert_eq!(codex.gets().await, ["Now? opens"]);
+        codex.starts("t4").await;
+        codex.ends().await;
+
+        // The end of a long output, without colors. The file has every byte.
+        let line = "i=0; while [ $i -lt 4000 ]; do printf '\\033[31m%07d\\033[0m\\n' $i; i=$((i+1)); done; \
+            printf '\\377'";
+        let row = codex.runs(line, false).await;
+        let numbers: Vec<_> = (0..4000).map(|n| format!("{n:07}\n")).collect();
+        let output = numbers.concat() + "\u{fffd}";
+        assert_eq!(output.chars().count(), 32_001);
+        assert_eq!(row["output"], output[2_001..]);
+        assert_eq!(row["cut"], 2_001);
+        let file = row["file"].as_str().unwrap();
+        let raw = std::fs::read(file).unwrap();
+        assert!(raw.starts_with(b"\x1b[31m0000000\x1b[0m\n"));
+        assert_eq!(raw.len(), 4000 * 17 + 1);
+        assert_eq!(codex.gets().await, ["letter opens"]);
+        let note = format!(
+            "The end of its output. The first 2001 characters are left out here. All of it is in {file}."
+        );
+        let shown = output[2_001..].trim_start_matches('\n');
+        assert_eq!(
+            codex.text,
+            letter(line, "Exit code: 0", &format!("{note}\n{shown}"))
+        );
+        codex.hub.app.store.close().await.unwrap();
     }
 }

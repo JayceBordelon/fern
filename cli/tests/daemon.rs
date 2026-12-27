@@ -6,8 +6,11 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    os::unix::fs::{PermissionsExt, symlink},
-    path::PathBuf,
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -684,7 +687,12 @@ struct Window {
 
 impl Window {
     async fn open(home: &Home) -> Self {
-        let session = Session::new(home.dir.path());
+        Self::through(home.dir.path(), home).await
+    }
+
+    /// The daemon hears from whoever holds the socket in this folder.
+    async fn through(socket: &Path, home: &Home) -> Self {
+        let session = Session::new(socket);
         let body = json!({"op":"open","workspace":home.dir.path()});
         let mut frames = session.open(&body).await.unwrap();
         let first = next(&mut frames).await;
@@ -1963,4 +1971,346 @@ async fn a_window_learns_what_the_client_reaches_and_what_the_user_allowed() {
             assert_eq!(window.until("done").await["status"], "failed");
         }
     }
+}
+
+/// The program of the app beside the one of its daemon, as in the release. It is a copy of this test,
+/// which passes everything on to the daemon.
+struct App {
+    socket: PathBuf,
+    _program: Process,
+}
+
+const BESIDE: &str = "bin/fern-desktop";
+
+impl Home {
+    /// With programs that a command can run, and a shell file that alone names their folder.
+    fn with_app() -> Self {
+        let home = Self::with_chat();
+        fs::create_dir(home.path("bin")).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_fern"), home.path("bin/fern")).unwrap();
+        fs::copy(env::current_exe().unwrap(), home.path(BESIDE)).unwrap();
+        fs::create_dir(home.path("tools")).unwrap();
+        let rc = format!(
+            "echo Welcome back\nPATH=\"$PATH:{}/tools\"\n",
+            home.dir.path().display()
+        );
+        for name in [".zshrc", ".bashrc", ".bash_profile"] {
+            fs::write(home.path(name), &rc).unwrap();
+        }
+        home
+    }
+
+    /// The short PATH of an app that starts from the Finder, and the user's own shell.
+    fn app_daemon(&self) -> Process {
+        let own = self.fern(&["daemon"]);
+        let mut daemon = Command::new(self.path("bin/fern"));
+        let shells = ["/bin/zsh", "/bin/bash"];
+        let shell = shells.iter().find(|shell| Path::new(shell).exists());
+        daemon
+            .arg("daemon")
+            .env_clear()
+            .envs(
+                own.get_envs()
+                    .filter_map(|(key, value)| Some((key, value?))),
+            )
+            .env("SHELL", shell.unwrap())
+            .current_dir(self.dir.path());
+        self.started(daemon)
+    }
+
+    fn app(&self, name: &str, mut command: Command) -> App {
+        let folder = self.path(name);
+        let program = command
+            .args(["--exact", "passes_everything_on", "--ignored"])
+            .env("FERN_TEST_WINDOW", &folder)
+            .env("FERN_TEST_DAEMON", self.path("ipc/desktop.sock"))
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let program = Process(program);
+        let socket = folder.join("ipc/desktop.sock");
+        soon("the app", || UnixStream::connect(&socket).ok());
+        App {
+            socket: folder,
+            _program: program,
+        }
+    }
+}
+
+#[test]
+#[ignore = "The program of the app in the tests of commands."]
+fn passes_everything_on() {
+    let folder = PathBuf::from(env::var_os("FERN_TEST_WINDOW").unwrap()).join("ipc");
+    let daemon = env::var_os("FERN_TEST_DAEMON").unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    // Nobody else ends the one that an agent started.
+    let own = folder.clone();
+    std::thread::spawn(move || {
+        while own.exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::process::exit(0);
+    });
+    // A socket gets its rights a moment after its name.
+    let listener = UnixListener::bind(folder.join("new")).unwrap();
+    fs::set_permissions(folder.join("new"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(folder.join("new"), folder.join("desktop.sock")).unwrap();
+    for window in listener.incoming() {
+        let window = window.unwrap();
+        // The daemon can be between two starts.
+        let Ok(daemon) = UnixStream::connect(&daemon) else {
+            continue;
+        };
+        let ends = [(&window, &daemon), (&daemon, &window)];
+        for (from, to) in ends.map(|(a, b)| (a.try_clone().unwrap(), b.try_clone().unwrap())) {
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut &from, &mut &to);
+                let _ = to.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    }
+}
+
+fn command(id: &str, text: &str) -> Value {
+    json!({"op":"command","id":id,"text":text})
+}
+
+/// The rows of commands in what a window shows after it opened.
+fn commands(window: &Window) -> Vec<Value> {
+    let rows = window.rows().into_iter();
+    rows.filter(|row| row["type"] == "command")
+        .cloned()
+        .collect()
+}
+
+/// Waits until the command is over.
+async fn over(window: &mut Window) -> Value {
+    loop {
+        let row = window.until("command").await;
+        if !matches!(row["status"].as_str(), Some("running" | "stopping")) {
+            return row;
+        }
+    }
+}
+
+/// Everything the running command printed so far, up to these words.
+async fn prints(window: &mut Window, words: &str) -> String {
+    let mut all = String::new();
+    while !all.contains(words) {
+        all += window.until("output").await["text"].as_str().unwrap();
+    }
+    all
+}
+
+#[tokio::test]
+async fn only_the_window_of_the_app_starts_a_command() {
+    let home = Home::with_app();
+    let _daemon = home.app_daemon();
+    let ran = home.path("ran");
+    let touch = format!("!touch {}", ran.display());
+
+    // Any process of the user can open the socket. This test is one of them.
+    let mut other = Window::open(&home).await;
+    for body in [command("c1", &touch), json!({"op":"draft","text":touch})] {
+        assert_eq!(other.call(body).await.unwrap_err()["code"], "window");
+    }
+    // A message is only a message, whoever sent it and however it starts.
+    other.send("m1", &touch).await;
+    assert_eq!(other.until("turn").await["text"], touch.as_str());
+    other.until("done").await;
+
+    // An agent in a sandbox could start a copy of the app.
+    let sandbox: &[&str] = match cfg!(target_os = "macos") {
+        true => &["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"],
+        false => &["setpriv", "--no-new-privs"],
+    };
+    let mut confined = Command::new(sandbox[0]);
+    confined.args(&sandbox[1..]).arg(home.path(BESIDE));
+    let confined = home.app("s", confined);
+    let window = Window::through(&confined.socket, &home).await;
+    let refused = window.call(command("c2", &touch)).await.unwrap_err();
+    assert_eq!(refused["code"], "window");
+
+    // An agent without a sandbox starts the program of the app itself.
+    let app = format!(
+        "[ -z \"$FERN_AGENT\" ] || FERN_TEST_WINDOW=\"$FERN_HOME/w\" FERN_TEST_DAEMON=\"$FERN_HOME/ipc/desktop.sock\" \\
+        \"$FERN_HOME/{BESIDE}\" --exact passes_everything_on --ignored > /dev/null 2>&1 < /dev/null &"
+    );
+    let script = fs::read_to_string(home.path("claude")).unwrap();
+    fs::write(
+        home.path("claude"),
+        script.replacen('\n', &format!("\n{app}\n"), 1),
+    )
+    .unwrap();
+    let mut lead = Lead::connect(&home, "r");
+    let task = json!({"title":"one","prompt":"one","kind":"explore","model":"claude-sonnet-5-5",
+        "criteria":criteria()});
+    lead.call("task_queue", json!({"tasks":[task]}));
+    soon("the agent", || home.path("w1.read").exists().then_some(()));
+    let copy = home.path("w/ipc/desktop.sock");
+    soon("its copy of the app", || UnixStream::connect(&copy).ok());
+    let copy = Session::new(&home.path("w"));
+    let refused = copy.call(&command("c3", &touch)).await.unwrap_err();
+    assert!(
+        refused["message"].as_str().unwrap().starts_with("An agent"),
+        "{refused}"
+    );
+    // It has its tools and the port.
+    let mut agent = Lead::agent(&home, "r", "w1");
+    for name in ["command", "session"] {
+        assert!(agent.ask(name, command("c3", &touch)).is_err(), "{name}");
+    }
+    let http = reqwest::Client::new();
+    for path in ["command", "session", "hook", "mcp", "message"] {
+        let url = format!("http://127.0.0.1:{}/{path}", home.ports[0]);
+        let mut body = command("c4", &touch);
+        body["area"] = "session".into();
+        let reply = http.post(url).json(&body).send().await.unwrap();
+        assert!(!reply.status().is_success(), "{path}: {}", reply.status());
+    }
+    assert!(!ran.exists());
+    fs::write(home.path("go"), "").unwrap();
+
+    let app = home.app("a", Command::new(home.path(BESIDE)));
+    let mut window = Window::through(&app.socket, &home).await;
+    assert_eq!(commands(&window), Vec::<Value>::new());
+    assert_eq!(window.call(command("c5", &touch)).await, Ok(json!({})));
+    assert_eq!(over(&mut window).await["code"], 0);
+    assert!(ran.exists());
+}
+
+#[tokio::test]
+async fn a_command_runs_like_in_the_terminal_of_the_user_and_stays_in_the_chat() {
+    let home = Home::with_app();
+    let tool = home.path("tools/greet");
+    fs::write(&tool, "#!/bin/sh\necho \"hello from $PWD\"\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let daemon = home.app_daemon();
+    let app = home.app("a", Command::new(home.path(BESIDE)));
+    let mut window = Window::through(&app.socket, &home).await;
+    let folder = home.dir.path().canonicalize().unwrap();
+    let folder = folder.display();
+
+    // With and without a blank, and only the first character counts.
+    for (id, text) in [("c1", "!greet"), ("c2", "! greet")] {
+        assert_eq!(window.call(command(id, text)).await, Ok(json!({})));
+        let row = over(&mut window).await;
+        let shown = [
+            &row["command"],
+            &row["output"],
+            &row["code"],
+            &row["status"],
+        ];
+        assert_eq!(
+            json!(shown),
+            json!(["greet", format!("hello from {folder}\n"), 0, "ended"])
+        );
+        window.until("done").await;
+    }
+    for text in ["!", "!  \n", "", " !greet", "greet", "> !greet"] {
+        let refused = window.call(command("c3", text)).await.unwrap_err();
+        assert_eq!(refused["code"], "invalid", "{text:?}");
+    }
+
+    // The link is there while the command waits, also in a window that opens later. A question gets
+    // no answer, and what goes to both outputs keeps its order.
+    fs::write(home.path("wait"), "").unwrap();
+    let script = "!echo https://example.org/device\nwhile [ -f wait ]; do sleep 0.05; done\n\
+        read name || echo nobody >&2\necho out; echo err >&2; echo out; (exit 3)";
+    assert_eq!(window.call(command("c4", script)).await, Ok(json!({})));
+    prints(&mut window, "https://example.org/device\n").await;
+    drop(window);
+    let mut window = Window::through(&app.socket, &home).await;
+    let row = commands(&window).pop().unwrap();
+    let shown = [&row["status"], &row["output"]];
+    assert_eq!(
+        json!(shown),
+        json!(["running", "https://example.org/device\n"])
+    );
+    // The app repeats a request that got no answer.
+    assert_eq!(window.call(command("c4", script)).await, Ok(json!({})));
+    fs::remove_file(home.path("wait")).unwrap();
+    let row = over(&mut window).await;
+    let output = "https://example.org/device\nnobody\nout\nerr\nout\n";
+    assert_eq!(json!([&row["code"], &row["output"]]), json!([3, output]));
+    window.until("done").await;
+
+    // The daemon is gone from one moment to the next, and the command with it once it is back.
+    let count = home.path("count");
+    let script = "!echo $$ >> count; echo started; sh -c 'sleep 60 & echo $! >> count; wait'; echo late >> count";
+    assert_eq!(window.call(command("c5", script)).await, Ok(json!({})));
+    prints(&mut window, "started").await;
+    let pids = soon("both processes", || {
+        let pids = fs::read_to_string(&count).ok()?;
+        let pids: Vec<i32> = pids.lines().map(|pid| pid.parse().unwrap()).collect();
+        (pids.len() == 2).then_some(pids)
+    });
+    // A window hears of output before the disk does.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    drop(daemon);
+    let _daemon = home.app_daemon();
+    let window = Window::through(&app.socket, &home).await;
+    soon("the command to end", || {
+        pids.iter().all(|&pid| !alive(pid)).then_some(())
+    });
+    let rows = commands(&window);
+    let last = rows.last().unwrap();
+    let shown = [&last["status"], &last["output"]];
+    assert_eq!(json!(shown), json!(["interrupted", "started\n"]));
+    let all: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+    assert_eq!(all, ["c1", "c2", "c4", "c5"]);
+    assert_eq!(rows[2]["output"], output);
+    assert_eq!(window.call(command("c5", script)).await, Ok(json!({})));
+    assert_eq!(fs::read_to_string(&count).unwrap().lines().count(), 2);
+}
+
+#[tokio::test]
+async fn escape_and_the_end_of_the_daemon_stop_everything_that_a_command_started() {
+    let home = Home::with_app();
+    let mut daemon = home.app_daemon();
+    let app = home.app("a", Command::new(home.path(BESIDE)));
+    let mut window = Window::through(&app.socket, &home).await;
+    // Some have a process group of their own, no living parent or no ear for the first two signals.
+    let script = "!sleep 61 & echo $! >> pids; (sleep 62 & echo $! >> pids)\n\
+        sh -c 'trap \"\" INT TERM; echo $$ >> pids; while :; do sleep 0.1; done' & \n\
+        echo $$ >> pids; echo ready; wait; sleep 63; touch late";
+    for (id, how) in [("c1", "stopped"), ("c2", "interrupted")] {
+        let _ = fs::remove_file(home.path("pids"));
+        assert_eq!(window.call(command(id, script)).await, Ok(json!({})));
+        prints(&mut window, "ready").await;
+        let pids = soon("all processes", || {
+            let pids = fs::read_to_string(home.path("pids")).ok()?;
+            let pids: Vec<i32> = pids.lines().map(|pid| pid.parse().unwrap()).collect();
+            (pids.len() == 4).then_some(pids)
+        });
+        assert!(pids.iter().all(|&pid| alive(pid)));
+        if how == "stopped" {
+            // No turn starts for it.
+            assert_eq!(
+                window.call(json!({"op":"stop_command"})).await,
+                Ok(json!({}))
+            );
+            assert_eq!(over(&mut window).await["status"], how);
+            assert!(!types(&window.seen).contains(&"turn"), "{:#?}", window.seen);
+            let late = window.call(json!({"op":"stop_command"})).await.unwrap_err();
+            assert_eq!(late["code"], "gone");
+        } else {
+            // SAFETY: the daemon is a child that this test has not waited for.
+            unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) };
+            daemon.0.wait().unwrap();
+        }
+        // The system still has to collect the dead ones. Anything that lives on outlasts this wait.
+        soon("all of them to be gone", || {
+            pids.iter().all(|&pid| !alive(pid)).then_some(())
+        });
+    }
+    let _daemon = home.app_daemon();
+    let window = Window::through(&app.socket, &home).await;
+    let ends: Vec<_> = commands(&window)
+        .iter()
+        .map(|row| row["status"].clone())
+        .collect();
+    assert_eq!(ends, ["stopped", "interrupted"]);
+    assert!(!home.path("late").exists());
 }

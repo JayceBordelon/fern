@@ -102,6 +102,7 @@ One run walks through these journeys, each surface once and all three clients wh
 | Crew | One real agent of the daemon in its own worktree: its question, the reply through the Orchestrator, the open diff in the viewer, the kept worktree |
 | Interrupted | Follow-up, Stop, retry, provider error, `/restart` refused and accepted, the window closed and opened during a turn |
 | Permission | Approve, decline, ten at once, a handoff declined and then allowed |
+| Command | A shell command with a link, its answer, one that fails, one stopped with Escape |
 | What Fern keeps | Correction, note, recall, Event log, export, erase |
 | Terminal | Open Preferences, press a key, resize, end the session |
 

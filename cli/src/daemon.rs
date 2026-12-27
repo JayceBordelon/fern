@@ -327,6 +327,7 @@ impl Daemon {
         for retained in crate::workspace::prune(&root, now, active, self).await? {
             eprintln!("fern: kept {retained}");
         }
+        crate::session::command::sweep(self).await?;
         Ok(())
     }
     fn status(&self) -> Value {
@@ -894,6 +895,7 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> StatusCode {
         && (wanted != VERSION
             || app.requests.load(SeqCst) != 0
             || app.session.busy.load(SeqCst)
+            || app.session.commanding.load(SeqCst)
             || app
                 .workers
                 .list()

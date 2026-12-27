@@ -952,4 +952,123 @@ if (process.env.NODE_TEST_CONTEXT) describe("One session",{concurrency:4},() => 
     await run(async () => { await send("Next"); chat("item",{item:{id:"new",role:"assistant",text:"Done."}}); await frame() })
     assert.equal((await live()).at(-1),"polite")
   })
+
+  test("A ! makes the field say that Enter runs a command, and only at the start of what the user typed",options,async t => {
+    const {run,text,clean} = await open(t,"finished")
+    const field = value => run(async value => {
+      type(value); await frame()
+      return [$("composer").dataset.mode,$("shell-hint").innerText,getComputedStyle($("message")).fontFamily.includes("Mono"),
+        $("message").getAttribute("aria-description").split(".")[0]]
+    },value)
+    const plain = ["plain","",false,"Enter to send or steer"], runs = "Enter to run this command"
+    assert.deepEqual(await field("Hello !ls"),plain)
+    assert.deepEqual(await field(" !ls"),plain)
+    assert.deepEqual(await field("!ls"),["command","Enter runs this on your computer, in orchid. The Orchestrator gets the output.",true,runs])
+    assert.equal(await run(() => $("shell-hint").getAttribute("role")),"status")
+    for (const nothing of ["!","!  "]) {
+      assert.deepEqual(await field(nothing),["command","Type a shell command after the !",true,runs])
+      assert.deepEqual(await run(async () => { keypress($("message"),"Enter"); await frame(); return daemon.calls.filter(({op}) => ["send","command"].includes(op)) }),[])
+    }
+    assert.deepEqual(await field(""),plain)
+
+    // Enter alone runs it, and the field is free again.
+    const [body] = await run(async () => { type("! ls -a"); keypress($("message"),"Enter"); await until(() => sent("command").length && !$("message").value); return sent("command") })
+    assert.equal(body.text,"! ls -a")
+    assert.match(await text("#messages .command"),/^ls -a Running esc stop$/)
+    assert.equal(await run(() => sent("send").length+said().filter(text => text.includes("ls -a")).length),0)
+    assert.deepEqual([await run(() => $("composer").dataset.mode),await text("#shell-hint")],["plain",""])
+    // The arrow keys bring it back.
+    assert.equal(await run(() => { keypress($("message"),"ArrowUp"); return $("message").value }),"!ls -a")
+    await clean()
+  })
+
+  test("An answer to an agent and an edited follow-up stay messages, also with a ! at the start",options,async t => {
+    const {run,text} = await open(t,"queued")
+    await run(() => until(() => shown("#question .ask").length))
+    const [mode,quoted] = await run(async () => {
+      type("!yes"); document.querySelector("#question .ask").click(); await frame()
+      const {mode} = $("composer").dataset
+      keypress($("message"),"Enter")
+      await until(() => sent("send").length)
+      return [mode,sent("send")[0].text]
+    })
+    assert.equal(mode,"plain")
+    assert.match(quoted,/^> .*\n\n!yes$/s)
+    await run(async () => {
+      named("Edit",$("outbox")).click()
+      await until(() => $("outbox").querySelector("textarea:not([hidden])"))
+      const field = $("outbox").querySelector("textarea:not([hidden])")
+      field.value = "!rm notes.md"; field.oninput(); keypress(field,"Enter"); await frame()
+    })
+    assert.match(await text("#chat-error"),/A follow-up is a message/)
+    assert.deepEqual(await run(() => [sent("command").length,sent("edit").filter(({text}) => text).length]),[0,0])
+  })
+
+  test("A command shows its output while it runs, a link opens, and Escape stops it before the reply",options,async t => {
+    const {run,text,clean} = await open(t,"working")
+    await run(async () => {
+      await send("!login")
+      const {id} = sent("command")[0]
+      window.id = id
+      // A link can arrive in two parts, and a script tag is only text.
+      daemon.print(id,"Open https://example.org/dev")
+      daemon.print(id,"ice?code=8f3a.\n<b>waiting</b>")
+      await frame()
+    })
+    assert.match(await text("#messages .command"),/^login Running Open https:\/\/example\.org\/device\?code=8f3a\. <b>waiting<\/b> esc stop$/)
+    assert.equal(await run(() => { shown("#reference"); document.querySelector(".command .fern-link").click(); return $("reference").querySelector("p").textContent }),"https://example.org/device?code=8f3a")
+    await run(() => $("reference").close())
+    // The turn goes on, so only the row says what Escape stops.
+    assert.deepEqual(await run(() => shown("kbd")),["esc"])
+    const escape = () => run(async () => { keypress($("message"),"Escape"); await frame(); return [sent("stop_command").length,sent("stop").length] })
+    assert.deepEqual(await escape(),[1,0])
+    await run(() => until(() => shown(".command .result").join() === "Stopped"))
+    assert.deepEqual(await escape(),[1,1])
+    await clean()
+  })
+
+  test("A window that opens later shows every command as it ended, and the running one goes on",options,async t => {
+    const {run,text,clean} = await open(t,"commanded")
+    const results = () => run(() => shown(".command > summary"))
+    const ended = ["git status --short Succeeded","npm test -- region Exit code 1","npm run dev Stopped","seq 100000 Succeeded",
+      "docker compose logs -f Interrupted"]
+    await run(() => until(() => shown(".command").length === 6))
+    assert.deepEqual(await results(),[...ended,"npm login Running"])
+    assert.match(await text(".printed p"),/^The first 564,894 characters are not shown\. All of it is in .*18\.log \| The daemon stopped while it ran\. Fern does not run it again\.$/)
+    // The end of a long output is what counts.
+    assert.ok(await run(() => { const output = document.querySelectorAll(".printed pre")[3]; return output.scrollHeight-output.clientHeight-output.scrollTop < 2 }))
+    await run(async () => { daemon.drop(); daemon.back(); await frame(); daemon.print("k6","\nLogged in as you.\n"); daemon.over("k6",{code:0}); await frame() })
+    assert.deepEqual(await results(),[...ended,"npm login Succeeded"])
+    assert.match(await text(".command:last-child pre"),/browser\.\.\. Logged in as you\.$/)
+    // The Orchestrator answers. Nothing looks like a message that the user wrote.
+    await run(async () => {
+      daemon.items = [{id:"r1",at_ms:0,text:"!npm login",images:0,status:"queued",command:true}]
+      daemon.waiting("busy"); await frame()
+    })
+    assert.match(await text("#outbox"),/Result of npm login Remove$/)
+    const before = await run(() => said().length)
+    await run(async () => { daemon.items = []; daemon.waiting(null); chat("turn",{id:"r1",from:"command",text:"!npm login"}); await frame() })
+    assert.equal(await run(() => said().length),before)
+    assert.match(await text(".identity-line:last-child"),/after your command$/)
+    await clean()
+  })
+
+  test("The conversation shows a command once, however the daemon answers",options,async t => {
+    const {run,text} = await open(t,"finished")
+    const ids = await run(async () => {
+      daemon.down = true
+      await send("!make")
+      daemon.emit("session-event",{type:"offline"})
+      daemon.down = false
+      daemon.back()
+      await until(() => shown(".command").length)
+      return sent("command").map(({id}) => id)
+    })
+    assert.ok(ids.length > 1 && new Set(ids).size === 1,ids.join())
+    assert.deepEqual(await run(() => [shown(".command").length,$("message").value]),[1,""])
+    // A refusal keeps what the user typed.
+    await run(async () => { daemon.refuse.command = fault("window","Only the window of Fern Desktop can run a command."); await send("!ls"); await frame() })
+    assert.equal(await run(() => $("message").value),"!ls")
+    assert.match(await text("#chat-error"),/Only the window/)
+  })
 })
