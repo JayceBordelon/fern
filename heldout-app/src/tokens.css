@@ -1,0 +1,73 @@
+/* Every color, size and corner of the app. The greys have no tint. */
+:root {
+  color-scheme: light;
+  /* Surfaces: the window, what stands beside it, and what lies on top of it. */
+  --window: #ffffff;
+  --side: #f6f6f6;
+  --raised: #ffffff;
+  /* What the user wrote. */
+  --bubble: #f0f0f0;
+  /* Washes over any surface. */
+  --hover: rgb(0 0 0 / 4.5%);
+  --chosen: rgb(0 0 0 / 7%);
+  --pressed: rgb(0 0 0 / 11%);
+  --text: #1a1a1a;
+  --quiet: #5e5e5e;
+  /* A border only divides. An edge has a meaning: a field, a button, a mark or a line between agents. */
+  --border: #e4e4e4;
+  --edge: #7c7c7c;
+  /* What needs the user, the primary action and the focus. */
+  --accent: #1f4e96;
+  --fill: #1f4e96;
+  --fill-hover: #183f7b;
+  --fill-pressed: #123262;
+  --on-fill: #ffffff;
+  --failed: #a4322c;
+  --returned: #855605;
+  --added: #e9f4eb;
+  --removed: #fbecea;
+  /* Below what opens on top of the window, and over the window behind the palette. */
+  --shadow: 0 8px 28px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 10%);
+  --veil: rgb(0 0 0 / 18%);
+
+  --sans: "Geist Variable", system-ui, sans-serif;
+  --mono: "Geist Mono Variable", ui-monospace, monospace;
+  /* Four sizes: a title, reading, the interface and what stands behind. */
+  --title: 20px;
+  --body: 15px;
+  --ui: 13px;
+  --small: 12px;
+
+  --round: 8px;
+  --round-large: 12px;
+  /* The widest that the conversation and everything below it get. */
+  --column: 780px;
+  /* The preview slows this down for half speed. */
+  --pace: 1;
+}
+
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+  --window: #212121;
+  --side: #1a1a1a;
+  --raised: #2b2b2b;
+  --bubble: #303030;
+  --hover: rgb(255 255 255 / 5%);
+  --chosen: rgb(255 255 255 / 8%);
+  --pressed: rgb(255 255 255 / 11%);
+  --text: #ececec;
+  --quiet: #afafaf;
+  --border: #383838;
+  --edge: #8d8d8d;
+  --accent: #8fb2e6;
+  --fill: #4474bd;
+  --fill-hover: #3a68ae;
+  --fill-pressed: #335d9d;
+  --on-fill: #ffffff;
+  --failed: #e69c96;
+  --returned: #d6ae74;
+  --added: #22312596;
+  --removed: #3a252396;
+  --shadow: 0 10px 32px rgb(0 0 0 / 45%), 0 1px 3px rgb(0 0 0 / 40%);
+  --veil: rgb(0 0 0 / 45%);
+}

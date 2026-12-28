@@ -1,0 +1,78 @@
+.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 24px 0 }
+/* A line at the edge under which more text lies. It always takes its room, so showing it moves nothing. */
+.center > .bar { border-bottom: 1px solid transparent }
+.dock { border-top: 1px solid transparent }
+.center[data-above] > .bar, .center[data-below] > .dock { border-color: var(--border) }
+.column { width: 100%; max-width: var(--column); margin: 0 auto }
+
+/* Reading. */
+.bubble {
+  width: fit-content; max-width: 80%; margin: 28px 0 24px auto; padding: 10px 16px; border-radius: 16px;
+  background: var(--bubble); font-size: var(--body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.column > :first-child .bubble:first-child, .column > .bubble:first-child { margin-top: 8px }
+.reply { max-width: 680px; font-size: var(--body); line-height: 24px; overflow-wrap: anywhere }
+.reply > * + * { margin-top: 12px }
+.reply :is(ul, ol) { padding-left: 24px }
+.reply ul { list-style: disc }
+.reply ol { list-style: decimal }
+.reply li + li { margin-top: 4px }
+.reply li::marker { color: var(--quiet) }
+.reply strong { font-weight: 600 }
+.reply :is(h1, h2, h3, h4) { font-size: var(--body); font-weight: 600; margin-top: 20px }
+.reply :not(pre) > code { padding: 1px 5px; border-radius: 5px; background: var(--chosen); font-size: var(--ui) }
+.reply .table { overflow-x: auto }
+.reply table { border-collapse: collapse; font-size: var(--ui); line-height: 20px }
+.reply :is(th, td) { padding: 6px 16px 6px 0; border-bottom: 1px solid var(--border); text-align: left }
+.reply th { font-weight: 600 }
+
+.turn { display: flex; align-items: baseline; gap: 8px; margin: 28px 0 4px; font-size: var(--ui); line-height: 20px; font-weight: 600 }
+.turn b { font-weight: 600 }
+.turn .quiet { font-weight: 400 }
+.bubble + .turn { margin-top: 24px }
+.turn .link { font-weight: 600; text-decoration-color: transparent }
+.turn .link:hover { text-decoration-color: var(--edge) }
+.note { margin: 12px 0 }
+.status { display: flex; align-items: center; gap: 8px; height: 32px; margin: 8px 0 }
+.ending { display: flex; align-items: center; gap: 6px; margin-top: 8px; min-height: 32px }
+
+/* What a finished job changed. */
+.outcome { max-width: 680px; margin-top: 20px; border: 1px solid var(--border); border-radius: var(--round-large) }
+.outcome header { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px }
+.outcome h3 { font-size: var(--ui) }
+.outcome header .counts { margin: 0; padding: 0 }
+.outcome .button { margin-left: auto }
+.outcome ul { padding: 4px 8px 8px; border-top: 1px solid var(--border) }
+.outcome .more { margin: 0 }
+
+/* What the Orchestrator did, in one line each. */
+.tools { margin: 4px 0 }
+.fold {
+  display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 28px; margin-left: -8px; padding: 0 8px;
+  border-radius: var(--round); color: var(--quiet); font-size: var(--ui); text-align: left;
+}
+.fold:hover { background: var(--hover); color: var(--text) }
+.fold:active { background: var(--pressed); color: var(--text) }
+.caret { transition: transform 0.12s ease }
+[aria-expanded="true"] > .caret { transform: rotate(90deg) }
+.rail { margin: 0 0 6px 7px; padding-left: 17px; border-left: 1px solid var(--border) }
+.call { width: 100% }
+.call-name { flex: none }
+.call .mono { color: var(--text) }
+.call-end { margin-left: auto; padding-left: 12px; flex: none }
+.call[data-status="failed"] .call-end, .bad { color: var(--failed); font-weight: 500 }
+.step { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--quiet) }
+.step[data-status="inProgress"] { color: var(--text); font-weight: 500 }
+
+pre { font-size: var(--small); line-height: 19px; tab-size: 4 }
+.output, .reply pre {
+  margin: 2px 0 8px; padding: 10px 14px; max-height: 320px; overflow: auto; border-radius: var(--round); background: var(--side);
+  font-size: var(--small); line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere
+}
+.reply pre { max-height: none; white-space: pre; margin: 12px 0 }
+/* Code has no colors of its own: words of the language are strong, comments are quiet. */
+[data-token="tok-keyword"] { font-weight: 600 }
+[data-token="tok-comment"] { color: var(--quiet) }
+
+.newest { position: absolute; z-index: 1; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); box-shadow: var(--shadow) }
+@media (prefers-reduced-motion: reduce) { .caret { transition: none } }

@@ -1,0 +1,61 @@
+# Heldout preview
+
+The main window of Heldout as a page for the browser. A scripted job plays in it. No agent runs, and nothing leaves your computer.
+
+## Start
+
+Use Node 20.19 or newer. The page takes state and logic from `desktop/app/src`, so keep both folders in one checkout.
+
+```sh
+cd heldout-app
+npm ci
+npm run dev
+```
+
+Open http://127.0.0.1:3022. `npm run build` checks the types and writes `dist/`, which works from any folder of a web server. `npm run preview` serves it.
+
+## Addresses
+
+| Address | What it shows |
+|---|---|
+| `#/run` | A running job. One agent asks, one is sent back, one starts an agent of its own |
+| `#/question` | An agent that waits for an answer |
+| `#/returned` | Work that was sent back, with the reason |
+| `#/failed` | A failed agent with Retry |
+| `#/finished` | A finished job with its summary and the changed files |
+| `#/plain` | A chat without agents |
+| `#/many` | Twelve agents, a long name and a long question |
+| `#/new` | A new chat |
+
+- Add an agent and a tab to open them, as in `#/returned/sorting/changes`. The tabs are `activity`, `changes` and `checks`.
+- `#/run?t=30` starts the job at second 30, and `#/run?t=30&pause` stands still there.
+- The bar above the window belongs to the preview. It pauses, restarts and slows down the job.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| Cmd+K | Finds chats, agents and actions |
+| Cmd+N | New chat |
+| Cmd+B | Shows or hides the list of chats |
+| Cmd+J | Shows or hides the panel |
+| Escape | One step back, then stops a reply |
+| Enter, Shift+Enter | Sends, makes a new line |
+
+Chrome keeps Cmd+N for itself in a normal tab. A window without tabs passes it on:
+
+```sh
+open -na "Google Chrome" --args --app=http://127.0.0.1:3022
+```
+
+## Folders
+
+| Folder | What is in it |
+|---|---|
+| `src/window`, `src/panel`, `src/palette`, `src/parts` | The interface |
+| `src/state`, `src/lib` | What it needs beyond the stores of `desktop/app` |
+| `src/tokens.css` | Every color and size |
+| `src/preview` | The bar and the scripted chats. They stay behind when the interface moves into the app |
+| `shots` | The main states at 1440x900 in both themes |
+
+The app needs two things for this window: `titleBarStyle` set to `Overlay` in its Tauri config, and a drag region on the bars at the top.

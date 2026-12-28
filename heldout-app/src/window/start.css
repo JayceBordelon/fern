@@ -1,0 +1,12 @@
+.start { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 16px }
+.start > .column:first-child { max-width: 680px; margin: auto; padding: 24px 0 8vh }
+.start h2 { font-size: var(--title); line-height: 28px; font-weight: 600; letter-spacing: -0.01em }
+.start p { margin-top: 12px; max-width: 600px; text-wrap: pretty }
+.start h3 { margin-top: 32px }
+.start ul { margin-top: 4px }
+.start .fold { color: var(--text); min-height: 32px }
+.start .fold svg { color: var(--quiet) }
+.project { display: inline-flex; align-items: center; gap: 5px; margin: 0 -2px 0 -4px; padding: 0 6px; border-radius: var(--round) }
+.project > svg { color: var(--quiet) }
+.project:hover, .project[data-popup-open] { background: var(--hover) }
+.project:active { background: var(--pressed) }

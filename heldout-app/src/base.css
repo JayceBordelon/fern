@@ -1,0 +1,68 @@
+/* What every part of the window has in common. */
+*, ::before, ::after { box-sizing: border-box }
+
+body {
+  margin: 0;
+  background: var(--window);
+  color: var(--text);
+  font: 400 var(--ui) / 20px var(--sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit }
+button { border: 0; background: none; padding: 0; text-align: left; cursor: default }
+h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; padding: 0 }
+ul, ol { list-style: none }
+svg { display: block; flex: none }
+code, pre, kbd { font-family: var(--mono) }
+[hidden] { display: none !important }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--edge) 50%, transparent) transparent }
+::selection { background: color-mix(in srgb, var(--accent) 22%, transparent) }
+
+/* The focus lies inside a control, so nothing cuts it off. */
+:focus { outline: 0 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+
+.quiet { color: var(--quiet) }
+.small { font-size: var(--small); line-height: 16px }
+.strong { font-weight: 600 }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mono { font-family: var(--mono); font-size: var(--small) }
+.number { font-variant-numeric: tabular-nums }
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  min-height: 32px; padding: 0 12px; border: 1px solid var(--edge); border-radius: var(--round);
+  background: var(--raised); color: var(--text); font-weight: 500; white-space: nowrap;
+}
+.button:hover { background: color-mix(in srgb, var(--text) 5%, var(--raised)) }
+.button:active { background: color-mix(in srgb, var(--text) 11%, var(--raised)) }
+.button.main { border-color: transparent; background: var(--fill); color: var(--on-fill) }
+.button.main:hover { background: var(--fill-hover) }
+.button.main:active { background: var(--fill-pressed) }
+.button.main:focus-visible { outline-offset: 2px }
+
+.icon-button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 32px; height: 32px; border-radius: var(--round); color: var(--quiet);
+}
+.icon-button:hover, .icon-button[data-popup-open] { background: var(--hover); color: var(--text) }
+.icon-button:active { background: var(--pressed); color: var(--text) }
+/* Safari ignores the attribute that the icons use for this. */
+.mirrored { transform: scaleX(-1) }
+
+/* 28 px high for the pointer, and as high as its text for the layout. */
+.link { margin-block: -4px; padding-block: 4px; border-radius: 5px; color: inherit; text-decoration: underline 1px var(--edge); text-underline-offset: 3px }
+.link.small { margin-block: -6px; padding-block: 6px }
+.link:hover { text-decoration-color: currentColor }
+
+kbd { font-family: var(--sans); font-size: var(--small); color: var(--quiet) }
+
+/* What opens on top of the window. */
+.popup {
+  border: 1px solid var(--border); border-radius: var(--round-large); background: var(--raised);
+  box-shadow: var(--shadow); color: var(--text); outline: 0;
+}
+.tip { display: flex; gap: 8px; padding: 5px 9px; border-radius: var(--round); font-size: var(--small); line-height: 16px }

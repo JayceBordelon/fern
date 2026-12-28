@@ -1,0 +1,64 @@
+.agents { position: relative; transition: height 0.2s ease }
+.wires { position: absolute; inset: 0; isolation: isolate; pointer-events: none }
+.wires > svg { overflow: visible; fill: none }
+.line { stroke: var(--edge); stroke-width: 1.5; transition: transform 0.2s ease }
+
+/* A message on its way. */
+.way { stroke: var(--text); stroke-width: 2; stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw calc(640ms * var(--pace)) cubic-bezier(0.45, 0, 0.25, 1) forwards }
+.puck, .letter {
+  position: absolute; display: inline-flex; align-items: center; justify-content: center; height: 18px; border-radius: 9px;
+  background: var(--text); color: var(--window); font-size: var(--small); font-weight: 500; line-height: 18px; white-space: nowrap;
+}
+.puck { top: 0; left: 0; width: 18px; offset-rotate: auto; animation: ride calc(640ms * var(--pace)) cubic-bezier(0.45, 0, 0.25, 1) forwards }
+/* The next message arrives below the word of the last one, and then its own word takes the place. */
+.letter { z-index: 1; gap: 3px; padding: 0 7px 0 4px }
+.letter[data-side="left"] { flex-direction: row-reverse; padding: 0 4px 0 7px; transform: translateX(-100%) }
+.way, .puck, .letter { transition: opacity calc(360ms * var(--pace)) ease }
+.way[data-phase="leaving"], .puck[data-phase="leaving"], .letter[data-phase="leaving"] { opacity: 0 }
+.way[data-still], .puck[data-still] { animation: none; stroke-dashoffset: 0; offset-distance: 100% }
+@keyframes draw { to { stroke-dashoffset: 0 } }
+@keyframes ride { from { offset-distance: 0% } to { offset-distance: 100% } }
+[data-paused] :is(.way, .puck) { animation-play-state: paused }
+
+.cell {
+  position: absolute; top: 0; left: 0; display: flex; flex-direction: column; gap: 6px; border-radius: var(--round);
+  font-size: var(--small); line-height: 16px; transition: transform 0.2s ease;
+}
+/* The wash of a cell lies below the line, so the line stays whole. */
+.cell::before { content: ""; position: absolute; z-index: -1; inset: -6px 4px -4px -6px; border-radius: var(--round) }
+.cell:hover::before { background: var(--hover) }
+.cell[aria-selected="true"]::before { background: var(--chosen) }
+.cell:active::before { background: var(--pressed) }
+.cell:focus-visible { outline: 0 }
+.cell:focus-visible::before { outline: 2px solid var(--accent); outline-offset: -2px }
+.cell-text { display: flex; flex-direction: column; min-width: 0; padding-right: 5px }
+.cell[data-holds] .cell-text { padding-left: 22px }
+.cell-name { display: flex; flex-wrap: wrap; column-gap: 6px; height: 18px; overflow: hidden; line-height: 18px }
+.cell-name b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui); font-weight: 600 }
+.cell-say { color: var(--quiet); min-height: 16px }
+/* Among many agents, those that are finished or below another one say less. */
+.cell[data-room="short"]:is([data-child], [data-sign="ok"]) .cell-say { display: none }
+.cell[data-state="queued"] b, .cell[data-sign="ok"] b { color: var(--quiet) }
+
+/* What does not fit beside the word is left out as a whole. */
+.state { display: flex; flex-wrap: wrap; column-gap: 5px; height: 16px; overflow: hidden; font-size: var(--small); line-height: 16px; font-weight: 500; white-space: nowrap }
+.state svg { margin: 1px -2px 0 0 }
+.agents[data-tight] .state svg { display: none }
+.state .number { font-weight: 400 }
+.cell[data-state="queued"] .state, .cell[data-sign="ok"] .state { color: var(--quiet) }
+.state[data-sign="ask"] { color: var(--accent) }
+.state[data-sign="returned"] { color: var(--returned) }
+.state[data-sign="bad"] { color: var(--failed) }
+
+/* An agent below another one takes a single line. */
+.cell[data-child] { flex-direction: row; align-items: center; gap: 8px }
+.cell[data-child]::before { inset: 0 4px 0 -4px }
+.cell[data-child] .cell-text { flex: 1; flex-direction: row; column-gap: 10px }
+.cell[data-child] .cell-name { flex-wrap: nowrap; min-width: 0 }
+.cell[data-child] .cell-name .quiet, .cell[data-child] .state { flex: none }
+.cell[data-child] .cell-say { flex: 1 }
+.cell[data-child] :is(.state, .cell-say) { line-height: 18px; height: 18px }
+
+@media (prefers-reduced-motion: reduce) {
+  .agents, .cell, .line { transition: none }
+}

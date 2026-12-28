@@ -1,0 +1,21 @@
+.list { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--side); border-right: 1px solid var(--border) }
+.list .list-bar { justify-content: space-between; padding-left: var(--lights) }
+.list-bar h1 { font-size: var(--ui) }
+.list-top { padding: 4px 8px 8px }
+.list-chats { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px }
+.list-chats h2 { padding: 14px 10px 4px }
+.list-foot { padding: 6px 8px 8px }
+
+.row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 0 10px; border-radius: var(--round) }
+.row > svg { color: var(--quiet) }
+.row kbd, .row .end { margin-left: auto }
+.row:hover, .row[data-popup-open] { background: var(--hover) }
+.row[aria-current] { background: var(--chosen) }
+.row:active { background: var(--pressed) }
+
+.chat { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; height: 48px }
+.chat .cut { font-weight: 500 }
+.chat-state { display: flex; align-items: center; gap: 5px; color: var(--quiet); font-size: var(--small); line-height: 17px }
+.chat-state svg { margin-right: -2px }
+.chat-state[data-state="asks"] > :not(.number) { color: var(--accent); font-weight: 600 }
+.chat-state[data-state="failed"] > :not(.number) { color: var(--failed); font-weight: 500 }
