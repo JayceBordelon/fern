@@ -11,7 +11,8 @@ triple=${FERN_PACKAGE_TRIPLE:-}
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 # The page uses regular expression lookbehind, which the system webview has from macOS 13.3.
 minimum=13.3
-export TAURI_CONFIG="{\"bundle\":{\"macOS\":{\"minimumSystemVersion\":\"$minimum\"}}}"
+. scripts/page.sh
+export TAURI_CONFIG="{\"bundle\":{\"macOS\":{\"minimumSystemVersion\":\"$minimum\"}}${page:+,$page}}"
 set -- --locked --release -j "$jobs"
 [ -z "$triple" ] || set -- "$@" --target "$triple"
 out=${triple:+$triple/}release
