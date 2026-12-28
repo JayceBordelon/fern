@@ -39,7 +39,7 @@ Claude Code, Codex and Antigravity need their own installs.
 1. Run the whole local check. It covers formatting, Clippy and every test of the command line and the app, and leaves a tested release archive in `dist/`. Nothing gets installed.
 
    ```sh
-   ./scripts/check && ./scripts/ci lint && ./scripts/ci desktop-check
+   ./scripts/check && ./scripts/ci lint && ./scripts/ci desktop-page && ./scripts/ci desktop-check
    ```
 
    To run one test by name, use `./scripts/check test NAME`, or `./scripts/check desktop NAME` for the app.

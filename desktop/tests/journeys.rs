@@ -1,5 +1,5 @@
-// What the self test needs outside the page: a closed window, a second launch, the exported file and
-// the size of the terminal.
+// What the self test needs outside the page: a closed window, a second launch, the exported file,
+// the size of the terminal and a daemon that ends.
 const STAGE: &str = "FERN_WEBVIEW_STAGE";
 static REOPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -48,4 +48,16 @@ fn fixture_terminal() -> Option<String> {
     let tty = list.lines().find(|row| row.ends_with(&own))?.split_whitespace().next()?;
     let tty = std::fs::File::open(std::path::Path::new("/dev").join(tty)).ok()?;
     Some(run(std::process::Command::new("stty").arg("size").stdin(tty)).trim().to_owned())
+}
+
+/// Ends the daemon under the page. The app starts it again, unlike after `fern daemon stop`.
+#[tauri::command(async)]
+fn fixture_end_daemon() -> bool {
+    let engine = std::env::current_exe().unwrap().with_file_name("fern");
+    let own = format!("{} daemon", engine.display());
+    let list = std::process::Command::new("ps").args(["-ww", "-axo", "pid=,args="]).output().unwrap().stdout;
+    let list = String::from_utf8(list).unwrap();
+    let Some(row) = list.lines().find(|row| row.ends_with(&own)) else { return false };
+    let pid = row.split_whitespace().next().unwrap();
+    std::process::Command::new("kill").arg(pid).status().unwrap().success()
 }

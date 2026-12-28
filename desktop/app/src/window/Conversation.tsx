@@ -79,7 +79,7 @@ function End({ ending: { text, usage, copy, prompt, reason } }: { ending: Ending
     <footer>
       <small>{[text, usage].filter(Boolean).join(" · ")}</small>
       {copy && <button type="button" onClick={() => void navigator.clipboard.writeText(copy)}>Copy</button>}
-      {prompt && <button type="button" onClick={() => session.restore(prompt)}>Try again</button>}
+      {prompt && <button type="button" onClick={() => session.restore(prompt)}>Restore prompt</button>}
       {reason && <p>{reason}</p>}
     </footer>
   )
