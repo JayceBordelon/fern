@@ -94,14 +94,14 @@ export class App {
 
   // A link in a reply, or in the file at `from`. Text of a model decides where it leads, so only a file opens at
   // once.
-  follow(href: string, from?: { path: string; agent?: string }) {
+  readonly follow = (href: string, from?: { path: string; agent?: string }) => {
     const link = parseLink(href)
     if (link?.external) return this.reference.set(new URL(href).href)
     const file = viewerLink(href, from?.path)
     if (file) void this.viewer.open({ ...file, agent: from?.agent })
   }
 
-  async openReference(allowed: boolean) {
+  readonly openReference = async (allowed: boolean) => {
     const href = this.reference.get(), { run } = this
     this.reference.set(null)
     if (!allowed || !href) return

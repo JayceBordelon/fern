@@ -13,3 +13,15 @@ declare module "*/session-daemon.js" {
     invoke(name: string, args?: Fields): Promise<any>
   }
 }
+declare module "*/chromium.mjs" {
+  export const chrome: string | undefined
+  export const limits: { test: number; wait: number }
+  export function browser(t: { after: (end: () => Promise<void>) => void }, chrome: string | undefined, html: string, width: number, height: number, reduce: boolean): Promise<{
+    evaluate(expression: string): Promise<unknown>
+    send(method: string, params: object): Promise<unknown>
+    until(condition: string, value?: string): Promise<unknown>
+  }>
+}
+declare module "*/sidebar-page.mjs" {
+  export const bridge: (...args: unknown[]) => void
+}

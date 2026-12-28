@@ -18,6 +18,7 @@ export class Follower {
   private acting: ReturnType<typeof setTimeout> | null = null
   private later: ReturnType<typeof setTimeout> | undefined
   private drawing = 0
+  private pulling = false
   private held = false
   // The last scroll of the reader went up.
   private raised = false
@@ -86,8 +87,8 @@ export class Follower {
     const stop = [conversation.opened.subscribe(() => this.reset()), conversation.older.subscribe(() => {
       const now = conversation.older.get(), failed = asked && !now.asked && !now.waiting
       asked = now.asked
-      // The next scroll asks again.
-      if (!failed) this.reach()
+      // The next scroll asks again. While turns are drawn, the page is not at its new place yet.
+      if (!failed && !this.pulling) this.reach()
     })]
     this.reach()
     return () => {
@@ -212,11 +213,13 @@ export class Follower {
   private pull(end: number) {
     const { log, conversation } = this, below = log.scrollHeight - log.scrollTop, before = conversation.past.get()
     let first = true
+    this.pulling = true
     flushSync(() => conversation.reveal(() => {
       const go = first || performance.now() < end
       first = false
       return go
     }))
+    this.pulling = false
     if (conversation.past.get() === before) return
     // What the reader looks at stays where it is.
     if (this.pulls()) return this.scroll()

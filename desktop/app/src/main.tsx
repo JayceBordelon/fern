@@ -2,15 +2,12 @@ import { createRoot } from "react-dom/client"
 import { tauri } from "./bridge/bridge"
 import { product } from "./product"
 import { App } from "./state/app"
-import { useStore } from "./state/use"
-
-const app = new App({ bridge: tauri })
-
-function Conversation() {
-  const { label } = useStore(app.session.conversation.status)
-  return <main aria-label={product}>{label}</main>
-}
+import { followAppearance } from "./state/settings"
+import { Window } from "./window/Window"
+import "./window/window.css"
 
 document.title = product
-createRoot(document.getElementById("root")!).render(<Conversation />)
+followAppearance(document.documentElement)
+const app = new App({ bridge: tauri })
+createRoot(document.getElementById("root")!).render(<Window app={app} />)
 void app.start()
