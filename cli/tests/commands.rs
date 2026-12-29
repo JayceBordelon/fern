@@ -95,12 +95,25 @@ fn until<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     panic!("never saw {what}");
 }
 
-/// Sends one request to a port of this test and returns the open answer.
-fn send(port: u16, start: &str, headers: &[(&str, &str)], body: &[u8]) -> Option<TcpStream> {
-    let mut socket = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    socket
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+/// A native request goes to the socket. Only the browser and OTLP use a port.
+fn send(
+    home: Option<&Home>,
+    port: u16,
+    start: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Option<Box<dyn Read>> {
+    trait Socket: Read + Write {}
+    impl<T: Read + Write> Socket for T {}
+    let mut socket: Box<dyn Socket> = if let Some(home) = home {
+        let io = std::os::unix::net::UnixStream::connect(home.path("ipc/api.sock")).ok()?;
+        io.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        Box::new(io)
+    } else {
+        let io = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        io.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        Box::new(io)
+    };
     let mut head = format!("{start} HTTP/1.1\r\ncontent-length: {}\r\n", body.len());
     if !headers.iter().any(|(name, _)| *name == "host") {
         head += &format!("host: 127.0.0.1:{port}\r\n");
@@ -115,22 +128,35 @@ fn send(port: u16, start: &str, headers: &[(&str, &str)], body: &[u8]) -> Option
 }
 
 /// The status code and the body of the answer.
-fn ask(port: u16, start: &str, headers: &[(&str, &str)], body: &[u8]) -> Option<(u16, String)> {
+fn ask(
+    home: &Home,
+    port: u16,
+    start: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Option<(u16, String)> {
     let mut answer = Vec::new();
     // A connection closed with a part of the body unread ends in a reset, behind the answer.
-    let _ = send(port, start, headers, body)?.read_to_end(&mut answer);
+    let _ = send(
+        (port == home.ports[0]).then_some(home),
+        port,
+        start,
+        headers,
+        body,
+    )?
+    .read_to_end(&mut answer);
     let answer = String::from_utf8(answer).ok()?;
     let (head, body) = answer.split_once("\r\n\r\n")?;
     Some((head.split(' ').nth(1)?.parse().ok()?, body.to_owned()))
 }
 
 fn answers(home: &Home) -> bool {
-    ask(home.ports[0], "GET /status", &[], b"").is_some_and(|(code, _)| code == 200)
+    ask(home, home.ports[0], "GET /status", &[], b"").is_some_and(|(code, _)| code == 200)
 }
 
 /// The runs that the daemon knows.
 fn runs(home: &Home) -> Vec<Value> {
-    let (_, status) = ask(home.ports[0], "GET /status", &[], b"").unwrap();
+    let (_, status) = ask(home, home.ports[0], "GET /status", &[], b"").unwrap();
     let mut status: Value = serde_json::from_str(&status).unwrap();
     serde_json::from_value(status["runs"].take()).unwrap()
 }
@@ -774,7 +800,14 @@ fn a_hook_reports_for_the_run_and_the_agent_it_names() {
             ),
         ],
     );
-    let stream = send(home.ports[0], "GET /stream?run=r1&snapshot", &[], b"").unwrap();
+    let stream = send(
+        Some(&home),
+        home.ports[0],
+        "GET /stream?run=r1&snapshot",
+        &[],
+        b"",
+    )
+    .unwrap();
     let mut parents = Vec::new();
     for line in BufReader::new(stream).lines().map(Result::unwrap) {
         // Between the rows are the sizes of the chunks.
@@ -799,7 +832,7 @@ fn a_hook_reports_for_the_run_and_the_agent_it_names() {
 }
 
 /// One telemetry record of Claude Code, as OTLP protobuf.
-fn telemetry(run: &str) -> Vec<u8> {
+fn telemetry(run: &str, key: &str) -> Vec<u8> {
     fn field(number: u8, value: &[u8]) -> Vec<u8> {
         let len = u8::try_from(value.len()).unwrap();
         // Two bytes hold every length here, and a varint may be longer than it has to be.
@@ -812,7 +845,11 @@ fn telemetry(run: &str) -> Vec<u8> {
         ]
         .concat()
     };
-    let resource = [("service.name", "claude-code"), ("fern.run", run)];
+    let resource = [
+        ("service.name", "claude-code"),
+        ("fern.run", run),
+        ("fern.auth", key),
+    ];
     let resource = resource.map(|(key, value)| field(1, &pair(key, value)));
     let record = [
         ("event.name", "api_request"),
@@ -822,6 +859,39 @@ fn telemetry(run: &str) -> Vec<u8> {
     let record = record.map(|(key, value)| field(6, &pair(key, value)));
     let logs = field(2, &field(2, &record.concat()));
     field(1, &[field(1, &resource.concat()), logs].concat())
+}
+
+#[test]
+fn loopback_refuses_private_routes_and_unsigned_telemetry() {
+    let home = Home::new();
+    let _daemon = daemon(&home);
+    let [http, logs] = home.ports;
+    use std::os::unix::fs::PermissionsExt;
+    for path in ["ipc", "ipc/api.sock", "ipc/telemetry"] {
+        assert_eq!(
+            fs::metadata(home.path(path)).unwrap().permissions().mode() & 0o077,
+            0,
+            "{path}"
+        );
+    }
+    let body = telemetry("unsigned", "");
+    let mut accepted = Vec::new();
+    for (port, start, data) in [
+        (http, "GET /stream?run=r&snapshot=1", &[][..]),
+        (http, "GET /status", &[]),
+        (logs, "POST /v1/logs", body.as_slice()),
+        (http, "POST /stop", &[]),
+    ] {
+        let mut socket = send(None, port, start, &[("x-fern-stop", "1")], data).unwrap();
+        let mut status = String::new();
+        BufReader::new(&mut socket).read_line(&mut status).unwrap();
+        if !status.starts_with("HTTP/1.1 4") {
+            accepted.push(start);
+        }
+    }
+    assert!(accepted.is_empty(), "accepted {accepted:?}");
+    assert!(answers(&home));
+    assert!(runs(&home).is_empty());
 }
 
 #[test]
@@ -837,6 +907,8 @@ fn the_local_routes_take_records_only_from_this_computer_and_within_a_limit() {
         body.resize(size, with);
         body
     };
+    let key = fs::read_to_string(home.path("ipc/telemetry")).unwrap();
+    let telemetry = |run| telemetry(run, &key);
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gzip.write_all(&telemetry("zipped")).unwrap();
     let gzip = gzip.finish().unwrap();
@@ -906,7 +978,7 @@ fn the_local_routes_take_records_only_from_this_computer_and_within_a_limit() {
     let mut failed = Vec::new();
     for (name, port, headers, body, wanted) in cases {
         let route = if *port == http { "/hook" } else { "/v1/logs" };
-        let answer = ask(*port, &format!("POST {route}"), headers, body);
+        let answer = ask(&home, *port, &format!("POST {route}"), headers, body);
         let code = answer.map(|(code, _)| code);
         if code != Some(*wanted) {
             failed.push(format!("{name}: expected {wanted}, got {code:?}"));

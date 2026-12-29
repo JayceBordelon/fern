@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -312,9 +312,13 @@ impl Soak {
         let ports = [0, 0].map(|_| TcpListener::bind("127.0.0.1:0").unwrap());
         let ports = ports.map(|socket| socket.local_addr().unwrap().port());
         let soak = Self {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .unix_socket(home.join("ipc/api.sock"))
+                .build()
+                .unwrap(),
             home,
             ports,
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
             daemon: None.into(),
             relay: None.into(),
             cuts: 0.into(),
@@ -371,8 +375,8 @@ impl Soak {
     }
 
     /// Asks as another program would, so nothing in this process adds to the time.
-    fn get(port: u16, path: &str) -> std::io::Result<Value> {
-        let mut io = TcpStream::connect(("127.0.0.1", port))?;
+    fn get(home: &std::path::Path, port: u16, path: &str) -> std::io::Result<Value> {
+        let mut io = std::os::unix::net::UnixStream::connect(home.join("ipc/api.sock"))?;
         io.set_read_timeout(Some(Duration::from_secs(20)))?;
         write!(
             io,
@@ -394,7 +398,7 @@ impl Soak {
         let child = command.stdin(Stdio::null()).stdout(Stdio::null());
         *self.daemon.lock().unwrap() = Some(child.stderr(errors).spawn().unwrap());
         for _ in 0..1500 {
-            if Self::get(self.ports[0], "health").is_ok() {
+            if Self::get(&self.home, self.ports[0], "health").is_ok() {
                 self.down.store(false, SeqCst);
                 return;
             }
@@ -848,7 +852,7 @@ impl Soak {
                 .filter(|t| t.open() && !stuck.contains(t.id.as_str()))
                 .map(|t| format!("{} is {} ({}) with {:?}", t.id, t.state, t.reason, t.agent))
                 .collect();
-            let status = Self::get(self.ports[0], "status").unwrap_or_default();
+            let status = Self::get(&self.home, self.ports[0], "status").unwrap_or_default();
             for w in status["workers"].as_array().into_iter().flatten() {
                 if !w["pid"].is_null()
                     || matches!(w["status"].as_str(), Some("working" | "waiting"))
@@ -1227,6 +1231,7 @@ async fn soak() {
     let poller = {
         let (watch, over, down) = (watch.clone(), over.clone(), soak.down.clone());
         let port = soak.ports[0];
+        let home = soak.home.clone();
         std::thread::spawn(move || {
             let mut fresh = true;
             while !over.load(SeqCst) {
@@ -1236,7 +1241,7 @@ async fn soak() {
                     continue;
                 }
                 let asked = Instant::now();
-                let reply = Soak::get(port, "status");
+                let reply = Soak::get(&home, port, "status");
                 let took = asked.elapsed();
                 let mut watch = watch.lock().unwrap();
                 match reply {
@@ -1332,7 +1337,7 @@ async fn soak() {
         wrong.push("a task after the restart or its result never came".into());
     }
     reader.abort();
-    let status = Soak::get(soak.ports[0], "status").unwrap();
+    let status = Soak::get(&soak.home, soak.ports[0], "status").unwrap();
     if starts(&soak) != before + 1 {
         wrong.push(format!("a restart started agents again: {status}"));
     }

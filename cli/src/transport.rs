@@ -1,5 +1,5 @@
-//! Clients for the two loopback listeners. No redirects or proxies for local requests.
-use crate::{VERSION, client, daemon_url, state_dir};
+//! Clients for the private daemon API. No redirects or proxies for local requests.
+use crate::{VERSION, daemon_url, state_dir};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
@@ -15,8 +15,17 @@ use std::{
 };
 use tokio::time::{Instant, sleep};
 
+pub(crate) fn api(_base: &str) -> reqwest::Client {
+    // The in-process fixtures supply their own listener.
+    #[cfg(test)]
+    if _base != daemon_url() {
+        return crate::client().clone();
+    }
+    crate::local::http()
+}
+
 async fn get(base: &str, path: &str) -> Result<Value> {
-    Ok(client()
+    Ok(api(base)
         .get(format!("{base}/{path}"))
         .timeout(Duration::from_millis(800))
         .send()
@@ -113,7 +122,7 @@ async fn retire(base: &str, v: &str) -> Result<bool> {
     }) {
         return Ok(false);
     }
-    let reply = client()
+    let reply = api(base)
         .post(format!("{base}/stop"))
         .timeout(Duration::from_secs(1))
         .header("x-fern-stop", "1")
@@ -151,6 +160,13 @@ pub async fn ensure_daemon() -> Result<Value> {
 /// A busy older daemon can still open the session when it speaks the same protocol.
 /// An agent may need the user's answer before the update can proceed.
 pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> {
+    // A session from before the private API still has its owner-only desktop socket.
+    if !state_dir().join("ipc/api.sock").exists()
+        && let Ok(health) = crate::local::request("health", json!({})).await
+        && health["fern"].as_str().is_some_and(older)
+    {
+        return desktop_ready(health).await;
+    }
     let health = ensure_at(daemon_url(), 3750, true, || {
         ensure!(!stopped(), "The user stopped Fern.");
         let mut command = Command::new(engine);
@@ -225,6 +241,14 @@ pub async fn stop() -> Result<()> {
         .ok()
         .filter(|h| h["fern"].is_string())
     else {
+        ensure!(
+            tokio::net::TcpStream::connect(("127.0.0.1", crate::ports().http))
+                .await
+                .is_err(),
+            "the service on port {} does not answer in {}, so it keeps running.",
+            crate::ports().http,
+            String::from_utf8_lossy(&home())
+        );
         mark_stopped();
         println!("  Nothing running.");
         return Ok(());
@@ -236,7 +260,7 @@ pub async fn stop() -> Result<()> {
         .flatten()
         .filter(|w| w["status"] == "working" || w["pid"].is_number())
         .count();
-    let response = client()
+    let response = crate::local::http()
         .post(format!("{}/stop", daemon_url()))
         .header("x-fern-stop", "1")
         .header("x-fern-home", home())
@@ -283,7 +307,7 @@ pub async fn hook(run: &str, agent: Option<&str>) -> Result<()> {
             );
         }
     } else {
-        let mut request = client().post(format!("{}/hook", daemon_url()));
+        let mut request = crate::local::http().post(format!("{}/hook", daemon_url()));
         if let Some(agent) = agent {
             request = request.header("x-fern-agent", agent);
         }
@@ -313,7 +337,7 @@ pub async fn statusline() -> Result<()> {
         }
     }
     if !rows.is_empty() {
-        let _ = client()
+        let _ = crate::local::http()
             .post(format!("{}/usage", daemon_url()))
             .header("x-fern-claude", "1")
             .timeout(Duration::from_secs(2))
@@ -357,7 +381,7 @@ async fn send_rpc(
     }
     let id = msg.get("id");
     let send = async |secret: &str| {
-        let mut request = client()
+        let mut request = api(url)
             .post(format!("{url}/mcp"))
             .header("x-fern-run", run)
             .header("x-fern-token", secret);

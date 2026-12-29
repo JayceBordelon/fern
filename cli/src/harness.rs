@@ -128,7 +128,7 @@ pub async fn desktop_codex(
         };
         command.arg("-c").arg(codex_prompt(Some(&prior))?);
     }
-    set_harness_env(&mut command, "codex", run, None);
+    set_harness_env(&mut command, "codex", run, None)?;
     crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(command)
 }
@@ -228,7 +228,7 @@ pub async fn desktop_stream(turn: StreamTurn<'_>) -> Result<Prepared> {
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
-    set_harness_env(&mut cmd, harness, run, None);
+    set_harness_env(&mut cmd, harness, run, None)?;
     crate::workspace::environment(&mut cmd, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd,
@@ -407,7 +407,7 @@ async fn prepare_driver(
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     }
 
-    set_harness_env(&mut command, harness, run, None);
+    set_harness_env(&mut command, harness, run, None)?;
     crate::workspace::environment(&mut command, &crate::workspace::run_dir(run)?);
     Ok(Prepared {
         cmd: command,
@@ -898,13 +898,19 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn set_harness_env(command: &mut Command, harness: &str, run: &str, agent: Option<&str>) {
+fn set_harness_env(
+    command: &mut Command,
+    harness: &str,
+    run: &str,
+    agent: Option<&str>,
+) -> Result<()> {
+    let key = crate::local::telemetry_key()?;
     clean_env(command);
     command.env("FERN_RUN", run).env(
         "OTEL_RESOURCE_ATTRIBUTES",
         match agent {
-            Some(agent) => format!("fern.run={run},fern.agent={agent}"),
-            None => format!("fern.run={run}"),
+            Some(agent) => format!("fern.auth={key},fern.run={run},fern.agent={agent}"),
+            None => format!("fern.auth={key},fern.run={run}"),
         },
     );
     if let Some(agent) = agent {
@@ -938,6 +944,7 @@ fn set_harness_env(command: &mut Command, harness: &str, run: &str, agent: Optio
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn set_content_off(command: &mut Command) {
@@ -1169,7 +1176,7 @@ fn worker_at(
         }
         _ => return Err(anyhow!("fern: unknown harness {harness}")),
     };
-    set_harness_env(&mut command, harness, run, Some(id));
+    set_harness_env(&mut command, harness, run, Some(id))?;
     Ok(Prepared {
         cmd: command,
         workspace,
@@ -1316,12 +1323,18 @@ mod tests {
             Some("1")
         );
 
-        set_harness_env(&mut command, "claude", "r7", Some("w2"));
+        set_harness_env(&mut command, "claude", "r7", Some("w2")).unwrap();
         assert_eq!(env_value(&command, "FERN_RUN").as_deref(), Some("r7"));
         assert_eq!(env_value(&command, "FERN_AGENT").as_deref(), Some("w2"));
         assert_eq!(
             env_value(&command, "OTEL_RESOURCE_ATTRIBUTES").as_deref(),
-            Some("fern.run=r7,fern.agent=w2")
+            Some(
+                format!(
+                    "fern.auth={},fern.run=r7,fern.agent=w2",
+                    crate::local::telemetry_key().unwrap()
+                )
+                .as_str()
+            )
         );
         assert_eq!(
             env_value(&command, "OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
@@ -2205,7 +2218,13 @@ mod tests {
         assert_eq!(env_value(&command, "FERN_AGENT"), None);
         assert_eq!(
             env_value(&command, "OTEL_RESOURCE_ATTRIBUTES").as_deref(),
-            Some("fern.run=r7")
+            Some(
+                format!(
+                    "fern.auth={},fern.run=r7",
+                    crate::local::telemetry_key().unwrap()
+                )
+                .as_str()
+            )
         );
 
         let args = strings(&command);

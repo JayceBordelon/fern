@@ -344,7 +344,7 @@ struct StatusData {
 }
 
 async fn fetch_json(url: String) -> Option<Value> {
-    crate::client()
+    crate::local::http()
         .get(url)
         .timeout(Duration::from_millis(1500))
         .send()
@@ -358,7 +358,7 @@ async fn fetch_json(url: String) -> Option<Value> {
 }
 
 async fn fetch_usage() -> Option<Value> {
-    let refreshed = crate::client()
+    let refreshed = crate::local::http()
         .post(format!("{}/usage/refresh", crate::daemon_url()))
         .header("x-fern-refresh", "1")
         .timeout(Duration::from_secs(4))
@@ -697,7 +697,7 @@ fn format_ago(ms: i64, now: i64) -> String {
 /// Print the local failure counts reported by the daemon.
 pub async fn failures() -> Result<()> {
     crate::ensure_daemon().await?;
-    let response = crate::client()
+    let response = crate::local::http()
         .get(format!("{}/failures", crate::daemon_url()))
         .timeout(Duration::from_secs(2))
         .send()

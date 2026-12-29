@@ -131,6 +131,14 @@ impl Home {
         self.started(self.fern(&["daemon"]))
     }
 
+    fn api(&self) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(self.path("ipc/api.sock"))
+            .build()
+            .unwrap()
+    }
+
     fn started(&self, mut daemon: Command) -> Process {
         let child = daemon.spawn().unwrap();
         let socket = self.dir.path().join("ipc/desktop.sock");
@@ -420,7 +428,7 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
     };
     let stop = || {
         let url = format!("{}/stop", fern::daemon_url());
-        reqwest::Client::new().post(url).header("x-fern-stop", "1")
+        fern::local::http().post(url).header("x-fern-stop", "1")
     };
     for (end, again) in [
         ("killed", true),
@@ -458,7 +466,9 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
         }
         while frames.next().await.is_some() {}
         // The last answers of a daemon on its way out do not count.
-        while reqwest::get(format!("{}/health", fern::daemon_url()))
+        while fern::local::http()
+            .get(format!("{}/health", fern::daemon_url()))
+            .send()
             .await
             .is_ok()
         {}
@@ -485,7 +495,8 @@ async fn only_the_daemon_of_its_own_folder_stops() {
         assert!(!other.path("stopped").exists() && !home.path("stopped").exists());
     }
     // An update of another folder leaves it alone as well.
-    let update = reqwest::Client::new()
+    let update = home
+        .api()
         .post(format!("http://127.0.0.1:{http}/stop"))
         .header("x-fern-stop", "1")
         .header("x-fern-if-idle", fern::VERSION)
@@ -529,9 +540,16 @@ fn a_daemon_that_starts_during_a_shutdown_waits_for_its_end() {
     let mut client = home.fern(&["tasks", "--run", "r"]);
     let client = client.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let health = format!("http://127.0.0.1:{}/health", home.ports[0]);
-    let answer = Command::new("/usr/bin/curl")
-        .args(["-sf", &health])
-        .output();
+    // The private socket appears after the lock is free. Check the first health response.
+    let answer = soon("the new daemon's health", || {
+        let answer = Command::new("/usr/bin/curl")
+            .arg("--unix-socket")
+            .arg(home.path("ipc/api.sock"))
+            .args(["-sf", &health])
+            .output()
+            .unwrap();
+        answer.status.success().then_some(answer)
+    });
     let ended = old.0.try_wait().unwrap();
     assert!(ended.is_some(), "two daemons use one database: {answer:?}");
     let list = client.unwrap().wait_with_output().unwrap();
@@ -621,6 +639,8 @@ fn a_chosen_model_reaches_the_client_and_only_its_queuer_changes_it() {
     // The quota ends while the second one waits.
     home.codex_used(100, reset);
     let refresh = Command::new("/usr/bin/curl")
+        .arg("--unix-socket")
+        .arg(home.path("ipc/api.sock"))
         .args(["-sf", "-X", "POST", "-H", "x-fern-refresh: 1"])
         .arg(format!("http://127.0.0.1:{}/usage/refresh", home.ports[0]))
         .output();
@@ -884,7 +904,7 @@ async fn a_turn_goes_on_without_a_window_and_the_next_window_shows_all_of_it() {
         &format!("stream?run={run}&files=1"),
     ] {
         let url = format!("http://127.0.0.1:{}/{path}", home.ports[0]);
-        let mut reply = reqwest::get(url).await.unwrap();
+        let mut reply = home.api().get(url).send().await.unwrap();
         // The stream stays open after it has sent what the store holds.
         let wait = Duration::from_millis(500);
         while let Ok(Ok(Some(part))) = tokio::time::timeout(wait, reply.chunk()).await {
@@ -1141,7 +1161,8 @@ async fn a_handoff_and_its_result_stay_until_the_user_sends_or_dismisses_it() {
     checking["client"] = "codex".into();
     assert_eq!(heard("m3").await, [checking]);
     // The call can already have an effect, so neither an update nor /restart ends it.
-    let update = reqwest::Client::new()
+    let update = home
+        .api()
         .post(format!("http://127.0.0.1:{}/stop", home.ports[0]))
         .header("x-fern-stop", "1")
         .header("x-fern-if-idle", fern::VERSION);
@@ -1483,7 +1504,7 @@ async fn a_question_stops_waiting_on_the_user_once_the_orchestrator_has_a_reply(
         lead.call("refer_to_user", refer.clone());
 
         let url = format!("http://127.0.0.1:{}/stream?run={run}", home.ports[0]);
-        let mut viewer = reqwest::get(&url).await.unwrap();
+        let mut viewer = home.api().get(&url).send().await.unwrap();
         let (marked, question) = (r#""referred":true"#, r#""kind":"question""#);
         hears(&mut viewer, marked).await;
         window.send("m1", "Saw the first").await;
@@ -1509,7 +1530,7 @@ async fn a_question_stops_waiting_on_the_user_once_the_orchestrator_has_a_reply(
         assert!(!row.contains(marked), "{model}: {row}");
 
         // A window that opens later sees neither the card nor the note, and the agent still waits.
-        let mut late = reqwest::get(&url).await.unwrap();
+        let mut late = home.api().get(&url).send().await.unwrap();
         let replay = hears(&mut late, question).await;
         assert!(!replay.contains(marked), "{model}: {replay}");
         let later = Window::open(&home).await;
@@ -1536,7 +1557,7 @@ async fn the_queue_goes_on_while_the_client_of_the_session_is_idle() {
     let run = window.first["run"].as_str().unwrap().to_owned();
     let watch = || {
         let url = format!("http://127.0.0.1:{}/stream?run={run}", home.ports[0]);
-        async { reqwest::get(url).await.unwrap() }
+        async { home.api().get(url).send().await.unwrap() }
     };
     let state = |id: &str, state: &str| {
         soon(&format!("{id} to be {state}"), || {
@@ -2206,7 +2227,7 @@ async fn only_the_window_of_the_app_starts_a_command() {
     for name in ["command", "session"] {
         assert!(agent.ask(name, command("c3", &touch)).is_err(), "{name}");
     }
-    let http = reqwest::Client::new();
+    let http = home.api();
     for path in ["command", "session", "hook", "mcp", "message"] {
         let url = format!("http://127.0.0.1:{}/{path}", home.ports[0]);
         let mut body = command("c4", &touch);

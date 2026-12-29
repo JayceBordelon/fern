@@ -60,14 +60,61 @@ fn check_owner(path: &Path, socket: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn listen(home: &Path) -> Result<UnixListener> {
-    let path = path_for(home);
-    let dir = path.parent().unwrap();
+fn private_dir(home: &Path) -> Result<PathBuf> {
+    let dir = home.join("ipc");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)?;
-    check_owner(dir, false)?;
+        .create(&dir)?;
+    check_owner(&dir, false)?;
+    Ok(dir)
+}
+
+/// The telemetry exporter only speaks HTTP. Its key never authorizes a native request.
+pub(crate) fn telemetry_key() -> Result<String> {
+    use std::io::Write;
+    let dir = private_dir(&state_dir())?;
+    let path = dir.join("telemetry");
+    if !path.try_exists()? {
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        write!(file, "{}", uuid::Uuid::new_v4().simple())?;
+        if let Err(error) = file.persist_noclobber(&path)
+            && error.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.into());
+        }
+    }
+    let meta = path.symlink_metadata()?;
+    // SAFETY: geteuid reads the effective user ID.
+    ensure!(
+        meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        "Fern's telemetry key must be private."
+    );
+    Ok(uuid::Uuid::parse_str(&fs::read_to_string(path)?)?
+        .simple()
+        .to_string())
+}
+
+pub(crate) fn listen(home: &Path) -> Result<UnixListener> {
+    private_dir(home)?;
+    bind(path_for(home))
+}
+
+pub(crate) fn listen_api(home: &Path) -> Result<UnixListener> {
+    bind(private_dir(home)?.join("api.sock"))
+}
+
+/// HTTP framing over the owner's socket. The URL supplies only the host header and route.
+pub fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .unix_socket(state_dir().join("ipc/api.sock"))
+        .build()
+        .expect("Fern local client")
+}
+
+fn bind(path: PathBuf) -> Result<UnixListener> {
     // The daemon holds the lock of this home, so whoever left this socket is gone.
     if path.symlink_metadata().is_ok() {
         check_owner(&path, true)?;

@@ -640,7 +640,7 @@ async fn sign_in(
     let state = random_b64();
     let mut wait_url = endpoint(daemon_url, "/auth/wait")?;
     wait_url.query_pairs_mut().append_pair("state", &state);
-    let wait = crate::client()
+    let wait = crate::transport::api(daemon_url)
         .get(wait_url)
         .timeout(SIGN_IN_TIMEOUT)
         .send()

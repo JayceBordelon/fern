@@ -21,7 +21,7 @@ state folder
 ├── desktop-failures.json   app problems
 ├── commands/<run>/         long outputs of commands you ran in the chat
 ├── awake                   renewed while a closed Mac is kept awake
-└── ipc/                    private sockets
+└── ipc/                    private sockets and telemetry key
 workspace
 ├── repos/<owner>/<repo>    checkouts Fern never prunes
 └── runs/<run>/
@@ -97,7 +97,7 @@ The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` i
 
 - In an agent's shell, `fern tasks` leaves out the criteria, and `fern files`, `fern history` and `fern memory list` or `recall` are refused.
 - Set `FERN_DESKTOP_BIN` to pick which app build `fern desktop` opens. On macOS, point it at the binary inside the app bundle. Otherwise Fern looks beside `fern`, then on `PATH`.
-- Set `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to move the loopback ports from 4319 and 4318. Another `FERN_HOME` alone keeps the ports.
-- `fern stop` stops only the daemon of its own `FERN_HOME`. If another one has the port, it says so and exits with an error. A daemon before 1.1.0 can't tell and stops.
+- Set `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to move the browser callback and telemetry ports from 4319 and 4318. Another `FERN_HOME` alone keeps the ports.
+- `fern stop` stops only the daemon of its own `FERN_HOME`. If another one has the port, it says so and exits with an error. Use the matching older CLI to stop a daemon that predates the private API.
 - Set `FERN_CLAUDE_CHANNEL=1` before a terminal Claude Code session to have agent messages pushed to it.
 - Don't move `fern.db` while Fern runs, and use the same `FERN_HOME` for every client.

@@ -557,7 +557,12 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     )
         .into_response())
 }
-async fn otlp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply {
+async fn otlp(
+    State(app): State<App>,
+    axum::Extension(key): axum::Extension<Arc<str>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply {
     let received = now_ms();
     let gzip = header(&headers, "content-encoding") == Some("gzip");
     // One decoded batch at a time, in arrival order. Keep the permit with the
@@ -568,6 +573,9 @@ async fn otlp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply 
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let records = records.map_err(bad)?;
+    if !records.authorized(&key) {
+        return Err((StatusCode::FORBIDDEN, String::new()));
+    }
     app.record(|ingest| Ok(ingest.apply_logs(records, received)))
         .await
         .map_err(bad)?;
@@ -1127,13 +1135,14 @@ pub async fn run() -> Result<()> {
     let files = async {
         let lock = sole(&home).await?;
         crate::transport::clear_stopped();
+        let api = crate::local::listen_api(&home)?;
         let local = crate::local::listen(&home)?;
         let opened = Store::open_or_replace(&home.join("fern.db")).await?;
-        anyhow::Ok((lock, local, opened))
+        anyhow::Ok((lock, api, local, opened))
     };
     let (windows, files) = tokio::join!(windows, files);
     // The lock is held until everything below is closed.
-    let (_lock, local, (store, aside)) = files?;
+    let (_lock, api, local, (store, aside)) = files?;
     let (catalog, note) = windows.unwrap_or_else(|_| {
         (
             HashMap::new(),
@@ -1150,10 +1159,18 @@ pub async fn run() -> Result<()> {
             let _restoring = restoring;
             app.initialize_workers().await
         };
-        let main = serve(app.clone(), logs, http, restore);
+        let browser = Router::new()
+            .route("/auth/callback", get(callback))
+            .with_state(app.clone());
+        let main = serve(app.clone(), logs, api, restore);
         tokio::pin!(main);
         tokio::select! {
             result = &mut main => result,
+            result = axum::serve(http,browser).with_graceful_shutdown(app.stop.clone().cancelled_owned()) => {
+                app.stop.cancel();
+                main.await?;
+                Ok(result?)
+            }
             result = crate::local::serve(local, app.clone()) => {
                 app.stop.cancel();
                 main.await?;
@@ -1172,26 +1189,32 @@ pub async fn run() -> Result<()> {
 async fn serve(
     app: App,
     logs: TcpListener,
-    http: TcpListener,
+    api: impl axum::serve::Listener<Addr: std::fmt::Debug>,
     restore: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let service = Router::new()
         .route("/v1/logs", post(otlp))
+        .layer(axum::Extension(Arc::<str>::from(
+            crate::local::telemetry_key()?,
+        )))
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), restored))
         .route_layer(axum::middleware::from_fn(require_native))
         .layer(DefaultBodyLimit::max(crate::wire::LIMIT))
         .with_state(app.clone());
     let mut servers = tokio::task::JoinSet::new();
-    for (socket, router) in [(http, routes(app.clone())), (logs, service)] {
-        let stop = app.stop.clone();
-        servers.spawn(async move {
-            let result = axum::serve(socket, router)
-                .with_graceful_shutdown(stop.clone().cancelled_owned())
-                .await;
-            stop.cancel();
-            result
-        });
+    async fn listen(
+        socket: impl axum::serve::Listener<Addr: std::fmt::Debug>,
+        router: Router,
+        stop: CancellationToken,
+    ) -> std::io::Result<()> {
+        let result = axum::serve(socket, router)
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
+            .await;
+        stop.cancel();
+        result
     }
+    servers.spawn(listen(api, routes(app.clone()), app.stop.clone()));
+    servers.spawn(listen(logs, service, app.stop.clone()));
     let restored = restore.await;
     if restored.is_err() {
         app.stop.cancel();

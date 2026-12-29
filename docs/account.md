@@ -66,4 +66,4 @@ A command after `!` has all your rights and no sandbox, so the daemon takes one 
 
 Another program without a sandbox can already run anything as your user, and this check doesn't change that.
 
-Other accounts on this computer can read tasks and agents' messages over Fern's local ports and stop Fern, so don't run it on a computer you share with people you don't trust.
+Other accounts on this computer cannot use Fern’s local ports to read tasks or messages or to stop Fern. Those requests use a socket only your account can open. The two ports accept browser sign-in callbacks with a one-time code and telemetry with a private key. An older daemon keeps its previous access rules until it stops.
