@@ -74,6 +74,7 @@ input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1 }
   :root, :root[data-appearance] {
     forced-color-adjust: none; --window: Canvas; --accent: Highlight; --accent-hover: Highlight; --accent-pressed: Highlight; --shadow: none;
     --text: CanvasText; --quiet: CanvasText; --border: CanvasText; --edge: CanvasText; --failed: CanvasText; --returned: CanvasText; --finished: CanvasText;
+    --hover: color-mix(in srgb, CanvasText 15%, transparent); --chosen: color-mix(in srgb, CanvasText 25%, transparent); --pressed: color-mix(in srgb, CanvasText 35%, transparent);
   }
   /* Text on the accent has a color of its own there. */
   .button.main, .send[data-ready], .state { --window: HighlightText }

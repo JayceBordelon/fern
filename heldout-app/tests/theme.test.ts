@@ -29,5 +29,5 @@ test("The connectors stand on the grid of the small type", () => {
 
 test("In a contrast theme, every color is one of the system", () => {
   const [, system = ""] = readFileSync("src/base.css", "utf8").split("(forced-colors: active)")
-  expect([...dark.matchAll(/--[\w-]+: (?=#)/g)].filter(([name]) => !system.includes(name))).toEqual([])
+  expect([...dark.matchAll(/--[\w-]+: (?=#|rgb\(255)/g)].filter(([name]) => !system.includes(name))).toEqual([])
 })
