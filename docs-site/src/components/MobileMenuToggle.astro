@@ -1,0 +1,13 @@
+{/* Opens the pages on a phone. Only the Escape key needs the script. */}
+<details class="menu md:sl-hidden">
+	<summary aria-controls="starlight__sidebar">Menu</summary>
+</details>
+
+<script>
+	const menu = document.querySelector<HTMLDetailsElement>('.menu')!
+	menu.parentElement!.addEventListener('keyup', ({ key }) => {
+		if (key !== 'Escape' || !menu.open) return
+		menu.open = false
+		menu.querySelector('summary')!.focus()
+	})
+</script>

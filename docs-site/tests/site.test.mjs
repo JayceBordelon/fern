@@ -202,7 +202,7 @@ test("every page fits every screen, with one main heading, every control in reac
             return [...text.getClientRects()].some(({right,y,height}) => !line.closest("pre").contains(document.elementFromPoint(right-10,y+height/2)))
           }).concat([...document.querySelectorAll("table,.title-wrapper")].filter(part => part.scrollWidth > part.clientWidth)).map(part => part.textContent.trim().slice(0,40)),
           // The links to skip to the content have no size until they get the focus.
-          covered:[...document.querySelectorAll("a[href]:not(body > a),button,select")].filter(control => {
+          covered:[...document.querySelectorAll("a[href]:not(body > a),button,summary,select")].filter(control => {
             if (!control.checkVisibility({visibilityProperty:true})) return false
             control.scrollIntoView({block:"center",behavior:"instant"})
             const [{x,y,width,height}] = control.getClientRects()
@@ -389,6 +389,28 @@ test("How it works shows the animation, and only the link to its steps where scr
   })`)
   assert((await phone("/docs/how-it-works/",true,look)).animation)
   assert.deepEqual(await phone("/docs/how-it-works/",false,look),{animation:false,link:true})
+})
+
+test("on a phone, Menu shows and hides all pages, without JavaScript too",async () => {
+  for (const scripts of [false,true]) await phone("/docs/config/",scripts,async page => {
+    // How many pages can be pressed.
+    const shown = () => page.evaluate(`[...document.querySelectorAll(".pages a")].filter(link => {
+      const {x,y,width,height} = link.getBoundingClientRect()
+      return link.contains(document.elementFromPoint(x+width/2,y+height/2))
+    }).length`)
+    const press = async () => {
+      const {x,y} = await page.evaluate('document.querySelector(".menu summary").getBoundingClientRect().toJSON()')
+      for (const type of ["mousePressed","mouseReleased"]) await page.send("Input.dispatchMouseEvent",{type,x:x+9,y:y+9,button:"left",clickCount:1})
+      return shown()
+    }
+    assert.equal(await shown(),0)
+    assert.equal(await press(),DOCS.length,scripts ? "with scripts" : "without scripts")
+    assert.equal(await press(),0)
+    if (!scripts) return
+    await press()
+    for (const type of ["keyDown","keyUp"]) await page.send("Input.dispatchKeyEvent",{type,key:"Escape",code:"Escape",windowsVirtualKeyCode:27})
+    assert.deepEqual([await shown(),await page.evaluate("document.activeElement.textContent")],[0,"Menu"],"after Escape")
+  })
 })
 
 // Runs in the page. Returns the lowest contrast of the text in an element and that of its focus ring.

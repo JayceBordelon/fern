@@ -60,7 +60,7 @@ body { font-size: var(--body); text-rendering: optimizeLegibility }
 ::selection { background: var(--selection) }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--round) }
 /* Words do the work of the icons that come with Starlight. */
-:is(site-search, starlight-menu-button, mobile-starlight-toc, footer, .sl-anchor-icon) svg { display: none }
+:is(site-search, mobile-starlight-toc, footer, .sl-anchor-icon) svg { display: none }
 
 /* The bar at the top. */
 .title-wrapper { gap: var(--space-m) }
@@ -94,14 +94,15 @@ starlight-theme-select select {
 starlight-theme-select option { background: var(--window); color: var(--text) }
 
 /* On a phone, the pages open below the bar. */
-starlight-menu-button button {
-  top: calc((var(--bar) - 1px - 44px) / 2); right: calc(var(--sl-nav-pad-x) - var(--space-s)); align-items: center; width: auto; height: 44px; padding: 0 var(--space-s); border-radius: var(--round);
-  background: none; color: var(--quiet); font-size: 14px;
-  &::after { content: "Menu" }
-  &:hover { color: var(--text) }
+.menu > summary {
+  position: fixed; z-index: var(--sl-z-index-navbar); top: calc((var(--bar) - 1px - 44px) / 2); right: calc(var(--sl-nav-pad-x) - var(--space-s));
+  display: flex; align-items: center; height: 44px; padding: 0 var(--space-s); border-radius: var(--round);
+  color: var(--quiet); font-size: 14px; user-select: none; -webkit-user-select: none; cursor: pointer;
+  &::-webkit-details-marker { display: none }
 }
-:root[data-theme] starlight-menu-button button { background: none; color: var(--quiet) }
-:root[data-theme] starlight-menu-button:is([aria-expanded="true"], :hover) button { color: var(--text) }
+.menu > summary:hover, .menu[open] > summary { color: var(--text) }
+.menu[open] ~ .sidebar-pane { --sl-sidebar-visibility: visible }
+@media (width < 50rem) { body:has(.menu[open]) { overflow: hidden } }
 
 /* All pages, as the panel shows the agents. */
 .sidebar-content { padding-block: var(--space-xl); gap: var(--space-xl) }

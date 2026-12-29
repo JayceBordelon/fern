@@ -35,6 +35,7 @@ export default defineConfig({
       // One theme for the app, the home page and the docs. The last file leads Starlight to it.
       customCss: ['../site/tokens.css', '@fontsource-variable/geist/wght.css', '@fontsource-variable/geist-mono/wght.css', './src/styles/heldout.css'],
       components: {
+        MobileMenuToggle: './src/components/MobileMenuToggle.astro',
         Sidebar: './src/components/Sidebar.astro',
         SiteTitle: './src/components/SiteTitle.astro',
         SocialIcons: './src/components/SocialIcons.astro',
