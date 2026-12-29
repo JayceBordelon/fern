@@ -70,6 +70,6 @@ Follow the [safety rules](AGENTS.md#safety) and use a private `HOME` too.
 - Edit `site/index.html` and `site/404.html` directly.
 - Rebuild the demo on the home page with `bun docs-site/demo/build.mjs`. After a change to the app's look, add `--stills` to take the pictures shown before it loads.
 - Preview the docs with `bun install --cwd docs-site --frozen-lockfile`, then `bun run --cwd docs-site dev`. `docs-site/.bun-version` pins Bun.
-- Redraw the docs diagrams with `node docs-site/src/diagrams/build.mjs` and the How it works page with `node docs-site/architecture/build.mjs`.
+- Redraw the docs diagrams with `node docs-site/src/diagrams/build.mjs`.
 
 Maintainers release with [these rules](AGENTS.md#releases).

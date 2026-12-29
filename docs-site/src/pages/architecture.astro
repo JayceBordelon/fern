@@ -1,0 +1,187 @@
+---
+// The animation of the page How it works, and below it the tables for whoever reads the code.
+// In the docs, public/architecture/embed.js shows the animation alone in a frame.
+import '../../../site/tokens.css'
+import '@fontsource-variable/geist/wght.css'
+import '@fontsource-variable/geist-mono/wght.css'
+import '../architecture/page.css'
+import { ArrowCounterClockwiseIcon, CaretLeftIcon, CaretRightIcon, PauseIcon, PlayIcon } from '@phosphor-icons/react/ssr'
+import { agents, before, flows, plan, read, rows } from '../architecture/flows.mjs'
+import { tables } from '../architecture/tables.mjs'
+import { draw } from '../icons.mjs'
+
+const rich = (text) => text.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\n(.+)/, '<small>$1</small>')
+const icon = (shape, props) => draw(shape, { size: 14, weight: 'bold', ...props })
+
+const tabs = [
+	{ id: 'overview', name: 'Overview' },
+	{ id: 'start', name: 'Start a task', short: 'Start', steps: flows.start },
+	{ id: 'split', name: 'Fan out a task', short: 'Fan out', steps: flows.split },
+	{ id: 'ask', name: 'Ask a question', short: 'Ask', steps: flows['ask/claude'] },
+	{ id: 'peer', name: 'Agent to agent', short: 'Agents', steps: flows.peer },
+]
+const choices = [
+	{ id: 'worker', name: 'Harness', options: { claude: 'Claude Code', queue: 'Codex' } },
+	{ id: 'by', name: 'Answered by', options: { orch: 'Orchestrator', you: 'You' } },
+]
+// Without JavaScript every step is on the page, so each says which choice it belongs to.
+const when = { claude: 'Claude Code', queue: 'Codex or Antigravity', you: 'answered by you' }
+
+// The picture as the overview shows it. play.mjs changes the lines of the agents.
+const lines = [
+	{ id: 'daemon', name: 'Daemon', usual: 'persists each message, then delivers it', word: 'SQLite', kind: 'root open' },
+	{ id: 'you', name: 'Desktop app', usual: 'chat, agents, diffs', kind: 'open' },
+	{ id: 'orch', name: 'Orchestrator', usual: 'queues, merges', kind: 'open' },
+	...Object.entries(agents).map(([id, { task, role, harness, parent }]) => {
+		const now = before.overview[id] && read(before.overview[id])
+		return { id, task, name: role, usual: harness, kind: ['agent', parent && 'child', now && 'open'], number: now?.state === 'queued' ? task : id, ...now }
+	}),
+]
+const states = { done: 'done', working: 'in progress', queued: 'queued' }
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Message flow in Heldout</title>
+		<meta name="description" content="An animated diagram of Heldout: the app, the Orchestrator, the daemon and the agents, and the messages between them." />
+		<link rel="icon" href="data:," />
+		<script is:inline>
+			// Dark for whoever has not chosen, as everywhere in the docs. A frame shows only the animation, in the theme of its page.
+			{
+				const query = new URLSearchParams(location.search), { classList, dataset } = document.documentElement
+				let theme = query.get('theme')
+				try { theme ??= localStorage.getItem('starlight-theme') } catch { /* Then it is dark. */ }
+				if (theme === 'auto') theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+				dataset.appearance = theme === 'light' ? 'light' : 'dark'
+				classList.add('js')
+				classList.toggle('embed', query.has('embed'))
+			}
+		</script>
+	</head>
+	<body>
+		<header class="bar">
+			<a class="name" href="/">Heldout</a>
+			<a href="/docs/how-it-works/">Docs</a>
+			<button id="theme" type="button">Light</button>
+		</header>
+		<div class="wrap">
+			<h1>Message flow in Heldout</h1>
+			<main>
+				<div class="tabs" role="tablist" aria-label="Flows">
+					{tabs.map(({ id, name, short }, i) => (
+						<button type="button" role="tab" id={`t-${id}`} aria-controls={`p-${id}`} aria-selected={i ? 'false' : 'true'} tabindex={i ? -1 : undefined}>
+							{short ? <><span class="long">{name}</span><span class="short">{short}</span></> : name}
+						</button>
+					))}
+				</div>
+
+				<div class="stage">
+					<p class="unseen" id="map-words">The desktop app, the Orchestrator and the agents are connected only to the daemon. It persists each message to SQLite, then delivers it to its recipient. The steps describe each message in words.</p>
+					<figure class="map" role="img" aria-label="Message flow in Heldout" aria-describedby="map-words" style={`--rows:${rows.overview};--most:${Math.max(...Object.values(rows))}`}>
+						<div class="lines">
+							{lines.map(({ id, task, name, usual, kind, number, state, share, sign, word, note }) => (
+								<div class:list={['line', kind]} data-line={id} data-task={task} data-usual={usual} data-state={state} data-sign={sign} style={share && `--share:${share}`}>
+									<i class="tip"></i>
+									<div class="first">
+										{task && <i class="sign"></i>}
+										<span class="role">{name}</span>
+										{task && <span class="id">{number}</span>}
+										<span class="state">{word}</span>
+									</div>
+									<div class="second">{note || usual}</div>
+								</div>
+							))}
+							<i class="letter"></i>
+						</div>
+					</figure>
+
+					<div class="nav">
+						<button type="button" class="button" id="back" aria-label="Back" set:html={icon(CaretLeftIcon)} />
+						<button type="button" class="button" id="play" data-do="play">
+							<Fragment set:html={icon(PlayIcon, { weight: 'fill', className: 'go' }) + icon(PauseIcon, { weight: 'fill', className: 'hold' }) + icon(ArrowCounterClockwiseIcon, { className: 'again' })} />
+							<span>Play</span>
+						</button>
+						<button type="button" class="button" id="next" aria-label="Next step" set:html={icon(CaretRightIcon)} />
+					</div>
+
+					<div class="words">
+						{tabs.map(({ id, name, steps }) => (
+							<section id={`p-${id}`} class:list={{ now: !steps }} role="tabpanel" aria-labelledby={`t-${id}`}>
+								{steps ? <h2>{name}</h2> : (
+									<p><strong>All messages go through the daemon</strong></p>
+									<p>Closing the app stops nothing. <span class="press">Press Play to trace a message.</span></p>
+								)}
+								{id === 'ask' && (
+									<div class="choices">
+										{choices.map(({ id, name, options }) => (
+											<div role="radiogroup" aria-labelledby={`c-${id}`}>
+												<span id={`c-${id}`}>{name}</span>
+												{Object.entries(options).map(([value, label], i) => <label><input type="radio" name={id} {value} checked={!i} />{label}</label>)}
+											</div>
+										))}
+									</div>
+								)}
+								{steps && (
+									<ol class="steps">
+										{steps.map(({ on, title, tool, text }) => (
+											<li data-on={on}>
+												<button type="button"><i></i><span class="what">{title}</span></button>
+												<div class="body">
+													<p class="title">{title}{on && <span class="when">{` (${when[on]})`}</span>}</p>
+													<p>{tool && <code class="tool">{tool}</code>}<Fragment set:html={(tool ? ' ' : '') + rich(text)} /></p>
+												</div>
+											</li>
+										))}
+									</ol>
+								)}
+							</section>
+						))}
+						<p class="unseen" aria-live="polite" id="said"></p>
+					</div>
+				</div>
+
+				<section class="plan now" id="plan" aria-labelledby="plan-title">
+					<h2 id="plan-title">One issue, ten tasks</h2>
+					<p>Issue #2318: EU data residency for a workspace. Each stage is blocked on the one before it.</p>
+					<ol>
+						{plan.map(({ stage, why, now, tasks }) => (
+							<li data-sign={now}>
+								<h3><i class="sign"></i>{stage}<span class="unseen">, {states[now]}</span><span>{why}</span></h3>
+								<ul>
+									{Object.entries(tasks).map(([id, name]) => {
+										const [short, parts] = [name].flat()
+										return <li><b>{id}</b> {short}{parts && <small>{parts}</small>}</li>
+									})}
+								</ul>
+							</li>
+						))}
+					</ol>
+				</section>
+			</main>
+
+			<div class="ref">
+				{tables.map(({ title, columns, parts, below = [] }) => (
+					<section>
+						<h2>{title}</h2>
+						<table>
+							<thead><tr>{columns.map((name) => <th>{name}</th>)}</tr></thead>
+							{parts.map(({ folder, rows }) => (
+								<tbody>
+									{folder && <tr><th colspan={columns.length} scope="rowgroup"><code>{folder}</code></th></tr>}
+									{rows.map((cells) => <tr>{cells.map((cell, i) => <td data-th={i ? columns[i] : undefined} set:html={rich(cell)} />)}</tr>)}
+								</tbody>
+							))}
+						</table>
+						{below.map((text) => <p set:html={rich(text)} />)}
+					</section>
+				))}
+			</div>
+		</div>
+		<script>
+			import '../architecture/play.mjs'
+		</script>
+	</body>
+</html>
