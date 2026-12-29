@@ -1,10 +1,12 @@
 import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
-import { writeSigns } from './src/icons.mjs'
+import { copyLogo, writeSigns } from './src/icons.mjs'
 import { agentPages } from './src/plugins/agent-pages.mjs'
 import { remarkFernDocs } from './src/plugins/remark-fern-docs.mjs'
 
-writeSigns(new URL('../site/', import.meta.url))
+const home = new URL('../site/', import.meta.url)
+writeSigns(home)
+copyLogo(home)
 
 export default defineConfig({
   site: 'https://fern-agent.com',

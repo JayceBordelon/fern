@@ -20,7 +20,7 @@ button { font: inherit; color: inherit }
 
 .top, main, .legal { width: min(clamp(1200px, 72vw, 1440px), 100% - 2 * var(--margin)); margin-inline: auto }
 .top { display: flex; align-items: center; justify-content: space-between; height: 64px }
-.name { font-size: var(--title); line-height: var(--title-line); font-weight: var(--strong); letter-spacing: -0.02em }
+.name img { display: block }
 nav { display: flex; gap: var(--space-xl); font-size: 14px }
 nav a, .legal a { padding-block: 10px; color: var(--quiet) }
 :is(nav, .legal) a:hover { color: var(--text) }
@@ -73,6 +73,8 @@ h1 { font-size: clamp(40px, 4.4vw, 60px); font-weight: var(--strong); line-heigh
   .hero > .button { height: 48px }
   .finish { top: calc(100% - 16px) }
 }
+/* The smallest phones have no room for more. */
+@media (width < 360px) { nav { gap: var(--space-m) } }
 /* The last links stand beside the end of the list. */
 @media (width >= 720px) { .legal { justify-content: end; margin-top: -64px } }
 

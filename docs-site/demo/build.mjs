@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { build } from "vite"
-import { writeSigns } from "../src/icons.mjs"
+import { copyLogo, writeSigns } from "../src/icons.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here, "../..")
 const given = process.argv.slice(2).filter((word) => word !== "--stills")
@@ -44,7 +44,9 @@ const bundle = () => build({
   },
 })
 
-writeSigns(pathToFileURL(site + "/"))
+const home = pathToFileURL(site + "/")
+writeSigns(home)
+copyLogo(home)
 await bundle()
 if (process.argv.includes("--stills")) {
   const { take } = await import("./stills.mjs")

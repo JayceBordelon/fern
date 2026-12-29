@@ -8,6 +8,7 @@ import '../architecture/page.css'
 import { ArrowCounterClockwiseIcon, CaretLeftIcon, CaretRightIcon, PauseIcon, PlayIcon } from '@phosphor-icons/react/ssr'
 import { agents, before, flows, plan, read, rows } from '../architecture/flows.mjs'
 import { tables } from '../architecture/tables.mjs'
+import Logo from '../components/Logo.astro'
 import { draw } from '../icons.mjs'
 
 const rich = (text) => text.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\n(.+)/, '<small>$1</small>')
@@ -47,7 +48,7 @@ const states = { done: 'done', working: 'in progress', queued: 'queued' }
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>Message flow in Heldout</title>
 		<meta name="description" content="An animated diagram of Heldout: the app, the Orchestrator, the daemon and the agents, and the messages between them." />
-		<link rel="icon" href="data:," />
+		<link rel="icon" type="image/svg+xml" href="/brand/tab-icon.svg" />
 		<script is:inline>
 			// Dark for whoever has not chosen, as everywhere in the docs. A frame shows only the animation, in the theme of its page.
 			{
@@ -63,7 +64,7 @@ const states = { done: 'done', working: 'in progress', queued: 'queued' }
 	</head>
 	<body>
 		<header class="bar">
-			<a class="name" href="/">Heldout</a>
+			<Logo />
 			<a href="/docs/how-it-works/">Docs</a>
 			<button id="theme" type="button">Light</button>
 		</header>

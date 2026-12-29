@@ -1,0 +1,22 @@
+{/* The mark and the name from brand/, for the dark and the light theme. It leads to the home page. */}
+<a class="name" href="/" aria-label="Heldout"></a>
+
+<style>
+	.name {
+		flex: none;
+		width: 108px;
+		height: 27px;
+		background: url('../../../brand/square/name-on-dark.svg') 0 / contain no-repeat;
+	}
+	:global([data-appearance='light']) .name {
+		background-image: url('../../../brand/square/name-on-light.svg');
+	}
+	/* A contrast theme has colors of its own, so the drawing takes the one of the text. */
+	@media (forced-colors: active) {
+		:global(:root) .name {
+			forced-color-adjust: none;
+			background: CanvasText;
+			mask: url('../../../brand/square/name-on-dark.svg') 0 / contain no-repeat;
+		}
+	}
+</style>

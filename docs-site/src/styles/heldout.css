@@ -62,8 +62,9 @@ body { font-size: var(--body); text-rendering: optimizeLegibility }
 :is(site-search, starlight-menu-button, mobile-starlight-toc, footer, .sl-anchor-icon) svg { display: none }
 
 /* The bar at the top. */
-.title-wrapper { align-items: baseline; gap: var(--space-m) }
-.name { color: var(--text); font-size: var(--title); line-height: var(--title-line); font-weight: var(--strong); letter-spacing: -0.02em; text-decoration: none }
+.title-wrapper { gap: var(--space-m) }
+/* On the line of the name in the logo, which is larger. */
+.part { padding-top: 5px }
 .part, .social { color: var(--quiet); font-size: 14px; text-decoration: none }
 :is(.part, .social):hover { color: var(--text) }
 .social-icons::after { content: none }
@@ -247,7 +248,6 @@ site-search button[data-close-modal] { height: 44px; padding: 0 var(--space-s); 
 @media (pointer: coarse) {
   .pages { --row: 44px }
   :is(.name, .part, .social, starlight-toc a, footer .meta a) { display: flex; align-items: center; min-height: 44px }
-  .title-wrapper { align-items: center }
   starlight-theme-select select { height: 44px }
   .expressive-code .copy { padding-block: 0 }
   .expressive-code .copy button { height: 44px }

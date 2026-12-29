@@ -1,6 +1,8 @@
 ---
-const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute
+import Logo from './Logo.astro'
+
+const { siteTitleHref } = Astro.locals.starlightRoute
 ---
 
-<a class="name" href="/">{siteTitle}</a>
+<Logo />
 <a class="part" href={siteTitleHref}>Docs</a>

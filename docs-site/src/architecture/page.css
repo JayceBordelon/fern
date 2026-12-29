@@ -12,9 +12,10 @@ code { font: var(--ui) var(--mono) }
 .wrap { max-width: 1000px; margin: 0 auto; padding: 0 var(--margin) }
 
 .bar { display: flex; align-items: center; gap: var(--space-m); height: calc(var(--bar) + 1px); padding: 0 var(--margin); border-bottom: 1px solid var(--border); font-size: 14px }
-.name { font-size: var(--title); line-height: var(--title-line); font-weight: var(--strong); letter-spacing: -0.02em; text-decoration: none; color: inherit }
 .bar > :not(.name) { display: flex; align-items: center; min-height: 44px; color: var(--quiet); text-decoration: none }
 .bar > :not(.name):hover { color: var(--text) }
+/* On the line of the name in the logo, which is larger. */
+.bar > .name + a { padding-top: 5px }
 #theme { margin-left: auto }
 h1 { margin: 40px 0 var(--space-xl); font-size: 32px; font-weight: var(--strong); line-height: 40px; letter-spacing: -0.025em; text-wrap: balance }
 h2 { font-size: var(--title); font-weight: var(--strong); line-height: var(--title-line); letter-spacing: -0.01em }
