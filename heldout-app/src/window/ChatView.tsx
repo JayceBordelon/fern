@@ -24,6 +24,7 @@ export function ChatView({ chat }: { chat: Chat }) {
       {busy && <Agents chat={chat} />}
       <main className="chat">
         <header className="bar">
+          <span className="logo" role="img" aria-label="Heldout" />
           <h1 className="strong cut">{title}</h1>{kept && <span className="quiet cut">{project}</span>}
           <span className="bar-end">
             <BarButton label="New chat" keys={chord("N")} icon={NotePencilIcon} onClick={app.newChat} />

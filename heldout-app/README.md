@@ -8,7 +8,7 @@ The window is dark whatever the system says. Search offers the light appearance.
 
 ## Start
 
-Use Node 22.12 or newer. The page takes state and logic from `desktop/app/src`, so keep both folders in one checkout.
+Use Node 22.12 or newer. The page takes state and logic from `desktop/app/src` and the logo from `brand`, so keep these folders in one checkout.
 
 ```sh
 cd heldout-app
