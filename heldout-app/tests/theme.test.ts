@@ -26,3 +26,8 @@ test("The connectors stand on the grid of the small type", () => {
   // A character of Geist Mono is 0.6 of its size wide.
   expect([cell, line]).toEqual([px("small") * 6 / 10, px("small-line")])
 })
+
+test("In a contrast theme, every color is one of the system", () => {
+  const [, system = ""] = readFileSync("src/base.css", "utf8").split("(forced-colors: active)")
+  expect([...dark.matchAll(/--[\w-]+: (?=#)/g)].filter(([name]) => !system.includes(name))).toEqual([])
+})

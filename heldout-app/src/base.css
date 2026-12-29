@@ -67,3 +67,14 @@ input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1 }
 .popup [data-highlighted] { background: var(--chosen); outline: 1px solid var(--edge); outline-offset: -1px }
 .popup-label { padding: var(--space-xs) var(--space-s); color: var(--quiet); font-size: var(--small); line-height: var(--small-line) }
 .tip { display: flex; gap: var(--space-s); padding: var(--space-xs) var(--space-s); border-radius: var(--round); font-size: var(--small); line-height: var(--small-line) }
+
+/* In a contrast theme, the browser would replace every color and drop the signs with it. So the names of the theme stand for the
+   colors of the system there, and it has nothing to replace. */
+@media (forced-colors: active) {
+  :root, :root[data-appearance] {
+    forced-color-adjust: none; --window: Canvas; --accent: Highlight; --accent-hover: Highlight; --accent-pressed: Highlight; --shadow: none;
+    --text: CanvasText; --quiet: CanvasText; --border: CanvasText; --edge: CanvasText; --failed: CanvasText; --returned: CanvasText; --finished: CanvasText;
+  }
+  /* Text on the accent has a color of its own there. */
+  .button.main, .send[data-ready], .state { --window: HighlightText }
+}
