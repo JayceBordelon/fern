@@ -1,5 +1,5 @@
 // How one task moves between states. The wide drawing fills the text column of the docs, the narrow one fits a phone.
-import { tree } from './tree.mjs'
+import { NARROW, WIDE, tree } from './tree.mjs'
 
 export const title = 'The states of a task'
 // docs/multi-model.md has the same words.
@@ -15,7 +15,7 @@ export const wide = tree(
    ├─ ✕ Failed ──────────────────────────────────────────────────────────────────────┤
    └─ ⊘ Cancelled  with task_cancel ───── after a restart ───────────────────────────┘
 `,
-  { size: 13, line: 28 }
+  WIDE
 )
 
 export const narrow = tree(
@@ -30,5 +30,5 @@ export const narrow = tree(
    └─ ⊘ Cancelled ─ after a restart ───────────┘
         with task_cancel
 `,
-  { size: 12, line: 20 }
+  NARROW
 )

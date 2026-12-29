@@ -189,10 +189,10 @@ h1#_top { margin: 0; line-height: 40px; letter-spacing: -0.025em }
   &::after { content: "Copy"; position: static; margin: 0; padding: 0 var(--space-s); background: var(--window); mask: none; font: var(--medium) var(--ui) / var(--ui-line) var(--sans) }
 }
 
-/* The drawing of the task states, wide or narrow. It fills the column and keeps the size of its text. */
+/* A drawing, wide or narrow. Its text is never larger than code. */
 .drawing { container-type: inline-size; margin-block: var(--space-xl) }
 .sl-markdown-content .drawing svg { width: 100% }
-.drawing > svg:last-child { max-width: 440px }
+.drawing > svg:last-child { max-width: 380px }
 @container (width >= 620px) { .drawing > svg:last-child { display: none } }
 @container (width < 620px) { .drawing > svg:first-child { display: none } }
 
@@ -256,7 +256,7 @@ site-search button[data-close-modal] { height: 44px; padding: 0 var(--space-s); 
 @media (prefers-contrast: more) { :root, :root[data-appearance="light"] { --quiet: var(--text); --border: var(--edge) } }
 /* Forced colors drop every fill. The drawing keeps its own colors, so it takes those of the system. */
 @media (forced-colors: active) {
-  .drawing { --text: CanvasText; --quiet: CanvasText; --edge: CanvasText; --failed: CanvasText; --finished: CanvasText }
+  .drawing { --text: CanvasText; --quiet: CanvasText; --border: CanvasText; --edge: CanvasText; --accent: CanvasText; --failed: CanvasText; --finished: CanvasText }
   .pages a[aria-current] { forced-color-adjust: none; background: Highlight; color: HighlightText }
   :is(starlight-theme-select label, mobile-starlight-toc .toggle)::after { forced-color-adjust: none; background: CanvasText }
 }

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --bun astro dev",
-    "build": "bun --bun astro build && bun demo/build.mjs",
+    "build": "bun --bun astro build --force && bun demo/build.mjs",
     "preview": "bun --bun astro preview",
     "test": "node --test tests/*.test.mjs"
   },

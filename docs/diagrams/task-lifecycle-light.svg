@@ -5,12 +5,12 @@
 <g transform="translate(16 16)"><g transform="translate(2.9)" font-family="'Geist Mono Variable', ui-monospace, monospace" font-size="12">
 <path d="M68.4 10H79.2M244.8 10H342M3.6 50H14.4M126 50H136.8M316.8 50H342M25.2 70H36M93.6 70H136.8M259.2 70H342M46.8 90H57.6M25.2 130H36M108 130H342M25.2 150H36M129.6 150H136.8M259.2 150H342M3.6 20V50M25.2 60V150M46.8 80V90M342 10V150" fill="none" stroke="#7c7c7c" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#5e5e5e" viewBox="0 0 256 256" aria-hidden="true" x="-2.9" y="3.5"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Z"></path></svg>
-<path d="M65.8 10l5-3.5v7z" fill="#7c7c7c"/>
+<path d="M-2.6 0l5-3.5v7z" transform="translate(68.4 10)" fill="#7c7c7c"/>
 <text x="14.4" y="14.2" textLength="43.2" fill="#1a1a1a" font-weight="500">Queued</text>
 <text x="86.4" y="14.2" textLength="151.2" fill="#5e5e5e"><tspan fill="#1a1a1a">task_retry</tspan>, new agent</text>
 <text x="14.4" y="34.2" textLength="172.8" fill="#5e5e5e">until an agent claims it</text>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#1a1a1a" viewBox="0 0 256 256" aria-hidden="true" x="18.7" y="43.5"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM40,128a88.1,88.1,0,0,1,88-88V216A88.1,88.1,0,0,1,40,128Z"></path></svg>
-<path d="M123.4 50l5-3.5v7z" fill="#7c7c7c"/>
+<path d="M-2.6 0l5-3.5v7z" transform="translate(126 50)" fill="#7c7c7c"/>
 <text x="36" y="54.2" textLength="79.2" fill="#1a1a1a" font-weight="500">In progress</text>
 <text x="144" y="54.2" textLength="165.6" fill="#5e5e5e"><tspan fill="#1a1a1a">worker_send</tspan>, same agent</text>
 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#1a1a1a" viewBox="0 0 256 256" aria-hidden="true" x="40.3" y="63.5"><path d="M232,128A104,104,0,1,1,128,24,104.13,104.13,0,0,1,232,128Z"></path></svg>
