@@ -10,7 +10,7 @@ impl Worker {
             "task_id":self.task_id,"creator":self.creator,
             "cwd":self.cwd,"branch":self.branch,"base":self.base,"run_dir":self.run_dir,"workspace":self.workspace,"full":self.full,
             "process":self.pid.and_then(crate::process::identity),
-            "attempt":self.attempt,"route":self.route,"session":self.output.session,
+            "attempt":self.attempt,"owner":self.owner,"route":self.route,"session":self.output.session,
             "delivered_seq":self.delivered_seq,"unanswered":self.unanswered,"briefed":self.briefed})
     }
 
@@ -34,6 +34,7 @@ impl Worker {
             },
             full: info["full"] == true,
             attempt: owned("attempt"),
+            owner: owned("owner").unwrap_or_else(random),
             route: info["route"].clone(),
             delivered_seq: info["delivered_seq"].as_i64(),
             unanswered: info["unanswered"]

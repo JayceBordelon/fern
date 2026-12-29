@@ -119,6 +119,9 @@ pub(crate) struct Extra {
     /// What its work is graded on. Missing in tasks of agents, in those from before rubrics, and once
     /// the Orchestrator does it itself. They count as accepted when they are done.
     pub rubric: Option<Rubric>,
+    /// The criteria of a task that the Orchestrator does itself. A retry puts them back, because then
+    /// an agent does the work.
+    pub waived: Option<Rubric>,
     /// The latest milestone, so progress survives a restart.
     pub progress: Option<Value>,
 }

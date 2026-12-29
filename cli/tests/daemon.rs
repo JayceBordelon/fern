@@ -27,6 +27,8 @@ IFS= read -r record || exit 2
 printf '{"isReplay":true,%s\n' "${record#?}"
 for last; do [ "$last" = --resume ] && { echo '{"type":"result","result":"went on"}'; exit 0; }; done
 while [ ! -f "$FERN_HOME/go" ]; do
+  # The daemon of a test is killed, so only the folder says that the test is over.
+  [ -d "$FERN_HOME" ] || exit 1
   [ -f "$FERN_HOME/$FERN_AGENT.fail" ] && { echo '{"type":"result","result":"no tests ran","is_error":true}'; exit 1; }
   /bin/sleep 0.02
 done
@@ -960,6 +962,36 @@ async fn a_daemon_goes_on_without_the_run_whose_shell_started_it() {
     let mut lead = Lead::connect(&home, "r");
     lead.call("task_queue", json!({"tasks":[task]}));
     lead.until("t1", "done");
+}
+
+#[test]
+fn a_daemon_outlives_the_folder_it_was_started_in() {
+    let home = Home::new();
+    let start = home.path("start");
+    fs::create_dir(&start).unwrap();
+    let mut daemon = home.fern(&["daemon"]);
+    daemon.current_dir(&start);
+    let _daemon = home.started(daemon);
+    fs::remove_dir(&start).unwrap();
+    fs::write(home.path("go"), "").unwrap();
+    let mut lead = Lead::connect(&home, "r");
+    let task = json!({"title":"one","prompt":"one","kind":"explore","model":"claude-sonnet-5-5",
+        "criteria":criteria()});
+    lead.call("task_queue", json!({"tasks":[task]}));
+    lead.until("t1", "done");
+}
+
+#[test]
+fn a_relative_folder_for_fern_is_the_one_where_the_daemon_was_started() {
+    let home = Home::new();
+    let relative = |args: &[&str]| {
+        let mut command = home.fern(args);
+        command.env("FERN_HOME", ".");
+        command
+    };
+    let _daemon = home.started(relative(&["daemon"]));
+    let mut lead = Lead::relay(relative(&["mcp", "--run", "r"]));
+    assert_eq!(lead.call("task_list", json!({}))["tasks"], json!([]));
 }
 
 #[tokio::test]

@@ -1,11 +1,14 @@
 //! The task queue with real monitors and stub workers. No ports, no real harness.
 use super::*;
-use crate::{daemon::relay::Connection, tasks::FAULT};
+use crate::{
+    daemon::relay::Connection,
+    tasks::{FAULT, RESTS},
+};
 use std::{
     path::Path,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 pub(super) fn limits(limits: Value) {
     fs::create_dir_all(crate::config_dir()).unwrap();
@@ -862,6 +865,36 @@ isolated_test!(
     }
 );
 
+isolated_test!(a_cancelled_agent_takes_no_message, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let tasks = vec![task("hold-for-go one"), task("reject"), task("linger")];
+    queue(&app, "r", tasks).await;
+    session(&app, "r", "w1").await;
+    session(&app, "r", "w3").await;
+    until(&app, "r", "t2", "state", "failed").await;
+    let before = inbox(&app, "r").await.len();
+    for (task, agent) in [("t1", "w1"), ("t2", "w2")] {
+        let cancel = json!({ "task": task });
+        lead(&app, "r", "task_cancel", cancel).await.unwrap();
+        let send = |wake: bool| json!({"worker":agent,"message":"Go on.","wake":wake});
+        let peer = json!({"to":agent,"kind":"note","text":"Go on."});
+        for refused in [
+            lead(&app, "r", "worker_send", send(true)).await,
+            lead(&app, "r", "worker_send", send(false)).await,
+            worker(&app, "r", "w3", "tell_worker", peer).await,
+        ] {
+            let why = refused.unwrap_err().to_string();
+            let named = why.contains(agent) && why.contains(&format!("{task} is cancelled"));
+            assert!(named, "{why}");
+        }
+        assert_eq!(pid(&app, agent), None);
+        assert_eq!(row(&app, "r", task).await["state"], "cancelled");
+    }
+    // Only the end of the one that was working is news.
+    assert_eq!(inbox(&app, "r").await.len(), before + 1);
+});
+
 isolated_test!(an_agent_without_its_folder_takes_no_message, async {
     repo().await;
     stub(
@@ -911,16 +944,19 @@ echo '{"type":"result","result":"done"}'
             .unwrap();
         refused(id, send(id).await.unwrap());
     }
-    assert!(!Path::new("launched").exists());
 
-    // Gone after its client was launched and before that client reads anything.
+    // Gone while the message is stored, so before its client is launched.
     let ledger = rusqlite::Connection::open("gone.db").unwrap();
     ledger.execute_batch("BEGIN IMMEDIATE").unwrap();
     let sent = send("w2");
-    soon("the launch", || Path::new("launched").exists()).await;
+    soon("the write", || app.log.try_lock().is_err()).await;
     fs::remove_dir_all(folder("w2")).unwrap();
+    crate::failures::git(".", &["update-ref", "-d", "refs/heads/fern/r/w2"])
+        .await
+        .unwrap();
     ledger.execute_batch("ROLLBACK").unwrap();
     refused("w2", sent.await.unwrap());
+    assert!(!Path::new("launched").exists());
     let status = lead(&app, "r", "worker_status", json!({"worker":"w2"}))
         .await
         .unwrap();
@@ -1026,6 +1062,391 @@ isolated_test!(writer_dependencies_are_held_until_released, async {
         .await
         .unwrap();
     assert_eq!(released["state"], "in_progress");
+});
+
+isolated_test!(
+    a_task_queued_after_acceptance_waits_for_the_merge_too,
+    async {
+        use crate::failures::git;
+        repo().await;
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let rows = queue(&app, "r", vec![writer("hold-for-go a")]).await;
+        let path = rows[0]["workspace"]["path"].as_str().unwrap();
+        let commit = ["commit", "--allow-empty", "-m", "work"];
+        git(path, &commit).await.unwrap();
+        fs::write(format!("{path}/w1.go"), "").unwrap();
+        until(&app, "r", "t1", "state", "done").await;
+        accept(&app, "r", "t1").await;
+
+        let after = || {
+            let mut after = read_only("hold-for-go b");
+            after["after"] = json!(["t1"]);
+            json!({"tasks":[after]})
+        };
+        let early = lead(&app, "r", "task_queue", after()).await.unwrap();
+        let first = &early["tasks"][0];
+        assert_eq!(first["reason"], "Held for review", "{early}");
+        let note = early["note"].as_str().unwrap();
+        assert!(note.contains("until you merge fern/r/w1 from t1"), "{note}");
+        git(".", &["merge", "--ff-only", "fern/r/w1"])
+            .await
+            .unwrap();
+        let late = lead(&app, "r", "task_queue", after()).await.unwrap();
+        assert_eq!(late["tasks"][0]["state"], "in_progress", "{late}");
+        let release = json!({"task":"t2"});
+        let released = lead(&app, "r", "task_release", release).await.unwrap();
+        assert_eq!(released["state"], "in_progress");
+    }
+);
+
+/// Makes every checkout after this one wait for a file named `checkout`.
+fn slow_checkouts() {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = ".git/hooks/post-checkout";
+    let wait = "#!/bin/sh\necho >> \"$FERN_HOME/checking\"\nwhile [ ! -f \"$FERN_HOME/checkout\" ]; do /bin/sleep .02; done\n";
+    fs::write(hook, wait).unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+isolated_test!(a_slow_checkout_holds_up_no_other_agent, async {
+    repo().await;
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let call = |name: &'static str, args: Value| {
+        let app = app.clone();
+        tokio::spawn(async move { lead(&app, "r", name, args).await })
+    };
+    queue(&app, "r", vec![writer("edit")]).await;
+    until(&app, "r", "t1", "state", "done").await;
+    accept(&app, "r", "t1").await;
+    soon("the end of w1", || app.workers.busy(None) == 0).await;
+    assert_eq!(app.clean_folders("r").await.removed, 1);
+    slow_checkouts();
+    // One agent resumes in a folder that has to come back, and another starts in a new one.
+    let message = json!({"worker":"w1","message":"go on"});
+    let resume = call("worker_send", message);
+    soon("the first checkout", || Path::new("checking").exists()).await;
+    let start = call("task_queue", json!({"tasks":[writer("hold-for-go slow")]}));
+    let checks = || fs::read_to_string("checking").unwrap().lines().count();
+    let others = async {
+        soon("the second checkout", || checks() == 2).await;
+        let quick = ["linger", "hold-for-go quick"].map(task);
+        queue(&app, "r", quick.into()).await;
+        session(&app, "r", "w3").await;
+        session(&app, "r", "w4").await;
+        let stop = json!({"worker":"w3"});
+        lead(&app, "r", "worker_stop", stop).await.unwrap();
+        assert_eq!(row(&app, "r", "t3").await["state"], "cancelled");
+        go("w4");
+        until(&app, "r", "t4", "state", "done").await;
+        let message = json!({"worker":"w4","message":"linger"});
+        lead(&app, "r", "worker_send", message).await.unwrap();
+    };
+    let others = tokio::time::timeout(Duration::from_secs(15), others).await;
+    others.expect("others can start, stop and go on during a checkout");
+    assert!(!resume.is_finished() && !start.is_finished());
+    until(&app, "r", "t2", "reason", "Starting").await;
+
+    fs::write("checkout", "").unwrap();
+    assert_eq!(resume.await.unwrap().unwrap()["delivery"], "resumed");
+    let started = start.await.unwrap().unwrap();
+    assert_eq!(started["tasks"][0]["worker"], "w2", "{started}");
+    app.shutdown_workers().await;
+});
+
+/// Commits a file whose checkout says which process writes it and then waits for a file named
+/// `checkout`. Git has the worktree locked meanwhile.
+async fn slow_file() {
+    use crate::failures::git;
+    let filter = "echo $$ >> \"$FERN_HOME/writing\"; while [ ! -f \"$FERN_HOME/checkout\" ]; do /bin/sleep .02; done; /bin/cat";
+    git(".", &["config", "filter.slow.smudge", filter])
+        .await
+        .unwrap();
+    fs::write(".gitattributes", "big filter=slow\n").unwrap();
+    fs::write("big", "big\n").unwrap();
+    git(".", &["add", "-f", ".gitattributes", "big"])
+        .await
+        .unwrap();
+    git(".", &["commit", "-m", "big"]).await.unwrap();
+}
+
+/// The process that writes in checkout number `n`, once it does.
+async fn writes(n: usize) -> i32 {
+    let mut pid = None;
+    soon("a checkout", || {
+        let pids = fs::read_to_string("writing").unwrap_or_default();
+        pid = pids.lines().nth(n - 1).and_then(|pid| pid.parse().ok());
+        pid.is_some()
+    })
+    .await;
+    pid.unwrap()
+}
+
+/// Moves the clock on.
+pub(super) async fn pass(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+isolated_test!(
+    a_checkout_may_take_minutes_and_leaves_nothing_when_it_ends_early,
+    async {
+        use crate::failures::git;
+        repo().await;
+        slow_file().await;
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let call = |name: &'static str, args: Value| {
+            let app = app.clone();
+            tokio::spawn(async move { lead(&app, "r", name, args).await })
+        };
+        let nothing = async |id: &str| {
+            soon("the rollback", || !Path::new(".git/worktrees").exists()).await;
+            let folder = crate::workspace::run_dir("r").unwrap().join(id);
+            assert!(!folder.exists(), "{id}");
+        };
+
+        let ended = async |pid| {
+            let ended = tokio::time::timeout(Duration::from_secs(5), reaped(pid)).await;
+            ended.expect("what writes the files ends with the checkout");
+        };
+
+        // One that never ends is given up, with the process that writes. The repeat gets a new folder.
+        call("task_queue", json!({"tasks":[writer("edit")]}));
+        let writer_one = writes(1).await;
+        pass(601).await;
+        ended(writer_one).await;
+        let writer_two = writes(2).await;
+        let folders = git(".", &["worktree", "list"]).await.unwrap();
+        assert!(
+            !folders.contains("/w1 ") && folders.contains("/w2 "),
+            "{folders}"
+        );
+        // Nobody wants this one any more.
+        lead(&app, "r", "task_cancel", json!({"task":"t1"}))
+            .await
+            .unwrap();
+        ended(writer_two).await;
+        nothing("w2").await;
+        let branches = Path::new(".git/refs/heads/fern/r");
+        let left = || fs::read_dir(branches).is_ok_and(|mut left| left.next().is_some());
+        soon("the end of its branch", || !left()).await;
+
+        // Minutes are fine if it ends.
+        call("task_queue", json!({"tasks":[writer("edit")]}));
+        writes(3).await;
+        pass(300).await;
+        fs::write("checkout", "").unwrap();
+        let done = until(&app, "r", "t2", "state", "done").await;
+        assert_eq!(done["claimed_by"], "w3", "its first checkout was given up");
+        accept(&app, "r", "t2").await;
+        soon("the end of w3", || app.workers.busy(None) == 0).await;
+
+        // The same goes for a folder that comes back.
+        fs::remove_file("checkout").unwrap();
+        assert_eq!(app.clean_folders("r").await.removed, 1);
+        let message = json!({"worker":"w3","message":"go on"});
+        let sent = call("worker_send", message.clone());
+        let writer_four = writes(4).await;
+        lead(&app, "r", "worker_stop", json!({"worker":"w3"}))
+            .await
+            .unwrap();
+        let error = sent.await.unwrap().unwrap_err().to_string();
+        assert!(error.contains("w3 was stopped"), "{error}");
+        ended(writer_four).await;
+        nothing("w3").await;
+        let sent = call("worker_send", message);
+        writes(5).await;
+        pass(300).await;
+        fs::write("checkout", "").unwrap();
+        assert_eq!(sent.await.unwrap().unwrap()["delivery"], "resumed");
+        app.shutdown_workers().await;
+    }
+);
+
+/// What the agents of the next test run as a tool. Each kind of program leaves the group of its agent
+/// and loses its parent. A Mac shows the environment of the first, but not that of `/bin/sleep`.
+#[test]
+fn a_program_that_outlives_its_parent() {
+    use std::os::unix::process::CommandExt;
+    let (Ok(kind), Ok(file)) = (env::var("PROGRAM"), env::var("PROGRAM_FILE")) else {
+        return;
+    };
+    let start = |command: &mut std::process::Command| {
+        drop(command.process_group(0).spawn().unwrap());
+    };
+    match kind.as_str() {
+        "own" => {
+            let name = "daemon::integration::queue::a_program_that_outlives_its_parent";
+            let mut own = std::process::Command::new(env::current_exe().unwrap());
+            start(own.args(["--exact", name]).env("PROGRAM", "stays"));
+        }
+        "stays" => {
+            fs::write(file, std::process::id().to_string()).unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        _ => {
+            let script = "trap '' TERM; echo $$ > \"$PROGRAM_FILE\"; exec /bin/sleep 60";
+            start(std::process::Command::new("/bin/sh").args(["-c", script]));
+            while !Path::new(&format!("{file}.seen")).exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+isolated_test!(the_programs_of_an_agent_end_with_its_task, async {
+    repo().await;
+    stub(&STUB.replace(
+        "  *hold-for-go*)",
+        r#"  *serve*)
+    for PROGRAM in own system; do
+      export PROGRAM PROGRAM_FILE="$FERN_HOME/$FERN_AGENT.$PROGRAM"
+      "$FIXTURE_BIN" --exact daemon::integration::queue::a_program_that_outlives_its_parent >/dev/null 2>&1 &
+    done
+    while [ ! -f "$FERN_HOME/$FERN_AGENT.go" ]; do /bin/sleep 0.02; done
+    echo '{"type":"result","result":"served"}' ;;
+  *hold-for-go*)"#,
+    ));
+    let mut app = open("programs.db").await;
+    let mut _lead = connect(&app, "r");
+    // SAFETY: signal 0 only asks whether the process still exists.
+    let lives = |pid| unsafe { libc::kill(pid, 0) == 0 };
+    let ended = async |pid| {
+        let ended = tokio::time::timeout(Duration::from_secs(8), reaped(pid)).await;
+        ended.expect("a program ends with the task");
+    };
+    for (n, end) in ["done", "stopped", "restarted"].into_iter().enumerate() {
+        let (task, id) = (format!("t{}", n + 1), format!("w{}", n + 1));
+        queue(&app, "r", vec![writer("serve")]).await;
+        let started = async |kind: &str| {
+            let mut pid = None;
+            soon("a program", || {
+                let file = fs::read_to_string(format!("{id}.{kind}")).unwrap_or_default();
+                pid = file.trim().parse::<i32>().ok();
+                pid.is_some()
+            })
+            .await;
+            pid.unwrap()
+        };
+        let (own, system) = (started("own").await, started("system").await);
+        soon("a look at it", || app.workers.follows("r", &id, system)).await;
+        fs::write(format!("{id}.system.seen"), "").unwrap();
+        if end == "done" {
+            // Somebody else's program works in the folder too, and names the agent.
+            let owner: String = rusqlite::Connection::open("programs.db")
+                .unwrap()
+                .query_row(
+                    "SELECT json_extract(resume,'$.owner') FROM worker_sessions",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let folder = crate::workspace::run_dir("r").unwrap().join(&id);
+            let mut other = tokio::process::Command::new("/bin/sh")
+                .args(["-c", "/bin/sh -c '/bin/sleep 60; :' \"$0\"; :"])
+                .arg(format!("FERN_OWNER={owner}"))
+                .current_dir(&folder)
+                .kill_on_drop(true)
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            go(&id);
+            ended(own).await;
+            ended(system).await;
+            accept(&app, "r", &task).await;
+            soon("the end of w1", || app.workers.busy(None) == 0).await;
+            let kept = app.clean_folders("r").await.kept;
+            assert!(kept[0].1.contains("A process still has"), "{kept:?}");
+            // SAFETY: the group belongs to the program started above, which has not been reaped.
+            unsafe { libc::kill(-(other.id().unwrap() as i32), libc::SIGKILL) };
+            other.wait().await.unwrap();
+            // The rest of the group can end after its leader.
+            let gone = || crate::process::working_in(&folder).is_none();
+            soon("the end of the group", gone).await;
+            assert_eq!(app.clean_folders("r").await.removed, 1);
+            continue;
+        }
+        // Its task goes on while it waits, so what it started does too.
+        session(&app, "r", &id).await;
+        let question = json!({"kind":"question","text":"Which one?"});
+        worker(&app, "r", &id, "tell_parent", question)
+            .await
+            .unwrap();
+        go(&id);
+        until(&app, "r", &task, "status", "waiting").await;
+        assert!(lives(own) && lives(system), "{end}");
+        if end == "stopped" {
+            lead(&app, "r", "worker_stop", json!({"worker":id}))
+                .await
+                .unwrap();
+            ended(system).await;
+        } else {
+            app.shutdown_workers().await;
+            drop(_lead);
+            app.store.close().await.unwrap();
+            app = open("programs.db").await;
+            _lead = connect(&app, "r");
+            // The next daemon knows only what still shows its owner.
+            // SAFETY: the agent of this test started it, and it was alive a moment ago.
+            unsafe { libc::kill(system, libc::SIGKILL) };
+        }
+        ended(own).await;
+    }
+    app.shutdown_workers().await;
+});
+
+isolated_test!(every_agent_that_starts_counts_toward_the_limit, async {
+    limits(json!({"running":2}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let send = |worker: &str, message: &str| {
+        let args = json!({"worker":worker,"message":message});
+        let app = app.clone();
+        async move { lead(&app, "r", "worker_send", args).await }
+    };
+    queue(
+        &app,
+        "r",
+        ["one", "two", "hold-for-go three"].map(task).into(),
+    )
+    .await;
+    for id in ["t1", "t2"] {
+        until(&app, "r", id, "state", "done").await;
+    }
+    until(&app, "r", "t3", "state", "in_progress").await;
+    session(&app, "r", "w3").await;
+    let question = json!({"kind":"question","text":"Which one?"});
+    let asked = worker(&app, "r", "w3", "tell_parent", question)
+        .await
+        .unwrap();
+    go("w3");
+    until(&app, "r", "t3", "status", "waiting").await;
+
+    // A broadcast starts as many as there is room for, and says who had none.
+    let sent = send("*", "linger").await.unwrap();
+    let rows = sent["workers"].as_array().unwrap();
+    let full = |row: &&Value| row["error"].as_str().is_some_and(|e| e.contains("limit"));
+    let resumed = rows.iter().filter(|row| row["delivery"] == "resumed");
+    assert_eq!(
+        (resumed.count(), rows.iter().filter(full).count()),
+        (2, 1),
+        "{sent}"
+    );
+    let left = rows.iter().find(full).unwrap()["worker"].as_str().unwrap();
+    let error = send(left, "linger").await.unwrap_err().to_string();
+    assert!(error.contains("limit"), "{error}");
+    let waits = &queue(&app, "r", vec![task("hold-for-go four")]).await[0];
+    assert_eq!(waits["reason"], "Waiting for a free agent", "{waits}");
+    assert_eq!(app.workers.busy(None), 2);
+    // An answer has to arrive, or agents could wait for each other for good.
+    assert_eq!(left, "w3");
+    let answer = json!({"worker":"w3","message":"linger","re":asked["seq"]});
+    lead(&app, "r", "worker_send", answer).await.unwrap();
+    assert_eq!(app.workers.busy(None), 3);
+    app.shutdown_workers().await;
 });
 
 isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
@@ -1158,6 +1579,36 @@ isolated_test!(a_failed_launch_after_a_retry_keeps_the_new_route, async {
     assert_eq!(task["effort"], "max");
     assert_eq!(task["attempt"], 2);
 });
+
+isolated_test!(
+    a_retry_that_fails_before_it_has_a_route_never_takes_the_old_one,
+    async {
+        use std::os::unix::fs::PermissionsExt;
+        repo().await;
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let first = queue(&app, "r", vec![writer("edit")]).await;
+        until(&app, "r", "t1", "state", "done").await;
+        accept(&app, "r", "t1").await;
+        // It works in a folder that is cleaned up before its retry.
+        let mut second = read_only("reject");
+        second["cwd"] = first[0]["workspace"]["path"].clone();
+        queue(&app, "r", vec![second]).await;
+        until(&app, "r", "t2", "state", "failed").await;
+        soon("the end of w2", || app.workers.busy(None) == 0).await;
+        assert_eq!(app.clean_folders("r").await.removed, 1);
+        // The folder comes back at the second try, so the first one never chooses a route.
+        let hook = ".git/hooks/post-checkout";
+        let once = "#!/bin/sh\n[ -f \"$FERN_HOME/hooked\" ] && exit 0\n: > \"$FERN_HOME/hooked\"\nexit 1\n";
+        fs::write(hook, once).unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let retry = json!({"task":"t2","prompt":"hold-for-go","model":"claude-opus-5-5"});
+        lead(&app, "r", "task_retry", retry).await.unwrap();
+        let task = until(&app, "r", "t2", "state", "in_progress").await;
+        assert!(Path::new("hooked").exists());
+        assert_eq!(task["model"], "claude-opus-5-5", "{task}");
+    }
+);
 
 isolated_test!(erasing_a_workspace_removes_child_task_rows, async {
     repo().await;
@@ -2056,21 +2507,18 @@ fn count_passes() -> Result<()> {
     Ok(())
 }
 
-/// How many passes run in the next `seconds` of the dispatcher's clock, without waiting for them.
-async fn passes_in(app: &App, seconds: u64) -> usize {
+/// How many passes run in the next `seconds` of the dispatcher's clock. The clock stands still until
+/// the last one is over, because the next minute counts from there.
+async fn passes_in(seconds: u64) -> usize {
     let before = PASSES.load(Relaxed);
     tokio::time::pause();
     // A timer may be due up to a millisecond late.
     tokio::time::advance(Duration::from_millis(seconds * 1000 + 5)).await;
-    // Whatever is due takes the lock of a pass now, and a pass that leads to another one takes it
-    // again right after this gets it.
-    for _ in 0..3 {
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::resume();
-        drop(app.dispatching.lock().await);
-        tokio::time::pause();
+    let now = Instant::now();
+    let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+    // A paused clock jumps to the next timer as soon as everything sleeps, so this never does.
+    while RESTS.lock().unwrap().is_none_or(due) {
+        tokio::task::yield_now().await;
     }
     tokio::time::resume();
     PASSES.load(Relaxed) - before
@@ -2085,23 +2533,23 @@ isolated_test!(a_late_task_starts_the_next_day_by_itself, async {
     // The end of w1 holds this lock until its result is stored, and wakes the queue right after.
     drop(app.workers.changes.lock().await);
     count_passes().unwrap();
-    passes_in(&app, 0).await;
-    assert_eq!(passes_in(&app, 0).await, 0);
+    passes_in(0).await;
+    assert_eq!(passes_in(0).await, 0);
     let late = queue(&app, "r", vec![task("hold-for-go late")]).await;
     assert_eq!(late[0]["reason"], "Start limit reached");
     // The limit stays closed, so Fern looks once a minute and no more.
-    passes_in(&app, 0).await;
+    passes_in(0).await;
     let quiet = [
-        passes_in(&app, 59).await,
-        passes_in(&app, 1).await,
-        passes_in(&app, 60).await,
-        passes_in(&app, 60).await,
+        passes_in(59).await,
+        passes_in(1).await,
+        passes_in(60).await,
+        passes_in(60).await,
     ];
     assert_eq!(quiet, [0, 1, 1, 1]);
     rusqlite::Connection::open("late.db")
         .unwrap()
         .execute_batch("UPDATE run_counters SET day = day - 1")
         .unwrap();
-    assert!(passes_in(&app, 60).await > 0);
+    assert!(passes_in(60).await > 0);
     until(&app, "r", "t2", "state", "in_progress").await;
 });

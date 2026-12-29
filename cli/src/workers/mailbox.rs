@@ -183,16 +183,6 @@ impl Worker {
     pub(super) fn asks<'a>(&self, unread: impl IntoIterator<Item = &'a Delivery>) -> bool {
         !self.questions.is_empty() || unread.into_iter().any(|item| item.answer)
     }
-
-    /// What wakes this agent: held messages, then `text`.
-    fn wake_prompt(&self, text: &str) -> String {
-        self.held
-            .iter()
-            .map(|d| d.text.as_str())
-            .chain([text])
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    }
 }
 
 impl Input {
@@ -223,8 +213,11 @@ impl Input {
 enum Reservation {
     Live,
     Hold,
-    Resume(Box<Launch>),
+    Wake(Waking),
 }
+
+/// How a message went. It has to be waited for only when an agent starts for it.
+type Handed = futures_util::future::BoxFuture<'static, Result<&'static str>>;
 
 impl Daemon {
     pub(crate) async fn ask_lead(&self, run: &str, id: &str, text: &str) -> Result<Value> {
@@ -240,6 +233,7 @@ impl Daemon {
             .record(|_| Ok(vec![row]))
             .await?
             .context("Missing question sequence")?;
+        self.workers.with(run, id, |w| w.questions.push(seq))?;
         self.wait_for_answer(run, id, seq, "the Orchestrator", json!({"seq":seq}))
             .await
     }
@@ -252,12 +246,11 @@ impl Daemon {
         recipient: &str,
         receipt: Value,
     ) -> Result<Value> {
-        let streaming = self.workers.with(run, id, |w| {
-            w.questions.push(seq);
-            w.asking = w.harness() != "claude";
-            !w.asking
+        let ends = self.workers.with(run, id, |w| {
+            w.asking = w.harness() != "claude" && w.questions.contains(&seq);
+            w.asking
         })?;
-        if streaming {
+        if !ends {
             return Ok(receipt);
         }
         self.signal(
@@ -320,27 +313,32 @@ impl Daemon {
         }
         row["resume"] = recipients.into();
         self.follow_up(run, to, id, body, true).await?;
-        let slot = self.reserve_delivery(run, to, body, true).await?;
+        let must = kind == "answer" || row["msg"]["parent"] == true;
+        let slot = self.reserve_delivery(run, to, true, must)?;
         let mut msg = row["msg"].clone();
         let seq = self
             .record(|_| Ok(vec![row]))
             .await?
             .context("Missing message sequence")?;
         msg["seq"] = seq.into();
-        let delivery = match self
-            .deliver(run, to, slot, Delivery::from_message(&msg))
-            .await
-        {
+        if kind == "question" {
+            // The answer can be here before the agent that has to start for it is seen to run.
+            self.workers.with(run, id, |w| w.questions.push(seq))?;
+        }
+        let item = Delivery::from_message(&msg);
+        let handed = self.deliver(run, to, slot, item, answers).await;
+        drop(_guard);
+        let delivery = match handed.await {
             Ok(delivery) => delivery,
             Err(e) => {
-                self.take_back(run, to, seq).await?;
                 if kind == "question" {
+                    self.workers
+                        .with(run, id, |w| w.questions.retain(|&q| q != seq))?;
                     self.take_back(run, id, seq).await?;
                 }
                 return Err(e);
             }
         };
-        self.close_question(run, to, answers)?;
         let receipt = json!({"seq":seq,"delivery":delivery});
         if kind == "question" {
             return self.wait_for_answer(run, id, seq, to, receipt).await;
@@ -386,15 +384,6 @@ impl Daemon {
             .await?;
         for row in rows {
             self.publish_row(row).await;
-        }
-        Ok(())
-    }
-
-    /// Only an accepted answer closes a question. The asker's others stay open.
-    fn close_question(&self, run: &str, id: &str, question: Option<Question>) -> Result<()> {
-        if let Some(question) = question {
-            self.workers
-                .with(run, id, |w| w.questions.retain(|&q| q != question.asked))?;
         }
         Ok(())
     }
@@ -479,7 +468,7 @@ impl Daemon {
                 Ok(rows)
             })
             .await?;
-        self.workers.with(&w.run, &w.id, |item| {
+        let programs = self.workers.with(&w.run, &w.id, |item| {
             item.status = status;
             item.questions.clear();
             item.held.clear();
@@ -487,7 +476,9 @@ impl Daemon {
             item.output.error = Some(text.to_owned());
             // Its client was not running, so this is no failure of its model.
             item.failure_record = FailureRecord::Automatic;
+            item.leftover()
         })?;
+        tokio::spawn(programs.end());
         if let (Some(seq), Some(row)) = (seq, row) {
             self.hand_to_creator(w, row, seq).await;
         }
@@ -496,7 +487,7 @@ impl Daemon {
         Ok(())
     }
 
-    /// The changes lock serializes validation, durable publication and dispatch
+    /// The changes lock serializes validation, durable publication and delivery
     /// against other sends, stops and the transition to a new worker process.
     pub(crate) async fn send_worker(self: &Arc<Self>, run: &str, args: &Value) -> Result<Value> {
         let _guard = self.workers.changes.lock().await;
@@ -560,7 +551,7 @@ impl Daemon {
                     if let Some(open) = open {
                         row["msg"]["text"] = format!("{text}\n\n{open}").into();
                     }
-                    self.reserve_delivery(run, &id, text, wake).await
+                    self.reserve_delivery(run, &id, wake, re.is_some())
                 }
                 Err(e) => Err(e),
             };
@@ -596,27 +587,26 @@ impl Daemon {
             .context("Missing message sequence")?;
         msg["seq"] = seq.into();
         let item = Delivery::from_message(&msg);
-        for (id, launch) in ready {
-            let status = match launch {
+        let mut handed = Vec::new();
+        for (id, slot) in ready {
+            let status = match slot {
                 Reservation::Hold => self.workers.with(run, &id, |w| w.status)?,
                 _ => "working",
             };
-            match self.deliver(run, &id, launch, item.clone()).await {
+            let sent = self.deliver(run, &id, slot, item.clone(), answers.take());
+            handed.push((id.clone(), status, sent.await));
+        }
+        drop(_guard);
+        for (id, status, sent) in handed {
+            match sent.await {
                 Ok(delivery) => {
-                    self.close_question(run, &id, answers.take())?;
                     let mut report =
                         json!({"worker":id, "status":status, "delivery":delivery, "seq":seq});
                     self.name_open_questions(run, &id, &mut report).await?;
                     reports.push(report)
                 }
-                Err(e) => {
-                    // The lead gets an explicit rejection. Do not retry it on reconnect.
-                    self.take_back(run, &id, seq).await?;
-                    if target != "*" {
-                        return Err(e);
-                    }
-                    reports.push(json!({"worker":id, "error":e.to_string()}))
-                }
+                Err(e) if target != "*" => return Err(e),
+                Err(e) => reports.push(json!({"worker":id, "error":e.to_string()})),
             }
         }
         if target == "*" {
@@ -643,17 +633,17 @@ impl Daemon {
         Ok(())
     }
 
-    // Reserve a mailbox slot or open the resume process before freezing
-    // the recipient list. Input waits until the message is durable.
-    async fn reserve_delivery(
+    /// Reserves a place in a mailbox, or the slot of an agent that has to start for the message, before
+    /// the recipient list is final. What `must` arrive does not wait for a free slot, so agents that
+    /// wait for each other cannot deadlock.
+    fn reserve_delivery(
         self: &Arc<Self>,
         run: &str,
         id: &str,
-        text: &str,
         wake: bool,
+        must: bool,
     ) -> Result<Reservation> {
-        self.bring_folder(run, id).await?;
-        let Some(worker) = self.workers.with(run, id, |w| -> Result<_> {
+        let hold = self.workers.with(run, id, |w| -> Result<_> {
             if let Some(inbox) = &w.inbox {
                 ensure!(!w.cancel.is_cancelled(), "{id} is stopping.");
                 inbox.check()?;
@@ -661,61 +651,124 @@ impl Daemon {
             }
             ensure!(!w.committing, "{id} is committing.");
             ensure!(
+                !w.unsaved,
+                "{id} has ended, but that could not be saved yet. Write again in a moment."
+            );
+            ensure!(
                 w.output.session.is_some(),
                 "{id} never started a session, so there is nothing to resume."
             );
-            Ok(Some(w.clone()))
-        })??
-        else {
-            return Ok(Reservation::Live);
-        };
-        if !wake && matches!(worker.status, "idle" | "waiting") {
             ensure!(
-                worker.held.len() < CAPACITY,
+                harness::installed(w.harness()),
+                "{} is no longer installed.",
+                w.harness()
+            );
+            let hold = w.starting || !wake && matches!(w.status, "idle" | "waiting");
+            ensure!(
+                !hold || w.held.len() < CAPACITY,
                 "Worker inbox is full. Wake the worker first."
             );
-            return Ok(Reservation::Hold);
+            Ok(Some(hold))
+        })??;
+        match hold {
+            None => self.has_folder(run, id).map(|()| Reservation::Live),
+            Some(true) => Ok(Reservation::Hold),
+            Some(false) => {
+                ensure!(
+                    must || !self.workers.full(run, &limits()),
+                    "As many agents work at once as the limit allows, so {id} cannot start now. Write again when one of them has ended."
+                );
+                self.waking(run, id).map(Reservation::Wake)
+            }
         }
-        Ok(Reservation::Resume(Box::new(
-            self.launch(&worker, &worker.wake_prompt(text)).await?,
-        )))
     }
 
+    /// Hands over a stored message, or takes it back so that nobody repeats it. Only an answer that
+    /// was handed over `closes` its question. The caller holds the changes lock, but not while it
+    /// waits for what this returns.
     async fn deliver(
         self: &Arc<Self>,
         run: &str,
         id: &str,
-        launch: Reservation,
+        slot: Reservation,
         item: Delivery,
-    ) -> Result<&'static str> {
-        match launch {
-            Reservation::Resume(mut launch) => {
-                // The folder can go while the message is stored. The process has read nothing yet.
-                self.has_folder(run, id)?;
-                let mut w = self.workers.with(run, id, |w| w.clone())?;
-                // The message number is known only after the transaction. No bytes have been
-                // written to the reserved process yet.
-                launch.input =
-                    harness::worker_input(w.harness(), id, &w.prompt(&w.wake_prompt(&item.text)));
-                let mut batch = std::mem::take(&mut w.held);
-                batch.push(item);
-                let reopened = self.reopened(run, id).await?;
-                self.activate(w, *launch, "worker.followed_up", &batch, reopened)
-                    .await?;
-                return Ok("resumed");
+        closes: Option<Question>,
+    ) -> Handed {
+        let seq = item.seq;
+        let closes = closes.map(|question| question.asked);
+        let (waking, hold) = match slot {
+            Reservation::Wake(waking) => (Some(waking), false),
+            slot => (None, matches!(slot, Reservation::Hold)),
+        };
+        let sent = self.workers.with(run, id, |w| {
+            let sent = match &mut w.inbox {
+                Some(_) if w.delivered_seq.is_some_and(|read| read >= seq) => "delivered",
+                Some(inbox) => inbox.send(item)?,
+                None => {
+                    w.held.push(item);
+                    "queued"
+                }
+            };
+            if waking.is_none() {
+                w.questions.retain(|&q| Some(q) != closes);
             }
-            Reservation::Hold => {
-                self.workers.with(run, id, |w| w.held.push(item))?;
-                return Ok("queued");
-            }
-            Reservation::Live => {}
+            anyhow::Ok(sent)
+        });
+        if let Some(waking) = waking {
+            // Whoever wrote may hang up. The agent starts all the same.
+            let app = self.clone();
+            let woken = tokio::spawn(async move {
+                let woken = app.clone().wake(waking, seq, closes).await;
+                if woken.is_err() {
+                    // Its slot is free again.
+                    app.kick();
+                }
+                woken
+            });
+            return Box::pin(async move { woken.await?.map(|()| "resumed") });
         }
-        self.workers.with(run, id, |w| {
-            if w.delivered_seq.is_some_and(|seq| seq >= item.seq) {
-                return Ok("delivered");
+        let sent = match sent.and_then(|sent| sent) {
+            Err(e) => Err(self.take_back(run, id, seq).await.err().unwrap_or(e)),
+            // It keeps its folder from now on, so it gets one that is gone back.
+            Ok(_) if hold && self.has_folder(run, id).is_err() => {
+                let (app, run, id) = (self.clone(), run.to_owned(), id.to_owned());
+                let kept = tokio::spawn(async move {
+                    match app.bring_folder(&run, &id, &app.stop).await {
+                        Ok(()) => Ok("queued"),
+                        Err(e) => app.refuse(&run, &id, seq, e).await,
+                    }
+                });
+                return Box::pin(async move { kept.await? });
             }
-            w.inbox.as_mut().context("Worker inbox closed.")?.send(item)
-        })?
+            sent => sent,
+        };
+        Box::pin(std::future::ready(sent))
+    }
+
+    /// Takes back a message that an agent holds, because of this error.
+    async fn refuse<T>(&self, run: &str, id: &str, seq: i64, e: anyhow::Error) -> Result<T> {
+        let _guard = self.workers.changes.lock().await;
+        self.workers
+            .with(run, id, |w| w.held.retain(|item| item.seq != seq))?;
+        self.take_back(run, id, seq).await?;
+        Err(e)
+    }
+
+    /// Starts the next turn of an agent for the message `seq`, which it already holds.
+    async fn wake(self: Arc<Self>, waking: Waking, seq: i64, closes: Option<i64>) -> Result<()> {
+        let (run, id) = (&waking.run, &waking.id);
+        let Err(e) = self.next_turn(&waking, None, closes).await else {
+            return Ok(());
+        };
+        let later = |w: &mut Worker| w.held.iter().any(|item| item.seq > seq);
+        if self.workers.with(run, id, later)? && !waking.stop.is_cancelled() {
+            // Whoever wrote these was told that they would be read now.
+            let why =
+                format!("{id} could not resume, so later messages wait for its next turn. {e}");
+            let note = message(run, "fern", LEAD, "note", &why);
+            self.record(|_| Ok(vec![note])).await?;
+        }
+        self.refuse(run, id, seq, e).await
     }
 }
 

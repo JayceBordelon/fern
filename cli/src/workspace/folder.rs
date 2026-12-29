@@ -273,15 +273,32 @@ pub(crate) async fn clean(dir: &Path, rest: &mut Vec<PathBuf>, crew: &impl Crew)
     Ok(())
 }
 
-/// Brings back the folder that held `cwd`, at the same path and from its branch. The caller keeps
-/// `clean` from moving it meanwhile.
-pub(crate) async fn restore(cwd: &Path) -> Result<PathBuf> {
-    let dir = cwd
-        .ancestors()
+/// Takes a half-made worktree away. Git keeps it locked until its checkout is over, and deleting its
+/// files can take minutes.
+pub(super) async fn abandon(repo: &str, dir: &Path) -> Result<()> {
+    let garbage = garbage(dir);
+    if fs::rename(dir, &garbage).is_ok() {
+        drop(delete(vec![garbage]));
+    }
+    let path = dir.to_str().context("Invalid path.")?;
+    let remove = ["worktree", "remove", "--force", "--force", path];
+    git(repo, &remove).await.map(drop)
+}
+
+/// The folder of an agent that holds `cwd`.
+pub(crate) fn worktree(cwd: &Path) -> Result<&Path> {
+    cwd.ancestors()
         .find(|dir| is_worker(name(dir)) && dir.parent().is_some_and(managed))
-        .context("Not a worktree that Fern created.")?;
-    if is_dir(&old(dir)) && fs::rename(old(dir), dir).is_ok() {
-        return Ok(dir.into());
+        .context("Not a worktree that Fern created.")
+}
+
+/// Brings back the folder that held `cwd`, at the same path and from its branch. The caller keeps
+/// `clean` from taking it, but one that `clean` had set aside before can come back by itself meanwhile.
+pub(crate) async fn restore(cwd: &Path, stop: &CancellationToken) -> Result<()> {
+    let dir = worktree(cwd)?;
+    let _ = fs::rename(old(dir), dir);
+    if present(&dir.join(".git")) {
+        return Ok(());
     }
     let repo = recall(&origin(dir))?.context("Its repository is unknown.")?;
     match fs::remove_dir(dir) {
@@ -293,12 +310,12 @@ pub(crate) async fn restore(cwd: &Path) -> Result<PathBuf> {
     let _ = git(&repo, &["worktree", "remove", path]).await;
     let head = format!("refs/heads/{branch}");
     git(&repo, &["show-ref", "--verify", &head]).await?;
-    let added = git(&repo, &["worktree", "add", path, &branch]).await;
+    let added = failures::checkout(&repo, path, &branch, stop).await;
     if added.is_err() {
         // Nothing was there before, so this is an unfinished checkout.
-        let _ = git(&repo, &["worktree", "remove", "--force", path]).await;
+        let _ = abandon(&repo, dir).await;
     }
-    added.map(|_| dir.into())
+    added
 }
 
 pub(crate) struct Folder {

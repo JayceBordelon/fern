@@ -898,7 +898,13 @@ async fn an_agent_that_ended_leaves_nothing_running_behind() {
         assert_eq!(app.workers.mailbox_count(), 1);
         tool(&app, "worker_stop", json!({"worker":id})).await;
         drop(viewer);
-        tokio::task::yield_now().await;
+        // A stop wakes the queue, which looks once more.
+        for _ in 0..500 {
+            if counts() == before {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(counts(), before, "worker {n}");
     }
     let tasks = app.store.tasks(Some("r".into())).await.unwrap();

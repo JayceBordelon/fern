@@ -12,13 +12,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use futures_util::FutureExt;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::TryLockError,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    panic::AssertUnwindSafe,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -29,6 +28,7 @@ use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
     sync::{Mutex, broadcast},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -68,8 +68,7 @@ pub(crate) struct Daemon {
     live: std::sync::Mutex<Vec<Value>>,
     /// Held while agents of an earlier daemon are restored. Every call but `/health` waits.
     pub(crate) restoring: Arc<tokio::sync::RwLock<()>>,
-    /// Lets one dispatch pass run at a time. Taken before the workers' changes lock.
-    pub(crate) dispatching: Mutex<()>,
+    pub(crate) refused: std::sync::Mutex<crate::tasks::Refused>,
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
     decoding: Arc<Mutex<()>>,
     pub(crate) store: Store,
@@ -93,7 +92,7 @@ impl Daemon {
         let app = Arc::new(Self {
             instance: uuid::Uuid::new_v4().to_string(),
             decoding: Arc::default(),
-            dispatching: Mutex::new(()),
+            refused: Default::default(),
             live: std::sync::Mutex::default(),
             restoring: Arc::default(),
             queue_wake: Arc::default(),
@@ -122,7 +121,7 @@ impl Daemon {
         app
     }
     /// Runs a pass when something wakes the queue, and every minute to retry what was refused.
-    /// A pass that broke off is tried again sooner.
+    /// A pass that broke off is tried again sooner. One that waits for a slow start holds up no other.
     fn start_dispatcher(self: &Arc<Self>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -131,29 +130,41 @@ impl Daemon {
         let app = Arc::downgrade(self);
         runtime.spawn(async move {
             const MINUTE: Duration = Duration::from_secs(60);
-            let mut retry = None;
+            let mut passes = FuturesUnordered::new();
+            let mut retry: Option<Instant> = None;
             let mut pause = Duration::from_secs(1);
             loop {
+                #[cfg(test)]
+                {
+                    *crate::tasks::RESTS.lock().unwrap() = passes.is_empty().then_some(retry);
+                }
                 tokio::select! {
                     _ = stop.cancelled() => break,
                     _ = wake.notified() => {}
-                    _ = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
+                    _ = tokio::time::sleep_until(retry.unwrap_or_else(Instant::now)), if retry.is_some() => {}
+                    // A panic ends its own pass, not the queue.
+                    Some(pass) = passes.next() => {
+                        let pass: Result<Result<bool>, _> = pass;
+                        let wait = match pass.unwrap_or_else(|_| Err(anyhow::anyhow!("internal error"))) {
+                            Ok(again) => {
+                                pause = Duration::from_secs(1);
+                                again.then_some(MINUTE)
+                            }
+                            Err(error) => {
+                                eprintln!("fern: could not start queued tasks: {error}");
+                                let now = pause;
+                                pause = (pause * 2).min(MINUTE);
+                                Some(now)
+                            }
+                        };
+                        let next = wait.map(|wait| Instant::now() + wait);
+                        retry = retry.into_iter().chain(next).min();
+                        continue;
+                    }
                 }
+                retry = None;
                 let Some(app) = app.upgrade() else { break };
-                // A panic ends its own pass, not the queue.
-                let pass = AssertUnwindSafe(app.dispatch()).catch_unwind().await;
-                retry = match pass.unwrap_or_else(|_| Err(anyhow::anyhow!("internal error"))) {
-                    Ok(again) => {
-                        pause = Duration::from_secs(1);
-                        again.then_some(MINUTE)
-                    }
-                    Err(error) => {
-                        eprintln!("fern: could not start queued tasks: {error}");
-                        let now = pause;
-                        pause = (pause * 2).min(MINUTE);
-                        Some(now)
-                    }
-                };
+                passes.push(tokio::spawn(async move { app.dispatch().await }));
             }
         });
     }
@@ -1065,27 +1076,35 @@ async fn sole(home: &std::path::Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
-/// An agent's shell can start the daemon, which then outlives that run and its folders. This drops
-/// what it inherited, before anything else in this process runs.
-fn leave_run() -> Result<()> {
-    if std::env::var_os("FERN_RUN").is_none() {
-        return Ok(());
+/// The daemon outlives whatever started it. Its start folder can be deleted while it runs, and then
+/// nothing that asks for the current folder works any more. An agent's shell can start it too, so this
+/// drops what it inherited from that run, before anything else in this process runs.
+fn leave_start() -> Result<()> {
+    if std::env::var_os("FERN_RUN").is_some() {
+        for name in [
+            "FERN_RUN",
+            "FERN_AGENT",
+            "FERN_WORKER_TOKEN",
+            crate::process::OWNER,
+            "TMPDIR",
+            "CLAUDE_CODE_TMPDIR",
+        ] {
+            // SAFETY: `fern daemon` has one thread until `run` goes on.
+            unsafe { std::env::remove_var(name) };
+        }
     }
-    for name in [
-        "FERN_RUN",
-        "FERN_AGENT",
-        "FERN_WORKER_TOKEN",
-        "TMPDIR",
-        "CLAUDE_CODE_TMPDIR",
-    ] {
-        // SAFETY: `fern daemon` has one thread until `run` goes on.
-        unsafe { std::env::remove_var(name) };
+    // Relative folders were meant from there.
+    for name in ["FERN_HOME", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+        if let Some(dir) = std::env::var_os(name).filter(|dir| !dir.is_empty()) {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(name, std::path::absolute(dir)?) };
+        }
     }
     Ok(std::env::set_current_dir("/")?)
 }
 
 pub async fn run() -> Result<()> {
-    leave_run()?;
+    leave_start()?;
     // A second start ends here while this daemon runs.
     let logs = TcpListener::bind(("127.0.0.1", crate::ports().logs)).await?;
     let http = TcpListener::bind(("127.0.0.1", crate::ports().http)).await?;

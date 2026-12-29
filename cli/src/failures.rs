@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::{fs, io::AsyncReadExt, process::Command, time::timeout};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 const FAILURE_NAMESPACE: [u8; 16] = [
@@ -25,6 +26,8 @@ const SNAP_MAX_FILES: usize = 200;
 const SNAP_MAX_FILE_BYTES: usize = 32 * 1024;
 const SNAP_MAX_TOTAL_BYTES: usize = 512 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A checkout writes every file and runs the filters and hooks of the repository, such as Git LFS.
+const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_OUTPUT_LIMIT: usize = 64 * 1024;
 const SHA_HEX_LEN: usize = 40;
 
@@ -435,6 +438,7 @@ pub(crate) fn git_command(cwd: &str, args: &[&str]) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true);
     for (key, _) in std::env::vars_os() {
         if is_git_context_env(&key) {
@@ -449,16 +453,50 @@ pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output).trim().to_owned())
 }
 
+/// Checks `branch` out in a new worktree at `path`, unless `stop` ends that.
+pub(crate) async fn checkout(
+    repo: &str,
+    path: &str,
+    branch: &str,
+    stop: &CancellationToken,
+) -> Result<()> {
+    let command = git_command(repo, &["worktree", "add", path, branch]);
+    let output = output(command, GIT_OUTPUT_LIMIT, CHECKOUT_TIMEOUT);
+    let output = stop.run_until_cancelled(output).await;
+    output.context("The checkout was stopped.")?.map(drop)
+}
+
 /// The first `limit` bytes of what Git prints.
-pub(crate) async fn git_output(mut command: Command, limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn git_output(command: Command, limit: usize) -> Result<Vec<u8>> {
+    output(command, limit, GIT_TIMEOUT).await
+}
+
+/// Ends what is left of a Git command that is cut off. Its own children write on without it.
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // SAFETY: Git was started as the leader of this group and nobody has reaped it yet.
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
+    }
+}
+
+async fn output(mut command: Command, limit: usize, time: Duration) -> Result<Vec<u8>> {
     let mut child = command.spawn().context("Could not start Git.")?;
+    let mut group = Group(child.id());
     let stdout = child.stdout.take().context("Git stdout was unavailable.")?;
     let stderr = child.stderr.take().context("Git stderr was unavailable.")?;
-    let result = timeout(GIT_TIMEOUT, async {
+    let result = timeout(time, async {
         tokio::join!(
             read_capped(stdout, limit),
             read_capped(stderr, GIT_OUTPUT_LIMIT),
-            child.wait()
+            async {
+                let status = child.wait().await;
+                group.0 = None;
+                status
+            }
         )
     })
     .await;
@@ -466,9 +504,9 @@ pub(crate) async fn git_output(mut command: Command, limit: usize) -> Result<Vec
     let (stdout, stderr, status) = match result {
         Ok((stdout, stderr, status)) => (stdout?, stderr?, status?),
         Err(_) => {
+            drop(group);
             let _ = child.kill().await;
-            let _ = child.wait().await;
-            bail!("Git command timed out.");
+            bail!("Git command timed out after {} seconds.", time.as_secs());
         }
     };
     if !status.success() {

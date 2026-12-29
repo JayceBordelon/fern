@@ -76,7 +76,8 @@ impl Run {
     async fn start(&self, model: &str, prompt: &str) -> String {
         let task = json!({"title":prompt,"prompt":prompt,"kind":"explore","model":model});
         let row = queue_one(&self.app, "r", &task).await.unwrap();
-        let id = row["worker"].as_str().unwrap().to_owned();
+        let id = row["worker"].as_str();
+        let id = id.unwrap_or_else(|| panic!("{row}")).to_owned();
         self.until(&id, |w| !w["session"].is_null()).await;
         id
     }
@@ -827,15 +828,10 @@ isolated_test!(what_an_agent_read_is_saved_when_it_is_cut_off, async {
         let mut run = Run::open().await;
         let id = run.start(ASTRA, how).await;
         run.end(&id, "idle").await;
-        let guard = run.app.workers.changes.lock().await;
-        let app = run.app.clone();
         let args = json!({"worker":id,"message":format!("read before the {how}")});
-        let sending = tokio::spawn(async move { app.send_worker("r", &args).await });
-        // The message goes out, and the lock is ours again before the client has started.
-        drop(guard);
-        tokio::task::yield_now().await;
+        let sent = run.app.send_worker("r", &args).await.unwrap();
+        // Before the client that this started has said anything.
         let guard = run.app.workers.changes.lock().await;
-        let sent = sending.await.unwrap().unwrap();
         run.until(&id, |w| w["delivered_seq"] == sent["seq"]).await;
         // Its monitor gives up on the receipt and ends the client before the lock is free.
         let client = pid(&run.app, &id).unwrap();
@@ -903,6 +899,112 @@ isolated_test!(
         assert_eq!(ended, ("done", Some("turn")));
     }
 );
+
+isolated_test!(
+    agents_can_be_read_and_stopped_while_nothing_can_be_saved,
+    async {
+        let run = Run::open().await;
+        for (id, prompt) in [
+            ("w1", "one"),
+            ("w2", "two"),
+            ("w3", "three"),
+            ("w4", "four"),
+        ] {
+            assert_eq!(run.start(ASTRA, prompt).await, id);
+        }
+        let asked = run.ask("w3", "Which one?").await;
+        run.send("w4", "also this").await;
+        run.app.store.refuse_at_once().await;
+        let other = rusqlite::Connection::open("replies.db").unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let client = pid(&run.app, "w2").unwrap();
+        run.end("w1", "idle").await;
+        run.end("w3", "waiting").await;
+        run.end("w4", "waiting").await;
+
+        let lead = async |name: &str, args: Value| {
+            let answer = tokio::time::timeout(Duration::from_secs(5), run.lead(name, args));
+            answer.await.expect("an answer while nothing can be saved")
+        };
+        let tasks = lead("task_list", json!({})).await.unwrap();
+        assert_eq!(tasks["tasks"][0]["state"], "in_progress", "{tasks}");
+        // Nothing starts again before the ledger knows how the turn ended.
+        let error = lead("worker_send", json!({"worker":"w1","message":"go on"})).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("could not be saved yet"), "{error}");
+        let stopped = lead("worker_stop", json!({"worker":"w2"})).await.unwrap();
+        let note = stopped["note"].as_str().unwrap();
+        assert!(note.contains("database cannot be written"), "{note}");
+        reaped(client).await;
+        assert_eq!(run.status("w2").await["status"], "stopped");
+        // This one has no client, so there is nothing to stop but what is saved.
+        let error = lead("worker_stop", json!({"worker":"w3"})).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("locked"), "{error}");
+
+        other.execute_batch("ROLLBACK").unwrap();
+        let ends = [("w1", "idle", "turn"), ("w2", "stopped", "")];
+        for (id, status, text) in ends {
+            let done = run.done(id, 1).await.remove(0);
+            assert_eq!((&done["status"], reply_in(&done)), (&json!(status), text));
+        }
+        super::queue::soon("the next turn of w4", || pid(&run.app, "w4").is_some()).await;
+        run.end("w4", "idle").await;
+        let read = fs::read_to_string("w4.input").unwrap();
+        assert!(read.contains("also this"), "{read}");
+        run.answer("w3", asked, "This one").await.unwrap();
+        run.end("w3", "idle").await;
+        for id in ["w1", "w2", "w3", "w4"] {
+            assert_eq!(run.done(id, 1).await.len(), 1, "{id}");
+        }
+    }
+);
+
+isolated_test!(a_silent_agent_is_reported_once_per_silence, async {
+    let wait = "do /bin/sleep 0.02; done";
+    let says = r#"do
+  if [ -f say ]; then
+    /bin/rm say
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"still here"}}'
+  fi
+  /bin/sleep 0.02
+done"#;
+    assert!(CODEX.contains(wait));
+    fs::write("codex", CODEX.replace(wait, says)).unwrap();
+    let run = Run::open().await;
+    run.start(ASTRA, "work").await;
+    let reports = async || {
+        let rows = run.messages().await;
+        let about = |m: &&Value| m["text"].as_str().unwrap().contains("w1 has shown nothing");
+        rows.iter().filter(about).count()
+    };
+    let reported = async |count: usize| {
+        for _ in 0..500 {
+            if reports().await == count {
+                return;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} reports instead of {count}", reports().await);
+    };
+    // One command can take ten minutes, and that is no reason to worry.
+    super::queue::pass(14 * 60).await;
+    tick().await;
+    assert_eq!(reports().await, 0);
+    super::queue::pass(61).await;
+    reported(1).await;
+    super::queue::pass(3600).await;
+    tick().await;
+    assert_eq!(reports().await, 1);
+    // It goes on, and then falls silent again.
+    fs::write("say", "").unwrap();
+    run.until("w1", |w| w["reply"] == "still here").await;
+    super::queue::pass(15 * 60 + 1).await;
+    reported(2).await;
+    assert_eq!(run.status("w1").await["status"], "working");
+    run.end("w1", "idle").await;
+    assert_eq!(reports().await, 2);
+});
 
 isolated_test!(
     a_detached_process_holds_an_ended_agent_for_two_seconds,

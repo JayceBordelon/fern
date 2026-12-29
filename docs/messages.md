@@ -25,6 +25,8 @@ A message is a `note`, a `question`, an `answer` or a final result (`done`), wit
 - A message resumes an idle or waiting agent. `wake: false` holds it for the next turn, broadcasts included.
 - A message brings back an agent's removed worktree folder from its branch. If that fails, or the agent never started a session, the sender gets an error.
 - A broadcast returns each agent it reached, and the message lists them as `recipients` on the stream.
+- An agent that would exceed the [running limit](config.md#limits) isn't resumed, and the sender gets an error. An answer to its question, a message between it and its parent or child, and the results of its child tasks always resume it.
+- An agent whose task was cancelled takes no message, held ones included.
 - `worker_send` says when that agent still waits on a question.
 - An agent holds up to 32 unread messages. After that the sender gets an error until it reads one.
 - `worker_status` shows an agent's latest reply and what it answers, history, open questions, pending and unanswered numbers and last delivery.
@@ -63,6 +65,8 @@ Messages between agents that aren't parent and child:
 | Codex, Antigravity | At its next turn | The resumed turn starts |
 
 - After a Claude agent's input closes, Fern reads background turns and uses the last result. Ten silent minutes mark the work incomplete.
+- An agent that shows nothing for 15 minutes in the middle of a turn goes on, and the Orchestrator hears of it once per silence. A single command can take ten minutes, so a shorter silence says nothing.
+- While the database can't be written, for example on a full disk, you can still look at agents and stop them. Fern saves how a turn ended as soon as it can, and refuses messages to that agent until then.
 - Questions and results reach the Orchestrator at once, with earlier notes in order. Notes alone arrive at most every 30 seconds.
 - The daemon delivers them as a turn of their own, or adds them to the running one.
 - One client at a time can receive a run's Orchestrator inbox.

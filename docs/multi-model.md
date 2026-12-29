@@ -32,6 +32,7 @@ The Orchestrator queues up to 20 tasks at a time with `task_queue`. Each needs a
 | A task shows | Meaning |
 |---|---|
 | Ready | Starts next |
+| Starting | Its agent takes longer to start, for example because Git checks out a big repository. Other agents start and stop meanwhile |
 | After t1, t2 | Waits for those tasks |
 | After t1 is accepted | t1 is done, and this task waits until its work is accepted |
 | Not accepted yet | Done, but not every criterion [passes](#acceptance) yet |
@@ -51,7 +52,7 @@ The Orchestrator queues up to 20 tasks at a time with `task_queue`. Each needs a
 ### Dependencies and child tasks
 
 - `after` waits until other tasks are accepted, and `hold` waits for `task_release`.
-- A task that depends on a writer with its own branch stays held until that branch is merged and the task released.
+- A task that depends on a writer with its own branch stays held until that branch is merged and the task released. One queued after the merge starts by itself.
 - An agent can queue child tasks, [three levels](config.md#limits) deep by default. Its turn ends, and it resumes with their results once none of them can progress without it. A child that fails or whose model can't start resumes it at once.
 - An agent commits before it queues tasks that write. Without full access it can only queue read-only tasks.
 
@@ -90,7 +91,7 @@ The Orchestrator has these for every task. An agent that may queue child tasks h
 | `task_release` | Start a held task, or change the kind, prompt, model or effort of one that hasn't started |
 | `task_retry` | Queue a task again that failed, was interrupted, failed a criterion or was reported with `report_failure`, optionally with another prompt, model or effort. The Orchestrator can set `fresh`, for when the approach failed |
 | `task_cancel` | Cancel a task and every task queued beneath it, or give up finished work that is not accepted |
-| `task_claim`, `task_done` | Take a queued task and record a result. The Orchestrator can take only one that no agent has worked on, and that work isn't graded |
+| `task_claim`, `task_done` | Take a queued task and record a result. The Orchestrator can take only one that no agent has worked on, and that work isn't graded. If it fails and `task_retry` gives it to an agent, its criteria count again |
 | `worker_status` | Read an agent's latest reply and what it answers, history, open questions, pending and unanswered messages or error |
 | `routing_guide` | Read which models can start now, with price, efforts, quota left and what to avoid, and how benchmarks compare them. The Orchestrator also sees recent failures and how often work was accepted at the first grading, and the [results](learning.md#results-of-tasks) in this project |
 
@@ -176,10 +177,12 @@ The app shows who chose each agent's model. The comparisons in `routing_guide` c
 | `implement`, `implement_hard`, `long_horizon` | Its own git worktree at `runs/<run>/<agent>` on `fern/<run>/<agent>`, from the commit checked out there when it starts |
 | Everything else | The directory of whoever queued it, with what is not committed |
 
+- Git gets ten minutes to check a worktree out, because big repositories, filters such as Git LFS and hooks take time. A checkout that takes longer or that nobody needs any more is ended and removed.
 - `workspace: own` or `shared` overrides the default. The agent and the start result name the path, branch and base commit.
 - The Orchestrator works in the session's folder. A task's `cwd` can point elsewhere. Relative paths resolve from the queuer, and a sandboxed agent can't point outside its own folder.
 - Outside git, a writer gets a copy without links, special files, build or dependency folders, and results stay there to collect. Past 100 MiB or 10,000 entries it shares the original, and `workspace.note` says so.
 - `commit` returns the commit ID for whoever queued the task to merge.
+- Programs an agent started, such as a development server, end with its task. They run on while it waits for an answer or for its child tasks.
 
 ### Worktree cleanup
 
