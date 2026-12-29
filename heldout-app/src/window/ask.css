@@ -1,6 +1,6 @@
-.ask { display: flex; align-items: baseline; gap: 8px; font-size: var(--body); line-height: 24px; font-weight: 600; overflow-wrap: anywhere }
-.ask svg { flex: none; align-self: flex-start; margin-top: 4px; color: var(--accent) }
-.ask .quiet { flex: none; margin-left: auto; font-weight: 400 }
+.ask { display: flex; align-items: baseline; gap: var(--space-s); font-size: var(--body); line-height: var(--body-line); font-weight: var(--strong); overflow-wrap: anywhere }
+.ask svg { flex: none; align-self: flex-start; margin-top: var(--space-xs); color: var(--accent) }
+.ask .quiet { flex: none; margin-left: auto; font-weight: var(--regular) }
 /* A long answer gets a second line. */
-.answers { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px }
-.answers .button { flex-shrink: 1; padding-block: 5px; text-align: left; white-space: normal }
+.answers { display: flex; flex-wrap: wrap; gap: var(--space-s); margin: var(--space-s) 0 var(--space-l) }
+.answers .button { flex-shrink: 1; padding-block: var(--space-xs); text-align: left; white-space: normal }

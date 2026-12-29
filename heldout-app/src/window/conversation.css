@@ -5,8 +5,8 @@
 
 /* Reading. */
 .bubble {
-  width: fit-content; max-width: 80%; margin: 28px 0 24px auto; padding: 10px 16px; border-radius: 16px;
-  background: var(--bubble); font-size: var(--body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap-style: pretty;
+  width: fit-content; max-width: 80%; margin: 28px 0 24px auto; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--round-large);
+  font-size: var(--body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap-style: pretty;
 }
 [role="log"] > :first-child + .bubble { margin-top: 8px }
 .reply { max-width: 680px; font-size: var(--body); line-height: 24px; overflow-wrap: anywhere }
@@ -18,7 +18,7 @@
 .reply li::marker { color: var(--quiet) }
 .reply strong { font-weight: 600 }
 .reply :is(h1, h2, h3, h4) { font-size: var(--body); font-weight: 600; margin-top: 20px }
-.reply :not(pre) > code { padding: 1px 5px; border-radius: 5px; background: var(--chosen); font-size: var(--ui) }
+.reply :not(pre) > code { font-size: var(--ui) }
 .reply .table { overflow-x: auto }
 .reply table { border-collapse: collapse; font-size: var(--ui); line-height: 20px }
 .reply :is(th, td) { padding: 6px 16px 6px 0; border-bottom: 1px solid var(--border); text-align: left }
@@ -56,7 +56,7 @@ button.fold:active { background: var(--pressed); color: var(--text) }
 
 /* Long lines wrap. WebKit has no way to scroll sideways with the keyboard. */
 .output, .reply pre {
-  margin: 12px 0; padding: 10px 14px; border-radius: var(--round); background: var(--side);
+  margin: 12px 0; padding-left: calc(var(--space-l) - 1px); border-left: 1px solid var(--border);
   font-size: var(--small); line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4
 }
 .output { margin: 2px 0 8px; max-height: 320px; overflow-y: auto }

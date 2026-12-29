@@ -1,18 +1,18 @@
 .chat { container: chat / inline-size; display: flex; flex-direction: column; height: 100% }
-.chat > * { --margin: 24px }
-@container chat (width < 480px) { .chat > * { --margin: 16px } }
+.chat > * { --margin: var(--space-xl) }
+@container chat (width < 480px) { .chat > * { --margin: var(--space-l) } }
 .column { width: 100%; max-width: var(--column); margin: 0 auto }
 
 /* The upper edge of the window, on which the system draws its three buttons. */
-.bar { display: flex; align-items: center; gap: 8px; flex: none; height: var(--bar); padding: 0 10px 0 var(--lights); border-bottom: 1px solid transparent }
+.bar { display: flex; align-items: center; gap: var(--space-s); flex: none; height: var(--bar); padding: 0 var(--space-s) 0 var(--lights); border-bottom: 1px solid transparent }
 .bar h1 { font-size: var(--ui) }
-.bar-end { display: flex; gap: 2px; flex: none; margin-left: auto }
-.bar-button { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border-radius: var(--round); color: var(--quiet) }
+.bar-end { display: flex; gap: var(--space-xs); flex: none; margin-left: auto }
+.bar-button { display: flex; align-items: center; gap: var(--space-s); height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); color: var(--quiet) }
 .bar-button:hover { background: var(--hover); color: var(--text) }
 .bar-button:active { background: var(--pressed); color: var(--text) }
 /* The title needs the room more than the labels. */
 @container chat (width < 600px) { .bar-button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
 
-.foot { flex: none; padding: 8px var(--margin) 16px; border-top: 1px solid transparent }
+.foot { flex: none; padding: var(--space-s) var(--margin) var(--space-l); border-top: 1px solid transparent }
 /* A line at the edge under which more text lies. It always takes its room, so showing it moves nothing. */
 .chat[data-above] > .bar, .chat[data-below] > .foot { border-color: var(--border) }

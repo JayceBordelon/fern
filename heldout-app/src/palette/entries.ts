@@ -34,8 +34,6 @@ interface Now {
   look: Appearance
 }
 
-const looks = [["light", "Use light appearance"], ["dark", "Use dark appearance"], ["system", "Follow the system appearance"]] as const
-
 const action = (label: string, icon: Icon, run: () => void, more: Partial<Pick<Entry, "keys" | "moves">> = {}): Entry =>
   ({ key: "do-" + label, group: "Actions", label, icon, words: "", moves: false, run, ...more })
 
@@ -48,7 +46,7 @@ export const entries = (app: App, { chats, heads, replies, look }: Now): Entry[]
     } }] : []
   }),
   action("New chat", NotePencilIcon, app.newChat, { keys: chord("N"), moves: true }),
-  ...looks.filter(([other]) => other !== look).map(([other, label]) => action(label, CircleHalfIcon, () => app.appearance.set(other))),
+  look === "light" ? action("Use dark appearance", CircleHalfIcon, () => app.appearance.set("dark")) : action("Use light appearance", CircleHalfIcon, () => app.appearance.set("light")),
   // It comes and goes while Search is open. As the last one, it moves no other entry.
   ...(replies ? [action("Stop the Orchestrator", StopIcon, () => app.current.get().react.stop(), { keys: "esc" })] : []),
 ]

@@ -10,7 +10,8 @@ import { read } from "./preview/address"
 import { Preview } from "./preview/Preview"
 import { begin } from "./preview/session"
 
-const root = document.getElementById("root"), appearance = followAppearance(document.documentElement)
+// Dark, whatever the system says, until the user chooses light.
+const root = document.getElementById("root"), appearance = followAppearance(document.documentElement, matchMedia("all"))
 if (!root) throw new Error("index.html has no element with the id root")
 
 // The words beside an icon or the name of its button say what it means.

@@ -1,72 +1,87 @@
-/* Every color, size and corner of the app. The greys have no tint. */
+/* The theme of Heldout: every color, type size, space and corner under one name. The page only refers to these names, and so can
+   the docs and the website. The fonts are Geist and Geist Mono. */
 :root {
-  color-scheme: light;
-  /* Surfaces: the window, what stands beside it, and what lies on top of it. */
-  --window: #ffffff;
-  --side: #f6f6f6;
-  --raised: #ffffff;
-  /* What the user wrote. */
-  --bubble: #f0f0f0;
-  /* Washes over any surface. */
-  --hover: rgb(0 0 0 / 4.5%);
-  --chosen: rgb(0 0 0 / 7%);
-  --pressed: rgb(0 0 0 / 11%);
-  --text: #1a1a1a;
-  --quiet: #5e5e5e;
-  /* A border only divides. An edge has a meaning: a field, a button, the chosen entry of a list or a line between agents. */
-  --border: #e4e4e4;
-  --edge: #7c7c7c;
-  /* What is left of a ring that fills up. */
-  --track: #7c7c7c;
-  /* What needs the user, the primary action and the focus. */
-  --accent: #1f4e96;
-  --fill: #1f4e96;
-  --fill-hover: #183f7b;
-  --fill-pressed: #123262;
-  --on-fill: #ffffff;
-  --failed: #a4322c;
-  --returned: #855605;
-  /* Below what opens on top of the window, and over the window behind the palette. */
-  --shadow: 0 8px 28px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 10%);
-  --veil: rgb(0 0 0 / 18%);
+  color-scheme: dark;
 
+  /* COLORS. One surface for everything: areas are divided by space and thin lines, not by lighter fills. The greys have no tint. */
+  --window: #0a0a0a;
+  --text: #ededed;
+  --quiet: #a0a0a0;
+  /* A border only divides. An edge has a meaning: a field, a button, the chosen entry of a list or a line between agents. */
+  --border: #272727;
+  --edge: #6e6e6e;
+  /* What needs the user, the primary action and the focus. */
+  --accent: #5cadff;
+  --accent-hover: #85c1ff;
+  --accent-pressed: #4595e3;
+  /* The other states, each with one meaning. */
+  --failed: #ff7b72;
+  --returned: #e3b341;
+  --finished: #74b184;
+  /* Washes for what the pointer or the keys are on. */
+  --hover: rgb(255 255 255 / 7%);
+  --chosen: rgb(255 255 255 / 11%);
+  --pressed: rgb(255 255 255 / 16%);
+  --caret: color-mix(in srgb, var(--accent) 60%, var(--window));
+  --selection: color-mix(in srgb, var(--accent) 35%, transparent);
+  --scrollbar: color-mix(in srgb, var(--edge) 60%, transparent);
+  /* Below what opens on top of the window, and over the window behind Search. */
+  --shadow: 0 12px 32px rgb(0 0 0 / 70%);
+  --veil: rgb(0 0 0 / 60%);
+
+  /* TYPE. Four sizes, each with the height of its line. */
   --sans: "Geist Variable", system-ui, sans-serif;
   --mono: "Geist Mono Variable", ui-monospace, monospace;
-  /* Four sizes: a title, reading, the interface and what stands behind. */
   --title: 20px;
+  --title-line: 28px;
   --body: 15px;
+  --body-line: 24px;
   --ui: 13px;
+  --ui-line: 20px;
   --small: 12px;
+  --small-line: 18px;
+  --regular: 400;
+  --medium: 500;
+  --strong: 600;
 
-  --round: 8px;
-  --round-large: 12px;
-  /* The widest that the conversation and everything below it get. */
+  /* SPACING, for every gap, padding and margin. */
+  --space-xs: 4px;
+  --space-s: 8px;
+  --space-m: 12px;
+  --space-l: 16px;
+  --space-xl: 24px;
+  --space-xxl: 32px;
+  /* Heights: a line that opens, a row of a menu, a button, and the bar at the top. */
+  --control-s: 24px;
+  --control-m: 28px;
+  --control-l: 32px;
+  --bar: 48px;
+  /* The widest that the conversation gets. */
   --column: 780px;
+  --round: 4px;
+  --round-large: 6px;
+
   /* The preview slows this down for half speed. */
   --pace: 1;
 }
 
-:root[data-appearance="dark"] {
-  color-scheme: dark;
-  --window: #212121;
-  --side: #1a1a1a;
-  --raised: #2b2b2b;
-  --bubble: #303030;
-  --hover: rgb(255 255 255 / 5%);
-  --chosen: rgb(255 255 255 / 8%);
-  --pressed: rgb(255 255 255 / 11%);
-  --text: #ececec;
-  --quiet: #afafaf;
-  --border: #383838;
-  --edge: #8d8d8d;
-  --track: #7c7c7c;
-  --accent: #8fb2e6;
-  --fill: #4474bd;
-  --fill-hover: #3a68ae;
-  --fill-pressed: #335d9d;
-  --on-fill: #ffffff;
-  --failed: #e69c96;
-  --returned: #d6ae74;
-  --shadow: 0 10px 32px rgb(0 0 0 / 45%), 0 1px 3px rgb(0 0 0 / 40%);
-  --veil: rgb(0 0 0 / 45%);
+/* Only for whoever chose it. */
+:root[data-appearance="light"] {
+  color-scheme: light;
+  --window: #ffffff;
+  --text: #1a1a1a;
+  --quiet: #5e5e5e;
+  --border: #e4e4e4;
+  --edge: #7c7c7c;
+  --accent: #1f4e96;
+  --accent-hover: #183f7b;
+  --accent-pressed: #123262;
+  --failed: #a4322c;
+  --returned: #855605;
+  --finished: #2f6b41;
+  --hover: rgb(0 0 0 / 4.5%);
+  --chosen: rgb(0 0 0 / 7%);
+  --pressed: rgb(0 0 0 / 11%);
+  --shadow: 0 8px 28px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 10%);
+  --veil: rgb(0 0 0 / 18%);
 }

@@ -4,6 +4,8 @@ The main window of Heldout as a page for the browser. A scripted job plays in it
 
 The window is one chat with the Orchestrator. While agents run, they stand above the message box, with the oldest question that only you can answer. They are there to be watched, and nothing opens them.
 
+The window is dark whatever the system says. Search offers the light appearance.
+
 ## Start
 
 Use Node 22.12 or newer. The page takes state and logic from `desktop/app/src`, so keep both folders in one checkout.
@@ -57,7 +59,7 @@ open -na "Google Chrome" --args --app=http://127.0.0.1:3022
 |---|---|
 | `src/window`, `src/palette`, `src/parts` | The interface |
 | `src/state`, `src/lib` | What it needs beyond the stores of `desktop/app` |
-| `src/tokens.css` | Every color and size |
+| `src/tokens.css` | The theme: every color, type size, space and corner under one name |
 | `src/preview` | The bar and the scripted chats. They stay behind when the interface moves into the app |
 | `tests` | What can break without being seen |
 | `shots` | The main states at 1440x900 in both themes |

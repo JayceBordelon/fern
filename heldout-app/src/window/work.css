@@ -33,7 +33,7 @@
 @property --share { syntax: "<number>"; inherits: false; initial-value: 0 }
 .ring {
   flex: none; width: 13px; height: 13px; margin: 1.5px; border-radius: 50%;
-  background: conic-gradient(var(--text) calc(var(--share) * 1turn), var(--track) 0);
+  background: conic-gradient(var(--text) calc(var(--share) * 1turn), var(--edge) 0);
   mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
   transition: --share 0.3s ease;
 }

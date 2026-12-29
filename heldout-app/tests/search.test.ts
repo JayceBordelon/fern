@@ -6,7 +6,7 @@ test("Search finds chats by title, project and state, and the best entry is chos
   act(() => other.chat.head.patch({ state: "asks" }))
   press("k", { ctrlKey: true })
   await wait()
-  expect(texts(".palette-row")).toEqual(["Move the queuepayments-api0s", "Fix the exportweb-dashboardNeeds you0s", "New chatCtrl+N", "Use dark appearance", "Follow the system appearance"])
+  expect(texts(".palette-row")).toEqual(["Move the queuepayments-api0s", "Fix the exportweb-dashboardNeeds you0s", "New chatCtrl+N", "Use dark appearance"])
   for (const text of ["export", "needs you", "web dash", "dash fix"]) {
     write(text)
     expect(texts(".palette-row")).toEqual(["Fix the exportweb-dashboardNeeds you0s"])

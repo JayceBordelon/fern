@@ -1,7 +1,7 @@
-.field { border: 1px solid var(--edge); border-radius: 16px; background: var(--raised) }
+.field { border: 1px solid var(--edge); border-radius: var(--round-large) }
 /* It has the focus nearly all the time, so that stays without a color. */
-.field:has(textarea:focus) { border-color: var(--text) }
-.field-row { display: flex; align-items: flex-end; gap: 4px; padding: 7px }
+.field:has(textarea:focus) { border-color: var(--quiet) }
+.field-row { display: flex; align-items: flex-end; gap: var(--space-xs); padding: calc(var(--space-s) - 1px) }
 /* The same text stands unseen below the field, so both are as high as it needs. */
 .grow { display: grid; flex: 1; min-width: 0; font-size: var(--body); line-height: 22px }
 .grow::after { content: attr(data-text) " "; visibility: hidden; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word }
@@ -14,18 +14,17 @@
   .grow { flex-basis: calc(100% - 36px) }
   .pick { margin-right: auto }
 }
-.pick { display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 8px; border-radius: var(--round); white-space: nowrap }
+.pick { display: flex; align-items: center; gap: var(--space-xs); height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); white-space: nowrap }
 .pick:hover, .pick[data-popup-open] { background: var(--hover) }
 .pick:active { background: var(--pressed) }
-.send { background: var(--chosen); color: var(--text); border-radius: 10px }
-.send[aria-disabled="true"] { color: var(--quiet) }
-.send[aria-disabled="true"]:hover { background: var(--chosen); color: var(--quiet) }
-.send[data-ready] { background: var(--fill); color: var(--on-fill) }
-.send[data-ready]:hover { background: var(--fill-hover); color: var(--on-fill) }
-.send[data-ready]:active { background: var(--fill-pressed); color: var(--on-fill) }
+.send { color: var(--text) }
+.send[aria-disabled="true"] { background: none; color: var(--quiet) }
+.send[data-ready] { background: var(--accent); color: var(--window) }
+.send[data-ready]:hover { background: var(--accent-hover); color: var(--window) }
+.send[data-ready]:active { background: var(--accent-pressed); color: var(--window) }
 .send[data-ready]:focus-visible { outline-offset: 2px }
 /* A long list scrolls, so the message field stays in the window. Half a row shows that more follow. */
-.files { display: flex; flex-wrap: wrap; gap: 6px; max-height: 82px; margin: 8px 8px 0; overflow-y: auto }
-.files li { display: flex; align-items: center; max-width: 240px; padding-left: 10px; border-radius: var(--round); background: var(--chosen) }
-.files button { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--round) }
+.files { display: flex; flex-wrap: wrap; gap: var(--space-xs); max-height: 82px; margin: var(--space-s) var(--space-s) 0; overflow-y: auto }
+.files li { display: flex; align-items: center; max-width: 240px; padding-left: var(--space-s); border: 1px solid var(--border); border-radius: var(--round) }
+.files button { flex: none; display: grid; place-items: center; width: var(--control-m); height: var(--control-m); border-radius: var(--round) }
 .files button:hover { background: var(--hover) }
