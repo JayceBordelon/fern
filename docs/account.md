@@ -14,7 +14,7 @@ The app chats without a Fern account. Signing in syncs the `fern` command's defa
 - **Open Agent View** (Antigravity) under Advanced asks you to sign in too.
 - A saved sign-in works offline. If the server is busy, Fern tries again on the next check. Fern renews it near expiry, and asks again if the server rejects it or the data notice changes.
 - If an older daemon refuses the sign-in, let agents finish, stop Fern and try again.
-- At startup and sign-in, Fern compares the server update time with the local preferences file’s modification time. It keeps the local settings on a tie. A change uploads when you save it, and one saved offline uploads with your next change or sign-in.
+- At startup and sign-in, Fern compares the server update time with the local preferences file’s modification time. It keeps the local settings on a tie. An empty default on the server never clears your local choice. A change uploads when you save it, and one saved offline uploads with your next change or sign-in.
 - **Sign out** is under Advanced, or run `fern logout`.
 - The app can't copy or delete your account data. [Ask for it](privacy.md#your-rights) instead.
 

@@ -692,7 +692,8 @@ async fn sign_in(
     let local = load_pref(false).await.ok().flatten();
     let mut pref = match remote {
         Some((document, at))
-            if local.is_none() || crate::sync::remote_pref_is_newer(at).await? =>
+            if !document["harness"].is_null()
+                && (local.is_none() || crate::sync::remote_pref_is_newer(at).await?) =>
         {
             document
         }

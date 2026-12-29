@@ -495,7 +495,7 @@ impl Syncer {
             eprintln!("fern: could not sync preferences: server returned malformed preferences.");
             return Ok(false);
         };
-        let document = match account::parse_pref(document) {
+        let mut document = match account::parse_pref(document) {
             Ok(doc) => doc,
             Err(error) => {
                 eprintln!("fern: could not sync preferences: {error}");
@@ -507,6 +507,13 @@ impl Syncer {
         }
         if !remote_pref_is_newer(updated_ms).await? {
             return Ok(false);
+        }
+        // A computer without a default can still change the sharing preference.
+        if document["harness"].is_null()
+            && let Some(local) = account::load_pref(false).await?
+        {
+            document["harness"] = local["harness"].clone();
+            document["model"] = local["model"].clone();
         }
         account::save_pref(&document).await?;
         set_pref_modified_ms(updated_ms).await?;
