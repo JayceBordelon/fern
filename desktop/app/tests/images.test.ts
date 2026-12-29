@@ -15,7 +15,7 @@ const samples: Record<string, string> = {
   "image/webp": "RIFF\x1a\0\0\0WEBPVP8L" + size(8) + "\x2f" + size(0), "image/heic": heic(4000, 3000),
 }
 const png = samples["image/png"]!
-const bytes = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0))
+const bytes = (text: string) => Uint8Array.from(Buffer.from(text, "latin1"))
 const file = (name: string, type = "image/png", content = samples[type]!) => new File([bytes(content)], name, { type })
 const url = (type: string, content = samples[type]!) => "data:" + type + ";base64," + btoa(content)
 
