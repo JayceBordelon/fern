@@ -403,10 +403,11 @@ isolated_test!(loopback, async {
         assert_eq!(first["access"],json!({"full":true,"internet":true}));
         // The worker may already be done when the reply is written.
         let mut reply=w.clone();
-        let timed=["status","state"].map(|field|reply.as_object_mut().unwrap().remove(field).unwrap());
-        assert!(timed==[json!("working"),json!("in_progress")] || timed==[json!("idle"),json!("done")],"{w}");
+        let timed=["status","state","reason"].map(|field|reply.as_object_mut().unwrap().remove(field).unwrap());
+        assert!(timed==[json!("working"),json!("in_progress"),Value::Null]
+            || timed==[json!("idle"),json!("done"),json!("Not accepted yet")],"{w}");
         assert_eq!(reply,json!({"worker":"w1","title":"edit","task":"t1",
-            "position":1,"reason":null,"role":"implementer",
+            "position":1,"role":"implementer",
             "harness":"claude","model":"claude-sonnet-5-5","effort":"low","effort_source":"explicit",
             "access":{"full":true,"internet":true},"workspace":{"path":env::current_dir().unwrap(),"branch":null,"base":null}}));
         assert_eq!(first["session"],"test-session");
