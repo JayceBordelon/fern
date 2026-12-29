@@ -1,4 +1,5 @@
 // Adapts repo docs/*.md for Starlight while keeping them valid standalone Markdown on GitHub.
+import { narrow, wide } from '../diagrams/task-lifecycle.mjs'
 import { ROOT_PAGES } from './root-pages.mjs'
 
 const REPO_BLOB = 'https://github.com/JayceBordelon/fern/blob/main/'
@@ -19,6 +20,12 @@ function themedImages(node) {
   const match = node.value.trim().match(PICTURE)
   if (!match) throw new Error(`Unsupported picture markup: ${node.value}`)
   const [, dark, light, alt] = match
+  // A drawing in the page itself takes its colors and fonts, and has a second one for a narrow column.
+  if (dark.includes('task-lifecycle')) {
+    const drawings = [wide, narrow].map(({ width, height, body }) => `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" aria-hidden="true">${body}</svg>`)
+    node.value = `<div class="drawing" role="img" aria-label="${alt}">${drawings.join('')}</div>`
+    return
+  }
   const image = (url, className) => ({
     type: 'image',
     url,

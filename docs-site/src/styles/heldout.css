@@ -1,0 +1,262 @@
+/* The docs in the look of the app. Every color, both fonts and the signs come from site/tokens.css. */
+
+/* Starlight reads names of its own. They lead to those of the app, which change with the appearance. */
+:root {
+  --sl-color-white: var(--text);
+  --sl-color-gray-1: var(--text);
+  --sl-color-gray-2: var(--text);
+  --sl-color-gray-3: var(--quiet);
+  --sl-color-gray-4: var(--edge);
+  --sl-color-gray-5: var(--border);
+  --sl-color-gray-6: var(--border);
+  --sl-color-gray-7: var(--window);
+  --sl-color-black: var(--window);
+  --sl-color-accent-low: var(--window);
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: var(--accent);
+  --sl-color-text: var(--text);
+  --sl-color-text-accent: var(--accent);
+  --sl-color-text-invert: var(--window);
+  --sl-color-bg: var(--window);
+  --sl-color-bg-nav: var(--window);
+  --sl-color-bg-sidebar: var(--window);
+  --sl-color-bg-inline-code: transparent;
+  --sl-color-bg-accent: var(--accent);
+  --sl-color-hairline-light: var(--border);
+  --sl-color-hairline: var(--border);
+  --sl-color-hairline-shade: var(--border);
+  --sl-shadow-sm: none;
+  --sl-shadow-md: none;
+  --sl-shadow-lg: var(--shadow);
+
+  --sl-font: var(--sans);
+  --sl-font-mono: var(--mono);
+  --sl-text-2xs: var(--small);
+  --sl-text-xs: var(--ui);
+  --sl-text-sm: var(--ui);
+  --sl-text-base: var(--body);
+  --sl-text-lg: var(--body);
+  --sl-text-xl: var(--title);
+  --sl-text-2xl: var(--title);
+  --sl-text-code: var(--ui);
+  --sl-text-h1: 32px;
+  --sl-text-h2: var(--title);
+  --sl-text-h3: var(--body);
+  --sl-text-h4: var(--body);
+  --sl-text-h5: var(--body);
+  --sl-line-height: 1.6;
+  --sl-line-height-headings: 1.4;
+
+  --sl-nav-height: var(--bar);
+  --sl-nav-pad-y: 0px;
+  --sl-sidebar-width: 288px;
+  --sl-content-width: 680px;
+  --sl-menu-button-size: 52px;
+}
+@media (width >= 50rem) { :root { --sl-sidebar-pad-x: var(--space-xl) } }
+
+body { font-size: var(--body); text-rendering: optimizeLegibility }
+::selection { background: var(--selection) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--round) }
+/* Words do the work of the icons that come with Starlight. */
+:is(site-search, starlight-menu-button, mobile-starlight-toc, footer, .sl-anchor-icon) svg { display: none }
+
+/* The bar at the top. */
+.title-wrapper { align-items: baseline; gap: var(--space-m) }
+.name { color: var(--text); font-size: var(--title); line-height: var(--title-line); font-weight: var(--strong); letter-spacing: -0.02em; text-decoration: none }
+.part, .social { color: var(--quiet); font-size: 14px; text-decoration: none }
+:is(.part, .social):hover { color: var(--text) }
+.social-icons::after { content: none }
+
+site-search button[data-open-modal] {
+  height: 44px; padding: 0 var(--space-s); border-radius: var(--round); color: var(--quiet); font-size: 14px;
+  > span { display: block }
+  &:hover { color: var(--text) }
+}
+site-search button > kbd { padding: 0; background: none; font-size: var(--small) }
+@media (width >= 50rem) {
+  site-search button[data-open-modal] {
+    height: var(--control-l); padding: 0 var(--space-m); border: 1px solid var(--edge); background: none; font-size: var(--ui);
+    &:hover { border-color: var(--edge); background: var(--hover) }
+    &:active { background: var(--pressed) }
+  }
+}
+
+starlight-theme-select label { position: relative; display: flex; align-items: center; color: var(--quiet) }
+starlight-theme-select label:hover { color: var(--text) }
+starlight-theme-select label::after { content: ""; position: absolute; right: 0; width: 10px; height: 10px; background: currentcolor; mask: var(--sign-prompt) center / contain no-repeat; rotate: 90deg; pointer-events: none }
+starlight-theme-select select {
+  height: var(--control-l); padding: 0 24px 0 var(--space-s); margin-right: calc(-1 * var(--space-s)); border: 0; border-radius: var(--round);
+  background: none; color: inherit; font-size: 14px; appearance: none; cursor: pointer;
+}
+starlight-theme-select option { background: var(--window); color: var(--text) }
+
+/* On a phone, the pages open below the bar. */
+starlight-menu-button button {
+  top: calc((var(--bar) - 1px - 44px) / 2); right: calc(var(--sl-nav-pad-x) - var(--space-s)); align-items: center; width: auto; height: 44px; padding: 0 var(--space-s); border-radius: var(--round);
+  background: none; color: var(--quiet); font-size: 14px;
+  &::after { content: "Menu" }
+  &:hover { color: var(--text) }
+}
+:root[data-theme] starlight-menu-button button { background: none; color: var(--quiet) }
+:root[data-theme] starlight-menu-button:is([aria-expanded="true"], :hover) button { color: var(--text) }
+
+/* All pages, as the panel shows the agents. */
+.sidebar-content { padding-block: var(--space-xl); gap: var(--space-xl) }
+.pages, .pages ul { padding: 0; list-style: none }
+.pages { --row: var(--control-m); font: var(--ui) / var(--row) var(--mono) }
+.pages > .group { margin-top: var(--space-l) }
+.pages a { display: block; margin-inline: calc(-1 * var(--space-xs)); padding-inline: var(--space-xs); border-radius: var(--round); color: var(--quiet); text-decoration: none }
+.pages a:hover { background: var(--hover); color: var(--text) }
+.pages a:active { background: var(--pressed) }
+.pages a[aria-current] { background: var(--chosen); color: var(--text) }
+.pages li li { position: relative; padding-left: 3ch }
+.pages li li::before, .pages li li:not(:last-child)::after { content: ""; position: absolute; top: 0; left: 0.5ch; border-left: 1px solid var(--edge) }
+.pages li li::before { width: 2ch; height: calc(var(--row) / 2 + 0.5px); border-bottom: 1px solid var(--edge) }
+.pages li li:not(:last-child)::after { bottom: 0 }
+
+/* The headings of this page. */
+.right-sidebar { border: 0 }
+.right-sidebar-panel { padding-block: var(--space-xl) }
+.right-sidebar-panel h2 { margin-bottom: var(--space-s); color: var(--quiet); font: var(--regular) var(--small) / var(--small-line) var(--mono) }
+starlight-toc a { padding-block: var(--space-xs); color: var(--quiet); font-size: var(--ui); line-height: var(--ui-line); text-decoration: none }
+starlight-toc a:hover { background: var(--hover); color: var(--text) }
+starlight-toc a[aria-current="true"] { color: var(--text) }
+starlight-toc ul { margin-left: calc(-1 * var(--space-s)) }
+starlight-toc ul ul { margin-left: 0 }
+mobile-starlight-toc summary { font-size: var(--ui) }
+mobile-starlight-toc .toggle { gap: 6px; padding: 0; border: 0; color: var(--quiet); font: var(--small) / var(--small-line) var(--mono) }
+mobile-starlight-toc .toggle::after { content: ""; width: 10px; height: 10px; background: currentcolor; mask: var(--sign-prompt) center / contain no-repeat }
+mobile-starlight-toc details[open] .toggle::after { rotate: 90deg }
+mobile-starlight-toc summary:hover .toggle { color: var(--text) }
+mobile-starlight-toc .dropdown { padding-bottom: var(--space-s); border-width: 0 0 1px; box-shadow: var(--shadow) }
+mobile-starlight-toc .isMobile a { align-items: center; min-height: 40px; padding-block: 0; border: 0; color: var(--quiet) }
+mobile-starlight-toc .isMobile a:is(:hover, [aria-current="true"]) { color: var(--text) }
+mobile-starlight-toc .isMobile a::after { content: none }
+
+/* Reading. */
+.content-panel { padding-top: 40px; padding-bottom: 0 }
+.content-panel + .content-panel { padding-top: var(--space-xl); padding-bottom: 64px; border-top: 0 }
+h1#_top { margin: 0; line-height: 40px; letter-spacing: -0.025em }
+.sl-markdown-content :is(h2, h3, h4) { letter-spacing: -0.01em }
+.sl-markdown-content * + .level-h2 { margin-top: 56px }
+.sl-markdown-content * + :is(.level-h3, .level-h4) { margin-top: 36px }
+.sl-markdown-content .sl-heading-wrapper + * { margin-top: var(--space-m) }
+.sl-markdown-content .sl-anchor-link { color: var(--quiet); font-weight: var(--regular); text-decoration: none }
+.sl-anchor-icon::before { content: "#" }
+.sl-markdown-content strong { font-weight: var(--strong) }
+.sl-markdown-content a:not(.sl-anchor-link, :where(.not-content *)) {
+  color: var(--accent); text-decoration: underline 1px color-mix(in srgb, currentcolor 45%, transparent); text-underline-offset: 3px;
+  &:hover { color: var(--accent-hover); text-decoration-color: currentcolor }
+  &:active { color: var(--accent-pressed) }
+}
+.sl-markdown-content :is(ul, ol) { padding-left: 20px }
+.sl-markdown-content li + li { margin-top: 6px }
+.sl-markdown-content li::marker { color: var(--quiet) }
+.sl-markdown-content :not(pre) > code { margin: 0; padding: 0; background: none; font-size: var(--ui) }
+.sl-markdown-content .flag { white-space: nowrap }
+
+.sl-markdown-content table { font-size: 14px; line-height: 22px; border-collapse: collapse }
+@media (width >= 44rem) { .sl-markdown-content table { display: table; width: 100% } }
+.sl-markdown-content :is(th, td) { padding: 10px var(--space-xl) 10px 0; border-color: var(--border); vertical-align: top }
+.sl-markdown-content :is(th, td):last-child { padding-right: 0 }
+.sl-markdown-content th { padding-block: var(--space-s); color: var(--quiet); font: var(--regular) var(--small) / var(--small-line) var(--mono); white-space: nowrap }
+.sl-markdown-content td:first-child { font-weight: var(--medium) }
+/* A name and what it means. All of these tables share their columns, and on a narrow page the two stand below each other. */
+.sl-markdown-content table:not(:has(th:nth-child(3))) {
+  th:first-child { width: 208px }
+  @media (width < 44rem) {
+    tbody, tr, td { display: block; margin: 0 }
+    thead { display: none }
+    tr { padding-block: var(--space-m); border-bottom: 1px solid var(--border) }
+    tr:first-child { border-top: 1px solid var(--border) }
+    td { padding: 0; border: 0 }
+    td + td { margin-top: var(--space-xs) }
+  }
+}
+
+/* Code has no colors of its own, as in the app. */
+.expressive-code .ec-line span { color: inherit }
+.expressive-code .is-terminal:not(.has-title) .header { display: none }
+.expressive-code .is-terminal:not(.has-title) pre { border-top: 1px solid var(--border); border-radius: var(--round-large) }
+.expressive-code pre code { padding-inline-end: 56px }
+.expressive-code .copy { inset: 1px 1px auto auto; padding: 7px 7px 7px 0 }
+.expressive-code .copy button {
+  width: auto; height: var(--control-m); padding: 0; border-radius: var(--round); background: none; color: var(--quiet); opacity: 1;
+  &:hover { color: var(--text) }
+  > div, &::before { display: none }
+  /* Covers the end of a long first line, and nothing of the second. */
+  &::after { content: "Copy"; position: static; margin: 0; padding: 0 var(--space-s); background: var(--window); mask: none; font: var(--medium) var(--ui) / var(--ui-line) var(--sans) }
+}
+
+/* The drawing of the task states, wide or narrow. It fills the column and keeps the size of its text. */
+.drawing { container-type: inline-size; margin-block: var(--space-xl) }
+.sl-markdown-content .drawing svg { width: 100% }
+.drawing > svg:last-child { max-width: 440px }
+@container (width >= 620px) { .drawing > svg:last-child { display: none } }
+@container (width < 620px) { .drawing > svg:first-child { display: none } }
+
+/* The architecture diagram on the page How it works, which sizes itself. */
+.fern-diagram { margin-top: var(--space-xl) }
+.fern-diagram iframe { display: block; width: 100%; height: 40rem; border: 0; background: none }
+.fern-diagram p { margin-top: var(--space-m); font-size: var(--ui) }
+
+/* Below the text. */
+footer .meta { margin-top: 56px }
+footer .meta a, .pagination-links a { color: var(--quiet); font-size: var(--ui) }
+footer .meta a:hover { color: var(--text) }
+.pagination-links { display: flex; justify-content: space-between; gap: var(--space-xl); padding-top: var(--space-l); border-top: 1px solid var(--border) }
+.pagination-links a { flex: 0 1 auto; width: auto; padding: 0; border: 0; line-height: var(--ui-line) }
+.pagination-links [rel="next"] { margin-left: auto }
+.pagination-links .link-title { color: var(--text); font-size: var(--body); font-weight: var(--medium); line-height: var(--body-line) }
+.pagination-links a:hover .link-title { text-decoration: underline 1px; text-underline-offset: 3px }
+
+/* Search opens like the one in the app, and its results are trees as well. */
+site-search dialog { border-color: var(--edge); background: var(--window); color: var(--text) }
+@media (width < 50rem) { site-search dialog { border: 0 } }
+site-search dialog::backdrop { background: var(--veil); backdrop-filter: none }
+site-search .dialog-frame { padding: var(--space-l) }
+site-search button[data-close-modal] { height: 44px; padding: 0 var(--space-s); color: var(--quiet); font-size: 14px }
+#starlight__search {
+  --sl-search-result-spacing: var(--space-m);
+  :is(.pagefind-ui__form, .pagefind-ui__search-clear, .pagefind-ui__result-title)::before { content: none }
+  .pagefind-ui__search-input { height: 44px; padding: 0 64px 0 var(--space-m); border: 1px solid var(--edge); border-radius: var(--round); background: none; font-size: var(--body); outline-offset: -2px }
+  .pagefind-ui__search-input::placeholder { color: var(--quiet); opacity: 1 }
+  .pagefind-ui__search-clear { top: 0; width: 60px; height: 44px; color: var(--quiet); font-size: var(--ui); outline-offset: -6px }
+  .pagefind-ui__search-clear:hover { color: var(--text) }
+  .pagefind-ui__message { height: auto; padding: var(--space-l) var(--space-s) var(--space-s); color: var(--quiet); font: var(--regular) var(--small) / var(--small-line) var(--mono) }
+  .pagefind-ui__result-inner { gap: 0 }
+  .pagefind-ui__result-inner > * { padding: 6px var(--space-s); border-radius: var(--round); background: none; outline-offset: -2px }
+  .pagefind-ui__result-inner > :hover { background: var(--hover); outline: 0 }
+  .pagefind-ui__result-inner > :focus-within { background: var(--chosen); outline: 2px solid var(--accent) }
+  .pagefind-ui__result-title { font-size: 14px; line-height: var(--ui-line) }
+  .pagefind-ui__result-link { font-weight: var(--medium); outline: 0 }
+  .pagefind-ui__result-excerpt { min-width: 0; margin: 0; color: var(--quiet); font-size: var(--ui); line-height: var(--ui-line) }
+  mark { color: var(--text); font-weight: var(--medium) }
+  .pagefind-ui__result-nested { padding-left: 34px }
+  .pagefind-ui__result-nested::before, .pagefind-ui__result-nested:not(:last-of-type)::after { content: ""; position: absolute; top: 0; left: 12px; border-left: 1px solid var(--edge) }
+  .pagefind-ui__result-nested::before { width: 14px; height: 16.5px; border-bottom: 1px solid var(--edge); background: none; mask: none }
+  .pagefind-ui__result-nested:not(:last-of-type)::after { bottom: 0 }
+  .pagefind-ui__button { height: 44px; margin-top: var(--space-l); border: 1px solid var(--edge); border-radius: var(--round); background: none; color: var(--text); font-size: 14px; font-weight: var(--medium) }
+  .pagefind-ui__button:hover { background: var(--hover) }
+}
+
+/* Fingers need more room. */
+.mobile-preferences { align-items: center }
+.mobile-preferences .social-icons { padding: 0 }
+@media (pointer: coarse) {
+  .pages { --row: 44px }
+  :is(.name, .part, .social, starlight-toc a, footer .meta a) { display: flex; align-items: center; min-height: 44px }
+  .title-wrapper { align-items: center }
+  starlight-theme-select select { height: 44px }
+  .expressive-code .copy { padding-block: 0 }
+  .expressive-code .copy button { height: 44px }
+}
+
+@media (prefers-contrast: more) { :root, :root[data-appearance="light"] { --quiet: var(--text); --border: var(--edge) } }
+/* Forced colors drop every fill. The drawing keeps its own colors, so it takes those of the system. */
+@media (forced-colors: active) {
+  .drawing { --text: CanvasText; --quiet: CanvasText; --edge: CanvasText; --failed: CanvasText; --finished: CanvasText }
+  .pages a[aria-current] { forced-color-adjust: none; background: Highlight; color: HighlightText }
+  :is(starlight-theme-select label, mobile-starlight-toc .toggle)::after { forced-color-adjust: none; background: CanvasText }
+}

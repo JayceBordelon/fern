@@ -1,18 +1,16 @@
 ---
-import Select from '@astrojs/starlight/components/Select.astro'
+const { t } = Astro.locals
 ---
 
 <starlight-theme-select>
-	<Select
-		icon="moon"
-		label={Astro.locals.t('themeSelect.accessibleLabel')}
-		options={[
-			{ label: Astro.locals.t('themeSelect.dark'), selected: true, value: 'dark' },
-			{ label: Astro.locals.t('themeSelect.light'), selected: false, value: 'light' },
-			{ label: Astro.locals.t('themeSelect.auto'), selected: false, value: 'auto' },
-		]}
-		width="7.5em"
-	/>
+	<label>
+		<span class="sr-only">{t('themeSelect.accessibleLabel')}</span>
+		<select autocomplete="off">
+			<option value="dark" selected>{t('themeSelect.dark')}</option>
+			<option value="light">{t('themeSelect.light')}</option>
+			<option value="auto">{t('themeSelect.auto')}</option>
+		</select>
+	</label>
 </starlight-theme-select>
 
 <script is:inline>
@@ -20,44 +18,19 @@ import Select from '@astrojs/starlight/components/Select.astro'
 </script>
 
 <script>
-	type Theme = 'auto' | 'dark' | 'light'
-
 	const storageKey = 'starlight-theme'
-
-	const parseTheme = (theme: unknown): Theme =>
-		theme === 'auto' || theme === 'dark' || theme === 'light' ? theme : 'dark'
-
-	const loadTheme = (): Theme =>
-		parseTheme(typeof localStorage !== 'undefined' && localStorage.getItem(storageKey))
-
-	function storeTheme(theme: Theme): void {
-		if (typeof localStorage !== 'undefined') {
-			localStorage.setItem(storageKey, theme)
-		}
-	}
-
-	const getPreferredColorScheme = (): 'dark' | 'light' =>
-		matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
-
-	function onThemeChange(theme: Theme, persist = true): void {
-		StarlightThemeProvider.updatePickers(theme)
-		document.documentElement.dataset.theme = theme === 'auto' ? getPreferredColorScheme() : theme
-		if (persist) storeTheme(theme)
-	}
-
-	matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
-		if (loadTheme() === 'auto') onThemeChange('auto', false)
-	})
+	const { show, updatePickers } = (window as any).StarlightThemeProvider
 
 	class StarlightThemeSelect extends HTMLElement {
 		constructor() {
 			super()
-			onThemeChange(loadTheme(), false)
-			this.querySelector('select')?.addEventListener('change', (e) => {
-				if (e.currentTarget instanceof HTMLSelectElement) {
-					onThemeChange(parseTheme(e.currentTarget.value))
-				}
+			const select = this.querySelector('select')!
+			select.addEventListener('change', () => {
+				localStorage.setItem(storageKey, select.value)
+				updatePickers(select.value)
+				show(select.value)
 			})
+			matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => show(select.value))
 		}
 	}
 	customElements.define('starlight-theme-select', StarlightThemeSelect)

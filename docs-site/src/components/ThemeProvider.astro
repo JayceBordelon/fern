@@ -1,43 +1,20 @@
----
-import { Icon } from '@astrojs/starlight/components'
----
-
-{/* Defaults to dark mode for first-time visitors while keeping light and auto choices working. */}
+{/* Dark for whoever has not chosen. Starlight reads data-theme, and the theme of the app reads data-appearance. */}
 <script is:inline>
 	window.StarlightThemeProvider = (() => {
 		const storedTheme =
 			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme')
-		const choice = storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'auto'
-			? storedTheme
-			: 'dark'
-		const resolved =
-			choice === 'auto'
-				? window.matchMedia('(prefers-color-scheme: light)').matches
-					? 'light'
-					: 'dark'
-				: choice
-		document.documentElement.dataset.theme = resolved
+		const choice = storedTheme === 'light' || storedTheme === 'auto' ? storedTheme : 'dark'
+		const show = (theme) => {
+			const { dataset } = document.documentElement
+			dataset.theme = dataset.appearance =
+				theme === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : theme
+		}
+		show(choice)
 		return {
+			show,
 			updatePickers(theme = choice) {
-				document.querySelectorAll('starlight-theme-select').forEach((picker) => {
-					const select = picker.querySelector('select')
-					if (select) select.value = theme
-					const tmpl = document.querySelector('#theme-icons')
-					const newIcon = tmpl && tmpl.content.querySelector('.' + theme)
-					if (newIcon) {
-						const oldIcon = picker.querySelector('svg.label-icon')
-						if (oldIcon) {
-							oldIcon.replaceChildren(...newIcon.cloneNode(true).childNodes)
-						}
-					}
-				})
+				for (const select of document.querySelectorAll('starlight-theme-select select')) select.value = theme
 			},
 		}
 	})()
 </script>
-
-<template id="theme-icons">
-	<Icon name="sun" class="light" />
-	<Icon name="moon" class="dark" />
-	<Icon name="laptop" class="auto" />
-</template>

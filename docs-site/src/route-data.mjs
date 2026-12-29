@@ -5,6 +5,8 @@ import { ROOT_PAGES } from './plugins/root-pages.mjs'
 export const onRequest = defineRouteMiddleware(({ locals, site }) => {
   const { head, id } = locals.starlightRoute
   const root = ROOT_PAGES.includes(id)
+  // The name is the logo, and there is no symbol yet.
+  for (const { attrs } of head) if (attrs?.rel === 'shortcut icon') attrs.href = 'data:,'
   if (root) {
     const address = new URL(`/${id}`, site).href
     for (const { attrs } of head) {

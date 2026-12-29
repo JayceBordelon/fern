@@ -1,0 +1,15 @@
+---
+// All pages as a tree, with the lines that connect the agents in the app.
+import MobileMenuFooter from 'virtual:starlight/components/MobileMenuFooter'
+
+const { sidebar } = Astro.locals.starlightRoute
+const groups = sidebar.map((entry) => (entry.type === 'group' ? { label: entry.label, links: entry.entries } : { links: [entry] }))
+---
+
+<ul class="pages">
+	{groups.map(({ label, links }) => {
+		const items = links.map(({ href, label, isCurrent }) => <li><a {href} aria-current={isCurrent ? 'page' : undefined}>{label}</a></li>)
+		return label ? <li class="group">{label}<ul>{items}</ul></li> : items
+	})}
+</ul>
+<div class="md:sl-hidden"><MobileMenuFooter /></div>
