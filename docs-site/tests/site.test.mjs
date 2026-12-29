@@ -298,7 +298,7 @@ test("the animation shows every step whole on every screen, and plays a flow to 
         await new Promise(done => setTimeout(done))
       }
       return seen
-    })()`),[1,2,3,4,5,6,7].map(step => "#start/"+step))
+    })()`),[1,2,3,4,5,6,7,8].map(step => "#start/"+step))
   } finally {
     await page.close()
   }

@@ -32,7 +32,7 @@ const when = { claude: 'Claude Code', queue: 'Codex or Antigravity', you: 'answe
 const lines = [
 	{ id: 'daemon', name: 'Daemon', usual: 'persists each message, then delivers it', word: 'SQLite', kind: 'root open' },
 	{ id: 'you', name: 'Desktop app', usual: 'chat, agents, diffs', kind: 'open' },
-	{ id: 'orch', name: 'Orchestrator', usual: 'queues, merges', kind: 'open' },
+	{ id: 'orch', name: 'Orchestrator', usual: 'queues, grades, merges', kind: 'open' },
 	...Object.entries(agents).map(([id, { task, role, harness, parent }]) => {
 		const now = before.overview[id] && read(before.overview[id])
 		return { id, task, name: role, usual: harness, kind: ['agent', parent && 'child', now && 'open'], number: now?.state === 'queued' ? task : id, ...now }

@@ -5,12 +5,14 @@
 // at     The line of words that go nowhere.
 // first  What changes before the message leaves. drop: as it reaches a line. then: once it is there, one by one.
 //
-// An agent is "queued", "working", "waiting", "asks" (the user) or "done". A number tells how many of its three milestones are
-// done and "?" that a question is open. The words after the comma stand below its name instead of its harness.
+// An agent is "queued", "working", "waiting", "asks" (the user), "reported" (done, but not accepted yet) or "accepted". A child
+// has no criteria, so it is "done". A number tells how many of its three milestones are done and "?" that a question is open. The
+// words after the comma stand below its name instead of its harness.
 
+const words = {asks: "needs you", reported: "done"};
 export const read = text => {
   const [, state, done = 0, asked, note] = text.match(/^(\w+)(?: (\d))?( \?)?(?:, (.+))?$/);
-  return {state, word: state === "asks" ? "needs you" : state, share: Math.max(.1, done / 3).toFixed(2), sign: asked ? "question" : state, note};
+  return {state, word: words[state] || state, share: Math.max(.1, done / 3).toFixed(2), sign: asked ? "question" : state, note};
 };
 
 // The whole breakdown, shown in the overview. The run has reached the third stage.
@@ -44,13 +46,15 @@ const start = [
   {title: "The app shows progress", tool: "milestones", text: "It arrives on `/stream` and does not interrupt the Orchestrator.",
     moves: [{first: {w3: "working 1"}, who: "w3 reports", say: "1 of 3 done", go: "w3 daemon you"}]},
   {title: "The result reaches the Orchestrator", text: "Results and questions are delivered immediately. Notes are batched for up to 30 seconds.",
-    moves: [{first: {w3: "done"}, who: "w3 is done", say: "All 61 call sites ported", go: "w3 daemon orch"}]},
-  {title: "The Orchestrator merges and replies", text: "It verifies tests and diff, then merges the branch from the agent’s `git worktree`.",
+    moves: [{first: {w3: "reported 3, not accepted yet"}, who: "w3 is done", say: "All 61 call sites ported", go: "w3 daemon orch"}]},
+  {title: "The Orchestrator grades it", tool: "task_grade", text: "It checks each criterion against the work, here with tests and the diff. Every one has to pass.",
+    moves: [{who: "Orchestrator", say: "t3 passes every criterion", go: "orch daemon", then: [{w3: "accepted"}]}]},
+  {title: "The Orchestrator merges and replies", text: "Once t3 is accepted, it merges the branch from the agent’s `git worktree`.",
     moves: [{who: "Orchestrator", say: "Merged. t4 to t8 can start", go: "orch daemon you"}]},
 ];
 
 const split = [
-  {title: "t9 depends on t4 to t8", tool: "task_queue", text: "It lists them in `after` and is blocked until all five are done.",
+  {title: "t9 depends on t4 to t8", tool: "task_queue", text: "It lists them in `after` and is blocked until all five are accepted.",
     moves: [{who: "Orchestrator", say: "Migrate, then verify E2E", go: "orch daemon w4 w12", drop: {w4: "queued", w12: "queued, blocked on t4 to t8"}}]},
   {title: "t4 starts immediately", text: "No open dependency. Up to 8 concurrent agents, maximum depth 3.",
     moves: [{then: [{w4: "working"}, {w4: "working 1"}]}]},
@@ -63,8 +67,10 @@ const split = [
       {first: {w10: "done"}, who: "w10 is done", say: "Replay is idempotent", go: "w10 daemon"}]},
   {title: "The parent resumes with both results", text: "New process, same session ID. Next is the cutover.",
     moves: [{who: "2 results", say: "Backfill and replay done", go: "daemon w4", then: [{w4: "working 2"}, {w4: "working 3"}]}]},
-  {title: "The Orchestrator gets one result", text: "t9 is held until all five branches are merged.",
-    moves: [{first: {w4: "done", w12: "queued, held until all five are merged"}, who: "w4 is done", say: "Live migration and rollback work", go: "w4 daemon orch"}]},
+  {title: "The Orchestrator gets one result", text: "t4 is done, but not accepted yet, so t9 stays blocked.",
+    moves: [{first: {w4: "reported 3, not accepted yet"}, who: "w4 is done", say: "Live migration and rollback work", go: "w4 daemon orch"}]},
+  {title: "The Orchestrator grades t4 to t8", tool: "task_grade", text: "All five are accepted. t9 is now held until their branches are merged.",
+    moves: [{who: "Orchestrator", say: "t4 to t8 pass every criterion", go: "orch daemon", then: [{w4: "accepted", w12: "queued, held until all five are merged"}]}]},
   {title: "It merges, then releases t9", tool: "task_release", text: "All five branches are merged. The new worktree starts at that commit.",
     moves: [{who: "Orchestrator", say: "E2E migration under write load", go: "orch daemon w12", drop: {w12: "queued"}, then: [{w12: "working"}]}]},
 ];

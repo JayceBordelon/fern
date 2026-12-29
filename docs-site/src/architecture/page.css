@@ -59,14 +59,14 @@ h2 { font-size: var(--title); font-weight: var(--strong); line-height: var(--tit
 .sign { display: grid; place-items: center; width: 1ch; margin-right: 1ch; color: var(--quiet) }
 .sign::before { content: ""; width: 12px; height: 12px; background: currentcolor; mask: var(--drawing) center / contain no-repeat }
 [data-sign="queued"] .sign { --drawing: var(--sign-queued) }
-[data-sign="done"] .sign { --drawing: var(--sign-finished); color: var(--finished) }
+:is([data-sign="done"], [data-sign="accepted"]) .sign { --drawing: var(--sign-finished); color: var(--finished) }
 [data-sign="question"] .sign { --drawing: var(--sign-asks); color: var(--text) }
 [data-state="asks"] .sign { color: var(--accent) }
 /* A circle that fills up with the milestones. */
 @property --share { syntax: "<number>"; inherits: true; initial-value: 0.5 }
 .agent { transition: height 0.16s, --share 0.3s steps(6) }
-[data-sign="working"] .sign { color: var(--text) }
-:is([data-sign="working"], [data-sign="waiting"]) .sign::before {
+:is([data-sign="working"], [data-sign="reported"]) .sign { color: var(--text) }
+:is([data-sign="working"], [data-sign="waiting"], [data-sign="reported"]) .sign::before {
   width: 10px; height: 10px; padding: 1px; border: 1px solid; border-radius: 50%; mask: none;
   background: conic-gradient(currentcolor calc(var(--share) * 1turn), transparent 0) content-box;
 }
