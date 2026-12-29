@@ -24,7 +24,7 @@ state folder
 ├── awake                   renewed while a closed Mac is kept awake
 └── ipc/                    private sockets and telemetry key
 workspace
-├── repos/<owner>/<repo>    checkouts Fern never prunes
+├── repos/<owner>/<repo>    checkouts Heldout never prunes
 └── runs/<run>/
     ├── <agent>/            a writer's worktree or copy
     ├── <agent>.repo        the repository of a worktree, to bring it back
