@@ -12,8 +12,8 @@ The daemon runs the Orchestrator's client (`cli/src/lead.rs` and `cli/src/lead/`
 | Claude Code | [Streaming output](https://code.claude.com/docs/en/agent-sdk/streaming-output), one process kept across turns |
 | Antigravity | [Headless replies](https://antigravity.google/docs/cli/headless/), resumed by conversation ID |
 
-- The app starts its bundled `fern` as the daemon and connects only to one with the same version, protocol and `FERN_HOME`.
-- An older daemon that still runs agents keeps running, and the app connects when they finish.
+- The app starts its bundled `fern` as the daemon. It checks the private API and desktop sockets in the same `FERN_HOME` before opening a session.
+- During an [update](../docs/index.md), a busy older daemon can serve the window if it supports both sockets and the same protocol.
 - Launched from Finder or a menu, the app finds clients on `PATH`, in `~/.local/bin`, `~/.cargo/bin`, Homebrew folders and nvm, never in a temporary folder or the folder it started in.
 
 ## Local builds

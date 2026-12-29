@@ -425,11 +425,12 @@ html.embed :is(header, .ref) { display: none; }
       <thead><tr><th>Channel</th><th>Between</th><th>Carries</th><th>Guard</th></tr></thead>
       <tbody>
         <tr><td><code>stdio</code></td><td>Daemon and Orchestrator, daemon and agents</td><td>Prompts in, JSON events out</td><td>Pipes between parent and child process</td></tr>
-        <tr><td><code>POST /mcp</code><small>127.0.0.1:4319</small></td><td>Orchestrator, agents and daemon</td><td>MCP tool calls</td><td>One token per run and agent</td></tr>
-        <tr><td><code>GET /stream</code><small>127.0.0.1:4319</small></td><td>Daemon and app</td><td>NDJSON: agents, tasks, milestones, messages</td><td>Rejects an <code>Origin</code> header</td></tr>
+        <tr><td><code>POST /mcp</code><small>ipc/api.sock</small></td><td>Orchestrator, agents and daemon</td><td>MCP tool calls</td><td>One token per run and agent</td></tr>
+        <tr><td><code>GET /stream</code><small>ipc/api.sock</small></td><td>Daemon and app</td><td>NDJSON: agents, tasks, milestones, messages</td><td>Owner only, no <code>Origin</code> header</td></tr>
         <tr><td>Unix socket<small>ipc/desktop.sock</small></td><td>App, Orchestrator and daemon</td><td>Your messages and approvals, the conversation, the Orchestrator’s token</td><td>Peer UID must match the daemon’s</td></tr>
-        <tr><td><code>POST /hook, /usage</code><small>127.0.0.1:4319</small></td><td>Claude Code and daemon</td><td>Subagent start and stop, plan usage</td><td>Rejects an <code>Origin</code> header</td></tr>
-        <tr><td><code>POST /v1/logs</code><small>127.0.0.1:4318</small></td><td>Orchestrator, agents and daemon</td><td>OTLP logs: token counts, model and tool names</td><td>Prompt logging off, field allowlist</td></tr>
+        <tr><td><code>POST /hook, /usage</code><small>ipc/api.sock</small></td><td>Claude Code and daemon</td><td>Subagent start and stop, plan usage</td><td>Owner only, no <code>Origin</code> header</td></tr>
+        <tr><td><code>GET /auth/callback</code><small>127.0.0.1:4319</small></td><td>Browser and daemon</td><td>Sign-in callback</td><td>One-time state</td></tr>
+        <tr><td><code>POST /v1/logs</code><small>127.0.0.1:4318</small></td><td>Orchestrator, agents and daemon</td><td>OTLP logs: token counts, model and tool names</td><td>Private telemetry key, prompt logging off, field allowlist</td></tr>
       </tbody>
     </table>
     <p>The daemon runs the Orchestrator and the agents and stores the conversation. Fern Desktop displays it, so closing the app stops nothing.</p>
