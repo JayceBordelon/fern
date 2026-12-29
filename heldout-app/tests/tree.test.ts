@@ -1,35 +1,27 @@
 import { expect, test } from "vitest"
-import { fit, grow, pick, way } from "../src/lib/tree"
+import { grow, waits, way } from "../src/lib/tree"
 import type { AgentState } from "../src/lib/words"
 
-const member = (key: string, state: AgentState, parent = "lead") => ({ key, state, parent })
-const keys = (members: readonly { key: string }[]) => members.map(({ key }) => key)
+const member = (key: string, state: AgentState, { parent = "lead", after = [] as string[] } = {}) => ({ key, state, parent, after })
 
-test("Whoever needs attention gets a row first, and one row stays free for everybody else", () => {
-  const members = [member("a", "queued"), member("b", "finished"), member("c", "working"), member("d", "returned"), member("e", "failed"), member("f", "asks")]
-  const all = pick(members, 6), some = pick(members, 4)
-  expect([keys(all.shown), keys(all.rest)]).toEqual([["f", "e", "d", "c", "a"], ["b"]])
-  expect([keys(some.shown), keys(some.rest)]).toEqual([["f", "e", "d"], ["a", "b", "c"]])
-  expect(pick(members, 0)).toEqual({ shown: [], rest: members })
+test("Every agent has a line below whoever started it, and two if it prints or waits between others", () => {
+  const { branches, spots, lines } = grow("lead", [
+    member("a", "working"), member("b", "queued", { after: ["a"] }), member("c", "queued", { after: ["b"] }), member("d", "finished", { parent: "a" }),
+  ])
+  expect(branches.map(({ key, below }) => ({ key, below: below.map((branch) => branch.key) }))).toEqual([{ key: "a", below: ["d"] }, { key: "b", below: [] }, { key: "c", below: [] }])
+  expect([...spots.values()].map((spot) => [spot.key, spot.above, spot.lines])).toEqual([["lead", -1, 1], ["a", 0, 2], ["d", 2, 1], ["b", 3, 2], ["c", 5, 1]])
+  expect(lines).toBe(6)
 })
 
-test("A row comes with whoever started it, also if that one is finished", () => {
-  const members = [member("a", "finished"), member("b", "asks", "a"), member("c", "working")]
-  expect(keys(pick(members, 3).shown)).toEqual(["a", "b", "c"])
-  // There is no room for both, so the next one gets the row.
-  expect(keys(pick(members, 2).shown)).toEqual(["c"])
-})
-
-test("At least half of the window stays for the conversation, and no more than six rows show", () => {
-  expect([fit(2000, 100), fit(900, 169), fit(552, 169), fit(480, 169)]).toEqual([6, 6, 0, 0])
-  const heights = Array.from({ length: 1000 }, (_, i) => 400 + i)
-  expect(heights.filter((height) => fit(height, 100) && fit(height, 100) * 28 + 113 + 100 > height / 2)).toEqual([])
-})
-
-test("A message follows the lines between two rows, and none goes to a row that does not show", () => {
-  const { branches, spots } = grow("lead", [member("a", "working"), member("b", "working", "a"), member("c", "working")])
-  expect(branches.map(({ key, below }) => [key, keys(below)])).toEqual([["a", ["b"]], ["c", []]])
-  expect(way(spots, ["lead", "c"])).toBe("M7.5 -2L7.5 64Q7.5 70 13.5 70L15.5 70")
-  expect(way(spots, ["b", "a"])).toBe("M35.5 42L33.5 42Q27.5 42 27.5 36L27.5 26")
+test("A message follows the connectors from its sender to its receiver, and none goes to an agent that is not there", () => {
+  const { spots } = grow("lead", [member("a", "working"), member("b", "finished", { parent: "a" }), member("c", "queued")])
+  expect(way(spots, ["lead", "c"])).toBe("M3.6 0L3.6 63L16.2 63")
+  expect(way(spots, ["b", "a"])).toBe("M37.8 45L25.2 45L25.2 18")
   expect(way(spots, ["lead", "nobody"])).toBe("")
+})
+
+test("A connector leads from all who are waited for to whoever waits, and no two lie on each other", () => {
+  const members = [member("a", "working"), member("b", "queued", { after: ["a"] }), member("c", "queued", { after: ["a", "e"] }), member("d", "queued", { after: ["b"] }), member("e", "finished")]
+  // From the last line of the one to the first line of the other. Nobody waits for whoever is finished.
+  expect(waits(members, grow("lead", members).spots)).toEqual([{ key: "b", from: [63], to: [99], place: 1 }, { key: "a", from: [27], to: [45, 81], place: 0 }])
 })

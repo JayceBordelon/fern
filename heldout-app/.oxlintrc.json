@@ -32,7 +32,7 @@
     // WebKit takes a list without bullets for no list, unless its role says so.
     "jsx-a11y/no-redundant-roles": ["error", { "ul": ["list"], "ol": ["list"] }],
     // The arrow keys scroll these once they have the focus, and WebKit gives them none by itself.
-    "jsx-a11y/no-noninteractive-tabindex": ["error", { "tags": ["section", "pre"], "roles": ["tabpanel"] }],
+    "jsx-a11y/no-noninteractive-tabindex": ["error", { "tags": ["aside", "section", "pre"], "roles": ["tabpanel"] }],
     // The scripts are generators, and those have no arrow form that keeps `this`.
     "typescript/no-this-alias": ["error", { "allowedNames": ["job", "crew"] }]
   }

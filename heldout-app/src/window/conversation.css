@@ -1,5 +1,7 @@
 /* Text for assistive technology has no place in the layout. Here it scrolls with the rest. */
 .log { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-m) var(--margin) }
+/* The line with the agents lies over the first space, also before there is one, so it moves nothing. */
+@container window (width < 832px) { .log { padding-top: calc(var(--space-m) + var(--control-m)); scroll-padding-top: calc(var(--space-m) + var(--control-m)) } }
 /* Its height counts every margin, so the text can keep its place to the pixel. */
 .log > .column { display: flow-root }
 

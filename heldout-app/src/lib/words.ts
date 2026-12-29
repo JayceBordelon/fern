@@ -1,5 +1,6 @@
 // What the window says about an agent, a chat and their time. Every state has one name.
 import type { Step } from "@app/bridge/data"
+import type { Member } from "../state/agents"
 import type { Head } from "../state/chat"
 
 // The most urgent one first.
@@ -15,12 +16,16 @@ export const chatWords: Record<Head["state"], string> = { asks: "Needs you", fai
 // How far a step of a plan is.
 export const stepWords: Record<Step["status"], string> = { completed: "finished", inProgress: "in progress", pending: "not started" }
 
-// Many agents in a few words, as in "2 working, 1 queued, 7 finished".
-export function tally(states: readonly AgentState[]) {
+// Whoever cannot go on without the user.
+export const stuck = (state: AgentState) => state === "asks" || state === "failed"
+
+// Many agents in a few words, as in "2 working", "1 queued" and "7 finished". Those who are stuck also have their names.
+export function tally(members: readonly Member[]) {
   return agentStates.flatMap((state) => {
-    const n = states.filter((other) => other === state).length
-    return n ? [n + " " + (state === "asks" && n > 1 ? "need you" : agentWords[state].toLowerCase())] : []
-  }).join(", ")
+    const those = members.filter((member) => member.state === state), n = those.length
+    if (!n) return []
+    return [{ state, n, words: state === "asks" && n > 1 ? "need you" : agentWords[state].toLowerCase(), names: stuck(state) ? those.map(({ agent }) => agent.title) : [] }]
+  })
 }
 
 // Short enough for a glance, and it changes once a minute.

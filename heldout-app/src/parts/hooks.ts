@@ -1,18 +1,25 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type RefObject } from "react"
+import { useEffect, useState, useSyncExternalStore, type RefObject } from "react"
 import type { Readable } from "@app/state/store"
 
-// The height of an element, also while it changes, and the ref for that element.
-export function useHeight() {
-  const [height, setHeight] = useState(0)
-  const ref = useCallback((node: HTMLElement | null) => {
+// Which lines of a scrolling element show, if each has this height: the number of the first one, and of the one after the last.
+export function useLines(scroller: RefObject<HTMLElement | null>, height: number) {
+  const [lines, setLines] = useState<readonly [first: number, end: number]>([0, Infinity])
+  useEffect(() => {
+    const node = scroller.current
     if (!node) return
-    const measure = () => setHeight(node.clientHeight)
-    measure()
-    const observer = new ResizeObserver(measure)
+    const look = () => setLines((before) => {
+      const first = Math.ceil(node.scrollTop / height), end = Math.floor((node.scrollTop + node.clientHeight) / height)
+      return first === before[0] && end === before[1] ? before : [first, end]
+    })
+    const observer = new ResizeObserver(look)
     observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-  return [height, ref] as const
+    node.addEventListener("scroll", look, { passive: true })
+    return () => {
+      observer.disconnect()
+      node.removeEventListener("scroll", look)
+    }
+  }, [scroller, height])
+  return lines
 }
 
 // A part of what a store holds. The component renders again only when this part is another one, which takes a plain value.

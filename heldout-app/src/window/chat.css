@@ -1,18 +1,42 @@
-.chat { container: chat / inline-size; display: flex; flex-direction: column; height: 100% }
-.chat > * { --margin: var(--space-xl) }
-@container chat (width < 480px) { .chat > * { --margin: var(--space-l) } }
-.column { width: 100%; max-width: var(--column); margin: 0 auto }
+/* The agents, and the chat beside them. */
+.panes {
+  --lights: 80px; --margin: var(--space-xl); --aside: 0px;
+  /* The panel takes the room beside the text, which stands in the middle of the window as long as that leaves enough. The text is
+     as wide without the panel, so no line breaks anew when agents start or finish. */
+  --panel: clamp(var(--panel-least), (100cqw - var(--column)) / 2 - var(--margin), var(--panel-most));
+  --wide: min(var(--column), 100cqw - 2 * var(--margin), max(504px, 100cqw - var(--panel) - 2 * var(--margin)));
+  --middle-left: calc((100cqw - var(--wide)) / 2 - var(--margin));
+  --left: max(0px, var(--middle-left) - var(--aside));
+  display: grid; grid-template-columns: var(--aside) minmax(0, 1fr); height: 100%; transition: --open 0.24s ease-out;
+}
+.chat { grid-column: 2; position: relative; display: flex; flex-direction: column; min-height: 0 }
+.column { max-width: var(--wide); margin-left: var(--left) }
+@container window (width < 512px) { .panes { --margin: var(--space-l) } }
+
+/* Goes to 1 while the panel opens and back to 0 while it closes. Until then, the text is on its way to its new place. */
+@property --open { syntax: "<number>"; inherits: true; initial-value: 0 }
+@container window (width >= 832px) {
+  .panes { --shift: calc(var(--open) * max(0px, var(--panel) - var(--middle-left))) }
+  .panes[data-agents] { --aside: var(--panel); --lights: 0px; --open: 1; --shift: calc((var(--open) - 1) * max(0px, var(--panel) - var(--middle-left))) }
+  .bar > :not(.bar-end), .column { translate: var(--shift) }
+}
+@media (prefers-reduced-motion: reduce) { .panes { transition: none } }
 
 /* The upper edge of the window, on which the system draws its three buttons. */
-.bar { display: flex; align-items: center; gap: var(--space-s); flex: none; height: var(--bar); padding: 0 var(--space-s) 0 var(--lights); border-bottom: 1px solid transparent }
+.bar { display: flex; align-items: center; gap: var(--space-s); flex: none; height: var(--bar); padding: 0 var(--space-s) 0 max(var(--lights), var(--margin) + var(--left)); border-bottom: 1px solid transparent }
 .bar h1 { font-size: var(--ui) }
 .bar-end { display: flex; gap: var(--space-xs); flex: none; margin-left: auto }
 .bar-button { display: flex; align-items: center; gap: var(--space-s); height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); color: var(--quiet) }
 .bar-button:hover { background: var(--hover); color: var(--text) }
 .bar-button:active { background: var(--pressed); color: var(--text) }
 /* The title needs the room more than the labels. */
-@container chat (width < 600px) { .bar-button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+@container window (width < 600px) { .bar-button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
 
 .foot { flex: none; padding: var(--space-s) var(--margin) var(--space-l); border-top: 1px solid transparent }
 /* A line at the edge under which more text lies. It always takes its room, so showing it moves nothing. */
-.chat[data-above] > .bar, .chat[data-below] > .foot { border-color: var(--border) }
+.chat[data-above] > :is(.bar, .tally), .chat[data-below] > .foot { border-color: var(--border) }
+
+/* What the Orchestrator does. It keeps its place while nothing runs, so nothing moves for it. */
+.status { display: flex; align-items: center; gap: 1ch; height: var(--control-m); margin-bottom: var(--space-m); white-space: nowrap }
+.status > :not(.cut) { flex: none }
+.newest { min-height: var(--control-m); margin-left: auto }

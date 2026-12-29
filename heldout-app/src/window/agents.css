@@ -1,0 +1,50 @@
+/* The Orchestrator and its agents, from the top of the window to its end. What scrolls ends below the buttons of the system.
+   The panel shows once the text of the chat has made room. */
+.agents {
+  --line: var(--small-line); opacity: calc((var(--open) - 0.9) * 10); overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: var(--line) calc(2 * var(--line));
+  border: solid transparent; border-width: var(--bar) 0 2px; padding: 0 var(--space-m) 0 var(--space-l); box-shadow: 1px 0 var(--border);
+  font: var(--small) / var(--line) var(--mono);
+}
+.agents-tree { position: relative; padding-bottom: var(--line); white-space: nowrap }
+.agent {
+  display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto; grid-auto-rows: var(--line); column-gap: 1ch; height: calc(var(--lines) * var(--line));
+  padding-right: calc(var(--room) * 1ch + min(var(--room), 1) * 2ch);
+}
+.agent > .printed { grid-column: 2 / -1; color: var(--quiet) }
+/* Lower than the line, so two of them below each other stay apart. */
+.agent > .state { align-self: center; line-height: 16px }
+.agent-name { font-weight: var(--medium) }
+.agent:is([data-state="queued"], [data-state="finished"]) > .agent-name { color: var(--quiet); font-weight: var(--regular) }
+/* From an agent to those it started, past its second line. */
+.agent:has(+ .branches)::before { content: ""; position: absolute; top: var(--line); left: 3.5ch; height: calc((var(--lines) - 1) * var(--line)); border-left: 1px solid var(--edge) }
+
+/* Who waits for whom. */
+.agents-waits { position: absolute; top: var(--line); right: 0; width: 1px; height: 1px; overflow: visible; fill: none; stroke: var(--edge); shape-rendering: crispedges }
+.agents-waits > .gap { stroke: var(--window); stroke-width: 5px }
+.agents-waits > .arrow { color: var(--edge); stroke: none; shape-rendering: auto }
+
+/* The messages on the connectors. */
+.letters { position: absolute; inset: var(--line) 0 0; pointer-events: none }
+.letters > span {
+  position: absolute; top: 0; left: 0; width: 5px; height: 5px; background: var(--text); offset-rotate: 0deg; offset-distance: 100%;
+  animation: ride calc(640ms * var(--pace)) steps(16);
+}
+.letters > [data-phase="leaving"] { opacity: 0 }
+.letters > [data-still] { animation: none }
+@keyframes ride { from { offset-distance: 0% } }
+[data-paused] .letters > span { animation-play-state: paused }
+
+/* Agents in one line: those out of sight, and in a window without room for both all of them, over the first space in the
+   conversation. The margins take back the height, so neither moves anything. */
+.more, .tally { z-index: 1; display: flex; gap: 2ch; background: var(--window); color: var(--quiet); white-space: pre }
+.more { position: sticky; align-items: start }
+.more > svg { height: var(--line); margin-right: calc(1ch - 12px) }
+.more[data-side="above"] { top: 0; margin-bottom: calc(-1 * var(--line)) }
+.more[data-side="below"] { bottom: 0; height: calc(2 * var(--line)); margin-top: calc(-2 * var(--line)) }
+.tally { position: absolute; inset: calc(var(--bar) - 1px) 0 auto; align-items: center; height: calc(var(--control-m) + 1px); padding: 0 var(--margin); border-bottom: 1px solid transparent }
+.stuck { display: flex; gap: 1ch; min-width: 0 }
+.stuck > .state { flex: none; align-self: center; line-height: 16px }
+.stuck > .cut { color: var(--text) }
+:is(.more, .tally) > .cut { flex-shrink: 9999 }
+@container window (width < 832px) { .agents { display: none } }
+@container window (width >= 832px) { .tally { display: none } }

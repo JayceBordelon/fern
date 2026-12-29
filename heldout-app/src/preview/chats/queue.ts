@@ -1,7 +1,7 @@
 // The running session: a job queue moves from Redis to Postgres. It goes on until an agent needs an answer, and to its
 // end once the user gave one.
 import type { AgentState } from "../../lib/words"
-import { Agent } from "../../state/agents"
+import { Agent, lead } from "../../state/agents"
 import { arrival, Job, type Asked, type Check } from "../job"
 import type { Playback } from "../playback"
 import type { Script } from "../stage"
@@ -38,10 +38,10 @@ export function queue(playback: Playback) {
   const { stage, chat: { agents } } = job
   const all = {
     schema: new Agent("schema", "Schema"),
-    claim: new Agent("claim", "Claim loop"),
-    retries: new Agent("retries", "Retries"),
-    backfill: new Agent("backfill", "Backfill"),
-    flag: new Agent("flag", "Feature flag"),
+    claim: new Agent("claim", "Claim loop", lead, ["schema"]),
+    retries: new Agent("retries", "Retries", lead, ["schema"]),
+    backfill: new Agent("backfill", "Backfill", lead, ["schema"]),
+    flag: new Agent("flag", "Feature flag", lead, ["claim", "retries", "backfill"]),
   }
   const load = new Agent("load", "Load test", "claim")
   // Until the user answers, what the Orchestrator suggests.

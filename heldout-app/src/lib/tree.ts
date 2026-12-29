@@ -1,38 +1,35 @@
-// The agents above the message box as a tree: which ones show, who stands below whom, and the way of a message along the
-// lines between them.
-import { agentStates, type AgentState } from "./words"
+// The agents as the lines of a terminal: who stands below whom, the way of a message along the connectors between them, and
+// who waits for whom.
+import type { AgentState } from "./words"
 
 interface Member {
   key: string
   // Whoever started it.
   parent: string
+  state: AgentState
+  // The keys of those who have to finish first.
+  after: readonly string[]
 }
 
-// The rows that fit, with the most urgent one first, and everybody else. Finished agents have no row of their own. If
-// somebody is left out, one row stays free to say so.
-export function pick<M extends Member & { state: AgentState }>(members: readonly M[], limit: number) {
-  const open = members.filter(({ state }) => state !== "finished").toSorted((a, b) => agentStates.indexOf(a.state) - agentStates.indexOf(b.state))
-  // A row comes with everybody above it, so its line leads somewhere.
-  const chain = (member: M): M[] => [...members.filter(({ key }) => key === member.parent).flatMap(chain), member]
-  const choose = (room: number) => {
-    const shown = new Set<M>()
-    for (const member of open) {
-      const needed = chain(member).filter((one) => !shown.has(one))
-      if (shown.size + needed.length <= room) for (const one of needed) shown.add(one)
-    }
-    return { shown: [...shown], rest: members.filter((member) => !shown.has(member)) }
-  }
-  const all = choose(limit)
-  return all.rest.length ? choose(limit - 1) : all
-}
+// Everything stands on the grid of the monospace font. These are the pixels of one character and of one line.
+export const cell = 7.2, line = 18
 
-// A place on the lines.
+// Whether an agent is at work, so it prints what it does right now.
+export const prints = (state: AgentState) => state === "working" || state === "returned"
+
+// Whom an agent still waits for.
+export const awaited = <M extends Member>({ state, after }: M, members: readonly M[]) =>
+  (state === "queued" ? members.filter((other) => after.includes(other.key) && other.state !== "finished") : [])
+
+// A place in the tree.
 export interface Spot {
   key: string
   // 0 for the Orchestrator, 1 for its agents, more for what those started.
   depth: number
-  // How many rows stand above it. The line of the Orchestrator is over the first one, so it has -1.
+  // How many lines stand above it. The Orchestrator stands over the first one, so it has -1.
   above: number
+  // How many lines it has.
+  lines: number
   parent?: Spot
 }
 
@@ -41,51 +38,69 @@ export interface Branch<M> extends Spot {
   below: readonly Branch<M>[]
 }
 
-// `root` is the key of the Orchestrator, which has a place but no row.
+// `root` is the key of the Orchestrator, which is no member.
 export function grow<M extends Member>(root: string, members: readonly M[]) {
-  const top: Spot = { key: root, depth: 0, above: -1 }, spots = new Map([[root, top]])
+  const top: Spot = { key: root, depth: 0, above: -1, lines: 1 }, spots = new Map([[root, top]]), needed = new Set(members.flatMap((member) => awaited(member, members)))
+  let above = 0
   const place = (parent: Spot): Branch<M>[] => members.filter((member) => member.parent === parent.key).map((member) => {
-    const branch = { key: member.key, member, depth: parent.depth + 1, above: spots.size - 1, parent, below: [] as Branch<M>[] }
+    // The second line is for what it prints. Between two others that wait, one connector arrives above and one leaves below.
+    const lines = prints(member.state) || (needed.has(member) && awaited(member, members).length) ? 2 : 1
+    const branch = { key: member.key, member, depth: parent.depth + 1, above, lines, parent, below: [] as Branch<M>[] }
+    above += lines
     spots.set(member.key, branch)
     branch.below = place(branch)
     return branch
   })
-  return { branches: place(top), spots: spots as ReadonlyMap<string, Spot> }
+  const branches = place(top)
+  return { branches, spots: spots as ReadonlyMap<string, Spot>, lines: above }
 }
-
-// How many rows stand above the message box in a window of this height, at most six. The conversation keeps half of the window.
-// `taken` is the height of the question and the message box, `frame` that of the title bar, the line of the Orchestrator
-// and the space around.
-export const fit = (height: number, taken: number) => Math.max(0, Math.min(6, Math.floor((height / 2 - frame - taken) / row)))
-const frame = 113
-
-// Pixels: the height of a row, where the line below the Orchestrator stands, how far each level moves in, how round the
-// corners of the lines are, and how far a message stays away from the middle of the signs at its ends.
-export const row = 28, first = 7.5, step = 20, corner = 6
-const gap = 12
 
 type Point = readonly [x: number, y: number]
 
-// The way along the lines over the rows in `keys`, as the path of an SVG. It is empty if one of them does not show.
+// The way along the connectors over the agents in `keys`, as the path of an SVG. It is empty if one of them does not show. It
+// ends beside the signs, not on them.
 export function way(spots: ReadonlyMap<string, Spot>, keys: readonly string[]) {
   const stops = keys.flatMap((key) => spots.get(key) ?? []), points: Point[] = []
   if (stops.length < keys.length) return ""
   stops.forEach((stop, i) => {
-    const [x, y] = middle(stop), before = stops[i - 1], after = stops[i + 1]
-    if (before) points.push(stop.parent === before ? [middle(before)[0], y] : [x, middle(before)[1]])
+    const [x, y] = sign(stop), before = stops[i - 1], after = stops[i + 1]
+    if (before) points.push(stop.parent === before ? [sign(before)[0], y] : [x, sign(before)[1]])
     // From one agent to its neighbor, a message does not go up to the one above them.
     if (!(before?.parent === stop && after?.parent === stop)) points.push([x, y])
   })
   const [start, next] = points, end = points.at(-1), last = points.at(-2)
   if (!start || !next || !end || !last) return ""
-  return draw([toward(start, next, gap), ...points.slice(1, -1), toward(end, last, gap)])
+  return "M" + [toward(start, next), ...points.slice(1, -1), toward(end, last)].map((point) => point.map((n) => +n.toFixed(1)).join(" ")).join("L")
 }
 
-const middle = ({ depth, above }: Spot): Point => [first + depth * step, above * row + row / 2]
-const toward = ([x, y]: Point, [toX, toY]: Point, by: number): Point => [x + Math.sign(toX - x) * by, y + Math.sign(toY - y) * by]
+const middle = (at: number) => (at + 0.5) * line
+const sign = ({ depth, above }: Spot): Point => [(3 * depth + 0.5) * cell, middle(above)]
+const toward = ([x, y]: Point, [toX, toY]: Point): Point => [x + Math.sign(toX - x) * line / 2, y + Math.sign(toY - y) * line / 2]
 
-const draw = (points: readonly Point[]) => points.map((point, i) => {
-  const before = points[i - 1], after = points[i + 1]
-  if (!before) return "M" + point.join(" ")
-  return after ? `L${toward(point, before, corner).join(" ")}Q${point.join(" ")} ${toward(point, after, corner).join(" ")}` : "L" + point.join(" ")
-}).join("")
+// A connector at the end of the lines, from the last line of those who are waited for to the first one of those who wait for
+// them. These are the middles of the lines, in pixels.
+export interface Wait {
+  key: string
+  from: readonly number[]
+  to: readonly number[]
+  // Those that would cover each other stand side by side, and 0 is the outermost.
+  place: number
+}
+
+export function waits(members: readonly Member[], spots: ReadonlyMap<string, Spot>) {
+  const groups = new Map<string, Pick<Wait, "from" | "to">>(), found: Wait[] = []
+  for (const member of members) {
+    const { above = 0 } = spots.get(member.key) ?? {}, others = awaited(member, members), key = others.map((other) => other.key).join(" ")
+    const from = others.flatMap((other) => spots.get(other.key) ?? []).map((spot) => middle(spot.above + spot.lines - 1))
+    if (key) groups.set(key, { from, to: [...(groups.get(key)?.to ?? []), middle(above)] })
+  }
+  for (const [key, { from, to }] of groups) {
+    const covers = (other: Wait) => Math.min(...other.from, ...other.to) <= Math.max(...from, ...to) && Math.max(...other.from, ...other.to) >= Math.min(...from, ...to)
+    const taken = new Set(found.filter(covers).map(({ place }) => place))
+    let place = 0
+    while (taken.has(place)) place++
+    found.push({ key, from, to, place })
+  }
+  // The outer ones are drawn last, because they cross the others.
+  return found.toSorted((a, b) => b.place - a.place)
+}

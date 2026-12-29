@@ -13,7 +13,7 @@
 .grow > textarea::placeholder { overflow: hidden; text-indent: 2ch; text-overflow: ellipsis; white-space: nowrap }
 .grow > textarea:focus-visible { outline: 0 }
 /* In a narrow chat, the text has a line of its own. */
-@container chat (width < 512px) {
+@container window (width < 512px) {
   .field-row { flex-wrap: wrap }
   .grow { flex-basis: calc(100% - 26px) }
   .pick { margin-right: auto }

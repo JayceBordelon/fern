@@ -23,14 +23,15 @@ const together = 800
 export class Agent {
   readonly row = new Store<AgentRow>({ state: "queued", now: "", share: 0 })
 
-  // `parent` is whoever started it.
-  constructor(readonly key: string, readonly title: string, readonly parent = lead) {}
+  // `parent` is whoever started it, and `after` names those who have to finish first.
+  constructor(readonly key: string, readonly title: string, readonly parent = lead, readonly after: readonly string[] = []) {}
 }
 
 // An agent and its state, for everything that depends on more than one of them.
 export interface Member {
   key: string
   parent: string
+  after: readonly string[]
   state: AgentState
   // Whether somebody still waits for it.
   open: boolean
@@ -38,12 +39,12 @@ export interface Member {
 }
 
 function member(agent: Agent): Member {
-  const { key, parent } = agent, { state } = agent.row.get()
-  return { key, parent, state, open: state !== "finished", agent }
+  const { key, parent, after } = agent, { state } = agent.row.get()
+  return { key, parent, after, state, open: state !== "finished", agent }
 }
 
 export class Agents {
-  // Everybody until the last one is done. They stand above the message box.
+  // Everybody until the last one is done. They stand beside the chat.
   readonly running = new Store<readonly Member[]>([])
   // Those who were done together, by the entry of the conversation after which that was.
   readonly settled = new Store<ReadonlyMap<string, readonly Member[]>>(new Map())

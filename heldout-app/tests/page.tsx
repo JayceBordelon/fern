@@ -11,11 +11,6 @@ import { App } from "../src/state/app"
 import { Window } from "../src/window/Window"
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-// Nothing has a size here, but how many rows show depends on the height of the window.
-let height = 0
-vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-  return this.matches("main") ? height : 0
-})
 
 let root: Root | undefined
 afterEach(() => {
@@ -33,8 +28,7 @@ function one(selector: string) {
 
 const send = (event: Event) => act(() => void (document.activeElement ?? document.body).dispatchEvent(event))
 
-export function open({ tall = 900 } = {}) {
-  height = tall
+export function open() {
   const playback = new Playback(), start = (id: string, title: string, project = "payments-api") => new Job(id, { title, project }, playback)
   const job = start("first", "Move the queue"), other = start("second", "Fix the export", "web-dashboard")
   let made = 0

@@ -34,7 +34,7 @@ export class Crew {
 
   // `end` is what the Orchestrator says once everything is accepted.
   constructor(private readonly job: Job, private readonly tasks: readonly Task[], private readonly end: () => string) {
-    this.agents = new Map(tasks.map(({ key, title, parent }) => [key, new Agent(key, title, parent)]))
+    this.agents = new Map(tasks.map(({ key, title, parent, after }) => [key, new Agent(key, title, parent, after)]))
   }
 
   // Shows the agents and starts whoever does not have to wait.

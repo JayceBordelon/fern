@@ -14,7 +14,7 @@ test("The oldest question stands above the message box until the user gives one 
   })
   pass(5000)
   expect(texts(".ask")).toEqual(["Should Alpha go on?1 of 2"])
-  expect(texts(".agent")).toEqual(["AlphaNeeds you", "BetaNeeds you"])
+  expect(texts(".agent")).toEqual(["Alphaneeds you", "Betaneeds you"])
   expect(one("[role=group]").getAttribute("aria-labelledby")).toBe(one(".ask [id]").id)
   click("No")
   expect(document.activeElement).toBe(one("textarea"))
@@ -27,7 +27,7 @@ test("The oldest question stands above the message box until the user gives one 
   expect(all(".ask, .answers")).toEqual([])
   expect(heard).toEqual(["Alpha: No", "Beta: Yes"])
   pass(5000)
-  expect(texts(".agent")).toEqual(["AlphaWorkingReading your answer", "BetaWorkingReading your answer"])
+  expect(texts(".agent")).toEqual(["AlphaworkingReading your answer", "BetaworkingReading your answer"])
   // Each question stays above its answer.
   expect(texts("[role=log] > :is(.said, .reply)")).toEqual([
     "It matters.", "It matters.", "Should Alpha go on?", "No", "No, do not go on", "Should Beta go on?", "Yes",

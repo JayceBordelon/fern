@@ -2,7 +2,7 @@
 
 The main window of Heldout as a page for the browser. A scripted job plays in it. No agent runs, and nothing leaves your computer.
 
-The window is one chat with the Orchestrator. While agents run, they stand above the message box, with the oldest question that only you can answer. They are there to be watched, and nothing opens them.
+The window is one chat with the Orchestrator. While agents run, a panel on its left shows each one with its state, what it does right now and whom it waits for. A window narrower than 832 px has one line for all of them instead, at the top of the chat. They are there to be watched, and nothing opens them. A question that only you can answer stands above the message box.
 
 The window is dark whatever the system says. Search offers the light appearance.
 
