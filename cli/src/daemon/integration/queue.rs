@@ -1181,7 +1181,7 @@ async fn writes(n: usize) -> i32 {
 }
 
 /// Moves the clock on.
-async fn pass(seconds: u64) {
+pub(super) async fn pass(seconds: u64) {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(seconds)).await;
     tokio::time::resume();

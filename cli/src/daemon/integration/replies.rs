@@ -960,6 +960,51 @@ isolated_test!(
     }
 );
 
+isolated_test!(a_silent_agent_is_reported_once_per_silence, async {
+    let wait = "do /bin/sleep 0.02; done";
+    let says = r#"do
+  if [ -f say ]; then
+    /bin/rm say
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"still here"}}'
+  fi
+  /bin/sleep 0.02
+done"#;
+    assert!(CODEX.contains(wait));
+    fs::write("codex", CODEX.replace(wait, says)).unwrap();
+    let run = Run::open().await;
+    run.start(ASTRA, "work").await;
+    let reports = async || {
+        let rows = run.messages().await;
+        let about = |m: &&Value| m["text"].as_str().unwrap().contains("w1 has shown nothing");
+        rows.iter().filter(about).count()
+    };
+    let reported = async |count: usize| {
+        for _ in 0..500 {
+            if reports().await == count {
+                return;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} reports instead of {count}", reports().await);
+    };
+    // One command can take ten minutes, and that is no reason to worry.
+    super::queue::pass(14 * 60).await;
+    tick().await;
+    assert_eq!(reports().await, 0);
+    super::queue::pass(61).await;
+    reported(1).await;
+    super::queue::pass(3600).await;
+    tick().await;
+    assert_eq!(reports().await, 1);
+    // It goes on, and then falls silent again.
+    fs::write("say", "").unwrap();
+    run.until("w1", |w| w["reply"] == "still here").await;
+    super::queue::pass(15 * 60 + 1).await;
+    reported(2).await;
+    assert_eq!(run.status("w1").await["status"], "working");
+    run.end("w1", "idle").await;
+});
+
 isolated_test!(
     a_detached_process_holds_an_ended_agent_for_two_seconds,
     async {

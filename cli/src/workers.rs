@@ -30,7 +30,7 @@ use std::{
 use tokio::{
     io::AsyncReadExt,
     process::Child,
-    sync::{MutexGuard, Notify},
+    sync::{MutexGuard, Notify, watch},
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -43,6 +43,11 @@ use mailbox::{Delivery, Input, Mailbox};
 mod lifecycle;
 
 const RECONNECT: &str = "Reconnecting...";
+
+/// How long an agent can be silent in a turn before the Orchestrator hears of it. A client shows a tool
+/// call when it starts and when it ends, and nothing in between. Claude lets one command run for ten
+/// minutes, and a model can think for nearly as long, so less than that says nothing.
+const SILENCE: Duration = Duration::from_secs(15 * 60);
 
 static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:quota (?:has been |is )?(?:reached|exceeded|exhausted|depleted)|(?:usage|rate) limit (?:reached|exceeded)|hit your usage limit|out of quota|quota_exceeded|insufficient_quota)\b").unwrap()
@@ -2034,7 +2039,7 @@ impl Daemon {
                 .signal(run, id, "say", &json!({"text":"Codex is reconnecting."}))
                 .await;
         };
-        let activity = Notify::new();
+        let (activity, _) = watch::channel(());
         // Handling a line can take as long as the ledger or another change does.
         let handling = AtomicBool::new(false);
         let handling_errors = AtomicBool::new(false);
@@ -2046,7 +2051,7 @@ impl Daemon {
                     break;
                 };
                 handling.store(true, Relaxed);
-                activity.notify_one();
+                activity.send_replace(());
                 #[cfg(test)]
                 assert_ne!(line, "fern-test-panic");
                 let (session, note, ended, ack, retry, began, compacting) =
@@ -2132,10 +2137,35 @@ impl Daemon {
         // even after stdin closes. Only sustained silence can end this wait.
         let silent = async {
             closed.cancelled().await;
-            while timeout(Duration::from_secs(600), activity.notified())
+            let mut heard = activity.subscribe();
+            while timeout(Duration::from_secs(600), heard.changed())
                 .await
                 .is_ok()
             {}
+        };
+        let hangs = async {
+            let mut heard = activity.subscribe();
+            loop {
+                if timeout(SILENCE, heard.changed()).await.is_ok()
+                    || handling.load(Relaxed)
+                    || handling_errors.load(Relaxed)
+                {
+                    continue;
+                }
+                let minutes = SILENCE.as_secs() / 60;
+                let why = format!(
+                    "{id} has shown nothing for {minutes} minutes in the middle of its turn. It was not stopped, because a long command looks the same. Stop it with worker_stop if it hangs."
+                );
+                let note = message(run, "fern", LEAD, "note", &why);
+                let told = self
+                    .persist(|| self.record(|_| Ok(vec![note.clone()])))
+                    .await;
+                if let Err(error) = told {
+                    eprintln!("fern: could not report that {id} is silent: {error}");
+                }
+                // Once is enough until it goes on.
+                let _ = heard.changed().await;
+            }
         };
         let drain = async {
             let mut tail = crate::lead::Tail::default();
@@ -2148,7 +2178,7 @@ impl Daemon {
                     break;
                 }
                 handling_errors.store(true, Relaxed);
-                activity.notify_one();
+                activity.send_replace(());
                 // The marker can span two pipe reads.
                 end.extend_from_slice(&buf[..n]);
                 if harness == "codex" && String::from_utf8_lossy(&end).contains(RECONNECT) {
@@ -2204,6 +2234,7 @@ impl Daemon {
         };
         let result = tokio::select! {
             _ = follow => None,
+            () = hangs => None,
             _ = cancel.cancelled() => None,
             _ = self.stop.cancelled() => None,
             res = async {tokio::try_join!(wait,read,drain)} => Some(res),
