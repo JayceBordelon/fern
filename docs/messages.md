@@ -25,6 +25,7 @@ A message is a `note`, a `question`, an `answer` or a final result (`done`), wit
 - A message resumes an idle or waiting agent. `wake: false` holds it for the next turn, broadcasts included.
 - A message brings back an agent's removed worktree folder from its branch. If that fails, or the agent never started a session, the sender gets an error.
 - A broadcast returns each agent it reached, and the message lists them as `recipients` on the stream.
+- An agent whose task was cancelled takes no message, held ones included.
 - `worker_send` says when that agent still waits on a question.
 - An agent holds up to 32 unread messages. After that the sender gets an error until it reads one.
 - `worker_status` shows an agent's latest reply and what it answers, history, open questions, pending and unanswered numbers and last delivery.

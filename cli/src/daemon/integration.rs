@@ -808,9 +808,9 @@ async fn signals() {
             let app = app.clone();
             async move { invoke(&app, Some(run), Some(who), "worker_state", &args).await }
         };
-        // One worker that stays running in each of two runs.
-        let request = json!({"kind":"implement","workspace":"shared","title":"linger","prompt":"linger","model":"claude-sonnet-5-5"});
-        for (run, id) in [("r1", "w1"), ("r2", "w1")] {
+        // One worker in each of two runs. The first ends its turn when told, the second stays.
+        for (run, id, prompt) in [("r1", "w1", "hold-for-go"), ("r2", "w1", "linger")] {
+            let request = json!({"kind":"implement","workspace":"shared","title":"linger","prompt":prompt,"model":"claude-sonnet-5-5"});
             let started = queue_one(&app, run, &request).await.unwrap();
             assert_eq!(started["worker"], id);
         }
@@ -914,17 +914,15 @@ async fn signals() {
         let rows = other.until(spoke("ten")).await;
         assert!(reports(&rows).is_empty() && said(&rows) == ["ten"]);
 
-        // The end of a turn drops the state and refuses anything later. A worker needs its
-        // session before it can be resumed, so wait for it.
+        // The end of a turn drops the state and refuses anything later.
+        queue::go("w1");
         loop {
             let status = invoke(&app, Some("r1"), None, "worker_status", &json!({"worker":"w1"})).await.unwrap();
-            if status["session"].is_string() {
+            if status["status"] == "idle" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let stopped = invoke(&app, Some("r1"), None, "worker_stop", &json!({"worker":"w1"})).await.unwrap();
-        assert_eq!(stopped["status"], "stopped");
         assert!(say("r1", "w1", "late".into()).await.is_err());
         assert!(report("r1", "w1", json!({"state":"waiting"})).await.is_err());
         let mut after = Viewer::open(&app, Some("r1")).await;
@@ -958,7 +956,8 @@ async fn signals() {
         let events = app.store.replay_page(0, last, None).await.unwrap();
         assert!(!json!([runs, agents, events]).to_string().contains(CANARY));
         for (run, id) in [("r1", "w1"), ("r2", "w1")] {
-            invoke(&app, Some(run), None, "worker_stop", &json!({"worker":id})).await.unwrap();
+            let stopped = invoke(&app, Some(run), None, "worker_stop", &json!({"worker":id})).await.unwrap();
+            assert_eq!(stopped["status"], "stopped");
         }
         assert!(app.workers.list().iter().all(|w| w["pid"].is_null()));
         drop((one, two, all, late, other, after, resumed));

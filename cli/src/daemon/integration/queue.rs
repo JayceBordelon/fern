@@ -862,6 +862,36 @@ isolated_test!(
     }
 );
 
+isolated_test!(a_cancelled_agent_takes_no_message, async {
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let tasks = vec![task("hold-for-go one"), task("reject"), task("linger")];
+    queue(&app, "r", tasks).await;
+    session(&app, "r", "w1").await;
+    session(&app, "r", "w3").await;
+    until(&app, "r", "t2", "state", "failed").await;
+    let before = inbox(&app, "r").await.len();
+    for (task, agent) in [("t1", "w1"), ("t2", "w2")] {
+        let cancel = json!({ "task": task });
+        lead(&app, "r", "task_cancel", cancel).await.unwrap();
+        let send = |wake: bool| json!({"worker":agent,"message":"Go on.","wake":wake});
+        let peer = json!({"to":agent,"kind":"note","text":"Go on."});
+        for refused in [
+            lead(&app, "r", "worker_send", send(true)).await,
+            lead(&app, "r", "worker_send", send(false)).await,
+            worker(&app, "r", "w3", "tell_worker", peer).await,
+        ] {
+            let why = refused.unwrap_err().to_string();
+            let named = why.contains(agent) && why.contains(&format!("{task} is cancelled"));
+            assert!(named, "{why}");
+        }
+        assert_eq!(pid(&app, agent), None);
+        assert_eq!(row(&app, "r", task).await["state"], "cancelled");
+    }
+    // Only the end of the one that was working is news.
+    assert_eq!(inbox(&app, "r").await.len(), before + 1);
+});
+
 isolated_test!(an_agent_without_its_folder_takes_no_message, async {
     repo().await;
     stub(

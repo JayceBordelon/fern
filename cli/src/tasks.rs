@@ -1679,7 +1679,8 @@ impl Daemon {
 
     /// What a message from `from` takes along when it starts another turn of an agent whose work is
     /// done: what still has to change after a confirmed fail. Refuses while the work may not go on.
-    /// `text` is the message itself. Without `wake` it is held and starts no turn.
+    /// `text` is the message itself. Without `wake` it is held and starts no turn. A cancelled agent
+    /// takes neither.
     pub(crate) async fn follow_up(
         &self,
         run: &str,
@@ -1693,6 +1694,12 @@ impl Daemon {
         };
         let tasks = self.store.tasks(Some(run.into())).await?;
         let task = find(&tasks, &id).filter(|t| t.claimed_by.as_deref() == Some(agent));
+        if let Some(task) = task.filter(|t| t.state == State::Cancelled && !t.interrupted()) {
+            bail!(
+                "{agent} was stopped and {} is cancelled, so it takes no messages. Queue a new task instead.",
+                task.id
+            );
+        }
         let Some((task, rubric)) = task.and_then(|t| Some((t, t.extra.rubric.as_ref()?))) else {
             return Ok(None);
         };
