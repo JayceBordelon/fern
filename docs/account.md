@@ -12,7 +12,7 @@ The app chats without a Fern account. Signing in syncs the `fern` command's defa
 3. Go back to Fern once the page says you're signed in.
 
 - **Open Agent View** (Antigravity) under Advanced asks you to sign in too.
-- A saved sign-in works offline. Fern renews it near expiry, and asks again if the server rejects it or the data notice changes.
+- A saved sign-in works offline. If the server is busy, Fern tries again on the next check. Fern renews it near expiry, and asks again if the server rejects it or the data notice changes.
 - If an older daemon refuses the sign-in, let agents finish, stop Fern and try again.
 - The daemon loads newer settings when it starts and when you sign in. A change uploads when you save it, and one saved offline uploads with your next change or sign-in.
 - **Sign out** is under Advanced, or run `fern logout`.

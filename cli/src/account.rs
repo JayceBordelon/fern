@@ -400,14 +400,13 @@ async fn refresh_session(host: &str, session: &Value) -> Result<Option<Value>> {
         Ok(response) => response,
         Err(_) => return Ok(Some(session.clone())),
     };
-    if response.status().is_client_error() {
+    // Only an authentication refusal invalidates the saved session. A busy server,
+    // like a lost connection, leaves it due for renewal on the next check.
+    if matches!(response.status().as_u16(), 400 | 401 | 403) {
         return Ok(None);
     }
     if !response.status().is_success() {
-        bail!(
-            "fern: could not refresh the sign-in ({}).",
-            response.status()
-        );
+        return Ok(Some(session.clone()));
     }
     let value: Value = response
         .json()

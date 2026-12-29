@@ -143,6 +143,23 @@ async fn refresh_keeps_offline_session_and_clears_refused_session() -> Result<()
     Ok(())
 }
 #[tokio::test]
+async fn temporary_refresh_responses_keep_the_session_for_retry() -> Result<()> {
+    let old = expired().await?;
+    for status in [408, 425, 429, 503] {
+        let url = serve(Router::new().route(
+            "/auth/v1/token",
+            post(move || async move { StatusCode::from_u16(status).unwrap() }),
+        ))
+        .await;
+        assert_eq!(renew_at(&url, 60).await?, Some(old.clone()), "{status}");
+        assert_eq!(load_session().await?, Some(old.clone()));
+    }
+    let url = serve(Router::new().route("/auth/v1/token", post(|| async { Json(tokens()) }))).await;
+    assert_ne!(renew_at(&url, 60).await?, Some(old));
+    Ok(())
+}
+
+#[tokio::test]
 async fn previous_notice_opens_no_browser() -> Result<()> {
     let host = serve(
         Router::new()
