@@ -411,6 +411,8 @@ fn serve(mut db: Db, mut inbox: mpsc::Receiver<Job>) {
 }
 
 struct Db {
+    // Delivered to the Orchestrator, but not yet marked on disk. One cursor per run.
+    unsaved_reads: std::collections::HashMap<String, (i64, i64)>,
     conn: Connection,
     path: PathBuf,
 }
@@ -441,6 +443,7 @@ impl Db {
         crate::impact::init(&conn)?;
         Ok(Self {
             conn,
+            unsaved_reads: Default::default(),
             path: path.to_path_buf(),
         })
     }

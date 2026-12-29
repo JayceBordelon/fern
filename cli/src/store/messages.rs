@@ -735,14 +735,21 @@ impl Store {
         now: i64,
     ) -> Result<(Vec<Value>, Option<u64>)> {
         self.call(move |db| {
+            let mut after = 0;
+            let mut retry = None;
+            if let Some(&(through, at)) = db.unsaved_reads.get(&run)
+                && db.mark_read(&run,through,at).is_err() {
+                after = through;
+                retry = Some(5000);
+            }
             let tx = db.conn.transaction()?;
             let (first, urgent): (Option<i64>, Option<i64>) = tx.query_row(
                 "SELECT min(ts_ms), max(CASE WHEN kind <> 'note' THEN seq END) FROM events
                  WHERE run_id = ?1 AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'
-                   AND delivered_ms IS NULL",
-                [&run], |r| Ok((r.get(0)?, r.get(1)?))
+                   AND delivered_ms IS NULL AND seq > ?2",
+                params![run,after], |r| Ok((r.get(0)?, r.get(1)?))
             )?;
-            let Some(first) = first else { return Ok((vec![], None)) };
+            let Some(first) = first else { return Ok((vec![], retry)) };
             let last: Option<i64> = tx.query_row(
                 "SELECT max(delivered_ms) FROM events WHERE run_id = ?1 AND kind = 'note'
                  AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'",
@@ -752,7 +759,7 @@ impl Store {
             // After a quiet period the first new note starts a fresh window.
             let due = last.filter(|t| t + PERIOD > first).unwrap_or(first) + PERIOD;
             if urgent.is_none() && now < due {
-                return Ok((vec![], Some((due - now) as u64)));
+                return Ok((vec![], Some(((due - now) as u64).min(retry.unwrap_or(u64::MAX)))));
             }
             // An urgent message flushes all earlier notes in order. A later
             // note can still wait for its own bundle.
@@ -760,9 +767,9 @@ impl Store {
             let mut stmt = tx.prepare(
                 "SELECT seq, message FROM events WHERE run_id = ?1 AND delivered_ms IS NULL
                  AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'
-                 AND (?2 IS NULL OR seq <= ?2) ORDER BY seq"
+                 AND seq > ?3 AND (?2 IS NULL OR seq <= ?2) ORDER BY seq"
             )?;
-            let mut rows = stmt.query(params![run, through])?;
+            let mut rows = stmt.query(params![run, through, after])?;
             let mut messages = Vec::new();
             while let Some(row) = rows.next()? {
                 messages.push(decode(row.get(0)?, row.get_ref(1)?.as_str()?)?);
@@ -772,14 +779,30 @@ impl Store {
     }
 
     pub(crate) async fn ack_messages(&self, run: String, through: i64, now: i64) -> Result<()> {
-        self.call(move |db| {
-            db.conn.execute(
+        self.call(move |db| db.mark_read(&run, through, now)).await
+    }
+}
+
+impl Db {
+    fn mark_read(&mut self, run: &str, through: i64, now: i64) -> Result<()> {
+        let (through, now) = self
+            .unsaved_reads
+            .get(run)
+            .copied()
+            .unwrap_or_default()
+            .max((through, now));
+        let result = self.conn.execute(
                 "UPDATE events SET delivered_ms = ?3 WHERE run_id = ?1 AND seq <= ?2
                  AND delivered_ms IS NULL AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'",
                 params![run, through, now],
-            )?;
-            Ok(())
-        }).await
+            );
+        if result.is_err() {
+            self.unsaved_reads.insert(run.into(), (through, now));
+        } else {
+            self.unsaved_reads.remove(run);
+        }
+        result?;
+        Ok(())
     }
 }
 
@@ -788,6 +811,36 @@ mod tests {
     use super::*;
     use crate::daemon::messages::message;
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn a_failed_read_mark_only_retries_the_write() -> Result<()> {
+        let store = Store::open(":memory:".as_ref()).await?;
+        store.write(vec![sent("w1", "lead", "done")]).await?;
+        store.call(|db| Ok(db.conn.execute_batch(
+            "CREATE TRIGGER fail BEFORE UPDATE OF delivered_ms ON events BEGIN SELECT raise(FAIL,'full'); END;"
+        )?)).await?;
+        let pending = || store.pending_messages("r".into(), 2000);
+        let first = pending().await?.0;
+        let through = first[0]["seq"].as_i64().unwrap();
+        assert!(store.ack_messages("r".into(), through, 2000).await.is_err());
+        store.write(vec![sent("w2", "lead", "done")]).await?;
+        assert_eq!(pending().await?.0.len(), 1);
+        store
+            .call(|db| Ok(db.conn.execute_batch("DROP TRIGGER fail")?))
+            .await?;
+        assert_eq!(pending().await?.0[0]["from"], "w2");
+        let saved = store
+            .call(|db| {
+                Ok(db.conn.query_row(
+                    "SELECT count(*) FROM events WHERE delivered_ms IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await?;
+        assert_eq!(saved, 1);
+        Ok(())
+    }
 
     fn sent(from: &str, to: &str, kind: &str) -> Value {
         let mut row = message("r", from, to, kind, kind);
