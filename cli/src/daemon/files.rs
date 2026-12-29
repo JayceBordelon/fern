@@ -28,7 +28,12 @@ const MAX_FILES: usize = 200_000;
 const PAGE: usize = 256;
 
 #[derive(Default)]
-pub(super) struct Watches(Directory<HashMap<(String, PathBuf), RecommendedWatcher>>);
+pub(super) struct Watches(Directory<HashMap<(String, PathBuf), Watch>>);
+
+struct Watch {
+    _watcher: RecommendedWatcher,
+    recorder: tokio::task::JoinHandle<()>,
+}
 
 impl Watches {
     pub(super) fn close(&self, run: &str) {
@@ -36,7 +41,14 @@ impl Watches {
     }
     /// What happens in the folder of a finished agent is not its work.
     pub(super) fn leave(&self, dir: &Path) {
-        self.0.lock().unwrap().retain(|(_, root), _| root != dir);
+        self.0.lock().unwrap().retain(|(_, root), watch| {
+            if root != dir {
+                return true;
+            }
+            // Dropping the watcher alone would still flush a pending scan after removal.
+            watch.recorder.abort();
+            false
+        });
     }
 }
 
@@ -436,14 +448,20 @@ impl Daemon {
                 let _ = wake.try_send(());
             })?;
         watcher.watch(&key.1, RecursiveMode::Recursive)?;
-        watches.insert(key, watcher);
         let recorder = Recorder {
             app: Arc::downgrade(self),
             run: run.to_owned(),
             author: author.to_owned(),
             dirty,
         };
-        tokio::spawn(recorder.run(scope()?, since, woken));
+        let recorder = tokio::spawn(recorder.run(scope()?, since, woken));
+        watches.insert(
+            key,
+            Watch {
+                _watcher: watcher,
+                recorder,
+            },
+        );
         Ok(())
     }
 }
@@ -713,6 +731,41 @@ mod tests {
         std::fs::write(root.join(READY), "x")?;
         rows_after(&app, READY, 0).await;
         Ok(app)
+    }
+
+    #[tokio::test]
+    async fn file_history_expires_after_one_day() -> Result<()> {
+        let store = Store::open(":memory:".as_ref()).await?;
+        let day = crate::store::RETENTION_MS;
+        let rows = [day-1,day,day+1].map(|at| json!({"file":{"run_id":"r","agent_id":"w1","path":"a","kind":"change","ts_ms":at}}));
+        store.write(rows.into()).await?;
+        store.prune(day * 2, vec![]).await?;
+        assert_eq!(
+            store
+                .files(json!({"run":"r"}))
+                .await?
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn releasing_a_finished_folder_stops_recording_before_removal() -> Result<()> {
+        use crate::workspace::Crew;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let app = Daemon::new(
+            Store::open(":memory:".as_ref()).await?,
+            HashMap::new(),
+            None,
+        );
+        app.watch_files("run", "w1", &root)?;
+        let _guard = app.free("run", "w1", &root).await?;
+        assert!(app.files.0.lock().unwrap().is_empty());
+        Ok(())
     }
 
     const READY: &str = "ready";

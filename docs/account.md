@@ -43,6 +43,7 @@ Fern never uploads your conversation, Event log, results of tasks, saved notes, 
 | [Results of tasks](learning.md#results-of-tasks): prompt, model, tokens, cost, how it ended and which areas failed | 180 days, at most the 2,000 newest, or until you turn this off |
 | [Failure records](learning.md#when-a-task-goes-wrong): model, kind of task, cause, fault, time and the ID of the signed-in account, never message text | 14 days by default, longer until a plan limit resets |
 | Event log, searchable and exportable in **Settings > Event log** | 30 days |
+| File changes (relative paths and times) | 1 day |
 | Telemetry events | 1 day, longer for what resumes an agent while its session is open or has open tasks |
 | [Saved notes and corrections](learning.md#what-you-prefer) | Until you delete or reset them |
 | A damaged database that Fern [set aside](config.md#where-things-live) | 30 days |

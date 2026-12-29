@@ -587,7 +587,7 @@ impl Db {
         // A run with open tasks, or that somebody still works in, keeps what resumes its agents and what
         // they still wait on.
         tx.execute(
-            "DELETE FROM events WHERE ((ts_ms < ?1 AND source = 'garden') OR ts_ms < ?3) AND NOT (
+            "DELETE FROM events WHERE ((ts_ms < ?1 AND source IN ('garden','file')) OR ts_ms < ?3) AND NOT (
                (run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
                  OR run_id IN (SELECT run FROM sessions WHERE closed_ms IS NULL)
                  OR run_id IN (SELECT value FROM json_each(?2)))
