@@ -1,5 +1,11 @@
-/* The theme of Heldout: every color, type size, space and corner under one name. The page only refers to these names, and so can
-   the docs and the website. The fonts are Geist and Geist Mono. */
+/* The theme of Heldout: every color, type size, space, corner and sign under one name. The page only refers to these names, and
+   so can the docs and the website, which need this file and signs.css beside it. The fonts are Geist and Geist Mono. */
+
+/* SIGNS: --sign-asks, --sign-failed, --sign-returned, --sign-queued and --sign-finished for the states, and --sign-prompt before
+   what the user writes. They are bold drawings of Phosphor Icons, to use as a mask over the color of the state. An agent at work
+   has a circle that fills up with the progress, see parts/sign.css. */
+@import "./signs.css";
+
 :root {
   color-scheme: dark;
 
@@ -22,6 +28,7 @@
   --hover: rgb(255 255 255 / 7%);
   --chosen: rgb(255 255 255 / 11%);
   --pressed: rgb(255 255 255 / 16%);
+  /* The caret covers a whole character, which stays readable on it. */
   --caret: color-mix(in srgb, var(--accent) 60%, var(--window));
   --selection: color-mix(in srgb, var(--accent) 35%, transparent);
   --scrollbar: color-mix(in srgb, var(--edge) 60%, transparent);
@@ -29,7 +36,8 @@
   --shadow: 0 12px 32px rgb(0 0 0 / 70%);
   --veil: rgb(0 0 0 / 60%);
 
-  /* TYPE. Four sizes, each with the height of its line. */
+  /* TYPE. Mono is for whatever a terminal would print: agents, commands, files, output and what the user writes. Sans is for
+     replies and controls. Four sizes, each with the height of its line. */
   --sans: "Geist Variable", system-ui, sans-serif;
   --mono: "Geist Mono Variable", ui-monospace, monospace;
   --title: 20px;
@@ -44,7 +52,7 @@
   --medium: 500;
   --strong: 600;
 
-  /* SPACING, for every gap, padding and margin. */
+  /* SPACING, for every gap, padding and margin. Along a printed line, distances are characters (ch). */
   --space-xs: 4px;
   --space-s: 8px;
   --space-m: 12px;

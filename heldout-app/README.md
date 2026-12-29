@@ -59,7 +59,8 @@ open -na "Google Chrome" --args --app=http://127.0.0.1:3022
 |---|---|
 | `src/window`, `src/palette`, `src/parts` | The interface |
 | `src/state`, `src/lib` | What it needs beyond the stores of `desktop/app` |
-| `src/tokens.css` | The theme: every color, type size, space and corner under one name |
+| `src/tokens.css` | The theme: every color, type size, space, corner and sign under one name |
+| `signs.ts` | Writes the signs to `src/signs.css` from the installed Phosphor icons, whenever Vite starts |
 | `src/preview` | The bar and the scripted chats. They stay behind when the interface moves into the app |
 | `tests` | What can break without being seen |
 | `shots` | The main states at 1440x900 in both themes |

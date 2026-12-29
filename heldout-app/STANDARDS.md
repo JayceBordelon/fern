@@ -48,4 +48,5 @@ What the code of this page keeps to, with the source of each rule. `npm run chec
 |---|---|
 | The page runs under the policy of the app and [loads nothing from elsewhere](https://v2.tauri.app/security/csp/) | Both servers |
 | Code and library types fit [Safari 16.4](https://vite.dev/config/build-options.html), the oldest web view of the app | Compiler, build |
-| What moves stays out of [the layout](https://web.dev/articles/animations-guide) | Reader |
+| What moves stays out of [the layout](https://web.dev/articles/animations-guide), except a line while it is printed | Reader |
+| Icons come from the installed [Phosphor package](https://www.npmjs.com/package/@phosphor-icons/react), and no drawing is copied into the code | Reader |

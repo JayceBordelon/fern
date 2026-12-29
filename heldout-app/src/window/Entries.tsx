@@ -1,4 +1,4 @@
-import { CaretRightIcon, CheckCircleIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, RecordIcon, WrenchIcon, XCircleIcon } from "@phosphor-icons/react"
+import { CaretRightIcon, CopyIcon } from "@phosphor-icons/react"
 import { Fragment, memo, useEffect, useMemo, useState } from "react"
 import { duration } from "@app/lib/activity"
 import { Markdown } from "@app/parts/Markdown"
@@ -8,6 +8,7 @@ import { agentWords, count, stepWords } from "../lib/words"
 import { IconButton } from "../parts/Button"
 import { Guard } from "../parts/Guard"
 import { useValue } from "../parts/hooks"
+import { Sign } from "../parts/Sign"
 import type { Member } from "../state/agents"
 import { all } from "../state/all"
 import { useApp } from "../state/app"
@@ -33,13 +34,11 @@ export function Entries({ chat }: { chat: Chat }) {
   })
 }
 
-const ends = [["finished", CheckCircleIcon], ["failed", XCircleIcon]] as const
-
 // The agents that were done at this point. One that failed is among them if the user left it as it was.
-const Settled = ({ members }: { members: readonly Member[] }) => ends.map(([state, Sign]) => {
+const Settled = ({ members }: { members: readonly Member[] }) => (["finished", "failed"] as const).map((state) => {
   const names = members.filter((member) => member.state === state).map(({ agent }) => agent.title)
   return names.length > 0 && (
-    <p key={state} className="settled"><Sign /><span><span className="strong">{count(names.length, "agent")}{" " + agentWords[state].toLowerCase()}</span> <span className="quiet">{names.join(", ")}</span></span></p>
+    <p key={state} className="settled mono"><Sign state={state} /><span><span className="strong">{count(names.length, "agent")}{" " + agentWords[state].toLowerCase()}</span> <span className="quiet">{names.join(", ")}</span></span></p>
   )
 })
 
@@ -55,7 +54,7 @@ interface EntryProps {
 
 const EntryView = memo(function EntryView({ chat, entry, took, last, grows }: EntryProps) {
   switch (entry.type) {
-    case "message": return entry.role === "user" ? <Bubble message={entry} /> : <Reply message={entry} grows={grows} />
+    case "message": return entry.role === "user" ? <Said message={entry} /> : <Reply message={entry} grows={grows} />
     case "heading": return <Turn chat={chat} heading={entry} />
     case "tools": return <Tools chat={chat} group={entry} />
     case "plan": return <PlanView chat={chat} plan={entry} />
@@ -65,10 +64,11 @@ const EntryView = memo(function EntryView({ chat, entry, took, last, grows }: En
   }
 })
 
-const Bubble = ({ message }: { message: Message }) => (
+// What the user wrote, behind the prompt of the message field.
+const Said = ({ message }: { message: Message }) => (
   <>
     <h2 className="unseen">You</h2>
-    <div className="bubble">{useStore(message.state).shown}</div>
+    <div className="said"><span className="prompt" />{useStore(message.state).shown}</div>
   </>
 )
 
@@ -132,27 +132,26 @@ function Tools({ chat: { conversation }, group }: { chat: Chat; group: ToolGroup
   return (
     <div className="tools">
       <button type="button" className="fold" aria-expanded={open} onClick={toggle}>
-        <WrenchIcon />{count(calls.length, "tool call")}{failed > 0 && <span className="bad">{failed} failed</span>}<CaretRightIcon size={12} className="caret" />
+        <Sign state={states.some(({ status }) => status === "inProgress") ? "working" : failed ? "failed" : "finished"} />{count(calls.length, "tool call")}{failed > 0 && <span className="state" data-state="failed">{failed} failed</span>}<CaretRightIcon size={12} className="caret" />
       </button>
-      {open && <ul role="list" className="rail">{calls.map((call) => <li key={call.key}><Call conversation={conversation} call={call} /></li>)}</ul>}
+      {open && <ul role="list" className="branches">{calls.map((call) => <li key={call.key}><Call conversation={conversation} call={call} /></li>)}</ul>}
     </div>
   )
 }
 
-const signs = { completed: CheckIcon, inProgress: RecordIcon, pending: CircleIcon }
+const signs = { completed: "finished", inProgress: "working", pending: "queued" } as const
 
 function PlanView({ chat: { conversation }, plan }: { chat: Chat; plan: Plan }) {
   const { steps, done, open } = useStore(plan.state)
   return (
     <div className="tools">
       <button type="button" className="fold" aria-expanded={open} onClick={() => conversation.toggle(plan, !open)}>
-        <ListChecksIcon />Plan · {done} of {steps.length} steps<CaretRightIcon size={12} className="caret" />
+        <Sign state={done < steps.length ? "working" : "finished"} share={done / steps.length} />Plan · {done} of {steps.length} steps<CaretRightIcon size={12} className="caret" />
       </button>
-      {open && <ol role="list" className="rail">{steps.map(({ step, status }, i) => {
-        const Sign = signs[status]
+      {open && <ol role="list" className="branches">{steps.map(({ step, status }, i) => (
         // oxlint-disable-next-line react/no-array-index-key -- Two steps can have the same text, and only their place tells them apart.
-        return <li key={i} className="step" data-status={status}><Sign size={14} />{step}<span className="unseen">, {stepWords[status]}</span></li>
-      })}</ol>}
+        <li key={i} className="step" data-status={status}><Sign state={signs[status]} />{step}<span className="unseen">, {stepWords[status]}</span></li>
+      ))}</ol>}
     </div>
   )
 }

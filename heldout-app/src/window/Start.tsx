@@ -28,7 +28,7 @@ export function Start({ chat }: { chat: Chat }) {
     <div className="start">
       <div className="column">
         <h2>New job in <Project chat={chat} /></h2>
-        <Composer chat={chat} placeholder="Describe what should change" onSend={() => {}} />
+        <Composer chat={chat} placeholder="Describe the job" onSend={() => {}} />
         <p className="quiet">The Orchestrator splits the job into tasks, starts an agent for each one and checks the work before it accepts it. It asks you when only you can decide.</p>
         <h3 className="small strong quiet">Examples</h3>
         <ul role="list">{examples.map((example) => (

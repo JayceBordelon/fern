@@ -21,6 +21,7 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "tsBuildInfoFile": "node_modules/.tmp/page.tsbuildinfo",
     "paths": {
       "@app/*": ["../desktop/app/src/*"],

@@ -46,14 +46,15 @@ export function Composer({ chat, onSend, placeholder }: { chat: Chat; onSend: ()
         </ul>
       )}
       <div className="field-row">
+        <span className="prompt" />
+        <div className="grow" data-text={text}>
+          <textarea ref={app.field} rows={1} value={text} placeholder={placeholder} aria-label={placeholder} onChange={(event) => chat.draft.patch({ text: event.target.value })} onKeyDown={press} />
+        </div>
         <IconButton label="Attach files" side="top" icon={PaperclipIcon} onClick={() => picker.current?.click()} />
         <input ref={picker} type="file" multiple hidden onChange={({ target }) => {
           chat.draft.patch({ files: [...new Set([...files, ...[...(target.files ?? [])].map(({ name }) => name)])] })
           target.value = ""
         }} />
-        <div className="grow" data-text={text}>
-          <textarea ref={app.field} rows={1} value={text} placeholder={placeholder} aria-label={placeholder} onChange={(event) => chat.draft.patch({ text: event.target.value })} onKeyDown={press} />
-        </div>
         <ModelMenu choice={chat.choice} />
         {canStop && <IconButton label="Stop" keys="esc" side="top" icon={StopIcon} className="send" onClick={() => {
           chat.react.stop()

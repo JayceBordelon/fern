@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vitest/config"
 import shell from "../desktop/src-tauri/tauri.conf.json" with { type: "json" }
+import { signs } from "./signs.ts"
 
 const app = fileURLToPath(new URL("../desktop/app/src", import.meta.url))
 
@@ -11,7 +12,7 @@ const policy = shell.app.security.csp, nonce = "reload"
 const developing = policy.replace("connect-src", `script-src 'self' 'nonce-${nonce}'; connect-src 'self' ws://127.0.0.1:*`)
 
 export default defineConfig(({ command }) => ({
-  plugins: [react()],
+  plugins: [react(), signs()],
   // The build also works from another folder.
   base: "./",
   resolve: {

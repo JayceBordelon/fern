@@ -45,7 +45,7 @@ function Talk({ chat, height }: { chat: Chat; height: number }) {
           <Work chat={chat} limit={fit(height, taken)} back={follower && <Newest follower={follower} />} />
           <div ref={low}>
             <Ask chat={chat} />
-            <Composer chat={chat} placeholder={asked ? "Answer or message the Orchestrator" : "Message the Orchestrator"} onSend={() => follower?.follow()} />
+            <Composer chat={chat} placeholder={asked ? "Answer or write a message" : "Message the Orchestrator"} onSend={() => follower?.follow()} />
           </div>
         </div>
       </div>

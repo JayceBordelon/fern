@@ -29,7 +29,7 @@ test("The oldest question stands above the message box until the user gives one 
   pass(5000)
   expect(texts(".agent")).toEqual(["AlphaWorkingReading your answer", "BetaWorkingReading your answer"])
   // Each question stays above its answer.
-  expect(texts("[role=log] > :is(.bubble, .reply)")).toEqual([
+  expect(texts("[role=log] > :is(.said, .reply)")).toEqual([
     "It matters.", "It matters.", "Should Alpha go on?", "No", "No, do not go on", "Should Beta go on?", "Yes",
     "Passed on.", "This preview only knows the offered answers.", "Passed on.",
   ])
@@ -43,9 +43,9 @@ test("Enter sends, unless it makes a new line or ends a word of an input method"
   press("Enter", { isComposing: true })
   // WebKit sends this one after the word has ended.
   press("Enter", { keyCode: 229 })
-  expect(texts(".bubble")).toEqual([])
+  expect(texts(".said")).toEqual([])
   press("Enter")
-  expect(texts(".bubble")).toEqual(["Go"])
+  expect(texts(".said")).toEqual(["Go"])
   expect(one("textarea")).toHaveProperty("value", "")
 })
 
@@ -147,7 +147,7 @@ test("A reply is busy until it is complete, also while the user answers and writ
     write(text)
     press("Enter")
   }
-  expect(texts("[role=log] > :is(.bubble, .reply)").slice(2)).toEqual(["Go on?", "Yes", "And then?"])
+  expect(texts("[role=log] > :is(.said, .reply)").slice(2)).toEqual(["Go on?", "Yes", "And then?"])
   expect(busy()).toEqual(["true", "false"])
   pass(20_000)
   expect(busy()).toEqual(["false", "false", "false", "false"])
@@ -166,7 +166,7 @@ test("Escape stops a reply, and Continue brings back that one and nothing else",
   click("Continue")
   expect(document.activeElement).toBe(one("textarea"))
   pass(20_000)
-  expect(texts(".bubble, .ending")).toEqual(["Hello", "Stopped after <1s", "Worked for 2s"])
+  expect(texts(".said, .ending")).toEqual(["Hello", "Stopped after <1s", "Worked for 2s"])
 })
 
 test("Tool calls stay folded until one fails, and from then on the reader decides", () => {
@@ -182,8 +182,8 @@ test("Tool calls stay folded until one fails, and from then on the reader decide
   pass(500)
   expect(texts(".tools")).toEqual(["2 tool calls"])
   pass(1500)
-  expect(texts(".tools > *")).toEqual(["3 tool calls1 failed", "Read filea.tsRead fileb.tsRun commandnpm testFailed"])
-  click("Run commandnpm testFailed")
+  expect(texts(".tools > *")).toEqual(["3 tool calls1 failed", "Read filea.tsRead fileb.tsRun commandnpm testfailed"])
+  click("Run commandnpm testfailed")
   expect(one(".output")).toMatchObject({ textContent: "1 test fails.", tabIndex: 0 })
   click("3 tool calls1 failed")
   pass(2500)
