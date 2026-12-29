@@ -10,24 +10,27 @@ The app's [Settings](app.md#settings) cover the model, effort, appearance, folde
 ```text
 config folder
 ├── preferences.json        default model of the fern command
-├── config.json             workspace, limits, keep awake and learning
+├── config.json             workspace, limits, learning, keep awake
 └── session.json            your sign-in, private
 state folder
-├── fern.db                 conversation, tasks and their results, messages,
-│                           Event log, notes
+├── fern.db                 conversation, tasks and their results,
+│                           messages, Event log, notes
 ├── fern.db.broken-<n>      a damaged database, moved aside
 ├── daemon.lock             locked by the running daemon
 ├── daemon.log              daemon log
-├── stopped                 written by `fern stop`, gone once a daemon starts
+├── stopped                 written by `fern stop`, gone once
+│                           a daemon starts
 ├── desktop-failures.json   app problems
-├── commands/<run>/         long outputs of commands you ran in the chat
+├── commands/<run>/         long outputs of commands you ran
+│                           in the chat
 ├── awake                   renewed while a closed Mac is kept awake
 └── ipc/                    private sockets and telemetry key
 workspace
 ├── repos/<owner>/<repo>    checkouts Heldout never prunes
 └── runs/<run>/
     ├── <agent>/            a writer's worktree or copy
-    ├── <agent>.repo        the repository of a worktree, to bring it back
+    ├── <agent>.repo        the repository of a worktree,
+    │                       to bring it back
     └── tmp/                shared temporary files
 ```
 

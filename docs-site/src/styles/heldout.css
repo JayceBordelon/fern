@@ -108,7 +108,7 @@ starlight-menu-button button {
 .pages, .pages ul { padding: 0; list-style: none }
 .pages { --row: var(--control-m); font: var(--ui) / var(--row) var(--mono) }
 .pages > .group { margin-top: var(--space-l) }
-.pages a { display: block; margin-inline: calc(-1 * var(--space-xs)); padding-inline: var(--space-xs); border-radius: var(--round); color: var(--quiet); text-decoration: none }
+.pages a { display: block; margin-inline: calc(-1 * var(--space-xs)); padding: calc((var(--row) - var(--ui-line)) / 2) var(--space-xs); border-radius: var(--round); color: var(--quiet); line-height: var(--ui-line); text-decoration: none }
 .pages a:hover { background: var(--hover); color: var(--text) }
 .pages a:active { background: var(--pressed) }
 .pages a[aria-current] { background: var(--chosen); color: var(--text) }
@@ -186,7 +186,7 @@ h1#_top { margin: 0; line-height: 40px; letter-spacing: -0.025em }
 .expressive-code .is-terminal:not(.has-title) .header { display: none }
 .expressive-code .is-terminal:not(.has-title) pre { border-top: 1px solid var(--border); border-radius: var(--round-large) }
 /* Leaves room for the Copy button. */
-.expressive-code .ec-line:first-child .code { padding-inline-end: 56px }
+.expressive-code .ec-line:first-child .code { padding-inline-end: 60px }
 .expressive-code .copy { inset: 1px 1px auto auto; padding: 7px 7px 0 0 }
 .expressive-code .copy button {
   width: auto; height: var(--control-m); padding: 0; border-radius: var(--round); background: none; color: var(--quiet); opacity: 1;

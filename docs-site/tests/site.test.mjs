@@ -178,7 +178,8 @@ test("a download gives every system its own file, then a prompt for the visitor'
 
 test("every page fits every screen, with one main heading, every control in reach and a clean console",async () => {
   const wrong = []
-  await Promise.all([320,390,900,1440,1920].map(async width => {
+  // 800 and 1152 are the narrowest with two and with three columns.
+  await Promise.all([320,390,800,900,1152,1440,1920].map(async width => {
     const page = await open({width})
     let path
     const note = what => wrong.push(path+" at "+width+": "+what)
