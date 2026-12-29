@@ -371,6 +371,26 @@ test("the arrow keys lead from the step with the focus to its neighbors",async (
   }
 })
 
+// Opens a page of the docs on a phone.
+async function phone(path, scripts, use) {
+  const page = await open({width:390,height:844,scripts})
+  try {
+    await page.go(site.origin+path)
+    return await use(page)
+  } finally {
+    await page.close()
+  }
+}
+
+test("How it works shows the animation, and only the link to its steps where scripts are off",async () => {
+  const look = page => page.evaluate(`({
+    animation:document.querySelector(".fern-diagram iframe").checkVisibility(),
+    link:document.querySelector(".fern-diagram a").getBoundingClientRect().bottom < innerHeight
+  })`)
+  assert((await phone("/docs/how-it-works/",true,look)).animation)
+  assert.deepEqual(await phone("/docs/how-it-works/",false,look),{animation:false,link:true})
+})
+
 // Runs in the page. Returns the lowest contrast of the text in an element and that of its focus ring.
 const measure = `function() {
   const canvas = document.createElement("canvas").getContext("2d",{willReadFrequently:true})

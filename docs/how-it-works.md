@@ -10,7 +10,7 @@ Every agent runs as its own process, and a daemon on your computer carries the m
   <p><a data-fern-diagram-open href="/docs/architecture/">Open full screen</a></p>
 </div>
 
-<script src="/docs/architecture/embed.js" defer></script>
+<script src="/docs/architecture/embed.js"></script>
 
 Choose a flow at the top, then step through it. The address changes with each step, so `/docs/how-it-works/#peer/2` links to the second step of a message between two agents. The [full screen version](/docs/architecture/) also names each part's source file.
 

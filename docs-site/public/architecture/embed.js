@@ -1,5 +1,6 @@
 // Puts the architecture diagram into the How it works page. The frame is same origin, so the two pages talk through postMessage.
 // The page owns the theme and the address. The frame sizes itself to its content and reports each step it takes.
+// It runs right below the frame, without defer, so the text that follows does not jump once the frame is there.
 (() => {
   const frame = document.querySelector("iframe[data-fern-diagram]");
   const open = document.querySelector("a[data-fern-diagram-open]");
