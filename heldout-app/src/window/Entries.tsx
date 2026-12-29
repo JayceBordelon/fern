@@ -6,6 +6,7 @@ import type { Ending, Entry, Heading, Message, Plan, ToolGroup } from "@app/stat
 import { useStore } from "@app/state/use"
 import { count } from "../lib/words"
 import { IconButton } from "../parts/Button"
+import { useApp } from "../state/app"
 import type { Chat } from "../state/chat"
 import { Call } from "./Call"
 
@@ -13,7 +14,7 @@ export function Entries({ chat }: { chat: Chat }) {
   const entries = useStore(chat.conversation.live), settled = useStore(chat.agents.settled), finished = useStore(chat.finished)
   return entries.map((entry) => (
     <Fragment key={entry.key}>
-      <EntryView chat={chat} entry={entry} took={finished.get(entry.key)} />
+      <EntryView chat={chat} entry={entry} took={finished.get(entry.key)} last={entry === entries.at(-1)} />
       {settled.has(entry.key) && <Settled names={settled.get(entry.key)!} />}
     </Fragment>
   ))
@@ -29,15 +30,16 @@ interface EntryProps {
   entry: Entry
   // How long the work took that ends here.
   took: number | undefined
+  last: boolean
 }
 
-const EntryView = memo(function EntryView({ chat, entry, took }: EntryProps) {
+const EntryView = memo(function EntryView({ chat, entry, took, last }: EntryProps) {
   switch (entry.type) {
     case "message": return <MessageView message={entry} />
     case "heading": return <Turn chat={chat} heading={entry} />
     case "tools": return <Tools chat={chat} group={entry} />
     case "plan": return <PlanView chat={chat} plan={entry} />
-    case "ending": return <End chat={chat} ending={entry} took={took} />
+    case "ending": return <End chat={chat} ending={entry} took={took} last={last} />
     case "note": return <p className="quiet note">{entry.text}</p>
     default: return null
   }
@@ -59,8 +61,8 @@ function Turn({ chat, heading: { model, effort, cause: [cause] } }: { chat: Chat
 }
 
 // Below a reply that stopped, or that ends the work. While agents go on, a reply is no end.
-function End({ chat, ending: { status, text, copy }, took }: { chat: Chat; ending: Ending; took: number | undefined }) {
-  const [copied, setCopied] = useState(false), stopped = status === "interrupted"
+function End({ chat, ending: { status, text, copy }, took, last }: Omit<EntryProps, "entry"> & { ending: Ending }) {
+  const app = useApp(), [copied, setCopied] = useState(false), stopped = status === "interrupted"
   if (!stopped && took === undefined) return null
   return (
     <footer className="ending small quiet">
@@ -71,7 +73,10 @@ function End({ chat, ending: { status, text, copy }, took }: { chat: Chat; endin
           setTimeout(() => setCopied(false), 1500)
         })
       }} />}
-      {stopped && <button type="button" className="button" onClick={() => chat.react.send("Go on.")}>Continue</button>}
+      {stopped && last && <button type="button" className="button" onClick={() => {
+        chat.react.send("Go on.")
+        app.focusField()
+      }}>Continue</button>}
     </footer>
   )
 }

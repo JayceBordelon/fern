@@ -38,12 +38,12 @@ export function Work({ chat, limit, back }: WorkProps) {
 function Status({ chat, members }: { chat: Chat; members: readonly Member[] }) {
   const { phase, label, elapsed } = useStore(chat.conversation.status), last = useStore(chat.conversation.live).at(-1), asked = useStore(chat.questions).length > 0
   const works = members.some(({ state }) => state === "working" || state === "returned"), stopped = last?.type === "ending" && last.status === "interrupted"
-  const waits = !members.length ? "" : stopped ? "Waiting for you to continue" : asked && !works ? "Waiting for your answer" : "Waiting for agents"
+  const waits = !members.length ? "" : stopped ? "Waiting for you to continue…" : asked && !works ? "Waiting for your answer…" : "Waiting for agents…"
   return (
     <>
-      {phase ? <><span className="strong">{label}</span><span className="quiet small number">{elapsed}</span></> : waits && <span className="strong">{waits}…</span>}
-      {/* Every tool call changes the line above, which is too much to hear. */}
-      <span role="status" className="unseen">{phase ? "Working" : waits}</span>
+      {/* Every tool call changes the label, which is too much to hear. */}
+      <span role="status" className={phase ? "unseen" : "strong"}>{phase ? "Working" : waits}</span>
+      {phase && <><span className="strong">{label}</span><span className="quiet small number">{elapsed}</span></>}
     </>
   )
 }

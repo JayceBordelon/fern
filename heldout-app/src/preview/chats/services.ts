@@ -32,7 +32,8 @@ const task = ({ key, title, tests, start, slow = 1, ...more }: Service): Task =>
       ...(key === "exports" && { failed: "8,880 requests, 312 failed. Downloads of more than 64 MB are cut off." }),
     },
   ],
-  accepted: `**${title}** is accepted, all 3 checks pass.`, ...more,
+  // An answer of the user adds a check.
+  accepted: `**${title}** is accepted, all ${more.question ? 4 : 3} checks pass.`, ...more,
 })
 
 const now = "Move it now", later = "Wait for both banks"
@@ -98,7 +99,7 @@ export function services(playback: Playback) {
       },
     },
   })
-  const crew = new Crew(job, [...list.map(task), delivery, ledger, ...helpers], () => `${answer === later ? "Nine of ten" : "All ten"} services run on Node 24, and none of them went down.
+  const crew = new Crew(job, [...list.map(task), ledger, delivery, ...helpers], () => `${answer === later ? "Nine of ten" : "All ten"} services run on Node 24, and none of them went down.
 
 - **Exports:** large downloads were cut off on Node 24. That is fixed.
 - **Image resizer:** needs sharp 0.34.2. All pictures are the same as before.

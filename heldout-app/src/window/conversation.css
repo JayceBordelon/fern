@@ -5,7 +5,7 @@
 /* Reading. */
 .bubble {
   width: fit-content; max-width: 80%; margin: 28px 0 24px auto; padding: 10px 16px; border-radius: 16px;
-  background: var(--bubble); font-size: var(--body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bubble); font-size: var(--body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap-style: pretty;
 }
 [role="log"] > .bubble:first-child { margin-top: 8px }
 .reply { max-width: 680px; font-size: var(--body); line-height: 24px; overflow-wrap: anywhere }
@@ -29,7 +29,7 @@
 .note { margin: 12px 0 }
 /* Two rows high, as what it replaces above the message box. So the text keeps its place. */
 .settled { display: flex; gap: 8px; margin: 14px 0 18px; padding: 2px 0; line-height: 20px }
-.settled svg { flex: none; margin-top: 2.5px; color: var(--quiet) }
+.settled svg { flex: none; margin-top: 2px; color: var(--quiet) }
 .settled .strong { margin-right: 4px }
 .ending { display: flex; align-items: center; gap: 6px; margin-top: 8px; min-height: 32px }
 
