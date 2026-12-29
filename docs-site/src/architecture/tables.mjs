@@ -41,7 +41,7 @@ export const tables = [
     ]},
   ]},
   {title: "Source files", columns: ["Part", "Files", "Start at"], below: [
-    "Checked against the code on 22 December 2026.",
+    "Checked against the code on 29 December 2026.",
   ], parts: [
     {folder: "desktop/ui", rows: [
       ["Agent tree", "`tree.js` `outline.js` `flights.js`", "`createTree` `outline` `createFlights`"],
@@ -58,7 +58,7 @@ export const tables = [
       ["Session", "`session.rs` `store/session.rs`", "`run` `call` `session_write`"],
       ["Orchestrator process", "`lead.rs` `lead/stream.rs`", "`drive` `deliver`"],
       ["Task queue", "`tasks.rs`", "`task_queue` `dispatch` `settle` `resume_parents`"],
-      ["Agent processes", "`workers.rs`", "`claim` `launch` `monitor` `park`"],
+      ["Agent processes", "`workers.rs`", "`claim` `launch_task` `launch_prepared` `monitor` `park`"],
       ["Messages", "`workers/mailbox.rs` `daemon/messages.rs`", "`tell_worker` `deliver` `tell_parent`"],
       ["SQLite store", "`store.rs` `store/messages.rs`", "`write` `check_peer`"],
       ["Harness launch", "`harness.rs`", "`desktop_stream` `desktop_codex` `worker`"],
