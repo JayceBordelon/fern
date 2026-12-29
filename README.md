@@ -1,8 +1,8 @@
-# Fern
+# Heldout
 
-Fern is a desktop app for Claude Code, Codex and Antigravity. You talk to one Orchestrator, which queues bigger work for agents that you can watch and checks their results against written criteria.
+Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one Orchestrator, which queues bigger work for agents that you can watch and checks their results against written criteria.
 
-[How Fern learns](docs/learning.md) from work that goes wrong and from the preferences you save.
+[How Heldout learns](docs/learning.md) from work that goes wrong and from the preferences you save.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/app-window-dark.svg">

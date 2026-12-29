@@ -1,11 +1,12 @@
 // Adapts repo docs/*.md for Starlight while keeping them valid standalone Markdown on GitHub.
+import { diagrams } from '../diagrams/index.mjs'
 import { ROOT_PAGES } from './root-pages.mjs'
 
 const REPO_BLOB = 'https://github.com/JayceBordelon/fern/blob/main/'
 
 // Diagrams use <picture> so GitHub can follow the color scheme.
 const PICTURE =
-  /^<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)">\s*<img src="([^"]+)" alt="([^"]+)"(?: width="\d+")?>\s*<\/picture>$/
+  /^<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="diagrams\/([\w-]+)-dark\.svg">\s*<img src="diagrams\/\1-light\.svg" alt="([^"]+)" width="\d+">\s*<\/picture>$/
 
 function walk(node, visit) {
   visit(node)
@@ -14,20 +15,13 @@ function walk(node, visit) {
   }
 }
 
-// Starlight has its own theme toggle, so keep both images and hide one with its classes.
-function themedImages(node) {
-  const match = node.value.trim().match(PICTURE)
-  if (!match) throw new Error(`Unsupported picture markup: ${node.value}`)
-  const [, dark, light, alt] = match
-  const image = (url, className) => ({
-    type: 'image',
-    url,
-    alt,
-    data: { hProperties: { class: className } },
-  })
-  node.type = 'paragraph'
-  node.children = [image(dark, 'light:sl-hidden'), image(light, 'dark:sl-hidden')]
-  delete node.value
+// A drawing in the page itself takes its colors and fonts, and has a second one for a narrow column.
+function drawing(node) {
+  const [, name, alt] = node.value.trim().match(PICTURE) ?? []
+  if (!diagrams[name]) throw new Error(`Unsupported picture markup: ${node.value}`)
+  const { wide, narrow } = diagrams[name]
+  const drawings = [wide, narrow].map(({ width, height, body }) => `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" aria-hidden="true">${body}</svg>`)
+  node.value = `<div class="drawing" role="img" aria-label="${alt}">${drawings.join('')}</div>`
 }
 
 // A narrow column would otherwise break a flag between its dashes.
@@ -42,6 +36,17 @@ function keepFlagsWhole(node) {
   }
 }
 
+const textOf = (node) => node.value ?? node.children.map(textOf).join('')
+
+// On a narrow page the cells of a row stand below each other, each beside the heading of its column.
+function labelCells({ children: [head, ...rows] }) {
+  if (head.children.length < 3) return
+  const labels = head.children.map(textOf)
+  for (const { children } of rows) {
+    for (const [i, cell] of children.entries()) cell.data = { hProperties: { 'data-label': labels[i] } }
+  }
+}
+
 export function remarkFernDocs() {
   return (tree) => {
     if (Array.isArray(tree.children)) {
@@ -52,8 +57,9 @@ export function remarkFernDocs() {
     }
 
     walk(tree, (node) => {
-      if (node.type === 'html' && node.value.startsWith('<picture')) themedImages(node)
+      if (node.type === 'html' && node.value.startsWith('<picture')) drawing(node)
       if (node.type === 'inlineCode') keepFlagsWhole(node)
+      if (node.type === 'table') labelCells(node)
       if (node.type !== 'link' || typeof node.url !== 'string') return
       const url = node.url
       if (/^(?:[a-z]+:|#|\/)/i.test(url)) return

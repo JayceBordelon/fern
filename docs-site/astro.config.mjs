@@ -1,42 +1,12 @@
-import { copyFileSync, readFileSync } from 'node:fs'
 import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
+import { copyLogo, iconsInDev, writeSigns } from './src/icons.mjs'
 import { agentPages } from './src/plugins/agent-pages.mjs'
 import { remarkFernDocs } from './src/plugins/remark-fern-docs.mjs'
 
-// Use the brand mark for the favicon in both dev and static builds.
-function fernAssets() {
-  const source = new URL('../assets/fern-mark.svg', import.meta.url)
-  return {
-    name: 'fern-assets',
-    hooks: {
-      'astro:config:setup'({ updateConfig }) {
-        updateConfig({
-          vite: {
-            plugins: [
-              {
-                name: 'fern-favicon-dev',
-                configureServer(server) {
-                  server.middlewares.use((req, res, next) => {
-                    if (req.url === '/docs/fern-mark.svg') {
-                      res.setHeader('content-type', 'image/svg+xml')
-                      res.end(readFileSync(source))
-                      return
-                    }
-                    next()
-                  })
-                },
-              },
-            ],
-          },
-        })
-      },
-      'astro:build:done'({ dir }) {
-        copyFileSync(source, new URL('./fern-mark.svg', dir))
-      },
-    },
-  }
-}
+const home = new URL('../site/', import.meta.url)
+writeSigns(home)
+copyLogo(home)
 
 export default defineConfig({
   site: 'https://fern-agent.com',
@@ -46,17 +16,11 @@ export default defineConfig({
   markdown: {
     remarkPlugins: [remarkFernDocs],
   },
+  vite: { plugins: [iconsInDev] },
   integrations: [
     starlight({
-      title: 'fern',
+      title: 'Heldout',
       disable404Route: true, // Vercel serves site/404.html for the whole domain.
-      favicon: '/fern-mark.svg',
-      // The wordmark already spells the name, so the title is only read aloud.
-      logo: {
-        dark: '../assets/fern-wordmark-dark.svg',
-        light: '../assets/fern-wordmark-light.svg',
-        replacesTitle: true,
-      },
       pagefind: true,
       social: [
         {
@@ -69,42 +33,52 @@ export default defineConfig({
         baseUrl: 'https://github.com/JayceBordelon/fern/edit/main/docs-site/',
       },
       routeMiddleware: './src/route-data.mjs',
-      customCss: ['./src/styles/fern.css'],
+      // One theme for the app, the home page and the docs. The last file leads Starlight to it.
+      customCss: ['../site/tokens.css', '@fontsource-variable/geist/wght.css', '@fontsource-variable/geist-mono/wght.css', './src/styles/heldout.css'],
       components: {
+        MobileMenuToggle: './src/components/MobileMenuToggle.astro',
+        Sidebar: './src/components/Sidebar.astro',
+        SiteTitle: './src/components/SiteTitle.astro',
+        SocialIcons: './src/components/SocialIcons.astro',
         ThemeProvider: './src/components/ThemeProvider.astro',
         ThemeSelect: './src/components/ThemeSelect.astro',
       },
       expressiveCode: {
         themes: ['vitesse-dark', 'vitesse-light'],
+        // Long lines wrap as in the app. Folder trees scroll.
+        defaultProps: { wrap: true, hangingIndent: 2, overridesByLang: { text: { wrap: false } } },
         styleOverrides: {
-          borderRadius: '8px',
+          borderRadius: 'var(--round-large)',
           borderWidth: '1px',
-          borderColor: 'var(--sl-color-hairline)',
-          codeBackground: 'var(--fern-code-bg)',
-          codeFontFamily: 'var(--sl-font-mono)',
-          codeFontSize: '0.84375rem',
-          codeLineHeight: '1.6',
-          codePaddingBlock: '0.9rem',
-          codePaddingInline: '1.1rem',
+          borderColor: 'var(--border)',
+          codeBackground: 'var(--window)',
+          codeForeground: 'var(--text)',
+          codeFontFamily: 'var(--mono)',
+          codeFontSize: 'var(--ui)',
+          codeLineHeight: 'var(--ui-line)',
+          codePaddingBlock: 'var(--space-m)',
+          codePaddingInline: 'var(--space-l)',
+          gutterBorderWidth: '0px',
+          uiFontFamily: 'var(--mono)',
+          uiFontSize: 'var(--small)',
           frames: {
             frameBoxShadowCssValue: 'none',
-            editorBackground: 'var(--fern-code-bg)',
-            editorTabBarBackground: 'var(--fern-surface)',
-            editorTabBarBorderBottomColor: 'var(--sl-color-hairline)',
-            terminalBackground: 'var(--fern-code-bg)',
-            terminalTitlebarBackground: 'var(--fern-surface)',
-            terminalTitlebarBorderBottomColor: 'var(--sl-color-hairline)',
-            inlineButtonBackground: 'var(--fern-surface)',
-            inlineButtonBorder: 'var(--sl-color-hairline)',
-            inlineButtonForeground: 'var(--fern-secondary)',
-            inlineButtonBackgroundHoverOrFocusOpacity: '1',
-            tooltipSuccessBackground: 'var(--sl-color-accent)',
-            tooltipSuccessForeground: 'var(--sl-color-text-invert)',
+            editorTabBarBackground: 'var(--window)',
+            editorTabBarBorderBottomColor: 'var(--border)',
+            editorActiveTabBackground: 'var(--window)',
+            editorActiveTabForeground: 'var(--quiet)',
+            editorActiveTabIndicatorTopColor: 'transparent',
+            terminalBackground: 'var(--window)',
+            terminalTitlebarBackground: 'var(--window)',
+            terminalTitlebarForeground: 'var(--quiet)',
+            terminalTitlebarBorderBottomColor: 'var(--border)',
+            tooltipSuccessBackground: 'var(--accent)',
+            tooltipSuccessForeground: 'var(--window)',
           },
         },
       },
       sidebar: [
-        'index',
+        { slug: 'index', label: 'Get started' },
         'learning',
         'app',
         'how-it-works',
@@ -113,7 +87,6 @@ export default defineConfig({
         { label: 'Privacy and terms', items: ['privacy', 'terms'] },
       ],
     }),
-    fernAssets(),
     agentPages(),
   ],
 })

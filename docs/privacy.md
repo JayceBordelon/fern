@@ -5,52 +5,52 @@ description: What leaves your computer, who gets it and how to stop it.
 
 Last changed: 27 December 2026
 
-Fern is a free app that runs coding agents on your computer. This page says what leaves your computer, who gets it and how to stop it.
+Heldout is a free app that runs coding agents on your computer. This page says what leaves your computer, who gets it and how to stop it.
 
 **Who is responsible:** Jayce Bordelon, [bordelonjayce@gmail.com](mailto:bordelonjayce@gmail.com). "I" below means this person.
 
 ## In short
 
-- Fern has no ads, no tracking and no analytics. I don't sell your data or train models with it.
-- You can chat in the desktop app without a Fern account.
+- Heldout has no ads, no tracking and no analytics. I don't sell your data or train models with it.
+- You can chat in the desktop app without a Heldout account.
 - Your conversations stay on your computer and with the model provider you use. I get no copy.
 - This version sends no reports about failed tasks.
 
 ## Your conversations
 
-Fern keeps the text of your conversation in a database on your computer, for as long as the session exists. After `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days. The prompt of each task and a record of how it ended are kept for 180 days, unless you turn off **Keep results of tasks** in Settings, which deletes them.
+Heldout keeps the text of your conversation in a database on your computer, for as long as the session exists. After `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days. The prompt of each task and a record of how it ended are kept for 180 days, unless you turn off **Keep results of tasks** in Settings, which deletes them.
 
-If you run a shell command in the chat with `!`, Fern keeps it with its output as part of the conversation, and deletes both with it.
+If you run a shell command in the chat with `!`, Heldout keeps it with its output as part of the conversation, and deletes both with it.
 
-This text is never uploaded to your Fern account, never synced and never part of a failure report.
+This text is never uploaded to your Heldout account, never synced and never part of a failure report.
 
-Your chats, files, tasks and the output of commands you run with `!` go straight from your computer to the model provider you use (Anthropic, OpenAI or Google), under your own account and their rules. Fern also asks each installed client for its sign-in and plan limits, so that client contacts its provider even while you chat with another one. While the window is closed, the Orchestrator can go on working on your own Claude, Codex or Antigravity plan. See [what leaves and what stays](account.md#what-leaves-your-computer).
+Your chats, files, tasks and the output of commands you run with `!` go straight from your computer to the model provider you use (Anthropic, OpenAI or Google), under your own account and their rules. Heldout also asks each installed client for its sign-in and plan limits, so that client contacts its provider even while you chat with another one. While the window is closed, the Orchestrator can go on working on your own Claude, Codex or Antigravity plan. See [what leaves and what stays](account.md#what-leaves-your-computer).
 
 ## If you sign in
 
 | What | Why | Kept |
 |---|---|---|
-| Email, name, picture and account ID from Google | To know the account is yours. Fern uses only the email and the ID. Google sends the rest with them | Until your account is deleted |
+| Email, name, picture and account ID from Google | To know the account is yours. Heldout uses only the email and the ID. Google sends the rest with them | Until your account is deleted |
 | Sign-in times, IP address and browser details | To run and protect the sign-in | With your account. Supabase's logs can keep a copy longer. Write to me and I will tell you how long |
 | Your default model and sharing setting | To use the same settings on all your computers | Until your account is deleted |
 
-Fern never gets your Google password and cannot read your mail or files. It uses Google data only for what this page describes, following the Google API Services User Data Policy, including Limited Use.
+Heldout never gets your Google password and cannot read your mail or files. It uses Google data only for what this page describes, following the Google API Services User Data Policy, including Limited Use.
 
 If Supabase holds a backup, your data stays in it until that backup expires.
 
-**Legal basis:** I need this to give you the account you asked for. For IP addresses and logs it is my legitimate interest in keeping Fern safe.
+**Legal basis:** I need this to give you the account you asked for. For IP addresses and logs it is my legitimate interest in keeping Heldout safe.
 
 ## Failure reports
 
 Sharing failure reports is not available in this version. It sends none, and it deletes any that an earlier version left waiting on your computer. Reports saved from earlier versions are deleted after at most 180 days, or sooner if you ask.
 
-An earlier version with sharing on still tries to send reports. Update Fern to stop that.
+An earlier version with sharing on still tries to send reports. Update Heldout to stop that.
 
-Fern still [learns from failures](learning.md#when-a-task-goes-wrong) on your own computer.
+Heldout still [learns from failures](learning.md#when-a-task-goes-wrong) on your own computer.
 
 ## Who can see it
 
-- **Other Fern users:** no.
+- **Other Heldout users:** no.
 - **Me:** I run the database, so I can technically open what is in it. I do so only to fix a fault, answer your request or follow the law.
 - **Supabase** stores accounts for me, under the data agreement in its terms. Write to me to learn the region.
 - **Google** handles the sign-in.
@@ -74,11 +74,11 @@ You can ask me for a copy of your data, to correct or delete it, to limit or obj
 
 Not happy? Tell me at the same address. I confirm complaints within 30 days. In the EU you can also complain to your data protection authority, in the UK to the Information Commission.
 
-Fern makes no decisions about you by computer alone.
+Heldout makes no decisions about you by computer alone.
 
 ## Age
 
-Fern accounts are for people of 16 or older. If a younger person has an account, write to me and I will delete it.
+Heldout accounts are for people of 16 or older. If a younger person has an account, write to me and I will delete it.
 
 ## If something goes wrong
 
@@ -86,7 +86,7 @@ If your data leaks, I will tell you and the authorities as the law requires.
 
 ## Changes
 
-I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Fern asks you first.
+I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Heldout asks you first.
 
-- **27 December 2026:** You can run shell commands in the chat with `!`. Fern keeps them and their output on your computer, and your model provider gets up to 30,000 characters of each output.
-- **25 December 2026:** Fern keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.
+- **27 December 2026:** You can run shell commands in the chat with `!`. Heldout keeps them and their output on your computer, and your model provider gets up to 30,000 characters of each output.
+- **25 December 2026:** Heldout keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.

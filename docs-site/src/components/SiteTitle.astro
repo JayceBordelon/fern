@@ -1,0 +1,8 @@
+---
+import Logo from './Logo.astro'
+
+const { siteTitleHref } = Astro.locals.starlightRoute
+---
+
+<Logo />
+<a class="part" href={siteTitleHref}>Docs</a>

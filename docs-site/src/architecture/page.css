@@ -1,0 +1,217 @@
+/* Every color, both fonts and the signs come from site/tokens.css, the theme of the app. */
+
+*, ::before, ::after { box-sizing: border-box }
+body { --margin: clamp(16px, 3.5vw, var(--space-xl)); margin: 0; background: var(--window); color: var(--text); font: var(--regular) var(--body) / var(--body-line) var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility }
+h1, h2, h3, p, ol, ul, figure { margin: 0; padding: 0 }
+ol, ul { list-style: none }
+button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer }
+code { font: var(--ui) var(--mono) }
+::selection { background: var(--selection) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--round) }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+.wrap { max-width: 1000px; margin: 0 auto; padding: 0 var(--margin) }
+
+.bar { display: flex; align-items: center; gap: var(--space-m); height: calc(var(--bar) + 1px); padding: 0 var(--margin); border-bottom: 1px solid var(--border); font-size: 14px }
+.bar > :not(.name) { display: flex; align-items: center; min-height: 44px; color: var(--quiet); text-decoration: none }
+.bar > :not(.name):hover { color: var(--text) }
+/* On the line of the name in the logo, which is larger. */
+.bar > .name + a { padding-top: 5px }
+#theme { margin-left: auto }
+h1 { margin: 40px 0 var(--space-xl); font-size: 32px; font-weight: var(--strong); line-height: 40px; letter-spacing: -0.025em; text-wrap: balance }
+h2 { font-size: var(--title); font-weight: var(--strong); line-height: var(--title-line); letter-spacing: -0.01em }
+
+.tabs { display: flex; gap: var(--space-xl); border-bottom: 1px solid var(--border); white-space: nowrap }
+.tabs button { min-height: 36px; margin-bottom: -1px; border-bottom: 1px solid transparent; color: var(--quiet); font-size: 14px }
+.tabs button:hover { color: var(--text) }
+.tabs [aria-selected="true"] { border-color: var(--text); color: var(--text) }
+.short { display: none }
+
+/* The picture on the left with its buttons below, the words on the right. */
+.stage { display: grid; grid-template: auto 1fr / 390px minmax(0, 1fr); column-gap: clamp(28px, 4.8vw, 48px); margin-top: var(--space-l) }
+.map { grid-area: 1 / 1; min-height: calc(var(--most) * 2 * var(--line)) }
+.nav { grid-area: 2 / 1 }
+.words { grid-area: 1 / 2 / span 2 }
+
+/* The daemon and everybody who is connected to it, in the look of the panel with the agents. No line has more than 50 characters. */
+.map { --line: 20px; container-type: inline-size; user-select: none; -webkit-user-select: none }
+.lines { position: relative; font: min(13px, 100cqi / 30) / var(--line) var(--mono) }
+.line { --branch: 2ch; --from: 0px; --here: var(--edge); --along: var(--edge); position: relative; height: 0; padding-left: calc(var(--branch) + 1ch); visibility: hidden; transition: height 0.16s }
+.line.open { height: calc(2 * var(--line)); visibility: visible }
+.root { --from: var(--line); padding: 0 }
+/* A child stands one step further in, with its own line to the daemon like everybody else. */
+.child { --branch: 5ch }
+.line:not(.root)::before, .line.open:has(~ .open)::after { content: ""; position: absolute; top: var(--from); left: 0.5ch; border-left: 1px solid var(--along) }
+.line:not(.root)::before { width: var(--branch); height: calc(var(--line) / 2 + 0.5px); border-color: var(--here); border-bottom: 1px solid var(--here) }
+.line.open:has(~ .open)::after { bottom: 0 }
+/* The way of a message. */
+.lit { --here: var(--text) }
+.past { --along: var(--text) }
+.first, .second { display: flex; height: var(--line); white-space: pre }
+.root > .second { padding-left: 3ch }
+.agent > .second { padding-left: 2ch }
+.agent:not([data-sign]) > * { visibility: hidden }
+.role { font-weight: var(--medium) }
+.id { margin-left: 1ch }
+:is(.id, .state, .second) { color: var(--quiet) }
+.state { margin-left: auto }
+.agent[data-state="asks"] .state { align-self: center; margin-right: 3px; background: var(--accent); box-shadow: 3px 0 var(--accent), -3px 0 var(--accent); color: var(--window); font-weight: var(--strong); line-height: 16px }
+
+.sign { display: grid; place-items: center; width: 1ch; margin-right: 1ch; color: var(--quiet) }
+.sign::before { content: ""; width: 12px; height: 12px; background: currentcolor; mask: var(--drawing) center / contain no-repeat }
+[data-sign="queued"] .sign { --drawing: var(--sign-queued) }
+:is([data-sign="done"], [data-sign="accepted"]) .sign { --drawing: var(--sign-finished); color: var(--finished) }
+[data-sign="question"] .sign { --drawing: var(--sign-asks); color: var(--text) }
+[data-state="asks"] .sign { color: var(--accent) }
+/* A circle that fills up with the milestones. */
+@property --share { syntax: "<number>"; inherits: true; initial-value: 0.5 }
+.agent { transition: height 0.16s, --share 0.3s steps(6) }
+:is([data-sign="working"], [data-sign="reported"]) .sign { color: var(--text) }
+:is([data-sign="working"], [data-sign="waiting"], [data-sign="reported"]) .sign::before {
+  width: 10px; height: 10px; padding: 1px; border: 1px solid; border-radius: 50%; mask: none;
+  background: conic-gradient(currentcolor calc(var(--share) * 1turn), transparent 0) content-box;
+}
+
+/* Words are printed where somebody says or hears them. */
+.printed { color: var(--text) }
+.printed b { color: var(--quiet); font-weight: inherit }
+.printed > span { overflow: hidden; animation: print calc(var(--length) * var(--letter)) steps(var(--length)) }
+.printed::after { content: ""; width: 1ch; height: 13px; margin-top: 3.5px; background: var(--quiet); animation: blink 1.1s step-end 4 }
+@keyframes print { from { max-width: 0 } to { max-width: calc(var(--length) * 1ch) } }
+@keyframes blink { 55% { opacity: 0 } }
+
+/* Where the line to somebody ends. A message that stays there leaves an arrow. */
+.tip { position: absolute; top: calc(var(--line) / 2); left: calc(var(--branch) + 0.5ch) }
+.root > .tip { top: var(--line); left: calc(0.5ch + 0.5px) }
+.end > .tip::after { content: ""; position: absolute; top: -3.5px; right: 0; border: solid transparent; border-width: 3.5px 0 3.5px 5px; border-left-color: var(--text) }
+.root.end > .tip::after { top: 0; right: -3.5px; border-width: 0 3.5px 5px; border-color: transparent transparent var(--text) }
+.letter { position: absolute; top: 0; left: 0; width: 5px; height: 5px; background: var(--text); offset-rotate: 0deg; visibility: hidden }
+.letter.on { visibility: visible }
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-s); min-width: var(--control-l); height: var(--control-l); padding: 0 var(--space-s);
+  border: 1px solid var(--edge); border-radius: var(--round); font-size: var(--ui); font-weight: var(--medium);
+}
+.button:hover { background: var(--hover) }
+.button:active { background: var(--pressed) }
+.nav { display: flex; gap: var(--space-s); margin-top: var(--space-l) }
+#play { width: 104px; border-color: transparent; background: var(--accent); color: var(--window) }
+#play:hover { background: var(--accent-hover) }
+#play:active { background: var(--accent-pressed) }
+#play:not([data-do="play"]) .go, #play:not([data-do="pause"]) .hold, #play:not([data-do="again"]) .again { display: none }
+.nav [aria-disabled="true"] { border-color: var(--border); background: none; color: var(--edge); cursor: default }
+
+.js :is(.words section:not(.now), .words h2, .when, .plan:not(.now)) { display: none }
+.words :is(p, .title) { text-wrap: pretty }
+.title { font-weight: var(--strong) }
+.steps { counter-reset: step }
+.js .steps { display: grid }
+.js .steps li { display: contents }
+.js .steps li.off { display: none }
+.steps button { display: flex; gap: 1ch; min-height: var(--control-m); padding: var(--space-xs) var(--space-s); margin-left: calc(-1 * var(--space-s)); border-radius: var(--round); color: var(--quiet); font-size: var(--ui); line-height: var(--ui-line); text-align: left }
+.steps button:hover { background: var(--hover); color: var(--text) }
+.steps button:active { background: var(--pressed) }
+.steps [aria-current] { background: var(--chosen); color: var(--text) }
+.steps i { font: var(--ui) / var(--ui-line) var(--mono) }
+/* The text of every step has the same place, so nothing moves from one to the next. */
+.js .body { grid-area: calc(var(--count) + 1) / 1; margin-top: var(--space-m); visibility: hidden }
+.js [aria-current] + .body { visibility: visible }
+.tool { margin-right: 0.5ch }
+
+.choices { display: grid; gap: var(--space-s); margin-bottom: var(--space-m); font-size: var(--ui); line-height: var(--ui-line) }
+.choices > div { display: flex; align-items: center }
+.choices > div > span { width: 88px; color: var(--quiet) }
+.choices label { position: relative; display: flex; align-items: center; min-height: var(--control-m); padding: 0 var(--space-s); border: 1px solid var(--edge); border-left-width: 0; color: var(--quiet); white-space: nowrap }
+.choices span + label { border-left-width: 1px; border-radius: var(--round) 0 0 var(--round) }
+.choices label:last-child { border-radius: 0 var(--round) var(--round) 0 }
+.choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer }
+.choices label:hover { background: var(--hover); color: var(--text) }
+.choices label:has(:checked) { background: var(--chosen); color: var(--text) }
+.choices label:has(:focus-visible) { z-index: 1; outline: 2px solid var(--accent); outline-offset: 2px }
+
+/* The whole job as trees, one for each stage. */
+.plan { margin-top: 36px }
+.plan > ol { columns: 2; column-gap: 28px; margin-top: var(--space-l); font: var(--ui) / var(--ui-line) var(--mono) }
+.plan > ol > li { break-inside: avoid; padding-bottom: var(--space-m) }
+.plan h3 { display: flex; font: inherit; font-weight: var(--medium) }
+.plan h3 > :last-child { margin-left: 2ch; color: var(--quiet); font-weight: var(--regular) }
+.plan h3 .sign { height: var(--ui-line) }
+.plan li li { position: relative; padding-left: 7ch; color: var(--text) }
+.plan li li::before, .plan li li:not(:last-child)::after { content: ""; position: absolute; top: 0; left: 0.5ch; border-left: 1px solid var(--edge) }
+.plan li li::before { width: 2ch; height: calc(var(--ui-line) / 2 + 0.5px); border-bottom: 1px solid var(--edge) }
+.plan li li:not(:last-child)::after { bottom: 0 }
+.plan b { position: absolute; left: 3ch; color: var(--quiet); font-weight: inherit }
+.plan small { display: block; color: var(--quiet); font-size: inherit }
+
+html:not(.js) :is(.tabs, .nav, .choices, #theme, .steps button, .press) { display: none }
+html:not(.js) .words section { margin-bottom: var(--space-xl) }
+html:not(.js) .steps li { margin-top: var(--space-m) }
+
+.ref { padding-bottom: 64px }
+.ref section { margin-top: 56px }
+.ref h2 { margin-bottom: var(--space-m) }
+.ref p { margin-top: var(--space-m) }
+table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 22px }
+th, td { padding: 10px var(--space-xl) 10px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top }
+th { padding-block: var(--space-s); color: var(--quiet); font: var(--regular) var(--small) / var(--small-line) var(--mono) }
+tbody th { padding-top: var(--space-xl) }
+tbody th code { font-size: inherit }
+td:first-child { font-weight: var(--medium); white-space: nowrap }
+td code:not(:last-child) { margin-right: 0.6em }
+td small { display: block; color: var(--quiet); font: var(--small) / var(--small-line) var(--mono) }
+
+.flows { container-type: inline-size }
+@container (width < 660px) {
+  .tabs { gap: 0; justify-content: space-between }
+  .long { display: none }
+  .short { display: inline }
+  .stage { grid-template: none / minmax(0, 1fr) }
+  .stage > * { grid-area: auto }
+  .map { width: 100%; max-width: 390px; min-height: calc(var(--rows) * 2 * var(--line)) }
+  .words { margin-top: var(--space-l) }
+  /* Only the numbers have room, on one line. */
+  .js .steps { grid-template-columns: repeat(var(--count), minmax(0, 44px)) 1fr }
+  .steps button { grid-row: 1; justify-content: center; margin: 0; padding: 0 }
+  .steps .what { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .steps i { align-self: center }
+  .js .body { grid-area: 2 / 1 / auto / -1 }
+  .plan > ol { columns: 1 }
+}
+@container (width >= 660px) {
+  .js .title { display: none }
+  /* The steps of an answer by you keep their room, so the choice moves nothing. */
+  .js .steps li[data-on="you"].off { display: contents }
+  .off > button { order: 1; visibility: hidden }
+  .off > .body { display: none }
+}
+/* Each row of a table becomes a short list. data-th holds the name of its column. */
+@media (width < 640px) {
+  .ref :is(table, tbody, tr, td, th) { display: block; border: 0 }
+  .ref thead { display: none }
+  .ref tr { padding: var(--space-m) 0; border-bottom: 1px solid var(--border) }
+  .ref td { position: relative; padding: 0 }
+  .ref td + td { margin-top: var(--space-xs) }
+  .ref td[data-th] { padding-left: 100px }
+  .ref td[data-th]::before { content: attr(data-th); position: absolute; left: 0; color: var(--quiet); font: var(--small) / 22px var(--mono) }
+  .ref tbody th { padding: var(--space-m) 0 0 }
+}
+@media (pointer: coarse) {
+  .tabs button, .steps button, .choices label, .button { min-height: 44px }
+  .steps button { align-items: center }
+}
+@media (prefers-contrast: more) { :root, :root[data-appearance="light"] { --quiet: var(--text); --border: var(--edge) } }
+/* In a contrast theme every name leads to a color of the system, as in the app. */
+@media (forced-colors: active) {
+  :root, :root[data-appearance] {
+    forced-color-adjust: none; --window: Canvas; --accent: Highlight; --accent-hover: Highlight; --accent-pressed: Highlight;
+    --text: CanvasText; --quiet: CanvasText; --border: CanvasText; --edge: CanvasText; --finished: CanvasText;
+    --hover: color-mix(in srgb, CanvasText 15%, transparent); --chosen: color-mix(in srgb, CanvasText 25%, transparent); --pressed: color-mix(in srgb, CanvasText 35%, transparent);
+  }
+  /* Text on the accent has a color of its own there. */
+  #play, .agent[data-state="asks"] .state { --window: HighlightText }
+  .tabs [aria-selected="true"] { box-shadow: inset 0 -2px var(--text) }
+}
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important } }
+
+html.embed { overflow: hidden }
+html.embed .wrap { max-width: none; padding: 6px } /* Room for the focus rings. embed.js makes the frame as much larger. */
+html.embed :is(.bar, h1, .ref) { display: none }

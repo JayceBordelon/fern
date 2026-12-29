@@ -1,6 +1,6 @@
 ---
 title: Configuration
-description: Where Fern keeps files, how to change limits, and the command line.
+description: Where Heldout keeps files, how to change limits, and the command line.
 ---
 
 The app's [Settings](app.md#settings) cover the model, effort, appearance, folder and keeping the computer awake. Files and a few commands cover the rest.
@@ -10,23 +10,27 @@ The app's [Settings](app.md#settings) cover the model, effort, appearance, folde
 ```text
 config folder
 ├── preferences.json        default model of the fern command
-├── config.json             workspace, limits, keep awake and learning
+├── config.json             workspace, limits, learning, keep awake
 └── session.json            your sign-in, private
 state folder
-├── fern.db                 conversation, tasks and their results, messages, Event log, notes
+├── fern.db                 conversation, tasks and their results,
+│                           messages, Event log, notes
 ├── fern.db.broken-<n>      a damaged database, moved aside
 ├── daemon.lock             locked by the running daemon
 ├── daemon.log              daemon log
-├── stopped                 written by `fern stop`, gone once a daemon starts
+├── stopped                 written by `fern stop`, gone once
+│                           a daemon starts
 ├── desktop-failures.json   app problems
-├── commands/<run>/         long outputs of commands you ran in the chat
+├── commands/<run>/         long outputs of commands you ran
+│                           in the chat
 ├── awake                   renewed while a closed Mac is kept awake
 └── ipc/                    private sockets and telemetry key
 workspace
-├── repos/<owner>/<repo>    checkouts Fern never prunes
+├── repos/<owner>/<repo>    checkouts Heldout never prunes
 └── runs/<run>/
     ├── <agent>/            a writer's worktree or copy
-    ├── <agent>.repo        the repository of a worktree, to bring it back
+    ├── <agent>.repo        the repository of a worktree,
+    │                       to bring it back
     └── tmp/                shared temporary files
 ```
 
@@ -37,7 +41,7 @@ workspace
 
 - `XDG_CONFIG_HOME` moves config to its `fern` subfolder. On Linux, `XDG_STATE_HOME` does the same for state.
 - `FERN_HOME` puts both in one folder. Keep it on a local disk.
-- A damaged `fern.db` moves to `fern.db.broken-<n>`, and Fern starts a new one. The old file holds your conversation, tasks, notes, failure records and Event log, and Fern deletes it after 30 days.
+- A damaged `fern.db` moves to `fern.db.broken-<n>`, and Heldout starts a new one. The old file holds your conversation, tasks, notes, failure records and Event log, and Heldout deletes it after 30 days.
 - A locked database, or one with a newer schema version, stays where it is, and the daemon doesn't start.
 - [Keeping a closed Mac awake](app.md#keep-awake) adds a system service in `/Library/PrivilegedHelperTools/com.fern-agent.awake` and `/Library/LaunchDaemons/com.fern-agent.awake.plist`.
 
@@ -49,7 +53,7 @@ An agent that writes gets its own `git worktree` and branch under `~/Fern/worksp
 - A finished agent's worktree folder is [removed after an hour](multi-model.md#worktree-cleanup) if nothing would be lost. Its branch stays.
 - A run with no activity for seven days is removed. Folders that still hold work stay, and the daemon logs them.
 - `runs/<run>/tmp` survives daemon restarts and goes once the Orchestrator has left and no agent folder is left.
-- Fern unsets `CARGO_TARGET_DIR` for agents, so each checkout builds into its own directory.
+- Heldout unsets `CARGO_TARGET_DIR` for agents, so each checkout builds into its own directory.
 
 ## Limits
 
@@ -96,8 +100,8 @@ The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` i
 | `fern --version`, `fern --help` | Version and command list |
 
 - In an agent's shell, `fern tasks` leaves out the criteria, and `fern files`, `fern history` and `fern memory list` or `recall` are refused.
-- Set `FERN_DESKTOP_BIN` to pick which app build `fern desktop` opens. On macOS, point it at the binary inside the app bundle. Otherwise Fern looks beside `fern`, then on `PATH`.
+- Set `FERN_DESKTOP_BIN` to pick which app build `fern desktop` opens. On macOS, point it at the binary inside the app bundle. Otherwise Heldout looks beside `fern`, then on `PATH`.
 - Set `FERN_HTTP_PORT` and `FERN_OTLP_PORT` to move the browser callback and telemetry ports from 4319 and 4318. Another `FERN_HOME` alone keeps the ports.
 - `fern stop` stops only the daemon of its own `FERN_HOME`. If another one has the port, it says so and exits with an error. Use the matching older CLI to stop a daemon that predates the private API.
 - Set `FERN_CLAUDE_CHANNEL=1` before a terminal Claude Code session to have agent messages pushed to it.
-- Don't move `fern.db` while Fern runs, and use the same `FERN_HOME` for every client.
+- Don't move `fern.db` while Heldout runs, and use the same `FERN_HOME` for every client.

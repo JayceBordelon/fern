@@ -5,4 +5,7 @@ docs/
 /privacy.*
 /terms.*
 /llms.txt
-/demo.js
+/demo/
+/signs.css
+/brand/
+/og.png

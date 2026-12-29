@@ -1,9 +1,9 @@
 ---
-title: Fern
-description: Get the Fern app, send your first message and find the guides.
+title: Heldout
+description: Get the Heldout app, send your first message and find the guides.
 ---
 
-Fern is a desktop app for Claude Code, Codex and Antigravity. You talk to one Orchestrator, which queues bigger work for agents that you can watch and checks their results against written criteria. Fern [gets smarter as you use it](learning.md): it remembers what went wrong and the preferences you save. The Orchestrator uses recent failures when it picks a model, and gets the preferences you tick with a message.
+Heldout is a desktop app for Claude Code, Codex and Antigravity. You talk to one Orchestrator, which queues bigger work for agents that you can watch and checks their results against written criteria. Heldout [gets smarter as you use it](learning.md): it remembers what went wrong and the preferences you save. The Orchestrator uses recent failures when it picks a model, and gets the preferences you tick with a message.
 
 ## Get the app
 
@@ -15,7 +15,7 @@ Fern is a desktop app for Claude Code, Codex and Antigravity. You talk to one Or
 
 The Mac files need macOS 13.3 or later. There is no app for Windows or for Linux on arm64. On Apple silicon, the x64 app runs only through Rosetta, which macOS 28 keeps only for some older games, and its start screen links the arm64 file.
 
-An agent can run every step except signing in to the clients, entering your password and approving the first launch on macOS. It should ask before it replaces an existing Fern or its data.
+An agent can run every step except signing in to the clients, entering your password and approving the first launch on macOS. It should ask before it replaces an existing Heldout or its data.
 
 ### macOS
 
@@ -49,7 +49,7 @@ hdiutil detach "$PWD/mounted"
 plutil -extract CFBundleShortVersionString raw "/Applications/Fern Desktop.app/Contents/Info.plist"
 ```
 
-The last line prints the installed version. A copy downloaded with `curl` then opens right away. Fern isn't signed with an Apple Developer ID, so macOS blocks the first launch of a copy downloaded in a browser:
+The last line prints the installed version. A copy downloaded with `curl` then opens right away. Heldout isn't signed with an Apple Developer ID, so macOS blocks the first launch of a copy downloaded in a browser:
 
 1. Open the app once and close the warning. Do not choose **Move to Trash**.
 2. In **System Settings > Privacy & Security**, under **Security**, select **Open Anyway**. The button stays for about an hour. If it is gone, open the app again.
@@ -88,7 +88,7 @@ The last line prints the installed version. Then open **Fern Desktop** from your
 
 ### Provider clients
 
-Fern runs Claude Code, Codex and Antigravity with your accounts. Install each one you want to use and sign in to it:
+Heldout runs Claude Code, Codex and Antigravity with your accounts. Install each one you want to use and sign in to it:
 
 | Client | Sign in | Check the sign-in |
 |---|---|---|
@@ -102,17 +102,17 @@ To build the app yourself on either system, follow the [local builds](../desktop
 
 ## First message
 
-1. Open Fern and type what you want. **Settings** picks the model and effort.
+1. Open Heldout and type what you want. **Settings** picks the model and effort.
 2. Press **Enter** and choose the folder to work in.
 3. Watch agents in the sidebar and open their changes in the viewer.
 
-Fern keeps [one session](app.md#one-session), so closing the window loses nothing.
+Heldout keeps [one session](app.md#one-session), so closing the window loses nothing.
 
-Signing in to Fern is [optional](account.md#sign-in).
+Signing in to Heldout is [optional](account.md#sign-in).
 
 ## Upgrade
 
-1. Finish active work, choose **Stop Fern and all agents** under **Settings > Advanced**, then quit. The daemon stays stopped until you open Fern again. In a terminal, quit the app and run `fern stop` instead. The app [brings `fern`](config.md#command-line).
+1. Finish active work, choose **Stop Fern and all agents** under **Settings > Advanced**, then quit. The daemon stays stopped until you open Heldout again. In a terminal, quit the app and run `fern stop` instead. The app [brings `fern`](config.md#command-line).
 2. Back up `fern.db` and, if they exist, `fern.db-wal` and `fern.db-shm` ([where they are](config.md#where-things-live)). You need them to go back.
 3. On a Mac, move the old app out of **Applications** and keep it, in case you want to go back.
 4. Install the new version with the steps above.
@@ -127,14 +127,14 @@ The [changelog](../CHANGELOG.md) says when an upgrade changes your data.
 An older version may open the newer database, but it ignores what the newer version added. Restore the backup you made before the upgrade. Anything newer is missing from it.
 
 1. If you chose **Also with the lid closed** in Settings, choose another option, because an older version may not remove the [Mac service](app.md#keep-awake).
-2. Stop Fern and quit, as in step 1 of the upgrade.
+2. Stop Heldout and quit, as in step 1 of the upgrade.
 3. Move `fern.db`, `fern.db-wal` and `fern.db-shm` to another folder, whichever exist. Then copy the backup to their place.
 4. On a Mac, delete the new app and put back the one you kept. On Linux, unpack the archive of [the older release](https://github.com/JayceBordelon/fern/releases) as you did the new one.
 5. For a standalone `fern`, name the version: `curl -fsSL https://fern-agent.com/install | FERN_VERSION=1.0.2 sh`.
 
 ## Remove
 
-1. If you chose **Also with the lid closed** in Settings, choose another option, so that the [Mac service](app.md#keep-awake) removes itself. If you delete Fern first, sleep works as usual, and the idle service stays until you delete Fern's state folder.
+1. If you chose **Also with the lid closed** in Settings, choose another option, so that the [Mac service](app.md#keep-awake) removes itself. If you delete Heldout first, sleep works as usual, and the idle service stays until you delete Heldout's state folder.
 2. Finish active work, choose **Stop Fern and all agents** under **Settings > Advanced**, then quit.
 3. On a Mac, delete **Fern Desktop** from **Applications**. On Linux, run:
 
@@ -147,7 +147,7 @@ Your settings and history [stay on your computer](config.md#where-things-live). 
 
 ## Guides
 
-- [How Fern learns](learning.md): what it remembers and how to undo it.
+- [How Heldout learns](learning.md): what it remembers and how to undo it.
 - [The app](app.md): the session, approvals, sidebar, viewer and Settings.
 - [How it works](https://fern-agent.com/docs/how-it-works/): an interactive diagram of the processes.
 - [Tasks and models](multi-model.md): tasks, acceptance, model choice and file access.

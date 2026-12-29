@@ -1,2 +1,23 @@
-/* The page scrolls on when a list inside the demo has reached its end. */
-#tree-scroll, #transcript, #card { overscroll-behavior: auto; }
+/* The window, and below it the only control of the demo. */
+html, body, #root { height: 100% }
+.demo { display: flex; flex-direction: column; gap: var(--space-m); height: 100% }
+.demo > .frame { border: 1px solid var(--border); box-shadow: none }
+.demo > .button { align-self: end; gap: var(--space-s) }
+[data-paused] * { animation-play-state: paused !important }
+
+/* A window without room for the panel shows its agents in one line. Here every single one stays to be seen, so the panel gets
+   the whole width, between the title and the conversation, and as many lines as the session needs. */
+@container window (width < 832px) {
+  .demo .panes { --lights: 0px; --wide: 100%; --left: 0px; display: flex; flex-direction: column }
+  .demo .chat { display: contents }
+  .demo .bar { order: -1; border-color: var(--border) }
+  .demo .agents {
+    display: block; flex: none; height: calc(12 * var(--line) + 2 * var(--space-m) + 1px); padding: var(--space-m) var(--margin);
+    border: 0; border-bottom: 1px solid var(--border); box-shadow: none; opacity: 1;
+  }
+  .demo .agents-tree { max-width: 400px }
+  .demo .tally { display: none }
+  .demo .log { padding-top: var(--space-m) }
+}
+/* The page is 2px wider than the window. */
+@media (width < 834px) { .lights, .demo .bar > .quiet { display: none } }

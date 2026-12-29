@@ -4,12 +4,20 @@
   "type": "module",
   "scripts": {
     "dev": "bun --bun astro dev",
-    "build": "bun --bun astro build && bun demo/build.mjs",
+    "build": "bun --bun astro build --force && bun demo/build.mjs",
     "preview": "bun --bun astro preview",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.37.7",
-    "astro": "^5.18.2"
+    "@base-ui/react": "1.10.0",
+    "@fontsource-variable/geist": "6.0.1",
+    "@fontsource-variable/geist-mono": "6.0.1",
+    "@phosphor-icons/react": "2.1.10",
+    "astro": "^5.18.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "temml": "0.14.1",
+    "vite": "^6.4.6"
   }
 }

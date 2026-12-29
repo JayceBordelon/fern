@@ -9,7 +9,7 @@ import {fileURLToPath} from "node:url"
 const types = {".html":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".js":"text/javascript; charset=utf-8",
   ".mjs":"text/javascript; charset=utf-8",".json":"application/json",".xml":"application/xml",
   ".txt":"text/plain; charset=utf-8",".md":"text/markdown; charset=utf-8",
-  ".svg":"image/svg+xml",".webp":"image/webp",".png":"image/png"}
+  ".svg":"image/svg+xml",".webp":"image/webp",".png":"image/png",".woff2":"font/woff2"}
 
 // Vercel anchors a source and a header value the same way. Named segments and other conditions are not used in site/.
 function rule({source, has = [], ...rest}) {

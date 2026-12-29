@@ -1,52 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="440" height="244" viewBox="0 0 400 222" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="176" viewBox="0 0 380.5 152" role="img">
 <title>The states of a question</title>
 <desc>The states of a question. While it is open, the asker is waiting. If another agent has not answered after two minutes, it escalates to the Orchestrator. The first answer closes it. If the asker ends first, it closes unanswered.</desc>
-<rect width="400" height="222" rx="14" fill="#090e13"/>
-<g fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
-<path d="M0 129Q50 124 100 127T200 127T300 127T400 127V208a14 14 0 0 1-14 14H14a14 14 0 0 1-14-14Z" fill="#181a1a"/>
-<path d="M0 129Q50 124 100 127T200 127T300 127T400 127" stroke="#65573d" stroke-width="1.4"/>
-<path d="M152 152C174 152 174 148 196 148H232a10 10 0 0 0 10-10" stroke="#64b076" stroke-width="3.4"/>
-<path d="M152 152C174 152 174 156 196 156H332a10 10 0 0 0 10-10" stroke="#a8b1ae" stroke-width="3.4"/>
-<path d="M90 157q-4 6 -2 12" stroke="#325740" stroke-width="1.7"/>
-<path d="M20 152Q43.33 148 66.67 151T113.33 152T160 152" stroke="#325740" stroke-width="13"/>
-<path d="M34 152L34 70A23 23 0 0 1 57 47A21 21 0 0 1 78 68A18 18 0 0 1 60 86" stroke="#64b076" stroke-width="3.4"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#64b076" transform="translate(34 115) scale(1.08 1.08)"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#64b076" transform="translate(34 97) scale(0.91 0.91)"/>
-<circle cx="57.5" cy="69" r="15" fill="#2e263f" stroke="#ea5fd2" stroke-width="2"/>
-<text x="57.5" y="73.2" fill="#ea5fd2" font-size="12" text-anchor="middle" font-weight="700">w6</text>
-<circle cx="70.1" cy="56.4" r="7.2" fill="#ffefbd" stroke="#090e13" stroke-width="2"/>
-<text x="70.1" y="60.3" fill="#090e13" font-size="11" text-anchor="middle" font-weight="800">?</text>
-<path d="M136 152L136 70A23 23 0 0 1 159 47A21 21 0 0 1 180 68A18 18 0 0 1 162 86" stroke="#64b076" stroke-width="3.4"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#64b076" transform="translate(136 115) scale(1.08 1.08)"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#64b076" transform="translate(136 97) scale(0.91 0.91)"/>
-<circle cx="159.5" cy="69" r="16" fill="#1c3934" stroke="#7bd88f" stroke-width="2"/>
-<g color="#7bd88f" transform="translate(148.46 56.84) scale(0.39)"><path d="M24 53.5V21A12.5 12.5 0 0 1 36.5 8.5A8.5 8.5 0 0 1 45 17A5 5 0 0 1 40 21.2" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 31.5Q18.5 20.41 7.74 26.53Q13.24 37.62 24 31.5ZM24 31.5Q32.25 39.7 40.5 31.5Q32.25 23.3 24 31.5ZM24 41.5Q20.28 32.02 11.02 36.26Q14.74 45.74 24 41.5ZM24 50.5Q21.03 42.4 13.14 45.89Q16.11 53.99 24 50.5Z" fill="currentColor"/><circle cx="40" cy="21.2" r="4.4" fill="#C8A66B"/></g>
-<path d="M242 138L242 70A23 23 0 0 1 265 47A21 21 0 0 1 286 68A18 18 0 0 1 268 86" stroke="#64b076" stroke-width="3.4"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#64b076" transform="translate(242 115) scale(1.08 1.08)"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#64b076" transform="translate(242 97) scale(0.91 0.91)"/>
-<circle cx="265.5" cy="69" r="15" fill="#2e263f" stroke="#ea5fd2" stroke-width="2"/>
-<text x="265.5" y="73.2" fill="#ea5fd2" font-size="12" text-anchor="middle" font-weight="700">w6</text>
-<path d="M342 146V102M355 123l23-12" stroke="#a8b1ae" stroke-width="3.4"/>
-<path d="M337 99l10-5" stroke="#a8b1ae" stroke-width="2"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#a8b1ae" transform="translate(342 116) rotate(-5) scale(0.85 0.85)"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#a8b1ae" transform="translate(363 119) rotate(83) scale(0.6 0.6)"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#a8b1ae" transform="translate(364 118) rotate(-193) scale(0.6 0.6)"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#a8b1ae" transform="translate(372 114) rotate(87) scale(0.5 0.5)"/>
-<path d="M0 0Q-6.04-8.34-16.3-7.6Q-10.27.73 0 0Z" fill="#a8b1ae" transform="translate(373 114) rotate(-197) scale(0.5 0.5)"/>
-<path d="M19 8h144a11 11 0 0 1 11 11v4a11 11 0 0 1-11 11H63l-6 6-6-6H19a11 11 0 0 1-11-11v-4a11 11 0 0 1 11-11Z" fill="#0a1b23" stroke="#bab492" stroke-width="1.5"/>
-<text x="91" y="25.4" fill="#f2f4f4" font-size="12.5" text-anchor="middle">Backfill before cutover?</text>
-<path d="M253 8h26a11 11 0 0 1 11 11v4a11 11 0 0 1-11 11H272l-6 6-6-6H253a11 11 0 0 1-11-11v-4a11 11 0 0 1 11-11Z" fill="#0a1b23" stroke="#5ba371" stroke-width="1.5"/>
-<text x="266" y="25.4" fill="#f2f4f4" font-size="12.5" text-anchor="middle">Yes</text>
-<text x="54" y="178" fill="#f2f4f4" font-size="13.5" text-anchor="middle" font-weight="600">Open</text>
-<text x="54" y="194" fill="#a8b1ae" font-size="12.5" text-anchor="middle">asker waiting</text>
-<text x="156" y="178" fill="#f2f4f4" font-size="13.5" text-anchor="middle" font-weight="600">After 2 min</text>
-<text x="156" y="194" fill="#a8b1ae" font-size="12.5" text-anchor="middle">escalates to the</text>
-<text x="156" y="209" fill="#a8b1ae" font-size="12.5" text-anchor="middle">Orchestrator</text>
-<text x="260" y="178" fill="#f2f4f4" font-size="13.5" text-anchor="middle" font-weight="600">Answered</text>
-<text x="260" y="194" fill="#a8b1ae" font-size="12.5" text-anchor="middle">closed by the</text>
-<text x="260" y="209" fill="#a8b1ae" font-size="12.5" text-anchor="middle">first answer</text>
-<text x="350" y="178" fill="#f2f4f4" font-size="13.5" text-anchor="middle" font-weight="600">Closed</text>
-<text x="350" y="194" fill="#a8b1ae" font-size="12.5" text-anchor="middle">asker ended,</text>
-<text x="350" y="209" fill="#a8b1ae" font-size="12.5" text-anchor="middle">no answer</text>
-</g>
+<rect width="380.5" height="152" rx="6" fill="#0a0a0a"/>
+<g transform="translate(16 16)"><g transform="translate(2.9)" font-family="'Geist Mono Variable', ui-monospace, monospace" font-size="12">
+<path d="M3.6 70H14.4M3.6 110H14.4M3.6 20V110" fill="none" stroke="#6e6e6e" shape-rendering="crispEdges" vector-effect="non-scaling-stroke"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#ededed" viewBox="0 0 256 256" aria-hidden="true" x="-2.9" y="3.5"><path d="M144,180a16,16,0,1,1-16-16A16,16,0,0,1,144,180Zm92-52A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128ZM128,64c-24.26,0-44,17.94-44,40v4a12,12,0,0,0,24,0v-4c0-8.82,9-16,20-16s20,7.18,20,16-9,16-20,16a12,12,0,0,0-12,12v8a12,12,0,0,0,23.73,2.56C158.31,137.88,172,122.37,172,104,172,81.94,152.26,64,128,64Z"></path></svg>
+<text x="14.4" y="14.2" textLength="28.8" fill="#ededed" font-weight="500">Open</text>
+<text x="57.6" y="14.2" textLength="93.6" fill="#a0a0a0">asker waiting</text>
+<text x="57.6" y="34.2" textLength="201.6" fill="#a0a0a0">w6: Backfill before cutover?</text>
+<text x="14.4" y="54.2" textLength="79.2" fill="#ededed" font-weight="500">After 2 min</text>
+<text x="108" y="54.2" textLength="208.8" fill="#a0a0a0">escalates to the Orchestrator</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#74b184" viewBox="0 0 256 256" aria-hidden="true" x="18.7" y="63.5"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"></path></svg>
+<text x="36" y="74.2" textLength="57.6" fill="#ededed" font-weight="500">Answered</text>
+<text x="108" y="74.2" textLength="187.2" fill="#a0a0a0">closed by the first answer</text>
+<text x="108" y="94.2" textLength="122.4" fill="#a0a0a0">Orchestrator: Yes</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="#a0a0a0" viewBox="0 0 256 256" aria-hidden="true" x="18.7" y="103.5"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm84,108a83.6,83.6,0,0,1-16.75,50.28L77.72,60.75A84,84,0,0,1,212,128ZM44,128A83.6,83.6,0,0,1,60.75,77.72L178.28,195.25A84,84,0,0,1,44,128Z"></path></svg>
+<text x="36" y="114.2" textLength="43.2" fill="#ededed" font-weight="500">Closed</text>
+<text x="93.6" y="114.2" textLength="158.4" fill="#a0a0a0">asker ended, no answer</text>
+</g></g>
 </svg>

@@ -1,71 +1,56 @@
-// Builds the live demo on the home page from a Fern Desktop interface folder.
+// Builds the live demo on the home page: the window of the app with the scripted session of its preview.
 //
-//   bun docs-site/demo/build.mjs [--stills] [desktop/ui] [site]
+//   node docs-site/demo/build.mjs [heldout-app] [site] [--stills]
 //
-// The demo is the real interface. This takes its page, styles and modules as they are and adds a
-// fake bridge that plays story.json. Nothing here patches the app, so run it again after the app
-// changes. The pictures shown before it loads are committed: --stills takes them again.
-import {readFileSync, readdirSync} from "node:fs"
-import {gzipSync} from "node:zlib"
-import {dirname, join, resolve} from "node:path"
-import {fileURLToPath} from "node:url"
+// It takes the sources of the app as they are, so run it again after the app changes. --stills also takes new pictures of it.
+import { readFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { build } from "vite"
+import { copyLogo, writeSigns } from "../src/icons.mjs"
 
-const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here,"../..")
-const read = (...path) => readFileSync(join(...path),"utf8")
+const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here, "../..")
+const given = process.argv.slice(2).filter((word) => word !== "--stills")
+const [app, site] = [given[0] || process.env.HELDOUT_APP || join(repo, "heldout-app"), given[1] || join(repo, "site")].map((path) => resolve(path))
 
-async function bundle(entry, modules = {}, format = "iife") {
-  const {outputs} = await Bun.build({
-    entrypoints:[entry],target:"browser",format,minify:true,
-    plugins:[{name:"fern",setup(build) {
-      build.onResolve({filter:/^fern:/},({path}) => ({path,namespace:"fern"}))
-      build.onResolve({filter:/^\.\/vendor\//},() => ({path:"fern:vendor",namespace:"fern"}))
-      build.onLoad({filter:/.*/,namespace:"fern"},({path}) => ({contents:modules[path],loader:"js"}))
-    }}]
-  })
-  return outputs[0].text()
-}
+const bundle = () => build({
+  configFile: false,
+  root: here,
+  base: "/demo/",
+  logLevel: "warn",
+  esbuild: { jsx: "automatic" },
+  resolve: {
+    alias: { "@heldout": join(app, "src"), "@app": join(app, "../desktop/app/src") },
+    // Every package comes from docs-site, so the app needs no packages of its own here.
+    dedupe: Object.keys(JSON.parse(readFileSync(join(app, "package.json"), "utf8")).dependencies),
+  },
+  build: {
+    outDir: join(site, "demo"),
+    emptyOutDir: true,
+    target: "safari16.4",
+    assetsInlineLimit: 0,
+    modulePreload: { polyfill: false },
+    chunkSizeWarningLimit: 800,
+    rollupOptions: {
+      output: {
+        entryFileNames: "[name]-[hash].js",
+        chunkFileNames: "[name]-[hash].js",
+        // The pages in site/ load the same fonts, so those keep their names.
+        assetFileNames: ({ names: [name] }) => name.endsWith(".woff2") ? "[name][extname]" : "[name]-[hash][extname]",
+      },
+      // Packages mark their client parts for React on a server, which there is none here.
+      onwarn: (warning, warn) => warning.code === "MODULE_LEVEL_DIRECTIVE" || warn(warning),
+    },
+  },
+})
 
-// Text inside a script element must not close it.
-const inline = text => text.replaceAll("</script","<\\/script").replaceAll("<!--","<\\!--")
-
-export async function page(ui) {
-  const palette = read(ui,"../../cli/assets/palette.json")
-  const {routes} = JSON.parse(read(ui,"../../cli/models.json"))
-  const {modelName} = await import(join(ui,"crew.js"))
-  const models = routes.filter(m => m.available !== false)
-    .map(({id, harness, efforts, defaultEffort}) => ({id,name:modelName(id),harness,efforts,defaultEffort}))
-  const patches = Object.fromEntries(readdirSync(join(here,"orchid")).map(name => [name.replace(".patch",""),read(here,"orchid",name)]))
-  let html = read(ui,"index.html")
-  const sheets = [...html.matchAll(/<link rel="stylesheet" href="\.\/(.*?)">\s*/g)]
-  const modules = [...html.matchAll(/<script type="module" src="\.\/(.*?)"><\/script>\s*/g)]
-  for (const [tag] of [...sheets,...modules]) html = html.replace(tag,"")
-  // The Dock icons are large and only a Mac app can set them, so the page never shows that choice.
-  const css = sheets.filter(([, name]) => !name.startsWith("vendor")).map(([, name]) => read(ui,name)
-    .replace(/url\(["']?\.\/dock\/.*?\)/g,"none")
-    .replace(/url\(["']?(?:\.\/)?([^"'():]+\.svg)["']?\)/g,(_, file) =>
-      'url("data:image/svg+xml;base64,'+readFileSync(join(ui,file),"base64")+'")')).join("\n")
-  const app = await bundle("fern:app",{
-    "fern:app":modules.map(([, name]) => "import "+JSON.stringify(join(ui,name))).join("\n"),
-    // Only the terminal needs these, and a page cannot open one.
-    "fern:vendor":'throw "This demo cannot open a terminal. Fern Desktop can."'
-  },"esm")
-  const demo = await bundle(join(here,"page.js"),{"fern:patches":"export default "+JSON.stringify(patches)})
-  const data = "window.fernPalette="+palette.trim()+";window.fernModels="+JSON.stringify(models)+";"
-  return html
-    .replace("</head>",() => "<style>"+css+read(here,"demo.css")+"</style><script>"+inline(data+"\n"+demo)+"</script></head>")
-    .replace("</body>",() => "<script type=\"module\">"+inline(app)+"</script></body>")
-}
-
-export async function build(ui, site) {
-  const host = await bundle(join(here,"host.js"),{"fern:page":"export default "+JSON.stringify(await page(ui))})
-  await Bun.write(join(site,"demo.js"),host)
-  return {raw:Buffer.byteLength(host),packed:gzipSync(host,{level:9}).length}
-}
-
-if (import.meta.main) {
-  const paths = process.argv.slice(2).filter(arg => arg !== "--stills")
-  const ui = resolve(paths[0] || join(repo,"desktop/ui")), site = resolve(paths[1] || join(repo,"site"))
-  const {raw, packed} = await build(ui,site)
-  console.log("Built "+join(site,"demo.js")+" from "+ui+"\n"+(raw/1024).toFixed(1)+" KB, "+(packed/1024).toFixed(1)+" KB compressed")
-  if (process.argv.includes("--stills")) await (await import("./stills.mjs")).take(site)
+const home = pathToFileURL(site + "/")
+writeSigns(home)
+copyLogo(home)
+await bundle()
+if (process.argv.includes("--stills")) {
+  const { take } = await import("./stills.mjs")
+  await take(site)
+  // Copies the new pictures.
+  await bundle()
 }
