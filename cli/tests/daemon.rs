@@ -430,6 +430,26 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
         let url = format!("{}/stop", fern::daemon_url());
         fern::local::http().post(url).header("x-fern-stop", "1")
     };
+    // An earlier engine can answer desktop requests but has no private API.
+    assert!(start().await);
+    let api = home.join("ipc/api.sock");
+    let hidden = home.join("ipc/hidden.sock");
+    for stale in [false, true] {
+        fs::rename(&api, &hidden).unwrap();
+        if stale {
+            drop(std::os::unix::net::UnixListener::bind(&api).unwrap());
+            fs::set_permissions(&api, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let desktop = fern::transport::ensure_desktop_daemon(&engine, &path)
+            .await
+            .unwrap_err();
+        let cli = fern::transport::stop().await.unwrap_err();
+        fs::rename(&hidden, &api).unwrap();
+        assert_eq!(desktop.to_string(), cli.to_string());
+        assert!(desktop.to_string().contains("older Fern"));
+        assert!(desktop.to_string().contains("fern stop"));
+        assert!(fern::local::ready().await);
+    }
     for (end, again) in [
         ("killed", true),
         ("replaced by an update", true),
@@ -472,6 +492,9 @@ async fn the_app_starts_a_daemon_again_unless_the_user_stopped_it() {
             .await
             .is_ok()
         {}
+        if end == "killed" {
+            assert!(api.exists(), "restart with a stale socket");
+        }
         assert_eq!(start().await, again, "{end}");
         assert_eq!(fern::transport::stopped(), !again, "{end}");
         fern::transport::clear_stopped();

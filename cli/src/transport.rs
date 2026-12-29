@@ -160,13 +160,6 @@ pub async fn ensure_daemon() -> Result<Value> {
 /// A busy older daemon can still open the session when it speaks the same protocol.
 /// An agent may need the user's answer before the update can proceed.
 pub async fn ensure_desktop_daemon(engine: &Path, path: &OsStr) -> Result<bool> {
-    // A session from before the private API still has its owner-only desktop socket.
-    if !state_dir().join("ipc/api.sock").exists()
-        && let Ok(health) = crate::local::request("health", json!({})).await
-        && health["fern"].as_str().is_some_and(older)
-    {
-        return desktop_ready(health).await;
-    }
     let health = ensure_at(daemon_url(), 3750, true, || {
         ensure!(!stopped(), "The user stopped Fern.");
         let mut command = Command::new(engine);
@@ -193,6 +186,28 @@ async fn desktop_ready(health: Value) -> Result<bool> {
     Ok(true)
 }
 
+pub const OLDER_DAEMON: &str = "An older Fern is still running. Finish its agents, then run fern stop with the older CLI and reopen the app.";
+
+/// Only the owner socket identifies a daemon in this home. Either socket can outlive its server.
+async fn health(base: &str) -> Result<Option<Value>> {
+    let probe = async || {
+        get(base, "health")
+            .await
+            .ok()
+            .filter(|h| h["fern"].is_string())
+    };
+    let health = probe().await;
+    if health.is_none()
+        && base == daemon_url()
+        && let Ok(local) = crate::local::request("health", json!({})).await
+        && local["fern"].is_string()
+    {
+        // A new daemon could have started between the two probes.
+        return Ok(Some(probe().await.context(OLDER_DAEMON)?));
+    }
+    Ok(health)
+}
+
 async fn ensure_at(
     base: &str,
     ms: u64,
@@ -207,7 +222,7 @@ async fn ensure_at(
         let mut launched = false;
         let mut retiring = false;
         loop {
-            if let Ok(health) = get(base, "health").await
+            if let Some(health) = health(base).await?
                 && let Some(v) = health["fern"].as_str()
             {
                 if !older(v) || !desktop && health.get("protocol").is_some() {
@@ -236,11 +251,7 @@ async fn ensure_at(
     })?
 }
 pub async fn stop() -> Result<()> {
-    let Some(health) = get(daemon_url(), "health")
-        .await
-        .ok()
-        .filter(|h| h["fern"].is_string())
-    else {
+    let Some(health) = health(daemon_url()).await? else {
         ensure!(
             tokio::net::TcpStream::connect(("127.0.0.1", crate::ports().http))
                 .await
