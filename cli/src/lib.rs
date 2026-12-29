@@ -94,7 +94,7 @@ fn dir(xdg: &str, default: &str) -> PathBuf {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
+            .map(|dir| std::path::absolute(&dir).unwrap_or(dir.into()))
     };
     if let Some(dir) = env("FERN_HOME") {
         return dir;

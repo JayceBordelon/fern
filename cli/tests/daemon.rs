@@ -981,6 +981,19 @@ fn a_daemon_outlives_the_folder_it_was_started_in() {
     lead.until("t1", "done");
 }
 
+#[test]
+fn a_relative_folder_for_fern_is_the_one_where_the_daemon_was_started() {
+    let home = Home::new();
+    let relative = |args: &[&str]| {
+        let mut command = home.fern(args);
+        command.env("FERN_HOME", ".");
+        command
+    };
+    let _daemon = home.started(relative(&["daemon"]));
+    let mut lead = Lead::relay(relative(&["mcp", "--run", "r"]));
+    assert_eq!(lead.call("task_list", json!({}))["tasks"], json!([]));
+}
+
 #[tokio::test]
 async fn a_damaged_database_does_not_keep_the_session_from_opening() {
     let home = Home::with_chat();

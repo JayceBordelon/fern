@@ -1089,6 +1089,13 @@ fn leave_start() -> Result<()> {
             unsafe { std::env::remove_var(name) };
         }
     }
+    // Relative folders were meant from there.
+    for name in ["FERN_HOME", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+        if let Some(dir) = std::env::var_os(name).filter(|dir| !dir.is_empty()) {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(name, std::path::absolute(dir)?) };
+        }
+    }
     Ok(std::env::set_current_dir("/")?)
 }
 
