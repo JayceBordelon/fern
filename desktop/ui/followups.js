@@ -85,6 +85,7 @@ export function createFollowups({mount,request,error,removed=()=>{},unsaved=()=>
     const keep=action("Save",async()=>{
       const {text}=drafts.get(id);
       if(!text.trim())return false;
+      if(text.startsWith("!")){error("A follow-up is a message. Type a command in the message field below.");return false;}
       field.readOnly=true;
       try{return await ask({op:"edit",id,text})&&drafts.delete(id);}
       finally{field.readOnly=false;}
@@ -110,18 +111,19 @@ export function createFollowups({mount,request,error,removed=()=>{},unsaved=()=>
     entry.append(body,note);node.append(entry,field,actions);list.append(node);
     return {node,entry,body,note,field,again,edit,keep,cancel,remove};
   }
-  function draw(row,{id,text,images,status},index){
+  function draw(row,{id,text,images,status,command},index){
     const editing=drafts.has(id), resting=!editing && !Object.hasOwn(moving,status);
     row.node.dataset.status=status;
     row.entry.hidden=editing;
-    set(row.body,[preview(text),images && images+(images===1?" image":" images")].filter(Boolean).join(" · "));
+    set(row.body,[command?"Result of "+preview(text.slice(1)):preview(text),images && images+(images===1?" image":" images")].filter(Boolean).join(" · "));
     set(row.note,notes[status]??"");
     row.note.hidden=!row.note.textContent;
     // Leave the value of an open editor alone. Setting it would break a composition.
     if(editing && row.field.hidden)row.field.value=drafts.get(id).text;
     row.field.hidden=!editing;
     row.again.hidden=!resting||status!=="unconfirmed";
-    row.edit.hidden=row.remove.hidden=!resting;
+    row.remove.hidden=!resting;
+    row.edit.hidden=!resting||!!command;
     row.keep.hidden=row.cancel.hidden=!editing;
     row.keep.disabled=!drafts.get(id)?.text.trim();
     const place=" follow-up "+(index+1);

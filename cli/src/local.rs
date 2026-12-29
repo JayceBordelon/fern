@@ -130,7 +130,39 @@ enum Peer {
     /// An agent asks for the session, so it gets an error in place of the conversation.
     Session {
         agent: bool,
+        /// The process that asks.
+        pid: Option<i32>,
     },
+}
+
+/// The app's own program. A command of the user is worth as much as a shell without a sandbox, so
+/// nothing else may ask for one. Its place decides, because the builds have no signature of a
+/// developer: beside this daemon, or where a Mac keeps its apps.
+fn is_app(program: &Path) -> bool {
+    const APP: &str = "fern-desktop";
+    let own = std::env::current_exe().and_then(|fern| fern.canonicalize());
+    if own.is_ok_and(|fern| program == fern.with_file_name(APP)) {
+        return true;
+    }
+    let home = std::env::home_dir().unwrap_or_default();
+    cfg!(target_os = "macos")
+        && program.ends_with(Path::new("Contents/MacOS").join(APP))
+        && (program.starts_with("/Applications") || program.starts_with(home.join("Applications")))
+}
+
+/// Whether only the window of the app may make this request. That is a command, and also a draft that
+/// Enter would turn into one.
+fn starts_command(body: &Value) -> bool {
+    let draft = body["text"]
+        .as_str()
+        .is_some_and(|text| text.starts_with('!'));
+    body["op"] == "command" || body["op"] == "draft" && draft
+}
+
+/// The sandbox counts too, because an agent in one could start a copy of the app.
+fn from_window(pid: Option<i32>) -> bool {
+    use crate::process::{executable, sandboxed};
+    pid.is_some_and(|pid| !sandboxed(pid) && executable(pid).is_some_and(|path| is_app(&path)))
 }
 
 async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
@@ -178,7 +210,8 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
             .and_then(|pid| app.workers.runs(pid))
             .unwrap_or(true);
     if area == "session" {
-        return Ok(Peer::Session { agent });
+        let pid = peer_pid(io).ok();
+        return Ok(Peer::Session { agent, pid });
     }
     if agent {
         write(io, &json!({"ok":false}), MAX_REPLY).await?;
@@ -214,7 +247,12 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
 }
 
 /// Answers one request of the app, or sends it what happens until its window closes.
-async fn serve_session(app: &Daemon, mut io: UnixStream, agent: bool) -> Result<()> {
+async fn serve_session(
+    app: &Daemon,
+    mut io: UnixStream,
+    agent: bool,
+    pid: Option<i32>,
+) -> Result<()> {
     let body = timeout(TIMEOUT, read(&mut io, MAX_SESSION)).await??;
     if agent {
         let message = "An agent cannot open the conversation with the Orchestrator.";
@@ -222,6 +260,12 @@ async fn serve_session(app: &Daemon, mut io: UnixStream, agent: bool) -> Result<
             true => json!({"type":"trouble","message":message,"offer":[]}),
             false => json!({"ok":false,"error":{"code":"agent","message":message}}),
         };
+        return write(&mut io, &reply, MAX_SESSION).await;
+    }
+    if starts_command(&body) && !from_window(pid) {
+        let message = "Only the window of Fern Desktop can run a command, and this daemon belongs to another \
+            copy of Fern. Choose Stop Fern and all agents in Settings, then Try again.";
+        let reply = json!({"ok":false,"error":{"code":"window","message":message}});
         return write(&mut io, &reply, MAX_SESSION).await;
     }
     if body["op"] != "open" {
@@ -262,8 +306,8 @@ pub(crate) async fn serve(listener: UnixListener, app: Arc<Daemon>) -> Result<()
                     _ = io.read_u8() => {},
                     _ = app.stop.cancelled() => {},
                 },
-                Ok(Ok(Peer::Session { agent })) => {
-                    let _ = serve_session(&app, io, agent).await;
+                Ok(Ok(Peer::Session { agent, pid })) => {
+                    let _ = serve_session(&app, io, agent, pid).await;
                 }
                 _ => {}
             }

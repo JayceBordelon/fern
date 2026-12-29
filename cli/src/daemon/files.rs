@@ -747,10 +747,8 @@ mod tests {
     /// Every row so far, as (path, kind), once `path` and at least `count` files have been recorded.
     /// A busy macOS reports files late and out of order, so the newest one alone proves nothing.
     async fn rows_after(app: &App, path: &str, count: usize) -> Vec<(String, String)> {
-        let mut rows = Vec::new();
+        let (mut rows, mut after) = (Vec::new(), json!(0));
         for _ in 0..600 {
-            rows.clear();
-            let mut after = json!(0);
             loop {
                 let page = app
                     .store
@@ -825,6 +823,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_burst_larger_than_any_buffer_loses_nothing() -> Result<()> {
+        // Linux keeps up to 16,384 events. On a Mac the buffer to exceed is `MAX_PATHS`, and writing
+        // files takes most of this test.
+        const FILES: usize = if cfg!(target_os = "linux") {
+            12_000
+        } else {
+            3 * MAX_PATHS
+        };
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         git(&root, &["init", "-q"]);
@@ -832,18 +837,18 @@ mod tests {
         let app = watched(&root).await?;
         let files = root.clone();
         tokio::task::spawn_blocking(move || {
-            for n in 0..12_000 {
+            for n in 0..FILES {
                 std::fs::write(files.join(format!("src/{n}")), "x").unwrap();
             }
         })
         .await?;
         tokio::time::sleep(Duration::from_secs(2)).await;
         std::fs::write(root.join("last"), "x")?;
-        let rows = rows_after(&app, "last", 12_001).await;
+        let rows = rows_after(&app, "last", FILES + 1).await;
         // A file seen before its first write has a change after its creation.
         let (created, later): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.1 == "create");
         let files: HashSet<_> = created.iter().map(|(path, _)| path).collect();
-        assert_eq!((created.len(), files.len()), (12_001, 12_001));
+        assert_eq!((created.len(), files.len()), (FILES + 1, FILES + 1));
         assert!(later.len() < 10 && later.iter().all(|(_, kind)| kind == "change"));
         Ok(())
     }

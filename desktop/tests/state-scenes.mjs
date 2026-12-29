@@ -57,6 +57,7 @@ export const scenes = {
     $("message").placeholder ||= "How can I help?"
   },
   commands() { return (type("/"),until(() => !$("commands").hidden)) },
+  shell() { return (type("!npm login"),until(() => $("shell-hint").innerText)) },
   async images() {
     type("")
     const bytes = await (await fetch(picture())).blob()
@@ -224,6 +225,15 @@ export const scenes = {
     chat("turn",{id:"silent",text:"How far is it?"})
     chat("quiet",{seconds:64})
     await until(() => !$("replace").hidden)
+  },
+  async commanded() {
+    for (const [id,end] of [["k1",{code:0}],["k2",{code:1,cut:2001,file:"/project/8.log"}],["k3",{status:"stopped"}],["k4",null]]) {
+      daemon.command({id,text:"!npm login"})
+      daemon.print(id,"Open https://example.org/device\nWaiting…")
+      if (end) daemon.over(id,end)
+    }
+    await until(() => document.querySelectorAll(".command").length === 4)
+    document.querySelector(".command").open = false
   },
   async trouble() {
     chat("done",{status:"failed",message:"Claude Code exited."})

@@ -16,7 +16,7 @@ Fern Desktop is one window: agents on the left, the chat in the middle and files
 - Opening Fern again shows the conversation. A second launch brings the open window forward.
 - The folder and the client are fixed from the first message. The model and effort can change between turns.
 - `/restart` opens an empty session with the same folder, client, model, effort and draft. Fern deletes the old conversation 30 days later.
-- `/restart` is refused while a turn or a handoff runs, a message waits or an agent or task is unfinished, and Fern says what to finish first. A task the Orchestrator claimed itself is cancelled instead. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
+- `/restart` is refused while a turn, a handoff or [a command](#run-a-command) runs, a message waits or an agent or task is unfinished, and Fern says what to finish first. A task the Orchestrator claimed itself is cancelled instead. Done work that is not accepted doesn't hold it up, and nothing grades it afterwards.
 - `/restart` also [removes the worktrees](multi-model.md#worktree-cleanup) of finished agents at once, unless something would be lost. It keeps the branches and says why a worktree stayed.
 - A daemon restart ends the running reply and unfinished agents, and the Orchestrator waits for your next message. See [what a restart does](messages.md#after-a-restart).
 - If the client no longer has its session, the next turn starts a new one, and the chat says that it does not know the earlier messages.
@@ -32,6 +32,24 @@ Fern Desktop is one window: agents on the left, the chat in the middle and files
 - A failed turn that used no tokens is retried once. If it fails again, you get the client's error and your prompt back.
 - After 60 seconds without output, Fern offers to restart the client. It reopens the same session in a new process, and agents keep working.
 - A message that may or may not have arrived is marked **Delivery not confirmed**. Check the conversation before you choose **Send again**.
+
+## Run a command
+
+Start a message with `!` to run the rest as a shell command on your computer, such as `!npm login`. The field says so before you press **Enter**.
+
+- Only the first character counts. A `!` later in the text, in an answer to an agent or in an edited follow-up stays text.
+- It runs in the session's folder and in your own shell, which reads the same startup files as in a terminal. So it finds the same programs and aliases.
+- The output shows while the command runs, and `https` links open in your browser. An exit code other than 0 shows at the end.
+- There is no terminal. A command that asks for input gets none, and an editor or a password prompt fails. Run it in a terminal instead.
+- **Escape** stops every running command with the processes it started, also while an approval is open. A second **Escape** stops the reply. Closing the window stops nothing, and there is no time limit.
+- A command counts as running until everything that can still print has ended, so `!npm start &` stays under **Escape**. A program that detaches as a service of its own goes on without Fern.
+- When it ends, the Orchestrator gets the command, the exit code and the output, and answers. During a reply the result waits like a follow-up, and **Remove** keeps it from the Orchestrator.
+- The Orchestrator gets the result of a command you stopped only with your next message.
+- The chat and the Orchestrator get the last 30,000 characters without color codes. The whole output is then in a file, which the chat names.
+- Up to eight commands run at once. They don't [keep the computer awake](#keep-awake).
+- A command ends with the daemon. The chat then shows it as interrupted, and Fern never runs it again. The daemon waits for commands before it updates itself.
+
+Agents cannot start a command this way. See [who can start one](account.md#who-can-start-a-command).
 
 ## Read replies
 
@@ -56,7 +74,8 @@ Fern Desktop is one window: agents on the left, the chat in the middle and files
 | Send or follow up | Enter | Enter |
 | New line | Shift+Enter | Shift+Enter |
 | Stop the reply and send now | Cmd+Enter | Ctrl+Enter |
-| Stop the reply, unless an approval or a question is open | Escape | Escape |
+| Stop running commands, then the reply unless an approval or a question is open | Escape | Escape |
+| Run a [shell command](#run-a-command) | ! at the start | ! at the start |
 | Settings | Cmd+, | Ctrl+, |
 | Show or hide the sidebar | Cmd+B | Ctrl+B |
 | Show or hide the viewer | Cmd+\ | Ctrl+\ |

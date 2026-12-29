@@ -23,8 +23,11 @@ The app chats without a Fern account. Signing in syncs the `fern` command's defa
 | Goes to | What | When |
 |---|---|---|
 | Your model provider, through its own client | Prompts, attachments and the code agents read | Every message and task |
+| The same provider | A [command you run with `!`](app.md#run-a-command), its exit code and up to 30,000 characters of its output | When it ends, or with your next message if you stopped it |
 | The provider of each installed client, through that client | Your sign-in with it, to read its state and plan limits | When Fern checks which models can start, and with `fern status` |
 | Your Fern account | Default model and sharing setting | While signed in |
+
+Output can hold secrets, such as a token that a command prints. Run such a command in a terminal instead.
 
 Fern never uploads your conversation, Event log, results of tasks, saved notes, corrections or ratings. This version uploads no [failure reports](learning.md#sharing-failure-reports) either.
 
@@ -32,7 +35,8 @@ Fern never uploads your conversation, Event log, results of tasks, saved notes, 
 
 | Data | Kept |
 |---|---|
-| Your conversation | As long as the session, and 30 days after `/restart` |
+| Your conversation, with the commands you ran and the end of their output | As long as the session, and 30 days after `/restart` |
+| The whole output of a command, if it is longer than 30,000 characters | As long as the conversation |
 | Details of tool calls | 30 days |
 | Messages between agents, including their replies | 30 days |
 | Finished task briefs and results, with their criteria and grades | 30 days, longer while a queued task depends on them |
@@ -49,5 +53,16 @@ The Event log, its search and its export hold metadata only, never message text 
 ## Who can read your data
 
 Fern trusts every program running as your user, including full-access agents. Private sockets, per-connection tokens and process checks stop accidental mix-ups, not a hostile program, which can read tokens with tools such as `ps -E`.
+
+### Who can start a command
+
+A command after `!` has all your rights and no sandbox, so the daemon takes one only from the window of Fern Desktop.
+
+- It travels over a private socket that only your user can open. No local port, tool, hook or message between agents leads there.
+- The daemon looks at the program on the other end. It must be the app beside the daemon, or in `/Applications` or `~/Applications` on a Mac.
+- It refuses agents, everything they started and every process in a sandbox, so a sandboxed agent cannot get out this way.
+- The same goes for a draft that starts with `!`, so nothing else can leave one in the message field.
+
+Another program without a sandbox can already run anything as your user, and this check doesn't change that.
 
 Other accounts on this computer can read tasks and agents' messages over Fern's local ports and stop Fern, so don't run it on a computer you share with people you don't trust.

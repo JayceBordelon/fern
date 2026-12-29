@@ -660,6 +660,36 @@ async function claude(){
   await sendImage();
   await recallProbe();
 }
+// The whole way of a command: from the field through the private socket to the user's shell.
+async function commands(){
+  phase="commands";
+  const run=line=>{writeDraft("!"+line);enter();};
+  const last=()=>all(".command").at(-1), shows=(status,text)=>last()?.dataset.status===status&&last().textContent.includes(text);
+  // A result opens a turn or goes into the running one.
+  const answered=n=>idle()&&transcript().match(/after your command|Added the result of/g)?.length===n;
+  writeDraft("!echo 'Sign in at https://example.org/device'; until [ -f go ]; do sleep 0.1; done; rm go; echo Signed in");
+  check($("shell-hint").textContent.startsWith("Enter runs this on your computer, in site."),"the field says what Enter does");
+  await capture("command-field");
+  enter();
+  await until("a link while the command waits",()=>shows("inProgress","Sign in at")&&last().querySelector(".fern-link"));
+  check(idle(),"no turn runs yet");
+  await capture("command-running");
+  const waits=last();
+  run("touch go");
+  await until("the end of both commands",()=>all(".command").every(node=>node.dataset.status==="completed")&&waits.textContent.includes("Signed in"));
+  await until("the answer",()=>answered(2));
+  await capture("command-finished");
+  run("ls missing");
+  await until("the exit code",()=>shows("failed","Exit code")&&shows("failed","missing"));
+  await until("the answer to a failure",()=>answered(3));
+  await capture("command-failed");
+  run("echo Watching; sleep 60; echo late");
+  await until("the output",()=>shows("inProgress","Watching"));
+  key("Escape");
+  await until("the stop",()=>shows("interrupted","Stopped"));
+  await capture("command-stopped");
+  check(answered(3)&&!last().querySelector("pre").textContent.includes("late"),"nothing goes on after a stop");
+}
 async function antigravity(){
   await demo("gemini-4-neon");
   await recallProbe();
@@ -688,6 +718,7 @@ async function suite(){
   results.hidden+=before.hidden;
   await returned();
   await claude();
+  await commands();
   await fresh();
   await antigravity();
 }

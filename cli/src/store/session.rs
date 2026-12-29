@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS session_log (
     PRIMARY KEY (run, seq)) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS session_messages ON session_log (run, id) WHERE id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS session_turns ON session_log (run, seq) WHERE type = 'turn';
+CREATE INDEX IF NOT EXISTS session_commands ON session_log (run, seq) WHERE type = 'command';
 CREATE TABLE IF NOT EXISTS session_waiting (
     run TEXT NOT NULL REFERENCES sessions (run) ON DELETE CASCADE, id TEXT NOT NULL,
     position INTEGER NOT NULL, message TEXT NOT NULL, PRIMARY KEY (run, id));
@@ -81,9 +82,15 @@ pub(crate) struct Waiting {
     /// The message was handed over, and nothing has confirmed it.
     pub sent: bool,
     pub paused: Option<Pause>,
+    /// The row of the command, if this is not a message of the user but the result of one.
+    #[serde(default)]
+    pub command: Option<i64>,
     /// The questions this message replies to, chosen each time it is handed over.
     #[serde(skip)]
     pub replies: Vec<i64>,
+    /// The commands whose results travel with this message, chosen at the same time.
+    #[serde(skip)]
+    pub results: Vec<i64>,
 }
 
 /// What one step changes. All of it is stored, or nothing.
@@ -101,7 +108,7 @@ pub(crate) struct Opened {
     pub session: Session,
     /// The number of its last row.
     pub seq: i64,
-    /// It has a turn, so its workspace and its client are fixed.
+    /// It has a turn or a command, so its workspace and its client are fixed.
     pub begun: bool,
     /// Its last turn has no end, because the daemon was killed.
     pub cut: Option<Cut>,
@@ -149,7 +156,7 @@ impl Store {
                 }
             };
             let (seq, begun) = tx.query_row(
-                "SELECT ifnull(max(seq), 0), ifnull(max(type = 'turn'), 0)
+                "SELECT ifnull(max(seq), 0), ifnull(max(type IN ('turn', 'command')), 0)
                  FROM session_log WHERE run = ?1",
                 [&session.run],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -268,6 +275,51 @@ impl Store {
                 params![run, id],
                 |row| row.get(0),
             )?)
+        })
+        .await
+    }
+
+    /// The commands of the session whose result the Orchestrator does not have, oldest first.
+    pub(crate) async fn session_commands(&self, run: &str) -> Result<Vec<(i64, Value)>> {
+        let run = run.to_owned();
+        self.call(move |db| {
+            db.conn
+                .prepare_cached(
+                    "SELECT seq, row FROM session_log
+                     WHERE run = ?1 AND type = 'command' AND row ->> '$.untold' ORDER BY seq",
+                )?
+                .query_map([&run], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?
+                .map(|row| {
+                    let (seq, row) = row?;
+                    Ok((seq, serde_json::from_str(&row)?))
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// The Orchestrator has the results of these commands, or the user does not want it to.
+    pub(crate) async fn session_told(&self, run: &str, commands: Vec<i64>) -> Result<()> {
+        let run = run.to_owned();
+        self.call(move |db| {
+            db.conn.execute(
+                "UPDATE session_log SET row = json_remove(row, '$.untold')
+                 WHERE run = ?1 AND type = 'command' AND seq IN (SELECT value FROM json_each(?2))",
+                params![run, json!(commands).to_string()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Every run whose conversation is still stored.
+    pub(crate) async fn session_runs(&self) -> Result<Vec<String>> {
+        self.call(|db| {
+            let mut runs = db.conn.prepare("SELECT run FROM sessions")?;
+            let runs = runs.query_map([], |row| row.get(0))?;
+            Ok(runs.collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
@@ -406,7 +458,9 @@ mod tests {
             images: vec!["data:image/png;base64,AA==".into()],
             sent: false,
             paused: (position == 0).then_some(Pause::Stopped),
+            command: None,
             replies: Vec::new(),
+            results: Vec::new(),
         }
     }
     fn seqs(rows: &[Value]) -> Vec<i64> {

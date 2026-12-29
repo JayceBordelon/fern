@@ -19,6 +19,7 @@ state folder
 ├── daemon.log              daemon log
 ├── stopped                 written by `fern stop`, gone once a daemon starts
 ├── desktop-failures.json   app problems
+├── commands/<run>/         long outputs of commands you ran in the chat
 ├── awake                   renewed while a closed Mac is kept awake
 └── ipc/                    private sockets
 workspace
@@ -90,7 +91,7 @@ The app bundles the `fern` command (`bin/fern` on Linux, `Contents/MacOS/fern` i
 | `fern memory list`, `recall` or `impact` | Read saved notes, or four weeks of note totals (`impact all` for every workspace) |
 | `fern status` | Account, daemon, runs, agents, plan limits, sync and provider sign-ins |
 | `fern failures` | Recent agent failures by model, and bad briefs by Orchestrator model |
-| `fern login`, `fern logout`, `fern stop` | Sign in or out, or stop every run and the daemon |
+| `fern login`, `fern logout`, `fern stop` | Sign in or out, or stop every run and command, and the daemon |
 | `fern models check` | Look for model IDs missing from the catalog |
 | `fern --version`, `fern --help` | Version and command list |
 

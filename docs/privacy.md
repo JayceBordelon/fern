@@ -3,7 +3,7 @@ title: Privacy
 description: What leaves your computer, who gets it and how to stop it.
 ---
 
-Last changed: 25 December 2026
+Last changed: 27 December 2026
 
 Fern is a free app that runs coding agents on your computer. This page says what leaves your computer, who gets it and how to stop it.
 
@@ -20,9 +20,11 @@ Fern is a free app that runs coding agents on your computer. This page says what
 
 Fern keeps the text of your conversation in a database on your computer, for as long as the session exists. After `/restart`, the old conversation is deleted 30 days later. Details of tool calls are kept for 30 days. The prompt of each task and a record of how it ended are kept for 180 days, unless you turn off **Keep results of tasks** in Settings, which deletes them.
 
+If you run a shell command in the chat with `!`, Fern keeps it with its output as part of the conversation, and deletes both with it.
+
 This text is never uploaded to your Fern account, never synced and never part of a failure report.
 
-Your chats, files and tasks go straight from your computer to the model provider you use (Anthropic, OpenAI or Google), under your own account and their rules. Fern also asks each installed client for its sign-in and plan limits, so that client contacts its provider even while you chat with another one. While the window is closed, the Orchestrator can go on working on your own Claude, Codex or Antigravity plan. See [what leaves and what stays](account.md#what-leaves-your-computer).
+Your chats, files, tasks and the output of commands you run with `!` go straight from your computer to the model provider you use (Anthropic, OpenAI or Google), under your own account and their rules. Fern also asks each installed client for its sign-in and plan limits, so that client contacts its provider even while you chat with another one. While the window is closed, the Orchestrator can go on working on your own Claude, Codex or Antigravity plan. See [what leaves and what stays](account.md#what-leaves-your-computer).
 
 ## If you sign in
 
@@ -86,4 +88,5 @@ If your data leaks, I will tell you and the authorities as the law requires.
 
 I change the date at the top and describe the change here. If I want to collect more or use data in a new way, Fern asks you first.
 
+- **27 December 2026:** You can run shell commands in the chat with `!`. Fern keeps them and their output on your computer, and your model provider gets up to 30,000 characters of each output.
 - **25 December 2026:** Fern keeps the prompt of each task and how it ended for 180 days instead of 30, on your computer only. A switch in Settings turns this off.

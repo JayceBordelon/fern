@@ -66,6 +66,7 @@ Messages between agents that aren't parent and child:
 - Questions and results reach the Orchestrator at once, with earlier notes in order. Notes alone arrive at most every 30 seconds.
 - The daemon delivers them as a turn of their own, or adds them to the running one.
 - One client at a time can receive a run's Orchestrator inbox.
+- The result of [a command you ran](app.md#run-a-command) reaches the Orchestrator in the same two ways, marked as data and not as instructions.
 
 ### After a restart
 

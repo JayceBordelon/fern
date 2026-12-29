@@ -17,6 +17,7 @@ export function createQuestions(focusChat) {
     if (context) input.setAttribute("aria-describedby","reply-context")
     else input.removeAttribute("aria-describedby")
     chip.replaceChildren()
+    document.dispatchEvent(new CustomEvent("fern-context"))
     if (!open) return
     const {row,question} = open
     const title = element("strong")

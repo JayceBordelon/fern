@@ -2,6 +2,7 @@
 //! and a window only shows them. One task handles every request and every event of the client in
 //! order, so nothing here needs a lock.
 pub(crate) mod base;
+pub(crate) mod command;
 mod event_log;
 mod queue;
 mod replies;
@@ -91,6 +92,8 @@ pub(crate) struct Gate {
     pub(crate) busy: AtomicBool,
     /// The turn waits for the user's approval or answer.
     pub(crate) asking: AtomicBool,
+    /// A command of the user runs, which an update of the daemon would end.
+    pub(crate) commanding: AtomicBool,
     /// The run of the session once the user wrote since the daemon started. Its client can start at
     /// any time.
     awake: Mutex<Option<String>>,
@@ -111,6 +114,7 @@ impl Default for Gate {
         Self {
             busy: AtomicBool::new(false),
             asking: AtomicBool::new(false),
+            commanding: AtomicBool::new(false),
             awake: Mutex::default(),
             mail: Notify::new(),
             ended: Mutex::default(),
@@ -242,6 +246,8 @@ struct Hub {
     present: BTreeMap<&'static str, Value>,
     desk: Arc<Mutex<Desk>>,
     handoffs: BTreeMap<u64, Value>,
+    /// The commands of the user that run, by their ID.
+    commands: BTreeMap<String, command::Running>,
     recorder: event_log::Recorder,
 }
 
@@ -276,6 +282,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
         waiting,
         ..Hub::new(app.clone(), session, events)
     };
+    hub.recall_commands().await;
     hub.recall(cut).await;
     let mut save = time::interval(Duration::from_secs(1));
     save.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
@@ -307,7 +314,10 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
                 if handoff || hub.client.as_ref().is_some_and(|c| c.number == number) {
                     hub.hear(event).await;
                 } else if number == FERN && event["run"] == *hub.session.run {
-                    hub.add(json!({"type":"note","text":event["text"]}));
+                    match event["type"].as_str() {
+                        Some("note") => drop(hub.add(json!({"type":"note","text":event["text"]}))),
+                        _ => hub.ran(event).await,
+                    }
                 }
             }
             _ = time::sleep_until(late), if hub.late.is_some() => hub.overdue(),
@@ -324,6 +334,7 @@ pub(crate) async fn run(app: Arc<Daemon>) -> anyhow::Result<()> {
             .await;
         hub.finish("interrupted", Some(CUT), None).await;
     }
+    hub.end_commands(&mut heard).await;
     Ok(())
 }
 
@@ -469,6 +480,7 @@ impl Hub {
             open: BTreeMap::new(),
             present: BTreeMap::new(),
             handoffs: BTreeMap::new(),
+            commands: BTreeMap::new(),
             recorder: Default::default(),
         }
     }
@@ -654,6 +666,8 @@ impl Hub {
                     .retain(|_, event| event["id"].is_null() || event["id"] != body["id"]);
                 Ok(json!({}))
             }
+            "command" => self.command(&body).await,
+            "stop_command" => self.stop_command(&body),
             "edit" => self.edit(&body).await,
             "remove" => self.remove(&body).await,
             "again" => self.again(&body).await,
@@ -1267,6 +1281,8 @@ impl Hub {
         let busy = self.turn.is_some() || self.flight.is_some() || self.handing();
         self.app.session.busy.store(busy, SeqCst);
         self.app.session.asking.store(!self.open.is_empty(), SeqCst);
+        let commanding = !self.commands.is_empty();
+        self.app.session.commanding.store(commanding, SeqCst);
         let awake = (!self.asleep).then(|| self.session.run.clone());
         let before = std::mem::replace(&mut *self.app.session.awake.lock().unwrap(), awake.clone());
         if before != awake {

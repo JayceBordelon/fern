@@ -37,6 +37,8 @@ let models=[],trouble=null,refused=null,viewing=null,turn=null;
 let sending=null, doubt=null, reviewing=false, composingDraft=false;
 const outgoing=new Map();
 let recall,historyPanel,handoffs,queue,attachments,keys;
+// How many commands of the user run and can still be stopped.
+let commands=0;
 // Stop waits for a compaction to finish. A second Stop ends the turn at once.
 let stopLater=false;
 // The app gave up on the daemon, which it says in the trouble. The next message tries again first.
@@ -54,6 +56,18 @@ async function local(area,body){
   if(scope!==workspace||session!==run)throw new Error("Workspace changed.");
   return response;
 }
+// Only the first character of what the user typed counts. An answer to an agent is a quote with a reply.
+const shell=()=>message.value.startsWith("!")&&!$("question").hasAttribute("data-context");
+const hints={plain:"",command:""};
+// The field shows that Enter runs a command, before anyone presses it.
+function showMode(){
+  const mode=shell()?"command":"plain", line=message.value.slice(1).trim();
+  const hint=mode==="plain"?"":line?"Enter runs this on your computer, in "+(workspace?.split("/").at(-1)||"the workspace")+". The Orchestrator gets the output.":
+    "Type a shell command after the !";
+  $("composer").dataset.mode=mode;
+  message.setAttribute("aria-description",hints[mode]);
+  if($("shell-hint").textContent!==hint)$("shell-hint").textContent=hint;
+}
 function canSend(){
   return (online||over())&&!sending&&!reviewing&&!composingDraft&&!attachments?.busy()&&!!model.value&&
     (!!message.value.trim()||!!attachments?.values().length);
@@ -61,6 +75,7 @@ function canSend(){
 function updateCompose(){
   $("composer").setAttribute("aria-busy",String(!!phase));
   $("composer").dataset.ready=String(canSend());
+  showMode();
 }
 const prompts=createApprovals({
   mount:box,thread:$("messages"),error,changed:render,
@@ -79,6 +94,7 @@ const timeline=new Timeline({
     message.setRangeText(value,message.selectionStart,message.selectionEnd,"end");
     message.oninput();message.focus();
   },
+  stop:id=>stopCommand(id),
   cause:(line,cause)=>document.dispatchEvent(new CustomEvent("fern-cause",{detail:{line,cause}})),
   async older(){
     const from=frame;
@@ -142,6 +158,7 @@ function render(){
   $("driver-state").textContent=driver.value==="agy"?"Approvals in the interactive client":toolStatus;
   $("scope-hint").textContent=start?"":"Folder and client are fixed for this session. /restart unlocks both.";
   $("replace").textContent="Restart "+driverName();
+  $("chat").toggleAttribute("data-commands",!!commands);
   timeline.state(online?phase:"",prompts.size>0,driverName(),stopLater);
   updateCompose();
   for(const id of ["model","effort"])$(id).disabled=busy||!online||!!queue?.size||!!handoffs?.size;
@@ -269,7 +286,7 @@ function open(m){
   if(other){outgoing.clear();sending=doubt=null;}
   run=m.run;online=true;turn=null;oldest=m.rows[0]?.seq??0;
   empty=m.empty;
-  phase=toolStatus="";stopLater=false;
+  phase=toolStatus="";stopLater=false;commands=0;
   setTrouble(null);refuse(null);error(null);receipt("");
   prompts.clear();handoffs.reset();queue.clear(!other);grants([]);inventory(null);
   applyRoute(m);
@@ -278,7 +295,10 @@ function open(m){
   render();
   keys.clear();
   timeline.open(m.rows,m.more);
-  for(const row of m.rows)if((row.type==="said"||row.from==="user")&&row.text)keys.remember(row.text);
+  for(const row of m.rows){
+    if(row.type==="command")keys.remember("!"+row.command);
+    else if((row.type==="said"||row.from==="user")&&row.from!=="command"&&row.text)keys.remember(row.text);
+  }
   if(timeline.turn){
     phase="turn";
     turn=m.rows.findLast(row=>row.type==="turn");
@@ -315,7 +335,7 @@ function delivered(id){
 function receive(m){
   if(m.type==="session")return open(m);
   // The daemon shows the message, so it has it, whatever became of the answer.
-  if(["turn","said","waiting"].includes(m.type))for(const {id} of m.items??[m])
+  if(["turn","said","waiting","command"].includes(m.type))for(const {id} of m.items??[m])
     for(const sent of [sending,doubt])if(sent?.body.id===id)accepted(sent);
   switch(m.type){
     case "offline":
@@ -336,7 +356,18 @@ function receive(m){
       if(m.from==="user"){keys.remember(m.text);delivered(m.id);}
       break;
     case "said":
-      timeline.draw(m);keys.remember(m.text);delivered(m.id);outgoing.delete(m.id);return;
+      timeline.draw(m);
+      if(m.from!=="command")keys.remember(m.text);
+      delivered(m.id);outgoing.delete(m.id);return;
+    case "command":
+      if(empty){empty=false;options(route.model,route.effort);receipt("");}
+      // A page that is not loaded brings the row with it.
+      if(m.seq<oldest)return;
+      timeline.draw(m);
+      if(m.status==="running")keys.remember("!"+m.command);
+      break;
+    case "commands":commands=m.running;break;
+    case "output":timeline.draw(m);return;
     case "item":case "delta":case "plan":case "usage":case "progress":case "quiet":
       timeline.draw(m);return;
     case "note":
@@ -412,7 +443,7 @@ function accepted(current){
   if(current===doubt)error(null);
   sending=doubt=null;
   answer.accept?.();
-  recall.clear();
+  if(body.op==="send")recall.clear();
   if(message.value===draft){
     write("");
     if(body.images)attachments.clear();
@@ -431,6 +462,10 @@ async function stop(){
     if(reason?.code!=="gone")error(reason);
     render();
   }
+}
+async function stopCommand(id){
+  try{await request({op:"stop_command",id});}
+  catch(reason){if(reason?.code!=="gone")error(reason);}
 }
 async function choose(){
   if(run&&!empty)return;
@@ -470,8 +505,11 @@ async function start(){
   const info=await invoke("chat_info");
   document.addEventListener("keydown",event=>{
     if(event.defaultPrevented||composing(event)||document.querySelector("dialog[open],.picker-list")||!$("terminal").hidden)return;
-    // A held key must not stop the turn that follows.
-    if(event.key==="Escape" && !prompts.size && (phase==="turn"||stopLater)){
+    // A held key must not stop the turn that follows. Commands stop first, also while a decision is open.
+    if(event.key==="Escape" && commands){
+      event.preventDefault();
+      if(!event.repeat)void stopCommand();
+    }else if(event.key==="Escape" && !prompts.size && (phase==="turn"||stopLater)){
       event.preventDefault();
       if(!event.repeat)void stop();
     }
@@ -597,13 +635,16 @@ async function start(){
     autosize();keys.input();updateCompose();
     if(refused)refuse(null);
     saving??=setTimeout(saveDraft,300);
-    if(workspace)recall.draft(message.value);
+    if(workspace)recall.draft(shell()?"":message.value);
   };
+  document.addEventListener("fern-context",showMode);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)void saveDraft();});
   addEventListener("pagehide",saveDraft);
   const mac=/Mac/.test(navigator.platform);
-  message.setAttribute("aria-description","Enter to send or steer. "+(mac?"Command":"Control")+
-    " Enter to interrupt and send. Shift Enter for a new line. Escape stops a response. Drop or paste images.");
+  hints.plain="Enter to send or steer. "+(mac?"Command":"Control")+
+    " Enter to interrupt and send. Shift Enter for a new line. Escape stops a response. Drop or paste images.";
+  hints.command="Enter to run this command. Shift Enter for a new line. Escape stops a running command.";
+  showMode();
   message.onkeydown=e=>{
     if(message.readOnly||composing(e)||keys.keydown(e))return;
     if(e.key==="Enter"&&!e.shiftKey){
@@ -624,6 +665,7 @@ async function start(){
     return detail
   }
   async function submit(now){
+    if(shell())return runCommand();
     if(!canSend()||keys.select()||!supportedImages())return;
     if(!online){resubmit=true;return connect();}
     if(now&&handoffs.size){error("Finish the handoff before sending.");return;}
@@ -642,11 +684,23 @@ async function start(){
     if(images.length)body.images=images;
     if(picked?.selected.length)body.wire=answer.text+picked.wire.slice(draft.length);
     // Sent again as it was, a message without an answer keeps its id.
-    const same=({text,wire,images})=>JSON.stringify([text,wire,images]);
+    const same=({op,text,wire,images})=>JSON.stringify([op,text,wire,images]);
     if(doubt&&same(doubt.body)===same(body))body.id=doubt.body.id;
     if(now)body.now=true;
     outgoing.set(body.id,{picked,settled:answer.settled,images:body.images});
     sending={body,draft,answer};
+    error(null);keys.hide();timeline.sticky=true;
+    await deliver();
+  }
+  // Images and saved notes are for messages, so they stay.
+  async function runCommand(){
+    if(!canSend()||!message.value.slice(1).trim())return;
+    if(!online){resubmit=true;return connect();}
+    if(!workspace)await choose();
+    if(!workspace||!canSend())return;
+    const draft=message.value, body={op:"command",id:crypto.randomUUID(),text:draft};
+    if(doubt?.body.op==="command"&&doubt.body.text===draft)body.id=doubt.body.id;
+    sending={body,draft,answer:{}};
     error(null);keys.hide();timeline.sticky=true;
     await deliver();
   }
