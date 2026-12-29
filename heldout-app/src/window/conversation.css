@@ -1,4 +1,6 @@
-.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--margin) 20px }
+.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--margin) }
+/* Its height counts every margin, so the text can keep its place to the pixel. */
+.log > .column { display: flow-root }
 
 /* Reading. */
 .bubble {
@@ -60,5 +62,4 @@ pre { font-size: var(--small); line-height: 19px; tab-size: 4 }
 [data-token="tok-keyword"] { font-weight: 600 }
 [data-token="tok-comment"] { color: var(--quiet) }
 
-.newest { position: absolute; z-index: 1; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); box-shadow: var(--shadow) }
 @media (prefers-reduced-motion: reduce) { .caret { transition: none } }

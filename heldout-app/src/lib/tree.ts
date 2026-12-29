@@ -60,7 +60,7 @@ export function grow<M extends Member>(root: string, members: readonly M[]) {
 // `taken` is the height of the question and the message box, `frame` that of the title bar, the line of the Orchestrator
 // and the space around.
 export const fit = (height: number, taken: number) => Math.max(0, Math.min(6, Math.floor((height / 2 - frame - taken) / row)))
-const frame = 117
+const frame = 113
 
 // Pixels: the height of a row, where the line below the Orchestrator stands, how far each level moves in, how round the
 // corners of the lines are, and how far a message stays away from the middle of the signs at its ends.

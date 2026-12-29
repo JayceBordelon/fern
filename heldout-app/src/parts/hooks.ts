@@ -50,3 +50,26 @@ export function useEdges(scroller: RefObject<HTMLElement | null>, content: RefOb
     }
   }, [scroller, content])
 }
+
+// Text only moves up, to make room for something new. When what stands below it gets smaller, it stays where it is, and what
+// comes next fills the room.
+export function useSteady(content: RefObject<HTMLElement | null>, below: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const text = content.current!, foot = below.current!
+    let height = text.offsetHeight, taken = foot.offsetHeight
+    const observer = new ResizeObserver(() => {
+      const more = foot.offsetHeight - taken
+      if (more) text.style.minHeight = height - more + "px"
+      // The room is filled.
+      if (text.offsetHeight > height - more) text.style.minHeight = ""
+      height = text.offsetHeight
+      taken += more
+    })
+    observer.observe(text)
+    observer.observe(foot)
+    return () => {
+      observer.disconnect()
+      text.style.minHeight = ""
+    }
+  }, [content, below])
+}

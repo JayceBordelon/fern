@@ -1,14 +1,21 @@
 import { ArrowDownIcon } from "@phosphor-icons/react"
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, type RefObject } from "react"
 import { Follower } from "@app/state/follow"
 import { useStore } from "@app/state/use"
-import { useEdges } from "../parts/hooks"
+import { useEdges, useSteady } from "../parts/hooks"
+import { useApp } from "../state/app"
 import type { Chat } from "../state/chat"
 import { Entries } from "./Entries"
 import "./conversation.css"
 
+interface ConversationProps {
+  chat: Chat
+  foot: RefObject<HTMLElement | null>
+  onFollower: (follower: Follower | null) => void
+}
+
 // What was said and done, oldest first. It follows the newest text until the reader scrolls up.
-export function Conversation({ chat, onFollower }: { chat: Chat; onFollower: (follower: Follower | null) => void }) {
+export function Conversation({ chat, foot, onFollower }: ConversationProps) {
   const { conversation } = chat, log = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const follower = new Follower(log.current!, content.current!, conversation), stop = follower.attach()
@@ -19,6 +26,7 @@ export function Conversation({ chat, onFollower }: { chat: Chat; onFollower: (fo
     }
   }, [conversation, onFollower])
   useEdges(log, content)
+  useSteady(content, foot)
   return (
     <div className="log" ref={log} tabIndex={0} role="region" aria-label="Conversation">
       <div className="column" ref={content} role="log" aria-label="Messages"><Entries chat={chat} /></div>
@@ -27,6 +35,10 @@ export function Conversation({ chat, onFollower }: { chat: Chat; onFollower: (fo
 }
 
 export function Newest({ follower }: { follower: Follower }) {
+  const app = useApp()
   if (useStore(follower.following)) return null
-  return <button type="button" className="button newest" onClick={follower.follow}><ArrowDownIcon />Newest message</button>
+  return <button type="button" className="button newest" onClick={() => {
+    follower.follow()
+    app.focusField()
+  }}><ArrowDownIcon />Newest message</button>
 }

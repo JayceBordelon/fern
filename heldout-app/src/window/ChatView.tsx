@@ -34,15 +34,14 @@ export function ChatView({ chat }: { chat: Chat }) {
 
 // `height` is that of the window.
 function Talk({ chat, height }: { chat: Chat; height: number }) {
-  const [follower, setFollower] = useState<Follower | null>(null), low = useRef<HTMLDivElement>(null), taken = useLength(low, "clientHeight")
-  const asked = useStore(chat.questions).length > 0
+  const [follower, setFollower] = useState<Follower | null>(null), foot = useRef<HTMLDivElement>(null), low = useRef<HTMLDivElement>(null)
+  const taken = useLength(low, "clientHeight"), asked = useStore(chat.questions).length > 0
   return (
     <>
-      <Conversation chat={chat} onFollower={setFollower} />
-      <div className="foot">
-        {follower && <Newest follower={follower} />}
+      <Conversation chat={chat} foot={foot} onFollower={setFollower} />
+      <div className="foot" ref={foot}>
         <div className="column">
-          <Work chat={chat} limit={fit(height, taken)} />
+          <Work chat={chat} limit={fit(height, taken)} back={follower && <Newest follower={follower} />} />
           <div ref={low}>
             <Ask chat={chat} />
             <Composer chat={chat} placeholder={asked ? "Answer or message the Orchestrator" : "Message the Orchestrator"} onSend={() => follower?.follow()} />

@@ -1,5 +1,5 @@
 import { ArrowCircleLeftIcon, CheckCircleIcon, CircleDashedIcon, DotsThreeCircleIcon, QuestionIcon, XCircleIcon } from "@phosphor-icons/react"
-import { memo, useMemo } from "react"
+import { memo, useMemo, type ReactNode } from "react"
 import type { Flight } from "@app/lib/flights"
 import type { Readable } from "@app/state/store"
 import { useStore } from "@app/state/use"
@@ -9,31 +9,42 @@ import { lead, type AgentRow, type Member } from "../state/agents"
 import type { Chat } from "../state/chat"
 import "./work.css"
 
-// What goes on right now: what the Orchestrator does, and the agents it waits for. It is there to be watched, so nothing in
-// it takes a click or the focus. `limit` is how many rows there is room for.
-export function Work({ chat, limit }: { chat: Chat; limit: number }) {
+interface WorkProps {
+  chat: Chat
+  // How many rows of agents there is room for.
+  limit: number
+  // The way back to the newest message, for a reader who left it.
+  back: ReactNode
+}
+
+// What goes on right now: what the Orchestrator does, and the agents it waits for. Those are there to be watched, so nothing
+// about them takes a click or the focus.
+export function Work({ chat, limit, back }: WorkProps) {
   const { running, flights, news } = chat.agents, members = useStore(running)
   return (
-    <>
-      <Status chat={chat} members={members} counted={limit < 1} />
+    <div className="work">
+      <div className="status">
+        <Status chat={chat} members={members} />
+        {limit < 1 && members.length > 0 && <span className="quiet cut">{tally(members.map(({ state }) => state))}</span>}
+        {back}
+      </div>
       {limit > 0 && members.length > 0 && <Tree members={members} limit={limit} flights={flights} />}
       <News text={news} />
-    </>
+    </div>
   )
 }
 
 // The Orchestrator at this moment, and for how long. The lines to its agents start here.
-function Status({ chat, members, counted }: { chat: Chat; members: readonly Member[]; counted: boolean }) {
-  const { phase, label, elapsed } = useStore(chat.conversation.status), asked = useStore(chat.questions).length > 0
-  const others = members.some(({ state }) => state === "working" || state === "returned")
-  const text = phase ? label : others ? "Waiting for agents…" : asked ? "Waiting for your answer…" : ""
-  if (!text) return null
+function Status({ chat, members }: { chat: Chat; members: readonly Member[] }) {
+  const { phase, label, elapsed } = useStore(chat.conversation.status), last = useStore(chat.conversation.live).at(-1), asked = useStore(chat.questions).length > 0
+  const works = members.some(({ state }) => state === "working" || state === "returned"), stopped = last?.type === "ending" && last.status === "interrupted"
+  const waits = !members.length ? "" : stopped ? "Waiting for you to continue" : asked && !works ? "Waiting for your answer" : "Waiting for agents"
   return (
-    <p className="status">
-      <span role="status" className="strong cut">{text}</span>
-      {phase && <span className="quiet small number">{elapsed}</span>}
-      {counted && members.length > 0 && <span className="quiet cut">{tally(members.map(({ state }) => state))}</span>}
-    </p>
+    <>
+      {phase ? <><span className="strong">{label}</span><span className="quiet small number">{elapsed}</span></> : waits && <span className="strong">{waits}…</span>}
+      {/* Every tool call changes the line above, which is too much to hear. */}
+      <span role="status" className="unseen">{phase ? "Working" : waits}</span>
+    </>
   )
 }
 
