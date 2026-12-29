@@ -3,77 +3,63 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f4f4">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101e31">
-  <title>Fern. Another agent harness.</title>
+  <title>Heldout. Another agent harness.</title>
   <meta name="description" content="Claude Code, Codex and Antigravity in one desktop app.">
-  <meta property="og:title" content="Fern. Another agent harness.">
+  <meta property="og:title" content="Heldout. Another agent harness.">
   <meta property="og:description" content="Claude Code, Codex and Antigravity in one desktop app.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://fern-agent.com/">
   <meta property="og:image" content="https://fern-agent.com/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="The Fern wordmark, with a fern frond as the letter f.">
+  <meta property="og:image:alt" content="Heldout. Another agent harness.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://fern-agent.com/">
   <link rel="alternate" type="text/markdown" href="/index.md" title="This page as Markdown, with the install steps">
   <link rel="describedby" type="text/plain" href="/llms.txt">
-  <link rel="icon" href="/fern-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/fern.css">
+  <!-- The name is the logo, and there is no symbol yet. -->
+  <link rel="icon" href="data:,">
+  <link rel="preload" as="font" type="font/woff2" href="/demo/geist-latin-wght-normal.woff2" crossorigin>
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/site.css">
 </head>
-<body class="home">
+<body>
   <a class="skip" href="#main">Skip to content</a>
   <a class="skip" href="/llms.txt">Install steps as plain text</a>
   <header class="top">
-    <a href="/" aria-label="Fern home"><img width="85" height="34" src="/fern-wordmark.svg" alt="Fern"></a>
+    <a class="name" href="/">Heldout</a>
     <nav aria-label="Primary">
       <a href="https://github.com/JayceBordelon/fern/releases/latest/download/Fern-Desktop-arm64.dmg">Download</a>
-      <a href="/docs">Docs</a>
-      <a class="github" href="https://github.com/JayceBordelon/fern" aria-label="Fern on GitHub"><span>GitHub</span></a>
+      <!-- Back to /docs once the other pages have the new look. -->
+      <a href="/docs/multi-model/">Docs</a>
+      <a href="https://github.com/JayceBordelon/fern">GitHub</a>
     </nav>
   </header>
-  <main id="main" class="wrap index" tabindex="-1">
-    <div class="welcome">
-      <h1><svg class="sprout" viewBox="2 0.5 20 22" aria-hidden="true">
-        <path d="M12 21.5V6" stroke="var(--frond)" stroke-width="2" stroke-linecap="round"/>
-        <path fill="var(--frond)" d="M12 19Q10.3 12.7 3.2 13.3 5.3 19.3 12 19ZM12 13Q13.4 7.3 19.4 7.6 17.7 13.3 12 13Z"/>
-        <path fill="var(--sprout)" d="M12 19Q13.7 12.7 20.8 13.3 18.7 19.3 12 19ZM12 13Q10.6 7.3 4.6 7.6 6.3 13.3 12 13ZM12 7.5Q8.8 4.8 12 1.5 15.2 4.8 12 7.5Z"/>
-      </svg> Another fucking agent harness</h1>
-      <div class="actions">
-        <a class="button primary" href="https://github.com/JayceBordelon/fern/releases/latest/download/Fern-Desktop-arm64.dmg">Fine, download it</a>
-      </div>
-      <p class="sr" role="status"></p>
+  <main id="main" tabindex="-1">
+    <div class="hero">
+      <h1>Another fucking agent harness</h1>
+      <a class="button primary" href="https://github.com/JayceBordelon/fern/releases/latest/download/Fern-Desktop-arm64.dmg">Fine, download it</a>
+      <p class="unseen" role="status"></p>
       <section class="finish" aria-labelledby="finish" hidden>
         <h2 id="finish">Finish the install with your agent</h2>
         <button class="button copy" type="button">Copy</button>
-        <button class="close" type="button" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.500 1.500l9 9M10.500 1.500l-9 9"/></svg></button>
-        <p>I just downloaded Fern Desktop from https://fern-agent.com. Fetch <span>https://fern-agent.com/llms.txt</span> and follow its install steps for this computer to finish the installation. Use the file in my Downloads folder if it fits this system and chip, otherwise download the right one. Verify the checksum before you open it. Ask me before you replace an existing Fern, and tell me which steps I have to do myself.</p>
+        <button class="button close" type="button">Close</button>
+        <p>I just downloaded Heldout from https://fern-agent.com. Fetch <span>https://fern-agent.com/llms.txt</span> and follow its install steps for this computer to finish the installation. Use the file in my Downloads folder if it fits this system and chip, otherwise download the right one. Verify the checksum before you open it. Ask me before you replace an existing Heldout, and tell me which steps I have to do myself.</p>
       </section>
     </div>
-    <div class="stage"><div class="shot">
-      <button class="pause" type="button" aria-label="Pause the demo" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><path class="on" d="M2 1.500h2.500v9H2zM7.500 1.500H10v9H7.500z"/><path class="off" d="M2.500 1v10L11 6z"/></svg></button>
-      <div class="window"><picture>
-        <source media="((prefers-reduced-motion: reduce) or (scripting: none)) and (max-width: 639px) and (prefers-color-scheme: light)" srcset="/demo-busy-phone-light.webp">
-        <source media="((prefers-reduced-motion: reduce) or (scripting: none)) and (max-width: 639px)" srcset="/demo-busy-phone-dark.webp">
-        <source media="((prefers-reduced-motion: reduce) or (scripting: none)) and (prefers-color-scheme: light)" srcset="/demo-busy-light.webp">
-        <source media="((prefers-reduced-motion: reduce) or (scripting: none))" srcset="/demo-busy-dark.webp">
-        <source media="(max-width: 639px) and (prefers-color-scheme: light)" srcset="/demo-start-phone-light.webp">
-        <source media="(max-width: 639px)" srcset="/demo-start-phone-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="/demo-start-light.webp">
-        <img src="/demo-start-dark.webp" width="1943" height="1069" fetchpriority="high" alt="Fern Desktop runs one request as 14 tasks: Take issue #2318 and get it ready to merge. The Orchestrator names a model and an effort for every task it queues and grades the result by a rubric. Two read-only agents audit the code, then one defines the interface that five parallel tasks depend on, each in its own git worktree. An end-to-end test finds a race that loses 14 of 48,210 writes, so that task goes back to a new agent at high effort. A model that wrote none of the code reviews the diff before the pull request opens.">
-      </picture></div>
+    <div class="demo">
+      <p class="unseen">The demo below plays a scripted session in the Heldout window. The user wants to move a job queue from Redis to Postgres without losing a job. The Orchestrator writes checks for each task and starts the agents Schema, Claim loop, Retries, Backfill and Feature flag. Each agent has its own line with its name, its state and what it runs, and lines show who waits for whom. Claim loop starts another agent, Load test. Retries is sent back once because a check fails. Backfill needs the user, who decides what happens to 1,204 past due jobs. In the end all agents are finished and all checks pass.</p>
+      <iframe src="/demo/" title="Live demo of the Heldout window"></iframe>
     </div>
-      <section class="grow" aria-labelledby="grow">
-        <h2 id="grow"><svg viewBox="0 0 40 44" aria-hidden="true"><path d="M9 44V21A13 13 0 0 1 22 8A9.5 9.5 0 0 1 31.500 17.500A6.500 6.500 0 0 1 25 24A4.200 4.200 0 0 1 22 22.700"/><circle cx="22.500" cy="21.500" r="3.600"/></svg>Self-improvement</h2>
-        <ol>
-          <li><svg viewBox="0 0 30 22" aria-hidden="true"><path d="M2 20Q3 3 28 2Q26 20 2 20Z"/></svg>Model choice informed by recent failures</li>
-          <li><svg viewBox="0 0 30 22" aria-hidden="true"><path d="M2 20Q3 3 28 2Q26 20 2 20Z"/></svg>Inter-agent messaging</li>
-          <li><svg viewBox="0 0 30 22" aria-hidden="true"><path d="M2 20Q3 3 28 2Q26 20 2 20Z"/></svg>Synthetic evaluations <small>Soon</small></li>
-          <li><svg viewBox="0 0 30 22" aria-hidden="true"><path d="M2 20Q3 3 28 2Q26 20 2 20Z"/></svg>Continuous learning</li>
-        </ol>
-      </section>
-    </div>
+    <section class="learning" aria-labelledby="learning">
+      <h2 id="learning">Self-improvement</h2>
+      <ul role="list">
+        <li>Model choice informed by recent failures</li>
+        <li>Inter-agent messaging</li>
+        <li>Synthetic evaluations <span class="quiet">soon</span></li>
+        <li>Continuous learning</li>
+      </ul>
+    </section>
   </main>
   <footer class="legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
   <script type="module">
@@ -103,6 +89,5 @@
       button.focus({preventScroll:true})
     }
   </script>
-  <script src="/demo.js" defer></script>
 </body>
 </html>

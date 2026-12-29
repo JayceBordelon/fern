@@ -1,4 +1,4 @@
-// One headless browser for the site checks. Pages load over http so absolute paths such as /fern.css resolve as they do live.
+// One headless browser for the site checks. Pages load over http so absolute paths such as /site.css resolve as they do live.
 import {spawn} from "node:child_process"
 import {join} from "node:path"
 import {mkdtempSync, rmSync} from "node:fs"

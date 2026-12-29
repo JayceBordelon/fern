@@ -1,24 +1,23 @@
-// Checks the live demo on the home page. It builds the demo from desktop/ui first, so a change in
-// the app that the demo's bridge does not know yet shows here.
+// Checks the live demo on the home page. It builds the demo from the app first, so a change of the app that the demo
+// does not know yet shows here. HELDOUT_APP names another folder with the app.
 import assert from "node:assert/strict"
 import {execFileSync} from "node:child_process"
-import {cpSync, mkdtempSync, readFileSync, rmSync} from "node:fs"
+import {cpSync, mkdtempSync, readFileSync, readdirSync, rmSync} from "node:fs"
 import {tmpdir} from "node:os"
-import {join} from "node:path"
+import {join, resolve} from "node:path"
 import {after, before, test} from "node:test"
 import {fileURLToPath} from "node:url"
 import {gzipSync} from "node:zlib"
-import {drive} from "../demo/drive.mjs"
 import {open, serve} from "../scripts/browser.mjs"
 
-const REPO = fileURLToPath(new URL("../../",import.meta.url))
-const json = path => JSON.parse(readFileSync(join(REPO,path),"utf8"))
+const REPO = fileURLToPath(new URL("../../",import.meta.url)), APP = resolve(process.env.HELDOUT_APP || join(REPO,"heldout-app"))
+const read = (...path) => readFileSync(join(...path),"utf8")
 
 let root, site
 before(async () => {
-  root = mkdtempSync(join(tmpdir(),"fern-demo-"))
+  root = mkdtempSync(join(tmpdir(),"heldout-demo-"))
   cpSync(join(REPO,"site"),root,{recursive:true,filter:path => path !== join(REPO,"site/docs")})
-  execFileSync("bun",[join(REPO,"docs-site/demo/build.mjs"),join(REPO,"desktop/ui"),root])
+  execFileSync("bun",[join(REPO,"docs-site/demo/build.mjs"),APP,root])
   site = await serve(root)
 })
 after(async () => {
@@ -26,13 +25,34 @@ after(async () => {
   rmSync(root,{recursive:true,force:true})
 })
 
-// Opens the home page and hands it over. Nothing may throw or ask another computer for anything.
-async function visit(options, use) {
-  const page = await open({width:1440,height:900,...options}), wrong = []
+// The demo moves only in pass(), as far as it is told, so nothing here depends on the speed of this computer.
+const clock = `{
+  let now = performance.now(), last = 0
+  const due = new Map()
+  requestAnimationFrame = act => (due.set(++last,act), last)
+  cancelAnimationFrame = id => due.delete(id)
+  pass = async ms => {
+    for (; ms > 0; ms -= 100) {
+      now += Math.min(100,ms)
+      const acts = [...due.values()]
+      due.clear()
+      for (const act of acts) act(now)
+      // React draws in between.
+      await new Promise(done => setTimeout(done))
+    }
+  }
+}`
+
+// Opens a page. Nothing may throw or ask another computer for anything.
+async function visit(path, options, use) {
+  const page = await open({width:1200,height:700,...options}), wrong = []
   try {
     await page.on("Runtime.exceptionThrown",({exceptionDetails:e}) => wrong.push(e.exception?.description || e.text))
     await page.on("Runtime.consoleAPICalled",({type,args}) => type === "error" && wrong.push(args.map(a => a.value || a.description).join(" ")))
     await page.on("Network.requestWillBeSent",({request:{url}}) => /^(data|about|blob):/.test(url) || url.startsWith(site.origin+"/") || wrong.push("asked for "+url))
+    await page.send("Page.enable")
+    await page.send("Page.addScriptToEvaluateOnNewDocument",{source:clock})
+    await page.go(site.origin+path)
     await use(page)
     assert.deepEqual(wrong,[])
   } finally {
@@ -40,281 +60,135 @@ async function visit(options, use) {
   }
 }
 
-// A visitor with a real mouse and keyboard.
-const codes = {Enter:13,Escape:27}
-const hands = page => ({
-  async click(selector) {
-    // Rows of the tree slide to their place first.
-    const at = await page.evaluate(`(async () => {
-      const frame = document.querySelector(".window iframe"), node = demo.document.querySelector(${JSON.stringify(selector)})
-      node.scrollIntoView({block:"nearest"})
-      let last, still = 0
-      while (still < 3) {
-        await new Promise(done => requestAnimationFrame(done))
-        const now = JSON.stringify(node.getBoundingClientRect())
-        still = now === last ? still+1 : 0
-        last = now
-      }
-      const box = frame.getBoundingClientRect(), {x,y,width,height} = node.getBoundingClientRect(), scale = box.width/frame.offsetWidth
-      return {x:box.x+(x+width/2)*scale,y:box.y+(y+height/2)*scale}
-    })()`)
-    for (const type of ["mouseMoved","mousePressed","mouseReleased"]) {
-      await page.send("Input.dispatchMouseEvent",{type,...at,button:"left",clickCount:1})
-    }
-  },
-  async key(key) {
-    const text = key.length === 1 ? key : key === "Enter" ? "\r" : undefined
-    await page.send("Input.dispatchKeyEvent",{type:"keyDown",key,text,windowsVirtualKeyCode:codes[key]})
-    await page.send("Input.dispatchKeyEvent",{type:"keyUp",key,windowsVirtualKeyCode:codes[key]})
-  },
-  async write(text) {
-    await this.click("#message")
-    for (const letter of text) await this.key(letter)
-  },
-  async send(text) {
-    await this.write(text)
-    await this.key("Enter")
-  },
-  text:selector => page.evaluate(`demo.document.querySelector(${JSON.stringify(selector)}).innerText`),
-  scrolled:selector => page.evaluate(`demo.document.querySelector(${JSON.stringify(selector)}).scrollTop`),
-  wait:ms => page.evaluate(`pass(${ms})`)
-})
-const chat = page => page.evaluate('demo.document.getElementById("messages").innerText')
-const fresh = 'new Promise(done => { const look = () => { const all = document.querySelectorAll(".window iframe"); all.length === 1 && all[0].contentWindow !== demo && all[0].contentWindow.fern?.end ? done(true) : requestAnimationFrame(look) }; look() })'
+// What the panel says about each agent, and whether its line can be seen.
+const now = `[...document.querySelectorAll(".agent")].map(agent => {
+  const text = name => agent.querySelector(name)?.textContent
+  const {top,bottom,left,right} = agent.getBoundingClientRect(), box = agent.closest(".agents").getBoundingClientRect()
+  return {name:text(".agent-name"),state:text(".state"),work:text(".printed"),
+    seen:agent.checkVisibility({visibilityProperty:true}) && top >= box.top && bottom <= box.bottom && left >= 0 && right <= innerWidth}
+})`
+// The same, once the first agents are there.
+const agents = '(async () => { while (!document.querySelector(".agent")) await pass(100); return '+now+" })()"
+const press = "document.querySelector('.demo > .button').click()"
 
-test("the story uses models Fern offers and leaves the review to one that wrote none of the code",() => {
-  const {tasks, agents, grades, chapters} = json("docs-site/demo/story.json")
-  const offered = json("cli/models.json").routes.filter(route => route.available !== false)
-  const reviewers = new Set(), writers = new Set()
-  for (const [id,{task, model, effort}] of Object.entries(agents)) {
-    assert(offered.some(route => route.id === model && route.efforts.includes(effort)),id+" uses "+model+" with "+effort)
-    ;(tasks[task].kind === "review" ? reviewers : writers).add(model)
-  }
-  assert(reviewers.size)
-  for (const model of reviewers) assert(!writers.has(model),model+" reviews its own work")
-  // Commands and paths keep their own signs.
-  const words = JSON.stringify([tasks,agents,grades,chapters.map(({beats}) => beats.filter(([,verb]) => /^(say|mail|ask|reply|answer|tell|prompt)$/.test(verb)))])
-  assert.doesNotMatch(words,/[—;]|new chat|recent chats|worker/i)
-})
-
-test("each criterion follows from its task, and no agent hears that its work is graded",() => {
-  const {tasks, agents, grades, chapters} = json("docs-site/demo/story.json"), beats = chapters.flatMap(({beats}) => beats)
-  const {areas} = json("prompts/rubric-library.json"), practices = Object.values(areas).flatMap(({criteria}) => criteria.map(({practice}) => practice))
-  const children = new Set(beats.filter(([,verb]) => verb === "spawn").flatMap(([,,,ids]) => ids))
-  const ids = new Set(), followUps = []
-  for (const [id,{brief, rubric}] of Object.entries(tasks)) {
-    // Only the Orchestrator writes rubrics. An agent checks its own child tasks without one.
-    assert.equal(!rubric,children.has(id),id)
-    if (!rubric) continue
-    assert(id === "t2" ? rubric.length === 1 : rubric.length > 3 && rubric.length < 9,id)
-    for (const [name,area,pass,,kind,text] of rubric) {
-      ids.add(name)
-      assert(areas[area],id+" "+name+" has an area the library does not know")
-      if (kind === "task") assert(brief.includes(text),id+" "+name+" quotes what its task does not say")
-      if (kind === "practice") assert(practices.includes(text),id+" "+name+" names a practice the library does not know")
-      for (const number of pass.match(/\b\d[\d.,]*\b/g) || []) assert(brief.includes(number),id+" "+name+" invents "+number)
-    }
-    const latest = {}
-    for (const [name, result, evidence,, followUp] of grades[id].flat()) {
-      assert(evidence,id+" "+name)
-      if (followUp) followUps.push([id,name,followUp])
-      latest[name] = result
-    }
-    assert.deepEqual(latest,Object.fromEntries(rubric.map(([name]) => [name,"pass"])),id)
-  }
-  assert.deepEqual(followUps.map(([id,name]) => [id,name]),[["t4","D1"]])
-  const heard = JSON.stringify([Object.values(tasks).map(({brief, added}) => [brief,added]),Object.values(agents),
-    followUps.map(([,,text]) => text),beats.filter(([,verb]) => /^(tell|mail|ask|answer)$/.test(verb)).map(beat => beat.at(-1))])
-  for (const words of [/\b(rubric|criteri|grad(e|ed|es|er|ing)\b|scor(e|ing)|accepted|attempt|objection|returned)/i,new RegExp("\\b("+[...ids].join("|")+")\\b")]) {
-    assert.equal(heard.match(words)?.[0],undefined)
+test("the demo has the packages, the theme and the signs of the app",() => {
+  const own = JSON.parse(read(REPO,"docs-site/package.json")).dependencies
+  for (const [name,version] of Object.entries(JSON.parse(read(APP,"package.json")).dependencies)) assert.equal(own[name],version,name)
+  assert.equal(read(REPO,"site/tokens.css"),read(APP,"src/tokens.css"),"copy src/tokens.css of the app to site/")
+  const signs = read(root,"signs.css")
+  for (const name of readdirSync(join(APP,"src"),{recursive:true}).filter(name => name.endsWith(".css"))) {
+    for (const [sign] of read(APP,"src",name).matchAll(/--sign-\w+/g)) assert(signs.includes(sign+":"),name+" uses "+sign)
   }
 })
 
 test("the download stays small",() => {
-  const {length} = gzipSync(readFileSync(join(root,"demo.js")),{level:9})
-  assert(length < 200*1024,Math.round(length/1024)+" KB")
+  const [main] = read(root,"demo/index.html").match(/index-[\w-]+\.js/), {length} = gzipSync(read(root,"demo",main),{level:9})
+  assert(length < 220*1024,Math.round(length/1024)+" KB")
 })
 
-test("the story plays to its end by itself and starts again in a fresh frame",async () => {
-  for (const [width,height] of [[1440,900],[390,844]]) await visit({width,height},async page => {
-    await drive(page,site.origin)
-    const {most, last, said} = await page.evaluate(`(async () => {
-      let most = 0
-      const count = name => parseInt(demo.document.body.innerText.match(new RegExp("(\\\\d+) "+name))?.[1] || 0)
-      while (!demo.fern.state.over) {
-        await pass(640)
-        most = Math.max(most,count("running"))
-        // One session, and the Orchestrator names a model for every task it queues.
-        const wrong = demo.document.body.innerText.match(/new chat|recent chats|no route yet/i)
-        if (wrong) throw new Error("The demo shows "+wrong)
+for (const [name,options] of [["wide",{width:1200,height:560}],["phone",{width:358,height:740}]]) {
+  test("on a "+name+" page every agent has a line with its name, its state and what it does",() => visit("/demo/",options,async page => {
+    const all = await page.evaluate(agents)
+    assert(all.length > 4)
+    for (const {name,state,work,seen} of all) {
+      assert(name && state && seen,name)
+      if (state === "working") assert(work,name+" says what it does")
+    }
+    assert(all.filter(({state}) => state === "working").length > 1)
+    assert(await page.evaluate('!!document.querySelector(".agents-waits .arrow")'),"a line shows who waits for whom")
+  }))
+
+  test("on a "+name+" page the session answers its question, ends and starts again",() => visit("/demo/",options,async page => {
+    const states = new Set()
+    // Lets the session go on until something is so. No agent's line may ever be out of sight.
+    const until = async (what,seconds,so) => {
+      for (let i = 0; i < seconds; i++) {
+        const all = await page.evaluate("pass(1000).then(() => "+now+")")
+        for (const {name,state,seen} of all) assert(states.add(state) && seen,name+", "+state)
+        if (await so(all)) return all
       }
-      if (demo.innerWidth < 820) demo.document.getElementById("sidebar-toggle").click()
-      await pass(320)
-      return {most,last:[count("running"),count("queued"),count("done")],said:demo.document.getElementById("messages").innerText}
-    })()`)
-    assert(most > 4 && most <= 8,most+" agents at once")
-    assert.deepEqual(last,[0,0,14])
-    assert.match(said,/^Take issue #2318 and get it ready to merge\.[^]*Yes, up to 1 s\.[^]*#2318 is ready to merge\.\n/)
-    // Someone who is inside the demo stays inside it.
-    await page.evaluate('document.querySelector(".window iframe").focus()')
-    await page.evaluate("go()")
-    assert(await page.evaluate(fresh))
-    assert.equal(await page.evaluate("document.activeElement.tagName"),"IFRAME")
-  })
-})
+      assert.fail(what+" within "+seconds+" seconds")
+    }
+    const asks = () => page.evaluate('!!document.querySelector(".ask")')
+    const stuck = await until("a question comes",30,asks)
+    assert(stuck.some(({state}) => state === "needs you"),"the agent that asks stands out")
+    await until("it gets its answer",10,async () => !await asks())
+    await until("all agents are done and leave",60,all => !all.length)
+    assert(states.has("sent back"),"one result goes back")
+    await until("the session starts again",20,all => all.some(({state}) => state === "working"))
+  }))
+}
 
-test("whatever a visitor does, the story still ends",{concurrency:3},async t => {
-  const script = "This demo follows a script"
-  // What the visitor does, when, how, then what the chat says at the end and what else is true.
-  const cases = [
-    ["writes during a reply",3.5,v => v.send("What is Orchid?"),new RegExp("What is Orchid\\?[^]*"+script)],
-    ["writes while nothing runs",21.5,v => v.send("Can I try this?"),new RegExp("Can I try this\\?[^]*"+script)],
-    ["writes before the story does",.1,v => v.send("Hello there"),new RegExp("^Hello there[^]*"+script+"[^]*Take issue #2318")],
-    ["leaves half a message at the start",.1,v => v.write("Hel"),/^Take issue #2318/],
-    ["leaves half a message before the question",30,v => v.write("I wonder"),/^(?![^]*I wonder)[^]*Yes, up to 1 s/],
-    ["answers the question first",35.2,async v => {
-      await v.click("#question .ask")
-      await v.send("No, 500 ms at most.")
-    },/^(?![^]*Yes, up to 1 s)[^]*No, 500 ms at most/],
-    ["stops a reply",2.2,async v => {
-      await v.click("#subject")
-      await v.key("Escape")
-    },/Stopped after[^]*#2318 is ready to merge\.\n/],
-    ["stops at the approval",86.4,async v => {
-      await v.wait(900)
-      await v.click("#escape")
-    },/the PR is not open/],
-    ["declines the pull request",86.4,async v => {
-      await v.wait(900)
-      await v.click("#prompt-box button:not(.positive)")
-    },/the PR is not open/],
-    ["opens an agent and its changes",36.5,async v => {
-      await v.click(".node[data-key=t5]")
-      await v.wait(400)
-      await v.click("#changes")
-      await v.wait(400)
-    },/#2318 is ready to merge\.\n/,'!demo.document.getElementById("viewer").hidden && /\\.ts/.test(demo.document.getElementById("viewer").innerText)'],
-    ["reads the card of another agent",24,async v => {
-      await v.click(".node[data-key=t6]")
-      await v.wait(8000)
-      assert.match(await v.text("#card"),/^Per-region search index/)
-      assert.equal(await v.scrolled("#card"),0)
-    },/#2318 is ready to merge\.\n/],
-    ["clears what was allowed for the session",21.5,async v => {
-      await v.click("#settings")
-      await v.click("#permissions-panel summary")
-      await v.click("#end-grants")
-      await v.click("#settings-done")
-    },/Claude Code was stopped\. The next message resumes its session in a new process\.[^]*#2318 is ready to merge\.\n/],
-    ["folds a branch",25,async v => {
-      await v.click(".node[data-key=t4] .toggle")
-      await v.wait(400)
-    },/#2318 is ready to merge\.\n/],
-    ["keeps an own file open",50,async v => {
-      await v.click("#viewer-toggle")
-      await v.wait(400)
-    },/#2318 is ready to merge\.\n/,'!demo.document.getElementById("viewer").hidden'],
-    ["writes during the approval",86.4,async v => {
-      await v.wait(900)
-      await v.send("One moment")
-      await v.wait(100)
-      assert.match(await v.text("#outbox"),/Waiting for your answer above[^]*One moment/)
-    },new RegExp("One moment[^]*"+script+"[^]*#2318 is ready to merge\\.\n")],
-    ["changes a message that waits",86.4,async v => {
-      await v.wait(900)
-      await v.send("One moment")
-      await v.wait(100)
-      await v.click("#outbox [aria-label^=Remove]")
-      await v.wait(100)
-    },/^(?![^]*One moment)[^]*#2318 is ready to merge\.\n/],
-    ["wants a new session while agents work",21.5,async v => {
-      await v.send("/restart")
-      await v.wait(100)
-      assert.match(await v.text("#blocked"),/Finish or cancel these first/)
-    },/#2318 is ready to merge\.\n/],
-    ["starts over",95,async v => {
-      await v.send("/restart")
-      await v.wait(100)
-    },/^/,'demo.fern.state.over === "again"']
-  ]
-  await Promise.all(cases.map(([name,at,does,says,holds = "true"]) => t.test(name,() => visit({},async page => {
-    await drive(page,site.origin)
-    await page.evaluate(`seek(${at})`)
-    await does(hands(page))
-    await page.evaluate("seek(999)")
-    assert.match(await chat(page),says)
-    assert(await page.evaluate(holds),holds)
-  }))))
-})
-
-test("without motion the demo waits for the button, plays once and rests",() => visit({reduce:true},async page => {
-  const look = () => page.evaluate('[document.querySelectorAll(".window iframe").length,document.querySelector(".pause").ariaLabel]')
-  await page.go(site.origin+"/")
-  assert.match(await page.evaluate('document.querySelector(".window img").currentSrc'),/demo-busy-dark/)
-  assert.deepEqual(await look(),[0,"Play the demo"])
-  await drive(page,site.origin)
-  assert.deepEqual(await look(),[1,"Pause the demo"])
-  await page.evaluate("seek(999)")
-  await page.evaluate(`new Promise(done => {
-    new MutationObserver(done).observe(document.querySelector(".pause"),{attributeFilter:["aria-label"]})
-    go()
-  })`)
-  assert.deepEqual(await look(),[1,"Play the demo"])
-  assert.match(await chat(page),/#2318 is ready to merge\.\n/)
-  await page.evaluate('document.querySelector(".pause").click()')
-  assert(await page.evaluate(fresh))
+test("the only button stops the demo and lets it go on",() => visit("/demo/",{},async page => {
+  const text = 'document.querySelector(".window").innerText', later = "pass(4000).then(() => "+text+")"
+  await page.evaluate(agents)
+  assert.equal(await page.evaluate('[...document.querySelectorAll("button,a[href],input,textarea,[tabindex]")].filter(e => !e.closest("[inert]")).map(e => e.textContent).join()'),"Pause the demo")
+  await page.evaluate(press)
+  const before = await page.evaluate("pass(100).then(() => "+text+")")
+  assert.equal(await page.evaluate(later),before)
+  await page.evaluate(press)
+  assert.notEqual(await page.evaluate(later),before)
 }))
 
-test("without JavaScript a picture shows the demo at work",() => visit({scheme:"light"},async page => {
-  await page.send("Emulation.setScriptExecutionDisabled",{value:true})
-  await page.send("Page.navigate",{url:site.origin+"/"})
-  const look = '(() => { const img = document.querySelector(".window img"); return img?.complete && [img.currentSrc.split("/").pop(),img.alt.length > 100,document.querySelector(".pause").checkVisibility()] })()'
-  let seen
-  while (!(seen = await page.evaluate(look).catch(() => null)));
-  assert.deepEqual(seen,["demo-busy-light.webp",true,false])
+test("without motion the demo stands on a frame with agents at work, and plays only when asked",() => visit("/demo/",{reduce:true},async page => {
+  const still = await page.evaluate(agents), states = still.map(({state}) => state)
+  assert(states.filter(state => state === "working").length > 1 && states.includes("needs you"),states.join())
+  assert.deepEqual(await page.evaluate("pass(4000).then(() => "+now+")"),still)
+  assert.equal(await page.evaluate('document.querySelector(".demo > .button").textContent'),"Play the demo")
+  await page.evaluate(press)
+  assert.notDeepEqual(await page.evaluate("pass(9000).then(() => "+now+")"),still)
 }))
 
-test("the demo runs only while someone can see it",() => visit({},async page => {
-  await page.go(site.origin+"/")
-  // Whether the demo's clock moves within a few frames of the page.
+test("the demo rests while nobody can see it",() => visit("/",{width:390,height:200},async page => {
+  // Whether it moves within two seconds of its clock, once the browser has told it what can be seen.
   const moves = () => page.evaluate(`(async () => {
-    const frames = async n => { while (n--) await new Promise(done => requestAnimationFrame(done)) }
-    while (!document.querySelector(".window iframe")?.contentWindow.fern?.end) await frames(1)
-    await frames(4)
-    const {state} = document.querySelector(".window iframe").contentWindow.fern, from = state.idle
-    await frames(6)
-    return state.idle > from
+    const demo = document.querySelector("iframe").contentWindow
+    while (!demo.document.querySelector(".agent")) await new Promise(done => setTimeout(done,20))
+    await new Promise(done => setTimeout(done,200))
+    const text = () => demo.document.querySelector(".window").innerText
+    await demo.pass(100)
+    const from = text()
+    await demo.pass(2000)
+    return text() !== from
   })()`)
-  assert(await moves())
-  const press = () => page.evaluate('document.querySelector(".pause").click()')
-  await press()
-  assert(!await moves(),"paused")
-  await press()
-  assert(await moves(),"played on")
-  const hide = value => page.evaluate(`Object.defineProperty(document,"hidden",{value:${value},configurable:true}), document.dispatchEvent(new Event("visibilitychange"))`)
-  await hide(true)
-  assert(!await moves(),"in a hidden tab")
-  await hide(false)
-  assert(await moves(),"back in front")
-  // A phone on its side has no room for the demo.
-  await page.resize(844,390)
-  assert(!await moves(),"off screen")
-  await page.resize(390,844)
-  assert(await moves(),"back on screen")
+  assert(!await moves(),"below the first screen")
+  await page.evaluate('document.querySelector("iframe").scrollIntoView()')
+  assert(await moves(),"in sight")
 }))
 
-test("the home page fits one screen and keeps the pause button clear of the demo",() => visit({},async page => {
-  await page.go(site.origin+"/")
-  const wrong = []
-  for (const [width,height] of [[360,640],[390,844],[430,932],[768,1024],[1024,768],[1280,720],[1366,768],[1440,900],[1920,1080],[2560,1300]]) {
-    await page.resize(width,height)
-    const {over, shown, clear, size} = await page.evaluate(`(() => {
-      const {scrollHeight, scrollWidth} = document.documentElement
-      const demo = document.querySelector(".window").getBoundingClientRect(), button = document.querySelector(".pause").getBoundingClientRect()
-      return {over:scrollHeight > innerHeight || scrollWidth > innerWidth,shown:demo.width*demo.height/innerWidth/innerHeight,
-        clear:button.top-demo.bottom > -.01 && button.right <= innerWidth && button.bottom <= innerHeight,size:Math.min(button.width,button.height)}
-    })()`)
-    if (over || shown < .2 || !clear || size < 24) wrong.push([width+"x"+height,over && "scrolls",shown.toFixed(2),clear,size])
+test("the demo leaves the focus and the keys to the page",() => visit("/",{width:1440,height:900},async page => {
+  const key = async (key,code,modifiers = 0) => {
+    for (const type of ["keyDown","keyUp"]) await page.send("Input.dispatchKeyEvent",{type,key,code:key,windowsVirtualKeyCode:code,modifiers})
   }
-  assert.deepEqual(wrong,[])
+  const focus = () => page.evaluate(`(() => {
+    const demo = document.querySelector("iframe").contentDocument, {activeElement} = document
+    return (activeElement.tagName === "IFRAME" ? demo.activeElement : activeElement).textContent.trim().slice(0,40)
+  })()`)
+  await page.evaluate(`(async () => {
+    const demo = document.querySelector("iframe").contentWindow
+    while (!demo.document.querySelector(".agent")) await new Promise(done => setTimeout(done,20))
+    await demo.pass(3000)
+  })()`)
+  assert.equal(await page.evaluate("document.activeElement === document.body"),true)
+  await page.evaluate('document.querySelector(".primary").focus()')
+  await key("Tab",9)
+  assert.equal(await focus(),"Pause the demo")
+  // The app opens its Search with this key.
+  await key("k",75,4)
+  assert.equal(await page.evaluate('!!document.querySelector("iframe").contentDocument.querySelector("[role=dialog]")'),false)
+  await key("Tab",9)
+  assert.equal(await focus(),"Privacy")
+}))
+
+test("the demo has a title and its story in words, and without JavaScript a picture",() => visit("/",{width:1440,height:900},async page => {
+  assert.equal(await page.evaluate('document.querySelector("iframe").title'),"Live demo of the Heldout window")
+  const names = await page.evaluate('(async () => { const demo = document.querySelector("iframe").contentWindow; return demo.eval('+JSON.stringify(agents)+") })()")
+  const story = await page.evaluate('document.querySelector(".demo p").textContent')
+  for (const {name} of names) assert(story.includes(name),name)
+  await page.send("Emulation.setScriptExecutionDisabled",{value:true})
+  await page.send("Page.navigate",{url:site.origin+"/?still"})
+  const look = '(() => { const img = document.querySelector("iframe")?.contentDocument.querySelector(".frame img"); return location.search && img?.complete && [img.naturalWidth > 2000,img.currentSrc.split("/").pop().split("-")[0]] })()'
+  let seen
+  for (let i = 0; !(seen = await page.evaluate(look).catch(() => null)) && i < 200; i++) await new Promise(done => setTimeout(done,50))
+  assert.deepEqual(seen,[true,"still"])
 }))

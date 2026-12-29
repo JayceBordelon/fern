@@ -1,0 +1,82 @@
+/* The home page and the error page. Every color and both fonts come from tokens.css, the theme of the app. */
+@font-face { font-family: "Geist Variable"; src: url(/demo/geist-latin-wght-normal.woff2) format("woff2"); font-weight: 100 900; font-display: swap }
+@font-face { font-family: "Geist Mono Variable"; src: url(/demo/geist-mono-latin-wght-normal.woff2) format("woff2"); font-weight: 100 900; font-display: swap }
+
+*, ::before, ::after { box-sizing: border-box }
+body {
+  --margin: clamp(16px, 3.5vw, 48px);
+  display: flex; flex-direction: column; min-height: 100svh; margin: 0; background: var(--window); color: var(--text);
+  font: var(--regular) var(--body) / var(--body-line) var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+h1, h2, p, ul { margin: 0; padding: 0 }
+a { color: inherit; text-decoration: none }
+button { font: inherit; color: inherit }
+::selection { background: var(--selection) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.quiet { color: var(--quiet) }
+/* Only for assistive technology, and for the keyboard once it has the focus. */
+.unseen, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+.skip { position: absolute; z-index: 2; top: var(--space-s); left: var(--space-s); padding: var(--space-s) var(--space-m); border: 1px solid var(--edge); border-radius: var(--round); background: var(--window) }
+
+.top, main, .legal { width: min(clamp(1200px, 72vw, 1440px), 100% - 2 * var(--margin)); margin-inline: auto }
+.top { display: flex; align-items: center; justify-content: space-between; height: 64px }
+.name { font-size: var(--title); line-height: var(--title-line); font-weight: var(--strong); letter-spacing: -0.02em }
+nav { display: flex; gap: var(--space-xl); font-size: 14px }
+nav a, .legal a { padding-block: 10px; color: var(--quiet) }
+:is(nav, .legal) a:hover { color: var(--text) }
+
+.hero { position: relative; display: flex; align-items: center; justify-content: space-between; gap: var(--space-l) var(--space-xl); padding-block: 24px 32px }
+h1 { font-size: clamp(40px, 4.4vw, 60px); font-weight: var(--strong); line-height: 1.08; letter-spacing: -0.035em; text-wrap: balance }
+.button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; height: 44px; padding: 0 20px; border: 1px solid var(--edge);
+  border-radius: var(--round); background: none; font-weight: var(--medium); white-space: nowrap; cursor: pointer;
+}
+.button:hover { background: var(--hover) }
+.button:active { background: var(--pressed) }
+.primary { border-color: transparent; background: var(--accent); color: var(--window) }
+.primary:hover { background: var(--accent-hover) }
+.primary:active { background: var(--accent-pressed) }
+
+/* Opens over the demo once a download has started, so nothing moves. Its shadow stays off the button. */
+.hero > .button { position: relative; z-index: 2 }
+.finish {
+  position: absolute; z-index: 1; top: calc(100% - 20px); right: 0; display: grid; grid-template-columns: 1fr auto auto; gap: var(--space-m) var(--space-s); align-items: center;
+  width: min(600px, 100%); padding: var(--space-l); border: 1px solid var(--edge); border-radius: var(--round-large); background: var(--window); box-shadow: var(--shadow);
+}
+.finish[hidden] { display: none }
+.finish h2 { font-size: var(--body); line-height: var(--body-line); font-weight: var(--strong) }
+.finish p { grid-column: 1 / -1; font: var(--ui) / var(--ui-line) var(--mono); overflow-wrap: anywhere; user-select: all }
+.finish .button { height: var(--control-l); padding: 0 var(--space-m); font-size: var(--ui) }
+.finish .copy { width: 76px }
+
+/* The rest of the page needs 356px, so on most screens everything fits. The scheme keeps the frame clear until the demo is there. */
+.demo { container: demo / inline-size }
+.demo iframe { display: block; width: 100%; height: clamp(520px, 100svh - 356px, 860px); border: 0; color-scheme: light }
+/* The agents stand above the chat instead of beside it. */
+@container demo (width < 832px) { .demo iframe { height: 740px } }
+
+/* Lines as in the panel with the agents. */
+.learning { padding-block: 20px }
+.learning :is(h2, ul) { font: 14px / 26px var(--mono) }
+.learning h2 { font-weight: var(--strong) }
+.learning ul { width: fit-content; list-style: none }
+.learning li { position: relative; padding-left: 3ch }
+.learning li::before, .learning li:not(:last-child)::after { content: ""; position: absolute; top: 0; left: 0.5ch; border-left: 1px solid var(--edge) }
+.learning li::before { width: 2ch; height: 13.5px; border-bottom: 1px solid var(--edge) }
+.learning li:not(:last-child)::after { bottom: 0 }
+
+.legal { display: flex; gap: var(--space-xl); margin-top: auto; padding-block: 0 12px; font-size: 14px }
+
+@media (width < 720px) {
+  .hero { flex-direction: column; align-items: stretch; padding-block: 16px 24px }
+  h1 { font-size: clamp(30px, 10.4vw, 48px) }
+  .hero > .button { height: 48px }
+  .finish { top: calc(100% - 16px) }
+}
+/* The last links stand beside the end of the list. */
+@media (width >= 720px) { .legal { justify-content: end; margin-top: -64px } }
+
+.missing { padding-block: 16vh 64px }
+.missing .code { margin-bottom: var(--space-s); color: var(--quiet); font: 14px / 26px var(--mono) }
+.missing h1 { margin-bottom: var(--space-xxl) }
+.missing .button { margin: 0 var(--space-s) var(--space-s) 0 }
