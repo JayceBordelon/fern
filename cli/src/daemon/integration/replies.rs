@@ -1003,6 +1003,7 @@ done"#;
     reported(2).await;
     assert_eq!(run.status("w1").await["status"], "working");
     run.end("w1", "idle").await;
+    assert_eq!(reports().await, 2);
 });
 
 isolated_test!(

@@ -30,6 +30,10 @@ pub(crate) const LEAD: &str = "lead";
 pub(crate) static FAULT: std::sync::Mutex<Option<Fault>> = std::sync::Mutex::new(None);
 #[cfg(test)]
 pub(crate) type Fault = fn() -> Result<()>;
+/// When the queue of a test looks again by itself, if ever. `None` while it was woken or a pass runs.
+#[cfg(test)]
+pub(crate) static RESTS: std::sync::Mutex<Option<Option<tokio::time::Instant>>> =
+    std::sync::Mutex::new(None);
 const MAX_BATCH: usize = 20;
 const MAX_BRIEF: usize = 16 * 1024;
 /// What `queue_extend` adds after the user agrees in chat.
@@ -900,6 +904,8 @@ impl Daemon {
     }
 
     pub(crate) fn kick(&self) {
+        #[cfg(test)]
+        RESTS.lock().unwrap().take();
         self.queue_wake.notify_one();
     }
 

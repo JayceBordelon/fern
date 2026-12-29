@@ -1,11 +1,14 @@
 //! The task queue with real monitors and stub workers. No ports, no real harness.
 use super::*;
-use crate::{daemon::relay::Connection, tasks::FAULT};
+use crate::{
+    daemon::relay::Connection,
+    tasks::{FAULT, RESTS},
+};
 use std::{
     path::Path,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 pub(super) fn limits(limits: Value) {
     fs::create_dir_all(crate::config_dir()).unwrap();
@@ -1360,6 +1363,9 @@ isolated_test!(the_programs_of_an_agent_end_with_its_task, async {
             // SAFETY: the group belongs to the program started above, which has not been reaped.
             unsafe { libc::kill(-(other.id().unwrap() as i32), libc::SIGKILL) };
             other.wait().await.unwrap();
+            // The rest of the group can end after its leader.
+            let gone = || crate::process::working_in(&folder).is_none();
+            soon("the end of the group", gone).await;
             assert_eq!(app.clean_folders("r").await.removed, 1);
             continue;
         }
@@ -2501,21 +2507,18 @@ fn count_passes() -> Result<()> {
     Ok(())
 }
 
-/// How many passes run in the next `seconds` of the dispatcher's clock, without waiting for them.
-async fn passes_in(app: &App, seconds: u64) -> usize {
+/// How many passes run in the next `seconds` of the dispatcher's clock. The clock stands still until
+/// the last one is over, because the next minute counts from there.
+async fn passes_in(seconds: u64) -> usize {
     let before = PASSES.load(Relaxed);
     tokio::time::pause();
     // A timer may be due up to a millisecond late.
     tokio::time::advance(Duration::from_millis(seconds * 1000 + 5)).await;
-    // Whatever is due takes the lock of a pass now, and a pass that leads to another one takes it
-    // again right after this gets it.
-    for _ in 0..3 {
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::resume();
-        drop(app.workers.changes.lock().await);
-        tokio::time::pause();
+    let now = Instant::now();
+    let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+    // A paused clock jumps to the next timer as soon as everything sleeps, so this never does.
+    while RESTS.lock().unwrap().is_none_or(due) {
+        tokio::task::yield_now().await;
     }
     tokio::time::resume();
     PASSES.load(Relaxed) - before
@@ -2530,23 +2533,23 @@ isolated_test!(a_late_task_starts_the_next_day_by_itself, async {
     // The end of w1 holds this lock until its result is stored, and wakes the queue right after.
     drop(app.workers.changes.lock().await);
     count_passes().unwrap();
-    passes_in(&app, 0).await;
-    assert_eq!(passes_in(&app, 0).await, 0);
+    passes_in(0).await;
+    assert_eq!(passes_in(0).await, 0);
     let late = queue(&app, "r", vec![task("hold-for-go late")]).await;
     assert_eq!(late[0]["reason"], "Start limit reached");
     // The limit stays closed, so Fern looks once a minute and no more.
-    passes_in(&app, 0).await;
+    passes_in(0).await;
     let quiet = [
-        passes_in(&app, 59).await,
-        passes_in(&app, 1).await,
-        passes_in(&app, 60).await,
-        passes_in(&app, 60).await,
+        passes_in(59).await,
+        passes_in(1).await,
+        passes_in(60).await,
+        passes_in(60).await,
     ];
     assert_eq!(quiet, [0, 1, 1, 1]);
     rusqlite::Connection::open("late.db")
         .unwrap()
         .execute_batch("UPDATE run_counters SET day = day - 1")
         .unwrap();
-    assert!(passes_in(&app, 60).await > 0);
+    assert!(passes_in(60).await > 0);
     until(&app, "r", "t2", "state", "in_progress").await;
 });

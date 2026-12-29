@@ -134,6 +134,10 @@ impl Daemon {
             let mut retry: Option<Instant> = None;
             let mut pause = Duration::from_secs(1);
             loop {
+                #[cfg(test)]
+                {
+                    *crate::tasks::RESTS.lock().unwrap() = passes.is_empty().then_some(retry);
+                }
                 tokio::select! {
                     _ = stop.cancelled() => break,
                     _ = wake.notified() => {}
