@@ -376,12 +376,16 @@ fn launch(
         _ if cfg!(target_os = "macos") => &["-l", "-i", "-c"],
         _ => &["-i", "-c"],
     };
+    // After Ctrl+C or a mistake in the command, dash goes back to its prompt while it is interactive.
+    // Here it has read its files already. On many Linux systems `sh` is a link to it.
+    let dash = shell.canonicalize().is_ok_and(|p| p.ends_with("dash"));
+    let first = if dash { "set +i; " } else { "" };
     let (reader, writer) = std::io::pipe()?;
     let mut command = tokio::process::Command::new(shell);
     command
         .args(flags)
         // What comes before the mark is from the files of the shell.
-        .arg(format!("echo; echo {mark}\n{line}"))
+        .arg(format!("{first}echo; echo {mark}\n{line}"))
         .current_dir(root)
         .env("PWD", root)
         .env_remove("OLDPWD")

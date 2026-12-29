@@ -780,6 +780,13 @@ mod tests {
         codex.starts("t4").await;
         codex.ends().await;
 
+        // A mistake that ends the command brings no prompt either.
+        let row = codex.runs(". ./missing", false).await;
+        assert!(!text(&row["output"]).contains('$'), "{row}");
+        assert_eq!(codex.gets().await, ["letter opens"]);
+        codex.starts("t5").await;
+        codex.ends().await;
+
         // The end of a long output, without colors. The file has every byte.
         let line = "i=0; while [ $i -lt 4000 ]; do printf '\\033[31m%07d\\033[0m\\n' $i; i=$((i+1)); done; \
             printf '\\377'";
