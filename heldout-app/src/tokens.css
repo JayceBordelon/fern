@@ -13,9 +13,11 @@
   --pressed: rgb(0 0 0 / 11%);
   --text: #1a1a1a;
   --quiet: #5e5e5e;
-  /* A border only divides. An edge has a meaning: a field, a button, a mark or a line between agents. */
+  /* A border only divides. An edge has a meaning: a field, a button or a line between agents. */
   --border: #e4e4e4;
   --edge: #7c7c7c;
+  /* What is left of a ring that fills up. */
+  --track: #7c7c7c;
   /* What needs the user, the primary action and the focus. */
   --accent: #1f4e96;
   --fill: #1f4e96;
@@ -59,6 +61,7 @@
   --quiet: #afafaf;
   --border: #383838;
   --edge: #8d8d8d;
+  --track: #7c7c7c;
   --accent: #8fb2e6;
   --fill: #4474bd;
   --fill-hover: #3a68ae;

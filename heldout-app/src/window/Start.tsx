@@ -5,7 +5,6 @@ import { useApp } from "../state/app"
 import type { Chat } from "../state/chat"
 import { Composer } from "./Composer"
 import { Group } from "./ModelMenu"
-import { Notice } from "./Notice"
 import "./start.css"
 
 const examples = [
@@ -31,7 +30,6 @@ export function Start({ chat }: { chat: Chat }) {
           }}><ArrowUpLeftIcon />{example}</button></li>
         ))}</ul>
       </div>
-      <div className="column"><Notice /></div>
     </div>
   )
 }

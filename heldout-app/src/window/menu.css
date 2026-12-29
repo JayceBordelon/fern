@@ -1,0 +1,6 @@
+.menu { min-width: 200px; padding: 5px }
+.menu-label { padding: 6px 10px 4px; color: var(--quiet); font-size: var(--small); line-height: 16px }
+.menu-item { display: flex; align-items: center; gap: 24px; min-height: 28px; padding: 0 10px; border-radius: 7px; outline: 0; cursor: default }
+.menu-item[data-highlighted] { background: var(--chosen) }
+.menu-check { margin-left: auto }
+.menu-line { height: 1px; margin: 5px -5px; background: var(--border) }

@@ -26,7 +26,7 @@ export function Preview({ appearance }: { appearance: Store<Appearance> }) {
     setSession(next)
   }
   return (
-    <div className="desk" data-paused={!playing || undefined} style={{ "--pace": slow ? 2 : 1 } as object}>
+    <div className="desk" data-paused={!playing || undefined} style={{ "--pace": slow ? 2 : 1 }}>
       <div className="preview-bar" role="toolbar" aria-label="Preview">
         <span>Preview with a scripted session</span>
         <button type="button" onClick={() => playback.playing.set(!playing)}>{playing ? <PauseIcon /> : <PlayIcon />}{playing ? "Pause" : "Play"}</button>

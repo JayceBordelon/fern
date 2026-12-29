@@ -1,16 +1,11 @@
-.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 24px 0 }
-/* A line at the edge under which more text lies. It always takes its room, so showing it moves nothing. */
-.center > .bar { border-bottom: 1px solid transparent }
-.dock { border-top: 1px solid transparent }
-.center[data-above] > .bar, .center[data-below] > .dock { border-color: var(--border) }
-.column { width: 100%; max-width: var(--column); margin: 0 auto }
+.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--margin) 0 }
 
 /* Reading. */
 .bubble {
   width: fit-content; max-width: 80%; margin: 28px 0 24px auto; padding: 10px 16px; border-radius: 16px;
   background: var(--bubble); font-size: var(--body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.column > :first-child .bubble:first-child, .column > .bubble:first-child { margin-top: 8px }
+[role="log"] > .bubble:first-child { margin-top: 8px }
 .reply { max-width: 680px; font-size: var(--body); line-height: 24px; overflow-wrap: anywhere }
 .reply > * + * { margin-top: 12px }
 .reply :is(ul, ol) { padding-left: 24px }
@@ -26,24 +21,17 @@
 .reply :is(th, td) { padding: 6px 16px 6px 0; border-bottom: 1px solid var(--border); text-align: left }
 .reply th { font-weight: 600 }
 
-.turn { display: flex; align-items: baseline; gap: 8px; margin: 28px 0 4px; font-size: var(--ui); line-height: 20px; font-weight: 600 }
-.turn b { font-weight: 600 }
+.turn { display: flex; align-items: center; gap: 6px; margin: 28px 0 4px; font-size: var(--ui); line-height: 20px; font-weight: 600 }
 .turn .quiet { font-weight: 400 }
 .bubble + .turn { margin-top: 24px }
-.turn .link { font-weight: 600; text-decoration-color: transparent }
-.turn .link:hover { text-decoration-color: var(--edge) }
+/* It waits for the user. */
+.turn[data-open] { color: var(--accent) }
+/* A long answer gets a second line. */
+.answers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px }
+.answers .button { flex-shrink: 1; padding-block: 5px; text-align: left; white-space: normal }
 .note { margin: 12px 0 }
 .status { display: flex; align-items: center; gap: 8px; height: 32px; margin: 8px 0 }
 .ending { display: flex; align-items: center; gap: 6px; margin-top: 8px; min-height: 32px }
-
-/* What a finished job changed. */
-.outcome { max-width: 680px; margin-top: 20px; border: 1px solid var(--border); border-radius: var(--round-large) }
-.outcome header { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px }
-.outcome h3 { font-size: var(--ui) }
-.outcome header .counts { margin: 0; padding: 0 }
-.outcome .button { margin-left: auto }
-.outcome ul { padding: 4px 8px 8px; border-top: 1px solid var(--border) }
-.outcome .more { margin: 0 }
 
 /* What the Orchestrator did, in one line each. */
 .tools { margin: 4px 0 }

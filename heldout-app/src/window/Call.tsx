@@ -1,0 +1,29 @@
+import {
+  CaretRightIcon, FileTextIcon, GlobeIcon, MagnifyingGlassIcon, PencilSimpleIcon, TerminalIcon, TreeStructureIcon, WrenchIcon, type Icon,
+} from "@phosphor-icons/react"
+import { memo } from "react"
+import { duration } from "@app/lib/activity"
+import type { Conversation, ToolCall } from "@app/state/conversation"
+import { useStore } from "@app/state/use"
+
+const icons: Record<string, Icon> = {
+  read: FileTextIcon, write: PencilSimpleIcon, edit: PencilSimpleIcon, fileChange: PencilSimpleIcon, grep: MagnifyingGlassIcon,
+  glob: MagnifyingGlassIcon, commandExecution: TerminalIcon, webSearch: GlobeIcon, webfetch: GlobeIcon, collabAgentToolCall: TreeStructureIcon,
+}
+
+// One tool call of the Orchestrator. Its row says what it did, and what it printed opens below. The line at the end of the
+// conversation says that it still runs.
+export const Call = memo(function Call({ conversation, call }: { conversation: Conversation; call: ToolCall }) {
+  const { operation: { icon, label, detail }, status, open, call: { report, durationMs: ms } } = useStore(call.state)
+  const Icon = icons[icon] ?? WrenchIcon, result = status === "failed" ? "Failed" : status === "declined" || status === "interrupted" ? "Stopped" : ms && ms >= 1000 && duration(ms)
+  const row = <><Icon /><span className="call-name">{label}</span><span className="mono cut">{detail}</span><span className="call-end small number">{result}</span></>
+  if (!report) return <div className="fold call" data-status={status} data-plain>{row}</div>
+  return (
+    <>
+      <button type="button" className="fold call" data-status={status} aria-expanded={open} onClick={() => conversation.toggle(call, !open)}>
+        {row}<CaretRightIcon size={12} className="caret" />
+      </button>
+      {open && <pre className="output">{report}</pre>}
+    </>
+  )
+})

@@ -1,0 +1,26 @@
+.field { border: 1px solid var(--edge); border-radius: 16px; background: var(--raised) }
+/* It has the focus nearly all the time, so that stays without a color. */
+.field:has(textarea:focus) { border-color: var(--text) }
+.field-row { display: flex; align-items: flex-end; gap: 4px; padding: 7px }
+.field textarea { flex: 1; min-width: 0; padding: 5px 4px; border: 0; background: none; resize: none; font-size: var(--body); line-height: 22px }
+.field textarea:focus-visible { outline: 0 }
+/* In a narrow chat, the text has a line of its own. */
+@container chat (width < 480px) {
+  .field-row { flex-wrap: wrap }
+  .field textarea { flex-basis: calc(100% - 36px) }
+  .pick { margin-right: auto }
+}
+.pick { display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 8px; border-radius: var(--round); white-space: nowrap }
+.pick:hover, .pick[data-popup-open] { background: var(--hover) }
+.pick:active { background: var(--pressed) }
+.send { background: var(--chosen); color: var(--text); border-radius: 10px }
+.send[aria-disabled="true"] { color: var(--quiet) }
+.send[aria-disabled="true"]:hover { background: var(--chosen); color: var(--quiet) }
+.send[data-ready] { background: var(--fill); color: var(--on-fill) }
+.send[data-ready]:hover { background: var(--fill-hover); color: var(--on-fill) }
+.send[data-ready]:active { background: var(--fill-pressed); color: var(--on-fill) }
+.send[data-ready]:focus-visible { outline-offset: 2px }
+.files { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 8px 0 }
+.files li { display: flex; align-items: center; max-width: 240px; padding-left: 10px; border-radius: var(--round); background: var(--chosen) }
+.files button { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--round) }
+.files button:hover { background: var(--hover) }

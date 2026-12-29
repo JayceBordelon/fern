@@ -1,30 +1,40 @@
-import { CaretRightIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, RecordIcon, WrenchIcon } from "@phosphor-icons/react"
+import { CaretRightIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, QuestionIcon, RecordIcon, WrenchIcon } from "@phosphor-icons/react"
 import { memo, useState } from "react"
 import { Markdown } from "@app/parts/Markdown"
-import { Message, Plan, ToolCall, ToolGroup, type Conversation, type Ending, type Entry, type Heading } from "@app/state/conversation"
-import type { Readable } from "@app/state/store"
+import type { Ending, Entry, Heading, Message, Plan, ToolGroup } from "@app/state/conversation"
 import { useStore } from "@app/state/use"
-import { IconButton } from "../parts/Button"
-import { CallRow } from "../parts/CallRow"
 import { count } from "../lib/words"
-import { useApp } from "../state/app"
+import { IconButton } from "../parts/Button"
+import type { Agent } from "../state/agents"
 import type { Chat } from "../state/chat"
-import { Outcome } from "./Outcome"
+import { AgentTree } from "./AgentTree"
+import { Call } from "./Call"
 
-export function Entries({ chat, list }: { chat: Chat; list: Readable<readonly Entry[]> }) {
-  const entries = useStore(list)
+// The entries of the conversation, and an open question of the Orchestrator below all of them.
+export function Entries({ chat }: { chat: Chat }) {
+  const entries = useStore(chat.conversation.live), question = useStore(chat.question), crews = useStore(chat.agents.crews)
   let heading: Heading | undefined
-  return entries.map((entry) => {
+  return [...entries, ...(question?.entries ?? [])].map((entry) => {
     if (entry.type === "heading") heading = entry
-    return <EntryView key={entry.key} chat={chat} entry={entry} own={!heading?.cause.length} />
+    return <EntryView key={entry.key} chat={chat} entry={entry} own={!heading?.cause.length} open={!!question?.entries.includes(entry)} crew={crews.get(entry.key)} />
   })
 }
 
-// `own` says that the user started the turn, not an agent.
-const EntryView = memo(function EntryView({ chat, entry, own }: { chat: Chat; entry: Entry; own: boolean }) {
+interface EntryProps {
+  chat: Chat
+  entry: Entry
+  // The user started the turn, and not an agent.
+  own: boolean
+  // It belongs to a question that waits for the user.
+  open: boolean
+  // The agents that this message started.
+  crew: readonly Agent[] | undefined
+}
+
+const EntryView = memo(function EntryView({ chat, entry, own, open, crew }: EntryProps) {
   switch (entry.type) {
-    case "message": return <MessageView message={entry} />
-    case "heading": return <Turn chat={chat} heading={entry} />
+    case "message": return <><MessageView message={entry} />{crew && <AgentTree crew={crew} flights={chat.agents.flights} />}</>
+    case "heading": return <Turn chat={chat} heading={entry} open={open} />
     case "tools": return <Tools chat={chat} group={entry} />
     case "plan": return <PlanView chat={chat} plan={entry} />
     case "ending": return <End chat={chat} ending={entry} own={own} />
@@ -39,24 +49,17 @@ function MessageView({ message: { state, document, role } }: { message: Message 
   return <div className="reply">{plain ? <p>{shown}</p> : <Markdown tree={document} />}</div>
 }
 
-const causes: Record<string, string> = { done: "Result from", question: "Question from", note: "Note from" }
+const causes: Record<string, string> = { done: "Result from", question: "Question about", note: "Note from" }
 
-// Who speaks, or which agent the Orchestrator answers to.
-function Turn({ chat, heading: { model, effort, cause } }: { chat: Chat; heading: Heading }) {
-  const app = useApp(), [first] = cause
-  if (!first) return <h2 className="turn"><b>Orchestrator</b><span className="quiet small">{model} · {effort}</span></h2>
-  return (
-    <h2 className="turn">
-      <button type="button" className="link" onClick={() => app.show(first.from, first.kind === "done" ? "checks" : "activity")}>
-        {causes[first.kind] ?? "Message from"} {chat.agents.name(first.from)}
-      </button>
-    </h2>
-  )
+// Who speaks, or which agent the Orchestrator answers to. The message box shows the model, so only another one stands here.
+function Turn({ chat, heading: { model, effort, cause: [cause] }, open }: { chat: Chat; heading: Heading; open: boolean }) {
+  const next = useStore(chat.choice), other = model !== next.model || effort !== next.effort
+  if (cause) return <h2 className="turn" data-open={open || undefined}>{open && <QuestionIcon />}{causes[cause.kind] ?? "Message from"} {chat.agents.name(cause.from)}</h2>
+  return <h2 className="turn">Orchestrator{other && <span className="quiet small">{model} · {effort}</span>}</h2>
 }
 
-function End({ chat, ending: { key, status, text, copy }, own }: { chat: Chat; ending: Ending; own: boolean }) {
-  const [copied, setCopied] = useState(false), stopped = status === "interrupted", last = useStore(chat.outcome) === key
-  if (last) return <Outcome chat={chat} />
+function End({ chat, ending: { status, text, copy }, own }: { chat: Chat; ending: Ending; own: boolean }) {
+  const [copied, setCopied] = useState(false), stopped = status === "interrupted"
   if (!own && !stopped) return null
   return (
     <footer className="ending small quiet">
@@ -91,11 +94,6 @@ function Tools({ chat: { conversation }, group }: { chat: Chat; group: ToolGroup
     </div>
   )
 }
-
-const Call = memo(function Call({ conversation, call }: { conversation: Conversation; call: ToolCall }) {
-  const { operation, status, open, call: { report, durationMs } } = useStore(call.state)
-  return <CallRow operation={operation} status={status} output={report ?? ""} ms={durationMs} open={open} onToggle={(open) => conversation.toggle(call, open)} />
-})
 
 const steps = { completed: CheckIcon, inProgress: RecordIcon, pending: CircleIcon }
 

@@ -31,6 +31,8 @@ code, pre, kbd { font-family: var(--mono) }
 .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mono { font-family: var(--mono); font-size: var(--small) }
 .number { font-variant-numeric: tabular-nums }
+/* Only for assistive technology. */
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 
 .button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
@@ -50,17 +52,13 @@ code, pre, kbd { font-family: var(--mono) }
 }
 .icon-button:hover, .icon-button[data-popup-open] { background: var(--hover); color: var(--text) }
 .icon-button:active { background: var(--pressed); color: var(--text) }
-/* Safari ignores the attribute that the icons use for this. */
-.mirrored { transform: scaleX(-1) }
-
-/* 28 px high for the pointer, and as high as its text for the layout. */
-.link { margin-block: -4px; padding-block: 4px; border-radius: 5px; color: inherit; text-decoration: underline 1px var(--edge); text-underline-offset: 3px }
-.link.small { margin-block: -6px; padding-block: 6px }
-.link:hover { text-decoration-color: currentColor }
 
 kbd { font-family: var(--sans); font-size: var(--small); color: var(--quiet) }
 
+input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1 }
+
 /* What opens on top of the window. */
+.above { z-index: 10; outline: 0 }
 .popup {
   border: 1px solid var(--border); border-radius: var(--round-large); background: var(--raised);
   box-shadow: var(--shadow); color: var(--text); outline: 0;

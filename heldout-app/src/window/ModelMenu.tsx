@@ -3,6 +3,7 @@ import { Menu } from "@base-ui/react/menu"
 import { useStore } from "@app/state/use"
 import type { Store } from "@app/state/store"
 import type { Choice } from "../state/chat"
+import "./menu.css"
 
 const models = ["Astra 6.3", "Sol 6.2", "Opus 5.6", "Sonnet 5.6", "Neon 4"], efforts = ["Low", "Medium", "High", "Extra high"]
 

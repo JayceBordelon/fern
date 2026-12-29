@@ -29,7 +29,6 @@ export function begin(address: Address, appearance: Store<Appearance>): Session 
   // Another chat stands still in its first state until somebody opens it.
   const others = [customers, limits, invoices, table, nightly, services].map((make) => {
     const part = playback.part(), chat = make(part)
-    chat.news.set(false)
     const stop = chat.shown.subscribe(() => {
       stop()
       part.playing.set(true)
@@ -37,7 +36,7 @@ export function begin(address: Address, appearance: Store<Appearance>): Session 
     return chat
   })
   let made = 0
-  const empty = (): Chat => fresh(playback, made++ ? "new-" + made : "new", app.current.get().head.get().project, ({ chat }) => app.keep(chat))
+  const empty = (): Chat => fresh(playback, made++ ? "new-" + made : "new", app.current.get().head.get().project, (chat) => app.keep(chat))
   const app: App = new App([run, ...others], run, empty, appearance)
   playback.jump((address.at ?? opening) * 1000)
   playback.playing.set(!address.pause)

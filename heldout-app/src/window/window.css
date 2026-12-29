@@ -1,8 +1,1 @@
-.window { --bar: 48px; --lights: 80px; position: relative; display: flex; height: 100%; min-width: 0; background: var(--window); overflow: hidden }
-.list { width: 244px; flex: none }
-.center { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0 }
-/* The upper edge of the window, on which the system draws its three buttons. */
-.bar { display: flex; align-items: center; gap: 8px; flex: none; height: var(--bar); padding: 0 8px 0 24px }
-.bar h1 { font-size: var(--ui) }
-.window:not([data-list]) .center > .bar { padding-left: var(--lights) }
-.last { margin-left: auto }
+.window { --bar: 48px; --lights: 80px; height: 100%; min-width: 0; background: var(--window); overflow: hidden }

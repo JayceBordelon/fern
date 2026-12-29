@@ -6,8 +6,9 @@ import { useWidth } from "../parts/hooks"
 import { useApp } from "../state/app"
 import type { Chat } from "../state/chat"
 import { ModelMenu } from "./ModelMenu"
+import "./composer.css"
 
-export function Composer({ chat, onSend, placeholder = "Message the Orchestrator" }: { chat: Chat; onSend: () => void; placeholder?: string }) {
+export function Composer({ chat, onSend, placeholder }: { chat: Chat; onSend: () => void; placeholder: string }) {
   const app = useApp(), text = useStore(chat.draft), { canStop } = useStore(chat.conversation.status)
   const field = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null), [files, setFiles] = useState<readonly string[]>([]), width = useWidth(field)
   useEffect(() => {
@@ -26,7 +27,7 @@ export function Composer({ chat, onSend, placeholder = "Message the Orchestrator
     if (!message) return
     chat.draft.set("")
     setFiles([])
-    chat.react.send(message)
+    chat.send(message)
     onSend()
   }
   const keys = (event: KeyboardEvent) => {
@@ -54,9 +55,8 @@ export function Composer({ chat, onSend, placeholder = "Message the Orchestrator
         }} />
         <textarea ref={field} rows={1} value={text} placeholder={placeholder} aria-label={placeholder} onChange={(event) => chat.draft.set(event.target.value)} onKeyDown={keys} />
         <ModelMenu choice={chat.choice} />
-        {empty && canStop ?
-          <IconButton label="Stop" keys="esc" side="top" icon={StopIcon} className="send" onClick={chat.react.stop} /> :
-          <IconButton label="Send" keys="↩" side="top" icon={ArrowUpIcon} className="send" data-ready={!empty || undefined} aria-disabled={empty} onClick={send} />}
+        {canStop && <IconButton label="Stop" keys="esc" side="top" icon={StopIcon} className="send" onClick={chat.react.stop} />}
+        {(!canStop || !empty) && <IconButton label="Send" keys="↩" side="top" icon={ArrowUpIcon} className="send" data-ready={!empty || undefined} aria-disabled={empty} onClick={send} />}
       </div>
     </div>
   )

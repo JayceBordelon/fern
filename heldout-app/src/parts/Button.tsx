@@ -6,7 +6,7 @@ import type { ComponentProps, ReactElement } from "react"
 function Tip({ label, keys, side = "bottom", children }: {
   label: string
   keys?: string
-  side?: "top" | "right" | "bottom" | "left"
+  side?: "top" | "bottom"
   children: ReactElement
 }) {
   return (
@@ -21,18 +21,25 @@ function Tip({ label, keys, side = "bottom", children }: {
   )
 }
 
-interface IconButtonProps extends ComponentProps<"button"> {
+interface Labeled extends ComponentProps<"button"> {
   label: string
   keys?: string
   icon: Icon
-  mirrored?: boolean
-  side?: "top" | "right" | "bottom" | "left"
 }
 
-export function IconButton({ label, keys, icon: Icon, mirrored, side, className = "", ...rest }: IconButtonProps) {
+export function IconButton({ label, keys, icon: Icon, side, className = "", ...rest }: Labeled & { side?: "top" | "bottom" }) {
   return (
     <Tip label={label} keys={keys} side={side}>
-      <button type="button" aria-label={label} className={"icon-button " + className} {...rest}><Icon className={mirrored ? "mirrored" : undefined} /></button>
+      <button type="button" aria-label={label} className={"icon-button " + className} {...rest}><Icon /></button>
+    </Tip>
+  )
+}
+
+// A control in the bar at the top. It shows its label where there is room, and always has it for assistive technology.
+export function BarButton({ label, keys, icon: Icon, ...rest }: Labeled) {
+  return (
+    <Tip label={label} keys={keys}>
+      <button type="button" className="bar-button" {...rest}><Icon /><span>{label}</span></button>
     </Tip>
   )
 }

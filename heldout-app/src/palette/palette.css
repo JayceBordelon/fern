@@ -11,9 +11,11 @@
 .palette-list > div + div { margin-top: 4px }
 .palette-row { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: var(--round); cursor: default }
 .palette-row[aria-selected="true"] { background: var(--chosen) }
-.palette-sign { display: grid; place-items: center; flex: none; width: 20px; color: var(--quiet) }
-.palette .mark { background: none }
-.palette .mark[data-sign="ask"] { background: var(--fill) }
-.palette-name { flex: 0 1 auto; max-width: 70% }
+.palette-row > svg { color: var(--quiet) }
+.palette-name { flex: 0 1 auto }
+.palette-row > .quiet { flex: 0 1000 auto }
+.palette-state { display: flex; gap: 8px; flex: none; margin-left: auto; padding-left: 12px; color: var(--quiet) }
+.palette-state [data-state="asks"] { color: var(--accent); font-weight: 600 }
+.palette-state [data-state="failed"] { color: var(--failed); font-weight: 500 }
 .palette-row kbd { margin-left: auto; flex: none }
 .palette-none { padding: 14px 10px }
