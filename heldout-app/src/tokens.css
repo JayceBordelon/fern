@@ -1,0 +1,98 @@
+/* The theme of Heldout: every color, type size, space, corner and sign under one name. The page only refers to these names, and
+   so can the docs and the website, which need this file and signs.css beside it. The fonts are Geist and Geist Mono. */
+
+/* SIGNS: --sign-asks, --sign-failed, --sign-returned, --sign-queued and --sign-finished for the states, and --sign-prompt before
+   what the user writes. They are bold drawings of Phosphor Icons, to use as a mask over the color of the state. An agent at work
+   has a circle that fills up with the progress, see parts/sign.css. */
+@import "./signs.css";
+
+:root {
+  color-scheme: dark;
+
+  /* COLORS. One surface for everything: areas are divided by space and thin lines, not by lighter fills. The greys have no tint. */
+  --window: #0a0a0a;
+  --text: #ededed;
+  --quiet: #a0a0a0;
+  /* A border only divides. An edge has a meaning: a field, a button, the chosen entry of a list or a line between agents. */
+  --border: #272727;
+  --edge: #6e6e6e;
+  /* What needs the user, the primary action and the focus. */
+  --accent: #5cadff;
+  --accent-hover: #85c1ff;
+  --accent-pressed: #4595e3;
+  /* The other states, each with one meaning. */
+  --failed: #ff7b72;
+  --returned: #e3b341;
+  --finished: #74b184;
+  /* Washes for what the pointer or the keys are on. */
+  --hover: rgb(255 255 255 / 7%);
+  --chosen: rgb(255 255 255 / 11%);
+  --pressed: rgb(255 255 255 / 16%);
+  /* The caret covers a whole character, which stays readable on it. */
+  --caret: color-mix(in srgb, var(--accent) 60%, var(--window));
+  --selection: color-mix(in srgb, var(--accent) 35%, transparent);
+  --scrollbar: color-mix(in srgb, var(--edge) 60%, transparent);
+  /* Below what opens on top of the window, and over the window behind Search. */
+  --shadow: 0 12px 32px rgb(0 0 0 / 70%);
+  --veil: rgb(0 0 0 / 60%);
+
+  /* TYPE. Mono is for whatever a terminal would print: agents, commands, files, output and what the user writes. Sans is for
+     replies and controls. Four sizes, each with the height of its line. */
+  --sans: "Geist Variable", system-ui, sans-serif;
+  --mono: "Geist Mono Variable", ui-monospace, monospace;
+  --title: 20px;
+  --title-line: 28px;
+  --body: 15px;
+  --body-line: 24px;
+  --ui: 13px;
+  --ui-line: 20px;
+  /* In mono, this is the grid of the agents: a character is 7.2 px wide and a line 18 px high. */
+  --small: 12px;
+  --small-line: 18px;
+  --regular: 400;
+  --medium: 500;
+  --strong: 600;
+
+  /* SPACING, for every gap, padding and margin. Along a printed line, distances are characters (ch). */
+  --space-xs: 4px;
+  --space-s: 8px;
+  --space-m: 12px;
+  --space-l: 16px;
+  --space-xl: 24px;
+  --space-xxl: 32px;
+  /* Heights: a line that opens, a row of a menu, a button, and the bar at the top. */
+  --control-s: 24px;
+  --control-m: 28px;
+  --control-l: 32px;
+  --bar: 48px;
+  /* The widest that the conversation gets, and the least and most for the agents beside it. */
+  --column: 780px;
+  --panel-least: 280px;
+  --panel-most: 384px;
+  --round: 4px;
+  --round-large: 6px;
+
+  /* The preview slows this down for half speed. */
+  --pace: 1;
+}
+
+/* Only for whoever chose it. */
+:root[data-appearance="light"] {
+  color-scheme: light;
+  --window: #ffffff;
+  --text: #1a1a1a;
+  --quiet: #5e5e5e;
+  --border: #e4e4e4;
+  --edge: #7c7c7c;
+  --accent: #1f4e96;
+  --accent-hover: #183f7b;
+  --accent-pressed: #123262;
+  --failed: #a4322c;
+  --returned: #855605;
+  --finished: #2f6b41;
+  --hover: rgb(0 0 0 / 4.5%);
+  --chosen: rgb(0 0 0 / 7%);
+  --pressed: rgb(0 0 0 / 11%);
+  --shadow: 0 8px 28px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 10%);
+  --veil: rgb(0 0 0 / 18%);
+}
