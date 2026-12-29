@@ -74,19 +74,18 @@ const castAt = step => Object.assign({}, before[state.flow], ...steps().slice(0,
 
 // Every new place takes the next turn. Whatever still moves for an older turn stops where it is.
 let turn = 0, settled = true, playing = false;
-const wait = ms => new Promise(done => {
-  const mine = turn, from = performance.now();
-  const tick = now => { if (mine === turn) now - from < ms ? requestAnimationFrame(tick) : done(); };
-  requestAnimationFrame(tick);
-});
+// The waits are animations of the picture as well, so a step stops and goes on as a whole.
+const wait = ms => new Promise(done => { map.animate([], ms).onfinish = done; });
 const pause = ms => still.matches ? null : wait(ms);
+const run = on => { for (const motion of map.getAnimations({subtree: true})) motion.playbackRate = on ? 1 : 0; };
 
 function clear() {
+  run(true);
   for (const line of Object.values(lines)) {
     line.classList.remove("lit", "past", "end");
     hush(line);
   }
-  for (const trip of letter.getAnimations()) trip.cancel();
+  for (const motion of [...map.getAnimations(), ...letter.getAnimations()]) motion.cancel();
 }
 // From one line to the next. The way runs on the lines that are there anyway, and stays bright.
 async function ride(from, to) {
@@ -239,11 +238,17 @@ $(".tabs").addEventListener("keydown", e => {
 });
 $("#back").onclick = () => walk(-1);
 $("#next").onclick = () => walk(1);
+// The step stays as it is until Play.
+function hold() {
+  playing = false;
+  run(false);
+  controls();
+}
 play.onclick = () => {
-  if (playing) { playing = false; return controls(); }
+  if (playing) return hold();
   playing = true;
   if (state.flow === "overview") return go({flow: "start", step: 0});
-  if (!settled) return controls();
+  if (!settled) { run(true); return controls(); }
   go({step: state.step === steps().length - 1 ? 0 : state.step + 1});
 };
 words.addEventListener("click", e => {
@@ -262,7 +267,7 @@ words.addEventListener("keydown", e => {
 $(".choices").addEventListener("change", e => { playing = !still.matches; go({[e.target.name]: e.target.value, step: 0}); });
 addEventListener("hashchange", () => { recall(); render(true); });
 still.addEventListener("change", () => { playing = false; render(false); });
-new IntersectionObserver(([entry]) => { if (!entry.isIntersecting && playing) { playing = false; controls(); } }).observe(map);
+new IntersectionObserver(([entry]) => { if (!entry.isIntersecting && playing) hold(); }).observe(map);
 
 // Embedded in the docs: the docs page owns the theme and the address, and the frame reports its height.
 if (embedded) {

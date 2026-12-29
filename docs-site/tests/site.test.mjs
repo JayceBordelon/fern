@@ -258,50 +258,31 @@ test("every color comes from the theme of the app",() => {
   }
 })
 
-test("the animation shows every step whole on every screen, and plays a flow to its end",async () => {
-  const page = await open({reduce:true}), wrong = []
-  try {
-    for (const width of [320,390,660,1000]) for (const place of ["","ask/claude/you/1","ask/queue/orch/1","ask/queue/you/1"]) {
-      await page.resize(width,800)
-      await page.go(site.origin+"/docs/architecture/?embed&"+width+place+"#"+place)
-      const {steps,cut} = await page.evaluate(`(async () => {
-        const next = document.querySelector("#next"), cut = []
-        for (let steps = 1;; steps++) {
-          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
-          for (const part of document.querySelectorAll("html,.first,.second,.steps button,.choices > div,.tabs,.nav"))
-            if (part.checkVisibility({visibilityProperty:true}) && part.scrollWidth > part.clientWidth) cut.push(location.hash+" "+part.innerText.trim().slice(0,60))
-          if (next.ariaDisabled === "true") return {steps,cut}
-          next.click()
-        }
-      })()`)
-      assert(steps > 6,place)
-      wrong.push(...cut.map(part => width+" "+part))
-    }
-    assert.deepEqual(wrong,[])
-
-    // Everything runs twenty times as fast.
-    await page.media([])
-    await page.send("Animation.enable")
-    await page.send("Animation.setPlaybackRate",{playbackRate:20})
-    await page.send("Page.enable")
-    await page.send("Page.addScriptToEvaluateOnNewDocument",{source:`{
-      const start = performance.now(), frame = requestAnimationFrame, fast = now => start+(now-start)*20, clock = performance.now.bind(performance)
-      performance.now = () => fast(clock())
-      requestAnimationFrame = act => frame(now => act(fast(now)))
-    }`})
-    await page.go(site.origin+"/docs/architecture/")
-    assert.deepEqual(await page.evaluate(`(async () => {
-      const play = document.querySelector("#play"), seen = []
-      play.click()
-      while (play.textContent.trim() !== "Replay") {
-        if (location.hash !== seen.at(-1)) seen.push(location.hash)
-        await new Promise(done => setTimeout(done))
+test("the animation shows every step whole on every screen",async () => {
+  const wrong = []
+  await Promise.all([320,390,660,1000].map(async width => {
+    const page = await open({width,height:800,reduce:true})
+    try {
+      for (const place of ["","ask/claude/you/1","ask/queue/orch/1","ask/queue/you/1"]) {
+        await page.go(site.origin+"/docs/architecture/?embed&"+place+"#"+place)
+        const {steps,cut} = await page.evaluate(`(async () => {
+          const next = document.querySelector("#next"), cut = []
+          for (let steps = 1;; steps++) {
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+            for (const part of document.querySelectorAll("html,.first,.second,.steps button,.choices > div,.tabs,.nav"))
+              if (part.checkVisibility({visibilityProperty:true}) && part.scrollWidth > part.clientWidth) cut.push(location.hash+" "+part.innerText.trim().slice(0,60))
+            if (next.ariaDisabled === "true") return {steps,cut}
+            next.click()
+          }
+        })()`)
+        assert(steps > 6,place)
+        wrong.push(...cut.map(part => width+" "+part))
       }
-      return seen
-    })()`),[1,2,3,4,5,6,7,8].map(step => "#start/"+step))
-  } finally {
-    await page.close()
-  }
+    } finally {
+      await page.close()
+    }
+  }))
+  assert.deepEqual(wrong,[])
 })
 
 // Opens the animation several times as fast.
@@ -316,6 +297,18 @@ async function play(speed, use) {
     await page.close()
   }
 }
+
+test("Play goes through a flow to its end",() => play(20,async page => {
+  assert.deepEqual(await page.evaluate(`(async () => {
+    const play = document.querySelector("#play"), seen = []
+    play.click()
+    while (play.textContent.trim() !== "Replay") {
+      if (location.hash !== seen.at(-1)) seen.push(location.hash)
+      await new Promise(done => setTimeout(done))
+    }
+    return seen
+  })()`),[1,2,3,4,5,6,7,8].map(step => "#start/"+step))
+}))
 
 test("a message to several agents leaves the daemon once for each of them",() => play(20,async page => {
   // The lines at both ends of every way the message takes in a step.
@@ -335,6 +328,30 @@ test("a message to several agents leaves the daemon once for each of them",() =>
   })()`)
   assert.deepEqual(await ways("split/1"),["orch to daemon","daemon to w4","daemon to w12"])
   assert.deepEqual(await ways("split/3"),["w4 to daemon","daemon to w9","daemon to w10"])
+}))
+
+test("Pause holds a step wherever it is, and Play goes on from there",() => play(4,async page => {
+  const [words,message,back] = await page.evaluate(`(async () => {
+    const play = document.querySelector("#play"), map = document.querySelector(".map"), letter = document.querySelector(".letter")
+    const wait = ms => new Promise(done => setTimeout(done,ms)), way = () => letter.classList.contains("on") ? parseFloat(getComputedStyle(letter).offsetDistance) : 0
+    const look = () => [location.hash,way(),map.innerText,map.querySelector(".printed > span").offsetWidth].join()
+    // Twice as long as the rest of the step takes.
+    const held = async () => { play.click(); await wait(50); const seen = [look()]; await wait(1000); return [...seen,look()] }
+    play.click()
+    await wait(50)
+    const words = await held()
+    play.click()
+    while (!way()) await wait(5)
+    const message = await held(), from = way()
+    play.click()
+    let back = 100
+    while (way()) { back = Math.min(back,way()-from); await wait(5) }
+    while (location.hash === "#start/1") await wait(10)
+    return [words,message,back]
+  })()`)
+  assert.equal(words[1],words[0])
+  assert.equal(message[1],message[0])
+  assert(back >= 0,"the message starts again "+back+"%")
 }))
 
 // Runs in the page. Returns the lowest contrast of the text in an element and that of its focus ring.
