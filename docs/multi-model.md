@@ -40,7 +40,7 @@ The Orchestrator, the agent you chat with, can queue tasks. Each task gets its o
 | Dependency failed, Dependency cancelled | Retry that task or cancel this one |
 | Paused | In the app, Heldout restarted and you haven't written yet. In a terminal, the Orchestrator's client is closed |
 | Waiting for a free agent | The [running limit](config.md#limits) is reached |
-| Start limit reached | Today's [starts](config.md#limits) are used up. The task starts the next day, or once you agree to 60 more |
+| Start limit reached | Today's [starts](config.md#limits) are used up. The Orchestrator asks you in chat before `queue_extend` allows 60 more. The task also starts by itself the next day |
 | Low disk space | Below the [free space minimum](config.md#limits) |
 | Settings cannot be read | `config.json` or `FERN_MIN_FREE_GB` is invalid |
 | Usage lookup failed | Heldout couldn't read your plan usage |
