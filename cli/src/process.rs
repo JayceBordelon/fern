@@ -1,5 +1,6 @@
 //! Kernel process identity. A PID alone can name a different process after exit.
 use anyhow::{Context, Result, ensure};
+use std::collections::HashSet;
 
 #[cfg(target_os = "macos")]
 fn info(pid: i32) -> Option<(i32, u64)> {
@@ -179,6 +180,47 @@ pub(crate) fn working_in(dir: &std::path::Path) -> Option<String> {
     })
 }
 
+/// What names an agent in the environment of its client and of everything that starts. A program keeps
+/// it when its parent ends.
+pub(crate) const OWNER: &str = "FERN_OWNER";
+
+/// Whether a process was started with this owner in its environment.
+#[cfg(target_os = "macos")]
+fn owned(pid: i32, owner: &str) -> bool {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let (mut size, none) = (0, std::ptr::null_mut());
+    // SAFETY: without a buffer the call only says how much there can be.
+    if unsafe { libc::sysctl(name.as_mut_ptr(), 3, none, &mut size, none, 0) } != 0 {
+        return false;
+    }
+    let mut data = vec![0u8; size];
+    let into = data.as_mut_ptr().cast();
+    // SAFETY: the buffer is writable for size bytes. The kernel sets size to what it wrote.
+    if unsafe { libc::sysctl(name.as_mut_ptr(), 3, into, &mut size, none, 0) } != 0 {
+        return false;
+    }
+    data.truncate(size);
+    // How many arguments, the file, zeros, the arguments and then the environment, which is left out
+    // for programs of the system. Arguments prove nothing, anyone can name an owner there.
+    let Some((count, data)) = data.split_first_chunk() else {
+        return false;
+    };
+    let mut parts = data.split(|&b| b == 0);
+    parts.next();
+    parts
+        .skip_while(|part| part.is_empty())
+        .skip(i32::from_ne_bytes(*count) as usize)
+        .any(|part| part == owner.as_bytes())
+}
+
+#[cfg(target_os = "linux")]
+fn owned(pid: i32, owner: &str) -> bool {
+    let environment = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    environment
+        .split(|&b| b == 0)
+        .any(|part| part == owner.as_bytes())
+}
+
 /// The file that a process of this user runs.
 #[cfg(target_os = "macos")]
 pub(crate) fn executable(pid: i32) -> Option<std::path::PathBuf> {
@@ -289,7 +331,7 @@ pub(crate) async fn end_session(leader: i32, mut child: Option<&mut tokio::proce
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Descendants(Vec<(i32, u64)>);
 
 impl Descendants {
@@ -316,7 +358,7 @@ impl Descendants {
 
     fn below(roots: Vec<i32>) -> Self {
         let mut tree = Self::default();
-        let mut seen = std::collections::HashSet::<i32>::from_iter(roots.iter().copied());
+        let mut seen = HashSet::<i32>::from_iter(roots.iter().copied());
         let mut stack = roots;
         while let Some(parent) = stack.pop() {
             for pid in children(parent) {
@@ -333,8 +375,81 @@ impl Descendants {
         tree
     }
 
+    /// The client of an agent, which leads a group that Fern made for it. What it starts comes with
+    /// [`grow`](Self::grow).
+    pub(crate) fn led_by(client: i32) -> Self {
+        Self(
+            info(client)
+                .map(|(_, start)| (client, start))
+                .into_iter()
+                .collect(),
+        )
+    }
+
+    /// Adds what these processes started and what is in a group with one of them, because a program
+    /// loses its parent when that ends, but not its group. With an `owner` it also adds what has that
+    /// in its environment. Whatever has ended goes.
+    pub(crate) fn grow(&mut self, owner: Option<&str>) {
+        let me = std::process::id() as i32;
+        // SAFETY: getpgid only reads the group of a process.
+        let group = |pid| unsafe { libc::getpgid(pid) };
+        let own = group(me);
+        let mark = owner.map(|owner| format!("{OWNER}={owner}"));
+        // An agent's shell can have started this daemon, which stays then.
+        let others = all().into_iter().filter(|&pid| pid > 1 && pid != me);
+        let rows: Vec<_> = others
+            .filter_map(|pid| info(pid).map(|(parent, start)| (pid, start, parent, group(pid))))
+            .collect();
+        let known = std::mem::take(&mut self.0);
+        let first = rows.iter().filter(|&&(pid, start, parent, _)| {
+            // What this daemon starts shows its environment until it runs its own program.
+            let marked = |mark: &String| parent != me && owned(pid, mark);
+            known.contains(&(pid, start)) || mark.as_ref().is_some_and(marked)
+        });
+        let mut pids: HashSet<_> = first.map(|row| row.0).collect();
+        let mut found = 0;
+        while pids.len() > found {
+            found = pids.len();
+            let mine = rows.iter().filter(|row| pids.contains(&row.0));
+            // The group of a process that has just ended reads as -1.
+            let groups: HashSet<_> = mine
+                .map(|row| row.3)
+                .filter(|&id| id > 0 && id != own)
+                .collect();
+            let more = rows
+                .iter()
+                .filter(|row| pids.contains(&row.2) || groups.contains(&row.3));
+            let more: Vec<_> = more.map(|row| row.0).collect();
+            pids.extend(more);
+        }
+        let mine = rows.iter().filter(|row| pids.contains(&row.0));
+        self.0 = mine.map(|row| (row.0, row.1)).collect();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has(&self, pid: i32) -> bool {
+        self.0.iter().any(|one| one.0 == pid)
+    }
+
+    /// Ends all of them, with what they start meanwhile.
+    pub(crate) async fn end(mut self) {
+        for (signal, wait) in [(libc::SIGTERM, 1500), (libc::SIGKILL, 500)] {
+            self.signal(signal);
+            let end = tokio::time::Instant::now() + std::time::Duration::from_millis(wait);
+            while tokio::time::Instant::now() < end {
+                if !self.signal(0) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                let mut all = self.clone();
+                all.grow(None);
+                self.join(all, signal);
+            }
+        }
+    }
+
     /// Adds the processes that are new, and signals them.
-    fn join(&mut self, mut more: Self, signal: i32) {
+    pub(crate) fn join(&mut self, mut more: Self, signal: i32) {
         more.0.retain(|one| !self.0.contains(one));
         more.signal(signal);
         self.0.extend(more.0);
@@ -356,6 +471,21 @@ impl Descendants {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_pid_that_another_process_has_by_now_is_left_alone() {
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap() as i32;
+        let mut earlier = Descendants(vec![(pid, info(pid).unwrap().1 - 1)]);
+        earlier.clone().end().await;
+        assert!(child.try_wait().unwrap().is_none());
+        earlier.grow(None);
+        assert!(earlier.0.is_empty());
+    }
 
     /// Terminals on a Mac start each shell through `login`, which belongs to root. Init does too.
     #[test]

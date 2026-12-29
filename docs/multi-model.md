@@ -182,6 +182,7 @@ The app shows who chose each agent's model. The comparisons in `routing_guide` c
 - The Orchestrator works in the session's folder. A task's `cwd` can point elsewhere. Relative paths resolve from the queuer, and a sandboxed agent can't point outside its own folder.
 - Outside git, a writer gets a copy without links, special files, build or dependency folders, and results stay there to collect. Past 100 MiB or 10,000 entries it shares the original, and `workspace.note` says so.
 - `commit` returns the commit ID for whoever queued the task to merge.
+- Programs an agent started, such as a development server, end with its task. They run on while it waits for an answer or for its child tasks.
 
 ### Worktree cleanup
 

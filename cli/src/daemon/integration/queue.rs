@@ -1263,6 +1263,135 @@ isolated_test!(
     }
 );
 
+/// What the agents of the next test run as a tool. Each kind of program leaves the group of its agent
+/// and loses its parent. A Mac shows the environment of the first, but not that of `/bin/sleep`.
+#[test]
+fn a_program_that_outlives_its_parent() {
+    use std::os::unix::process::CommandExt;
+    let (Ok(kind), Ok(file)) = (env::var("PROGRAM"), env::var("PROGRAM_FILE")) else {
+        return;
+    };
+    let start = |command: &mut std::process::Command| {
+        drop(command.process_group(0).spawn().unwrap());
+    };
+    match kind.as_str() {
+        "own" => {
+            let name = "daemon::integration::queue::a_program_that_outlives_its_parent";
+            let mut own = std::process::Command::new(env::current_exe().unwrap());
+            start(own.args(["--exact", name]).env("PROGRAM", "stays"));
+        }
+        "stays" => {
+            fs::write(file, std::process::id().to_string()).unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        _ => {
+            let script = "trap '' TERM; echo $$ > \"$PROGRAM_FILE\"; exec /bin/sleep 60";
+            start(std::process::Command::new("/bin/sh").args(["-c", script]));
+            while !Path::new(&format!("{file}.seen")).exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+isolated_test!(the_programs_of_an_agent_end_with_its_task, async {
+    repo().await;
+    stub(&STUB.replace(
+        "  *hold-for-go*)",
+        r#"  *serve*)
+    for PROGRAM in own system; do
+      export PROGRAM PROGRAM_FILE="$FERN_HOME/$FERN_AGENT.$PROGRAM"
+      "$FIXTURE_BIN" --exact daemon::integration::queue::a_program_that_outlives_its_parent >/dev/null 2>&1 &
+    done
+    while [ ! -f "$FERN_HOME/$FERN_AGENT.go" ]; do /bin/sleep 0.02; done
+    echo '{"type":"result","result":"served"}' ;;
+  *hold-for-go*)"#,
+    ));
+    let mut app = open("programs.db").await;
+    let mut _lead = connect(&app, "r");
+    // SAFETY: signal 0 only asks whether the process still exists.
+    let lives = |pid| unsafe { libc::kill(pid, 0) == 0 };
+    let ended = async |pid| {
+        let ended = tokio::time::timeout(Duration::from_secs(8), reaped(pid)).await;
+        ended.expect("a program ends with the task");
+    };
+    for (n, end) in ["done", "stopped", "restarted"].into_iter().enumerate() {
+        let (task, id) = (format!("t{}", n + 1), format!("w{}", n + 1));
+        queue(&app, "r", vec![writer("serve")]).await;
+        let started = async |kind: &str| {
+            let mut pid = None;
+            soon("a program", || {
+                let file = fs::read_to_string(format!("{id}.{kind}")).unwrap_or_default();
+                pid = file.trim().parse::<i32>().ok();
+                pid.is_some()
+            })
+            .await;
+            pid.unwrap()
+        };
+        let (own, system) = (started("own").await, started("system").await);
+        soon("a look at it", || app.workers.follows("r", &id, system)).await;
+        fs::write(format!("{id}.system.seen"), "").unwrap();
+        if end == "done" {
+            // Somebody else's program works in the folder too, and names the agent.
+            let owner: String = rusqlite::Connection::open("programs.db")
+                .unwrap()
+                .query_row(
+                    "SELECT json_extract(resume,'$.owner') FROM worker_sessions",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let folder = crate::workspace::run_dir("r").unwrap().join(&id);
+            let mut other = tokio::process::Command::new("/bin/sh")
+                .args(["-c", "/bin/sh -c '/bin/sleep 60; :' \"$0\"; :"])
+                .arg(format!("FERN_OWNER={owner}"))
+                .current_dir(&folder)
+                .kill_on_drop(true)
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            go(&id);
+            ended(own).await;
+            ended(system).await;
+            accept(&app, "r", &task).await;
+            soon("the end of w1", || app.workers.busy(None) == 0).await;
+            let kept = app.clean_folders("r").await.kept;
+            assert!(kept[0].1.contains("A process still has"), "{kept:?}");
+            // SAFETY: the group belongs to the program started above, which has not been reaped.
+            unsafe { libc::kill(-(other.id().unwrap() as i32), libc::SIGKILL) };
+            other.wait().await.unwrap();
+            assert_eq!(app.clean_folders("r").await.removed, 1);
+            continue;
+        }
+        // Its task goes on while it waits, so what it started does too.
+        session(&app, "r", &id).await;
+        let question = json!({"kind":"question","text":"Which one?"});
+        worker(&app, "r", &id, "tell_parent", question)
+            .await
+            .unwrap();
+        go(&id);
+        until(&app, "r", &task, "status", "waiting").await;
+        assert!(lives(own) && lives(system), "{end}");
+        if end == "stopped" {
+            lead(&app, "r", "worker_stop", json!({"worker":id}))
+                .await
+                .unwrap();
+            ended(system).await;
+        } else {
+            app.shutdown_workers().await;
+            drop(_lead);
+            app.store.close().await.unwrap();
+            app = open("programs.db").await;
+            _lead = connect(&app, "r");
+            // The next daemon knows only what still shows its owner.
+            // SAFETY: the agent of this test started it, and it was alive a moment ago.
+            unsafe { libc::kill(system, libc::SIGKILL) };
+        }
+        ended(own).await;
+    }
+    app.shutdown_workers().await;
+});
+
 isolated_test!(every_agent_that_starts_counts_toward_the_limit, async {
     limits(json!({"running":2}));
     let app = open(":memory:").await;

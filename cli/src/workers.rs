@@ -3,7 +3,7 @@
 use crate::{
     daemon::{Daemon, messages::message},
     failures, harness, local, now_ms,
-    process::Descendants,
+    process::{Descendants, OWNER},
     router,
     store::{
         projects::Folder,
@@ -84,6 +84,10 @@ fn failure_code(reason: &str) -> &'static str {
         "unknown"
     }
 }
+fn random() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
@@ -250,6 +254,10 @@ struct Worker {
     /// Its task's prompt has no result yet.
     briefed: bool,
     token: String,
+    /// Names it to its programs, for as long as it exists. See [`Descendants::grow`].
+    owner: String,
+    /// What it started and what still runs of that, over all its turns.
+    programs: Descendants,
     pid: Option<i32>,
     inbox: Option<Mailbox>,
     held: Vec<Delivery>,
@@ -352,6 +360,11 @@ impl Worker {
         let access = if self.full { "full" } else { "restricted" };
         let granted = self.activity("orchestrator", "worker.access", access);
         started.into_iter().chain(granted).collect()
+    }
+    /// Everything it started that still runs. The caller ends that, because its task has ended.
+    fn leftover(&mut self) -> Descendants {
+        self.programs.grow(Some(&self.owner));
+        std::mem::take(&mut self.programs)
     }
     fn state(&self) -> &'static str {
         if self.asking && !self.questions.is_empty() && self.status == "working" {
@@ -538,6 +551,10 @@ impl Workers {
     #[cfg(test)]
     pub(crate) fn test_token(&self, run: &str, id: &str) -> String {
         self.with(run, id, |w| w.token.clone()).unwrap()
+    }
+    #[cfg(test)]
+    pub(crate) fn follows(&self, run: &str, id: &str, pid: i32) -> bool {
+        self.with(run, id, |w| w.programs.has(pid)).unwrap()
     }
     #[cfg(test)]
     pub(crate) fn cancel_test(&self, run: &str, id: &str) {
@@ -1033,6 +1050,7 @@ impl Daemon {
             },
             attempt: previous.as_ref().and_then(|p| p.attempt.clone()),
             briefed: true,
+            owner: random(),
             route,
             available,
             base: place.base.clone(),
@@ -1262,7 +1280,7 @@ impl Daemon {
         workspace::environment(&mut prepared.cmd, &w.run_dir);
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
         let input = prepared.input.take().context("Missing worker input")?;
-        let token = uuid::Uuid::new_v4().to_string();
+        let token = random();
         if std::path::Path::new(&w.cwd) == w.run_dir.join(&w.id) {
             self.watch_files(&w.run, &w.id, std::path::Path::new(&w.cwd))?;
         }
@@ -1288,6 +1306,7 @@ impl Daemon {
             .cmd
             .process_group(0)
             .env("FERN_WORKER_TOKEN", &token)
+            .env(OWNER, &w.owner)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1320,6 +1339,7 @@ impl Daemon {
         w.token = token;
         let pid = child.id().context("Worker process has no pid")? as i32;
         w.pid = Some(pid);
+        w.programs.join(Descendants::led_by(pid), 0);
         let (inbox, input) = Mailbox::open(w.harness(), input, batch);
         w.inbox = Some(inbox);
         w.output = Output {
@@ -1618,10 +1638,11 @@ impl Daemon {
             } else {
                 Some(app.result_row(&snapshot, final_status, &reply, false))
             };
-            let _ = app.workers.with(&run, &id, |w| {
+            let programs = app.workers.with(&run, &id, |w| {
                 w.status = final_status;
                 w.questions.clear();
                 w.output.error = reason;
+                w.leftover()
             });
             let (tasks, notes) = (
                 std::mem::take(&mut settled.rows),
@@ -1649,6 +1670,7 @@ impl Daemon {
             drop(guard);
             app.halt_orphans(&run, settled.orphans);
             app.kick();
+            programs.unwrap_or_default().end().await;
             // Whoever stopped an agent says nothing about its model.
             if status == "failed" {
                 let why = snapshot.output.error.as_deref().unwrap_or_default();
@@ -2090,7 +2112,19 @@ impl Daemon {
                 left -= usize::from(!busy);
             }
         };
+        // A Mac hides the environment of its own programs, so those only show where they come from
+        // while a process between them and the client runs.
+        let follow = async {
+            while self
+                .workers
+                .with(run, id, |w| w.programs.grow(None))
+                .is_ok()
+            {
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
         let result = tokio::select! {
+            _ = follow => None,
             _ = cancel.cancelled() => None,
             _ = self.stop.cancelled() => None,
             res = async {tokio::try_join!(wait,read,drain)} => Some(res),

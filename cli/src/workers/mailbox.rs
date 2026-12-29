@@ -468,7 +468,7 @@ impl Daemon {
                 Ok(rows)
             })
             .await?;
-        self.workers.with(&w.run, &w.id, |item| {
+        let programs = self.workers.with(&w.run, &w.id, |item| {
             item.status = status;
             item.questions.clear();
             item.held.clear();
@@ -476,7 +476,9 @@ impl Daemon {
             item.output.error = Some(text.to_owned());
             // Its client was not running, so this is no failure of its model.
             item.failure_record = FailureRecord::Automatic;
+            item.leftover()
         })?;
+        tokio::spawn(programs.end());
         if let (Some(seq), Some(row)) = (seq, row) {
             self.hand_to_creator(w, row, seq).await;
         }

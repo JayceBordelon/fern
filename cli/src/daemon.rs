@@ -1081,6 +1081,7 @@ fn leave_start() -> Result<()> {
             "FERN_RUN",
             "FERN_AGENT",
             "FERN_WORKER_TOKEN",
+            crate::process::OWNER,
             "TMPDIR",
             "CLAUDE_CODE_TMPDIR",
         ] {
