@@ -1,6 +1,6 @@
 // The icons of the pages. They come from Phosphor Icons, the package of the app, while the pages are built.
 import { ArrowLeftIcon, CaretRightIcon, CheckIcon, CircleIcon, QuestionIcon, XIcon } from '@phosphor-icons/react/ssr'
-import { copyFileSync, cpSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -15,8 +15,22 @@ export function writeSigns(site) {
   writeFileSync(new URL('signs.css', site), `/* Written by docs-site/src/icons.mjs from @phosphor-icons/react. */\n:root {\n${lines.join('')}}\n`)
 }
 
+const logo = new URL('../../brand/square/', import.meta.url)
+
 export function copyLogo(site) {
-  const logo = new URL('../../brand/square/', import.meta.url)
   cpSync(logo, new URL('brand/', site), { recursive: true })
   copyFileSync(new URL('link-preview.png', logo), new URL('og.png', site))
+}
+
+// The dev server of the docs does not know site/, so this Vite plugin gives it the icons for the tab and the home screen.
+export const iconsInDev = {
+  name: 'icons-in-dev',
+  enforce: 'post',
+  // They come first, because Astro answers every address outside of /docs itself.
+  configureServer: ({ middlewares }) => () => {
+    for (const [name, type] of [['tab-icon.svg', 'image/svg+xml'], ['app-icon.png', 'image/png']]) {
+      const handle = (_, response) => response.writeHead(200, { 'content-type': type }).end(readFileSync(new URL(name, logo)))
+      middlewares.stack.unshift({ route: `/brand/${name}`, handle })
+    }
+  },
 }

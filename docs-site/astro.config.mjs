@@ -1,6 +1,6 @@
 import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
-import { copyLogo, writeSigns } from './src/icons.mjs'
+import { copyLogo, iconsInDev, writeSigns } from './src/icons.mjs'
 import { agentPages } from './src/plugins/agent-pages.mjs'
 import { remarkFernDocs } from './src/plugins/remark-fern-docs.mjs'
 
@@ -16,6 +16,7 @@ export default defineConfig({
   markdown: {
     remarkPlugins: [remarkFernDocs],
   },
+  vite: { plugins: [iconsInDev] },
   integrations: [
     starlight({
       title: 'Heldout',
