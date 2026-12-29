@@ -13,7 +13,9 @@
 .said > .prompt { position: absolute; top: 0; left: 0 }
 [role="log"] > :first-child + .said { margin-top: var(--space-s) }
 .reply { max-width: 680px; font-size: var(--body); line-height: var(--body-line); overflow-wrap: anywhere }
-.reply > * + * { margin-top: var(--space-m) }
+/* Text keeps the distance of a paragraph from other text, from the end of a turn and from an opened list. A folded line stays
+   close to its reply. */
+.reply > * + *, :is(.reply, .ending, .tools:has([aria-expanded="true"])) + .reply { margin-top: var(--space-m) }
 .reply :is(ul, ol) { padding-left: var(--space-xl) }
 .reply ul { list-style: disc }
 .reply ol { list-style: decimal }
