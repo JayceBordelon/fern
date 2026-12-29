@@ -43,6 +43,8 @@ export default defineConfig({
       },
       expressiveCode: {
         themes: ['vitesse-dark', 'vitesse-light'],
+        // Long lines wrap as in the app. Folder trees scroll.
+        defaultProps: { wrap: true, hangingIndent: 2, overridesByLang: { text: { wrap: false } } },
         styleOverrides: {
           borderRadius: 'var(--round-large)',
           borderWidth: '1px',

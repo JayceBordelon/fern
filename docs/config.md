@@ -13,7 +13,8 @@ config folder
 ├── config.json             workspace, limits, keep awake and learning
 └── session.json            your sign-in, private
 state folder
-├── fern.db                 conversation, tasks and their results, messages, Event log, notes
+├── fern.db                 conversation, tasks and their results, messages,
+│                           Event log, notes
 ├── fern.db.broken-<n>      a damaged database, moved aside
 ├── daemon.lock             locked by the running daemon
 ├── daemon.log              daemon log

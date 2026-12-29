@@ -189,9 +189,16 @@ test("every page fits every screen, with one main heading, every control in reac
       await page.on("Log.entryAdded",({entry}) => entry.level === "error" && entry.url !== site.origin+"/missing" && note(entry.text+" "+entry.url))
       for (path of PAGES) {
         await page.go(site.origin+path)
-        const {over,headings,covered} = await page.evaluate(`({
+        const {over,headings,covered,cut} = await page.evaluate(`({
           over:document.documentElement.scrollWidth-innerWidth,
           headings:document.querySelectorAll("h1").length,
+          // Only a folder tree may scroll, on a narrow page.
+          cut:[...document.querySelectorAll(innerWidth < 1000 ? "pre:not([data-language=text]) .code" : "pre .code")].filter(line => {
+            const text = document.createRange()
+            line.scrollIntoView({block:"center",behavior:"instant"})
+            text.selectNodeContents(line)
+            return [...text.getClientRects()].some(({right,y,height}) => !line.closest("pre").contains(document.elementFromPoint(right-2,y+height/2)))
+          }).map(line => line.textContent.slice(0,40)),
           // The links to skip to the content have no size until they get the focus.
           covered:[...document.querySelectorAll("a[href]:not(body > a),button,select")].filter(control => {
             if (!control.checkVisibility({visibilityProperty:true})) return false
@@ -203,6 +210,7 @@ test("every page fits every screen, with one main heading, every control in reac
         if (over > 0) note(over+"px too wide")
         if (headings !== 1) note(headings+" main headings")
         if (covered.length) note("something covers "+covered.join(", "))
+        if (cut.length) note("the end is missing from "+cut.join(", "))
       }
     } finally {
       await page.close()

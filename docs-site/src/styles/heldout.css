@@ -180,14 +180,14 @@ h1#_top { margin: 0; line-height: 40px; letter-spacing: -0.025em }
 .expressive-code .ec-line span { color: inherit }
 .expressive-code .is-terminal:not(.has-title) .header { display: none }
 .expressive-code .is-terminal:not(.has-title) pre { border-top: 1px solid var(--border); border-radius: var(--round-large) }
-.expressive-code pre code { padding-inline-end: 56px }
-.expressive-code .copy { inset: 1px 1px auto auto; padding: 7px 7px 7px 0 }
+/* Leaves room for the Copy button. */
+.expressive-code .ec-line:first-child .code { padding-inline-end: 56px }
+.expressive-code .copy { inset: 1px 1px auto auto; padding: 7px 7px 0 0 }
 .expressive-code .copy button {
   width: auto; height: var(--control-m); padding: 0; border-radius: var(--round); background: none; color: var(--quiet); opacity: 1;
   &:hover { color: var(--text) }
   > div, &::before { display: none }
-  /* Covers the end of a long first line, and nothing of the second. */
-  &::after { content: "Copy"; position: static; margin: 0; padding: 0 var(--space-s); background: var(--window); mask: none; font: var(--medium) var(--ui) / var(--ui-line) var(--sans) }
+  &::after { content: "Copy"; position: static; margin: 0; padding: 0 var(--space-s); background: none; mask: none; font: var(--medium) var(--ui) / var(--ui-line) var(--sans) }
 }
 
 /* A drawing, wide or narrow. Its text is never larger than code. */
@@ -249,7 +249,7 @@ site-search button[data-close-modal] { height: 44px; padding: 0 var(--space-s); 
   .pages { --row: 44px }
   :is(.name, .part, .social, starlight-toc a, footer .meta a) { display: flex; align-items: center; min-height: 44px }
   starlight-theme-select select { height: 44px }
-  .expressive-code .copy { padding-block: 0 }
+  .expressive-code .copy { padding-top: 0 }
   .expressive-code .copy button { height: 44px }
 }
 
