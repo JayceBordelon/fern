@@ -139,6 +139,23 @@ test("without motion the demo stands on a frame with agents at work, and plays o
   assert.notDeepEqual(await page.evaluate("pass(9000).then(() => "+now+")"),still)
 }))
 
+// The page loads the theme, and the app brings the colors for this mode. So those have to come last.
+test("in a contrast theme the demo has the colors of the system, and every sign stays",() => visit("/demo/",{reduce:true},async page => {
+  await page.media([{name:"forced-colors",value:"active"}])
+  await page.evaluate(agents)
+  assert.deepEqual(await page.evaluate(`(() => {
+    const probe = document.body.appendChild(document.createElement("i")), names = new Map()
+    for (const name of ["Canvas","CanvasText","Highlight"]) {
+      probe.style.color = name
+      names.set(getComputedStyle(probe).color,name)
+    }
+    const color = (element,name,part) => names.get(getComputedStyle(element,part)[name])
+    const signs = [...document.querySelectorAll(".agent .sign")]
+      .map(sign => color(sign,sign.dataset.state === "working" ? "borderTopColor" : "backgroundColor","::before"))
+    return [color(document.querySelector(".window"),"backgroundColor"),...new Set(signs)].sort()
+  })()`),["Canvas","CanvasText","Highlight"])
+}))
+
 test("the demo rests while nobody can see it",() => visit("/",{width:390,height:200},async page => {
   // Whether it moves within two seconds of its clock, once the browser has told it what can be seen.
   const moves = () => page.evaluate(`(async () => {
