@@ -444,6 +444,17 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .collect();
     let mut queued = Vec::new();
     if to.is_none() {
+        if mark
+            && after > 0
+            && let Some(run) = &run
+        {
+            queued.extend(
+                app.store
+                    .question_updates(run.clone(), after)
+                    .await
+                    .map_err(bad)?,
+            );
+        }
         let tasks = app.store.tasks(run.clone()).await.map_err(bad)?;
         queued.extend(tasks.iter().map(|t| json!({"task":t.wire()})));
         for run in tasks.chunk_by(|a, b| a.run == b.run) {
@@ -1287,6 +1298,50 @@ mod tests {
             None,
         )
     }
+    #[tokio::test]
+    async fn reconnect_refreshes_questions_before_the_cursor() -> Result<()> {
+        use futures_util::StreamExt;
+        let app = fixture().await;
+        let question = |who| messages::message("r", who, "lead", "question", "Which?");
+        app.record(|_| Ok(vec![question("w1"), question("w2"), question("w3")]))
+            .await?;
+        for (agent, seq) in [("w1", 1), ("w2", 2)] {
+            app.refer_to_user("r", &json!({"agent":agent,"seq":seq}))
+                .await?;
+        }
+        app.end_referrals("r", vec![2]).await?;
+        app.store.close_questions("r".into(), "w3".into()).await?;
+        let params = Params::from([
+            ("run".into(), "r".into()),
+            ("snapshot".into(), "1".into()),
+            ("after".into(), "3".into()),
+        ]);
+        let mut lines = stream(State(app), Query(params))
+            .await
+            .unwrap()
+            .into_body()
+            .into_data_stream();
+        let mut refreshed = Vec::new();
+        while let Some(line) = lines.next().await {
+            let row: Value = serde_json::from_slice(&line?)?;
+            if row["snapshot"] == "end" {
+                break;
+            }
+            if let Some(m) = row.get("msg") {
+                refreshed.push((
+                    m["seq"].as_i64().unwrap(),
+                    m["referred"] == true,
+                    m["closed"] == true,
+                ));
+            }
+        }
+        assert_eq!(
+            refreshed,
+            [(1, true, false), (2, false, false), (3, false, true)]
+        );
+        Ok(())
+    }
+
     async fn streamed_events(app: &App, run: Option<&str>, mut live: Vec<Value>) -> Vec<Value> {
         let params = run.into_iter().map(|r| ("run".into(), r.into())).collect();
         let stream = stream(State(app.clone()), Query(params)).await.unwrap();

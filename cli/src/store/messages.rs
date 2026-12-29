@@ -380,6 +380,25 @@ pub(super) fn decode(seq: i64, body: &str) -> Result<Value> {
 }
 
 impl Store {
+    /// Referrals, closures and delivery failures change in place, without advancing the
+    /// stream cursor. Replay rejected answers first so a reopened question gets its latest mark.
+    pub(crate) async fn question_updates(&self, run: String, through: i64) -> Result<Vec<Value>> {
+        self.call(move |db| {
+            let mut stmt = db.conn.prepare(
+                "SELECT seq,message FROM events WHERE run_id=?1 AND seq<=?2 AND message IS NOT NULL
+                   AND (kind='question' OR (kind='answer' AND json_extract(message,'$.rejected') IS NOT NULL))
+                 ORDER BY kind,seq"
+            )?;
+            let mut rows = stmt.query(params![run,through])?;
+            let mut updates = Vec::new();
+            while let Some(row) = rows.next()? {
+                let msg = decode(row.get(0)?,row.get_ref(1)?.as_str()?)?;
+                updates.push(json!({"msg":msg}));
+            }
+            Ok(updates)
+        }).await
+    }
+
     /// Marks an open question of `agent` as referred to the user, together with its escalation.
     /// `seq` may name either. Returns the rows to send again.
     pub(crate) async fn refer_question(

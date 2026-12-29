@@ -102,6 +102,7 @@ For clients that act as the Orchestrator. Fern trusts your user account, so read
 - Read `GET /stream?run=<run>&to=lead&after=<seq>` on the loopback host with an explicit port and no `Origin` header. It needs no token.
 - Advance the cursor after injecting each message and deduplicate on `(msg.run, msg.seq)`. A client with its own cursor doesn't call `worker_wait` or `fern/ack`.
 - An inbox read without a valid run returns 400, and a second reader gets 409. Leave out `to` to watch activity.
+- On a single run’s activity stream, `snapshot=1` also repeats questions and rejected answers through your cursor. Apply these updates by sequence number before showing who is waiting.
 - Without `to`, each task also arrives as `{"task":{…}}`. Its `rubric` holds the criteria, grades, changes and returns, and is `null` for a child task. A stream across all runs leaves out `brief`, `result`, `folder` and `rubric`.
 - Direct messages have `from` and `to`, and only broadcasts have `recipients`. Copies carry `copy_of` and `recipient`, and escalations `escalated_from`.
 
