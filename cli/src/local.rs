@@ -232,7 +232,15 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
     if area == "lead" {
         let run = request["run"].as_str().unwrap_or_default();
         let desktop = request["desktop"] == true;
-        let lead = match peer_pid(io).and_then(|pid| app.connect_lead(run, desktop, pid)) {
+        // The Orchestrator of a run that has tasks can come back, so that their results arrive.
+        let signed_in = async {
+            match desktop || !app.store.tasks(Some(run.into())).await?.is_empty() {
+                true => Ok(()),
+                false => crate::account::require().await,
+            }
+        };
+        let lead = signed_in.await.and_then(|()| peer_pid(io));
+        let lead = match lead.and_then(|pid| app.connect_lead(run, desktop, pid)) {
             Ok(lead) => lead,
             Err(error) => {
                 write(io, &json!({"error":error.to_string()}), MAX_REPLY).await?;

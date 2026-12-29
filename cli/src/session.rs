@@ -658,6 +658,10 @@ impl Hub {
 
     async fn call(&mut self, body: Value) -> Answer {
         let op = text(&body["op"]);
+        if matches!(op.as_str(), "send" | "command" | "again" | "resume") {
+            let signed_in = crate::account::require().await;
+            signed_in.map_err(|error| fault("signed_out", error.to_string()))?;
+        }
         match op.as_str() {
             "send" => {
                 self.send(&body).await?;

@@ -14,6 +14,9 @@ fn isolate() {
     let site = home.join("site");
     fs::create_dir(home.join("other")).unwrap();
     fs::create_dir(&site).unwrap();
+    // Asked about once a day, so it never reaches the network.
+    let session = r#"{"email":"test@example.org","refresh_token":"r","checked_ms":4102444800000}"#;
+    fs::write(home.join("session.json"), session).unwrap();
     fs::write(site.join("greeting.txt"), "Hello\n").unwrap();
     let git = ["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
     for args in [&["init", "-q"][..], &["add", "."], &["commit", "-qm", "First"]] {

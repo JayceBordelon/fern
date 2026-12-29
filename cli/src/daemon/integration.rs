@@ -433,7 +433,7 @@ isolated_test!(loopback, async {
         }]}));
         assert!(call(&app,Some("other"),None,"worker_status",&json!({"worker":"w1"})).await.is_err());
         let failure=rpc_at(&base,token,"report_failure",json!({"worker":"w1","blame":"orchestrator","kind":"incomplete","explanation":"missing detail"})).await;
-        assert_eq!(failure["shared"],false);
+        assert_eq!(failure["recorded"],true);
         let usage=|key:&str|json!({"event":{"run_id":"r1","agent_id":"w1","kind":"usage",
             "harness":"claude-code","dkey":key,"tok_in":1000,"tok_out":0}});
         app.record(|_|Ok(vec![usage("first"),usage("first")])).await.unwrap();

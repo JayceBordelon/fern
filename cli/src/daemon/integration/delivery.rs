@@ -1008,7 +1008,7 @@ async fn claude_echo_across_result_and_slow_exit() {
             .unwrap()
             .is_empty()
     );
-    assert!(app.sync.failures().await.is_empty());
+    assert!(app.store.failures(now_ms()).await.unwrap().is_empty());
     app.store.close().await.unwrap();
 }
 
@@ -1028,7 +1028,7 @@ async fn broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopp
     )
     .await;
     assert_eq!(wait(&app).await[0]["status"], "idle");
-    assert!(app.sync.failures().await.is_empty());
+    assert!(app.store.failures(now_ms()).await.unwrap().is_empty());
 
     let failed = start(&app, model, "undelivered").await;
     tool(
@@ -1063,7 +1063,7 @@ async fn broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopp
     )
     .await
     .unwrap();
-    let before = app.sync.failures().await.len();
+    let before = app.store.failures(now_ms()).await.unwrap().len();
     let mut live = Viewer::open(&app, Some("r")).await;
     let sent = tool(&app, "worker_send", json!({"worker":"*","message":"all"})).await;
     assert_eq!(sent["workers"].as_array().unwrap().len(), 2);
@@ -1083,7 +1083,7 @@ async fn broadcasts_freeze_live_and_replayed_recipients_and_skip_failed_or_stopp
             .all(|m| m.get("recipients").is_none())
     );
     assert_eq!(reply_in(&wait(&app).await[0]), "corrected");
-    assert_eq!(app.sync.failures().await.len(), before);
+    assert_eq!(app.store.failures(now_ms()).await.unwrap().len(), before);
     tool(&app, "worker_stop", json!({"worker":active})).await;
     let later = start(&app, model, "edit later").await;
     let mut replay = Viewer::open(&app, Some("r")).await;
@@ -1140,6 +1140,6 @@ async fn resume_disk_guard() {
     assert_eq!(batch[1]["status"], "failed");
     let why = batch[1]["text"].as_str().unwrap();
     assert!(why.contains("resume") && why.contains("999999 GB") && why.contains("still pending"));
-    assert!(app.sync.failures().await.is_empty());
+    assert!(app.store.failures(now_ms()).await.unwrap().is_empty());
     app.store.close().await.unwrap();
 }

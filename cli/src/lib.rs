@@ -85,8 +85,14 @@ pub fn state_dir() -> PathBuf {
 }
 #[cfg(test)]
 fn dir(_: &str, _: &str) -> PathBuf {
-    // Every current-thread test gets a private home without mutating the process environment.
-    thread_local! {static HOME: tempfile::TempDir = tempfile::tempdir().unwrap();}
+    // Every current-thread test gets a private home without mutating the process environment, and
+    // somebody is signed in there.
+    thread_local! {static HOME: tempfile::TempDir = {
+        let home = tempfile::tempdir().unwrap();
+        let session = r#"{"email":"person@example.invalid","refresh_token":"test"}"#;
+        std::fs::write(home.path().join("session.json"), session).unwrap();
+        home
+    };}
     HOME.with(|h| h.path().to_owned())
 }
 #[cfg(not(test))]
@@ -150,7 +156,6 @@ pub mod router;
 mod rubric;
 mod session;
 pub mod store;
-pub mod sync;
 mod tasks;
 pub mod usage;
 pub mod view;

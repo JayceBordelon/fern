@@ -1,15 +1,22 @@
-//! Test the entire sign-in round trip using the production callback routes on loopback.
+//! The whole sign-in on loopback, with the callback routes of the daemon and a stub of Supabase Auth.
 use super::*;
 use axum::{
     Json, Router,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
+    response::IntoResponse,
     routing::{get, post},
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::HashMap,
+    os::unix::fs::PermissionsExt,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tokio::net::TcpListener;
+
+const EMAIL: &str = "person@example.invalid";
 
 async fn serve(router: Router) -> String {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -18,139 +25,169 @@ async fn serve(router: Router) -> String {
     url
 }
 
+/// What Auth answers for an account that signed in before only the email was asked for.
 fn tokens() -> Value {
-    json!({"access_token":"example","refresh_token":"refresh","expires_at":4_000_000_000_i64,
-        "user":{"id":"user","email":"person@example.invalid"}})
+    json!({"access_token":"access","refresh_token":"next","expires_at":4_000_000_000_i64,
+        "user":{"id":"user","email":EMAIL,"user_metadata":{"full_name":"A Name","picture":"p"}}})
 }
 
-fn preference(model: &str, share: bool) -> Value {
-    json!({"version":2,"harness":"codex","model":model,"share_failures":share})
+fn args(url: &Url) -> HashMap<String, String> {
+    url.query_pairs().into_owned().collect()
 }
 
-async fn sign_in_case(
-    local_at: Option<u64>,
-    remote: Option<&'static str>,
-    model: &'static str,
-) -> Result<()> {
-    let pending: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
-    let expected = pending.clone();
-    let auth = Router::new()
-        .route("/auth/v1/settings", get(|| async { Json(json!({})) }))
-        .route(
-            "/auth/v1/token",
-            post(move |Json(body): Json<Value>| async move {
-                assert_eq!(body["auth_code"], "fake");
-                let verifier = body["code_verifier"].as_str().unwrap();
-                assert_eq!(
-                    expected.lock().unwrap().as_deref(),
-                    Some(URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)).as_str())
-                );
-                Json(tokens())
-            }),
-        )
-        .route(
-            "/functions/v1/api/v1/preferences",
-            get(move |headers: HeaderMap| async move {
-                assert_eq!(headers["authorization"], "Bearer example");
-                assert!(!headers.contains_key("apikey"));
-                let document = match remote {
-                    Some(name) => preference(name, true),
-                    None => json!({"version":2,"harness":null,"model":null,"share_failures":false}),
-                };
-                Json(json!({"updated_at":"2026-01-01T00:00:00Z","document":document}))
-            })
-            .put(
-                move |headers: HeaderMap, Json(document): Json<Value>| async move {
-                    assert_eq!(headers["authorization"], "Bearer example");
-                    assert!(!headers.contains_key("apikey"));
-                    assert_eq!(document, preference(model, false));
-                    Json(json!({"updated_at":"2026-01-01T00:00:00Z","document":document}))
-                },
-            ),
+/// Auth sends the browser to Google and asks for a name and a picture, whatever the app wants.
+fn auth(exchanged: StatusCode) -> Router {
+    let authorize = |uri: axum::http::Uri| async move {
+        let asked = args(&Url::parse(&format!("http://auth{uri}")).unwrap());
+        assert_eq!(asked["provider"], "google");
+        let google = Url::parse_with_params(
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            [
+                ("scope", "email profile"),
+                ("state", "auth"),
+                // For the test, which plays both Google and Auth.
+                ("redirect_to", &asked["redirect_to"]),
+                ("code_challenge", &asked["code_challenge"]),
+            ],
         );
-    let host = serve(auth).await;
-    let daemon_url = serve(crate::daemon::test_routes().await).await;
-    if let Some(at) = local_at {
-        save_pref(&preference("local", true)).await?;
-        std::fs::File::open(pref_path())?
-            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))?;
-    }
-    let open = async |url: &Url| -> Result<()> {
-        assert!(url.as_str().starts_with(&host));
-        let args = url
-            .query_pairs()
-            .collect::<std::collections::HashMap<_, _>>();
-        assert_eq!(args["provider"], "google");
-        *pending.lock().unwrap() = Some(args["code_challenge"].to_string());
-        let mut callback = Url::parse(&args["redirect_to"])?;
-        assert!(callback.as_str().starts_with(&daemon_url));
-        let state = callback
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .to_string();
-        callback.query_pairs_mut().append_pair("code", "fake");
-        let page = crate::client()
-            .get(callback)
-            .send()
-            .await?
-            .error_for_status()?;
-        assert_eq!(page.headers()["cache-control"], "no-store");
-        let html = page.text().await?;
-        assert!(html.contains("You're signed in"));
-        assert!(!html.contains(&state) && !html.contains("<script") && !html.contains("<form"));
-        Ok(())
+        (
+            StatusCode::FOUND,
+            [("location", google.unwrap().to_string())],
+        )
     };
-    let session = tokio::time::timeout(
-        Duration::from_secs(3),
-        sign_in(&host, &daemon_url, async { Ok(()) }, open),
-    )
-    .await??;
-    assert_eq!(session["notice_version"], NOTICE_VERSION);
-    assert_eq!(load_session().await?, Some(session));
-    assert_eq!(load_pref(false).await?, Some(preference(model, false)));
+    let token = move |Json(body): Json<Value>| async move {
+        assert_eq!(body["auth_code"], "fake");
+        assert_eq!(body["code_verifier"].as_str().unwrap().len(), 43);
+        (exchanged, Json(tokens()))
+    };
+    Router::new()
+        .route("/auth/v1/authorize", get(authorize))
+        .route("/auth/v1/token", post(token))
+}
+
+/// Answers for Google and Auth: calls the address of the daemon with `answer`.
+async fn answer(url: &Url, answer: &[(&str, &str)]) -> Result<String> {
+    let mut callback = Url::parse(&args(url)["redirect_to"])?;
+    callback.query_pairs_mut().extend_pairs(answer);
+    let page = crate::client().get(callback).send().await?;
+    assert_eq!(page.headers()["cache-control"], "no-store");
+    Ok(page.text().await?)
+}
+
+#[tokio::test]
+async fn signing_in_asks_for_the_email_and_keeps_nothing_else() -> Result<()> {
+    forget_session().await?;
+    assert!(require().await.is_err());
+    let host = serve(auth(StatusCode::OK)).await;
+    let daemon = serve(crate::daemon::test_routes().await).await;
+    let session = sign_in_at(&host, &daemon, async |url: &Url| {
+        assert_eq!(url.host_str(), Some(GOOGLE));
+        assert_eq!(args(url)["scope"], "openid email");
+        assert_eq!(url.query().unwrap().matches("scope=").count(), 1);
+        assert_eq!(args(url)["state"], "auth");
+        let html = answer(url, &[("code", "fake")]).await?;
+        assert!(html.contains("You're signed in") && !html.contains("<script"));
+        Ok(())
+    })
+    .await?;
+    assert_eq!(session.email, EMAIL);
+    let saved: Value = serde_json::from_slice(&fs::read(session_path()).await?)?;
+    let mut fields: Vec<_> = saved.as_object().unwrap().keys().collect();
+    fields.sort();
+    assert_eq!(fields, ["checked_ms", "email", "refresh_token"]);
+    let mode = fs::metadata(session_path()).await?.permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    require().await?;
     assert!(!signed_in().await?.1);
+    assert!(logout().await?);
+    assert!(!logout().await?);
+    assert!(require().await.is_err());
     Ok(())
 }
 
 #[tokio::test]
-async fn sign_in_uses_the_remote_default_and_never_turns_sharing_on() -> Result<()> {
-    sign_in_case(None, Some("remote"), "remote").await
-}
-#[tokio::test]
-async fn sign_in_preserves_the_local_default_and_never_turns_sharing_on() -> Result<()> {
-    sign_in_case(Some(2_000_000_000), Some("remote"), "local").await
+async fn a_sign_in_that_ends_early_says_why_and_saves_nothing() -> Result<()> {
+    forget_session().await?;
+    let daemon = serve(crate::daemon::test_routes().await).await;
+    let busy = StatusCode::SERVICE_UNAVAILABLE;
+    let elsewhere = (
+        StatusCode::FOUND,
+        [("location", "https://example.invalid/")],
+    );
+    let refused = [("error", "access_denied"), ("error_code", "user_banned")];
+    for (router, reply, reason) in [
+        (None, &[][..], Unfinished::Offline),
+        (
+            Some(Router::new().fallback(move || async move { busy })),
+            &[],
+            Unfinished::Busy,
+        ),
+        (
+            Some(Router::new().fallback(move || async move { elsewhere.into_response() })),
+            &[],
+            Unfinished::Failed,
+        ),
+        (
+            Some(auth(StatusCode::OK)),
+            &[("error", "access_denied")],
+            Unfinished::Cancelled,
+        ),
+        (Some(auth(StatusCode::OK)), &refused, Unfinished::Failed),
+        (Some(auth(busy)), &[("code", "fake")], Unfinished::Busy),
+        (
+            Some(auth(StatusCode::BAD_REQUEST)),
+            &[("code", "fake")],
+            Unfinished::Failed,
+        ),
+    ] {
+        let host = match router {
+            Some(router) => serve(router).await,
+            None => SUPABASE_URL.into(),
+        };
+        let open = async |url: &Url| {
+            assert!(!reply.is_empty(), "opened a browser for nothing");
+            answer(url, reply).await.map(drop)
+        };
+        let error = sign_in_at(&host, &daemon, open).await.err().unwrap();
+        assert_eq!(error.downcast_ref(), Some(&reason), "{error}");
+        assert!(load_session().await?.is_none());
+    }
+    Ok(())
 }
 
-#[tokio::test]
-async fn sign_in_keeps_a_newer_remote_default_over_an_older_local_one() -> Result<()> {
-    sign_in_case(Some(1), Some("remote"), "remote").await
-}
-
-#[tokio::test]
-async fn signing_in_with_an_empty_remote_default_keeps_the_local_choice() -> Result<()> {
-    sign_in_case(Some(1), None, "local").await
-}
-
-async fn expired() -> Result<Value> {
-    let mut session = token_session(&tokens(), Some(NOTICE_VERSION.into()))?;
-    session["expires_at"] = 0.into();
+async fn old() -> Result<Session> {
+    let session = Session {
+        email: EMAIL.into(),
+        refresh_token: "refresh".into(),
+        checked_ms: 0,
+    };
     save_session(&session).await?;
     Ok(session)
 }
+
+#[tokio::test]
+async fn a_sign_in_of_1_1_0_stays_and_loses_its_name() -> Result<()> {
+    let old = json!({"access_token":"holds a name","refresh_token":"refresh","expires_at":1,
+        "user_id":"user","email":EMAIL,"notice_version":3,"name":"A Name","picture":"p"});
+    fs::write(session_path(), old.to_string()).await?;
+    let session = load_session().await?.unwrap();
+    assert_eq!((session.email.as_str(), session.checked_ms), (EMAIL, 0));
+    let text = fs::read_to_string(session_path()).await?;
+    assert!(!text.contains("name") && !text.contains("picture") && !text.contains("access"));
+    let mode = fs::metadata(session_path()).await?.permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn logout_waits_for_an_inflight_renewal() -> Result<()> {
-    expired().await?;
+    let session = old().await?;
     let out = logout();
     tokio::pin!(out);
     with_session_lock(|| async {
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), &mut out)
-                .await
-                .is_err()
-        );
-        save_session(&token_session(&tokens(), Some(NOTICE_VERSION.into()))?).await
+        let waits = tokio::time::timeout(Duration::from_secs(1), &mut out).await;
+        assert!(waits.is_err());
+        save_session(&session).await
     })
     .await?;
     out.await?;
@@ -159,74 +196,52 @@ async fn logout_waits_for_an_inflight_renewal() -> Result<()> {
 }
 
 #[tokio::test]
-async fn concurrent_renewals_only_exchange_once() -> Result<()> {
+async fn a_renewal_happens_once_a_day() -> Result<()> {
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
-    let url = serve(Router::new().route(
-        "/auth/v1/token",
-        post(move |Json(body): Json<Value>| async move {
-            assert_eq!(body["refresh_token"], "refresh");
-            count.fetch_add(1, Ordering::Relaxed);
-            Json(tokens())
-        }),
-    ))
-    .await;
-    expired().await?;
-    let (a, b) = tokio::join!(renew_at(&url, 60), renew_at(&url, 60));
-    let a = a?.unwrap();
-    assert_eq!(a["notice_version"], NOTICE_VERSION);
-    assert_eq!(Some(a), b?);
+    let renew = move |Json(body): Json<Value>| async move {
+        assert_eq!(body["refresh_token"], "refresh");
+        count.fetch_add(1, Ordering::Relaxed);
+        Json(tokens())
+    };
+    let url = serve(Router::new().route("/auth/v1/token", post(renew))).await;
+    old().await?;
+    let (a, b) = tokio::join!(renew_at(&url), renew_at(&url));
+    a.and(b)?;
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    Ok(())
-}
-#[tokio::test]
-async fn refresh_keeps_offline_session_and_clears_refused_session() -> Result<()> {
-    let expired = expired().await?;
-    assert_eq!(renew_at(SUPABASE_URL, 60).await?, Some(expired));
-    let url = serve(Router::new().route(
-        "/auth/v1/token",
-        post(|| async { StatusCode::UNAUTHORIZED }),
-    ))
-    .await;
-    assert!(renew_at(&url, 60).await?.is_none());
-    assert!(load_session().await?.is_none());
-    Ok(())
-}
-#[tokio::test]
-async fn temporary_refresh_responses_keep_the_session_for_retry() -> Result<()> {
-    let old = expired().await?;
-    for status in [408, 425, 429, 503] {
-        let url = serve(Router::new().route(
-            "/auth/v1/token",
-            post(move || async move { StatusCode::from_u16(status).unwrap() }),
-        ))
-        .await;
-        assert_eq!(renew_at(&url, 60).await?, Some(old.clone()), "{status}");
-        assert_eq!(load_session().await?, Some(old.clone()));
-    }
-    let url = serve(Router::new().route("/auth/v1/token", post(|| async { Json(tokens()) }))).await;
-    assert_ne!(renew_at(&url, 60).await?, Some(old));
+    assert_eq!(load_session().await?.unwrap().refresh_token, "next");
     Ok(())
 }
 
 #[tokio::test]
-async fn previous_notice_opens_no_browser() -> Result<()> {
-    let host = serve(
-        Router::new()
-            .route("/auth/v1/settings", get(|| async { StatusCode::OK }))
-            .route("/auth/wait", get(|| async { [("x-fern-notice", "0")] })),
-    )
-    .await;
-    let result = sign_in(&host, &host, async { Ok(()) }, async |_: &Url| {
-        panic!("browser opened with an old notice")
-    })
-    .await;
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("different data notice")
-    );
-    assert!(load_session().await?.is_none());
+async fn only_a_named_refusal_ends_a_session() -> Result<()> {
+    let keeps = [
+        (408, json!({})),
+        (429, json!({"error_code":"over_request_rate_limit"})),
+        (503, json!({"error_code":"session_not_found"})),
+        (401, json!({"message":"Invalid API key"})),
+        (400, json!({"error_code":"validation_failed"})),
+        (409, json!({"error_code":"conflict"})),
+        (200, json!({})),
+    ];
+    let ends = [
+        json!({"code":400,"error_code":"refresh_token_not_found"}),
+        json!({"code":"session_expired","message":"expired"}),
+    ];
+    let session = old().await?;
+    renew_at(SUPABASE_URL).await?;
+    assert_eq!(load_session().await?, Some(session.clone()));
+    for (status, body, kept) in keeps
+        .into_iter()
+        .map(|(status, body)| (status, body, true))
+        .chain(ends.map(|body| (400, body, false)))
+    {
+        let said = (StatusCode::from_u16(status)?, Json(body.clone()));
+        let url = serve(Router::new().fallback(move || async move { said })).await;
+        save_session(&session).await?;
+        let _ = renew_at(&url).await;
+        let now = load_session().await?;
+        assert_eq!(now, kept.then(|| session.clone()), "{status} {body}");
+    }
     Ok(())
 }

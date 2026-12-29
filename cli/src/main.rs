@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use fern::{
-    VERSION, account, args::Args, commands, daemon, daemon_url, ensure_daemon, harness, println,
-    transport,
+    VERSION, account, args::Args, commands, daemon, ensure_daemon, harness, println, transport,
 };
 use serde_json::json;
 use std::{
@@ -14,7 +13,6 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
 };
 use tokio::process::Command;
 
@@ -65,13 +63,6 @@ fn launch_desktop(workspace: &Path, solo: bool) -> Result<()> {
     }
     Ok(())
 }
-async fn pull() {
-    let _ = fern::local::http()
-        .post(format!("{}/sync/pull", daemon_url()))
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await;
-}
 async fn start(args: &Args) -> Result<i32> {
     let desktop = if args.positional.first().is_some_and(|s| s == "session") {
         Some(args.session()?)
@@ -113,12 +104,8 @@ async fn start(args: &Args) -> Result<i32> {
             return Ok(0);
         };
         if save == 1 {
-            let share =
-                account::SHARING && pref.as_ref().is_some_and(|p| p["share_failures"] == true);
-            let next =
-                json!({"version":2,"harness":choice.0,"model":choice.1,"share_failures":share});
+            let next = json!({"version":2,"harness":choice.0,"model":choice.1});
             account::save_pref(&next).await?;
-            account::sync_pref(&next).await?;
         }
         choice
     };
@@ -177,14 +164,11 @@ async fn start(args: &Args) -> Result<i32> {
             eprintln!("fern: Local session history is unavailable.");
         }
     }
-    let refresh = tokio::spawn(pull());
     eprintln!(
         "fern: {} · {} · run {run}",
         commands::driver_name(&driver),
         commands::model_name(&model)
     );
-    // Let the daemon accept the request. The harness need not wait for a network round trip.
-    let _ = tokio::time::timeout(Duration::from_millis(50), refresh).await;
     prepared
         .cmd
         .stdin(Stdio::inherit())
@@ -242,7 +226,7 @@ async fn run() -> Result<i32> {
             commands::pref(
                 &args.positional[1..],
                 args.has("clear"),
-                args.get("share-failures"),
+                args.has("share-failures"),
             )
             .await?
         }
@@ -366,17 +350,20 @@ async fn run() -> Result<i32> {
             _ => bail!(models::USAGE),
         },
         Some("login") => {
-            let (session, fresh) = account::signed_in().await?;
-            if !fresh {
-                println!(
-                    "Signed in as {}",
-                    session["email"].as_str().unwrap_or_default()
-                )
+            let (session, _) = account::signed_in().await?;
+            match session.shown() {
+                Some(email) => println!("Signed in as {email}"),
+                None => println!("Signed in."),
             }
-            pull().await;
             commands::harness_logins().await?
         }
-        Some("logout") => account::logout().await?,
+        Some("logout") => println!(
+            "{}",
+            match account::logout().await? {
+                true => "Signed out. Run fern login to sign in again.",
+                false => "Not signed in.",
+            }
+        ),
         Some("hook") => {
             let run = args.get("run").context("fern hook --run <run>")?;
             transport::hook(run, args.get("agent")).await?

@@ -527,7 +527,10 @@ isolated_test!(a_restart_ends_what_was_working_and_keeps_the_queue, async {
             "a restart counts neither as an attempt nor against the model"
         );
     }
-    assert_eq!(app.sync.failures().await, Vec::<Value>::new());
+    assert_eq!(
+        app.store.failures(now_ms()).await.unwrap(),
+        Vec::<Value>::new()
+    );
     let message = json!({"worker":"w1","message":"Go on."});
     lead(&app, "r", "worker_send", message).await.unwrap();
     until(&app, "r", "t1", "state", "done").await;
@@ -2552,4 +2555,34 @@ isolated_test!(a_late_task_starts_the_next_day_by_itself, async {
         .unwrap();
     assert!(passes_in(60).await > 0);
     until(&app, "r", "t2", "state", "in_progress").await;
+});
+
+isolated_test!(signed_out_starts_nothing_but_lets_work_finish, async {
+    limits(json!({"running":1}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let session = crate::config_dir().join("session.json");
+    let signed_in = fs::read(&session).unwrap();
+    let tasks = vec![task("hold-for-go one"), task("hold-for-go two")];
+    queue(&app, "r", tasks).await;
+    until(&app, "r", "t1", "state", "in_progress").await;
+
+    fs::remove_file(&session).unwrap();
+    for (tool, args) in [
+        ("task_queue", json!({"tasks":[task("three")]})),
+        ("task_release", json!({"task":"t2"})),
+        ("task_retry", json!({"task":"t1"})),
+    ] {
+        let error = lead(&app, "r", tool, args).await.unwrap_err();
+        assert_eq!(error.to_string(), crate::account::NEEDED, "{tool}");
+    }
+    go("w1");
+    until(&app, "r", "t1", "state", "done").await;
+
+    // What was queued before the sign-out waits too, and goes on after the next sign-in.
+    until(&app, "r", "t2", "reason", "Not signed in").await;
+    fs::write(&session, signed_in).unwrap();
+    app.kick();
+    until(&app, "r", "t2", "state", "in_progress").await;
+    go("w2");
 });

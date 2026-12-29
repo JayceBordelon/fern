@@ -7,7 +7,7 @@ pub const TERMINAL: [&str; 7] = [
 ];
 
 // Flags that take no value. Other supported options take the next argument.
-const BOOLEAN: [&str; 8] = [
+const BOOLEAN: [&str; 9] = [
     "claude-channel",
     "no-orchestrator",
     "new",
@@ -16,6 +16,7 @@ const BOOLEAN: [&str; 8] = [
     "help",
     "version",
     "clear",
+    "share-failures",
 ];
 
 #[derive(Default)]
@@ -54,7 +55,7 @@ impl Args {
                 String::new()
             } else if matches!(
                 key,
-                "driver" | "model" | "run" | "agent" | "worker-cwd" | "after" | "share-failures"
+                "driver" | "model" | "run" | "agent" | "worker-cwd" | "after"
             ) {
                 it.next()
                     .filter(|v| !v.starts_with('-'))

@@ -43,7 +43,6 @@ impl Worker {
                 .unwrap_or_default(),
             briefed: info["briefed"] == true,
             status: "idle",
-            start: now_ms(),
             ..Default::default()
         };
         workspace::prepare_caches(&w.run_dir)?;

@@ -21,7 +21,6 @@ pub(crate) mod messages;
 pub(crate) mod projects;
 pub(crate) mod session;
 pub(crate) mod tasks;
-pub(crate) use failures::KEPT as KEPT_FAILURES;
 
 pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -266,42 +265,6 @@ impl Store {
     /// Desktop events expire under the ledger's own limit.
     pub async fn prune(&self, now: i64, keep: Vec<String>) -> Result<Vec<String>> {
         self.call(move |db| db.prune(now, &keep)).await
-    }
-
-    /// Stores or replaces the outbox row for `(user, id)` and returns the user's pending count.
-    pub async fn enqueue_outbox(
-        &self,
-        user: &str,
-        id: &str,
-        payload: &str,
-        created_ms: i64,
-    ) -> Result<i64> {
-        let (user, id, payload) = (user.to_owned(), id.to_owned(), payload.to_owned());
-        self.call(move |db| db.enqueue_outbox(&user, &id, &payload, created_ms))
-            .await
-    }
-
-    /// Returns up to `limit` pending `(id, payload)` rows for `user`, oldest first.
-    pub async fn outbox_batch(&self, user: &str, limit: i64) -> Result<Vec<(i64, String)>> {
-        let user = user.to_owned();
-        self.call(move |db| db.outbox_batch(&user, limit)).await
-    }
-
-    /// Deletes the user's outbox rows with `id <= through` and returns how many were removed.
-    pub async fn clear_outbox(&self, user: &str, through: i64) -> Result<i64> {
-        let user = user.to_owned();
-        self.call(move |db| db.clear_outbox(&user, through)).await
-    }
-
-    /// Deletes the waiting reports of every user.
-    pub async fn drop_outbox(&self) -> Result<()> {
-        self.call(|db| Ok(db.conn.execute_batch("DELETE FROM outbox")?))
-            .await
-    }
-
-    pub async fn outbox_count(&self, user: &str) -> Result<i64> {
-        let user = user.to_owned();
-        self.call(move |db| db.outbox_count(&user)).await
     }
 
     /// Returns the database size in bytes, including the WAL and shared memory files.
@@ -603,7 +566,7 @@ impl Db {
         crate::impact::prune(&tx, now)?;
         tasks::prune(&tx, now - OUTBOX_RETENTION_MS)?;
         session::prune(&tx, now - OUTBOX_RETENTION_MS)?;
-        failures::prune(&tx, crate::router::failure_cutoff(now), now)?;
+        failures::prune(&tx, now)?;
         attempts::prune(&tx, now)?;
         let expired = {
             let mut stmt = tx.prepare(
@@ -621,53 +584,12 @@ impl Db {
             "DELETE FROM agents WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.run_id = agents.run_id)",
             [],
         )?;
-        tx.execute(
-            "DELETE FROM outbox WHERE created_ms < ?1",
-            [now - OUTBOX_RETENTION_MS],
-        )?;
         tx.commit()?;
         self.compact()?;
         if let Err(error) = forget_aside(&self.path, now - OUTBOX_RETENTION_MS) {
             eprintln!("fern: could not delete an old database: {error}");
         }
         Ok(expired)
-    }
-
-    fn enqueue_outbox(&self, user: &str, id: &str, payload: &str, created_ms: i64) -> Result<i64> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO outbox (user_id, task_id, payload, created_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![user, id, payload, created_ms],
-        )?;
-        self.outbox_count(user)
-    }
-
-    fn outbox_batch(&self, user: &str, limit: i64) -> Result<Vec<(i64, String)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, payload FROM outbox WHERE user_id = ?1 ORDER BY id LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![user, limit], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    fn clear_outbox(&self, user: &str, through: i64) -> Result<i64> {
-        let changes = self.conn.execute(
-            "DELETE FROM outbox WHERE user_id = ?1 AND id <= ?2",
-            params![user, through],
-        )?;
-        Ok(i64::try_from(changes)?)
-    }
-
-    fn outbox_count(&self, user: &str) -> Result<i64> {
-        let count = self.conn.query_row(
-            "SELECT COUNT(*) FROM outbox WHERE user_id = ?1",
-            [user],
-            |row| row.get::<_, i64>(0),
-        )?;
-        Ok(count)
     }
 
     fn db_size(&self) -> Result<i64> {
@@ -1359,46 +1281,6 @@ PRAGMA user_version = 7;
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn outbox_dedups_per_user_and_expires_old_rows() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fern.db");
-        let store = Store::open(&path).await?;
-        assert_eq!(
-            store.enqueue_outbox("u1", "f-1", r#"{"v":1}"#, NOW).await?,
-            1
-        );
-        assert_eq!(
-            store.enqueue_outbox("u2", "f-1", r#"{"v":1}"#, NOW).await?,
-            1
-        );
-        let first = store.outbox_batch("u1", 100).await?;
-        assert_eq!(first.len(), 1);
-        assert_eq!(
-            store.enqueue_outbox("u1", "f-1", r#"{"v":2}"#, NOW).await?,
-            1
-        );
-        assert_eq!(store.clear_outbox("u1", first[0].0).await?, 0);
-        let pending = store.outbox_batch("u1", 100).await?;
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].1, r#"{"v":2}"#);
-        assert_eq!(store.clear_outbox("u1", pending[0].0).await?, 1);
-        assert_eq!(store.outbox_count("u1").await?, 0);
-        assert_eq!(store.outbox_count("u2").await?, 1);
-
-        for id in ["f-2", "f-3", "f-4"] {
-            store.enqueue_outbox("u3", id, "{}", NOW).await?;
-        }
-        let ordered = store.outbox_batch("u3", 2).await?;
-        assert_eq!(ordered.len(), 2);
-        assert!(ordered[0].0 < ordered[1].0);
-
-        store.prune(NOW + 31 * DAY, Vec::new()).await?;
-        assert_eq!(store.outbox_count("u2").await?, 0);
-        assert_eq!(store.outbox_count("u3").await?, 0);
-        store.close().await
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn a_role_stays_in_snapshots_and_survives_records_that_omit_it() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(&dir.path().join("fern.db")).await?;
@@ -1665,7 +1547,6 @@ PRAGMA user_version = 7;
 
         let store = Store::open(&path).await?;
         assert_eq!(schema_version(&path)?, SCHEMA_VERSION);
-        assert_eq!(store.outbox_count("u7").await?, 1);
         let replay = store.replay_page(0, 9, Some("r7".to_owned())).await?;
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0]["estimated_usd"], 0.25);
@@ -1747,7 +1628,7 @@ PRAGMA user_version = 7;
                 json!([0, "0.178.0", "timeout"]),
             ),
             // Old traces and evaluations are never posted as reports.
-            (3, 6, REPORTS, json!([])),
+            (3, 17, REPORTS, json!([])),
             (7, 17, RUN, json!(["r7", "claude", 700])),
             (
                 7,
@@ -1755,7 +1636,6 @@ PRAGMA user_version = 7;
                 EVENT,
                 json!([4, "r7", "tool", 1, 300, "0.178.0", null]),
             ),
-            (7, 17, REPORTS, json!([r#"{"v":7}"#])),
             (
                 7,
                 7,

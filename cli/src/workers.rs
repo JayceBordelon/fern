@@ -236,15 +236,9 @@ struct Worker {
     available: Value,
     /// How the workspace was set up, when there is something to say about it.
     note: Option<(bool, String)>,
-    user: Option<String>,
     base: Option<String>,
-    repo: Option<String>,
-    head: Option<String>,
-    before: Value,
-    start: i64,
     /// The latest event, which is its end once it finished.
     heard: i64,
-    events: Vec<Value>,
     failure_record: FailureRecord,
     committing: bool,
     status: &'static str,
@@ -452,14 +446,6 @@ impl Worker {
     }
     fn failure(&self, at: i64) -> Value {
         json!({"model":failures::catalog_model_id(self.harness(),self.model()),"task":self.task,"at":at,"blame":"worker"})
-    }
-    /// The agent's part of a failure report. What a grading found stays on this machine: `prompt` holds
-    /// none of it, and with `graded` the reply is left out, because it can answer a follow-up.
-    fn report(&self, graded: bool) -> Value {
-        json!({"title":self.title,"reply":self.output.reply.as_ref().filter(|_| !graded),
-            "error":self.output.error,"cwd":self.cwd,"task":self.task,"role":self.role,
-            "prompt":self.prompt,"repo":self.repo,"base_sha":self.base,"head_sha":self.head,
-            "beforeFiles":self.before})
     }
     fn prompt(&self, prompt: &str) -> String {
         let network = if !self.full && self.harness() == "claude" {
@@ -733,10 +719,6 @@ impl Workers {
     pub(crate) fn observe(&self, event: &Value) {
         let _ = self.with(text(&event["run_id"]), text(&event["agent_id"]), |w| {
             w.heard = now_ms();
-            if w.user.is_some() {
-                w.events.insert(0, event.clone());
-                w.events.truncate(128)
-            }
         });
     }
     pub(crate) fn prune(&self, expired: &HashSet<String>) {
@@ -763,9 +745,6 @@ impl Workers {
         let sha = failures::commit(&cwd, message).await;
         self.with(run, id, |w| {
             w.committing = false;
-            if let Ok(s) = &sha {
-                w.head = Some(s.clone())
-            }
         })?;
         Ok(json!({"sha":sha?}))
     }
@@ -841,7 +820,6 @@ impl Daemon {
                 drop(_guard);
                 let report = self.capture(&w, "user", blame, kind, explanation).await?;
                 self.report_task(run, &w.id).await?;
-                // Hosted reports say "user" here, but only the driver can call this tool.
                 self.note(w.activity("orchestrator", "worker.failure_reported", "failed"))
                     .await;
                 Ok(report)
@@ -910,6 +888,9 @@ impl Daemon {
 
     /// Starts one agent for a ready task. Routing happens here, so live quotas apply.
     pub(crate) async fn claim(self: &Arc<Self>, task: &Task, slot: &Slot) -> Result<Claim> {
+        if crate::account::require().await.is_err() {
+            return Ok(Claim::Refused(reason::SIGNED_OUT));
+        }
         let run = task.run.as_str();
         let creator = self
             .workers
@@ -1138,13 +1119,7 @@ impl Daemon {
         kind: &str,
         folder: Result<Folder>,
     ) -> Result<bool> {
-        w.repo = failures::inspect_git(&w.cwd).await.1;
-        w.user = self.sync.sharing_user().await;
-        if w.user.is_some() && w.base.is_none() {
-            w.before = failures::snapshot_files(&w.cwd).await?;
-        }
         w.workspace = local::workspace_id(std::path::Path::new(&w.cwd)).ok();
-        w.start = now_ms();
         let _guard = self.workers.changes.lock().await;
         if slot.stopped() {
             return Ok(false);
@@ -1186,7 +1161,7 @@ impl Daemon {
 
     async fn capture_auto(&self, w: &Worker, by: &str, blame: &str, kind: &str, why: &str) {
         if let Err(error) = self.capture(w, by, blame, kind, why).await {
-            eprintln!("fern: could not save a worker failure for sharing: {error}")
+            eprintln!("fern: could not save a failure of an agent: {error}")
         }
     }
     async fn capture(
@@ -1205,16 +1180,15 @@ impl Daemon {
         let rubric = tasks.first().and_then(|t| t.extra.rubric.as_ref());
         let back = rubric.and_then(|r| r.returns.last()?.failed.first());
         // One public word, because every run reads it in `routing_guide`. Of a criterion that is its
-        // area. The report below never holds it.
+        // area.
         failure["cause"] = match failure_code(why) {
             code if by == "worker_failed" && code != "unknown" => code,
             _ if by == "retry" => back.map_or(kind, |failed| failed.area.as_str()),
             _ => kind,
         }
         .into();
-        let mut source = w.route.clone();
         if blame == "orchestrator" {
-            source = self.driver(&w.run).await;
+            let source = self.driver(&w.run).await;
             failure["blame"] = blame.into();
             failure["model"] =
                 failures::catalog_model_id(text(&source["harness"]), text(&source["model"])).into();
@@ -1227,7 +1201,7 @@ impl Daemon {
         if let Some(t) = reset {
             failure["quotaUntil"] = t.into()
         }
-        self.sync.note_failure(failure.clone(), &id).await;
+        self.store.save_failure(id.clone(), failure, at).await?;
         self.workers.with(&w.run, &w.id, |worker| {
             if worker.attempt == w.attempt && worker.failure_record != FailureRecord::Reported {
                 worker.failure_record = if by == "user" {
@@ -1237,41 +1211,7 @@ impl Daemon {
                 };
             }
         })?;
-        let mut shared = false;
-        if let Some(user) = &w.user
-            && self.sync.sharing_user().await.as_ref() == Some(user)
-        {
-            let trace = failures::build_doing(w.start, &w.events);
-            let version = if blame == "worker" {
-                &trace["harness_version"]
-            } else {
-                &source["harness_version"]
-            };
-            let mut input = w.report(rubric.is_some());
-            for (key, value) in [
-                ("id", json!(id)),
-                ("at", json!(at)),
-                ("detected_by", json!(by)),
-                ("kind", json!(kind)),
-                ("blame", json!(blame)),
-                ("explanation", json!(why)),
-                (
-                    "source",
-                    json!({"harness":source["harness"],"harness_version":version,"model":failure["model"],"effort":source["effort"]}),
-                ),
-                ("doing", trace["doing"].clone()),
-            ] {
-                input[key] = value;
-            }
-            let mut record = failures::build_failure(&input).await?;
-            if let Some(d) = reset.and_then(chrono::DateTime::from_timestamp_millis) {
-                record["quota_reset_at"] = d
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                    .into()
-            }
-            shared = self.sync.queue_failure(record, user).await?;
-        }
-        Ok(json!({"id":id,"recorded":true,"shared":shared}))
+        Ok(json!({"id":id,"recorded":true}))
     }
 
     /// Worker activity stays on this machine. Losing a line never stops a worker.
@@ -2742,65 +2682,6 @@ mod tests {
             route: json!({"harness":harness,"model":model,"effort":"high"}),
             ..Default::default()
         }
-    }
-
-    #[tokio::test]
-    async fn slow_failure_capture_leaves_worker_changes_unlocked() -> Result<()> {
-        let app = Daemon::new(
-            crate::store::Store::open(":memory:".as_ref()).await?,
-            HashMap::new(),
-            None,
-        );
-        let worker = started("claude", "claude-haiku-5-5", true);
-        let child = tokio::process::Command::new("/usr/bin/false")
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let launch = Launch {
-            child,
-            input: String::new(),
-            token: "test".into(),
-            workspace: None,
-        };
-        let pause = app.sync.pause_snapshots().await;
-        app.activate(worker, launch, "worker.started", &[], Vec::new())
-            .await?;
-        timeout(Duration::from_secs(3), async {
-            while !app
-                .workers
-                .with("r", "w1", |w| w.status == "failed")
-                .unwrap()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        // Let the final event finish saving. The failure snapshot is still blocked.
-        drop(
-            timeout(Duration::from_secs(1), app.workers.changes.lock())
-                .await
-                .context("automatic capture held the lock")?,
-        );
-        let done = app.workers.with("r", "w1", |w| w.done.clone())?;
-        assert!(!done.is_cancelled());
-        drop(pause);
-        timeout(Duration::from_secs(3), done.cancelled()).await?;
-
-        let pause = app.sync.pause_snapshots().await;
-        let args = json!({"worker":"w1","kind":"incomplete","blame":"worker","explanation":"missing file"});
-        let report = app.worker_call("r", "report_failure", &args);
-        tokio::pin!(report);
-        assert!(futures_util::poll!(&mut report).is_pending());
-        assert!(
-            app.workers.changes.try_lock().is_ok(),
-            "report_failure held the lock"
-        );
-        drop(pause);
-        assert_eq!(report.await?["recorded"], true);
-        app.store.close().await
     }
 
     #[test]
