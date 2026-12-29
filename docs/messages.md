@@ -65,6 +65,7 @@ Messages between agents that aren't parent and child:
 | Codex, Antigravity | At its next turn | The resumed turn starts |
 
 - After a Claude agent's input closes, Fern reads background turns and uses the last result. Ten silent minutes mark the work incomplete.
+- While the database can't be written, for example on a full disk, you can still look at agents and stop them. Fern saves how a turn ended as soon as it can, and refuses messages to that agent until then.
 - Questions and results reach the Orchestrator at once, with earlier notes in order. Notes alone arrive at most every 30 seconds.
 - The daemon delivers them as a turn of their own, or adds them to the running one.
 - One client at a time can receive a run's Orchestrator inbox.

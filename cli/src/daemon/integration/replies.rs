@@ -76,7 +76,8 @@ impl Run {
     async fn start(&self, model: &str, prompt: &str) -> String {
         let task = json!({"title":prompt,"prompt":prompt,"kind":"explore","model":model});
         let row = queue_one(&self.app, "r", &task).await.unwrap();
-        let id = row["worker"].as_str().unwrap().to_owned();
+        let id = row["worker"].as_str();
+        let id = id.unwrap_or_else(|| panic!("{row}")).to_owned();
         self.until(&id, |w| !w["session"].is_null()).await;
         id
     }
@@ -896,6 +897,66 @@ isolated_test!(
         };
         let ended = (task.state.as_str(), task.result.as_deref());
         assert_eq!(ended, ("done", Some("turn")));
+    }
+);
+
+isolated_test!(
+    agents_can_be_read_and_stopped_while_nothing_can_be_saved,
+    async {
+        let run = Run::open().await;
+        for (id, prompt) in [
+            ("w1", "one"),
+            ("w2", "two"),
+            ("w3", "three"),
+            ("w4", "four"),
+        ] {
+            assert_eq!(run.start(ASTRA, prompt).await, id);
+        }
+        let asked = run.ask("w3", "Which one?").await;
+        run.send("w4", "also this").await;
+        run.app.store.refuse_at_once().await;
+        let other = rusqlite::Connection::open("replies.db").unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let client = pid(&run.app, "w2").unwrap();
+        run.end("w1", "idle").await;
+        run.end("w3", "waiting").await;
+        run.end("w4", "waiting").await;
+
+        let lead = async |name: &str, args: Value| {
+            let answer = tokio::time::timeout(Duration::from_secs(5), run.lead(name, args));
+            answer.await.expect("an answer while nothing can be saved")
+        };
+        let tasks = lead("task_list", json!({})).await.unwrap();
+        assert_eq!(tasks["tasks"][0]["state"], "in_progress", "{tasks}");
+        // Nothing starts again before the ledger knows how the turn ended.
+        let error = lead("worker_send", json!({"worker":"w1","message":"go on"})).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("could not be saved yet"), "{error}");
+        let stopped = lead("worker_stop", json!({"worker":"w2"})).await.unwrap();
+        let note = stopped["note"].as_str().unwrap();
+        assert!(note.contains("database cannot be written"), "{note}");
+        reaped(client).await;
+        assert_eq!(run.status("w2").await["status"], "stopped");
+        // This one has no client, so there is nothing to stop but what is saved.
+        let error = lead("worker_stop", json!({"worker":"w3"})).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("locked"), "{error}");
+
+        other.execute_batch("ROLLBACK").unwrap();
+        let ends = [("w1", "idle", "turn"), ("w2", "stopped", "")];
+        for (id, status, text) in ends {
+            let done = run.done(id, 1).await.remove(0);
+            assert_eq!((&done["status"], reply_in(&done)), (&json!(status), text));
+        }
+        super::queue::soon("the next turn of w4", || pid(&run.app, "w4").is_some()).await;
+        run.end("w4", "idle").await;
+        let read = fs::read_to_string("w4.input").unwrap();
+        assert!(read.contains("also this"), "{read}");
+        run.answer("w3", asked, "This one").await.unwrap();
+        run.end("w3", "idle").await;
+        for id in ["w1", "w2", "w3", "w4"] {
+            assert_eq!(run.done(id, 1).await.len(), 1, "{id}");
+        }
     }
 );
 

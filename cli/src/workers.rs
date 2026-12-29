@@ -8,6 +8,7 @@ use crate::{
     store::{
         projects::Folder,
         tasks::{State, Task},
+        unavailable,
     },
     tasks::{self, Children, Creator, LEAD, Limits, keeps_results, limits, reason, waits_on},
     workspace,
@@ -29,7 +30,7 @@ use std::{
 use tokio::{
     io::AsyncReadExt,
     process::Child,
-    sync::Notify,
+    sync::{MutexGuard, Notify},
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -259,6 +260,8 @@ struct Worker {
     /// What it started and what still runs of that, over all its turns.
     programs: Descendants,
     pid: Option<i32>,
+    /// Its turn has ended, but the ledger does not know yet. Nobody starts the next one until then.
+    unsaved: bool,
     inbox: Option<Mailbox>,
     held: Vec<Delivery>,
     cancel: CancellationToken,
@@ -286,6 +289,14 @@ struct Output {
 pub(crate) struct News {
     pub text: String,
     pub of: Vec<String>,
+}
+
+/// What became of an agent whose turn has ended.
+enum Saved {
+    /// It waits for this many child tasks.
+    Parked(usize),
+    /// Its last message with its number, and the agents of the child tasks that ended with its own.
+    Ended(Option<(i64, Value)>, Vec<String>),
 }
 
 struct Launch {
@@ -780,17 +791,21 @@ impl Daemon {
                     w.status
                 );
                 drop(_guard);
+                let mut report = json!({"worker":id,"status":"stopped"});
                 match &w.task_id {
                     Some(task) if self.task_open(run, task).await? => {
-                        self.cancel_task(run, LEAD, task).await?;
+                        let cancelled = self.cancel_task(run, LEAD, task).await?;
+                        if let Some(note) = cancelled.get("note") {
+                            report["note"] = note.clone();
+                        }
                     }
                     _ => self.halt_worker(run, id).await?,
                 }
-                Ok(json!({"worker":id,"status":"stopped"}))
+                Ok(report)
             }
             "report_failure" => {
                 ensure!(
-                    !matches!(w.status, "working" | "waiting"),
+                    !matches!(w.status, "working" | "waiting") && !w.unsaved,
                     "Wait for the worker to finish before reporting a failure."
                 );
                 ensure!(
@@ -1440,20 +1455,6 @@ impl Daemon {
                 };
             }
             let mut guard = app.workers.changes.lock().await;
-            // A stop can cut the monitor off before it saved what the agent had read.
-            if let Ok((session, Some(read))) = app.workers.with(&run, &id, |w| {
-                let read = w.delivered_seq.map(|seq| (seq, w.unanswered.clone()));
-                (w.output.session.clone(), read)
-            }) && let Err(error) = app
-                .persist(|| {
-                    let (session, read) = (session.clone(), Some(read.clone()));
-                    let (run, id) = (run.clone(), id.clone());
-                    app.store.worker_receipt(run, id, session, read, now_ms())
-                })
-                .await
-            {
-                eprintln!("fern: could not save what {id} has read: {error}");
-            }
             let status = if cancel.is_cancelled() || app.stop.is_cancelled() {
                 "stopped"
             } else if outcome.is_err() {
@@ -1510,19 +1511,23 @@ impl Daemon {
                     // Its task can still be cancelled before the daemon is gone, and then the result names this mail.
                     w.held.extend(pending);
                 });
-                if let Some(reply) = &snapshot.output.reply
-                    && !reply.is_empty()
-                    && snapshot.parent() == LEAD
-                    && let Err(error) = app
-                        .persist(|| async {
+                let reply = snapshot.output.reply.as_deref().unwrap_or_default();
+                let told = !reply.is_empty() && snapshot.parent() == LEAD;
+                let (_guard, saved) = app
+                    .save_end(guard, &snapshot, "waiting", || async {
+                        if told {
                             app.record(|_| Ok(vec![message(&run, &id, "lead", "note", reply)]))
-                                .await
-                        })
-                        .await
-                {
+                                .await?;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                if let Err(error) = saved {
                     eprintln!("fern: could not save worker reply: {error}");
                 }
-                if !suspend {
+                // It can have been stopped while nothing could be saved.
+                let waits = app.workers.with(&run, &id, |w| w.status == "waiting");
+                if !suspend && waits.unwrap_or(false) {
                     app.rest(&run, &id, &snapshot.questions).await;
                 }
                 return;
@@ -1538,8 +1543,10 @@ impl Daemon {
                 // Publish the finished turn before replacing its process.
                 let answers = !reply.is_empty() && !snapshot.asks(&pending);
                 let note = snapshot.turn_note(&reply, answers);
-                let sent = app
-                    .persist(|| async {
+                let _ = app.workers.with(&run, &id, |w| w.held = pending.clone());
+                let sent;
+                (guard, sent) = app
+                    .save_end(guard, &snapshot, "waiting", || async {
                         app.record(|i| {
                             let mut rows =
                                 i.worker_end(&run, &id, source(&harness), error, now_ms());
@@ -1551,12 +1558,16 @@ impl Daemon {
                         .await
                     })
                     .await;
+                let state = app.workers.with(&run, &id, |w| w.status);
+                if !matches!(state, Ok("working" | "waiting")) {
+                    // It was stopped while nothing could be saved, and its mail is reported.
+                    return;
+                }
                 let resumed = match sent {
                     Ok(_) => {
                         snapshot.stored(&note);
                         let _ = app.workers.with(&run, &id, |w| w.stored(&note));
                         reply.clear();
-                        let _ = app.workers.with(&run, &id, |w| w.held = pending.clone());
                         match app.waking(&run, &id) {
                             Ok(waking) => {
                                 drop(guard);
@@ -1595,82 +1606,92 @@ impl Daemon {
                     reply.push_str(&format!("\n{}", item.text));
                 }
             }
-            let mut settled = if app.stop.is_cancelled() && !cancel.is_cancelled() {
-                // The task stays in progress and the next daemon decides.
-                Default::default()
-            } else {
-                let session = snapshot.output.session.is_some();
-                let said = snapshot.output.reply.as_deref().or(reason.as_deref());
-                let said = said.unwrap_or_default();
-                let said = if session || snapshot.output.reply.is_some() {
-                    said
-                } else {
-                    ""
-                };
-                let settled = app
-                    .persist(|| app.settle(&run, &id, final_status, said, session))
-                    .await;
-                settled.unwrap_or_else(|error| {
-                    eprintln!("fern: could not read the task of {id}: {error}");
-                    Default::default()
-                })
+            // The next daemon decides about a task that is still in progress when this one stops.
+            let stopping = app.stop.is_cancelled() && !cancel.is_cancelled();
+            let session = snapshot.output.session.is_some();
+            let said = match snapshot.output.reply.as_deref() {
+                None if session => reason.as_deref(),
+                said => said,
             };
-            if let Some(open) = settled.park {
-                // Its task goes on, but whoever wrote to it meanwhile gets the reply now.
-                if !snapshot.unanswered.is_empty() && !reply.is_empty() && snapshot.parent() == LEAD
-                {
-                    let mut note = message(&run, &id, LEAD, "note", &reply);
-                    note["msg"]["replies_to"] = json!(snapshot.unanswered);
-                    match app
-                        .persist(|| async { app.record(|_| Ok(vec![note.clone()])).await })
-                        .await
-                    {
-                        Ok(_) => _ = app.workers.with(&run, &id, |w| w.stored(&note)),
-                        Err(error) => eprintln!("fern: could not save worker reply: {error}"),
-                    }
-                }
-                app.park(&run, &id, open).await;
-                return;
-            }
-            reply = settled.explain(snapshot.task_id.as_deref(), reason.as_deref(), reply);
-            let row = if settled.requeued {
-                undelivered.then(|| lost_mail(&snapshot, &reply))
-            } else {
-                Some(app.result_row(&snapshot, final_status, &reply, false))
-            };
-            let programs = app.workers.with(&run, &id, |w| {
-                w.status = final_status;
-                w.questions.clear();
-                w.output.error = reason;
-                w.leftover()
-            });
-            let (tasks, notes) = (
-                std::mem::take(&mut settled.rows),
-                std::mem::take(&mut settled.notes),
-            );
-            let sent = app
-                .persist(|| async {
-                    app.record_with(tasks.clone(), |i| {
-                        let mut rows = notes.clone();
-                        if !resuming {
-                            rows.extend(i.worker_end(&run, &id, source(&harness), error, now_ms()));
+            let said = said.unwrap_or_default();
+            let ending = std::sync::OnceLock::new();
+            let saved;
+            (guard, saved) = app
+                .save_end(guard, &snapshot, final_status, || async {
+                    let settled = match stopping {
+                        true => Ok(Default::default()),
+                        false => app.settle(&run, &id, final_status, said, session).await,
+                    };
+                    let mut settled = match settled {
+                        Err(error) if unavailable(&error) => return Err(error),
+                        settled => settled.unwrap_or_else(|error| {
+                            eprintln!("fern: could not read the task of {id}: {error}");
+                            Default::default()
+                        }),
+                    };
+                    if let Some(open) = settled.park {
+                        // Its task goes on, but whoever wrote to it meanwhile gets the reply now.
+                        let told = !snapshot.unanswered.is_empty() && !reply.is_empty();
+                        if told && snapshot.parent() == LEAD {
+                            let mut note = message(&run, &id, LEAD, "note", &reply);
+                            note["msg"]["replies_to"] = json!(snapshot.unanswered);
+                            match app.record(|_| Ok(vec![note.clone()])).await {
+                                Ok(_) => _ = app.workers.with(&run, &id, |w| w.stored(&note)),
+                                Err(error) if unavailable(&error) => return Err(error),
+                                Err(error) => {
+                                    eprintln!("fern: could not save worker reply: {error}")
+                                }
+                            }
                         }
-                        rows.extend(row.clone());
-                        Ok(rows)
-                    })
-                    .await
+                        return Ok(Saved::Parked(open));
+                    }
+                    let task = snapshot.task_id.as_deref();
+                    let reply = settled.explain(task, reason.as_deref(), reply.clone());
+                    let row = if settled.requeued {
+                        undelivered.then(|| lost_mail(&snapshot, &reply))
+                    } else {
+                        Some(app.result_row(&snapshot, final_status, &reply, false))
+                    };
+                    let programs = app.workers.with(&run, &id, |w| {
+                        w.status = final_status;
+                        w.questions.clear();
+                        w.output.error = reason.clone();
+                        w.leftover()
+                    });
+                    ending.get_or_init(|| tokio::spawn(programs.unwrap_or_default().end()));
+                    let notes = std::mem::take(&mut settled.notes);
+                    let seq = app
+                        .record_with(std::mem::take(&mut settled.rows), |i| {
+                            let mut rows = notes;
+                            if !resuming {
+                                let source = source(&harness);
+                                rows.extend(i.worker_end(&run, &id, source, error, now_ms()));
+                            }
+                            rows.extend(row.clone());
+                            Ok(rows)
+                        })
+                        .await?;
+                    Ok(Saved::Ended(seq.zip(row), settled.orphans))
                 })
                 .await;
-            match (sent, row) {
-                (Ok(Some(seq)), Some(row)) => app.hand_to_creator(&snapshot, row, seq).await,
-                (Err(error), _) => eprintln!("fern: could not save worker completion: {error}"),
-                _ => {}
+            let mut orphans = Vec::new();
+            match saved {
+                Ok(Saved::Parked(open)) => return app.park(&run, &id, open).await,
+                Ok(Saved::Ended(sent, left)) => {
+                    orphans = left;
+                    if let Some((seq, row)) = sent {
+                        app.hand_to_creator(&snapshot, row, seq).await;
+                    }
+                }
+                Err(error) => eprintln!("fern: could not save worker completion: {error}"),
             }
             app.cleanup_disconnected_run(&run);
             drop(guard);
-            app.halt_orphans(&run, settled.orphans);
+            app.halt_orphans(&run, orphans);
             app.kick();
-            programs.unwrap_or_default().end().await;
+            if let Some(ending) = ending.into_inner() {
+                let _ = ending.await;
+            }
             // Whoever stopped an agent says nothing about its model.
             if status == "failed" {
                 let why = snapshot.output.error.as_deref().unwrap_or_default();
@@ -1683,6 +1704,66 @@ impl Daemon {
                     .await;
             }
         });
+    }
+
+    /// Repeats what saves the end of a turn until the ledger takes it. Each try has the changes lock
+    /// for itself. In between the agent has the status `rest`, and whoever waits for its end goes on.
+    async fn save_end<'a, T, F: Future<Output = Result<T>>>(
+        &'a self,
+        guard: MutexGuard<'a, ()>,
+        w: &Worker,
+        rest: &'static str,
+        mut write: impl FnMut() -> F,
+    ) -> (MutexGuard<'a, ()>, Result<T>) {
+        let _ = self.workers.with(&w.run, &w.id, |w| w.unsaved = true);
+        let mut first = Some(guard);
+        let saved = self.persist(|| {
+            let (first, write) = (first.take(), write());
+            async move {
+                let guard = match first {
+                    Some(guard) => guard,
+                    None => self.workers.changes.lock().await,
+                };
+                let saved = async {
+                    self.save_read(w).await?;
+                    write.await
+                };
+                match saved.await {
+                    Err(error) if unavailable(&error) => {
+                        let _ = self.workers.with(&w.run, &w.id, |w| w.status = rest);
+                        w.done.cancel();
+                        Err(error)
+                    }
+                    saved => Ok((guard, saved)),
+                }
+            }
+        });
+        let (guard, saved) = match saved.await {
+            Ok(saved) => saved,
+            Err(error) => (self.workers.changes.lock().await, Err(error)),
+        };
+        let _ = self.workers.with(&w.run, &w.id, |w| w.unsaved = false);
+        (guard, saved)
+    }
+
+    /// A stop can cut the monitor off before it saved what the agent had read.
+    async fn save_read(&self, w: &Worker) -> Result<()> {
+        let Some(seq) = w.delivered_seq else {
+            return Ok(());
+        };
+        let (session, read) = (w.output.session.clone(), Some((seq, w.unanswered.clone())));
+        let (run, id) = (w.run.clone(), w.id.clone());
+        match self
+            .store
+            .worker_receipt(run, id, session, read, now_ms())
+            .await
+        {
+            Err(error) if !unavailable(&error) => {
+                eprintln!("fern: could not save what {} has read: {error}", w.id);
+                Ok(())
+            }
+            saved => saved.map(drop),
+        }
     }
 
     /// The `done` message of an agent, addressed to whoever queued its task. Once that agent has
@@ -2006,11 +2087,9 @@ impl Daemon {
                 if session.is_some() || ack.is_some() {
                     // Do not let a session update overtake a send that captured
                     // the worker before init and is still writing its inbox row.
-                    let _guard = if session.is_some() {
-                        Some(self.workers.changes.lock().await)
-                    } else {
-                        None
-                    };
+                    if session.is_some() {
+                        drop(self.workers.changes.lock().await);
+                    }
                     self.persist(|| async {
                         self.store
                             .worker_receipt(

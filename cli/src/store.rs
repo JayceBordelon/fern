@@ -309,6 +309,13 @@ impl Store {
         self.call(|db| db.db_size()).await
     }
 
+    /// Lets a locked database refuse at once, like a full disk does.
+    #[cfg(test)]
+    pub(crate) async fn refuse_at_once(&self) {
+        let set = |db: &mut Db| Ok(db.conn.busy_timeout(std::time::Duration::ZERO)?);
+        self.call(set).await.unwrap();
+    }
+
     /// Closes the database and stops the store thread. Closing again is a no-op.
     pub async fn close(&self) -> Result<()> {
         let (reply, outcome) = oneshot::channel();

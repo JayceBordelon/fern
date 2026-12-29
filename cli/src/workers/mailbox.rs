@@ -651,6 +651,10 @@ impl Daemon {
             }
             ensure!(!w.committing, "{id} is committing.");
             ensure!(
+                !w.unsaved,
+                "{id} has ended, but that could not be saved yet. Write again in a moment."
+            );
+            ensure!(
                 w.output.session.is_some(),
                 "{id} never started a session, so there is nothing to resume."
             );

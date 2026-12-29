@@ -34,6 +34,7 @@ const MAX_BATCH: usize = 20;
 const MAX_BRIEF: usize = 16 * 1024;
 /// What `queue_extend` adds after the user agrees in chat.
 const EXTENSION: i64 = 60;
+const UNSAVED: &str = "The agent has ended. The database cannot be written just now, so the cancellation is saved as soon as that works again.";
 
 /// Whether **Keep results of tasks** is on, which it is unless `config.json` says otherwise.
 pub(crate) fn keeps_results() -> Result<bool> {
@@ -1451,7 +1452,7 @@ impl Daemon {
         caller: &str,
         id: &str,
     ) -> Result<Value> {
-        let (agents, cancelled) = {
+        let (agents, cancelled, saved) = {
             let _guard = self.workers.changes.lock().await;
             let tasks = self.store.tasks(Some(run.into())).await?;
             let task = owned(&tasks, caller, &json!(id))?;
@@ -1475,14 +1476,27 @@ impl Daemon {
                 self.workers.call_off(run, id);
             }
             let notes = dependents(&tasks, &mut rows);
-            self.save_with(rows, notes).await?;
-            (agents, cancelled)
+            let saved = self.save_with(rows, notes).await;
+            if let Err(error) = &saved {
+                // An agent that runs can be stopped all the same. Its end settles the task later.
+                let runs = agents
+                    .iter()
+                    .any(|(_, root, agent)| *root && self.workers.running(run, agent));
+                if !(crate::store::unavailable(error) && runs) {
+                    return saved.map(|()| Value::Null);
+                }
+            }
+            (agents, cancelled, saved.is_ok())
         };
         for (_, _, agent) in agents {
             self.halt_worker(run, &agent).await?;
         }
         self.kick();
-        Ok(json!({"task":id,"state":"cancelled","cancelled":cancelled}))
+        let mut report = json!({"task":id,"state":"cancelled","cancelled":cancelled});
+        if !saved {
+            report["note"] = UNSAVED.into();
+        }
+        Ok(report)
     }
 
     /// The agent launched for a task. A claim by the Orchestrator or a parent has none, and
