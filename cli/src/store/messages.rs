@@ -842,6 +842,26 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn active_runs_keep_old_questions_and_unread_messages() -> Result<()> {
+        let store = Store::open(":memory:".as_ref()).await?;
+        store
+            .write(vec![
+                sent("w1", "lead", "question"),
+                sent("lead", "w2", "note"),
+                sent("w3", "lead", "done"),
+            ])
+            .await?;
+        store.ack_messages("r".into(), 1, 1001).await?;
+        let now = 31 * RETENTION_MS;
+        store.prune(now, vec!["r".into()]).await?;
+        let rows = store.replay_page(0, 3, None).await?;
+        assert_eq!(rows.len(), 3);
+        store.prune(now, vec![]).await?;
+        assert!(store.replay_page(0, 3, None).await?.is_empty());
+        Ok(())
+    }
+
     fn sent(from: &str, to: &str, kind: &str) -> Value {
         let mut row = message("r", from, to, kind, kind);
         row["msg"]["ts_ms"] = 1_000.into();

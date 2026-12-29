@@ -315,6 +315,7 @@ impl Daemon {
             })
             .filter_map(|w| w["run"].as_str().map(String::from))
             .chain(self.session.run())
+            .chain(self.connected_runs())
             .collect();
         let mut log = self.log.lock().await;
         let now = now_ms();

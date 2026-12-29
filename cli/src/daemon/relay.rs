@@ -118,6 +118,10 @@ impl Daemon {
         }
     }
 
+    pub(super) fn connected_runs(&self) -> Vec<String> {
+        self.relays.leads.lock().unwrap().keys().cloned().collect()
+    }
+
     pub(crate) fn lead_connected(&self, run: &str) -> bool {
         self.relays.leads.lock().unwrap().contains_key(run)
     }

@@ -38,7 +38,7 @@ Fern never uploads your conversation, Event log, results of tasks, saved notes, 
 | Your conversation, with the commands you ran and the end of their output | As long as the session, and 30 days after `/restart` |
 | The whole output of a command, if it is longer than 30,000 characters | As long as the conversation |
 | Details of tool calls | 30 days |
-| Messages between agents, including their replies | 30 days |
+| Messages between agents, including their replies | 30 days, longer for unread messages and questions in active runs |
 | Finished task briefs and results, with their criteria and grades | 30 days, longer while a queued task depends on them |
 | [Results of tasks](learning.md#results-of-tasks): prompt, model, tokens, cost, how it ended and which areas failed | 180 days, at most the 2,000 newest, or until you turn this off |
 | [Failure records](learning.md#when-a-task-goes-wrong): model, kind of task, cause, fault, time and the ID of the signed-in account, never message text | 14 days by default, longer until a plan limit resets |

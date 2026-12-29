@@ -587,8 +587,9 @@ impl Db {
         // A run with open tasks, or that somebody still works in, keeps what resumes its agents and what
         // they still wait on.
         tx.execute(
-            "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden' AND NOT (
+            "DELETE FROM events WHERE ((ts_ms < ?1 AND source = 'garden') OR ts_ms < ?3) AND NOT (
                (run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
+                 OR run_id IN (SELECT run FROM sessions WHERE closed_ms IS NULL)
                  OR run_id IN (SELECT value FROM json_each(?2)))
                AND (seq IN (SELECT seq FROM worker_sessions)
                  OR seq IN (SELECT seq FROM worker_inbox)
@@ -596,7 +597,7 @@ impl Db {
                  OR seq IN (SELECT j.value FROM worker_sessions s, json_each(s.resume,'$.unanswered') j)
                  OR (message IS NOT NULL AND (kind = 'question'
                    OR (delivered_ms IS NULL AND json_extract(message,'$.to') = 'lead')))))",
-            params![cutoff, keep],
+            params![cutoff, keep, now - crate::ledger::RETENTION_MS],
         )?;
         crate::ledger::prune(&tx, now)?;
         crate::impact::prune(&tx, now)?;

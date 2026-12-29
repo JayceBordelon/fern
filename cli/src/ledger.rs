@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::store::query_json;
 
 /// How long desktop events stay. Daemon telemetry keeps its shorter limit in the store.
-const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub(crate) const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const PAGE: i64 = 100;
 const MAX_PAGE: i64 = 500;
 const MAX_WORD: usize = 128;
@@ -263,13 +263,9 @@ fn delete(conn: &mut Connection, request: &Value) -> Result<Value> {
     Ok(json!({"deleted": deleted}))
 }
 
-/// Drops desktop events and deletion marks that are past their month, and what only they still used.
+/// Drops deletion marks that are past their month, and what only they still used.
 pub(crate) fn prune(tx: &Transaction<'_>, now: i64) -> Result<()> {
     let cutoff = now - RETENTION_MS;
-    tx.execute(
-        "DELETE FROM events WHERE ts_ms < ?1 AND source <> 'garden'",
-        [cutoff],
-    )?;
     tx.execute("DELETE FROM ledger_deleted WHERE deleted_ms < ?1", [cutoff])?;
     forget(tx)
 }
