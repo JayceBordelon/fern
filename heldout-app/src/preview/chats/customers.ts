@@ -7,17 +7,24 @@ const request = "Some customers exist twice because they signed up again with th
 
 const split = `2,140 customers exist twice. Invoices, cards and API keys all point to a customer, so a merge has to move them together. I split the job into three tasks. One of them changes the sign-up, so that no new pairs appear.`
 
+// What the Orchestrator says to an answer, what Merge does then, and what comes of it.
 const answers = new Map([
   ["Leave them alone", {
     says: "**Merge** leaves these 38 pairs alone and writes them to the log. I added that to its checks.",
+    step: "Merging 2,102 pairs", result: "2,102 of 2,140 pairs are merged",
     end: "38 pairs stay as they are. Their IDs are in the log for support.", evidence: "38 of 38 pairs are unchanged and in the log.",
   }],
   ["Merge and keep both tax IDs", {
     says: "**Merge** includes them, and each invoice keeps the tax ID it was sent with. I added that to its checks.",
+    step: "Merging 2,140 pairs", result: "Every customer exists once now",
     end: "38 pairs are merged. Each invoice keeps the tax ID it was sent with.", evidence: "412 of 412 invoices of these pairs kept it.",
   }],
 ])
-const own = { says: "I passed your answer to **Merge** and added it to its checks.", end: "38 pairs follow your answer.", evidence: "38 of 38 pairs follow it." }
+const own = {
+  says: "I passed your answer to **Merge** and added it to its checks.",
+  step: "Merging the pairs", result: "The pairs are merged",
+  end: "38 pairs follow your answer.", evidence: "38 of 38 pairs follow it.",
+}
 
 export function customers(playback: Playback) {
   const job = new Job("question", { title: "Merge duplicate customers", project: "payments-api" }, playback, 30)
@@ -51,7 +58,7 @@ export function customers(playback: Playback) {
           answer = answers.get(text) ?? own
           return {
             says: answer.says, check: { run: "node checks/tax-ids.mjs", evidence: answer.evidence },
-            steps: [{ says: "Editing merge.ts", takes: 2.4 }, { says: "Running 7 tests", takes: 1.6 }, { says: "Merging 2,140 pairs", takes: 2.6 }],
+            steps: [{ says: "Editing merge.ts", takes: 2.4 }, { says: "Running 7 tests", takes: 1.6 }, { says: answer.step, takes: 2.6 }],
           }
         },
       },
@@ -62,7 +69,7 @@ export function customers(playback: Playback) {
       ],
       accepted: "**Merge** is accepted, all 4 checks pass.",
     },
-  ], () => `Every customer exists once now, and no invoice is lost.
+  ], () => `${answer.result}, and no invoice is lost.
 
 - **Merged:** invoices, cards and API keys belong to the older customer.
 - **Different tax IDs:** ${answer.end}

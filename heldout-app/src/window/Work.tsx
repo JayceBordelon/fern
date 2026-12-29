@@ -42,8 +42,8 @@ function Status({ chat, members }: { chat: Chat; members: readonly Member[] }) {
   return (
     <>
       {/* Every tool call changes the label, which is too much to hear. */}
-      <span role="status" className={phase ? "unseen" : "strong"}>{phase ? "Working" : waits}</span>
-      {phase && <><span className="strong">{label}</span><span className="quiet small number">{elapsed}</span></>}
+      <span role="status" className={phase ? "unseen" : "strong cut"}>{phase ? "Working" : waits}</span>
+      {phase && <><span className="strong cut">{label}</span><span className="quiet small number">{elapsed}</span></>}
     </>
   )
 }

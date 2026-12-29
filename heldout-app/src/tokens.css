@@ -13,7 +13,7 @@
   --pressed: rgb(0 0 0 / 11%);
   --text: #1a1a1a;
   --quiet: #5e5e5e;
-  /* A border only divides. An edge has a meaning: a field, a button or a line between agents. */
+  /* A border only divides. An edge has a meaning: a field, a button, the chosen entry of a list or a line between agents. */
   --border: #e4e4e4;
   --edge: #7c7c7c;
   /* What is left of a ring that fills up. */

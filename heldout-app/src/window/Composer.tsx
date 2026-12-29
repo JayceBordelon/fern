@@ -12,7 +12,12 @@ import "./composer.css"
 export function Composer({ chat, onSend, placeholder }: { chat: Chat; onSend: () => void; placeholder: string }) {
   const app = useApp(), { text, files } = useStore(chat.draft), canStop = useValue(chat.conversation.status, (status) => status.canStop)
   const picker = useRef<HTMLInputElement>(null), empty = !text.trim() && !files.length
-  useEffect(() => app.focusField(), [app])
+  // A text that was not sent yet goes on at its end.
+  useEffect(() => {
+    const field = app.field.current, end = field?.value.length ?? 0
+    field?.setSelectionRange(end, end)
+    app.focusField()
+  }, [app])
 
   function send() {
     if (empty) return

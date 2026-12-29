@@ -86,7 +86,7 @@ export const backfill: Part = {
   ],
   checks: [
     { run: "node checks/compare-ids.mjs", evidence: "8,412 of 8,412 IDs are on both sides." },
-    { run: "node checks/twice.mjs", evidence: "8,412 jobs ran, each of them once." },
+    { run: "node checks/twice.mjs", evidence: "8,412 jobs, none of them ran twice." },
     { run: "node checks/resume.mjs --kills 20", evidence: "20 of 20 copies are complete." },
   ],
 }

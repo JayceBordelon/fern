@@ -41,5 +41,5 @@ export function Newest({ follower }: { follower: Follower }) {
   return <button type="button" className="button newest" onClick={() => {
     follower.follow()
     app.focusField()
-  }}><ArrowDownIcon />Newest message</button>
+  }}><ArrowDownIcon /><span>Newest message</span></button>
 }

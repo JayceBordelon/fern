@@ -32,16 +32,21 @@ export interface Member {
   key: string
   parent: string
   state: AgentState
+  // Whether somebody still waits for it.
+  open: boolean
   agent: Agent
 }
 
-const member = (agent: Agent): Member => ({ key: agent.key, parent: agent.parent, state: agent.row.get().state, agent })
+function member(agent: Agent): Member {
+  const { key, parent } = agent, { state } = agent.row.get()
+  return { key, parent, state, open: state !== "finished", agent }
+}
 
 export class Agents {
   // Everybody until the last one is done. They stand above the message box.
   readonly running = new Store<readonly Member[]>([])
-  // The names of those who were done together, by the entry of the conversation after which that was.
-  readonly settled = new Store<ReadonlyMap<string, readonly string[]>>(new Map())
+  // Those who were done together, by the entry of the conversation after which that was.
+  readonly settled = new Store<ReadonlyMap<string, readonly Member[]>>(new Map())
   readonly flights = new Store<readonly Flight[]>([])
   // The latest changes of state in words, for a screen reader.
   readonly news = new Store("")
@@ -73,14 +78,19 @@ export class Agents {
         if (now === state) return
         state = now
         this.tell(agent)
-        this.running.set(this.running.get().map((other) => (other.agent === agent ? member(agent) : other)))
+        this.put(member(agent))
       })
     }
     this.place()
   }
 
+  // It has failed, and the user leaves it as it is.
+  leave(agent: Agent) {
+    this.put({ ...member(agent), open: false })
+  }
+
   settle(entry: string) {
-    this.settled.set(new Map([...this.settled.get(), [entry, this.running.get().map(({ agent }) => agent.title)]]))
+    this.settled.set(new Map([...this.settled.get(), [entry, this.running.get()]]))
     this.running.set([])
     this.place()
   }
@@ -94,6 +104,10 @@ export class Agents {
     this.shown = shown
     if (shown) this.place()
     else this.schedule.hide()
+  }
+
+  private put(next: Member) {
+    this.running.set(this.running.get().map((other) => (other.key === next.key ? next : other)))
   }
 
   private place() {

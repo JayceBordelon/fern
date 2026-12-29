@@ -7,6 +7,7 @@
 .preview-bar button:hover { background: var(--hover) }
 .preview-bar button:active { background: var(--pressed) }
 .preview-bar button[aria-pressed="true"] { background: var(--desk-text); color: var(--desk) }
+.preview-bar button[aria-pressed="true"]:focus-visible { outline-offset: 2px }
 .preview-bar svg { width: 14px; height: 14px }
 .frame { position: relative; flex: 1; min-height: 0; border-radius: 11px; overflow: hidden; color: var(--text); box-shadow: 0 0 0 1px rgb(0 0 0 / 18%), 0 6px 20px rgb(0 0 0 / 12%) }
 [data-appearance="dark"] .frame { box-shadow: 0 0 0 1px rgb(255 255 255 / 16%) }

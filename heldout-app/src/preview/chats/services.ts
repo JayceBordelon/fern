@@ -80,7 +80,7 @@ export function services(playback: Playback) {
         times = text
         return {
           says: "I passed your answer to **Delivery** and added it to its checks.", steps: [{ says: "Editing times.ts", takes: 2 }, { says: "Running 152 tests", takes: 3 }],
-          check: { run: "node checks/times.mjs", evidence: text === fresh ? "14 of 14 customers get the new time." : "14 of 14 customers see the time they were told." },
+          check: { run: "node checks/times.mjs", evidence: text === fresh ? "14 of 14 customers get the new time." : text === old ? "14 of 14 customers see the time they were told." : "14 of 14 deliveries follow it." },
         }
       },
     },
@@ -99,7 +99,7 @@ export function services(playback: Playback) {
       },
     },
   })
-  const crew = new Crew(job, [...list.map(task), ledger, delivery, ...helpers], () => `${answer === later ? "Nine of ten" : "All ten"} services run on Node 24, and none of them went down.
+  const crew = new Crew(job, [...list.map(task), ledger, delivery, ...helpers], () => `${answer === now ? "All ten" : answer === later ? "Nine of ten" : "The"} services run on Node 24, and none of them went down.
 
 - **Exports:** large downloads were cut off on Node 24. That is fixed.
 - **Image resizer:** needs sharp 0.34.2. All pictures are the same as before.

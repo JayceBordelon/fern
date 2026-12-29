@@ -107,7 +107,7 @@ export function queue(playback: Playback) {
     yield* job.work(all.backfill, backfill.steps, 0, 0.55)
     yield* job.ask(all.backfill, question, (text) => {
       answer = text === question.options[0] ? "run" : text === question.options[1] ? "skip" : "own"
-      return answers[answer].said
+      return { says: answers[answer].said }
     })
     yield 1700
     const check = { run: "node checks/past-due.mjs", evidence: answers[answer].evidence }

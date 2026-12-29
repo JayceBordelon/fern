@@ -63,6 +63,20 @@ test("Once the last agent is done, the block becomes a line where that was", () 
   expect(texts("[role=log] > *")).toEqual(["You", "Do it", "Orchestrator", "Two agents start.", "2 agents finished Alpha, Beta", "Result from Beta", "All done.", "Worked for 1s"])
 })
 
+test("An agent that failed holds the block until the user leaves it as it is, and then the record names it", () => {
+  const { job, act, texts, all } = open(), { alpha, beta } = crew()
+  act(() => {
+    job.hear("Do it", () => job.say("Two agents start."))
+    job.add(alpha, beta)
+    job.accept(alpha)
+    job.change(beta, { state: "failed" })
+  })
+  expect(texts(".agent")).toEqual(["BetaFailed", "1 finished"])
+  act(() => job.chat.agents.leave(beta))
+  expect(all(".agents")).toEqual([])
+  expect(texts(".settled")).toEqual(["1 agent finished Alpha", "1 agent failed Beta"])
+})
+
 test("A screen reader hears all changes of a moment in one sentence each", () => {
   const { job, act, texts, pass } = open(), { alpha, beta, helper } = crew()
   act(() => {

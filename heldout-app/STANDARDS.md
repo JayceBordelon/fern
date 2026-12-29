@@ -28,7 +28,7 @@ What the code of this page keeps to, with the source of each rule. `npm run chec
 | The name of a control [contains the words on it](https://www.w3.org/WAI/WCAG22/Understanding/label-in-name.html) | Browser |
 | A list without bullets has [`role="list"`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/list-style-type), or WebKit takes it for none | Test |
 | Text has a contrast of at least [4.5 to 1](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) | Browser |
-| Signs, focus rings and the edges of controls have at least [3 to 1](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) | Browser |
+| Signs, focus rings, the chosen entry of a list and the edges of controls have at least [3 to 1](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) | Browser |
 | A target is at least [24 px](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) wide and high | Browser |
 | The page fits a width of [320 px](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html) | Browser |
 | With [reduced motion](https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html), nothing moves | Browser |

@@ -19,14 +19,18 @@ export interface Task {
   steps: readonly Work[]
   // What the user has to decide after the steps, and what the answer leads to.
   question?: Asked & { answered: (text: string) => { says: string; steps: readonly Work[]; check?: Check } }
-  // It fails after the steps, and starts again with others once the user says so.
-  failure?: Asked & { says: string; steps: readonly Work[] }
+  // It fails after the steps, and starts again with others once the user says so. The second option leaves it as it is, and
+  // `left` is what the Orchestrator says to that.
+  failure?: Asked & { says: string; steps: readonly Work[]; left: string }
   checks: readonly Check[]
   // A first result that is not good enough, how long the agent thinks about that, and what it does then.
   returned?: { says: string; pause?: number; steps: readonly Work[] }
   // What the Orchestrator says when it accepts the result.
   accepted: string
 }
+
+// An answer in the user's own words that wants no other attempt.
+const refusal = /^\W*(no|nope|not|don.?t|stop|leave)\b/i
 
 export class Crew {
   readonly agents: ReadonlyMap<string, Agent>
@@ -89,14 +93,16 @@ export class Crew {
         const answer = question.answered(text)
         if (answer.check) all.push(answer.check)
         next = answer.steps
-        return answer.says
+        return answer
       })
       yield 1200
       yield* job.work(agent, next, half, 1)
     }
 
     if (failure) {
-      yield* job.ask(agent, { ...failure, failed: true }, () => failure.says)
+      const { options: [, leave], left } = failure
+      const again = yield* job.ask(agent, { ...failure, failed: true }, (text) => (text === leave || refusal.test(text) ? { says: left, leaves: true } : failure))
+      if (!again) return
       yield 1200
       yield* job.work(agent, failure.steps, half, 1)
     }

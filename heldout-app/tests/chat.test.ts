@@ -8,7 +8,7 @@ test("The oldest question stands above the message box, and what the user picks 
     job.add(...agents)
     for (const agent of agents) job.stage.play(job.ask(agent, { why: "It matters.", text: `Should ${agent.title} go on?`, options: ["Yes", "No"] }, (text) => {
       heard.push(agent.title + ": " + text)
-      return "Passed on."
+      return { says: "Passed on." }
     }))
   })
   pass(5000)
@@ -54,6 +54,59 @@ test("Text and files that are not sent yet stay with their chat", () => {
   expect(all(".files li").map(({ textContent }) => textContent)).toEqual(["plan.md"])
 })
 
+test("New chat comes back to the one that was not sent, and only a sent one makes room for the next", () => {
+  const { app, other, act, one, texts, write, press, click } = open()
+  const leave = () => act(() => app.open(other.chat)), shows = () => [one("textarea").textContent, ...texts(".project, .files li")]
+  click("New chat")
+  write("Half a thought")
+  act(() => app.current.get().draft.patch({ files: ["plan.md"] }))
+  leave()
+  click("New chat")
+  expect(shows()).toEqual(["Half a thought", "payments-api", "plan.md"])
+  press("Enter")
+  click("New chat")
+  expect(shows()).toEqual(["", "payments-api"])
+  // Nothing is written here yet, so it goes with the project of the chat before.
+  leave()
+  click("New chat")
+  expect(shows()).toEqual(["", "web-dashboard"])
+})
+
+test("Messages sent during a reply are answered in their order, also after a stop, and before the results that wait", () => {
+  const { job, act, texts, write, press, pass, click } = open()
+  job.heard = (text) => () => job.say(`About ${text}.`)
+  act(() => {
+    job.hear("Tell me", () => job.say("A long story. ".repeat(40)))
+    job.think({ from: "agent", cause: [{ from: "a", kind: "done" }] }, () => job.say("A result."))
+  })
+  pass(500)
+  for (const text of ["this", "that"]) {
+    write(text)
+    press("Enter")
+  }
+  press("Escape")
+  click("Continue")
+  pass(20_000)
+  expect(texts(".reply").map((text) => text.slice(0, 11))).toEqual(["A long stor", "A long stor", "About this.", "About that.", "About Go on", "A result."])
+})
+
+test("A reply is busy until it is complete, also while the user answers and writes below it", () => {
+  const { job, act, all, texts, write, press, pass } = open(), busy = () => all(".reply").map((reply) => reply.getAttribute("aria-busy"))
+  act(() => {
+    job.chat.questions.set([{ text: "Go on?", options: [], answer: (text) => job.hear(text) }])
+    job.hear("Tell me", () => job.say("A long story. ".repeat(40)))
+  })
+  pass(500)
+  for (const text of ["Yes", "And then?"]) {
+    write(text)
+    press("Enter")
+  }
+  expect(texts("[role=log] > :is(.bubble, .reply)").slice(2)).toEqual(["Go on?", "Yes", "And then?"])
+  expect(busy()).toEqual(["true", "false"])
+  pass(20_000)
+  expect(busy()).toEqual(["false", "false", "false", "false"])
+})
+
 test("Escape stops a reply, and it goes on when the user says so", () => {
   const { job, act, texts, one, pass, press, click } = open()
   act(() => job.hear("Tell me", () => job.say("A long story. ".repeat(80))))
@@ -86,4 +139,13 @@ test("Tool calls stay folded until one fails, and from then on the reader decide
   click("3 tool calls1 failed")
   pass(2500)
   expect(texts(".tools")).toEqual(["4 tool calls1 failed"])
+})
+
+test("Each step of a plan says in words how far it is", () => {
+  const { job, act, texts } = open()
+  act(() => job.hear("Plan it", function* () {
+    job.plan(["Read", "Write", "Check"], 1)
+    yield 1000
+  }))
+  expect(texts(".step")).toEqual(["Read, finished", "Write, in progress", "Check, not started"])
 })

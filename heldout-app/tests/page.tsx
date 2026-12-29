@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, vi } from "vitest"
 import type { Appearance } from "@app/state/settings"
 import { Store } from "@app/state/store"
+import { fresh } from "../src/preview/chats/fresh"
 import { Job } from "../src/preview/job"
 import { Playback } from "../src/preview/playback"
 import { App } from "../src/state/app"
@@ -36,7 +37,9 @@ export function open({ tall = 900 } = {}) {
   height = tall
   const playback = new Playback(), start = (id: string, title: string, project = "payments-api") => new Job(id, { title, project }, playback)
   const job = start("first", "Move the queue"), other = start("second", "Fix the export", "web-dashboard")
-  const app = new App([job.chat, other.chat], job.chat, () => start("new", "New chat").chat, new Store<Appearance>("light"))
+  let made = 0
+  const empty = (project: string) => fresh(playback, "new-" + ++made, project, (chat) => app.keep(chat))
+  const app: App = new App([job.chat, other.chat], job.chat, empty, new Store<Appearance>("light"))
   document.body.innerHTML = "<div></div>"
   root = createRoot(one("div"))
   act(() => root?.render(<StrictMode><Window app={app} /></StrictMode>))

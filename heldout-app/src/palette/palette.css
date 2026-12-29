@@ -12,10 +12,10 @@
 .palette-list[data-empty] { display: none }
 .palette-list > div + div { margin-top: 4px }
 .palette-row { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: var(--round); cursor: default }
-.palette-row[data-highlighted] { background: var(--chosen) }
 .palette-row > svg { color: var(--quiet) }
 .palette-name { flex: 0 1 auto }
-.palette-row > .quiet { flex: 0 1000 auto }
+/* The project gets the room that the name leaves. */
+.palette-row > .quiet { flex: 1 1 0 }
 .palette-state { display: flex; gap: 8px; flex: none; margin-left: auto; padding-left: 12px; color: var(--quiet) }
 .palette-state [data-state="asks"] { color: var(--accent); font-weight: 600 }
 .palette-state [data-state="failed"] { color: var(--failed); font-weight: 500 }

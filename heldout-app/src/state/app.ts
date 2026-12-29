@@ -11,8 +11,12 @@ export class App {
   readonly palette = new Store(false)
   // The message field on screen.
   readonly field: RefObject<HTMLTextAreaElement | null> = { current: null }
+  // The new chat until its first message, and the project that it was given.
+  private unsent: Chat | null = null
+  private given = ""
 
-  constructor(chats: readonly Chat[], first: Chat, private readonly empty: () => Chat, readonly appearance: Store<Appearance>) {
+  // `empty` makes a new chat in a project.
+  constructor(chats: readonly Chat[], first: Chat, private readonly empty: (project: string) => Chat, readonly appearance: Store<Appearance>) {
     this.chats = new Store(chats)
     this.current = new Store(first)
     first.setShown(true)
@@ -30,13 +34,20 @@ export class App {
     this.current.set(chat)
   }
 
+  // Comes back to the new chat that was not sent yet, with its text and files. Until the user writes there or chooses a
+  // project, it takes the project of the chat before.
   readonly newChat = () => {
-    if (this.chats.get().includes(this.current.get())) this.open(this.empty())
+    const { project } = this.current.get().head.get()
+    this.unsent ??= this.empty(this.given = project)
+    const { head, draft } = this.unsent, { text, files } = draft.get()
+    if (!text && !files.length && head.get().project === this.given) head.patch({ project: this.given = project })
+    this.open(this.unsent)
     this.focusField()
   }
 
   // The first message puts a new chat into the search.
   keep(chat: Chat) {
+    if (chat === this.unsent) this.unsent = null
     if (!this.chats.get().includes(chat)) this.chats.set([chat, ...this.chats.get()])
   }
 }

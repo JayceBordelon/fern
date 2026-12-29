@@ -17,6 +17,12 @@ const done = `The nightly export finishes again.
 
 All 5 checks and all 141 tests pass.`
 
+const left = `The nightly export still does not finish, because **Stream export** stays as it is.
+
+- **Cause:** it loads every invoice at once, and they no longer fit into its 2 GB.
+- **Missing days:** there has been no file since Tuesday.
+- **Another attempt:** it can start at any time. **Load script** fills the database for it.`
+
 export function nightly(playback: Playback) {
   const job = new Job("failed", { title: "Fix the nightly export", project: "web-dashboard" }, playback, 30)
   const crew = new Crew(job, [
@@ -34,7 +40,7 @@ export function nightly(playback: Playback) {
       steps: [{ says: "Reading export.ts", takes: 0.7 }, { says: "Writing a test", takes: 1.6 }, { says: "Running the test", takes: 1.6 }, { says: "Running the test again", takes: 1.8 }],
       failure: {
         why: "Its test was killed twice at 8 GB of memory, because it loads 2.3 million invoices into one array. A new attempt starts with the log of both runs, so it does not repeat them.",
-        text: "Should Stream export try again?", options: ["Try again"], says: "**Stream export** starts again with the log of both runs.",
+        text: "Should Stream export try again?", options: ["Try again", "Leave it as it is"], says: "**Stream export** starts again with the log of both runs.", left,
         steps: [{ says: "Editing export.ts", takes: 3 }, { says: "Running the test", takes: 3 }],
       },
       checks: [

@@ -36,7 +36,7 @@ export function begin(address: Address, appearance: Store<Appearance>): Session 
     return chat
   })
   let made = 0
-  const empty = (): Chat => fresh(playback, made++ ? "new-" + made : "new", app.current.get().head.get().project, (chat) => app.keep(chat))
+  const empty = (project: string): Chat => fresh(playback, made++ ? "new-" + made : "new", project, (chat) => app.keep(chat))
   const app: App = new App([run, ...others], run, empty, appearance)
   playback.jump((address.at ?? opening) * 1000)
   playback.playing.set(!address.pause)

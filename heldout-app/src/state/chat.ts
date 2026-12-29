@@ -42,6 +42,17 @@ interface Draft {
   files: readonly string[]
 }
 
+// A question that the user has answered. It stays in the conversation, above the answer.
+export class Answered extends Message {
+  constructor(key: string, question: string) {
+    super(key, "assistant", "Orchestrator")
+    const text = `**${question}**`
+    this.document.update(text)
+    this.document.format()
+    this.state.patch({ text, shown: text })
+  }
+}
+
 // What the Orchestrator does when the user does something.
 interface Reactions {
   send: (text: string) => void
@@ -67,25 +78,21 @@ export class Chat {
     // Durations are those of the job, but nothing waits longer or shorter for that.
     this.conversation = new Conversation({ clock: time.clock, timers: { now: time.now, later: (ms, act) => time.timers.later(ms, act) } })
     this.agents = new Agents(time.clock, time.timers)
-    // Once every agent is done, they take their place in the conversation.
+    // Once nobody waits for an agent any more, they take their place in the conversation.
     this.agents.running.subscribe(() => {
       const running = this.agents.running.get(), last = this.conversation.live.get().at(-1)
-      if (last && running.length && running.every(({ state }) => state === "finished")) this.agents.settle(last.key)
+      if (last && running.length && !running.some(({ open }) => open)) this.agents.settle(last.key)
     })
   }
 
-  // What the user writes answers the oldest open question, which then stays above the answer.
+  // What the user writes answers the oldest open question.
   send(text: string) {
-    const [question, ...others] = this.questions.get()
+    const { conversation } = this, [question, ...others] = this.questions.get()
     if (!question) {
       this.react.send(text)
       return
     }
-    const { conversation } = this, message = new Message(conversation.nextKey("message"), "assistant", "Orchestrator"), asked = `**${question.text}**`
-    message.document.update(asked)
-    message.document.format()
-    message.state.patch({ text: asked, shown: asked })
-    conversation.add(message)
+    conversation.add(new Answered(conversation.nextKey("message"), question.text))
     this.questions.set(others)
     question.answer(text)
   }

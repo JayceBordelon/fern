@@ -15,7 +15,7 @@ export class Stage {
   constructor(private readonly timers: Timers) {}
 
   // Starts a script. What comes back stops it.
-  play(script: Script) {
+  play(script: Script<unknown>) {
     let cancel: (() => void) | undefined, over = false
     const go = () => {
       const { value, done } = script.next()

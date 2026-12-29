@@ -32,6 +32,7 @@
 .settled { display: flex; gap: 8px; margin: 14px 0 18px; padding: 2px 0; line-height: 20px }
 .settled svg { flex: none; margin-top: 2px; color: var(--quiet) }
 .settled .strong { margin-right: 4px }
+.settled + .settled { margin-top: -18px }
 .ending { display: flex; align-items: center; gap: 6px; margin-top: 8px; min-height: 32px }
 
 /* What the Orchestrator did, in one line each. */

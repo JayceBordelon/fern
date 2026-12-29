@@ -3,6 +3,8 @@
 /* It keeps its place while nothing runs, so nothing moves for it. */
 .status { display: flex; align-items: center; gap: 8px; height: 28px; white-space: nowrap }
 .status > :not(.cut) { flex: none }
+/* The counts get the room that the words leave. */
+.status > .quiet.cut { flex: 1 1 0 }
 .newest { min-height: 28px; margin-left: auto }
 .agents { position: relative }
 .agents > ul { display: grid; grid-template-columns: minmax(160px, max-content) minmax(68px, max-content) minmax(0, 1fr); column-gap: 16px }
@@ -19,10 +21,11 @@
 .agent[data-state="returned"] :is(svg, .agent-state) { color: var(--returned); font-weight: 500 }
 .agent[data-state="failed"] :is(svg, .agent-state) { color: var(--failed); font-weight: 500 }
 
-/* A narrow chat has no room for a word and a line. What an agent does says as well that it works. */
+/* A narrow chat has no room for a word and a line. What an agent does says as well that it works, and the arrow is enough for
+   the way back to the newest message. */
 @container chat (width < 480px) {
   .agents > ul { grid-template-columns: minmax(0, max-content) minmax(68px, 1fr) }
-  .agent[data-state="working"] > .agent-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .agent[data-state="working"] > .agent-state, .newest > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   .agent[data-state="returned"] > .agent-now { display: none }
 }
 

@@ -1,4 +1,5 @@
 // What the window says about an agent, a chat and their time. Every state has one name.
+import type { Step } from "@app/bridge/data"
 import type { Head } from "../state/chat"
 
 // The most urgent one first.
@@ -10,6 +11,9 @@ export const agentWords: Record<AgentState, string> = {
 }
 
 export const chatWords: Record<Head["state"], string> = { asks: "Needs you", failed: "Failed", working: "Working", finished: "Finished", "": "" }
+
+// How far a step of a plan is.
+export const stepWords: Record<Step["status"], string> = { completed: "finished", inProgress: "in progress", pending: "not started" }
 
 // Many agents in a few words, as in "2 working, 1 queued, 7 finished".
 export function tally(states: readonly AgentState[]) {

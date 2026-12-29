@@ -1,38 +1,47 @@
-import { CaretRightIcon, CheckCircleIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, RecordIcon, WrenchIcon } from "@phosphor-icons/react"
+import { CaretRightIcon, CheckCircleIcon, CheckIcon, CircleIcon, CopyIcon, ListChecksIcon, RecordIcon, WrenchIcon, XCircleIcon } from "@phosphor-icons/react"
 import { Fragment, memo, useEffect, useMemo, useState } from "react"
 import { duration } from "@app/lib/activity"
 import { Markdown } from "@app/parts/Markdown"
 import type { Ending, Entry, Heading, Message, Plan, ToolGroup } from "@app/state/conversation"
 import { useStore } from "@app/state/use"
-import { count } from "../lib/words"
+import { agentWords, count, stepWords } from "../lib/words"
 import { IconButton } from "../parts/Button"
 import { Guard } from "../parts/Guard"
 import { useValue } from "../parts/hooks"
+import type { Member } from "../state/agents"
 import { all } from "../state/all"
 import { useApp } from "../state/app"
-import type { Chat } from "../state/chat"
+import { Answered, type Chat } from "../state/chat"
 import { Call } from "./Call"
+
+// Whether the Orchestrator added this in its turn. The user can answer and write while a reply still grows.
+const own = (entry: Entry) => entry.type !== "note" && !(entry.type === "message" && (entry.role === "user" || entry instanceof Answered))
 
 export function Entries({ chat }: { chat: Chat }) {
   const entries = useStore(chat.conversation.live), settled = useStore(chat.agents.settled), finished = useStore(chat.finished)
-  const running = useValue(chat.conversation.status, ({ phase }) => phase !== ""), last = entries.at(-1)
+  const running = useValue(chat.conversation.status, ({ phase }) => phase !== ""), last = entries.at(-1), growing = running ? entries.findLast(own) : null
   return entries.map((entry) => {
-    const names = settled.get(entry.key)
+    const members = settled.get(entry.key)
     return (
       <Fragment key={entry.key}>
         <Guard fallback={<p className="quiet note">An error hides this part of the conversation.</p>}>
-          <EntryView chat={chat} entry={entry} took={finished.get(entry.key)} last={entry === last} grows={entry === last && running} />
+          <EntryView chat={chat} entry={entry} took={finished.get(entry.key)} last={entry === last} grows={entry === growing} />
         </Guard>
-        {names && <Settled names={names} />}
+        {members && <Settled members={members} />}
       </Fragment>
     )
   })
 }
 
-// The agents that were done at this point.
-const Settled = ({ names }: { names: readonly string[] }) => (
-  <p className="settled"><CheckCircleIcon /><span><span className="strong">{count(names.length, "agent")} finished</span> <span className="quiet">{names.join(", ")}</span></span></p>
-)
+const ends = [["finished", CheckCircleIcon], ["failed", XCircleIcon]] as const
+
+// The agents that were done at this point. One that failed is among them if the user left it as it was.
+const Settled = ({ members }: { members: readonly Member[] }) => ends.map(([state, Sign]) => {
+  const names = members.filter((member) => member.state === state).map(({ agent }) => agent.title)
+  return names.length > 0 && (
+    <p key={state} className="settled"><Sign /><span><span className="strong">{count(names.length, "agent")}{" " + agentWords[state].toLowerCase()}</span> <span className="quiet">{names.join(", ")}</span></span></p>
+  )
+})
 
 interface EntryProps {
   chat: Chat
@@ -142,7 +151,7 @@ function PlanView({ chat: { conversation }, plan }: { chat: Chat; plan: Plan }) 
       {open && <ol role="list" className="rail">{steps.map(({ step, status }, i) => {
         const Sign = signs[status]
         // oxlint-disable-next-line react/no-array-index-key -- Two steps can have the same text, and only their place tells them apart.
-        return <li key={i} className="step" data-status={status}><Sign size={14} />{step}</li>
+        return <li key={i} className="step" data-status={status}><Sign size={14} />{step}<span className="unseen">, {stepWords[status]}</span></li>
       })}</ol>}
     </div>
   )
