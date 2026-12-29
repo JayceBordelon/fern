@@ -51,6 +51,6 @@ await bundle()
 if (process.argv.includes("--stills")) {
   const { take } = await import("./stills.mjs")
   await take(site)
-  // The demo holds two of the pictures.
+  // Copies the new pictures.
   await bundle()
 }

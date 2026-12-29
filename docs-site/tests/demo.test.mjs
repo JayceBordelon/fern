@@ -210,15 +210,20 @@ test("the demo leaves the focus and the keys to the page",() => visit("/",{width
   assert.equal(await focus(),"Privacy")
 }))
 
-test("the demo has a title and its story in words, and without JavaScript a picture",() => visit("/",{width:1440,height:900},async page => {
+test("the demo has a title and its story in words",() => visit("/",{width:1440,height:900},async page => {
   assert.equal(await page.evaluate('document.querySelector("iframe").title'),"Live demo of the Heldout window")
   const names = await page.evaluate('(async () => { const demo = document.querySelector("iframe").contentWindow; return demo.eval('+JSON.stringify(agents)+") })()")
   const story = await page.evaluate('document.querySelector(".demo p").textContent')
   for (const {name} of names) assert(story.includes(name),name)
-  await page.send("Emulation.setScriptExecutionDisabled",{value:true})
-  await page.send("Page.navigate",{url:site.origin+"/?still"})
-  const look = '(() => { const img = document.querySelector("iframe")?.contentDocument.querySelector(".frame img"); return location.search && img?.complete && [img.naturalWidth > 2000,img.currentSrc.split("/").pop().split("-")[0]] })()'
-  let seen
-  for (let i = 0; !(seen = await page.evaluate(look).catch(() => null)) && i < 200; i++) await new Promise(done => setTimeout(done,50))
-  assert.deepEqual(seen,[true,"still"])
 }))
+
+test("without JavaScript a whole picture stands in for the demo",async () => {
+  for (const [width,name] of [[1440,"still.webp"],[390,"still-narrow.webp"],[320,"still-narrow.webp"]]) {
+    await visit("/",{width,height:900,scripts:false},async page => assert.deepEqual(await page.evaluate(`(() => {
+      const img = document.querySelector(".demo img"), {left,right,width,height} = img.getBoundingClientRect()
+      return {name:img.currentSrc.split("/").pop(),demo:document.querySelector("iframe").checkVisibility(),
+        // A box with the shape of the picture cuts nothing off.
+        whole:left >= 0 && right <= innerWidth && Math.abs(width/height-img.naturalWidth/img.naturalHeight) < 0.01}
+    })()`),{name,demo:false,whole:true},width+"px"))
+  }
+})

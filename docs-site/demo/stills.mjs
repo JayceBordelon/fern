@@ -14,7 +14,7 @@ export async function take(site) {
       await wait(1000)
       const clip = await page.evaluate(`(({ x, y, width, height }) => ({ x, y, width, height, scale: 2 }))(document.querySelector(".frame").getBoundingClientRect())`)
       const { data } = await page.send("Page.captureScreenshot", { format: "webp", quality: 80, clip })
-      writeFileSync(new URL(name, import.meta.url), Buffer.from(data, "base64"))
+      writeFileSync(new URL("public/" + name, import.meta.url), Buffer.from(data, "base64"))
     } finally {
       await page.close()
     }

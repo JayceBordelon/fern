@@ -55,6 +55,10 @@ h1 { font-size: clamp(40px, 4.4vw, 60px); font-weight: var(--strong); line-heigh
 .demo iframe { display: block; width: 100%; height: clamp(520px, 100svh - 356px, 860px); border: 0; color-scheme: light }
 /* The agents stand above the chat instead of beside it. The window is 2px narrower than its frame. */
 @container demo (width < 834px) { .demo iframe { height: 740px } }
+/* Without scripts the element after the demo holds a picture, which stands in for it. The narrow one stays as small as a phone. */
+.demo iframe:has(+ * img) { display: none }
+.demo img { display: block; width: 100%; height: auto }
+@media (width < 900px) { .demo img { max-width: 480px } }
 
 /* Lines as in the panel with the agents. */
 .learning { padding-block: 20px }

@@ -4,7 +4,6 @@ html, body, #root { height: 100% }
 .demo > .frame { border: 1px solid var(--border); box-shadow: none }
 .demo > .button { align-self: end; gap: var(--space-s) }
 [data-paused] * { animation-play-state: paused !important }
-noscript img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: left top }
 
 /* A window without room for the panel shows its agents in one line. Here every single one stays to be seen, so the panel gets
    the whole width, between the title and the conversation, and as many lines as the session needs. */

@@ -49,6 +49,7 @@
     <div class="demo">
       <p class="unseen">The demo below plays a scripted session in the Heldout window. The user wants to move a job queue from Redis to Postgres without losing a job. The Orchestrator writes checks for each task and starts the agents Schema, Claim loop, Retries, Backfill and Feature flag. Each agent has its own line with its name, its state and what it runs, and lines show who waits for whom. Claim loop starts another agent, Load test. Retries is sent back once because a check fails. Backfill needs the user, who decides what happens to 1,204 past due jobs. In the end all agents are finished and all checks pass.</p>
       <iframe src="/demo/" title="Live demo of the Heldout window"></iframe>
+      <noscript><picture><source media="(width < 900px)" srcset="/demo/still-narrow.webp" width="390" height="696"><img src="/demo/still.webp" alt="The Heldout window during this session" width="1200" height="516"></picture></noscript>
     </div>
     <section class="learning" aria-labelledby="learning">
       <h2 id="learning">Self-improvement</h2>

@@ -8,7 +8,7 @@ import {findChromium} from "../../desktop/tests/chromium.mjs"
 export {serve} from "./serve.mjs"
 
 // A browser on the private pipe, so nothing opens a debugging port on a shared Mac.
-export async function open({width = 1280, height = 900, reduce = false, scheme = "dark", chrome = findChromium()} = {}) {
+export async function open({width = 1280, height = 900, reduce = false, scheme = "dark", scripts = true, chrome = findChromium()} = {}) {
   const root = mkdtempSync(join(tmpdir(),"fern-site-"))
   const child = spawn(chrome,["--headless","--disable-background-networking","--disable-sync","--no-first-run",
     "--use-mock-keychain","--user-data-dir="+join(root,"profile"),"--disable-extensions","--hide-scrollbars",
@@ -39,6 +39,7 @@ export async function open({width = 1280, height = 900, reduce = false, scheme =
   await send("Emulation.setEmulatedMedia",{features:[
     {name:"prefers-reduced-motion",value:reduce ? "reduce" : "no-preference"},
     {name:"prefers-color-scheme",value:scheme}]})
+  await send("Emulation.setScriptExecutionDisabled",{value:!scripts})
   const page = {
     send,
     on(method,fn) {
@@ -47,7 +48,8 @@ export async function open({width = 1280, height = 900, reduce = false, scheme =
     },
     async go(url) {
       await send("Page.navigate",{url})
-      await page.evaluate('new Promise(resolve=>document.readyState==="complete"?resolve():addEventListener("load",()=>resolve()))')
+      // A page without scripts calls no listener, so this asks.
+      while (await page.evaluate("document.readyState") !== "complete") await wait(20)
     },
     async evaluate(expression) {
       const {result,exceptionDetails} = await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true})
