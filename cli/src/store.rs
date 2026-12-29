@@ -82,7 +82,7 @@ const RUNS: &str = "SELECT run_id, harness, started_ms FROM runs ORDER BY starte
 const RUN: &str = "SELECT run_id, harness, started_ms FROM runs WHERE run_id = ?1";
 const AGENTS: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source, parent_id, task_id FROM agents";
 const AGENTS_OF_RUN: &str = "SELECT run_id, agent_id, role, title, family, model, effort, access, first_ms, effort_source, parent_id, task_id FROM agents WHERE run_id = ?1";
-// Only daemon telemetry, relative file changes and agent messages may be replayed over loopback.
+// Only daemon telemetry, relative file changes and agent messages may be replayed to the viewer.
 const REPLAY_PAGE: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, message, file_path FROM events WHERE seq > ?1 AND seq <= ?2 AND (source = 'garden' OR message IS NOT NULL OR (?3 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
 const REPLAY_PAGE_OF_RUN: &str = "SELECT seq, run_id, agent_id, harness, kind, ts_ms, recv_ms, ok, fill_pm, estimated_usd, message, file_path FROM events WHERE run_id = ?1 AND seq > ?2 AND seq <= ?3 AND (source = 'garden' OR message IS NOT NULL OR (?4 AND file_path IS NOT NULL)) ORDER BY seq LIMIT 512";
 
@@ -411,6 +411,8 @@ fn serve(mut db: Db, mut inbox: mpsc::Receiver<Job>) {
 }
 
 struct Db {
+    // Delivered to the Orchestrator, but not yet marked on disk. One cursor per run.
+    unsaved_reads: std::collections::HashMap<String, (i64, i64)>,
     conn: Connection,
     path: PathBuf,
 }
@@ -441,6 +443,7 @@ impl Db {
         crate::impact::init(&conn)?;
         Ok(Self {
             conn,
+            unsaved_reads: Default::default(),
             path: path.to_path_buf(),
         })
     }
@@ -584,8 +587,9 @@ impl Db {
         // A run with open tasks, or that somebody still works in, keeps what resumes its agents and what
         // they still wait on.
         tx.execute(
-            "DELETE FROM events WHERE ts_ms < ?1 AND source = 'garden' AND NOT (
+            "DELETE FROM events WHERE ((ts_ms < ?1 AND source IN ('garden','file')) OR ts_ms < ?3) AND NOT (
                (run_id IN (SELECT run_id FROM tasks WHERE state IN ('queued','in_progress'))
+                 OR run_id IN (SELECT run FROM sessions WHERE closed_ms IS NULL)
                  OR run_id IN (SELECT value FROM json_each(?2)))
                AND (seq IN (SELECT seq FROM worker_sessions)
                  OR seq IN (SELECT seq FROM worker_inbox)
@@ -593,7 +597,7 @@ impl Db {
                  OR seq IN (SELECT j.value FROM worker_sessions s, json_each(s.resume,'$.unanswered') j)
                  OR (message IS NOT NULL AND (kind = 'question'
                    OR (delivered_ms IS NULL AND json_extract(message,'$.to') = 'lead')))))",
-            params![cutoff, keep],
+            params![cutoff, keep, now - crate::ledger::RETENTION_MS],
         )?;
         crate::ledger::prune(&tx, now)?;
         crate::impact::prune(&tx, now)?;

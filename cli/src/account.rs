@@ -233,12 +233,17 @@ async fn renew_at(host: &str, within: i64) -> Result<Option<Value>> {
 }
 
 pub async fn logout() -> Result<()> {
-    match fs::remove_file(session_path()).await {
-        Ok(()) => println!("Signed out. Run fern login to sign in again."),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => println!("Not signed in."),
-        Err(error) => return Err(error.into()),
-    }
-    Ok(())
+    with_session_lock(|| async {
+        match fs::remove_file(session_path()).await {
+            Ok(()) => println!("Signed out. Run fern login to sign in again."),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                println!("Not signed in.")
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    })
+    .await
 }
 
 fn is_legacy_pref(value: &Value) -> bool {
@@ -400,14 +405,13 @@ async fn refresh_session(host: &str, session: &Value) -> Result<Option<Value>> {
         Ok(response) => response,
         Err(_) => return Ok(Some(session.clone())),
     };
-    if response.status().is_client_error() {
+    // Only an authentication refusal invalidates the saved session. A busy server,
+    // like a lost connection, leaves it due for renewal on the next check.
+    if matches!(response.status().as_u16(), 400 | 401 | 403) {
         return Ok(None);
     }
     if !response.status().is_success() {
-        bail!(
-            "fern: could not refresh the sign-in ({}).",
-            response.status()
-        );
+        return Ok(Some(session.clone()));
     }
     let value: Value = response
         .json()
@@ -419,7 +423,7 @@ async fn refresh_session(host: &str, session: &Value) -> Result<Option<Value>> {
         .map_err(|_| anyhow!("fern: sign-in server returned malformed session data."))
 }
 
-fn parse_remote_pref(value: &Value) -> Result<Value> {
+fn parse_remote_pref(value: &Value) -> Result<(Value, i64)> {
     let object = value
         .as_object()
         .ok_or_else(|| anyhow!("fern: server returned malformed preferences."))?;
@@ -427,16 +431,17 @@ fn parse_remote_pref(value: &Value) -> Result<Value> {
         .get("updated_at")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("fern: server returned malformed preferences."))?;
-    if chrono::DateTime::parse_from_rfc3339(updated_at).is_err() {
-        bail!("fern: server returned malformed preferences.");
-    }
+    let updated = chrono::DateTime::parse_from_rfc3339(updated_at)
+        .map_err(|_| anyhow!("fern: server returned malformed preferences."))?;
     let document = object
         .get("document")
         .ok_or_else(|| anyhow!("fern: server returned malformed preferences."))?;
-    parse_pref(document).map_err(|_| anyhow!("fern: server returned malformed preferences."))
+    let pref = parse_pref(document)
+        .map_err(|_| anyhow!("fern: server returned malformed preferences."))?;
+    Ok((pref, updated.timestamp_millis()))
 }
 
-async fn get_remote_pref(host: &str, session: &Value) -> Result<Option<Value>> {
+async fn get_remote_pref(host: &str, session: &Value) -> Result<Option<(Value, i64)>> {
     let access_token = session
         .get("access_token")
         .and_then(Value::as_str)
@@ -635,7 +640,7 @@ async fn sign_in(
     let state = random_b64();
     let mut wait_url = endpoint(daemon_url, "/auth/wait")?;
     wait_url.query_pairs_mut().append_pair("state", &state);
-    let wait = crate::client()
+    let wait = crate::transport::api(daemon_url)
         .get(wait_url)
         .timeout(SIGN_IN_TIMEOUT)
         .send()
@@ -682,32 +687,19 @@ async fn sign_in(
     let code = parse_arrival(&arrival)?;
     let exchanged = exchange(host, &code, &verifier).await?;
 
-    let local = load_pref(true).await.ok().flatten();
     let remote = get_remote_pref(host, &exchanged).await?;
-    let local_harness = local.as_ref().and_then(|value| value.get("harness"));
-    let remote_harness = remote.as_ref().and_then(|value| value.get("harness"));
-    let harness = local_harness
-        .filter(|value| !value.is_null())
-        .or_else(|| remote_harness.filter(|value| !value.is_null()))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let local_model = local.as_ref().and_then(|value| value.get("model"));
-    let remote_model = remote.as_ref().and_then(|value| value.get("model"));
-    let model = if harness.is_null() {
-        Value::Null
-    } else {
-        local_model
-            .filter(|value| !value.is_null())
-            .or_else(|| remote_model.filter(|value| !value.is_null()))
-            .cloned()
-            .unwrap_or(Value::Null)
+    // Upgrading a legacy file before comparing times would make it look new.
+    let local = load_pref(false).await.ok().flatten();
+    let mut pref = match remote {
+        Some((document, at))
+            if !document["harness"].is_null()
+                && (local.is_none() || crate::sync::remote_pref_is_newer(at).await?) =>
+        {
+            document
+        }
+        _ => local.unwrap_or_else(|| json!({"version":PREF_VERSION,"harness":null,"model":null})),
     };
-    let pref = parse_pref(&json!({
-        "version": PREF_VERSION,
-        "harness": harness,
-        "model": model,
-        "share_failures": false,
-    }))?;
+    pref["share_failures"] = false.into();
     put_remote_pref(host, &exchanged, &pref).await?;
     save_pref(&pref).await?;
 

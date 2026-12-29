@@ -315,6 +315,7 @@ impl Daemon {
             })
             .filter_map(|w| w["run"].as_str().map(String::from))
             .chain(self.session.run())
+            .chain(self.connected_runs())
             .collect();
         let mut log = self.log.lock().await;
         let now = now_ms();
@@ -443,6 +444,17 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
         .collect();
     let mut queued = Vec::new();
     if to.is_none() {
+        if mark
+            && after > 0
+            && let Some(run) = &run
+        {
+            queued.extend(
+                app.store
+                    .question_updates(run.clone(), after)
+                    .await
+                    .map_err(bad)?,
+            );
+        }
         let tasks = app.store.tasks(run.clone()).await.map_err(bad)?;
         queued.extend(tasks.iter().map(|t| json!({"task":t.wire()})));
         for run in tasks.chunk_by(|a, b| a.run == b.run) {
@@ -545,7 +557,12 @@ async fn stream(State(app): State<App>, Query(params): Query<Params>) -> Reply {
     )
         .into_response())
 }
-async fn otlp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply {
+async fn otlp(
+    State(app): State<App>,
+    axum::Extension(key): axum::Extension<Arc<str>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply {
     let received = now_ms();
     let gzip = header(&headers, "content-encoding") == Some("gzip");
     // One decoded batch at a time, in arrival order. Keep the permit with the
@@ -556,6 +573,9 @@ async fn otlp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply 
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let records = records.map_err(bad)?;
+    if !records.authorized(&key) {
+        return Err((StatusCode::FORBIDDEN, String::new()));
+    }
     app.record(|ingest| Ok(ingest.apply_logs(records, received)))
         .await
         .map_err(bad)?;
@@ -1115,13 +1135,14 @@ pub async fn run() -> Result<()> {
     let files = async {
         let lock = sole(&home).await?;
         crate::transport::clear_stopped();
+        let api = crate::local::listen_api(&home)?;
         let local = crate::local::listen(&home)?;
         let opened = Store::open_or_replace(&home.join("fern.db")).await?;
-        anyhow::Ok((lock, local, opened))
+        anyhow::Ok((lock, api, local, opened))
     };
     let (windows, files) = tokio::join!(windows, files);
     // The lock is held until everything below is closed.
-    let (_lock, local, (store, aside)) = files?;
+    let (_lock, api, local, (store, aside)) = files?;
     let (catalog, note) = windows.unwrap_or_else(|_| {
         (
             HashMap::new(),
@@ -1138,10 +1159,18 @@ pub async fn run() -> Result<()> {
             let _restoring = restoring;
             app.initialize_workers().await
         };
-        let main = serve(app.clone(), logs, http, restore);
+        let browser = Router::new()
+            .route("/auth/callback", get(callback))
+            .with_state(app.clone());
+        let main = serve(app.clone(), logs, api, restore);
         tokio::pin!(main);
         tokio::select! {
             result = &mut main => result,
+            result = axum::serve(http,browser).with_graceful_shutdown(app.stop.clone().cancelled_owned()) => {
+                app.stop.cancel();
+                main.await?;
+                Ok(result?)
+            }
             result = crate::local::serve(local, app.clone()) => {
                 app.stop.cancel();
                 main.await?;
@@ -1160,26 +1189,32 @@ pub async fn run() -> Result<()> {
 async fn serve(
     app: App,
     logs: TcpListener,
-    http: TcpListener,
+    api: impl axum::serve::Listener<Addr: std::fmt::Debug>,
     restore: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let service = Router::new()
         .route("/v1/logs", post(otlp))
+        .layer(axum::Extension(Arc::<str>::from(
+            crate::local::telemetry_key()?,
+        )))
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), restored))
         .route_layer(axum::middleware::from_fn(require_native))
         .layer(DefaultBodyLimit::max(crate::wire::LIMIT))
         .with_state(app.clone());
     let mut servers = tokio::task::JoinSet::new();
-    for (socket, router) in [(http, routes(app.clone())), (logs, service)] {
-        let stop = app.stop.clone();
-        servers.spawn(async move {
-            let result = axum::serve(socket, router)
-                .with_graceful_shutdown(stop.clone().cancelled_owned())
-                .await;
-            stop.cancel();
-            result
-        });
+    async fn listen(
+        socket: impl axum::serve::Listener<Addr: std::fmt::Debug>,
+        router: Router,
+        stop: CancellationToken,
+    ) -> std::io::Result<()> {
+        let result = axum::serve(socket, router)
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
+            .await;
+        stop.cancel();
+        result
     }
+    servers.spawn(listen(api, routes(app.clone()), app.stop.clone()));
+    servers.spawn(listen(logs, service, app.stop.clone()));
     let restored = restore.await;
     if restored.is_err() {
         app.stop.cancel();
@@ -1286,6 +1321,50 @@ mod tests {
             None,
         )
     }
+    #[tokio::test]
+    async fn reconnect_refreshes_questions_before_the_cursor() -> Result<()> {
+        use futures_util::StreamExt;
+        let app = fixture().await;
+        let question = |who| messages::message("r", who, "lead", "question", "Which?");
+        app.record(|_| Ok(vec![question("w1"), question("w2"), question("w3")]))
+            .await?;
+        for (agent, seq) in [("w1", 1), ("w2", 2)] {
+            app.refer_to_user("r", &json!({"agent":agent,"seq":seq}))
+                .await?;
+        }
+        app.end_referrals("r", vec![2]).await?;
+        app.store.close_questions("r".into(), "w3".into()).await?;
+        let params = Params::from([
+            ("run".into(), "r".into()),
+            ("snapshot".into(), "1".into()),
+            ("after".into(), "3".into()),
+        ]);
+        let mut lines = stream(State(app), Query(params))
+            .await
+            .unwrap()
+            .into_body()
+            .into_data_stream();
+        let mut refreshed = Vec::new();
+        while let Some(line) = lines.next().await {
+            let row: Value = serde_json::from_slice(&line?)?;
+            if row["snapshot"] == "end" {
+                break;
+            }
+            if let Some(m) = row.get("msg") {
+                refreshed.push((
+                    m["seq"].as_i64().unwrap(),
+                    m["referred"] == true,
+                    m["closed"] == true,
+                ));
+            }
+        }
+        assert_eq!(
+            refreshed,
+            [(1, true, false), (2, false, false), (3, false, true)]
+        );
+        Ok(())
+    }
+
     async fn streamed_events(app: &App, run: Option<&str>, mut live: Vec<Value>) -> Vec<Value> {
         let params = run.into_iter().map(|r| ("run".into(), r.into())).collect();
         let stream = stream(State(app.clone()), Query(params)).await.unwrap();

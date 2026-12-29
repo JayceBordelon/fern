@@ -79,19 +79,22 @@ fi
 ports=$(python3 -I -c 'import socket
 found = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
 print(*[s.getsockname()[1] for s in found])')
-health="http://127.0.0.1:${ports% *}/health"
+engine_home="$tmp/home"
+health() {
+  curl --unix-socket "$engine_home/ipc/api.sock" -fs "$@" "http://127.0.0.1:${ports% *}/health"
+}
 # WebKit keeps the window's storage by app identifier, not in FERN_HOME. CFFIXED_USER_HOME moves it.
 isolated() {
   exec env -i PATH=/usr/bin:/bin TMPDIR="$tmp" HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" \
-    FERN_HOME="$tmp/home" FERN_HTTP_PORT="${ports% *}" FERN_OTLP_PORT="${ports#* }" "$@"
+    FERN_HOME="$engine_home" FERN_HTTP_PORT="${ports% *}" FERN_OTLP_PORT="${ports#* }" "$@"
 }
 field() {
-  curl -fsS "$health" | plutil -extract "$1" raw -
+  health -S | plutil -extract "$1" raw -
 }
 
 (isolated "$bin/fern" daemon) >"$tmp/engine.log" 2>&1 &
 engine=$!
-curl -fs --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null "$health" || {
+health --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null || {
   cat "$tmp/engine.log" >&2
   fail "The bundled engine did not answer"
 }

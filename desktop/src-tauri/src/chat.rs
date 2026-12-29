@@ -104,8 +104,10 @@ pub(crate) async fn ensure_service(tools: &Tools) -> Result<bool> {
     let _guard = START.lock().await;
     fern::transport::ensure_desktop_daemon(&tools.fern, &tools.path)
         .await
-        .map_err(|_| {
-            if fern::transport::stopped() {
+        .map_err(|error| {
+            if error.to_string() == fern::transport::OLDER_DAEMON {
+                fern::transport::OLDER_DAEMON.into()
+            } else if fern::transport::stopped() {
                 "Fern is stopped.".into()
             } else {
                 "Could not start the matching Fern engine. Check the daemon version and FERN_HOME."

@@ -12,7 +12,8 @@ use std::sync::{Arc, OnceLock};
 const CLAUDE_MAPPING: &str = include_str!("../mappings/claude-code.json");
 const CODEX_MAPPING: &str = include_str!("../mappings/codex.json");
 const ANTIGRAVITY_MAPPING: &str = include_str!("../mappings/antigravity.json");
-const COMMON_KEYS: [&str; 5] = [
+const COMMON_KEYS: [&str; 6] = [
+    "fern.auth",
     "service.name",
     "service.version",
     "fern.run",
@@ -569,6 +570,17 @@ fn blank_event(
 
 /// Parse untrusted wire data before acquiring the live event log.
 pub(crate) struct Decoded(Vec<Record>);
+
+impl Decoded {
+    pub(crate) fn authorized(&self, key: &str) -> bool {
+        !self.0.is_empty()
+            && self
+                .0
+                .iter()
+                .all(|record| record.resource.get("fern.auth").and_then(Value::as_str) == Some(key))
+    }
+}
+
 pub(crate) fn decode_logs(bytes: &[u8], gzip: bool) -> Result<Decoded> {
     static KEEP: OnceLock<HashSet<String>> = OnceLock::new();
     let raw = if gzip {

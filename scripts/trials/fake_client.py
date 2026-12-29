@@ -177,7 +177,7 @@ def agent():
 
 def played_lead():
     """Calls for each message the Fern tools that `lead` lists for it."""
-    env = {**os.environ, "FERN_HTTP_PORT": os.environ["TRIAL_PORT"]}
+    env = {**os.environ, "FERN_HOME": str(home / "proxy")}
     command = [os.environ["TRIAL_FERN"], "mcp", "--run", os.environ["FERN_RUN"]]
     turns = iter(json.loads((home / "lead").read_text()))
     say({"type": "system", "subtype": "init", "session_id": str(uuid.uuid4())})
@@ -209,7 +209,7 @@ def orchestrator():
     env.update(
         HOME=os.environ["TRIAL_HOME"],
         PATH=os.environ["TRIAL_PATH"],
-        FERN_HTTP_PORT=os.environ["TRIAL_PORT"],
+        FERN_HOME=str(home / "proxy"),
     )
     extra = []
     if name == "claude":

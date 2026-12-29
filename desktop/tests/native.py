@@ -75,6 +75,9 @@ def request(path):
         raise RuntimeError("Private engine exited.")
     timeout = 430 if path.startswith("/stream") else 20
     conn = http.client.HTTPConnection("127.0.0.1", http_port, timeout=timeout)
+    conn.sock = socket.socket(socket.AF_UNIX)
+    conn.sock.settimeout(timeout)
+    conn.sock.connect(str(home / "ipc/api.sock"))
     conn.request("GET", path)
     response = conn.getresponse()
     if response.status != 200:

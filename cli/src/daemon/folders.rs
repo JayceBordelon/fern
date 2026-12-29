@@ -96,6 +96,8 @@ impl Crew for Daemon {
             };
             anyhow::bail!("Task {} {why}.", task.id);
         }
+        // Both scheduled pruning and manual cleanup must detach before renaming the folder.
+        self.files.leave(dir);
         Ok(guard)
     }
 }
@@ -116,7 +118,6 @@ impl Daemon {
     /// Cleans up one folder and keeps the reason if it stays. Returns what is left to delete.
     async fn clean_folder(&self, run: &str, id: &str, dir: &Path) -> (Vec<PathBuf>, Result<()>) {
         let mut rest = Vec::new();
-        self.files.leave(dir);
         let cleaned = workspace::clean(dir, &mut rest, self).await;
         let why = cleaned.as_ref().err().map(ToString::to_string);
         if let Err(error) = self.explain_folder(run, id, why).await {

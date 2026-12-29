@@ -946,6 +946,10 @@ async fn remote_prefs_sync_respects_timestamps_404_and_malformed_payloads() {
                         )
                             .into_response(),
                     ),
+                    "empty" => Some(axum::Json(json!({
+                        "document": {"version":2, "harness":null, "model":null, "share_failures":true},
+                        "updated_at": iso_ms(newer_ms)
+                    })).into_response()),
                     "bad_ts" => Some(
                         (
                             AxumStatus::OK,
@@ -1017,6 +1021,14 @@ async fn remote_prefs_sync_respects_timestamps_404_and_malformed_payloads() {
         );
         assert_eq!(syncer.status().await.unwrap()["last_error"], Value::Null);
     }
+
+    // A remote sharing change can arrive from a computer with no default.
+    *mode.lock().unwrap() = "empty";
+    assert_eq!(syncer.pull().await.unwrap()["preferences"], true);
+    let mut kept = local_newer;
+    kept["share_failures"] = true.into();
+    assert_eq!(account::load_pref(false).await.unwrap(), Some(kept));
+    set_pref_modified_ms(older_ms).await.unwrap();
 
     // Stale local file gets replaced once server returns valid newer preferences.
     *mode.lock().unwrap() = "ok";
@@ -1776,9 +1788,12 @@ async fn stored_failures_return_to_their_account_until_they_expire() {
     }
     let (syncer, store) = start().await;
     assert_eq!(syncer.failures().await, [old.clone(), closed.clone()]);
-    // A change of the account empties the memory. Each account keeps its own records on disk.
+    // Changing accounts replaces the in-memory records even without a restart.
     std::fs::remove_file(crate::config_dir().join("session.json")).unwrap();
-    assert!(syncer.failures().await.is_empty());
+    assert_eq!(syncer.failures().await, std::slice::from_ref(&nobody));
+    write_session("u1", "at1", Some(json!(NOTICE_VERSION)));
+    assert_eq!(syncer.failures().await, [old.clone(), closed.clone()]);
+    std::fs::remove_file(crate::config_dir().join("session.json")).unwrap();
     store.close().await.unwrap();
     let (syncer, store) = start().await;
     assert_eq!(syncer.failures().await, [nobody]);

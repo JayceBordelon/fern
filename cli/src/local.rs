@@ -60,14 +60,61 @@ fn check_owner(path: &Path, socket: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn listen(home: &Path) -> Result<UnixListener> {
-    let path = path_for(home);
-    let dir = path.parent().unwrap();
+fn private_dir(home: &Path) -> Result<PathBuf> {
+    let dir = home.join("ipc");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)?;
-    check_owner(dir, false)?;
+        .create(&dir)?;
+    check_owner(&dir, false)?;
+    Ok(dir)
+}
+
+/// The telemetry exporter only speaks HTTP. Its key never authorizes a native request.
+pub(crate) fn telemetry_key() -> Result<String> {
+    use std::io::Write;
+    let dir = private_dir(&state_dir())?;
+    let path = dir.join("telemetry");
+    if !path.try_exists()? {
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        write!(file, "{}", uuid::Uuid::new_v4().simple())?;
+        if let Err(error) = file.persist_noclobber(&path)
+            && error.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.into());
+        }
+    }
+    let meta = path.symlink_metadata()?;
+    // SAFETY: geteuid reads the effective user ID.
+    ensure!(
+        meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        "Fern's telemetry key must be private."
+    );
+    Ok(uuid::Uuid::parse_str(&fs::read_to_string(path)?)?
+        .simple()
+        .to_string())
+}
+
+pub(crate) fn listen(home: &Path) -> Result<UnixListener> {
+    private_dir(home)?;
+    bind(path_for(home))
+}
+
+pub(crate) fn listen_api(home: &Path) -> Result<UnixListener> {
+    bind(private_dir(home)?.join("api.sock"))
+}
+
+/// HTTP framing over the owner's socket. The URL supplies only the host header and route.
+pub fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .unix_socket(state_dir().join("ipc/api.sock"))
+        .build()
+        .expect("Fern local client")
+}
+
+fn bind(path: PathBuf) -> Result<UnixListener> {
     // The daemon holds the lock of this home, so whoever left this socket is gone.
     if path.symlink_metadata().is_ok() {
         check_owner(&path, true)?;
@@ -221,13 +268,18 @@ async fn serve_one(app: &Arc<Daemon>, io: &mut UnixStream) -> Result<Peer> {
         Some("health") => Ok(json!({"fern": VERSION, "protocol":PROTOCOL})),
         Some("files") => app.store.files(request).await,
         Some("tasks") => match request["run"].as_str() {
-            Some(run) => app.store.tasks(Some(run.into())).await.map(|tasks| {
-                let row = match request["agent"] == true {
-                    true => Task::plain,
-                    false => Task::wire,
+            Some(run) => {
+                // One snapshot, one bounded frame per task. Only the final frame means success.
+                let row = if request["agent"] == true {
+                    Task::plain
+                } else {
+                    Task::wire
                 };
-                tasks.iter().map(row).collect()
-            }),
+                for task in app.store.tasks(Some(run.into())).await? {
+                    write(io, &json!({"task":row(&task)}), MAX_REPLY).await?;
+                }
+                Ok(json!([]))
+            }
             None => Err(anyhow::anyhow!("Name a run.")),
         },
         Some("worktrees") => Ok(app.worktrees(request["run"].as_str().unwrap_or_default())),
@@ -365,6 +417,15 @@ async fn exchange(path: &Path, value: &Value) -> Result<Value> {
     let mut io = connect(path).await?;
     write(&mut io, value, MAX_REQUEST).await?;
     let mut reply = read(&mut io, MAX_REPLY).await?;
+    if value["area"] == "tasks" {
+        let mut rows = Vec::new();
+        while let Some(task) = reply.get_mut("task") {
+            rows.push(task.take());
+            reply = read(&mut io, MAX_REPLY).await?;
+        }
+        ensure!(reply["ok"] == true, "Fern declined the task list.");
+        return Ok(rows.into());
+    }
     ensure!(reply["ok"] == true, "Fern declined this local operation.");
     Ok(reply["data"].take())
 }
@@ -430,6 +491,34 @@ impl Session {
 mod tests {
     use super::*;
     use crate::store::Store;
+    #[tokio::test]
+    async fn tasks_span_multiple_local_replies() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let listener = listen(home.path())?;
+        let store = Store::open(Path::new(":memory:")).await?;
+        let tasks = (1..=300)
+            .map(|position| Task {
+                run: "r".into(),
+                id: format!("t{position}"),
+                position,
+                brief: "x".repeat(15_000),
+                ..Default::default()
+            })
+            .collect();
+        store.write_with(vec![], tasks).await?;
+        let server = tokio::spawn(serve(listener, fixture(store)));
+        let request = json!({"area":"tasks","v":PROTOCOL,"run":"r","agent":true});
+        let rows = exchange(&path_for(home.path()), &request).await?;
+        assert_eq!(rows.as_array().unwrap().len(), 300);
+        for i in 0..300 {
+            assert_eq!(rows[i]["position"], i + 1);
+            assert_eq!(rows[i]["brief"].as_str().unwrap().len(), 15000);
+            assert!(rows[i].get("rubric").is_none());
+        }
+        server.abort();
+        Ok(())
+    }
+
     fn fixture(store: Store) -> Arc<Daemon> {
         Daemon::new(store, Default::default(), None)
     }

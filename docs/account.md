@@ -12,9 +12,9 @@ The app chats without a Fern account. Signing in syncs the `fern` command's defa
 3. Go back to Fern once the page says you're signed in.
 
 - **Open Agent View** (Antigravity) under Advanced asks you to sign in too.
-- A saved sign-in works offline. Fern renews it near expiry, and asks again if the server rejects it or the data notice changes.
+- A saved sign-in works offline. If the server is busy, Fern tries again on the next check. Fern renews it near expiry, and asks again if the server rejects it or the data notice changes.
 - If an older daemon refuses the sign-in, let agents finish, stop Fern and try again.
-- The daemon loads newer settings when it starts and when you sign in. A change uploads when you save it, and one saved offline uploads with your next change or sign-in.
+- At startup and sign-in, Fern compares the server update time with the local preferences file’s modification time. It keeps the local settings on a tie. An empty default on the server never clears your local choice. A change uploads when you save it, and one saved offline uploads with your next change or sign-in.
 - **Sign out** is under Advanced, or run `fern logout`.
 - The app can't copy or delete your account data. [Ask for it](privacy.md#your-rights) instead.
 
@@ -38,11 +38,12 @@ Fern never uploads your conversation, Event log, results of tasks, saved notes, 
 | Your conversation, with the commands you ran and the end of their output | As long as the session, and 30 days after `/restart` |
 | The whole output of a command, if it is longer than 30,000 characters | As long as the conversation |
 | Details of tool calls | 30 days |
-| Messages between agents, including their replies | 30 days |
+| Messages between agents, including their replies | 30 days, longer for unread messages and questions in active runs |
 | Finished task briefs and results, with their criteria and grades | 30 days, longer while a queued task depends on them |
 | [Results of tasks](learning.md#results-of-tasks): prompt, model, tokens, cost, how it ended and which areas failed | 180 days, at most the 2,000 newest, or until you turn this off |
 | [Failure records](learning.md#when-a-task-goes-wrong): model, kind of task, cause, fault, time and the ID of the signed-in account, never message text | 14 days by default, longer until a plan limit resets |
 | Event log, searchable and exportable in **Settings > Event log** | 30 days |
+| File changes (relative paths and times) | 1 day |
 | Telemetry events | 1 day, longer for what resumes an agent while its session is open or has open tasks |
 | [Saved notes and corrections](learning.md#what-you-prefer) | Until you delete or reset them |
 | A damaged database that Fern [set aside](config.md#where-things-live) | 30 days |
@@ -65,4 +66,4 @@ A command after `!` has all your rights and no sandbox, so the daemon takes one 
 
 Another program without a sandbox can already run anything as your user, and this check doesn't change that.
 
-Other accounts on this computer can read tasks and agents' messages over Fern's local ports and stop Fern, so don't run it on a computer you share with people you don't trust.
+Other accounts on this computer cannot use Fern’s local ports to read tasks or messages or to stop Fern. Those requests use a socket only your account can open. The two ports accept browser sign-in callbacks with a one-time code and telemetry with a private key. An older daemon keeps its previous access rules until it stops.

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use fern::{
-    VERSION, account, args::Args, client, commands, daemon, daemon_url, ensure_daemon, harness,
-    println, transport,
+    VERSION, account, args::Args, commands, daemon, daemon_url, ensure_daemon, harness, println,
+    transport,
 };
 use serde_json::json;
 use std::{
@@ -66,7 +66,7 @@ fn launch_desktop(workspace: &Path, solo: bool) -> Result<()> {
     Ok(())
 }
 async fn pull() {
-    let _ = client()
+    let _ = fern::local::http()
         .post(format!("{}/sync/pull", daemon_url()))
         .timeout(Duration::from_secs(5))
         .send()

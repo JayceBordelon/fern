@@ -515,11 +515,12 @@ html.embed :is(header, .ref) { display: none; }
       <thead><tr><th>Channel</th><th>Between</th><th>Carries</th><th>Guard</th></tr></thead>
       <tbody>
         <tr><td><code>stdio</code></td><td data-th="Between">Daemon and Orchestrator, daemon and agents</td><td data-th="Carries">Prompts in, JSON events out</td><td data-th="Guard">Pipes between parent and child process</td></tr>
-        <tr><td><code>POST /mcp</code><small>127.0.0.1:4319</small></td><td data-th="Between">Orchestrator, agents and daemon</td><td data-th="Carries">MCP tool calls</td><td data-th="Guard">One token per run and agent</td></tr>
-        <tr><td><code>GET /stream</code><small>127.0.0.1:4319</small></td><td data-th="Between">Daemon and app</td><td data-th="Carries">NDJSON: agents, tasks, milestones, messages</td><td data-th="Guard">Rejects an <code>Origin</code> header</td></tr>
+        <tr><td><code>POST /mcp</code><small>ipc/api.sock</small></td><td data-th="Between">Orchestrator, agents and daemon</td><td data-th="Carries">MCP tool calls</td><td data-th="Guard">One token per run and agent</td></tr>
+        <tr><td><code>GET /stream</code><small>ipc/api.sock</small></td><td data-th="Between">Daemon and app</td><td data-th="Carries">NDJSON: agents, tasks, milestones, messages</td><td data-th="Guard">Owner only, no <code>Origin</code> header</td></tr>
         <tr><td>Unix socket<small>ipc/desktop.sock</small></td><td data-th="Between">App, Orchestrator and daemon</td><td data-th="Carries">Your messages and approvals, the conversation, the Orchestrator’s token</td><td data-th="Guard">Peer UID must match the daemon’s</td></tr>
-        <tr><td><code>POST /hook, /usage</code><small>127.0.0.1:4319</small></td><td data-th="Between">Claude Code and daemon</td><td data-th="Carries">Subagent start and stop, plan usage</td><td data-th="Guard">Rejects an <code>Origin</code> header</td></tr>
-        <tr><td><code>POST /v1/logs</code><small>127.0.0.1:4318</small></td><td data-th="Between">Orchestrator, agents and daemon</td><td data-th="Carries">OTLP logs: token counts, model and tool names</td><td data-th="Guard">Prompt logging off, field allowlist</td></tr>
+        <tr><td><code>POST /hook, /usage</code><small>ipc/api.sock</small></td><td data-th="Between">Claude Code and daemon</td><td data-th="Carries">Subagent start and stop, plan usage</td><td data-th="Guard">Owner only, no <code>Origin</code> header</td></tr>
+        <tr><td><code>GET /auth/callback</code><small>127.0.0.1:4319</small></td><td data-th="Between">Browser and daemon</td><td data-th="Carries">Sign-in callback</td><td data-th="Guard">One-time state</td></tr>
+        <tr><td><code>POST /v1/logs</code><small>127.0.0.1:4318</small></td><td data-th="Between">Orchestrator, agents and daemon</td><td data-th="Carries">OTLP logs: token counts, model and tool names</td><td data-th="Guard">Private telemetry key, prompt logging off, field allowlist</td></tr>
       </tbody>
     </table>
     <p>The daemon runs the Orchestrator and the agents and stores the conversation. Fern Desktop displays it, so closing the app stops nothing.</p>

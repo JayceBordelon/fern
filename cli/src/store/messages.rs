@@ -380,6 +380,25 @@ pub(super) fn decode(seq: i64, body: &str) -> Result<Value> {
 }
 
 impl Store {
+    /// Referrals, closures and delivery failures change in place, without advancing the
+    /// stream cursor. Replay rejected answers first so a reopened question gets its latest mark.
+    pub(crate) async fn question_updates(&self, run: String, through: i64) -> Result<Vec<Value>> {
+        self.call(move |db| {
+            let mut stmt = db.conn.prepare(
+                "SELECT seq,message FROM events WHERE run_id=?1 AND seq<=?2 AND message IS NOT NULL
+                   AND (kind='question' OR (kind='answer' AND json_extract(message,'$.rejected') IS NOT NULL))
+                 ORDER BY kind,seq"
+            )?;
+            let mut rows = stmt.query(params![run,through])?;
+            let mut updates = Vec::new();
+            while let Some(row) = rows.next()? {
+                let msg = decode(row.get(0)?,row.get_ref(1)?.as_str()?)?;
+                updates.push(json!({"msg":msg}));
+            }
+            Ok(updates)
+        }).await
+    }
+
     /// Marks an open question of `agent` as referred to the user, together with its escalation.
     /// `seq` may name either. Returns the rows to send again.
     pub(crate) async fn refer_question(
@@ -735,14 +754,21 @@ impl Store {
         now: i64,
     ) -> Result<(Vec<Value>, Option<u64>)> {
         self.call(move |db| {
+            let mut after = 0;
+            let mut retry = None;
+            if let Some(&(through, at)) = db.unsaved_reads.get(&run)
+                && db.mark_read(&run,through,at).is_err() {
+                after = through;
+                retry = Some(5000);
+            }
             let tx = db.conn.transaction()?;
             let (first, urgent): (Option<i64>, Option<i64>) = tx.query_row(
                 "SELECT min(ts_ms), max(CASE WHEN kind <> 'note' THEN seq END) FROM events
                  WHERE run_id = ?1 AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'
-                   AND delivered_ms IS NULL",
-                [&run], |r| Ok((r.get(0)?, r.get(1)?))
+                   AND delivered_ms IS NULL AND seq > ?2",
+                params![run,after], |r| Ok((r.get(0)?, r.get(1)?))
             )?;
-            let Some(first) = first else { return Ok((vec![], None)) };
+            let Some(first) = first else { return Ok((vec![], retry)) };
             let last: Option<i64> = tx.query_row(
                 "SELECT max(delivered_ms) FROM events WHERE run_id = ?1 AND kind = 'note'
                  AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'",
@@ -752,7 +778,7 @@ impl Store {
             // After a quiet period the first new note starts a fresh window.
             let due = last.filter(|t| t + PERIOD > first).unwrap_or(first) + PERIOD;
             if urgent.is_none() && now < due {
-                return Ok((vec![], Some((due - now) as u64)));
+                return Ok((vec![], Some(((due - now) as u64).min(retry.unwrap_or(u64::MAX)))));
             }
             // An urgent message flushes all earlier notes in order. A later
             // note can still wait for its own bundle.
@@ -760,9 +786,9 @@ impl Store {
             let mut stmt = tx.prepare(
                 "SELECT seq, message FROM events WHERE run_id = ?1 AND delivered_ms IS NULL
                  AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'
-                 AND (?2 IS NULL OR seq <= ?2) ORDER BY seq"
+                 AND seq > ?3 AND (?2 IS NULL OR seq <= ?2) ORDER BY seq"
             )?;
-            let mut rows = stmt.query(params![run, through])?;
+            let mut rows = stmt.query(params![run, through, after])?;
             let mut messages = Vec::new();
             while let Some(row) = rows.next()? {
                 messages.push(decode(row.get(0)?, row.get_ref(1)?.as_str()?)?);
@@ -772,14 +798,30 @@ impl Store {
     }
 
     pub(crate) async fn ack_messages(&self, run: String, through: i64, now: i64) -> Result<()> {
-        self.call(move |db| {
-            db.conn.execute(
+        self.call(move |db| db.mark_read(&run, through, now)).await
+    }
+}
+
+impl Db {
+    fn mark_read(&mut self, run: &str, through: i64, now: i64) -> Result<()> {
+        let (through, now) = self
+            .unsaved_reads
+            .get(run)
+            .copied()
+            .unwrap_or_default()
+            .max((through, now));
+        let result = self.conn.execute(
                 "UPDATE events SET delivered_ms = ?3 WHERE run_id = ?1 AND seq <= ?2
                  AND delivered_ms IS NULL AND message IS NOT NULL AND json_extract(message, '$.to') = 'lead'",
                 params![run, through, now],
-            )?;
-            Ok(())
-        }).await
+            );
+        if result.is_err() {
+            self.unsaved_reads.insert(run.into(), (through, now));
+        } else {
+            self.unsaved_reads.remove(run);
+        }
+        result?;
+        Ok(())
     }
 }
 
@@ -788,6 +830,56 @@ mod tests {
     use super::*;
     use crate::daemon::messages::message;
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn a_failed_read_mark_only_retries_the_write() -> Result<()> {
+        let store = Store::open(":memory:".as_ref()).await?;
+        store.write(vec![sent("w1", "lead", "done")]).await?;
+        store.call(|db| Ok(db.conn.execute_batch(
+            "CREATE TRIGGER fail BEFORE UPDATE OF delivered_ms ON events BEGIN SELECT raise(FAIL,'full'); END;"
+        )?)).await?;
+        let pending = || store.pending_messages("r".into(), 2000);
+        let first = pending().await?.0;
+        let through = first[0]["seq"].as_i64().unwrap();
+        assert!(store.ack_messages("r".into(), through, 2000).await.is_err());
+        store.write(vec![sent("w2", "lead", "done")]).await?;
+        assert_eq!(pending().await?.0.len(), 1);
+        store
+            .call(|db| Ok(db.conn.execute_batch("DROP TRIGGER fail")?))
+            .await?;
+        assert_eq!(pending().await?.0[0]["from"], "w2");
+        let saved = store
+            .call(|db| {
+                Ok(db.conn.query_row(
+                    "SELECT count(*) FROM events WHERE delivered_ms IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await?;
+        assert_eq!(saved, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_runs_keep_old_questions_and_unread_messages() -> Result<()> {
+        let store = Store::open(":memory:".as_ref()).await?;
+        store
+            .write(vec![
+                sent("w1", "lead", "question"),
+                sent("lead", "w2", "note"),
+                sent("w3", "lead", "done"),
+            ])
+            .await?;
+        store.ack_messages("r".into(), 1, 1001).await?;
+        let now = 31 * RETENTION_MS;
+        store.prune(now, vec!["r".into()]).await?;
+        let rows = store.replay_page(0, 3, None).await?;
+        assert_eq!(rows.len(), 3);
+        store.prune(now, vec![]).await?;
+        assert!(store.replay_page(0, 3, None).await?.is_empty());
+        Ok(())
+    }
 
     fn sent(from: &str, to: &str, kind: &str) -> Value {
         let mut row = message("r", from, to, kind, kind);

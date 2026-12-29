@@ -2,7 +2,7 @@
 //! in which state, and the protocol v1 messages between them.
 use fern::lead::MAX_ROW;
 use futures_util::TryStreamExt;
-use reqwest::{Client, StatusCode, redirect};
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::{io, time::Duration};
 use tokio::{io::AsyncRead, sync::Mutex, task::JoinHandle, time};
@@ -246,11 +246,7 @@ pub struct Live {
 
 impl Live {
     pub fn new() -> Self {
-        let http = Client::builder()
-            .no_proxy()
-            .redirect(redirect::Policy::none())
-            .build()
-            .expect("failed to create the daemon client");
+        let http = fern::local::http();
         Self {
             http,
             current: Mutex::new(None),

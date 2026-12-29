@@ -1,5 +1,5 @@
 //! Lead credentials live for one private IPC connection. Tool calls arrive
-//! separately over HTTP. Neither a run name nor a caller-supplied role grants access.
+//! separately on the private API socket. Neither a run name nor a caller-supplied role grants access.
 use super::*;
 use std::sync::Mutex as Directory;
 
@@ -116,6 +116,10 @@ impl Daemon {
                 }
             });
         }
+    }
+
+    pub(super) fn connected_runs(&self) -> Vec<String> {
+        self.relays.leads.lock().unwrap().keys().cloned().collect()
     }
 
     pub(crate) fn lead_connected(&self, run: &str) -> bool {
