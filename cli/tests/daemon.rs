@@ -27,6 +27,8 @@ IFS= read -r record || exit 2
 printf '{"isReplay":true,%s\n' "${record#?}"
 for last; do [ "$last" = --resume ] && { echo '{"type":"result","result":"went on"}'; exit 0; }; done
 while [ ! -f "$FERN_HOME/go" ]; do
+  # The daemon of a test is killed, so only the folder says that the test is over.
+  [ -d "$FERN_HOME" ] || exit 1
   [ -f "$FERN_HOME/$FERN_AGENT.fail" ] && { echo '{"type":"result","result":"no tests ran","is_error":true}'; exit 1; }
   /bin/sleep 0.02
 done
