@@ -11,6 +11,11 @@
 	:global([data-appearance='light']) .name {
 		background-image: url('../../../brand/square/name-on-light.svg');
 	}
+	@media (pointer: coarse) {
+		.name {
+			height: 44px;
+		}
+	}
 	/* A contrast theme has colors of its own, so the drawing takes the one of the text. */
 	@media (forced-colors: active) {
 		:global(:root) .name {

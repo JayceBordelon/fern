@@ -20,6 +20,7 @@ button { font: inherit; color: inherit }
 
 .top, main, .legal { width: min(clamp(1200px, 72vw, 1440px), 100% - 2 * var(--margin)); margin-inline: auto }
 .top { display: flex; align-items: center; justify-content: space-between; height: 64px }
+.name { padding-block: 8.5px }
 .name img { display: block }
 nav { display: flex; gap: var(--space-xl); font-size: 14px }
 nav a, .legal a { padding-block: 10px; color: var(--quiet) }

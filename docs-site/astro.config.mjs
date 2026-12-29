@@ -56,6 +56,7 @@ export default defineConfig({
           codeLineHeight: 'var(--ui-line)',
           codePaddingBlock: 'var(--space-m)',
           codePaddingInline: 'var(--space-l)',
+          gutterBorderWidth: '0px',
           uiFontFamily: 'var(--mono)',
           uiFontSize: 'var(--small)',
           frames: {

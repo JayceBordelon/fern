@@ -163,6 +163,7 @@ h1#_top { margin: 0; line-height: 40px; letter-spacing: -0.025em }
 .sl-markdown-content :is(th, td) { padding: 10px var(--space-xl) 10px 0; border-color: var(--border); vertical-align: top }
 .sl-markdown-content :is(th, td):last-child { padding-right: 0 }
 .sl-markdown-content th { padding-block: var(--space-s); color: var(--quiet); font: var(--regular) var(--small) / var(--small-line) var(--mono); white-space: nowrap }
+.sl-markdown-content th code { font-size: inherit }
 .sl-markdown-content td:first-child { font-weight: var(--medium) }
 /* A name and what it means. All of these tables share their columns. */
 .sl-markdown-content table:not(:has(th:nth-child(3))) th:first-child { width: 208px }
@@ -251,7 +252,7 @@ site-search button[data-close-modal] { height: 44px; padding: 0 var(--space-s); 
 .mobile-preferences .social-icons { padding: 0 }
 @media (pointer: coarse) {
   .pages { --row: 44px }
-  :is(.name, .part, .social, starlight-toc a, footer .meta a) { display: flex; align-items: center; min-height: 44px }
+  :is(.part, .social, starlight-toc a, footer .meta a) { display: flex; align-items: center; min-height: 44px }
   starlight-theme-select select { height: 44px }
   .expressive-code .copy { padding-top: 0 }
   .expressive-code .copy button { height: 44px }
