@@ -51,7 +51,7 @@ The Orchestrator queues up to 20 tasks at a time with `task_queue`. Each needs a
 ### Dependencies and child tasks
 
 - `after` waits until other tasks are accepted, and `hold` waits for `task_release`.
-- A task that depends on a writer with its own branch stays held until that branch is merged and the task released.
+- A task that depends on a writer with its own branch stays held until that branch is merged and the task released. One queued after the merge starts by itself.
 - An agent can queue child tasks, [three levels](config.md#limits) deep by default. Its turn ends, and it resumes with their results once none of them can progress without it. A child that fails or whose model can't start resumes it at once.
 - An agent commits before it queues tasks that write. Without full access it can only queue read-only tasks.
 

@@ -314,6 +314,38 @@ pub(crate) fn cut(mut text: String, max: usize) -> String {
     text
 }
 
+/// What whoever queued `task` reads when it is held for the branch of the accepted task `dep`.
+fn unmerged(task: &Task, dep: &Task) -> String {
+    format!(
+        "Task {} \"{}\" is held until you merge {} from {}. Then call task_release.",
+        task.id,
+        task.title,
+        dep.extra.branch.as_deref().unwrap_or_default(),
+        dep.id
+    )
+}
+
+/// Which of the tasks that `items` wait on are merged where the item starts, as `(index, id)`. A branch
+/// that Git cannot find there counts as not merged, because starting too early costs more than a release.
+async fn merged(tasks: &[Task], items: &[Value], folder: &str) -> HashSet<(usize, String)> {
+    let mut merged = HashSet::new();
+    for (n, item) in items.iter().enumerate() {
+        let dir = Path::new(folder).join(item["cwd"].as_str().unwrap_or_default());
+        let after = item["after"].as_array().into_iter().flatten();
+        for dep in after.filter_map(|id| find(tasks, id.as_str()?)) {
+            let Some(branch) = dep.extra.branch.as_ref().filter(|_| dep.accepted()) else {
+                continue;
+            };
+            let branch = format!("refs/heads/{branch}");
+            let args = ["merge-base", "--is-ancestor", &branch, "HEAD"];
+            if failures::git(&dir.to_string_lossy(), &args).await.is_ok() {
+                merged.insert((n, dep.id.clone()));
+            }
+        }
+    }
+    merged
+}
+
 /// Holds or explains the queued tasks that waited on a task in `changed`, adding them to it.
 /// Returns what the Orchestrator should hear about the ones it queued.
 fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
@@ -337,10 +369,7 @@ fn dependents(tasks: &[Task], changed: &mut Vec<Task>) -> Vec<Value> {
             let mut task = task.clone();
             let (id, title, dep) = (&task.id, &task.title, &done.id);
             let text = match how {
-                None => format!(
-                    "Task {id} \"{title}\" is held until you merge {} from {dep}. Then call task_release.",
-                    done.extra.branch.as_deref().unwrap_or_default()
-                ),
+                None => unmerged(&task, &done),
                 Some((_, what)) => format!(
                     "Task {id} \"{title}\" cannot start because {dep} {what}. Retry {dep} or cancel {id}."
                 ),
@@ -979,7 +1008,13 @@ impl Daemon {
             .context("Queue 1 to 20 tasks in tasks.")?;
         let lead_cwd = std::env::current_dir()?.to_string_lossy().into_owned();
         let facts = self.facts().await?;
-        let (ids, own) = {
+        // Git is asked before the lock. What is accepted in between counts as not merged.
+        let folder = match self.creator(run, caller).await? {
+            Some(creator) => creator.cwd,
+            None => lead_cwd.clone(),
+        };
+        let merged = merged(&self.store.tasks(Some(run.into())).await?, items, &folder).await;
+        let (ids, own, mut notes) = {
             let _guard = self.workers.changes.lock().await;
             ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
             let creator = self.creator(run, caller).await?;
@@ -1038,6 +1073,7 @@ impl Daemon {
                 .collect();
             let now = now_ms();
             let mut rows = Vec::new();
+            let mut notes = Vec::new();
             for (n, item) in parsed.into_iter().enumerate() {
                 let cwd = match (&creator, item.cwd) {
                     (None, cwd) => Some(cwd.unwrap_or_else(|| lead_cwd.clone())),
@@ -1102,6 +1138,14 @@ impl Daemon {
                     Some(parent) => parent.extra.workspace_id.clone(),
                     None => crate::local::workspace_id(Path::new(&base)).ok(),
                 };
+                // Acceptance held what waited then. This one came later, so nothing else holds it.
+                for dep in task.after.iter().filter_map(|id| find(&tasks, id)) {
+                    let apart = dep.accepted() && dep.extra.branch.is_some();
+                    if apart && !merged.contains(&(n, dep.id.clone())) {
+                        task.held = true;
+                        notes.push(unmerged(&task, dep));
+                    }
+                }
                 let known: Vec<_> = tasks.iter().chain(&rows).cloned().collect();
                 task.reason =
                     Some(waits_on(&known, &task).unwrap_or_else(|| self.idle_reason(run)));
@@ -1114,9 +1158,9 @@ impl Daemon {
                 .filter_map(|t| Some((t.id.clone(), t.cwd.clone()?)))
                 .collect();
             self.save_tasks(rows).await?;
-            (ids, own)
+            (ids, own, notes)
         };
-        let note = uncommitted(&lead_cwd, own).await;
+        notes.extend(uncommitted(&lead_cwd, own).await);
         self.start_queued().await;
         let tasks = self.store.tasks(Some(run.into())).await?;
         let rows: Vec<_> = ids
@@ -1143,8 +1187,8 @@ impl Daemon {
             })
             .collect();
         let mut reply = json!({"tasks":rows});
-        if let Some(note) = note {
-            reply["note"] = note.into();
+        if !notes.is_empty() {
+            reply["note"] = notes.join(" ").into();
         }
         Ok(reply)
     }

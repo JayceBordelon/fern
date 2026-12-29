@@ -1058,6 +1058,42 @@ isolated_test!(writer_dependencies_are_held_until_released, async {
     assert_eq!(released["state"], "in_progress");
 });
 
+isolated_test!(
+    a_task_queued_after_acceptance_waits_for_the_merge_too,
+    async {
+        use crate::failures::git;
+        repo().await;
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let rows = queue(&app, "r", vec![writer("hold-for-go a")]).await;
+        let path = rows[0]["workspace"]["path"].as_str().unwrap();
+        let commit = ["commit", "--allow-empty", "-m", "work"];
+        git(path, &commit).await.unwrap();
+        fs::write(format!("{path}/w1.go"), "").unwrap();
+        until(&app, "r", "t1", "state", "done").await;
+        accept(&app, "r", "t1").await;
+
+        let after = || {
+            let mut after = read_only("hold-for-go b");
+            after["after"] = json!(["t1"]);
+            json!({"tasks":[after]})
+        };
+        let early = lead(&app, "r", "task_queue", after()).await.unwrap();
+        let first = &early["tasks"][0];
+        assert_eq!(first["reason"], "Held for review", "{early}");
+        let note = early["note"].as_str().unwrap();
+        assert!(note.contains("until you merge fern/r/w1 from t1"), "{note}");
+        git(".", &["merge", "--ff-only", "fern/r/w1"])
+            .await
+            .unwrap();
+        let late = lead(&app, "r", "task_queue", after()).await.unwrap();
+        assert_eq!(late["tasks"][0]["state"], "in_progress", "{late}");
+        let release = json!({"task":"t2"});
+        let released = lead(&app, "r", "task_release", release).await.unwrap();
+        assert_eq!(released["state"], "in_progress");
+    }
+);
+
 isolated_test!(resume_records_of_open_tasks_survive_the_prune, async {
     let app = open("old.db").await;
     let connection = connect(&app, "r");
