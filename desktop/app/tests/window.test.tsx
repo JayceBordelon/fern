@@ -41,7 +41,15 @@ async function show(scene: string, options?: PageOptions) {
 }
 
 test("While a long answer streams into 200 messages, only its own components render", async () => {
-  const { daemon, session, wait, entries, all } = await show("first", { before: (daemon) => daemon.long(700) })
+  // The old messages are short, because drawing them is most of the work here and none may render again.
+  const { daemon, session, wait, entries, all } = await show("first", { before(daemon) {
+    for (let n = 0; n < 100; n++) daemon.past([
+      { type: "turn", id: "m" + n, text: "Question " + n },
+      { type: "item", item: { id: "x" + n, role: "activity", kind: "commandExecution", text: "cargo test", status: "completed", durationMs: 840 } },
+      { type: "item", item: { id: "s" + n, role: "assistant", text: "Answer " + n } },
+      { type: "done", status: "completed", ms: 9000 },
+    ])
+  } })
   for (let page = 0; session.conversation.older.get().more && page < 10; page++) {
     await session.conversation.askOlder()
     entries()
@@ -55,8 +63,8 @@ test("While a long answer streams into 200 messages, only its own components ren
   const answer = entries().findLast((entry) => entry instanceof Message)!, before = answer.state.get().version
   renders.clear()
   let sent = ""
-  // Eighty paragraphs with a list and code, as a model writes them.
-  for (let n = 0; n < 80; n++) {
+  // Forty paragraphs with a list and code, as a model writes them.
+  for (let n = 0; n < 40; n++) {
     const part = "\n\nPart " + n + " has **bold** text and `code`.\n\n- one\n- two\n\n```ts\nconst n = " + n + "\n```"
     sent += part
     daemon.delta("answer", part)
@@ -66,13 +74,13 @@ test("While a long answer streams into 200 messages, only its own components ren
   const paints = answer.state.get().version - before
   console.info(paints + " paints, renders by component: " + JSON.stringify(Object.fromEntries(renders)))
   expect(answer.state.get().shown).toBe("Let me" + sent)
-  expect(all("article").at(-1)!.querySelectorAll("li")).toHaveLength(160)
+  expect(all("article").at(-1)!.querySelectorAll("li")).toHaveLength(80)
   // One render of the message for each paint, and never one of the list or of another entry.
   expect(renders.get("MessageView")).toBeLessThanOrEqual(paints)
   expect([...renders.keys()].filter((name) => !["MessageView", "Markdown", "Element", "Plain", "Code", "Lines", "Spans", "Status"].includes(name))).toEqual([])
   // What has been drawn stays as it is, so the work for a paint does not grow with the answer.
   const drawn = [...renders.values()].reduce((sum, count) => sum + count, 0)
-  expect(drawn / paints).toBeLessThan(20)
+  expect(drawn / paints).toBeLessThan(14)
 })
 
 test("A message goes out with Enter, streams in, and Escape stops it", async () => {
