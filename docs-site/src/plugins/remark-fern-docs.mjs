@@ -36,6 +36,17 @@ function keepFlagsWhole(node) {
   }
 }
 
+const textOf = (node) => node.value ?? node.children.map(textOf).join('')
+
+// On a narrow page the cells of a row stand below each other, each beside the heading of its column.
+function labelCells({ children: [head, ...rows] }) {
+  if (head.children.length < 3) return
+  const labels = head.children.map(textOf)
+  for (const { children } of rows) {
+    for (const [i, cell] of children.entries()) cell.data = { hProperties: { 'data-label': labels[i] } }
+  }
+}
+
 export function remarkFernDocs() {
   return (tree) => {
     if (Array.isArray(tree.children)) {
@@ -48,6 +59,7 @@ export function remarkFernDocs() {
     walk(tree, (node) => {
       if (node.type === 'html' && node.value.startsWith('<picture')) drawing(node)
       if (node.type === 'inlineCode') keepFlagsWhole(node)
+      if (node.type === 'table') labelCells(node)
       if (node.type !== 'link' || typeof node.url !== 'string') return
       const url = node.url
       if (/^(?:[a-z]+:|#|\/)/i.test(url)) return

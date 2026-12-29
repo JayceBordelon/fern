@@ -178,7 +178,7 @@ test("a download gives every system its own file, then a prompt for the visitor'
 
 test("every page fits every screen, with one main heading, every control in reach and a clean console",async () => {
   const wrong = []
-  await Promise.all([390,900,1440,1920].map(async width => {
+  await Promise.all([320,390,900,1440,1920].map(async width => {
     const page = await open({width})
     let path
     const note = what => wrong.push(path+" at "+width+": "+what)
@@ -197,8 +197,9 @@ test("every page fits every screen, with one main heading, every control in reac
             const text = document.createRange()
             line.scrollIntoView({block:"center",behavior:"instant"})
             text.selectNodeContents(line)
-            return [...text.getClientRects()].some(({right,y,height}) => !line.closest("pre").contains(document.elementFromPoint(right-2,y+height/2)))
-          }).map(line => line.textContent.slice(0,40)),
+            // One letter before the end, because the space after a row hangs out of it.
+            return [...text.getClientRects()].some(({right,y,height}) => !line.closest("pre").contains(document.elementFromPoint(right-10,y+height/2)))
+          }).concat([...document.querySelectorAll("table,.title-wrapper")].filter(part => part.scrollWidth > part.clientWidth)).map(part => part.textContent.trim().slice(0,40)),
           // The links to skip to the content have no size until they get the focus.
           covered:[...document.querySelectorAll("a[href]:not(body > a),button,select")].filter(control => {
             if (!control.checkVisibility({visibilityProperty:true})) return false

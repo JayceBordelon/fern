@@ -54,6 +54,7 @@
   --sl-menu-button-size: 52px;
 }
 @media (width >= 50rem) { :root { --sl-sidebar-pad-x: var(--space-xl) } }
+@media (width < 360px) { :root { --sl-nav-gap: var(--space-s) } }
 
 body { font-size: var(--body); text-rendering: optimizeLegibility }
 ::selection { background: var(--selection) }
@@ -163,16 +164,19 @@ h1#_top { margin: 0; line-height: 40px; letter-spacing: -0.025em }
 .sl-markdown-content :is(th, td):last-child { padding-right: 0 }
 .sl-markdown-content th { padding-block: var(--space-s); color: var(--quiet); font: var(--regular) var(--small) / var(--small-line) var(--mono); white-space: nowrap }
 .sl-markdown-content td:first-child { font-weight: var(--medium) }
-/* A name and what it means. All of these tables share their columns, and on a narrow page the two stand below each other. */
-.sl-markdown-content table:not(:has(th:nth-child(3))) {
-  th:first-child { width: 208px }
-  @media (width < 44rem) {
+/* A name and what it means. All of these tables share their columns. */
+.sl-markdown-content table:not(:has(th:nth-child(3))) th:first-child { width: 208px }
+/* On a narrow page the cells of a row stand below each other. */
+@media (width < 44rem) {
+  .sl-markdown-content table {
     tbody, tr, td { display: block; margin: 0 }
     thead { display: none }
     tr { padding-block: var(--space-m); border-bottom: 1px solid var(--border) }
     tr:first-child { border-top: 1px solid var(--border) }
     td { padding: 0; border: 0 }
     td + td { margin-top: var(--space-xs) }
+    td + td[data-label] { display: flow-root; padding-left: 124px }
+    td + td[data-label]::before { content: attr(data-label); float: left; width: 112px; margin-left: -124px; color: var(--quiet); font: var(--regular) var(--small) / 22px var(--mono); text-wrap: balance }
   }
 }
 
