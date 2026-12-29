@@ -14,5 +14,11 @@ export default defineConfig(({ command }) => ({
   build: { target: "safari16.4", assetsInlineLimit: 0, modulePreload: { polyfill: false }, license: { fileName: "licenses.md" } },
   html: command === "serve" ? { cspNonce: nonce } : {},
   server: { headers: { "content-security-policy": policy } },
-  test: { include: ["tests/**/*.test.{ts,tsx}"] },
+  // The browser keeps every core of a small machine busy, so its tests run when the others are done.
+  test: {
+    projects: [
+      { extends: true, test: { name: "page", include: ["tests/**/*.test.{ts,tsx}"], exclude: ["tests/browser.test.ts"] } },
+      { extends: true, test: { name: "browser", include: ["tests/browser.test.ts"], sequence: { groupOrder: 1 } } },
+    ],
+  },
 }))
