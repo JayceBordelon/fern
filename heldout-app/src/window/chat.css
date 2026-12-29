@@ -1,6 +1,7 @@
 /* The agents, and the chat beside them. */
 .panes {
-  --lights: 80px; --margin: var(--space-xl); --aside: 0px;
+  /* The logo stands behind the buttons of the system. */
+  --lights: 86px; --margin: var(--space-xl); --logo: max(var(--lights), var(--margin)); --aside: 0px;
   /* The panel takes the room beside the text, which stands in the middle of the window as long as that leaves enough. The text is
      as wide without the panel, so no line breaks anew when agents start or finish. */
   --panel: clamp(var(--panel-least), (100cqw - var(--column)) / 2 - var(--margin), var(--panel-most));
@@ -17,20 +18,31 @@
 @property --open { syntax: "<number>"; inherits: true; initial-value: 0 }
 @container window (width >= 832px) {
   .panes { --shift: calc(var(--open) * max(0px, var(--panel) - var(--middle-left))) }
-  .panes[data-agents] { --aside: var(--panel); --lights: 0px; --open: 1; --shift: calc((var(--open) - 1) * max(0px, var(--panel) - var(--middle-left))) }
-  .bar > :not(.bar-end), .column { translate: var(--shift) }
+  .panes[data-agents] { --aside: var(--panel); --open: 1; --shift: calc((var(--open) - 1) * max(0px, var(--panel) - var(--middle-left))) }
+  .bar > :not(.logo, .bar-end), .column { translate: var(--shift) }
 }
 @media (prefers-reduced-motion: reduce) { .panes { transition: none } }
 
 /* The upper edge of the window, on which the system draws its three buttons. */
-.bar { display: flex; align-items: center; gap: var(--space-s); flex: none; height: var(--bar); padding: 0 var(--space-s) 0 max(var(--lights), var(--margin) + var(--left)); border-bottom: 1px solid transparent }
+.bar { --count: 20px; display: flex; align-items: center; gap: var(--space-s); flex: none; height: var(--bar); padding: 0 var(--space-s) 0 max(var(--logo) - var(--aside) + 2 * var(--space-l), var(--margin) + var(--left)); border-bottom: 1px solid transparent }
 .bar h1 { font-size: var(--ui) }
-.bar-end { display: flex; gap: var(--space-xs); flex: none; margin-left: auto }
-.bar-button { display: flex; align-items: center; gap: var(--space-s); height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); color: var(--quiet) }
+/* The mark and the name are one drawing. The name shows where the title leaves it room, above the agents and in a wide window. */
+.logo {
+  position: absolute; top: 15px; left: calc(var(--logo) - var(--aside)); width: calc(16px + var(--open) * 56px); height: 18px;
+  background: url("../../../brand/square/name-on-dark.svg") 0 / 72px 18px no-repeat;
+}
+[data-appearance="light"] .logo { background-image: url("../../../brand/square/name-on-light.svg") }
+@container window (width >= 1144px) { .logo { width: 72px } }
+@media (forced-colors: active) { :root .logo { background: var(--text); mask: url("../../../brand/square/name-on-dark.svg") 0 / 72px 18px no-repeat } }
+.bar-end { display: flex; gap: var(--space-xs); flex: none; margin: 0 var(--count) 0 auto }
+.bar-button { position: relative; display: flex; align-items: center; gap: var(--space-s); height: var(--control-l); padding: 0 var(--space-s); border-radius: var(--round); color: var(--quiet) }
 .bar-button:hover { background: var(--hover); color: var(--text) }
 .bar-button:active { background: var(--pressed); color: var(--text) }
+/* How many chats wait. The room for it is always there, so nothing moves when it comes or goes. */
+.bar-button:has(.state) { margin-right: calc(-1 * var(--count)); padding-right: calc(var(--space-s) + var(--count)) }
+.bar-button > .state { position: absolute; left: calc(100% - var(--count)); line-height: 16px }
 /* The title needs the room more than the labels. */
-@container window (width < 600px) { .bar-button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+@container window (width < 600px) { .bar-label { display: none } }
 
 .foot { flex: none; padding: var(--space-s) var(--margin) var(--space-l); border-top: 1px solid transparent }
 /* A line at the edge under which more text lies. It always takes its room, so showing it moves nothing. */

@@ -4,11 +4,13 @@ The main window of Heldout as a page for the browser. A scripted job plays in it
 
 The window is one chat with the Orchestrator. While agents run, a panel on its left shows each one with its state, what it does right now and whom it waits for. A window narrower than 832 px has one line for all of them instead, at the top of the chat. They are there to be watched, and nothing opens them. A question that only you can answer stands above the message box.
 
+The number on Search counts the other chats that wait for you.
+
 The window is dark whatever the system says. Search offers the light appearance.
 
 ## Start
 
-Use Node 22.12 or newer. The page takes state and logic from `desktop/app/src`, so keep both folders in one checkout.
+Use Node 22.12 or newer. The page takes state and logic from `desktop/app/src` and the logo from `brand`, so keep these folders in one checkout.
 
 ```sh
 cd heldout-app

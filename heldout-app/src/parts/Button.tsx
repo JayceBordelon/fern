@@ -35,12 +35,12 @@ export function IconButton({ label, keys, icon: Icon, side = "bottom", className
   )
 }
 
-// A control in the bar at the top. It shows its label where there is room, and always has it for assistive technology.
+// A control in the bar at the top. It shows its label where there is room. Its name can say more.
 // WebKit focuses a clicked button only if it has a `tabIndex`. Without one, the focus is lost when Search closes.
-export function BarButton({ label, keys, icon: Icon, ...rest }: Labeled) {
+export function BarButton({ label, name = label, keys, icon: Icon, children, ...rest }: Labeled & { name?: string }) {
   return (
-    <Tip label={label} keys={keys} side="bottom">
-      <button type="button" className="bar-button" tabIndex={0} {...rest}><Icon /><span>{label}</span></button>
+    <Tip label={name} keys={keys} side="bottom">
+      <button type="button" aria-label={name} className="bar-button" tabIndex={0} {...rest}><Icon /><span className="bar-label">{label}</span> {children}</button>
     </Tip>
   )
 }

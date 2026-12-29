@@ -24,6 +24,17 @@ test("Search finds chats by title, project and state, and the best entry is chos
   expect(app.current.get()).toBe(other.chat)
 })
 
+test("Search counts the other chats that wait for the user, as a number and in words", () => {
+  const { app, job, other, act, one, texts } = open(), question = { text: "Which one?", options: [], answer: () => {} }
+  const button = () => one(".bar-button:last-child"), says = () => [button().textContent.trim(), button().getAttribute("aria-label"), ...texts(".bar [role=status]")]
+  act(() => job.chat.questions.set([question]))
+  expect(says()).toEqual(["Search", "Search", ""])
+  act(() => other.chat.questions.set([question, question]))
+  expect(says()).toEqual(["Search 1", "Search, 1 chat needs you", "1 chat needs you"])
+  act(() => app.newChat())
+  expect(says()).toEqual(["Search 2", "Search, 2 chats need you", "2 chats need you"])
+})
+
 test("Search says that it found nothing", async () => {
   const { all, texts, press, write, wait } = open()
   press("k", { ctrlKey: true })
