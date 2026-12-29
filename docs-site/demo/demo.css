@@ -20,4 +20,5 @@ noscript img { display: block; width: 100%; height: 100%; object-fit: cover; obj
   .demo .tally { display: none }
   .demo .log { padding-top: var(--space-m) }
 }
-@media (width < 832px) { .lights, .demo .bar > .quiet { display: none } }
+/* The page is 2px wider than the window. */
+@media (width < 834px) { .lights, .demo .bar > .quiet { display: none } }

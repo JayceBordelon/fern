@@ -52,8 +52,8 @@ h1 { font-size: clamp(40px, 4.4vw, 60px); font-weight: var(--strong); line-heigh
 /* The rest of the page needs 356px, so on most screens everything fits. The scheme keeps the frame clear until the demo is there. */
 .demo { container: demo / inline-size }
 .demo iframe { display: block; width: 100%; height: clamp(520px, 100svh - 356px, 860px); border: 0; color-scheme: light }
-/* The agents stand above the chat instead of beside it. */
-@container demo (width < 832px) { .demo iframe { height: 740px } }
+/* The agents stand above the chat instead of beside it. The window is 2px narrower than its frame. */
+@container demo (width < 834px) { .demo iframe { height: 740px } }
 
 /* Lines as in the panel with the agents. */
 .learning { padding-block: 20px }
