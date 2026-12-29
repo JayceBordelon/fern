@@ -20,7 +20,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import sqlite3
 import subprocess
@@ -28,7 +27,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -314,9 +312,18 @@ test("slots start empty", async () => assert.deepEqual(await slots(), []))
 class Proxy:
     """Passes the Orchestrator's connection to the daemon on and keeps every tool call."""
 
-    def __init__(self, port, guide_read):
-        self.port, self.guide_read, self.calls = port, guide_read, []
-        self.door = socket.create_server(("127.0.0.1", 0))
+    def __init__(self, home, guide_read):
+        self.home, self.guide_read, self.calls = home, guide_read, []
+        self.door = socket.socket(socket.AF_UNIX)
+
+    def start(self):
+        # The lead registers directly, so the daemon still sees the relay's own PID.
+        ipc = self.home / "proxy/ipc"
+        ipc.mkdir(mode=0o700, parents=True)
+        os.link(self.home / "ipc/desktop.sock", ipc / "desktop.sock")
+        self.door.bind(str(ipc / "api.sock"))
+        (ipc / "api.sock").chmod(0o600)
+        self.door.listen()
         threading.Thread(target=self.accept, daemon=True).start()
 
     def accept(self):
@@ -325,7 +332,8 @@ class Proxy:
                 near, _ = self.door.accept()
             except OSError:
                 return
-            far = socket.create_connection(("127.0.0.1", self.port))
+            far = socket.socket(socket.AF_UNIX)
+            far.connect(str(self.home / "ipc/api.sock"))
             asked = []
             for source, target, heard in (near, far, self.request), (far, near, self.reply):
                 threading.Thread(target=self.pump, args=(source, target, heard, asked), daemon=True).start()
@@ -352,6 +360,7 @@ class Proxy:
                 side.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+            side.close()
 
     def request(self, body, asked):
         try:
@@ -387,7 +396,7 @@ class Trial:
         # The path of a private socket must stay short.
         self.home = Path(tempfile.mkdtemp(prefix="trial-", dir=os.environ.get("TRIAL_DIR", "/private/tmp")))
         self.http, self.logs = free_port(), free_port()
-        self.proxy = Proxy(self.http, self.guide_read)
+        self.proxy = Proxy(self.home, self.guide_read)
         self.project = self.home / "harbor"
         self.env = {
             **{k: os.environ[k] for k in ("USER", "LOGNAME", "LANG", "SHELL") if k in os.environ},
@@ -400,7 +409,6 @@ class Trial:
             "PATH": f"{self.home / 'bin'}:/usr/bin:/bin",
             "TRIAL_HOME": os.environ["HOME"],
             "TRIAL_PATH": os.environ["PATH"],
-            "TRIAL_PORT": str(self.proxy.door.getsockname()[1]),
             "TRIAL_FERN": str(self.fern_program),
             "TRIAL_CLIENTS": json.dumps({name: shutil.which(name) for name in LEADS}),
         }
@@ -438,8 +446,9 @@ class Trial:
         """The quota of Codex ends between the first look at the guide and the task."""
         if self.case.get("ends"):
             self.codex_used(100)
-            url = f"http://127.0.0.1:{self.http}/usage/refresh"
-            urllib.request.urlopen(urllib.request.Request(url, b"", {"x-fern-refresh": "1"})).read()
+            subprocess.run(["curl", "-q", "-fsS", "--unix-socket", self.home / "ipc/api.sock",
+                            "-H", "x-fern-refresh: 1", "-d", "", f"http://127.0.0.1:{self.http}/usage/refresh"],
+                           check=True, stdout=subprocess.DEVNULL)
 
     # ---- the session of the app
 
@@ -518,16 +527,20 @@ class Trial:
         with open(self.home / "daemon.log", "wb") as log:
             daemon = subprocess.Popen([self.fern_program, "daemon"], env=self.env, cwd=self.home, stdout=log, stderr=log, start_new_session=True)
         try:
-            while not (self.home / "ipc/desktop.sock").exists():
+            deadline = time.monotonic() + 5
+            while not (self.home / "ipc/desktop.sock").is_socket():
+                if daemon.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("The trial daemon did not open its socket.")
                 time.sleep(0.05)
-            time.sleep(0.5)
+            self.proxy.start()
             yield
         finally:
             subprocess.run([self.fern_program, "daemon", "stop"], env=self.env, cwd=self.home, capture_output=True, timeout=30)
             try:
-                os.killpg(daemon.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+                daemon.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait()
             self.proxy.door.close()
             if not self.keep:
                 shutil.rmtree(self.home, ignore_errors=True)
