@@ -1340,6 +1340,7 @@ impl Daemon {
             if let Some(rubric) = &mut task.extra.rubric {
                 rubric.work(from);
             }
+            task.extra.rubric = task.extra.rubric.or(task.extra.waived.take());
             task.extra.previous = task.claimed_by.take().filter(|w| w != LEAD);
             task.extra.fresh = fresh;
             task.extra.output = false;
@@ -1440,12 +1441,13 @@ impl Daemon {
             bail!("{} cannot start: {why}.", task.id);
         }
         // Whoever queued a task never grades its own work, and taking over is no way around a fail.
+        let started = task.attempt > 0 && task.extra.route.is_some();
         ensure!(
-            task.extra.rubric.is_none() || task.attempt == 0 && task.extra.previous.is_none(),
+            task.extra.rubric.is_none() || !started && task.extra.previous.is_none(),
             "An agent has already worked on {}, so it has to be graded. Retry it, or cancel it and tell the user.",
             task.id
         );
-        task.extra.rubric = None;
+        task.extra.waived = task.extra.rubric.take();
         task.state = State::InProgress;
         task.claimed_by = Some(caller.into());
         task.attempt += 1;

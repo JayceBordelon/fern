@@ -90,7 +90,7 @@ The Orchestrator has these for every task. An agent that may queue child tasks h
 | `task_release` | Start a held task, or change the kind, prompt, model or effort of one that hasn't started |
 | `task_retry` | Queue a task again that failed, was interrupted, failed a criterion or was reported with `report_failure`, optionally with another prompt, model or effort. The Orchestrator can set `fresh`, for when the approach failed |
 | `task_cancel` | Cancel a task and every task queued beneath it, or give up finished work that is not accepted |
-| `task_claim`, `task_done` | Take a queued task and record a result. The Orchestrator can take only one that no agent has worked on, and that work isn't graded |
+| `task_claim`, `task_done` | Take a queued task and record a result. The Orchestrator can take only one that no agent has worked on, and that work isn't graded. If it fails and `task_retry` gives it to an agent, its criteria count again |
 | `worker_status` | Read an agent's latest reply and what it answers, history, open questions, pending and unanswered messages or error |
 | `routing_guide` | Read which models can start now, with price, efforts, quota left and what to avoid, and how benchmarks compare them. The Orchestrator also sees recent failures and how often work was accepted at the first grading, and the [results](learning.md#results-of-tasks) in this project |
 

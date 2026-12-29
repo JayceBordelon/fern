@@ -708,6 +708,30 @@ isolated_test!(work_of_whoever_queued_it_shows_no_score, async {
     has(&why, &["already worked on t1", "has to be graded"], &[]);
 });
 
+isolated_test!(work_that_goes_back_to_an_agent_is_graded_again, async {
+    limits(json!({"running":1}));
+    let app = open(":memory:").await;
+    let _lead = connect(&app, "r");
+    let mine = graded(task("edit"), &["C1", "C2"]);
+    queue(&app, "r", vec![task("hold-for-go"), mine]).await;
+    let mine = json!({"task":"t2"});
+    let failed = json!({"task":"t2","summary":"no","outcome":"failed"});
+    // No agent has touched it, so the Orchestrator may take it over twice.
+    for _ in 0..2 {
+        lead(&app, "r", "task_claim", mine.clone()).await.unwrap();
+        assert!(row(&app, "r", "t2").await["passed"].is_null());
+        lead(&app, "r", "task_done", failed.clone()).await.unwrap();
+        lead(&app, "r", "task_retry", mine.clone()).await.unwrap();
+    }
+    go("w1");
+    let done = until(&app, "r", "t2", "state", "done").await;
+    assert_eq!(
+        (&done["accepted"], &done["passed"]),
+        (&json!(false), &json!("0 of 2"))
+    );
+    accept(&app, "r", "t2").await;
+});
+
 isolated_test!(a_broadcast_and_a_peer_leave_graded_work_alone, async {
     let app = open(":memory:").await;
     let _lead = connect(&app, "r");
