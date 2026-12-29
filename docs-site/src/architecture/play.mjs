@@ -124,7 +124,8 @@ async function perform({moves}) {
         await pause(pace.open);
         if (old()) return;
       }
-      await ride(stops[i], stop);
+      // The daemon delivers a message to each of its receivers.
+      await ride(stop === "daemon" ? stops[i] : "daemon", stop);
       if (old()) return;
       if (stop === "daemon") print(lines.daemon, "", saved);
       if (drop[stop]) change({[stop]: drop[stop]});

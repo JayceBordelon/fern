@@ -304,6 +304,39 @@ test("the animation shows every step whole on every screen, and plays a flow to 
   }
 })
 
+// Opens the animation several times as fast.
+async function play(speed, use) {
+  const page = await open()
+  try {
+    await page.send("Animation.enable")
+    await page.send("Animation.setPlaybackRate",{playbackRate:speed})
+    await page.go(site.origin+"/docs/architecture/")
+    await use(page)
+  } finally {
+    await page.close()
+  }
+}
+
+test("a message to several agents leaves the daemon once for each of them",() => play(20,async page => {
+  // The lines at both ends of every way the message takes in a step.
+  const ways = place => page.evaluate(`(async () => {
+    const map = document.querySelector(".map"), letter = document.querySelector(".letter"), ways = []
+    const at = ({y}) => [...map.querySelectorAll(".line.open")].find(line => Math.abs(line.querySelector(".tip").getBoundingClientRect().y-map.getBoundingClientRect().y-y) < 1).dataset.line
+    const watch = new MutationObserver(() => {
+      const way = document.createElementNS("http://www.w3.org/2000/svg","path")
+      way.setAttribute("d",letter.style.offsetPath.match(/"(.+)"/)[1])
+      ways.push([0,way.getTotalLength()].map(length => at(way.getPointAtLength(length))).join(" to "))
+    })
+    watch.observe(letter,{attributeFilter:["style"]})
+    location.hash = "${place}"
+    while (ways.length < 3) await new Promise(done => setTimeout(done,10))
+    watch.disconnect()
+    return ways
+  })()`)
+  assert.deepEqual(await ways("split/1"),["orch to daemon","daemon to w4","daemon to w12"])
+  assert.deepEqual(await ways("split/3"),["w4 to daemon","daemon to w9","daemon to w10"])
+}))
+
 // Runs in the page. Returns the lowest contrast of the text in an element and that of its focus ring.
 const measure = `function() {
   const canvas = document.createElement("canvas").getContext("2d",{willReadFrequently:true})
