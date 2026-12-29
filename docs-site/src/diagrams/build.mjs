@@ -1,7 +1,8 @@
-// Draws the diagrams in docs/diagrams as the plant of docs-site/architecture, in light and dark.
-// After editing one, run `node docs-site/src/diagrams/build.mjs` and commit the SVG files.
+// Draws the diagrams in docs/diagrams in light and dark. The task states have the look of the app. The others are still the plant
+// of docs-site/architecture. After editing one, run `node docs-site/src/diagrams/build.mjs` and commit the SVG files.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { BLADE, GLYPHS, LEAF, MARK, SEED, curl, draw, esc, heart, n, pt } from '../../architecture/plant.mjs'
+import { BLADE, GLYPHS, LEAF, MARK, curl, draw, esc, heart, n, pt } from '../../architecture/plant.mjs'
+import * as lifecycle from './task-lifecycle.mjs'
 
 const root = new URL('../../../', import.meta.url)
 const read = (path) => readFileSync(new URL(path, root), 'utf8')
@@ -16,8 +17,7 @@ const mix = (a, percent, b) => {
 const [ink, paper, mist] = [tone('background'), desktop('title'), desktop('detail')]
 const [leaf, moss, shoot, tan, ember] = ['frond', 'moss', 'sprout', 'crozier', 'ember'].map(tone)
 const [opus, gpt, gemini] = ['violet', 'fuchsia', 'cornflower'].map(tone)
-// A drawing has the color of the docs page behind it, so it shows no box there and stays readable anywhere else.
-const [night, day] = [...read('docs-site/src/styles/fern.css').matchAll(/--fern-bg: (#\w{6})/g)].map(([, hex]) => hex)
+const [night, day] = ['#090e13', '#f7fbf8']
 
 const [pale, slate] = [mix(mist, 30, tone('secondary')), mix(mist, 39, ink)]
 
@@ -92,13 +92,6 @@ function pen(t) {
     for (let i = 0; GROUND - 13 - i * 18 > y + 12; i++) shape(LEAF, t.stem, x, GROUND - 13 - i * 18, 0, 1.08 - i * 0.17)
     disc(head.x, head.y, hue, id)
   }
-  // A full frond has pairs of leaves along a stem that leans a little at the top.
-  const frond = (x, base) => {
-    const top = 26, along = (s) => [x + 5 * s * s, base + (top - base) * s], lean = (s) => (Math.atan2(10 * s, base - top) * 180) / Math.PI
-    line(`M${x} ${base}Q${x} ${(base + top) / 2} ${x + 5} ${top}`, t.frond)
-    for (let i = 0; i < 5; i++) for (const way of [1, -1]) shape(LEAF, t.frond, ...along(0.36 + i * 0.1425), lean(0.36 + i * 0.1425) + 6 * way, 1.5 - i * 0.195, way)
-    shape('M0 3Q-4.6-4.4 0-13Q4.6-4.4 0 3Z', t.frond, x + 5, top, lean(1))
-  }
   // `to` is where the leaf points, in degrees clockwise from the right.
   const limp = (x, y, to, size, hue) => shape(LEAF, hue, x, y, to - (to > 90 ? 205 : 335), size, to > 90 ? 1 : -1)
   // A wilted fern bends over and hangs its head.
@@ -137,7 +130,7 @@ function pen(t) {
   // What someone says. The tail points down at `to`.
   const bubble = (x, y, w, h, hue, to) =>
     put(`<path d="M${x + 11} ${y}h${w - 22}a11 11 0 0 1 11 11v${h - 22}a11 11 0 0 1-11 11H${to + 6}l-6 6-6-6H${x + 11}a11 11 0 0 1-11-11v-${h - 22}a11 11 0 0 1 11-11Z" fill="${t.box}" stroke="${mix(t[hue], 72, t.box)}" stroke-width="1.5"/>`)
-  return { t, out, put, line, shape, rect, text, title, names, ground, rhizome, strand, disc, badge, fern, frond, wilt, stump, vine, bubble }
+  return { t, out, put, line, shape, rect, text, title, names, ground, rhizome, strand, disc, badge, fern, wilt, stump, vine, bubble }
 }
 
 const diagrams = {
@@ -202,35 +195,6 @@ const diagrams = {
     },
   },
 
-  // How one task moves between states. It grows above the ground, and the ways back run below it.
-  'task-lifecycle': {
-    height: 252,
-    title: 'The states of a task',
-    alt: 'The states of a task. It is queued until an agent claims it, then in progress. It ends done, failed or cancelled with task_cancel. A done task is accepted once every criterion passes. A follow-up with worker_send moves a done or failed task back to in progress, and task_retry moves a failed task, or a done one that failed a criterion or was reported with report_failure, back to queued. Both also take a task that a restart interrupted.',
-    draw({ t, put, line, shape, text, names, ground, rhizome, strand, fern, frond, wilt, stump, vine }) {
-      ground(GROUND, 252)
-      strand(138, 224, ROOT - 7, t.frond)
-      strand(138, 274, ROOT, t.ember)
-      strand(138, 350, ROOT + 7, t.soft)
-      rhizome(24, 146, 82)
-      shape(SEED, t.seed, 42, GROUND + 8, 0, 1.6)
-      text(42, GROUND - 14, 't4', { fill: t.cream, weight: 700 })
-      fern(122, 54, 'opus', 'w4')
-      frond(224, ROOT - 17)
-      // Acceptance is a mark on Done. The state stays done.
-      line('M233 20q9-9 21-4', t.frond, 1.7)
-      shape(TIP, t.frond, 258, 18, 112, 0.62)
-      put(`<circle cx="267" cy="20" r="7" fill="${mix(t.frond, 22, t.box)}" stroke="${t.frond}" stroke-width="1.5"/>`)
-      line('M263.8 20.2l2.3 2.4 4.2-4.8', t.frond, 1.7)
-      text(278, 24.2, 'accepted', { end: 'start' })
-      wilt(274, 'opus', 'w4', ROOT - 10)
-      stump(350, ROOT - 3)
-      names([[42, 'Queued'], [138, 'In progress'], [226, 'Done'], [288, 'Failed'], [352, 'Cancelled', '`task_cancel`']])
-      vine(226, 138, NAMES + 8, NAMES + 32, t.frond, 'follow-up')
-      vine(288, 42, NAMES + 8, NAMES + 57, t.seed, '`task_retry`')
-    },
-  },
-
   // How a question stays open until its one answer.
   'question-life': {
     height: 222,
@@ -288,28 +252,41 @@ const diagrams = {
 
 const out = new URL('docs/diagrams/', root)
 mkdirSync(out, { recursive: true })
-for (const [name, { height, title, alt, draw }] of Object.entries(diagrams)) {
-  for (const [mode, t] of Object.entries(themes)) {
-    const tools = pen(t)
-    draw(tools)
-    writeFileSync(
-      new URL(`${name}-${mode}.svg`, out),
-      `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="${Math.round(height * 1.1)}" viewBox="0 0 400 ${height}" role="img">
+const write = (name, mode, { title, alt }, [width, height], view, body) =>
+  writeFileSync(
+    new URL(`${name}-${mode}.svg`, out),
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${view.join(' ')}" role="img">
 <title>${esc(title)}</title>
 <desc>${esc(alt)}</desc>
-<rect width="400" height="${height}" rx="14" fill="${t.page}"/>
-<g fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="${SANS}">
-${tools.out.join('\n')}
-</g>
+${body}
 </svg>
 `
-    )
+  )
+
+for (const [name, diagram] of Object.entries(diagrams)) {
+  for (const [mode, t] of Object.entries(themes)) {
+    const tools = pen(t), { height } = diagram
+    diagram.draw(tools)
+    write(name, mode, diagram, [440, Math.round(height * 1.1)], [400, height], `<rect width="400" height="${height}" rx="14" fill="${t.page}"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="${SANS}">
+${tools.out.join('\n')}
+</g>`)
   }
+}
+
+// Outside the docs the drawing is a picture, which knows no theme. So the values stand in it instead of their names.
+const values = (css) => Object.fromEntries([...css.matchAll(/--([\w-]+): ([^;]+);/g)].map(([, name, value]) => [name, value.replaceAll('"', "'")]))
+const [dark, light] = read('site/tokens.css').split(':root[data-appearance').map(values)
+for (const [mode, look] of Object.entries({ dark, light: { ...dark, ...light } })) {
+  const { body, ...inner } = lifecycle.narrow, [width, height] = [inner.width + 32, inner.height + 32]
+  write('task-lifecycle', mode, lifecycle, [440, Math.round((height * 440) / width)], [width, height], `<rect width="${width}" height="${height}" rx="6" fill="var(--window)"/>
+<g transform="translate(16 16)">${body}</g>`.replace(/var\(--([\w-]+)\)/g, (_, name) => look[name]))
 }
 
 // The pages repeat each description as the alt text of the picture.
 for (const page of ['README.md', ...readdirSync(new URL('docs/', root)).filter((file) => file.endsWith('.md')).map((file) => 'docs/' + file)]) {
   for (const [, name, alt] of read(page).matchAll(/diagrams\/([\w-]+)-light\.svg" alt="([^"]*)"/g)) {
-    if (alt !== diagrams[name].alt) console.warn(`${page}: change the alt text of ${name} to "${diagrams[name].alt}"`)
+    const known = name === 'task-lifecycle' ? lifecycle.alt : diagrams[name].alt
+    if (alt !== known) console.warn(`${page}: change the alt text of ${name} to "${known}"`)
   }
 }
