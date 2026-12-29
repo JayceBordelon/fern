@@ -20,13 +20,13 @@ const busy = 16, still = 30
 // Milliseconds to read the question and the last message.
 const reading = 6000, resting = 9000
 
-const calm = matchMedia("(prefers-reduced-motion: reduce)").matches
+const calm = matchMedia("(prefers-reduced-motion: reduce)")
 const appearance = new Store<Appearance>("dark")
 const session = (at: number) => begin({ chat: "run", at, pause: false }, appearance)
 
 function Demo() {
-  const [{ id, app, playback }, setSession] = useState(() => session(calm ? still : busy))
-  const [wanted, setWanted] = useState(!calm), [seen, setSeen] = useState(true), node = useRef<HTMLDivElement>(null)
+  const [{ id, app, playback }, setSession] = useState(() => session(calm.matches ? still : busy))
+  const [wanted, setWanted] = useState(!calm.matches), [seen, setSeen] = useState(true), node = useRef<HTMLDivElement>(null)
   const playing = useStore(playback.playing)
   useEffect(() => playback.start(), [playback])
   useEffect(() => playback.playing.set(wanted && seen), [playback, wanted, seen])
@@ -34,6 +34,12 @@ function Demo() {
     const observer = new IntersectionObserver(([entry]) => setSeen(entry!.isIntersecting))
     observer.observe(node.current!)
     return () => observer.disconnect()
+  }, [])
+  // It stops for whoever asks for less motion while it plays, until they press Play.
+  useEffect(() => {
+    const change = () => { if (calm.matches) setWanted(false) }
+    calm.addEventListener("change", change)
+    return () => calm.removeEventListener("change", change)
   }, [])
   // The demo does what the user would do.
   useEffect(() => {

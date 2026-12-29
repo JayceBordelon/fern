@@ -139,6 +139,19 @@ test("without motion the demo stands on a frame with agents at work, and plays o
   assert.notDeepEqual(await page.evaluate("pass(9000).then(() => "+now+")"),still)
 }))
 
+test("the demo stops for whoever asks for less motion while it plays, until they play it",() => visit("/demo/",{},async page => {
+  const text = 'document.querySelector(".window").innerText', later = "pass(4000).then(() => "+text+")"
+  await page.evaluate(agents)
+  const told = page.evaluate('new Promise(done => matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change",() => setTimeout(done)))')
+  await page.media([{name:"prefers-reduced-motion",value:"reduce"}])
+  await told
+  assert.equal(await page.evaluate('document.querySelector(".demo > .button").textContent'),"Play the demo")
+  const still = await page.evaluate("pass(100).then(() => "+text+")")
+  assert.equal(await page.evaluate(later),still)
+  await page.evaluate(press)
+  assert.notEqual(await page.evaluate(later),still)
+}))
+
 // The page loads the theme, and the app brings the colors for this mode. So those have to come last.
 test("in a contrast theme the demo has the colors of the system, and every sign stays",() => visit("/demo/",{reduce:true},async page => {
   await page.media([{name:"forced-colors",value:"active"}])
