@@ -1152,6 +1152,117 @@ isolated_test!(a_slow_checkout_holds_up_no_other_agent, async {
     app.shutdown_workers().await;
 });
 
+/// Commits a file whose checkout says which process writes it and then waits for a file named
+/// `checkout`. Git has the worktree locked meanwhile.
+async fn slow_file() {
+    use crate::failures::git;
+    let filter = "echo $$ >> \"$FERN_HOME/writing\"; while [ ! -f \"$FERN_HOME/checkout\" ]; do /bin/sleep .02; done; /bin/cat";
+    git(".", &["config", "filter.slow.smudge", filter])
+        .await
+        .unwrap();
+    fs::write(".gitattributes", "big filter=slow\n").unwrap();
+    fs::write("big", "big\n").unwrap();
+    git(".", &["add", "-f", ".gitattributes", "big"])
+        .await
+        .unwrap();
+    git(".", &["commit", "-m", "big"]).await.unwrap();
+}
+
+/// The process that writes in checkout number `n`, once it does.
+async fn writes(n: usize) -> i32 {
+    let mut pid = None;
+    soon("a checkout", || {
+        let pids = fs::read_to_string("writing").unwrap_or_default();
+        pid = pids.lines().nth(n - 1).and_then(|pid| pid.parse().ok());
+        pid.is_some()
+    })
+    .await;
+    pid.unwrap()
+}
+
+/// Moves the clock on.
+async fn pass(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+isolated_test!(
+    a_checkout_may_take_minutes_and_leaves_nothing_when_it_ends_early,
+    async {
+        use crate::failures::git;
+        repo().await;
+        slow_file().await;
+        let app = open(":memory:").await;
+        let _lead = connect(&app, "r");
+        let call = |name: &'static str, args: Value| {
+            let app = app.clone();
+            tokio::spawn(async move { lead(&app, "r", name, args).await })
+        };
+        let nothing = async |id: &str| {
+            soon("the rollback", || !Path::new(".git/worktrees").exists()).await;
+            let folder = crate::workspace::run_dir("r").unwrap().join(id);
+            assert!(!folder.exists(), "{id}");
+        };
+
+        let ended = async |pid| {
+            let ended = tokio::time::timeout(Duration::from_secs(5), reaped(pid)).await;
+            ended.expect("what writes the files ends with the checkout");
+        };
+
+        // One that never ends is given up, with the process that writes. The repeat gets a new folder.
+        call("task_queue", json!({"tasks":[writer("edit")]}));
+        let writer_one = writes(1).await;
+        pass(601).await;
+        ended(writer_one).await;
+        let writer_two = writes(2).await;
+        let folders = git(".", &["worktree", "list"]).await.unwrap();
+        assert!(
+            !folders.contains("/w1 ") && folders.contains("/w2 "),
+            "{folders}"
+        );
+        // Nobody wants this one any more.
+        lead(&app, "r", "task_cancel", json!({"task":"t1"}))
+            .await
+            .unwrap();
+        ended(writer_two).await;
+        nothing("w2").await;
+        let branches = Path::new(".git/refs/heads/fern/r");
+        let left = || fs::read_dir(branches).is_ok_and(|mut left| left.next().is_some());
+        soon("the end of its branch", || !left()).await;
+
+        // Minutes are fine if it ends.
+        call("task_queue", json!({"tasks":[writer("edit")]}));
+        writes(3).await;
+        pass(300).await;
+        fs::write("checkout", "").unwrap();
+        let done = until(&app, "r", "t2", "state", "done").await;
+        assert_eq!(done["claimed_by"], "w3", "its first checkout was given up");
+        accept(&app, "r", "t2").await;
+        soon("the end of w3", || app.workers.busy(None) == 0).await;
+
+        // The same goes for a folder that comes back.
+        fs::remove_file("checkout").unwrap();
+        assert_eq!(app.clean_folders("r").await.removed, 1);
+        let message = json!({"worker":"w3","message":"go on"});
+        let sent = call("worker_send", message.clone());
+        let writer_four = writes(4).await;
+        lead(&app, "r", "worker_stop", json!({"worker":"w3"}))
+            .await
+            .unwrap();
+        let error = sent.await.unwrap().unwrap_err().to_string();
+        assert!(error.contains("w3 was stopped"), "{error}");
+        ended(writer_four).await;
+        nothing("w3").await;
+        let sent = call("worker_send", message);
+        writes(5).await;
+        pass(300).await;
+        fs::write("checkout", "").unwrap();
+        assert_eq!(sent.await.unwrap().unwrap()["delivery"], "resumed");
+        app.shutdown_workers().await;
+    }
+);
+
 isolated_test!(every_agent_that_starts_counts_toward_the_limit, async {
     limits(json!({"running":2}));
     let app = open(":memory:").await;

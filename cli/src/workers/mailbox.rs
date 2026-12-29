@@ -727,7 +727,7 @@ impl Daemon {
             Ok(_) if hold && self.has_folder(run, id).is_err() => {
                 let (app, run, id) = (self.clone(), run.to_owned(), id.to_owned());
                 let kept = tokio::spawn(async move {
-                    match app.bring_folder(&run, &id).await {
+                    match app.bring_folder(&run, &id, &app.stop).await {
                         Ok(()) => Ok("queued"),
                         Err(e) => app.refuse(&run, &id, seq, e).await,
                     }

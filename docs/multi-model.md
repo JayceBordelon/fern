@@ -177,6 +177,7 @@ The app shows who chose each agent's model. The comparisons in `routing_guide` c
 | `implement`, `implement_hard`, `long_horizon` | Its own git worktree at `runs/<run>/<agent>` on `fern/<run>/<agent>`, from the commit checked out there when it starts |
 | Everything else | The directory of whoever queued it, with what is not committed |
 
+- Git gets ten minutes to check a worktree out, because big repositories, filters such as Git LFS and hooks take time. A checkout that takes longer or that nobody needs any more is ended and removed.
 - `workspace: own` or `shared` overrides the default. The agent and the start result name the path, branch and base commit.
 - The Orchestrator works in the session's folder. A task's `cwd` can point elsewhere. Relative paths resolve from the queuer, and a sandboxed agent can't point outside its own folder.
 - Outside git, a writer gets a copy without links, special files, build or dependency folders, and results stay there to collect. Past 100 MiB or 10,000 entries it shares the original, and `workspace.note` says so.

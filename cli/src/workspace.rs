@@ -12,6 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 mod copy;
 mod folder;
@@ -292,7 +293,8 @@ impl Place {
         matches!(self.setup, Setup::Shared)
     }
 
-    pub async fn create(&self, lead: &str) -> Result<()> {
+    /// Makes the workspace, unless `stop` ends that.
+    pub async fn create(&self, lead: &str, stop: &CancellationToken) -> Result<()> {
         match &self.setup {
             Setup::Shared => Ok(()),
             Setup::Copy(project) => project.install(Path::new(&self.path)),
@@ -301,9 +303,9 @@ impl Place {
                 let base = self.base.as_deref().unwrap();
                 // Claim the branch first so a failed checkout can never delete a preexisting one.
                 git(lead, &["branch", branch, base]).await?;
-                let added = git(lead, &["worktree", "add", &self.path, branch]).await;
+                let added = failures::checkout(lead, &self.path, branch, stop).await;
                 let made = match added {
-                    Ok(_) => folder::remember(Path::new(&self.path)).await,
+                    Ok(()) => folder::remember(Path::new(&self.path)).await,
                     Err(e) => Err(e),
                 };
                 match made {
@@ -335,7 +337,7 @@ impl Place {
                         .await
                         .is_ok_and(|head| head == branch)
                 {
-                    git(lead, &["worktree", "remove", "--force", &self.path]).await?;
+                    folder::abandon(lead, Path::new(&self.path)).await?;
                 }
                 folder::forget(Path::new(&self.path));
                 let name = format!("refs/heads/{branch}");
@@ -578,7 +580,7 @@ mod tests {
         let shared = Place::plan(lead.to_str().unwrap(), &run, "w1", false).await?;
         assert_eq!(Path::new(&shared.path), lead);
         let own = Place::plan(&shared.path, &run, "w2", true).await?;
-        own.create(&shared.path).await?;
+        own.create(&shared.path, &Default::default()).await?;
         assert_eq!(Path::new(&own.path), run.join("w2"));
         assert!(own.base.is_none() && own.branch.is_none());
         fs::write(run.join("tmp/cache"), "data")?;
@@ -615,7 +617,7 @@ mod tests {
         }
         for id in ["w1", "w2", "w3", "w4"] {
             let place = Place::plan(cwd, &run, id, true).await?;
-            place.create(cwd).await?;
+            place.create(cwd, &Default::default()).await?;
             let note = place.note.unwrap();
             assert!(note.contains(cwd) && note.contains(&place.path));
             let copy = run.join(id);
@@ -690,8 +692,8 @@ mod tests {
         fs::write(lead.join("private"), "lead only")?;
         let first = Place::plan(cwd, &dir, "w1", true).await?;
         let second = Place::plan(cwd, &dir, "w2", true).await?;
-        first.create(cwd).await?;
-        second.create(cwd).await?;
+        first.create(cwd, &Default::default()).await?;
+        second.create(cwd, &Default::default()).await?;
         assert_eq!(first.base, second.base);
         assert_eq!(
             first.base.as_deref(),
@@ -786,12 +788,12 @@ mod tests {
                 "plain" => fs::create_dir(&folder)?,
                 "from OTHER" => {
                     let place = Place::plan(elsewhere, &dir, &id(n), true).await?;
-                    place.create(elsewhere).await?;
+                    place.create(elsewhere, &Default::default()).await?;
                 }
                 _ if n > 1 => {
                     Place::plan(cwd, &dir, &id(n), true)
                         .await?
-                        .create(cwd)
+                        .create(cwd, &Default::default())
                         .await?
                 }
                 _ => {
@@ -886,7 +888,7 @@ mod tests {
             }
             // All it held is on its branch, which stays and brings the folder back.
             assert!(!folder.exists(), "{steps:?}");
-            restore(&folder).await?;
+            restore(&folder, &Default::default()).await?;
             let mut before = left[n].clone();
             before.retain(|file, _| file.starts_with("tracked") || file.starts_with(".git"));
             assert_eq!(files(&folder)?, before, "{steps:?}");
@@ -930,7 +932,7 @@ mod tests {
         let user = ["-c", "user.email=t@example.org", "-c", "user.name=T"];
         git(cwd, &[&user[..], &["commit", "-m", "fixture"]].concat()).await?;
         let place = Place::plan(cwd, &run_dir(run)?, "w1", true).await?;
-        place.create(cwd).await?;
+        place.create(cwd, &Default::default()).await?;
         Ok((place.path.into(), cwd.into()))
     }
 
@@ -1113,7 +1115,7 @@ mod tests {
                 }
                 _ => {}
             }
-            let back = restore(&cwd).await;
+            let back = restore(&cwd, &Default::default()).await;
             assert_eq!(back.is_ok(), why.is_empty(), "{run}: {back:?}");
             if let Err(e) = back {
                 assert!(format!("{e:#}").contains(why), "{run}: {e:#}");
@@ -1123,7 +1125,9 @@ mod tests {
             assert_eq!(fs::read_to_string(dir.join("tracked"))?, "one", "{run}");
         }
         assert!(run_dir("occupied")?.join("w1/mine").exists());
-        assert!(restore(&root()?.join("repos")).await.is_err());
+        let outside = root()?.join("repos");
+        let back = restore(&outside, &Default::default()).await;
+        assert!(back.is_err());
         Ok(())
     }
 }

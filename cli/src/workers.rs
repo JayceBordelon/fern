@@ -887,7 +887,7 @@ impl Daemon {
         if !std::path::Path::new(&cwd).exists() {
             slot.pass();
             // The checks below name what is wrong with a directory that cannot come back.
-            let _ = self.restore_folder(&cwd).await;
+            let _ = self.restore_folder(&cwd, &slot.1.stop).await;
         }
         // Checked again at the spawn. Asked here first, so a moved directory is not mistaken for
         // a full disk.
@@ -1045,7 +1045,7 @@ impl Daemon {
         };
         let prepared = w.prepare(&request).await?;
         ensure!(!self.stop.is_cancelled(), "The daemon is stopping.");
-        place.create(&cwd).await?;
+        place.create(&cwd, &slot.1.stop).await?;
         let folder = self.project_folder(task, &cwd).await;
         match self.start_prepared(w, slot, prepared, kind, folder).await {
             Ok(true) => Ok(true),
@@ -1746,7 +1746,7 @@ impl Daemon {
 
     /// Finished worktrees are removed while their agents can still be written to. A message brings
     /// the folder back, but not under a process that lost it.
-    async fn bring_folder(&self, run: &str, id: &str) -> Result<()> {
+    async fn bring_folder(&self, run: &str, id: &str, stop: &CancellationToken) -> Result<()> {
         let gone = match self.has_folder(run, id) {
             Err(gone) => gone,
             found => return found,
@@ -1755,21 +1755,22 @@ impl Daemon {
             .workers
             .with(run, id, |w| (w.cwd.clone(), w.pid.is_some()))?;
         ensure!(!runs, gone);
-        self.restore_folder(&cwd)
+        self.restore_folder(&cwd, stop)
             .await
             .map_err(|e| anyhow::anyhow!("{gone} ({e:#})"))?;
         self.has_folder(run, id)
     }
 
     /// The caller is an agent that starts or a task that is open, so nobody cleans the folder up.
-    async fn restore_folder(&self, cwd: &str) -> Result<()> {
+    async fn restore_folder(&self, cwd: &str, stop: &CancellationToken) -> Result<()> {
         let dir = workspace::worktree(cwd.as_ref())?;
         let one = {
             let mut folders = self.workers.folders.lock().unwrap();
             folders.entry(dir.into()).or_default().clone()
         };
-        let _one = one.lock().await;
-        workspace::restore(cwd.as_ref()).await?;
+        let one = stop.run_until_cancelled(one.lock()).await;
+        let _one = one.context("Stopped.")?;
+        workspace::restore(cwd.as_ref(), stop).await?;
         // It is a new directory to the ledger, for everyone who worked in it.
         for w in self.workers.all.lock().unwrap().values_mut() {
             let cwd = std::path::Path::new(&w.cwd);
@@ -1873,7 +1874,7 @@ impl Daemon {
         let (run, id) = (&waking.run, &waking.id);
         let news = news.unwrap_or_default();
         let ready = async {
-            self.bring_folder(run, id).await?;
+            self.bring_folder(run, id, &waking.stop).await?;
             let w = self.workers.with(run, id, |w| w.clone())?;
             let prompt = format!("{}\n\n{}", news.text, Delivery::join(&w.held));
             anyhow::Ok((w.prepare(prompt.trim()).await?, w.held))
