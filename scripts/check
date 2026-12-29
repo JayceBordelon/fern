@@ -12,6 +12,8 @@ lint() {
   cargo clippy --locked --all-targets --all-features -- -D warnings
 }
 tests() {
+  # The stand-in clients run on it. Its first start on a Mac can take longer than a test waits for one.
+  /usr/bin/python3 -c ""
   cargo nextest run --locked --all-features "$@"
 }
 # The app is a workspace of its own, where cargo nextest would not find the config.
